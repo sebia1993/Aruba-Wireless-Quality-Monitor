@@ -1,4 +1,5 @@
 import sqlite3
+from types import SimpleNamespace
 import math
 import tempfile
 import threading
@@ -17,13 +18,18 @@ from test_retention import DAY, prepare, sample
 
 
 class RawHistoryChoiceTests(unittest.TestCase):
+    @staticmethod
+    def roomy_disk(_path):
+        # Test the retention choice, not the host temporary filesystem's space.
+        return SimpleNamespace(total=100 * 2**30, used=20 * 2**30, free=80 * 2**30)
+
     def test_existing_data_is_retained_until_an_explicit_choice_expires(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store, _ = prepare(root)
             choice = RawHistoryChoice(root)
             maint = Maintenance(store, root / "backup", clock=lambda: day_start("20261118"),
-                                core_only=True, raw_history_choice=choice)
+                                core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
             raw = store.root / f"radio_{DAY}.db"
             self.assertIsNone(choice.get())
             maint.tick(force=True)
@@ -49,7 +55,7 @@ class RawHistoryChoiceTests(unittest.TestCase):
             store.aggregate_day(next_day, now)
             choice = RawHistoryChoice(root)
             choice.set(7)
-            maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice)
+            maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
             with patch("awqm.maintenance.verify", wraps=verify_backup) as verify:
                 self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
                 self.assertEqual(maint.tick(force=True)["retention"], "retired")
@@ -70,7 +76,7 @@ class RawHistoryChoiceTests(unittest.TestCase):
             store, _ = prepare(root, open_incident=True)
             now = day_start("20261210")
             choice = RawHistoryChoice(root)
-            maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice)
+            maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
             choice.set(7)
             self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
             backup = root / "backup" / maint.state["raw_history_backup"]
@@ -91,7 +97,7 @@ class RawHistoryChoiceTests(unittest.TestCase):
             choice = RawHistoryChoice(root)
             choice.set(7)
             maint = Maintenance(store, root / "backup", clock=lambda: day_start("20261118"),
-                                core_only=True, raw_history_choice=choice)
+                                core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
             result = maint.tick(force=True)
             self.assertEqual(result["retention"], "open_incident_evidence")
             self.assertTrue((store.root / f"radio_{DAY}.db").exists())

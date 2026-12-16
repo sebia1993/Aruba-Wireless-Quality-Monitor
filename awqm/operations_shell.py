@@ -8,7 +8,7 @@ from . import __version__
 
 STATIC = Path(__file__).with_name("static")
 APP_ICON = Path(__file__).with_name("assets") / "app.ico"
-DESKTOP_SCRIPTS = ("observation-filters.js", "devices.js", "capture-editor.js", "local-capture.js")
+DESKTOP_SCRIPTS = ("observation-filters.js", "devices.js", "capture-editor.js", "local-capture.js", "offline-analysis.js")
 
 
 def operations_shell(*, desktop, role, csrf="", preference_scope="", session_view=""):

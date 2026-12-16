@@ -3,9 +3,9 @@ from collections.abc import Mapping
 from functools import lru_cache
 from hashlib import sha256
 from json import dumps
-from secrets import token_hex
+from secrets import token_hex, token_bytes
 from sqlite3 import Error as SqliteError
-from time import time
+from time import monotonic, time
 from weakref import ref
 from threading import RLock
 
@@ -19,6 +19,7 @@ from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_rem
 from .cli_response import sanitize_diagnostics
 from .command_status import TIMING_FIELDS
 from .diagnostic_exports import ExportDenied, prepare_export
+from .restore_preview_receipts import RestorePreviewError
 from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
@@ -34,6 +35,10 @@ from .user_interventions import UserInterventionStore
 from .internal_diagnostics import record_suppressed_exception
 
 
+class OfflinePreviewChanged(ValueError):
+    """The entitled local export needs a fresh preview."""
+
+
 class DesktopOperations:
     def __init__(self, devices, diagnostics):
         self.devices = devices
@@ -42,6 +47,7 @@ class DesktopOperations:
         self._lock = RLock()
         self.capacity = Capacity(self.root / "data")
         self._audit = None
+        self._offline_receipt = None
         self._interests = None
         self._interventions = None
         self._focus = None
@@ -767,7 +773,7 @@ class DesktopOperations:
                 return 202, {"queued": True}
         raise ValueError("unknown hang route")
 
-    def dispatch(self, request):
+    def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
@@ -830,7 +836,7 @@ class DesktopOperations:
                 raise ValueError("AP detail read does not accept action fields")
             return host.dispatch(path,request.get("fields"))
         if path.path.startswith("/api/v15/"):
-            return self._handle_v15(path, request)
+            return self._handle_v15(path, request, restore_owner=restore_owner, authorize_restore=authorize_restore)
         if "fields" in request:
             if path.query:
                 raise ValueError("Invalid form")
@@ -1196,7 +1202,163 @@ class DesktopOperations:
                 out[ap_id] = {"wired_mac": mac, "ap_name": r.get("ap_name", ""), "site": site}
         return out
 
-    def _handle_v15(self, path, request):
+    def offline_radio_file(self, fields, *, authorize, owner_binding, preview=False):
+        """Preview exact bounded source projection, then consume its one-use receipt."""
+        from .diagnostic_view import _physical_ap
+        from .offline_analysis_producer import project_radio_package
+        from .offline_analysis_package import PackageError, encode_package, measure_package
+
+        allowed={"tokens","start","end","encrypt","mask_addresses"}
+        if not preview:
+            allowed.update(("password","receipt"))
+        if (type(fields) is not dict or set(fields)!=allowed or
+                type(fields["tokens"]) is not list or not 1 <= len(fields["tokens"]) <= 20 or
+                type(fields["start"]) is not int or type(fields["end"]) is not int or
+                not 0 <= fields["start"] < fields["end"] or fields["end"]-fields["start"] > 7*86400 or
+                type(fields["encrypt"]) is not bool or type(fields["mask_addresses"]) is not bool):
+            raise PackageError("Invalid analysis file selection")
+        if not preview and ((fields["encrypt"] and (type(fields["password"]) is not str or
+                    not 1 <= len(fields["password"].encode("utf-8")) <= 1024)) or
+                (not fields["encrypt"] and fields["password"] is not None) or
+                type(fields["receipt"]) is not str or len(fields["receipt"])!=48):
+            raise PackageError("Invalid analysis file selection")
+        tokens=tuple(dict.fromkeys(target_id(token) for token in fields["tokens"]))
+        if len(tokens)!=len(fields["tokens"]):
+            raise PackageError("Duplicate analysis Radio selection")
+        view=self.diagnostics.view()
+
+        def proof():
+            authorize()
+            if self._service_state() not in ("missing","stopped"):
+                raise ExportDenied("Collection belongs to another host")
+            with self.devices.lock:
+                if self.devices.closed or self.devices.handoff_pending or self.diagnostics.view() is not view:
+                    raise ExportDenied("Local session changed")
+                profiles={p.id:p for p in self.devices.profiles.list()}
+                roles=self.devices.profiles.device_roles()
+                with view.lock:
+                    if not view.meta.get("available") or view.meta.get("paused") or view.pending_writes_blocked:
+                        raise ExportDenied("Observation scope unavailable")
+                    selected={}
+                    for row in view.rows:
+                        token=row["id"]
+                        if token not in tokens:
+                            continue
+                        rid, physical = view.index.get(token), view.ap_index.get(token)
+                        owner, stamp = row.get("controller"), row.get("observed_at")
+                        profile=profiles.get(owner)
+                        if (not rid or not physical or type(stamp) is not int or
+                                profile is None or roles.get(profile.host,"wlc") != "wlc" or
+                                row.get("freshness") != "observed"):
+                            raise ExportDenied("Observation scope unavailable")
+                        selected[token]=(rid,physical,owner,stamp,profile)
+                    if set(tokens)!=set(selected):
+                        raise ExportDenied("Observation scope unavailable")
+                    return selected
+
+        scope = (tokens,fields["start"],fields["end"],fields["encrypt"],fields["mask_addresses"])
+        if preview:
+            self._offline_receipt=None
+            cutoff,salt=int(view.clock()),token_bytes(32)
+        else:
+            receipt=self._offline_receipt
+            if not receipt or receipt[0]!=owner_binding or receipt[1]!=fields["receipt"]:
+                raise OfflinePreviewChanged("Missing offline preview")
+            self._offline_receipt=None
+            _,_,deadline,saved_scope,cutoff,salt,expected,expected_size=receipt
+            if monotonic()>=deadline or saved_scope!=scope:
+                raise OfflinePreviewChanged("Offline preview no longer matches")
+
+        selection=proof()
+        owners,bindings={},{}
+        for rid,physical,owner,stamp,_profile in selection.values():
+            witness=view.store.offline_raw_radio_rows((rid,),stamp,stamp+1,limit=1)
+            if (len(witness)!=1 or witness[0].get("controller")!=owner or
+                    _physical_ap(witness[0])!=physical or witness[0].get("complete") is not True or
+                    type(witness[0].get("epoch")) is not str or not witness[0]["epoch"]):
+                raise ExportDenied("Radio identity not verified")
+            owners[rid]=owner
+            bindings[rid]=(physical,witness[0]["epoch"])
+        identity=[(token,*selection[token][:4],selection[token][4].host,bindings[selection[token][0]])
+                  for token in tokens]
+        def project():
+            manifest,sections=project_radio_package(view.store,owners,fields["start"],fields["end"],
+                                                  cutoff=cutoff,bindings=bindings,salt=salt)
+            evidence=sha256(dumps((id(view),identity,manifest,sections),sort_keys=True,
+                ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")).digest()
+            return manifest,sections,evidence
+        manifest,sections,evidence=project()
+        if proof()!=selection:
+            raise ExportDenied("Observation scope changed during export")
+        authorize()
+        if preview:
+            package_size=measure_package(manifest,sections,encrypt=scope[3],mask_addresses=scope[4])
+            if proof()!=selection:
+                raise ExportDenied("Observation scope changed during preview")
+            receipt_id=token_hex(24)
+            self._offline_receipt=(owner_binding,receipt_id,monotonic()+90,scope,cutoff,salt,evidence,package_size)
+            radio=sections["radio"]
+            return {"receipt":receipt_id,"requested_start":manifest["requested_start"],
+                    "requested_end":manifest["requested_end"],"actual_start":manifest["actual_start"],
+                    "wlc_count":len({row["wlc_id"] for row in radio}),
+                    "ap_count":len({row["ap_id"] for row in radio}),
+                    "actual_end":manifest["actual_end"],"cutoff":manifest["cutoff"],
+                    "items":{name:{**item,"count":len(sections.get(name,()))} for name,item in manifest["items"].items()},
+                    "encrypted":scope[3],"masked":scope[4],"package_bytes":package_size}
+        if evidence!=expected or monotonic()>=deadline:
+            raise OfflinePreviewChanged("Offline observations changed after preview")
+        data=encode_package(manifest,sections,password=fields["password"],encrypt=scope[3],mask_addresses=scope[4])
+        _,_,rechecked=project()
+        if len(data)!=expected_size or rechecked!=expected or proof()!=selection or monotonic()>=deadline:
+            raise OfflinePreviewChanged("Offline scope changed before download")
+        return data
+
+    def policy_file_restore(self, body, *, preview, restore_owner, authorize_restore):
+        if not restore_owner or authorize_restore is None:
+            raise ExportDenied("local restore session required")
+        def check_ready():
+            authorize_restore()
+            if self.devices.closed or self.devices.handoff_pending or self._service_state() not in ("missing", "stopped"):
+                raise RestorePreviewError("settings_restore_owner_changed")
+        prior = None
+        def runtime():
+            return (self.devices.collection_policy, self.devices.interval,
+                    self.devices.profiles.collection_preference_rows(), self.devices.monitor.collection_runtime_snapshot())
+        def sync_collection(cpol):
+            nonlocal prior
+            prior = runtime()
+            self.devices.collection_policy = cpol
+            self.devices.interval = cpol.business_interval
+            self.devices.profiles.set_poll_interval(cpol.business_interval)
+            self.devices.profiles.set_quiet_collection(cpol.differentiated)
+            self.devices.monitor.configure_collection_policy(cpol)
+        def verify_collection(cpol):
+            return runtime() == (cpol, cpol.business_interval, (cpol.business_interval, int(cpol.differentiated)),
+                                 (cpol, cpol.business_interval, cpol.differentiated))
+        def rollback_collection():
+            if prior is None:
+                return True  # No live writes before the snapshot succeeds.
+            policy, interval, profile, monitor = prior
+            self.devices.collection_policy, self.devices.interval = policy, interval
+            failed = False
+            for restore, value in ((self.devices.profiles.restore_collection_preference_rows, profile),
+                                   (self.devices.monitor.restore_collection_runtime, monitor)):
+                try:
+                    restore(value)
+                except (OSError, ValueError, RuntimeError, SqliteError) as error:
+                    record_suppressed_exception("desktop_collection_rollback", error)
+                    failed = True
+            return not failed and runtime() == prior
+        with self.devices.lock:
+            result = self.v15.policy_restore_request(
+                body, preview=preview, scope=("desktop", restore_owner),
+                actor="desktop-user", check_ready=check_ready, sync_collection=sync_collection,
+                verify_collection=verify_collection, rollback_collection=rollback_collection,
+                on_applied=lambda result:self.record("desktop_backup_restored", "device_policy"),
+            )
+        return result
+
+    def _handle_v15(self, path, request, *, restore_owner=None, authorize_restore=None):
         import json as _json
         from urllib.parse import parse_qs
 
@@ -1226,7 +1388,7 @@ class DesktopOperations:
         if route == "/api/v15/areas" and body is None:
             return 200, {"ok": True, "assignments": self.v15.area_store.list_assignments()}
         if route == "/api/v15/areas/assign" and body is not None:
-            saved = self.v15.area_store.set_assignment(
+            saved = self.v15.assign_area(
                 physical_ap_id=str(body.get("physical_ap_id") or ""),
                 site=str(body.get("site") or "default"),
                 building=str(body.get("building") or ""),
@@ -1239,7 +1401,7 @@ class DesktopOperations:
             )
             return 200, {"ok": True, "assignment": saved}
         if route == "/api/v15/areas/remove" and body is not None:
-            removed = self.v15.area_store.remove_assignment(str(body.get("physical_ap_id") or ""))
+            removed = self.v15.remove_area(str(body.get("physical_ap_id") or ""))
             return 200, {"ok": True, "removed": removed}
         if route == "/api/v15/areas/import-preview" and body is not None:
             return 200, {"ok": True, "preview": self.v15.preview_area_import(body, known_aps=self._known_aps_map())}
@@ -1273,27 +1435,13 @@ class DesktopOperations:
             except Exception:
                 meta = {}
             return 200, self.v15.export_policy_bundle(wlc_metadata=meta)
-        if route == "/api/v15/backup/policy-preview" and body is not None:
-            raw_json = str(body.get("raw") or "").encode("utf-8")
-            mode = str(body.get("mode") or "merge")
-            sel = body.get("selected_sections")
-            return 200, self.v15.preview_policy_bundle(raw_json, mode=mode, selected_sections=sel)
-        if route == "/api/v15/backup/policy-apply" and body is not None:
-            raw_json = str(body.get("raw") or "").encode("utf-8")
-            mode = str(body.get("mode") or "merge")
-            sel = body.get("selected_sections")
-            res = self.v15.apply_policy_bundle(raw_json, mode=mode, selected_sections=sel, actor="desktop-user")
-            if "collection_policy" in (res.get("applied") or ()):
-                cpol = self.v15.collection_policy()
-                with self.devices.lock:
-                    self.devices.collection_policy = cpol
-                    self.devices.interval = cpol.business_interval
-                    self.devices.profiles.set_poll_interval(cpol.business_interval)
-                    self.devices.profiles.set_quiet_collection(cpol.differentiated)
-                    if hasattr(self.devices.monitor, "configure_collection_policy"):
-                        self.devices.monitor.configure_collection_policy(cpol)
-            self.record("desktop_backup_restored", "device_policy")
-            return 200, res
+        if route in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply"):
+            if path.query:
+                raise ValueError("restore does not accept query parameters")
+            return 200, self.policy_file_restore(
+                body, preview=route.endswith("preview"), restore_owner=restore_owner,
+                authorize_restore=authorize_restore,
+            )
         if route == "/api/v15/self-diagnostics" and body is None:
             return 200, self.v15.self_diag.snapshot()
         if route == "/api/v15/hang/incidents" and body is None:

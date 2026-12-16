@@ -601,6 +601,10 @@ class Profiles:
         with self._lock, self._database() as db:
             display_settings.replace_wlc_sites(db, names, revision)
 
+    def set_wlc_site_row(self, slot, host, name, revision):
+        with self._lock, self._database() as db:
+            return display_settings.change_wlc_site_row(db,slot,host,name,revision)
+
     def display_preferences(self):
         if not (self.root / "devices.sqlite3").exists():
             return {}
@@ -634,6 +638,31 @@ class Profiles:
         with self._lock, self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             return claim(db, "desktop")
+
+    def collection_preference_rows(self):
+        """Snapshot the explicit values, not the defaults for absent rows."""
+        with self._lock:
+            if not (self.root / "devices.sqlite3").exists():
+                return None, None
+            with self._database() as db:
+                def value(table, column):
+                    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        return None
+                    row = db.execute(f"SELECT {column} FROM {table} WHERE id=1").fetchone()
+                    return row[0] if row else None
+                return value("desktop_settings","interval"), value("desktop_quiet_collection","enabled")
+
+    def restore_collection_preference_rows(self, values):
+        """Restore only the two compatibility profile rows in one local transaction."""
+        with self._lock, self._database() as db:
+            for (table,column,value) in (("desktop_settings","interval",values[0]),
+                                         ("desktop_quiet_collection","enabled",values[1])):
+                if value is None:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        db.execute(f"DELETE FROM {table} WHERE id=1")
+                else:
+                    db.execute(f"INSERT INTO {table}(id,{column}) VALUES(1,?) "
+                               f"ON CONFLICT(id) DO UPDATE SET {column}=excluded.{column}", (value,))
 
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():

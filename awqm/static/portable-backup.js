@@ -7,7 +7,7 @@ window.AwqmPortableBackup = (() => {
   const maxDepth = 32;
   const invalid = () => new Error("Invalid settings backup");
 
-  function readSyntax(text) {
+  function readSyntax(text, realNumbers=false) {
     const document = JSON.parse(text);
     // JSON.parse accepts repeated object members. Check the already validated
     // syntax separately without losing escaped spellings of property names.
@@ -26,7 +26,8 @@ window.AwqmPortableBackup = (() => {
         if (!members || members.has(key)) throw invalid();
         members.add(key);
       } else if (token[0] !== '"') {
-        if (!/^-?\d+$/.test(token) || !Number.isSafeInteger(Number(token))) throw invalid();
+        if (realNumbers ? !Number.isFinite(Number(token)) || (Number.isInteger(Number(token))&&!Number.isSafeInteger(Number(token))) :
+            !/^-?\d+$/.test(token) || !Number.isSafeInteger(Number(token))) throw invalid();
       }
       previous = token;
     }
@@ -45,49 +46,53 @@ window.AwqmPortableBackup = (() => {
     }
   }
 
-  async function readWlcMetadataFile(file, kind) {
-    if (!Number.isSafeInteger(file?.size) || file.size < 1 || file.size > maxBytes) throw invalid();
+  function typedWlcMetadata(doc,kind) {
     const key = {links:"wlc",groups:"displayGroups",sites:"siteNames"}[kind];
     if (!["links","groups","sites"].includes(kind)) throw invalid();
     const ref = value=>typeof value==="string"&&/^wlc-[a-f0-9]{64}$/.test(value);
     const label = text=>typeof text==="string"&&text===text.trim()&&
       /^[A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ][A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ _-]{0,47}$/.test(text)&&
       !privateWords.test(text.toLowerCase().replace(/[ _-]/g,""));
-    try{
+    if(!exact(doc,["version",key])||doc.version!==1)throw invalid();
+    const rows=doc[key];
+    if(kind==="groups"){
+      const seen=new Set();
+      if(!Array.isArray(rows)||rows.length>100)throw invalid();
+      for(const row of rows){
+        if(!exact(row,["name","type","members"])||!label(row.name)||
+           !["ha","cluster"].includes(row.type)||!Array.isArray(row.members)||row.members.length<2||
+           row.members.length>200)throw invalid();
+        const roles=[];
+        for(const member of row.members){
+          if(!exact(member,["ref","role"])||!ref(member.ref)||seen.has(member.ref)
+             ||typeof member.role!=="string")throw invalid();
+          seen.add(member.ref);roles.push(member.role);
+        }
+        if(seen.size>200||(row.type==="ha"?roles.sort().join(",")!=="Active,Standby":
+           roles.some(role=>role!=="")))throw invalid();
+      }
+    }else{
+      if(!object(rows))throw invalid();
+      const items=Object.entries(rows);
+      if(items.length>200||items.some(([id,value])=>!ref(id)||(kind==="sites"?!label(value):
+         !exact(value,["wanSlowLink"])||typeof value.wanSlowLink!=="boolean")))throw invalid();
+    }
+    return doc;
+  }
+
+  async function readWlcMetadataFile(file, kind) {
+    if (!Number.isSafeInteger(file?.size) || file.size < 1 || file.size > maxBytes) throw invalid();
+    try {
       const bytes=await file.arrayBuffer();
       if(bytes.byteLength!==file.size)throw invalid();
       const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
-      const doc=readSyntax(text);
-      if(!exact(doc,["version",key])||doc.version!==1)throw invalid();
-      const rows=doc[key];
-      if(kind==="groups"){
-        const seen=new Set();
-        if(!Array.isArray(rows)||rows.length>100)throw invalid();
-        for(const row of rows){
-          if(!exact(row,["name","type","members"])||!label(row.name)||
-             !["ha","cluster"].includes(row.type)||!Array.isArray(row.members)||row.members.length<2||
-             row.members.length>200)throw invalid();
-          const roles=[];
-          for(const member of row.members){
-            if(!exact(member,["ref","role"])||!ref(member.ref)||seen.has(member.ref)
-               ||typeof member.role!=="string")throw invalid();
-            seen.add(member.ref);roles.push(member.role);
-          }
-          if(seen.size>200||(row.type==="ha"?roles.sort().join(",")!=="Active,Standby":
-             roles.some(role=>role!=="")))throw invalid();
-        }
-      }else{
-        if(!object(rows))throw invalid();
-        const items=Object.entries(rows);
-        if(items.length>200||items.some(([id,value])=>!ref(id)||(kind==="sites"?!label(value):
-           !exact(value,["wanSlowLink"])||typeof value.wanSlowLink!=="boolean")))throw invalid();
-      }
-      return text; // Only exact validated bytes may reach the Desktop host.
-    }catch{throw invalid();}
+      typedWlcMetadata(readSyntax(text),kind);
+      return text;
+    } catch {throw invalid();}
   }
 
-  async function readAliasFile(file) {
-    const doc = await readFile(file);
+  async function readAliasFile(file) {return typedAliases(await readFile(file));}
+  function typedAliases(doc) {
     if (!exact(doc, ["version", "aliases"]) || doc.version !== 1 || !object(doc.aliases)) throw invalid();
     const items = Object.entries(doc.aliases);
     const label = /^[A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ][A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ _-]{0,59}$/;
@@ -100,7 +105,9 @@ window.AwqmPortableBackup = (() => {
 
   async function readApPinBackup(file) {
     if(file?.size>4096)throw invalid();
-    const doc=await readFile(file);
+    return typedApPins(await readFile(file));
+  }
+  function typedApPins(doc) {
     if(!exact(doc,["version","apPins"])||doc.version!==1||!Array.isArray(doc.apPins)||
        doc.apPins.length>20||new Set(doc.apPins).size!==doc.apPins.length||
        !doc.apPins.every(ref=>typeof ref==="string"&&/^[a-f0-9]{64}$/.test(ref)))throw invalid();
@@ -297,5 +304,166 @@ window.AwqmPortableBackup = (() => {
     return JSON.stringify({version: 1, settings: validate(settings)});
   }
 
-  return Object.freeze({readFile, readWlcMetadataFile, readAliasFile, readApPinBackup, readWlcPinBackup, exportWlcPins, previewWlcPins, readNoteBackup, exportNoteBackup, previewNoteBackup, preview, encode});
+  const bundleKind = "awqm_settings_bundle", policyKind = "awqm_device_policy_bundle";
+  const bundleBytes = 9 * 1024 * 1024, policyBytes = 8 * 1024 * 1024;
+  const bundleScopes = Object.freeze({
+    display:"browser", aliases:"local-or-account", notes:"browser", apPins:"account",
+    wlcPins:"view-session", wlcMetadata:"verified-desktop", policy:"administrator",
+  });
+  const collectionFields = new Set(["version","business_start_hour","business_end_hour","business_interval",
+    "offhours_interval","differentiated","holidays","cadence_profile"]);
+  const rfFields = new Set(["version","util_watch","util_danger","interf_watch","interf_danger","noise_watch","noise_danger",
+    "zone_watch_pct","zone_danger_pct","zone_combined_watch_pct","ap_min_valid_pct","zone_min_valid_pct","sustained_min_samples",
+    "sustained_min_seconds","long_sustained_seconds","repeated_episodes_threshold"]);
+  const areaFields = new Set(["physical_ap_id","site","building","floor","zone","ap_name","source"]);
+  function projectPolicySections(value, legacy=false) {
+    if(!object(value))throw invalid();
+    const allowed=new Set(["collection_policy","rf_policy","areas"]);
+    if(!legacy&&Object.keys(value).some(k=>!allowed.has(k)))throw invalid();
+    const result={};
+    for(const key of ["collection_policy","rf_policy"]){
+      if(!Object.hasOwn(value,key))continue;
+      const fields=key==="collection_policy"?collectionFields:rfFields, source=value[key];
+      if(!object(source)||!legacy&&Object.keys(source).some(k=>!fields.has(k)))throw invalid();
+      const patch={};
+      for(const [name,data] of Object.entries(source)){
+        if(!fields.has(name))continue; // Never admit history or previous actors to the unified file.
+        if(name==="holidays"){
+          if(!Array.isArray(data)||data.length>3660||data.some(day=>typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)))throw invalid();
+          patch[name]=[...data];
+        }else if(name==="differentiated"){
+          if(typeof data!=="boolean")throw invalid();
+          patch[name]=data;
+        }else if(name==="cadence_profile"){
+          if(!["safe","standard"].includes(data))throw invalid();
+          patch[name]=data;
+        }else{
+          if(typeof data!=="number"||!Number.isFinite(data))throw invalid();
+          patch[name]=data;
+        }
+      }
+      if(Object.keys(patch).length)result[key]=patch;
+    }
+    if(Object.hasOwn(value,"areas")){
+      if(!Array.isArray(value.areas)||value.areas.length>20000)throw invalid();
+      const seen=new Set();
+      result.areas=value.areas.map(row=>{
+        if(!object(row)||Object.keys(row).some(key=>!areaFields.has(key))||
+           !Object.hasOwn(row,"physical_ap_id")||typeof row.physical_ap_id!=="string"||
+           !/^[A-Za-z0-9_.:-]{1,160}$/.test(row.physical_ap_id)||seen.has(row.physical_ap_id)||
+           Object.entries(row).some(([key,value])=>typeof value!=="string"||value.length>160||
+              /[\u0000-\u001f\u007f]/.test(value)||(key==="source"&&!["manual","excel_import"].includes(value))))throw invalid();
+        seen.add(row.physical_ap_id);
+        return Object.fromEntries(Object.entries(row));
+      });
+    }
+    return result;
+  }
+  function policyBundleFromLegacy(value){
+    if(value?.kind!==policyKind||value?.version!==1)throw invalid();
+    return {sections:projectPolicySections(value.sections,true)};
+  }
+  function typeBundleSection(section,payload) {
+    if(section==="display"){
+      if(!exact(payload,["settings"]))throw invalid();
+      const settings=validate(payload.settings);
+      return {payload:{settings},count:Object.keys(settings).length};
+    }
+    if(section==="notes"){
+      if(!object(payload)||Object.keys(payload).some(key=>!noteKinds.has(key)))throw invalid();
+      const rows=Object.entries(payload).map(([key,value])=>{
+        if(value?.kind!==key)throw invalid();
+        return [key,{version:1,kind:key,notes:Object.fromEntries(typedNotes(value))}];
+      });
+      return {payload:Object.fromEntries(rows),count:rows.reduce((n,[,x])=>n+Object.keys(x.notes).length,0)};
+    }
+    if(section==="aliases"){
+      const rows=typedAliases(payload);
+      return {payload:{version:1,aliases:Object.fromEntries(rows)},count:rows.length};
+    }
+    if(section==="apPins"){
+      const pins=typedApPins(payload);
+      return {payload:pins,count:pins.apPins.length};
+    }
+    if(section==="wlcPins"){
+      const pins=typedWlcPins(payload);
+      return {payload:{version:1,wlcPins:pins},count:pins.length};
+    }
+    if(section==="wlcMetadata"){
+      if(!object(payload)||Object.keys(payload).some(key=>!["sites","groups","links"].includes(key)))throw invalid();
+      const copy={};
+      let count=0;
+      for(const [key,value] of Object.entries(payload)){
+        copy[key]=typedWlcMetadata(value,key);
+        const rows=value[{sites:"siteNames",groups:"displayGroups",links:"wlc"}[key]];
+        count+=Object.keys(rows).length;
+      }
+      return {payload:copy,count};
+    }
+    if(section==="policy"){
+      if(!exact(payload,["sections"]))throw invalid();
+      const values=projectPolicySections(payload.sections);
+      return {payload:{sections:values},count:Number(Boolean(values.collection_policy))+Number(Boolean(values.rf_policy))+(values.areas?.length||0)};
+    }
+    throw invalid();
+  }
+  function bundleHeader(createdAt,appVersion){
+    if(!Number.isSafeInteger(createdAt)||createdAt<0||createdAt>=253402300800||
+       typeof appVersion!=="string"||!/^(?:[0-9]+\.[0-9]+\.[0-9]+(?:[+-][A-Za-z0-9.-]{1,28})?|unknown)$/.test(appVersion))throw invalid();
+    return {kind:bundleKind,version:1,createdAt,appVersion};
+  }
+  const exclusionReasons = new Set(["excluded","insufficient_permission","unsupported","unavailable"]);
+  function encodeBundle(data,{createdAt,appVersion,exclusions={}}){
+    if(!object(data)||!object(exclusions))throw invalid();
+    const header=bundleHeader(createdAt,appVersion), entries={}, excluded={};
+    for(const [key,value] of Object.entries(data)){
+      if(!Object.hasOwn(bundleScopes,key))throw invalid();
+      entries[key]={version:1,scope:bundleScopes[key],...typeBundleSection(key,value)};
+    }
+    for(const [key,value] of Object.entries(exclusions)){
+      if(!Object.hasOwn(bundleScopes,key)||Object.hasOwn(entries,key)||!exclusionReasons.has(value))throw invalid();
+      excluded[key]=value;
+    }
+    const out=JSON.stringify({...header,sections:entries,excluded});
+    if(new TextEncoder().encode(out).byteLength>bundleBytes)throw invalid();
+    return out;
+  }
+  async function fileCategoryHint(file){
+    // For navigation advice only, never for trusting/decoding a file.
+    // Read just the canonical opening fields; full validators stay unchanged.
+    const head=new Uint8Array(await file.slice(0,192).arrayBuffer());
+    const magic=[65,87,81,77,68,65,84,65,0]; // AWQMDATA followed by NUL.
+    if(head.length>=magic.length&&magic.every((byte,index)=>head[index]===byte))return "analysis";
+    const text=new TextDecoder().decode(head);
+    if(/^\s*\{\s*"kind"\s*:\s*"(?:awqm_settings_bundle|awqm_device_policy_bundle)"\s*[,}]/.test(text)||
+       /^\s*\{\s*"version"\s*:\s*1\s*,\s*"(?:settings|wlcPins)"\s*:/.test(text))return "settings";
+    return "";
+  }
+  async function readBundle(file){
+    if(!Number.isSafeInteger(file?.size)||file.size<1||file.size>bundleBytes)throw invalid();
+    try{
+      const bytes=await file.arrayBuffer();
+      if(bytes.byteLength!==file.size)throw invalid();
+      const doc=readSyntax(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),true);
+      if(!exact(doc,["kind","version","createdAt","appVersion","sections","excluded"])||doc.kind!==bundleKind||
+         doc.version!==1||!object(doc.sections)||!object(doc.excluded))throw invalid();
+      const payloads={};
+      for(const [key,entry] of Object.entries(doc.sections)){
+        if(!Object.hasOwn(bundleScopes,key)||!exact(entry,["version","scope","count","payload"])||
+           entry.version!==1||entry.scope!==bundleScopes[key]||!Number.isSafeInteger(entry.count)||
+           typeBundleSection(key,entry.payload).count!==entry.count)throw invalid();
+        payloads[key]=entry.payload;
+      }
+      return JSON.parse(encodeBundle(payloads,{createdAt:doc.createdAt,appVersion:doc.appVersion,exclusions:doc.excluded}));
+    }catch{throw invalid();}
+  }
+  function policyUpload(doc,selected){
+    if(!Array.isArray(selected)||!selected.includes("policy")||!doc?.sections?.policy)return null;
+    const {payload}=typeBundleSection("policy",doc.sections.policy.payload);
+    const out=JSON.stringify({kind:policyKind,version:1,exported_at:doc.createdAt,sections:payload.sections});
+    if(new TextEncoder().encode(out).byteLength>policyBytes)throw invalid();
+    return out;
+  }
+
+  return Object.freeze({readFile, readWlcMetadataFile, readAliasFile, readApPinBackup, readWlcPinBackup, exportWlcPins, previewWlcPins, readNoteBackup, exportNoteBackup, previewNoteBackup, preview, encode, encodeBundle, readBundle, fileCategoryHint, policyUpload, policyBundleFromLegacy});
 })();

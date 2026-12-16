@@ -1236,6 +1236,11 @@ class DeviceWeb:
                     raise CollectionBusy(reason="handoff_pending")
                 self.profiles.set_wlc_sites(data["group_names"], data["revision"])
                 return {"ok": True}
+            if action == "set_wlc_site_row" and set(data) == {"action", "id", "host", "group_name", "revision"}:
+                if self.handoff_pending:
+                    raise CollectionBusy(reason="handoff_pending")
+                return {"ok":True,**self.profiles.set_wlc_site_row(
+                    data["id"],data["host"],data["group_name"],data["revision"])}
             if action == "backup_observation_columns" and set(data) == {"action"}:
                 return self.profiles.backup_observation_columns()
             if action == "restore_observation_columns" and set(data) == {"action", "columns", "revision"}:

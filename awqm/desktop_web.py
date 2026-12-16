@@ -3,10 +3,12 @@ import errno
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 import hmac
+import hashlib
 import secrets
 from . import desktop_clients
 import json
 from pathlib import Path
+from threading import BoundedSemaphore
 import sqlite3
 from time import monotonic
 
@@ -23,6 +25,16 @@ from .incidents import ReviewConflict
 from .manual_jobs import ReservationRejected
 from .user_interests import InterestRejected
 from .portable_settings_backup import MAX_BACKUP_BYTES
+from .policy_restore_transport import POLICY_PREVIEW, POLICY_UPLOAD_ROUTES, UPLOAD_SLOTS, PolicyBodyTooLarge, read_upload
+from .offline_analysis_http import OFFLINE_ROUTES, OfflineViews, TransportError
+from .offline_analysis_package import PackageError
+from .offline_analysis_workspace import WorkspaceChanged
+from .restore_preview_receipts import RestorePreviewError
+from .control_ledger import ControlLockBusy, ControlRestoreBlocked
+
+_OFFLINE_CREATE = "/api/desktop/offline-observations"
+_OFFLINE_PREVIEW = _OFFLINE_CREATE + "/preview"
+_OFFLINE_CREATE_SLOTS = BoundedSemaphore(1)
 
 _WLC_METADATA_BACKUP_PATH = "/api/desktop/wlc-metadata-backup"
 _WLC_METADATA_BODY_BYTES = 2 * MAX_BACKUP_BYTES + 1024
@@ -35,6 +47,7 @@ _ROUTES = {
     "/devices.css": ("devices.css", "text/css"),
     "/observation-filters.js": ("observation-filters.js", "text/javascript"),
     "/devices.js": ("devices.js", "text/javascript"),
+    "/offline-analysis.js": ("offline-analysis.js", "text/javascript"),
     "/local-capture.js": ("local-capture.js", "text/javascript"),
     "/capture-editor.js": ("capture-editor.js", "text/javascript"),
     "/cli-structure.js": ("cli-structure.js", "text/javascript"),
@@ -148,13 +161,112 @@ class DesktopHandler(BaseHTTPRequestHandler):
         capture_route = self.path == "/api/desktop/local-capture"
         analysis_route = self.path == "/api/desktop/analysis"
         backup_route = self.path == _WLC_METADATA_BACKUP_PATH
-        if not clients_route and not analysis_route and not capture_route and not backup_route and self.path != "/api/desktop/devices":
+        policy_file = self.path in POLICY_UPLOAD_ROUTES
+        offline_create = self.path in (_OFFLINE_CREATE, _OFFLINE_PREVIEW)
+        offline_route = self.path in OFFLINE_ROUTES
+        if not offline_route and not offline_create and not clients_route and not analysis_route and not capture_route and not backup_route and not policy_file and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
                 or self.headers.get_all("X-AWQM-Settings") != [supplied] or not supplied.isascii()
                 or not hmac.compare_digest(supplied, self.server.settings_token)):
             return self._deny_settings_post()
+        if offline_create:
+            server, owner = self.server, self.server.client_owner
+            def authorize_offline():
+                if not owner or server.client_owner != owner or not hmac.compare_digest(supplied, server.settings_token):
+                    raise ExportDenied("Local session changed")
+            if not _OFFLINE_CREATE_SLOTS.acquire(blocking=False):
+                return self._json(503, {"error":"offline_create_busy"})
+            try:
+                from .desktop_operations import OfflinePreviewChanged
+                from .offline_analysis_http import _unique_keys
+                lengths = self.headers.get_all("Content-Length", [])
+                if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
+                        or len(lengths[0])>4 or not 1<=int(lengths[0])<=4096
+                        or self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Encoding")
+                        or self.headers.get_all("Content-Type")!=["application/json"]):
+                    raise ValueError
+                self.connection.settimeout(3)
+                raw=self.rfile.read(int(lengths[0]))
+                if len(raw)!=int(lengths[0]):
+                    raise ValueError
+                fields=json.loads(raw,object_pairs_hook=_unique_keys)
+                authorize_offline()
+                preview=self.path==_OFFLINE_PREVIEW
+                value=server.devices.operations.offline_radio_file(
+                    fields,authorize=authorize_offline,owner_binding=(owner,hashlib.sha256(supplied.encode("ascii")).digest()),preview=preview)
+                if preview:
+                    return self._json(200,value)
+                return self._send(200,"application/octet-stream",value,filename="AWQM-observations.awqmdata")
+            except OfflinePreviewChanged:
+                return self._json(409, {"error":"offline_preview_changed"})
+            except ExportDenied:
+                return self._json(403, {"error":"offline_scope_unverified"})
+            except (ValueError, RecursionError):
+                return self._json(400, {"error":"offline_invalid_file_selection"})
+            except (RuntimeError, OSError, sqlite3.Error):
+                return self._json(503, {"error":"offline_create_unavailable"})
+            finally:
+                _OFFLINE_CREATE_SLOTS.release()
+        if offline_route:
+            def read_offline(size):
+                remaining = size
+                deadline = monotonic() + 15
+                result = bytearray()
+                while remaining:
+                    left = deadline - monotonic()
+                    if left <= 0:
+                        raise TimeoutError
+                    self.connection.settimeout(min(5, left))
+                    chunk = self.rfile.read1(min(remaining, 65536))
+                    if not chunk:
+                        raise ValueError
+                    result.extend(chunk)
+                    remaining -= len(chunk)
+                return bytes(result)
+            try:
+                result = self.server.offline_views.dispatch(
+                    self.path.rsplit("/", 1)[1], self.headers, read_offline)
+                if isinstance(result, tuple):
+                    mime, filename, body = result
+                    return self._send(200, mime, body, filename=filename)
+                return self._json(200, result)
+            except TransportError as exc:
+                return self._json(exc.status, {"error": exc.code})
+            except WorkspaceChanged:
+                return self._json(409, {"error": "offline_view_changed"})
+            except PackageError as exc:
+                return self._json(400, {"error": "offline_invalid_package", "reason": str(exc)})
+            except (ValueError, OSError, RecursionError):
+                return self._json(400, {"error": "offline_invalid_request"})
+        if policy_file:
+            server, owner = self.server, self.server.client_owner
+            def authorize_restore():
+                if not owner or owner != server.client_owner or not hmac.compare_digest(supplied, server.settings_token):
+                    raise ExportDenied("local session changed")
+            if not UPLOAD_SLOTS.acquire(blocking=False):
+                return self._json(503, {"error":"policy_file_upload_busy"})
+            try:
+                authorize_restore()
+                self.connection.settimeout(5)
+                body = read_upload(self.headers, self.rfile)
+                return self._json(200, server.devices.operations.policy_file_restore(
+                    body, preview=self.path == POLICY_PREVIEW, restore_owner=owner,
+                    authorize_restore=authorize_restore,
+                ))
+            except PolicyBodyTooLarge:
+                return self._json(413, {"error":"policy_file_too_large"})
+            except ExportDenied:
+                return self._json(403, {"error":"access_denied"})
+            except (ControlRestoreBlocked, ControlLockBusy, RestorePreviewError) as exc:
+                return self._json(409, {"error": str(exc) if isinstance(exc, RestorePreviewError) else "settings_restore_control_busy"})
+            except (ValueError, TypeError, RecursionError):
+                return self._json(400, {"error":"invalid_policy_file"})
+            except (OSError, RuntimeError, sqlite3.Error):
+                return self._json(503, {"error":"policy_file_restore_unavailable"})
+            finally:
+                UPLOAD_SLOTS.release()
         try:
             lengths = self.headers.get_all("Content-Length", [])
             if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()
@@ -186,7 +298,16 @@ class DesktopHandler(BaseHTTPRequestHandler):
                     return self._json(403, {"error": "access_denied"})
                 return self._json(200, value)
             if analysis_route:
-                status, data = self.server.devices.operations.dispatch(request)
+                operations = self.server.devices.operations
+                source = request.get("source") if isinstance(request, dict) else None
+                if source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply"):
+                    server, owner = self.server, self.server.client_owner
+                    def authorize_restore():
+                        if not owner or owner != server.client_owner or not hmac.compare_digest(supplied, server.settings_token):
+                            raise ExportDenied("local session changed")
+                    status, data = operations.dispatch(request, restore_owner=owner, authorize_restore=authorize_restore)
+                else:
+                    status, data = operations.dispatch(request)
                 if isinstance(data, tuple):
                     mime, filename, content = data
                     return self._send(status, mime, content, filename=filename)
@@ -211,6 +332,10 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(409, {"error": str(error)})
         except ReviewConflict:
             return self._json(409, {"error": "evidence_revision_changed"})
+        except (ControlRestoreBlocked, ControlLockBusy):
+            return self._json(409, {"error": "settings_restore_control_busy"})
+        except RestorePreviewError as error:
+            return self._json(409, {"error": str(error)})
         except ValueError as error:
             if clients_route:
                 return self._json(400, {"error": "단말 검색 형식과 대상을 확인하세요."})
@@ -261,6 +386,7 @@ def desktop_server(
             raise
         server = bind(0)
     with server:
+        server.offline_views = OfflineViews()
         server.settings_token = settings_token
         server.devices = devices
         owner = server.client_owner = secrets.token_hex(16)
@@ -268,6 +394,7 @@ def desktop_server(
             yield server
         finally:
             server.client_owner = None
+            server.offline_views.close_all()
             diagnostics = getattr(getattr(devices, "operations", None), "diagnostics", None)
             clear = getattr(diagnostics, "clear_client_tables", None)
             if clear:

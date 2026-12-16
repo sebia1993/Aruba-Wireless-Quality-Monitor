@@ -696,6 +696,14 @@ class DeviceMonitor:
                 self._interval = policy.business_interval
                 self._quiet_collection = policy.differentiated
 
+    def collection_runtime_snapshot(self):
+        with self._lock:
+            return self._collection_policy, self._interval, self._quiet_collection
+
+    def restore_collection_runtime(self, snapshot):
+        with self._lock:
+            self._collection_policy, self._interval, self._quiet_collection = snapshot
+
     def _collection_factor(self, enabled=None):
         policy = self._collection_policy
         active_flag = (policy.differentiated if policy is not None else self._quiet_collection) if enabled is None else enabled

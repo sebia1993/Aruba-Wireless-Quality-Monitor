@@ -193,6 +193,7 @@ function invalidate(){
   clearPrivateClients();
   if(expired)return;
   expired=true;
+  window.AwqmResetOfflineCreate?.();
   resetOperatorReturnScope();
   closeOperatorTour(false);
   $("operator-shortcut-help")?.close();
@@ -814,6 +815,9 @@ function openHistory(r,serviceController=""){
   const obsText=unified?.radioObservationText?unified.radioObservationText(r):(r.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가");
   const attText=unified?.radioAttestationText?unified.radioAttestationText(r):(r.quality==="local_operator_attested"?"현장 검증 평가":"현장 미검증");
   d.append(el("p",(r.controller || "WLC 미확인")+" · "+kst(r.observed_at)+" KST · 관측: "+obsText+" · 검증: "+attText),measures);
+  if(desktopHost&&r.freshness==="observed"&&window.AwqmOfflineCreateEntry){
+    const entry=window.AwqmOfflineCreateEntry(r);if(entry)d.append(entry);
+  }
   if(r.observation_attention){
     const oaText=unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status;
     d.append(diagnosticNote("radio-detail",oaText+" · 현장 미검증 · 장애 판정 아님",
@@ -9463,6 +9467,461 @@ function hangAdvancedDetails(canEdit){
   return wrap;
 }
 
+function unifiedSettingsBundlePanel(canPolicy){
+  const api=window.AwqmPortableBackup, policyPost=window.AwqmV15Panels?.postPolicyFile;
+  if(!api?.readBundle||!viewPrefsKey||detailRoute)return null;
+  const tableStore=desktopHost?window.awqmDisplayPreferences:dom.serviceColumnBackup;
+  const tableTitles={"obs-wlc":"WLC","obs-ap":"AP","obs-radios":"Radio","obs-ssids":"SSID·BSSID","obs-client":"단말"};
+  const tableSnapshot=async()=>{
+    const snap=await tableStore.backupColumns();
+    if(!snap?.columns||typeof snap.columns!=="object"||
+       (desktopHost?!/^[a-f0-9]{64}$/.test(snap.revision||""):!snap.revision||typeof snap.revision!=="object"))
+      throw Error("column proof unavailable");
+    return snap;
+  };
+  const metadataNames={sites:"지점·건물 표시명",groups:"표시 그룹",links:"저속망 설정"};
+  const canMetadata=Boolean(desktopHost&&unified.wlcMetadataBackup&&api.readWlcMetadataFile);
+  const metadataCall=async payload=>{
+    const result=await unified.wlcMetadataBackup(payload);
+    if(!result.ok)throw Error("WLC metadata not confirmed");
+    return result.json();
+  };
+  const canPin=Boolean(desktopHost||sessionView);
+  const canNote=Boolean(apNoteKey&&wlcNoteKey&&navigator.locks?.request);
+  const panel=el("section",null,"panel");
+  panel.id="operator-unified-settings-bundle";
+  const categories={display:"화면 설정",aliases:"AP 위치 별칭",notes:"장비 메모",apPins:"AP 핀",
+    wlcPins:"WLC 핀",wlcMetadata:"WLC 메타데이터",policy:"장비·운영 정책"};
+  const epoch=sessionGeneration;
+  const active=()=>panel.isConnected&&!expired&&!document.body.dataset.sessionPending&&epoch===sessionGeneration;
+  const localPrefs=()=>localStorage.getItem(viewPrefsKey);
+  const readLocalObject=key=>{
+    const text=localStorage.getItem(key);
+    if(text!==null&&text.length>12000)throw Error("unsupported store");
+    return {text, value:text===null?{}:JSON.parse(text)};
+  };
+  const noteKeys={ap:apNoteKey,wlc:wlcNoteKey};
+  const refsFor=async kind=>{
+    const data=await request("/api/settings/note-identities?kind="+kind);
+    if(data?.kind!==kind||!Array.isArray(data.refs))throw Error("invalid note references");
+    return data.refs;
+  };
+  const wlcBindings=async()=>{
+    const data=await request("/api/settings/note-identities?kind=wlc-pins");
+    if(data?.kind!=="wlc-pins"||!Array.isArray(data.bindings))throw Error("invalid pin scope");
+    return data.bindings;
+  };
+  const pinPath="/api/settings/ap-pin-backup", aliasPath="/api/settings/ap-alias-backup";
+  async function postScopedFile(path,selection,revision,restoreMode){
+    const body=new URLSearchParams({selection});
+    if(restoreMode)body.set("mode",restoreMode);
+    if(!desktopHost){
+      const csrf=document.querySelector("input[name=csrf]")?.value;
+      if(!csrf)throw Error("invalid session");
+      body.set("csrf",csrf);
+    }
+    if(revision)body.set("revision",revision);
+    const r=await hostFetch(path,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body});
+    if(!r.ok)throw Error(r.status===409?"stale":"pin backup error");
+    return r.json();
+  }
+  const postPins=(selection,revision)=>postScopedFile(pinPath,selection,revision);
+  const postAliases=(selection,revision,restoreMode)=>postScopedFile(aliasPath,selection,revision,restoreMode);
+  const presetKey=viewPrefsKey.replace("awqm_ui_prefs_v1-","awqm_filter_presets_v1-");
+  const stock=()=>{
+    const prefs=readViewPreferences(), display={};
+    for(const key of ["theme","font","density","shortcuts","highContrast","drawerWidth"])
+      if(Object.hasOwn(prefs,key))display[key]=prefs[key];
+    const settings=Object.keys(display).length?{display}:{};
+    for(const key of ["referenceThresholds","overviewLayout"])if(Object.hasOwn(prefs,key))settings[key]=prefs[key];
+    const presets=readLocal(presetKey);
+    if(presets)settings.presets=JSON.parse(presets);
+    return {settings};
+  };
+  const info=el("p","메모는 기본 제외입니다. 장비 이름과 메모에 사내 정보가 있다면 백업 파일을 외부에 공유하지 마세요.","obs-note");
+  const includeNotes=el("input");includeNotes.type="checkbox";includeNotes.disabled=!canNote;
+  const noteLabel=el("label","브라우저 메모도 포함 ");noteLabel.append(includeNotes);
+  const save=unified.button("통합 백업 다운로드",null), status=el("p");
+  status.setAttribute("role","status");
+  const exportScope=el("p","","obs-note");
+  const exportPreview=()=>{
+    exportScope.textContent="포함: 화면 설정"+(canPolicy?"·장비 운영 정책":"")+(includeNotes.checked?"·메모":"")+
+      (canPin?"·AP 위치 별칭·AP 핀·WLC 핀":"")+(tableStore?"·관측 표":"")+(canMetadata?"·확인된 WLC 메타데이터":" / WLC 메타데이터는 Desktop 전용")+
+      (canPolicy?"":" / 관리자 권한 필요: 장비 운영 정책");
+  };
+  includeNotes.onchange=exportPreview;exportPreview();
+  save.onclick=async()=>{
+    if(!active())return;
+    save.disabled=true;
+    const include=canNote&&includeNotes.checked;
+    const data={}, exclusions={};
+    let url;
+    try{
+      data.display=stock();
+      if(tableStore){
+        const snapshot=await tableSnapshot();
+        if(!active()||includeNotes.checked!==include)return;
+        if(Object.keys(snapshot.columns).length)data.display.settings.columns=snapshot.columns;
+      }
+      if(!include)exclusions.notes=canNote?"excluded":"unsupported";
+      if(include){
+        data.notes={};
+        for(const kind of ["ap","wlc"]){
+          const refs=await refsFor(kind);
+          if(!active()||includeNotes.checked!==include)return;
+          data.notes[kind]=JSON.parse(api.exportNoteBackup(kind,readLocalObject(noteKeys[kind]).value,refs));
+        }
+      }
+      if(canPin){
+        try{
+          const response=await hostFetch(aliasPath,{cache:"no-store"});
+          if(!response.ok)throw Error("alias export unavailable");
+          const aliases=await api.readAliasFile(await response.blob());
+          data.aliases={version:1,aliases:Object.fromEntries(aliases)};
+        }catch{exclusions.aliases="unavailable";}
+        if(!active()||includeNotes.checked!==include)return;
+        try{
+          const pins=await hostFetch(pinPath,{cache:"no-store"});
+          if(!pins.ok)throw Error("pin export unavailable");
+          data.apPins=await api.readApPinBackup(await pins.blob());
+        }catch{exclusions.apPins="unavailable";}
+        if(!active()||includeNotes.checked!==include)return;
+        try{data.wlcPins=JSON.parse(api.exportWlcPins(Object.fromEntries(wlcListPinRefs),await wlcBindings()));}
+        catch{exclusions.wlcPins="unavailable";}
+        if(!active()||includeNotes.checked!==include)return;
+      }else{for(const key of ["aliases","apPins","wlcPins"])exclusions[key]="insufficient_permission";}
+      if(canMetadata){
+        const valid={};
+        for(const kind of Object.keys(metadataNames)){
+          try{
+            const result=await metadataCall({action:"export",kind});
+            const raw=await api.readWlcMetadataFile(new Blob([result.file],{type:"application/json"}),kind);
+            valid[kind]=JSON.parse(raw);
+          }catch{/* A missing verified export is never projected from general policy. */}
+          if(!active()||includeNotes.checked!==include)return;
+        }
+        if(Object.keys(valid).length)data.wlcMetadata=valid;else exclusions.wlcMetadata="unavailable";
+      }else exclusions.wlcMetadata="unsupported";
+      if(canPolicy){
+        const existing=await request("/api/v15/backup/policy-export");
+        if(!active()||includeNotes.checked!==include)return;
+        data.policy=api.policyBundleFromLegacy(existing);
+      }else exclusions.policy="insufficient_permission";
+      const rawVersion=$("awqm-runtime-version")?.textContent.trim().replace(/^AWQM\s+/,"")||"";
+      const appVersion=/^[0-9]+\.[0-9]+\.[0-9]+(?:[+-][A-Za-z0-9.-]{1,28})?$/.test(rawVersion)?rawVersion:"unknown";
+      const body=api.encodeBundle(data,{createdAt:Math.floor(Date.now()/1000),appVersion,exclusions});
+      url=URL.createObjectURL(new Blob([body],{type:"application/json"}));
+      const link=el("a");link.href=url;link.download="AWQM-settings-bundle.json";link.hidden=true;
+      panel.append(link);link.click();link.remove();
+      status.textContent="현재 지원 범위의 통합 백업을 만들었습니다.";
+    }catch{if(active())status.textContent="통합 백업을 만들지 못했습니다. 현재 설정과 권한을 확인하세요.";}
+    finally{if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);save.disabled=false;}
+  };
+  const picker=el("input");picker.type="file";picker.accept=".json,application/json";
+  const label=el("label","통합 설정 파일 ");label.append(picker);
+  const mode=el("select");mode.append(new Option("없는 항목만 추가","merge"),new Option("선택한 값 덮어쓰기","replace"));
+  const modeLabel=el("label","복원 방식 ");modeLabel.append(mode);
+  const checklist=el("div"), preview=unified.button("선택한 설정 미리보기",null), apply=unified.button("미리 본 설정 복원",null);
+  const controls=new Map(), aliasControls=new Map();
+  const tableChoice=el("select"), tableLabel=el("label","복원할 관측 표 ");
+  tableLabel.append(tableChoice);tableLabel.hidden=true;
+  const metadataChoice=el("select"), metadataLabel=el("label","복원할 WLC 메타데이터 ");
+  metadataLabel.append(metadataChoice);metadataLabel.hidden=true;
+  let revision=0, parsed=null, offer=null, busy=false;
+  function revoke(){
+    revision++;offer=null;apply.disabled=true;preview.disabled=busy||!parsed;
+  }
+  mode.onchange=tableChoice.onchange=metadataChoice.onchange=revoke;
+  const supported=key=>key==="display"||key==="notes"&&canNote||key==="policy"&&canPolicy&&Boolean(policyPost)||canPin&&["aliases","apPins","wlcPins"].includes(key);
+  picker.onchange=async()=>{
+    parsed=null;checklist.replaceChildren();controls.clear();aliasControls.clear();
+    tableChoice.replaceChildren(new Option("변경하지 않음",""));tableLabel.hidden=true;
+    metadataChoice.replaceChildren(new Option("변경하지 않음",""));metadataLabel.hidden=true;revoke();
+    const file=picker.files?.[0], mark=revision;
+    if(!file||!active())return;
+    try{
+      const type=await api.fileCategoryHint(file);
+      if(!active()||mark!==revision)return;
+      if(type==="analysis"){
+        status.textContent="수집 데이터 분석 파일입니다. 데이터 관리의 ‘수집 데이터 불러오기’를 사용하세요. 설정은 바뀌지 않았습니다.";
+        return;
+      }
+      const doc=await api.readBundle(file);
+      if(!active()||mark!==revision)return;
+      parsed=doc;
+      for(const [key,title] of Object.entries(categories)){
+        const entry=doc.sections[key], check=el("input"), item=el("label",title+" ");
+        check.type="checkbox";check.disabled=!entry||!supported(key);
+        check.checked=Boolean(entry&&supported(key)&&!["notes","aliases","apPins","wlcPins"].includes(key));
+        if(entry&&supported(key))controls.set(key,check);
+        check.onchange=()=>{
+          if(key==="aliases") for(const [box] of aliasControls.values()) box.disabled=!check.checked;
+          revoke();
+        };
+        const scopeLabel=entry?(supported(key)?entry.count+"개":"기존 개별 복원 사용"):
+          ({insufficient_permission:"파일 생성 시 권한 부족",excluded:"파일에서 제외",unsupported:"파일 생성 환경에서 미지원",
+            unavailable:"파일 생성 시 확인 불가"})[doc.excluded[key]]||"파일에 없음";
+        item.prepend(check);item.append(" · "+(key==="wlcMetadata"&&entry&&canMetadata?"아래에서 복원할 항목 선택":scopeLabel));
+        const row=el("div");
+        row.append(item);checklist.append(row);
+        if(key==="aliases"&&entry&&supported(key)){
+          const choices=el("fieldset");
+          choices.append(el("legend","복원할 AP 위치 별칭 선택 (최대 10개)"));
+          for(const [ref,name] of Object.entries(entry.payload.aliases)){
+            const option=el("input"), optionLabel=el("label",name+" ");
+            option.type="checkbox";option.disabled=true;
+            optionLabel.prepend(option);const line=el("div");line.append(optionLabel);choices.append(line);
+            aliasControls.set(ref,[option,name]);option.onchange=revoke;
+          }
+          row.append(choices);
+        }
+      }
+      const columns=doc.sections.display?.payload.settings.columns;
+      if(columns&&tableStore){
+        for(const name of Object.keys(columns))if(Object.hasOwn(tableTitles,name))tableChoice.append(new Option(tableTitles[name],name));
+        tableLabel.hidden=tableChoice.options.length<2;
+      }
+      const metadata=doc.sections.wlcMetadata?.payload;
+      if(metadata&&canMetadata){
+        for(const kind of Object.keys(metadataNames))
+          if(Object.hasOwn(metadata,kind))metadataChoice.append(new Option(metadataNames[kind],kind));
+        metadataLabel.hidden=metadataChoice.options.length<2;
+      }
+      revoke();status.textContent="복원할 항목을 선택해 미리보세요. 관측 표는 선택한 한 개만 바뀝니다.";
+    }catch{if(active()&&mark===revision)status.textContent="지원되는 통합 설정 파일이 아닙니다.";}
+  };
+  const current=(mark)=>active()&&revision===mark;
+  preview.onclick=async()=>{
+    if(!active()||busy||!parsed)return;
+    revoke();
+    const mark=revision, chosen=[...controls].filter(([,box])=>box.checked).map(([key])=>key), method=mode.value;
+    if(!chosen.length&&!tableChoice.value&&!metadataChoice.value){status.textContent="선택한 복원 항목이 없습니다.";return;}
+    busy=true;preview.disabled=true;
+    try{
+      const plan={mark,method,notes:[]}, messages=[];
+      if(tableChoice.value&&tableStore){
+        const key=tableChoice.value, columns=parsed.sections.display.payload.settings.columns;
+        if(!Object.hasOwn(columns,key))throw Error("no column selection");
+        const snapshot=await tableSnapshot();
+        if(!current(mark))return;
+        const proposed=api.preview({columns:snapshot.columns},
+          {version:1,settings:{columns:{[key]:columns[key]}}},method);
+        if(proposed.changes.some(row=>row.section==="columns"&&row.field===key&&row.action!=="remove")){
+          const write=desktopHost?{...snapshot.columns,[key]:proposed.settings.columns[key]}:{[key]:proposed.settings.columns[key]};
+          plan.columns={key,write,revision:snapshot.revision};
+          messages.push(tableTitles[key]+" 관측 표 1개 변경");
+        }else messages.push(tableTitles[key]+" 관측 표: 변경 없음");
+      }
+      if(chosen.includes("display")){
+        const snapshot=localPrefs(), presets=readLocal(presetKey), themeStamp=displayChanges.get("theme")||0;
+        const {columns:_columns,...settings}=parsed.sections.display.payload.settings;
+        const read=stock().settings;
+        const proposed=api.preview(read,{version:1,settings},method);
+        // Do not delete settings that weren't included in this combined file.
+        proposed.changes=proposed.changes.filter(row=>row.action!=="remove");
+        plan.display={snapshot,presets,themeStamp,proposed};
+        messages.push("화면 변경 "+proposed.changes.length+"건");
+      }
+      if(chosen.includes("notes")){
+        for(const [kind,doc] of Object.entries(parsed.sections.notes.payload)){
+          const refs=await refsFor(kind);
+          if(!current(mark))return;
+          const key=noteKeys[kind], snapshot=readLocalObject(key);
+          const notes=api.previewNoteBackup(kind,snapshot.value,doc,refs,method);
+          plan.notes.push({kind,key,doc,snapshot,notes});
+          messages.push((kind==="ap"?"AP":"WLC")+" 메모 "+notes.changed.length+"건 · 미확인 "+notes.unavailable+"건");
+        }
+      }
+      if(chosen.includes("aliases")){
+        const picked=[...aliasControls].filter(([, [checkbox]])=>checkbox.checked).map(([ref,[,name]])=>[ref,name]);
+        if(!picked.length||picked.length>10){
+          status.textContent="복원할 AP 별칭을 1개 이상, 최대 10개까지 직접 선택하세요.";return;
+        }
+        const selection=JSON.stringify({version:1,aliases:Object.fromEntries(picked)});
+        const found=await postAliases(selection,null,method);
+        if(!current(mark))return;
+        if(!Number.isInteger(found.changes)||!Number.isInteger(found.unavailable)||
+           !/^[a-f0-9]{64}$/.test(found.revision||""))throw Error("invalid alias preview");
+        if(found.changes)plan.aliases={selection,revision:found.revision};
+        messages.push("AP 별칭 변경 "+found.changes+"건 · 미확인 "+found.unavailable+"건");
+      }
+      if(chosen.includes("apPins")){
+        const selection=JSON.stringify(parsed.sections.apPins.payload);
+        const found=await postPins(selection);
+        if(!current(mark))return;
+        if(!Number.isInteger(found.additions)||!Number.isInteger(found.unavailable)||
+           !/^[a-f0-9]{64}$/.test(found.revision||""))throw Error("invalid pin preview");
+        if(found.additions)plan.apPins={selection,revision:found.revision};
+        messages.push("AP 핀 추가 "+found.additions+"건 · 미확인 "+found.unavailable+"건");
+      }
+      if(chosen.includes("wlcPins")){
+        const doc=parsed.sections.wlcPins.payload, saved=[...wlcListPins];
+        const proof=await wlcBindings();
+        if(!current(mark))return;
+        const next=api.previewWlcPins(doc,saved,proof);
+        if(next.additions.length)plan.wlcPins={doc,saved,next};
+        messages.push("현재 화면 WLC 핀 추가 "+next.additions.length+"건 · 미확인 "+next.unavailable+"건");
+      }
+      if(metadataChoice.value&&canMetadata){
+        const kind=metadataChoice.value, doc=parsed.sections.wlcMetadata.payload;
+        if(!Object.hasOwn(metadataNames,kind)||!Object.hasOwn(doc,kind))throw Error("invalid metadata choice");
+        const requestBody={kind,file:JSON.stringify(doc[kind]),mode:method};
+        const found=await metadataCall({action:"preview",...requestBody});
+        if(!current(mark))return;
+        const count=kind==="sites"?found.changes?.length:kind==="links"?found.enabled+found.disabled:found.changed;
+        if(!Number.isInteger(count)||!Number.isInteger(found.unavailable)||
+           !/^[0-9a-f]{144}$/.test(found.receipt||""))throw Error("invalid metadata proof");
+        if(count>0)plan.metadata={...requestBody,receipt:found.receipt};
+        messages.push(metadataNames[kind]+" 변경 "+count+"건 · 미확인 "+found.unavailable+"건");
+      }
+      if(chosen.includes("policy")){
+        const raw=new TextEncoder().encode(api.policyUpload(parsed,chosen));
+        const found=await policyPost("/api/v15/backup/policy-preview",{raw,mode:method,selected_sections:null});
+        if(!current(mark))return;
+        if(found.preview_token)plan.policy={raw,mode:method,selected_sections:found.confirmed_sections,preview_token:found.preview_token};
+        messages.push("운영 정책 추가 "+(found.counts?.add||0)+" · 변경 "+(found.counts?.update||0)+" · 충돌 "+(found.counts?.conflict||0));
+      }
+      if(!current(mark))return;
+      const actionable=plan.policy||plan.metadata||plan.columns||plan.aliases||plan.apPins||plan.wlcPins||plan.display?.proposed.changes.length||plan.notes.some(item=>item.notes.changed.length);
+      offer=actionable?plan:null;apply.disabled=!offer;
+      status.textContent=messages.join(" / ")||"변경할 설정이 없습니다.";
+    }catch{if(current(mark))status.textContent="현재 설정과 권한을 다시 확인한 뒤 미리보세요.";}
+    finally{busy=false;preview.disabled=!parsed;}
+  };
+  apply.onclick=async()=>{
+    const plan=offer;
+    if(!plan||busy||!current(plan.mark))return;
+    busy=true;apply.disabled=preview.disabled=true;
+    picker.disabled=mode.disabled=tableChoice.disabled=metadataChoice.disabled=true;
+    for(const checkbox of controls.values())checkbox.disabled=true;
+    for(const [checkbox] of aliasControls.values())checkbox.disabled=true;
+    const outcomes=[];
+    const displayUnchanged=d=>localPrefs()===d.snapshot&&readLocal(presetKey)===d.presets&&
+      (displayChanges.get("theme")||0)===d.themeStamp;
+    try{
+      if(!desktopHost&&!await checkSession())throw Error("session unavailable");
+      if(!current(plan.mark))return;
+      if(plan.display&&!displayUnchanged(plan.display))throw Error("display changed");
+      if(plan.policy){
+        const result=await policyPost("/api/v15/backup/policy-apply",plan.policy);
+        if(!current(plan.mark))return;
+        outcomes.push(result.ok?"운영 정책 확인 완료":"운영 정책: "+(
+          result.outcome==="rollback_verified"?"실패 후 복구됨":
+          result.outcome==="rollback_unverified"?"복구 확인 필요":"미적용"));
+        const sectionLabels={collection_policy:"수집 정책",rf_policy:"무선 품질 기준",areas:"AP 구역 배정"};
+        const restoreLabels={applied:"적용됨",rolled_back:"복구됨",rollback_unverified:"복구 확인 필요",
+          failed:"실패",not_attempted:"미적용",kept:"유지",not_selected:"선택 제외"};
+        for(const [key,item] of Object.entries(result.sections||{})){
+          const label=sectionLabels[key],detail=restoreLabels[item?.status];
+          if(label&&detail)outcomes.push(label+": "+detail);
+        }
+      }
+      if(plan.display?.proposed.changes.length){
+        if(!displayUnchanged(plan.display))outcomes.push("화면 설정: 최신 선택 유지, 다시 미리보기 필요");
+        else{
+          const write=JSON.parse(plan.display.snapshot||"{}");
+          let themeChanged=false;
+          const settings=plan.display.proposed.settings;
+          for(const change of plan.display.proposed.changes){
+            if(change.section==="presets"){localStorage.setItem(presetKey,JSON.stringify(settings.presets));continue;}
+            const key=change.section==="display"?change.field:change.section;
+            write[key]=change.section==="display"?settings.display[key]:settings[key];
+            if(key==="theme")themeChanged=true;
+          }
+          localStorage.setItem(viewPrefsKey,JSON.stringify(write));
+          uiViewPrefs=unified.operatorViewPrefs(write);
+          if(themeChanged){
+            displayChanges.set("theme",(displayChanges.get("theme")||0)+1);
+            applyTheme(uiViewPrefs.theme);
+          }
+          applyFontScale(uiViewPrefs.font);applyRowDensity(uiViewPrefs.density);
+          applyOperatorContrast(uiViewPrefs.highContrast);resizeDrawer(uiViewPrefs.drawerWidth??420);
+          outcomes.push("화면 설정 적용");
+        }
+      }
+      for(const item of plan.notes){
+        if(!item.notes.changed.length)continue;
+        const refs=await refsFor(item.kind);
+        if(!current(plan.mark))return;
+        await withOperatorNoteLock(item.key,()=>{
+          if(!current(plan.mark))return;
+          const stored=readLocalObject(item.key);
+          const next=api.previewNoteBackup(item.kind,stored.value,item.doc,refs,plan.method);
+          if(stored.text!==item.snapshot.text||JSON.stringify(next.changed)!==JSON.stringify(item.notes.changed)||
+              next.unavailable!==item.notes.unavailable){outcomes.push("메모: 범위 변경으로 미적용");return;}
+          localStorage.setItem(item.key,JSON.stringify(next.settings));
+          if(item.kind==="ap")apNotes=next.settings;else wlcNotes=next.settings;
+          document.querySelectorAll("[data-operator-ap-note]").forEach(applyOperatorApNoteBadge);
+          outcomes.push("이 브라우저에 메모 "+next.changed.length+"개 저장");
+        });
+      }
+      if(plan.metadata){
+        try{
+          const saved=await metadataCall({action:"apply",...plan.metadata});
+          if(!current(plan.mark))return;
+          if(!Number.isInteger(saved.changed))throw Error("metadata save unverified");
+          outcomes.push(metadataNames[plan.metadata.kind]+" "+saved.changed+"개 적용"+
+            (saved.audit_recorded===false?" · 운영 기록 미저장":""));
+        }catch{if(!current(plan.mark))return;outcomes.push("WLC 메타데이터: 미적용 또는 미확인 · 다시 미리보기 필요");}
+      }
+      if(plan.columns){
+        let saved=false;
+        try{
+          const result=await tableStore.restoreColumns(plan.columns.write,plan.columns.revision);
+          if(result?.ok!==true)throw Error("column restore unverified");
+          saved=result.changed===true;
+          if(!current(plan.mark))return;
+          if(desktopHost){
+            const fresh=await tableStore.read();
+            if(!current(plan.mark))return;
+            dom.setColumnStore(fresh.columns||{},columns=>tableStore.save({columns}));
+          }
+          outcomes.push(tableTitles[plan.columns.key]+(saved?" 관측 표 저장":" 관측 표 변경 없음"));
+        }catch{if(!current(plan.mark))return;outcomes.push(saved?"관측 표는 저장됨 · 화면에서 다시 불러오기 필요":"관측 표: 설정이 바뀌었거나 저장 미확인 · 다시 미리보기 필요");}
+      }
+      if(plan.aliases){
+        try{
+          const result=await postAliases(plan.aliases.selection,plan.aliases.revision,plan.method);
+          if(!current(plan.mark))return;
+          if(!Number.isInteger(result.changed)||!Number.isInteger(result.unavailable))throw Error("invalid alias result");
+          outcomes.push("AP 별칭 "+result.changed+"개 적용");
+        }catch{if(!current(plan.mark))return;outcomes.push("AP 별칭: 적용 미확인, 다시 미리보기 필요");}
+      }
+      if(plan.apPins){
+        try{
+          const pins=await postPins(plan.apPins.selection,plan.apPins.revision);
+          if(!current(plan.mark))return;
+          if(!Number.isInteger(pins.changed)||!Number.isInteger(pins.unavailable))throw Error("invalid pin response");
+          outcomes.push("AP 핀 "+pins.changed+"개 추가");
+          void loadOperatorPins(true);
+        }catch{if(!current(plan.mark))return;outcomes.push("AP 핀: 추가 미확인, 다시 미리보기 필요");}
+      }
+      if(plan.wlcPins){
+        try{
+          const proof=await wlcBindings();
+          if(!current(plan.mark))return;
+          const saved=[...wlcListPins], next=api.previewWlcPins(plan.wlcPins.doc,saved,proof);
+          if(JSON.stringify(saved)!==JSON.stringify(plan.wlcPins.saved)||
+             JSON.stringify(next)!==JSON.stringify(plan.wlcPins.next))throw Error("stale");
+          for(const {slot,ref} of next.additions){wlcListPins.add(slot);wlcListPinRefs.set(slot,ref);}
+          outcomes.push("현재 화면에만 WLC 핀 "+next.additions.length+"개 추가");
+        }catch{if(!current(plan.mark))return;outcomes.push("WLC 핀: 미적용, 다시 미리보기 필요");}
+      }
+      if(current(plan.mark))status.textContent=outcomes.join(" / ")||"변경할 설정이 없습니다.";
+    }catch{if(current(plan.mark))status.textContent=[...outcomes,"나머지는 적용을 확인하지 못했습니다. 다시 미리보세요."].join(" / ");}
+    finally{
+      busy=false;picker.disabled=mode.disabled=tableChoice.disabled=metadataChoice.disabled=false;
+      for(const checkbox of controls.values())checkbox.disabled=false;
+      for(const [checkbox] of aliasControls.values())checkbox.disabled=!controls.get("aliases")?.checked;
+      if(current(plan.mark))revoke();
+    }
+  };
+  revoke();
+  panel.append(el("h3","통합 설정 백업·복원"),info,exportScope,noteLabel,save,
+    label,modeLabel,checklist,tableLabel,metadataLabel,preview,apply,status);
+  return panel;
+}
+
 function buildUserSettingsLegacyHost(){
   const host=el("div");
   const backupPreview=settingsBackupPreviewPanel();
@@ -9534,6 +9993,12 @@ function showSettings(c){
   }
 
   if(tab==="data"){
+    if(desktopHost&&window.AwqmOfflineAnalysisEntry){
+      c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),
+        el("p","최근 관측 Radio 상세에서 대상을 추가한 뒤 여기에서 함께 내보냅니다. 한 Radio만 저장하려면 상세에서 바로 만들 수 있습니다.","obs-note"));
+    }
+    const bundle=unifiedSettingsBundlePanel(desktopHost||admin);
+    if(bundle)c.append(bundle);
     const userSettingsHost=buildUserSettingsLegacyHost();
     const obsHost=el("div");
     if(desktopHost){
@@ -10468,6 +10933,7 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   viewContext.clear();clearDetail();$("restore-target").hidden=true;
   if(closed){invalidate();return;}
   browserLink.reset();showBrowserLink();
+  window.AwqmResetOfflineCreate?.();
   overviewWlcCatalog=[];deviceWlcCatalog=[];registeredWlcCatalog=[];
   $("global-wlc").replaceChildren(new Option("전체 WLC",""));
   clearObservationContext();resetRfViewState();diagScope="";diagCache=null;diagStatusFilter="all";analysisTarget=null;sessionGeneration++;interestSyncSeq++;interestTargets.clear();knownServerUnloaded=0;
@@ -10982,7 +11448,7 @@ function diagnosticsInteracting(out){
     (out.contains(active)&&["INPUT","TEXTAREA","SELECT"].includes(active?.tagName))));
 }
 function automaticRefresh(committedPublication=false){
-  if(expired||document.hidden||(!committedPublication&&Date.now()-lastAutomatic<4000))return;
+  if(expired||document.hidden||document.body?.dataset?.offlineAnalysis||(!committedPublication&&Date.now()-lastAutomatic<4000))return;
   lastAutomatic=Date.now();
   if(selected?.kind==="client")openClient(selected.id);
   if(detailRoute){

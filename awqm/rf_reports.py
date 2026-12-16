@@ -162,6 +162,11 @@ def xlsx_report(report, *, label, coverage, show_radios, show_controllers=None, 
         report, label=label, coverage=coverage, show_radios=show_radios,
         show_controllers=show_controllers, extra_meta=extra_meta,
     )
+    return xlsx_sections(sections)
+
+
+def xlsx_sections(sections):
+    """Write trusted sheet names and value-only rows, with no formula cells."""
     book = ET.Element("workbook", {"xmlns": SHEET, "xmlns:r": DOCREL})
     sheets = ET.SubElement(book, "sheets")
     types = ET.Element("Types", xmlns=CONTENT)

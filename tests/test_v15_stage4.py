@@ -119,8 +119,9 @@ class Stage4Tests(unittest.TestCase):
                     "offhours_interval": 180,
                     "holidays": [],
                 })
+                svc.update_rf_policy({"util_watch": 55})
                 prev = svc.preview_policy_bundle(bundle_bytes, mode="merge", selected_sections=["collection_policy", "rf_policy"])
-                self.assertEqual(prev["counts"]["conflict"], 1)
+                self.assertEqual(prev["counts"]["conflict"], 2)
                 self.assertEqual(prev["counts"]["excluded"], 2)
 
                 # Trigger partial failure mid-apply -> collection_policy MUST roll back to 9..18!
@@ -138,6 +139,7 @@ class Stage4Tests(unittest.TestCase):
                 rolled_back = svc.collection_policy()
                 self.assertEqual(rolled_back.business_start_hour, 9)
                 self.assertEqual(rolled_back.business_interval, 120)
+                self.assertEqual(svc.rf_policy().util_watch, 55)
 
                 # Clean apply succeeds
                 res = svc.apply_policy_bundle(

@@ -98,6 +98,21 @@ window.AwqmV15Panels = (() => {
     return await res.json();
   }
 
+  async function postPolicyFile(path, {raw, ...metadata}) {
+    const headers = {"Content-Type":"application/json", "X-AWQM-Restore":JSON.stringify(metadata)};
+    if (desktopHost) {
+      const token = desktopToken();
+      if (!token) throw new Error("desktop_token_missing");
+      headers["X-AWQM-Settings"] = token;
+    } else {
+      Object.assign(headers, sessionHeaders());
+      headers["X-AWQM-Restore-CSRF"] = document.querySelector("input[name=csrf]")?.value || "";
+    }
+    const res = await fetch(path, {method:"POST", headers, body:raw, credentials:"same-origin"});
+    if (!res.ok) throw new Error("policy_file_post_" + res.status);
+    return await res.json();
+  }
+
   async function v15Download(path, fallbackFilename) {
     let res;
     if (desktopHost) {
@@ -1524,40 +1539,127 @@ window.AwqmV15Panels = (() => {
     pActions.append(btn("장비·운영 정책 백업 다운로드", () => void v15Download("/api/v15/backup/policy-export", "AWQM-device-policy-backup.json")));
     const pFile = el("input"); pFile.type = "file"; pFile.accept = ".json";
     const pPreview = el("div");
-    pFile.addEventListener("change", async () => {
-      const f = pFile.files?.[0];
-      if (!f) return;
+    const pMode = el("select");
+    pMode.append(new Option("없는 항목만 추가", "merge"), new Option("선택한 값 덮어쓰기", "replace"));
+    const pModeLabel = el("label", "적용 방식 ");
+    pModeLabel.append(pMode);
+    let generation = 0, raw = "", confirmed = null, checks = new Map();
+    const pList = el("div"), pSummary = el("p", "", "obs-note");
+    pStatus.setAttribute("role", "status");
+    const labels = {add:"추가", update:"변경", conflict:"충돌 · 현재 값 유지", excluded:"선택 안 함",
+      unchanged:"같음", unsupported:"별도 WLC 설정 복원에서만 가능"};
+    function invalidate() {
+      generation++;
+      confirmed = null;
+      applyBtn.disabled = true;
+      pSummary.textContent = "선택한 항목과 적용 방식을 다시 미리보세요.";
+    }
+    const previewBtn = btn("복원 내용 미리보기", () => void previewPolicy(false));
+    const applyBtn = btn("미리 본 내용 적용", async () => {
+      if (!confirmed) return;
+      const approval = confirmed;
+      const revision = ++generation;
+      confirmed = null;
+      applyBtn.disabled = true;
+      pFile.disabled = pMode.disabled = previewBtn.disabled = true;
+      for (const cb of checks.values()) cb.disabled = true;
       try {
-        const raw = await f.text();
-        const prev = await v15Post("/api/v15/backup/policy-preview", { raw, mode: "merge" });
-        const list = el("ul");
-        const checks = new Map();
-        for (const item of prev.checklist || []) {
-          const li = el("li");
-          const cb = el("input"); cb.type = "checkbox"; cb.checked = item.selected;
-          checks.set(item.section, cb);
-          li.append(cb, document.createTextNode(` ${item.label} (${item.action})`));
-          list.append(li);
-        }
-        const applyBtn = btn("선택 항목 복원 확인", async () => {
-          const selected = [...checks.entries()].filter(([, cb]) => cb.checked).map(([sec]) => sec);
-          try {
-            const res = await v15Post("/api/v15/backup/policy-apply", { raw, mode: "replace", selected_sections: selected });
-            pStatus.textContent = `복원 완료: ${(res.applied || []).join(", ") || "변경 없음"}`;
-            pPreview.replaceChildren();
-          } catch {
-            pStatus.textContent = "정책 복원에 실패했습니다(변경사항 롤백됨).";
+        const result = await postPolicyFile("/api/v15/backup/policy-apply", approval);
+        if (revision === generation) {
+          const applied = result.applied || [];
+          const names = {collection_policy:"수집 관리 정책", rf_policy:"품질 판단 설정", areas:"AP 구역 배정"};
+          const outcomes = {applied:"적용됨", kept:"유지", failed:"실패", not_attempted:"미실행",
+            rolled_back:"복구됨", rollback_unverified:"복구 확인 필요"};
+          const checked = Object.entries(result.sections || {}).flatMap(([key,item]) =>
+            names[key] && outcomes[item.status] ? [names[key]+": "+outcomes[item.status]] : []);
+          if (result.ok !== true) {
+            pStatus.textContent = result.outcome === "rollback_verified" ? "복원에 실패했지만 이전 설정으로 돌아왔습니다." :
+              result.outcome === "rollback_unverified" ? "복원에 실패했습니다. 이전 설정 복구 여부를 확인해 주세요." :
+              "복원에 실패했습니다.";
+          } else {
+            pStatus.textContent = applied.length ? "복원 완료: " + applied.map(key => names[key] || key).join(", ") : "변경된 설정이 없습니다.";
           }
-        });
-        pPreview.replaceChildren(
-          el("p", `미리보기: 추가 ${prev.counts?.add || 0} · 변경 ${prev.counts?.update || 0} · 충돌 ${prev.counts?.conflict || 0} · 제외 ${prev.counts?.excluded || 0}`, "obs-note"),
-          list,
-          applyBtn
-        );
-      } catch {
-        pPreview.replaceChildren(el("p", "지원되는 정책 백업 파일이 아니거나 허용되지 않은 필드가 포함되어 있습니다.", "warn"));
+          if (checked.length) pSummary.textContent = checked.join(" · ");
+        }
+      } catch (error) {
+        if (revision === generation) pStatus.textContent = error.message === "policy_file_post_413" ?
+          "8 MiB를 넘는 정책 파일은 적용하지 않았습니다." :
+          "복원을 확인하지 못했습니다. 현재 설정을 확인한 뒤 다시 미리보세요.";
+      } finally {
+        pFile.disabled = pMode.disabled = previewBtn.disabled = false;
+        for (const cb of checks.values()) cb.disabled = cb.dataset.unsupported === "true";
       }
     });
+    applyBtn.disabled = true;
+    previewBtn.disabled = true;
+    async function previewPolicy(initial) {
+      if (!raw) return;
+      const revision = ++generation, mode = pMode.value;
+      const selected = initial ? null : [...checks].filter(([, cb]) => cb.checked).map(([section]) => section);
+      confirmed = null;
+      applyBtn.disabled = true;
+      pStatus.textContent = "선택한 설정과 현재 값을 비교하는 중입니다.";
+      try {
+        const prev = await postPolicyFile("/api/v15/backup/policy-preview", {raw, mode, selected_sections:selected});
+        if (revision !== generation || !pPreview.isConnected) return;
+        const next = new Map(), list = el("ul");
+        for (const item of prev.checklist || []) {
+          const li = el("li"), label = el("label"), cb = el("input");
+          cb.type = "checkbox";
+          cb.checked = item.selected === true;
+          cb.disabled = item.section === "wlc_metadata";
+          cb.dataset.unsupported = String(cb.disabled);
+          cb.onchange = invalidate;
+          next.set(item.section, cb);
+          label.append(cb, document.createTextNode(` ${item.label} (${labels[item.action] || "확인 필요"})`));
+          li.append(label);
+          list.append(li);
+        }
+        checks = next;
+        pList.replaceChildren(list);
+        const sections = prev.confirmed_sections;
+        if (typeof prev.preview_token === "string" && Array.isArray(sections) && sections.length) {
+          confirmed = {raw, mode, selected_sections: sections, preview_token: prev.preview_token};
+          applyBtn.disabled = false;
+        }
+        pSummary.textContent = `추가 ${prev.counts?.add || 0} · 변경 ${prev.counts?.update || 0} · 충돌 ${prev.counts?.conflict || 0} · 제외 ${prev.counts?.excluded || 0}`;
+        pStatus.textContent = confirmed ? "선택과 적용 방식을 확인한 뒤 적용하세요." : "선택한 복원 가능 항목이 없습니다.";
+      } catch (error) {
+        if (revision === generation) pStatus.textContent = error.message === "policy_file_post_413" ?
+          "8 MiB를 넘는 정책 파일은 미리볼 수 없습니다." :
+          "이 파일을 미리볼 수 없습니다. 파일 형식·전송 크기·접근 권한을 확인하세요.";
+      }
+    }
+    pFile.addEventListener("change", async () => {
+      invalidate();
+      const revision = generation, file = pFile.files?.[0];
+      raw = "";
+      pMode.disabled = false;
+      checks = new Map();
+      pList.replaceChildren();
+      previewBtn.disabled = true;
+      if (!file) return;
+      if (file.size > 8 * 1024 * 1024) {
+        pStatus.textContent = "파일이 정책 백업 읽기 한도(8 MiB)를 넘습니다.";
+        return;
+      }
+      pMode.disabled = true;
+      try {
+        const content = await file.arrayBuffer();
+        if (revision !== generation) return;
+        pMode.disabled = false;
+        raw = content.byteLength ? content : null;
+        previewBtn.disabled = !raw;
+        if (raw) await previewPolicy(true);
+      } catch {
+        if (revision === generation) {
+          pMode.disabled = false;
+          pStatus.textContent = "파일을 읽지 못했습니다.";
+        }
+      }
+    });
+    pMode.addEventListener("change", () => { invalidate(); if (raw && !checks.size) void previewPolicy(true); });
+    pPreview.append(pModeLabel, pSummary, pList, previewBtn, applyBtn);
     const pRestoreLbl = el("label", "정책 복원 파일 선택 "); pRestoreLbl.append(pFile);
     c2.append(pActions, pRestoreLbl, pStatus, pPreview);
 
@@ -1916,6 +2018,7 @@ window.AwqmV15Panels = (() => {
     v15Get,
     v15Post,
     v15Download,
+    postPolicyFile,
     maintenanceStatusBadge,
     freshnessBadge,
     scheduleSummaryWidget,

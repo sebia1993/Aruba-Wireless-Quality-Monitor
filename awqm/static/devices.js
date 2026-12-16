@@ -542,6 +542,12 @@ function renderTestResults() {
     const lastClose=close==="closed"?" · 직전 정상 종료":close==="unconfirmed"?" · 종료 미확인":"";
     for (const value of [deviceName(slot), identityStatus(slot), connection+occupancy+lastClose, observationText(slot)])
       row.append(el("td",value));
+    const editSite=el("button","지점·건물 표시명 편집");
+    editSite.type="button";
+    editSite.setAttribute("aria-label",deviceName(slot)+" 지점·건물 표시명 편집");
+    editSite.disabled=Boolean(busy||edited||snapshot.handoff_pending);
+    editSite.addEventListener("click",()=>siteEditor.chooseRow(slot.id,slot.profile.host));
+    row.firstElementChild.append(" ",editSite);
     rows.append(row);
   }
   let summary = slots.length ? "점검할 장비가 준비되었습니다." : "";
@@ -1424,7 +1430,7 @@ const siteEditor = (() => {
     chooser.value=selected;
     field.value=committed();
   }
-  async function load(message="", previous=selected) {
+  async function load(message="", previous=selected, focus=false) {
     if (working || !open() || !snapshot?.slots?.length) return;
     const epoch=++sequence, key=scopeKey;
     roster=key;working=true;controls();
@@ -1435,12 +1441,13 @@ const siteEditor = (() => {
       state=result;
       paint(previous);
       say(message,Boolean(message));
+
     } catch (error) {
       if (sequence!==epoch || key!==scopeKey || !open()) return;
       if (error.sessionClosed) discardSession();
       else {state=null;say(error.message);}
     } finally {
-      if (sequence===epoch) {working=false;controls();}
+      if (sequence===epoch) {working=false;controls();if(focus&&state)field.focus({preventScroll:true});}
     }
   }
   function sync() {
@@ -1455,16 +1462,17 @@ const siteEditor = (() => {
   }
   async function change(remove) {
     if ((remove ? clear : save).disabled || !state || !open()) return;
-    const names=Object.assign(Object.create(null),state.group_names);
-    if (remove) delete names[selected];
-    else names[selected]=field.value.trim();
+    const profile=snapshot.slots.find(slot=>slot.id===selected)?.profile;
+    if(!profile||roster!==scopeKey){say("등록 장비가 바뀌었습니다. 새로 불러오세요.");return;}
+    const name=remove?"":field.value.trim();
     const epoch=++sequence, key=scopeKey;
     working=saving=true;controls();say("저장 중입니다.");
     try {
-      await api({action:"set_wlc_sites",group_names:names,revision:state.revision});
+      const result=await api({action:"set_wlc_site_row",id:selected,host:profile.host,group_name:name,revision:state.revision});
       if (sequence!==epoch || key!==scopeKey || !open()) return;
-      working=saving=false;
-      await load(remove ? "지점·건물 표시명을 해제했습니다." : "지점·건물 표시명을 저장했습니다.");
+      state={group_names:result.group_names,revision:result.revision};
+      field.value=committed();
+      say(remove?"지점·건물 표시명을 해제했습니다.":"지점·건물 표시명을 저장했습니다.",true);
     } catch(error) {
       if (sequence!==epoch || key!==scopeKey || !open()) return;
       if (error.sessionClosed) discardSession();
@@ -1472,6 +1480,19 @@ const siteEditor = (() => {
     } finally {
       if (epoch===sequence) {working=saving=false;controls();}
     }
+  }
+  function chooseRow(id,host){
+    const row=snapshot?.slots.find(slot=>slot.id===id&&slot.profile?.host===host);
+    if(!row||busy||edited||snapshot.handoff_pending||working)return;
+    if(dirty()&&selected!==id&&!confirm("저장하지 않은 지점·건물 편집을 취소할까요?"))return;
+    $("group-panel").open=true;panel.open=true;
+    if(state&&roster===scopeKey){
+      if(selected!==id)paint(id);
+      controls();field.focus({preventScroll:true});
+    }else{
+      void load("",id,true);
+    }
+    panel.scrollIntoView({block:"nearest"});
   }
   chooser.addEventListener("change",()=>{
     if (dirty() && !confirm("저장하지 않은 지점·건물 편집을 취소할까요?")) chooser.value=selected;
@@ -1487,7 +1508,7 @@ const siteEditor = (() => {
   reload.addEventListener("click",()=>{if (!dirty() || confirm("저장하지 않은 지점·건물 편집을 취소할까요?")) load();});
   save.addEventListener("click",()=>change(false));
   clear.addEventListener("click",()=>change(true));
-  return {sync,reset,controls,isDirty:dirty,isSaving:()=>saving};
+  return {sync,reset,controls,chooseRow,isDirty:dirty,isSaving:()=>saving};
 })();
 
 

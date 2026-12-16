@@ -430,6 +430,29 @@ window.AwqmUnified = (() => {
     return fetch("/api/desktop/analysis", {method:"POST", cache:"no-store", signal:options.signal,
       headers:{"Content-Type":"application/json","X-AWQM-Settings":credential}, body:JSON.stringify(data)});
   }
+  function offlineResponse(action, {view,file,password,selection} = {}) {
+    if (!desktop || !credential || !["new","open","section","export","compare","compare-export","close"].includes(action))
+      return Promise.reject(Error("Windows AWQM에서 웹 화면을 다시 여세요."));
+    const headers={"X-AWQM-Settings":credential};
+    let body="";
+    if(view)headers["X-AWQM-Offline-View"]=view;
+    if(action==="open"){
+      headers["Content-Type"]="application/octet-stream";body=file;
+      if(password)headers["X-AWQM-Offline-Password"]=encodeURIComponent(password);
+    }else if(action==="section"||action==="export"||action==="compare"||action==="compare-export"){
+      headers["Content-Type"]="application/json";body=JSON.stringify(selection);
+    }
+    return fetch("/api/desktop/offline-analysis/"+action,{method:"POST", cache:"no-store",
+      headers,body,keepalive:action==="close",signal:AbortSignal.timeout(22000)});
+  }
+  function offlineCreateResponse(fields, signal, preview = false) {
+    if (!desktop || !credential) return Promise.reject(Error("Windows AWQM에서 웹 화면을 다시 여세요."));
+    return fetch("/api/desktop/offline-observations"+(preview?"/preview":""), {
+      method:"POST", cache:"no-store", signal,
+      headers:{"Content-Type":"application/json","X-AWQM-Settings":credential},
+      body:JSON.stringify(fields)
+    });
+  }
   function wlcMetadataBackup(payload) {
     if (!desktop || !credential) return Promise.reject(Error("unavailable"));
     return fetch("/api/desktop/wlc-metadata-backup", {
@@ -3320,7 +3343,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
+      desktop, localResponse, offlineResponse, offlineCreateResponse, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,

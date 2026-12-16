@@ -3,6 +3,8 @@
 import json
 import re
 
+from .policy_restore_transport import MAX_POLICY_FILE_BYTES
+
 MAX_BACKUP_BYTES = 64 * 1024
 _VERSION = 1
 _ERROR = "Invalid settings backup"
@@ -267,20 +269,23 @@ _POLICY_SECTIONS = frozenset({"collection_policy", "rf_policy", "areas", "wlc_me
 
 
 def _contains_forbidden_secret_key(obj) -> str | None:
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            kl = str(k).lower()
-            if kl in _FORBIDDEN_POLICY_KEYS:
-                return str(k)
-            hit = _contains_forbidden_secret_key(v)
-            if hit:
-                return hit
-    elif isinstance(obj, list):
-        for item in obj:
-            hit = _contains_forbidden_secret_key(item)
-            if hit:
-                return hit
-    return None
+    def check(value, level):
+        if level > 24:
+            raise ValueError("policy nesting exceeds limit")
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if str(key).lower() in _FORBIDDEN_POLICY_KEYS:
+                    return str(key)
+                hit = check(child, level + 1)
+                if hit:
+                    return hit
+        elif isinstance(value, list):
+            for child in value:
+                hit = check(child, level + 1)
+                if hit:
+                    return hit
+        return None
+    return check(obj, 0)
 
 
 def detect_backup_format(raw: bytes) -> dict:
@@ -365,18 +370,18 @@ def encode_device_policy_bundle(*, collection_policy=None, rf_policy=None, areas
         "sections": sections,
     }
     raw = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    if len(raw) > 8 * 1024 * 1024:
+    if len(raw) > MAX_POLICY_FILE_BYTES:
         raise ValueError("정책 백업 크기가 허용 한도를 초과합니다.")
     return raw
 
 
 def decode_device_policy_bundle(raw: bytes) -> dict:
     """Validate and decode a v1.5 '장비·운영 정책' bundle."""
-    if type(raw) is not bytes or not 0 < len(raw) <= 8 * 1024 * 1024:
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_POLICY_FILE_BYTES:
         raise ValueError(_ERROR)
 
     try:
-        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_reject_number)
     except (ValueError, UnicodeDecodeError, RecursionError):
         raise ValueError(_ERROR) from None
     if (type(doc) is not dict or doc.get("kind") != V15_POLICY_BUNDLE_KIND

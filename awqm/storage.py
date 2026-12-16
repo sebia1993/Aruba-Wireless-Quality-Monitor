@@ -897,6 +897,46 @@ class Store:
                         rows.append(row)
         return rows, False
 
+    def offline_raw_radio_rows(self, radio_ids, start, end, *, limit=2500):
+        """Read an explicit bounded raw cohort; never borrow aggregate or pending values."""
+        if (not isinstance(radio_ids, tuple) or not 1 <= len(radio_ids) <= 20 or
+                any(type(value) is not str or not 1 <= len(value) <= 192 for value in radio_ids) or
+                len(set(radio_ids)) != len(radio_ids) or type(start) is not int or type(end) is not int or
+                not 0 <= start < end or end-start > 7*86400 or type(limit) is not int or not 1 <= limit <= 2500):
+            raise ValueError("Invalid offline observation range")
+        marks = ",".join("?" for _ in radio_ids)
+        predicate = f"radio_id IN ({marks}) AND observed_at>=? AND observed_at<?"
+        parameters = (*radio_ids, start, end)
+        start_day = day_start(day_for(start))
+        output=[]
+        # Serialize only the brief read snapshot against this Store's writer.
+        with self.lock:
+            core = self._rf_reference_path("core.db")
+            with closing(self._open_conn(core, read_only=True, read_timeout_ms=150)) as reader:
+                if reader.execute("SELECT 1 FROM pending WHERE "+predicate+" LIMIT 1", parameters).fetchone():
+                    raise RuntimeError("offline_raw_pending")
+            for t in range(start_day, end, 86400):
+                path = self._rf_reference_path(f"radio_{day_for(t)}.db")
+                if not path.is_file():
+                    continue
+                with closing(self._open_conn(path, read_only=True, read_timeout_ms=150)) as reader:
+                    for rid, stamp, payload in reader.execute(
+                            "SELECT radio_id,observed_at,CASE WHEN length(CAST(payload AS BLOB))<=16384 "
+                            "THEN payload END FROM radio_raw WHERE "+predicate
+                            +" ORDER BY observed_at,radio_id LIMIT ?", (*parameters, limit+1-len(output))):
+                        if len(output) >= limit:
+                            raise ValueError("Narrow the offline observation selection")
+                        row = json.loads(payload) if payload is not None else None
+                        if (type(row) is not dict or row.get("radio_id") != rid or
+                                type(row.get("observed_at")) is not int or row["observed_at"] != stamp):
+                            raise ValueError("Invalid stored offline observation")
+                        output.append(row)
+            # A separate Desktop writer has a different process/Store lock.
+            with closing(self._open_conn(core, read_only=True, read_timeout_ms=150)) as reader:
+                if reader.execute("SELECT 1 FROM pending WHERE "+predicate+" LIMIT 1", parameters).fetchone():
+                    raise RuntimeError("offline_raw_pending")
+        return output
+
     def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller="",windows=None):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:
             raise ValueError("invalid history bounds")
