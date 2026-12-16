@@ -10268,9 +10268,11 @@ if(unified){
         const saved=desktopHost?own?.screen:unified.operatorReadShare(location.hash.slice(1));
         if(saved?.view===e.state.awqm){
           applySafeBookmark(saved);
-          if(view===saved.view&&["observations","incidents"].includes(view)){
-            clearDetail();render();return;
-          }
+          // A public share has no private bookmark. Its full filters already
+          // won admission above, so do not overwrite them with the tab-only state.
+          if(view!==saved.view)navigate(saved.view,false);
+          else if(["observations","incidents"].includes(view)){clearDetail();render();}
+          return;
         }
       }
       const internal=unified.operatorRoute(e.state.awqm,e.state.tab);

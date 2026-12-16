@@ -45,9 +45,11 @@ def verify(page, new_page, base):
     page.evaluate("history.replaceState(history.state,'','/?private=FIXTURE#credentials=NEVER_COPY')")
     copied, state = copy()
     assert state["view"] == ["observations"] and state["tab"] == ["radios"]
+    assert state["band"] == ["5GHz"]
     assert all(x not in copied for x in ("WLC-2","private","FIXTURE","credentials","NEVER_COPY"))
     login(new_page, base, "admin", "#" + urlsplit(copied).fragment)
     expect(new_page.locator("#ap-mode-radios")).to_have_attribute("aria-pressed","true")
+    expect(new_page.locator("#obs-hub-band")).to_have_value("5GHz")
     expect(new_page.locator("#global-wlc")).to_have_value("")
     open_secondary(page, "incidents")
     page.locator('[data-inc-tab="manual"]').click()
