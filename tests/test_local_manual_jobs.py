@@ -212,17 +212,23 @@ class LocalManualJobsTests(unittest.TestCase):
         wall, mono = int(time.time()), time.monotonic()
         engine.wall = worker.wall = lambda: wall + minute*60
         engine.clock = worker.clock = lambda: mono + minute*60
+        progress = []
         for minute in range(6):
             with patch("time.monotonic", worker.clock), patch("time.time", worker.wall):
+                ticks=0
                 for _ in range(40):
                     reading = worker.tick()
                     if reading is None:
                         break
+                    ticks+=1
                     engine.pulse(external_frames={profile.id:engine.observation_frame(worker, reading)})
                     self.assertFalse(engine.error)
+                progress.append((minute,ticks,worker.session is not None,
+                                 len(self.shell.calls),bool(engine.live_client_views)))
                 if engine.live_client_views:
                     break
-        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1,
+                         f"minute/ticks/connected/call_count/visible: {progress}")
         self.assertTrue(engine.live_client_views)
         self.assertEqual({v["scope"] for v in engine.live_client_views}, {"aos8_observed_client_table"})
         self.assertFalse(list(self.config.iterdir()))

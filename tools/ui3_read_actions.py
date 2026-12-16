@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -61,9 +62,41 @@ def verify():
                     else:
                         errors.append("unexpected console error")
                 page.on("console", console)
-                page.goto(url + "/#settings=" + token)
+                startup = {"device_http": [], "overview_http": [], "document_http": None,
+                           "js_errors": 0, "asset_failures": 0, "device_failures": 0}
+                def observe_response(response):
+                    path = urlsplit(response.url).path
+                    key = {"/api/desktop/devices":"device_http", "/api/overview":"overview_http"}.get(path)
+                    if key and len(startup[key]) < 16:
+                        startup[key].append(response.status)
+                    if path.startswith("/static/") and response.status >= 400:
+                        startup["asset_failures"] += 1
+                def observe_failed(request):
+                    path = urlsplit(request.url).path
+                    if path == "/api/desktop/devices":
+                        startup["device_failures"] += 1
+                    elif path.startswith("/static/"):
+                        startup["asset_failures"] += 1
+                def observe_error(_):
+                    startup["js_errors"] += 1
+                page.on("response", observe_response)
+                page.on("requestfailed", observe_failed)
+                page.on("pageerror", observe_error)
+                document = page.goto(url + "/#settings=" + token)
+                startup["document_http"] = document.status if document is not None else None
                 cards = page.locator(".controller-card")
-                expect(cards).to_have_count(4)
+                try:
+                    expect(cards).to_have_count(4)
+                except AssertionError:
+                    print("Startup fixture evidence:", json.dumps({
+                        **startup, "cards": cards.count(), "content": page.locator("#content").count(),
+                        "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
+                    }), flush=True)
+                    raise
+                finally:
+                    page.remove_listener("response", observe_response)
+                    page.remove_listener("requestfailed", observe_failed)
+                    page.remove_listener("pageerror", observe_error)
                 page.locator("#global-wlc").select_option("WLC-1")
                 expect(page.locator('.controller-card[data-filter-match="false"]')).to_have_count(3)
                 expect(cards).to_have_count(4)
