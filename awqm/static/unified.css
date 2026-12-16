@@ -1144,6 +1144,11 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 
 #obs-client-find {border-block:1px solid var(--line);padding:.55rem 0;margin:.4rem 0;}
 #obs-client-find > summary {cursor:pointer;font-weight:600;}
+.ap-mode-actions > :is(#obs-client-find,.obs-quick-presets,#availability-observations) {
+  padding:0; margin:0; background:transparent; border:0; box-shadow:none;
+}
+.ap-mode-actions > details[open] > summary { color:var(--accent); }
+.ap-mode-actions > details[open] > :not(summary) { margin-block:.5rem; }
 .client-lookup-form,.client-match {display:flex;flex-wrap:wrap;align-items:end;gap:.6rem;margin:.55rem 0;}
 .client-lookup-form label {display:grid;flex:1 1 11rem;gap:.25rem;min-width:0;}
 .client-lookup-form input {min-width:0;width:100%;box-sizing:border-box;}

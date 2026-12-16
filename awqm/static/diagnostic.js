@@ -5576,11 +5576,12 @@ async function renderObservationsHub(parent){
   panel.append(emptyResult,body);
   updateQuickControls();
   hub.append(top,modeBar);
-  if(desktopHost)hub.append(clientFinder());
+  const menuHost=isClientView?hub:modeBar;
+  if(desktopHost)menuHost.append(clientFinder());
   hub.append(statusLine);
   const presets=operatorObservationPresets(activeKey,()=>renderObservationsHub(parent));
-  if(presets)hub.append(presets);
-  if(availability&&!isClientView&&activeKey==="ap"&&!primaryScopeSelected())hub.append(availability.observations(obsHubState.controller||boardFilters.controller||""));
+  if(presets)menuHost.append(presets);
+  if(availability&&!isClientView&&activeKey==="ap"&&!primaryScopeSelected())menuHost.append(availability.observations(obsHubState.controller||boardFilters.controller||""));
   hub.append(panel,quickPreview);
   if(!isClientView){
     const wlcTools=el("details",null,"ui-collapsible-panel v15-ap-wlc-tools");
