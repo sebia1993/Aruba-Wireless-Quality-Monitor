@@ -5809,6 +5809,12 @@ async function renderObservationsHub(parent){
       apSelectionScope=selectionScope;
       apSelection.clear();
       body.querySelector("[data-ap-selection]")?.remove();
+      // The old page can remain visible while the newly pinned order loads.
+      // Its checkboxes no longer belong to the active selection toolbar.
+      for(const checkbox of body.querySelectorAll("[data-ap-statistics-checkbox]")){
+        checkbox.checked=false;
+        checkbox.disabled=true;
+      }
     }
     if(retainedObservationFrame?.source!==source||
        retainedObservationFrame?.session!==requestedSession||

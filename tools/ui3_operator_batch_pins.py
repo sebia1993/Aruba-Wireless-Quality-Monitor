@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
+from tools.ui3_ap_large_list import ap_source
 from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 
@@ -35,11 +36,33 @@ def verify(page):
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="취소", exact=True).click()
     assert not calls
+    pending_lists = []
+
+    def hold_new_scope(route):
+        params = ap_source(route.request)
+        if params and len(params.get("pins", [""])[0].split(",")) == 2:
+            pending_lists.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/**", hold_new_scope)
     batch.click()
     dialog.get_by_role("button", name="고정", exact=True).click()
     expect(second).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#notice")).to_contain_text("새 고정 1대")
     expect(page.locator("#notice")).to_contain_text("이미 고정 1대")
+    # The pin set changes AP order. Old checkboxes must stop advertising
+    # selections immediately, even if fetching the new list is slow.
+    for label in ("DEMO-RF-1", "DEMO-RF-2"):
+        checkbox = page.get_by_label(label + " 선택", exact=True)
+        expect(checkbox).to_be_disabled()
+        expect(checkbox).not_to_be_checked()
+    assert pending_lists
+    for held in pending_lists:
+        held.continue_()
+    page.unroute("**/api/**", hold_new_scope)
+    expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+
     def route(req):
         path = urlsplit(req.url).path
         return req.post_data_json.get("source", "") if path == "/api/desktop/analysis" else path
