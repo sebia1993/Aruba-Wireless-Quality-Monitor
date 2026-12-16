@@ -220,7 +220,7 @@ def main():
             dialog.get_by_label("후 기간 종료").fill("2026-01-01T03:00")
             compare.click()
             expect(dialog.get_by_text("비교 불가 (유효값 없음)",exact=False)).to_be_visible()
-            gap=dialog.get_by_role("img",name="파일 원시 사용률 평균 비교: 전 0%, 후 미측정")
+            gap=dialog.get_by_role("img",name="파일 원시 사용률 평균 비교: 전 0%, 후 유효 기록 없음")
             expect(gap).to_be_visible()
             expect(gap.locator('[data-comparison-mark="후"]')).to_have_count(0)
             expect(gap.locator('[data-comparison-mark="전"]')).to_have_count(1)

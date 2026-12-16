@@ -323,7 +323,8 @@ async def expose_radio_sample_columns(page):
 async def active_collection(pages, signals, url, view, report):
     """Two real standard-mode poll cycles while ten authenticated operators read."""
     metrics = report["active_collection"] = {"completed_cycles": 0, "fresh_radio_observations": 0, "read_rounds": 0,
-                                            "clock": "real_monotonic_and_wall", "gate": "baseline"}
+                                            "clock": "real_monotonic_and_wall", "gate": "baseline",
+                                            "cycle_timings": []}
     seed = await asyncio.to_thread(view.store.snapshot)
     previous = {row["radio_id"]: row["observed_at"] for row in seed["radios"]}
     require(len(previous) == 4000 and not seed["pending_writes"], "unexpected pre-collection inventory")
@@ -395,7 +396,9 @@ async def active_collection(pages, signals, url, view, report):
                         and state.get("coherent_controllers") == 4 and previous.keys() == current.keys())
                 if full and all(at > previous[rid] for rid, at in current.items()):
                     metrics["gate"] = "durable_full_generation"
+                    snapshot_start = time.perf_counter()
                     data = await asyncio.to_thread(view.store.snapshot)
+                    snapshot_end = time.perf_counter()
                     stamps = committed_timestamps(previous, current, data)
                     anomalous = {r["ap_id"] for r in data["radios"] if r["utilization"] == 80}
                     require(stamps == last_receipts and len(stamps) == 4 and len(anomalous) == 100,
@@ -406,7 +409,9 @@ async def active_collection(pages, signals, url, view, report):
                     require(all(commit_clock[rid][0] == at for rid, at in current.items()),
                             "durable writer has no receipt for this sample")
                     full_commit = max(commit_clock[rid][1] for rid in current)
+                    lock_start = time.perf_counter()
                     async with operator_actions:
+                        lock_acquired = time.perf_counter()
                         # No search/click may refresh the DOM during this timer.
                         # The ordinary SSE listener and HTTPS refresh must do it.
                         revision = view.notification()["revision"] + 1
@@ -417,6 +422,18 @@ async def active_collection(pages, signals, url, view, report):
                         start = time.perf_counter()
                         sent = await asyncio.to_thread(publication.publish_if_due, engine, state, "normal",
                                                        time.monotonic(), time.time)
+                        publication_end = time.perf_counter()
+                        timing = {
+                            "cycle": metrics["completed_cycles"] + 1,
+                            "commit_to_snapshot_start_seconds": round(snapshot_start-full_commit, 6),
+                            "snapshot_seconds": round(snapshot_end-snapshot_start, 6),
+                            "post_snapshot_checks_seconds": round(lock_start-snapshot_end, 6),
+                            "fixture_operator_lock_wait_seconds": round(lock_acquired-lock_start, 6),
+                            "lock_acquired_to_publication_start_seconds": round(start-lock_acquired, 6),
+                            "publication_call_seconds": round(publication_end-start, 6),
+                            "commit_to_publication_start_seconds": round(start-full_commit, 6),
+                        }
+                        metrics["cycle_timings"].append(timing)
                         metrics["publication_sent"] = sent
                         require(sent, "service did not publish the newly committed generation")
                         socket_wait = asyncio.wait_for(asyncio.gather(*(s.received.wait() for s in signals)), 8)
@@ -426,7 +443,16 @@ async def active_collection(pages, signals, url, view, report):
                         finally:
                             metrics["cycle_notifications"] = sum(s.received.is_set() for s in signals)
                             metrics["closed_sockets"] = sum(s.closed.is_set() for s in signals)
-                    notifications.extend(s.received_at-start for s in signals)
+                    # Match SSE and paint durations for the same fixture session.
+                    # Store durations only, not authenticators, addresses or query data.
+                    socket_times = [s.received_at-start for s in signals]
+                    timing["samples"] = [
+                        {"publication_start_to_sse_seconds": round(socket_time, 6),
+                         "publication_start_to_visible_seconds": round(dom_time, 6),
+                         "commit_to_visible_seconds": round(start-full_commit+dom_time, 6)}
+                        for socket_time, dom_time in zip(socket_times, dom_times)
+                    ]
+                    notifications.extend(socket_times)
                     visible.extend(dom_times)
                     committed_to_visible.extend(start-full_commit+duration for duration in dom_times)
                     if previous_stamps:

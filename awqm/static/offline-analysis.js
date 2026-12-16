@@ -4,6 +4,7 @@
   if(!host?.desktop)return;
   const labels={wlc:"WLC",ap_availability:"AP 가용성",radio:"Radio",hourly_quality:"시간별 품질",ap_incidents:"AP 장애",
     ap_hang:"AP Hang",area_quality:"구역 품질",client_totals:"단말 집계",hourly_client_peaks:"Radio별 시간대 단말 피크"};
+  const observationLegend="0은 실제 관측값이고, —는 저장된 유효값이 없다는 뜻입니다. 저장 기록만으로는 미수집·미측정·보관 만료를 구분할 수 없습니다.";
   const states={not_collected:"수집하지 않은 항목",unavailable:"자료 없음",excluded:"내보내기에서 제외"};
   const reasons={"An analysis password is required":"암호화된 파일입니다. 파일 암호를 입력하세요.",
     "Wrong password or modified analysis package":"암호가 맞지 않거나 파일이 변경되었습니다.",
@@ -147,8 +148,10 @@
       }
       if(name==="hourly_client_peaks"&&result.available){
         navigation.append(document.createTextNode(" · Radio별 관측 최대값으로, 장비나 시간 사이의 합계가 아닙니다. 조회 기간에 완전히 포함된 기록 구간만 표시합니다."+
-          " —는 미확인, 0은 실제 관측값입니다. 보관 만료 원인은 확인할 수 없습니다."));
+          " "+observationLegend));
       }
+      if(name==="radio"&&result.available)
+        navigation.append(document.createTextNode(" · "+observationLegend));
       if(!result.available)rows.replaceChildren(make("p",states[result.status]||"파일에 자료가 없습니다."));
       else if(!result.rows.length)rows.replaceChildren(make("p",name==="hourly_client_peaks"?
         "조회 기간에 완전히 포함된 피크 기록이 없습니다.":"측정 자료 0건"));
@@ -224,7 +227,7 @@
     };
     const series=[["전",result.before.average,155],["후",result.after.average,290]];
     const known=value=>typeof value==="number"&&Number.isFinite(value)&&value>=0&&value<=100;
-    const formatted=value=>known(value)?Math.round(value*100)/100+"%":"미측정";
+    const formatted=value=>known(value)?Math.round(value*100)/100+"%":"유효 기록 없음";
     chart.setAttribute("viewBox","0 0 380 195");
     chart.setAttribute("role","img");
     chart.setAttribute("class","offline-comparison-chart");
@@ -445,7 +448,7 @@
             ...(clamped?[make("p","요청 종료가 미래이므로 서버 기준 시각 (KST) "+showTime(data.cutoff)+"까지만 포함합니다 (종료 제외).")]:[]),
             make("p","실제 자료 시각 (KST) "+showTime(data.actual_start)+" ~ "+showTime(data.actual_end)+" · 기준 "+showTime(data.cutoff)),
             make("p","포함 WLC "+data.wlc_count+"대 · 고유 AP "+data.ap_count+"대"),
-            make("p","확인된 원시 자료만 포함합니다. 시간대별 누락 여부와 보관 만료 원인은 확인할 수 없습니다."),
+            make("p","확인된 원시 자료만 포함합니다. "+observationLegend),
             make("p","암호화 및 주소 마스킹 적용 · 요약은 새 관측 건수가 아닙니다."),
             make("p","예상 파일 크기: "+data.package_bytes.toLocaleString("ko-KR")+" 바이트"),groups);
           status.textContent="미리보기 완료. 90초 이내에 암호를 입력하고 저장하세요.";

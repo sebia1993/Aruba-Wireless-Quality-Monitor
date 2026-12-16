@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from awqm.offline_analysis_package import (
-    PackageError, decode_package, encode_package, measure_package, read_package, write_package,
+    PackageError, decode_package, encode_package, encode_verified_package, measure_package, read_package, write_package,
 )
 
 START = "2026-01-01T00:00:00+09:00"
@@ -112,3 +112,17 @@ class PackageTest(unittest.TestCase):
             with self.assertRaises(PackageError):
                 read_package(path)
             self.assertEqual(list(Path(dirname).iterdir()), [path])
+
+    def test_verified_package_preserves_real_masking_with_two_bounded_kdfs(self):
+        manifest, sections = sample()
+        size = measure_package(manifest, sections)
+        from awqm import offline_analysis_package as codec
+        with patch.object(codec, "_aead", wraps=codec._aead) as kdf:
+            packet = encode_verified_package(manifest, sections, expected_size=size, password="private fixture")
+            self.assertEqual(kdf.call_count, 2)
+        self.assertEqual(len(packet), size)
+        reopened = decode_package(packet, password="private fixture")
+        self.assertTrue(reopened["manifest"]["masked"])
+        self.assertEqual(reopened["manifest"]["items"]["wlc"]["count"], 1)
+        self.assertTrue(reopened["sections"]["wlc"][0]["ip"].startswith("device-ip-"))
+        self.assertNotIn(sections["wlc"][0]["ip"], repr(reopened))

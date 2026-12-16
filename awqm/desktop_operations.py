@@ -1209,7 +1209,7 @@ class DesktopOperations:
         """Preview exact bounded source projection, then consume its one-use receipt."""
         from .diagnostic_view import _physical_ap
         from .offline_analysis_producer import project_radio_package
-        from .offline_analysis_package import PackageError, encode_package, measure_package
+        from .offline_analysis_package import PackageError, encode_verified_package, measure_package
 
         allowed={"tokens","start","end","encrypt","mask_addresses"}
         if not preview:
@@ -1316,9 +1316,13 @@ class DesktopOperations:
                     "encrypted":scope[3],"masked":scope[4],"package_bytes":package_size}
         if evidence!=expected or monotonic()>=deadline:
             raise OfflinePreviewChanged("Offline observations changed after preview")
-        data=encode_package(manifest,sections,password=fields["password"],encrypt=scope[3],mask_addresses=scope[4])
+        try:
+            data=encode_verified_package(manifest,sections,expected_size=expected_size,
+                                         password=fields["password"],encrypt=scope[3],mask_addresses=scope[4])
+        except PackageError:
+            raise OfflinePreviewChanged("Offline package verification failed") from None
         _,_,rechecked=project()
-        if len(data)!=expected_size or rechecked!=expected or proof()!=selection or monotonic()>=deadline:
+        if rechecked!=expected or proof()!=selection or monotonic()>=deadline:
             raise OfflinePreviewChanged("Offline scope changed before download")
         return data
 

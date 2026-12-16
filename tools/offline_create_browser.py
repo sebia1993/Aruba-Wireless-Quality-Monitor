@@ -85,7 +85,7 @@ def main():
                 expect(scope).to_contain_text("고정된 UTC 요청 기간:")
                 page.clock.set_fixed_time(datetime.now(timezone.utc)+timedelta(seconds=2))
                 assert as_epoch(until.input_value())==end
-                expect(scope).to_contain_text("보관 만료 원인은 확인할 수 없습니다.")
+                expect(scope).to_contain_text("저장 기록만으로는 미수집·미측정·보관 만료를 구분할 수 없습니다.")
                 expect(scope).to_contain_text(f"예상 파일 크기: {expected_bytes:,} 바이트")
                 save.click()
                 expect(dialog.get_by_role("status")).to_contain_text("암호를 입력")
@@ -264,7 +264,8 @@ def main():
                 expect(opened.get_by_role("cell",name="30",exact=True)).not_to_have_count(0)
                 opened.get_by_label("파일 항목").select_option("hourly_client_peaks")
                 expect(opened.get_by_text("장비나 시간 사이의 합계가 아닙니다.",exact=False)).to_be_visible()
-                expect(opened.get_by_text("보관 만료 원인은 확인할 수 없습니다.",exact=False)).to_be_visible()
+                expect(opened.get_by_text("0은 실제 관측값이고, —는 저장된 유효값이 없다는 뜻입니다.",exact=False)).to_be_visible()
+                expect(opened.get_by_text("저장 기록만으로는 미수집·미측정·보관 만료를 구분할 수 없습니다.",exact=False)).to_be_visible()
                 peaks=parsed["sections"]["hourly_client_peaks"]
                 assert sorted((r["observed"],r["valid"],r["peak"] is None) for r in peaks)==[(1,0,True),(1,1,False)]
                 for peak in peaks:

@@ -115,7 +115,7 @@ def _clean_address(value, field, aliases, verify_masked):
     return value
 
 
-def _validate(manifest, sections, *, encoding, masked):
+def _validate(manifest, sections, *, encoding, masked, mask_aliases=None):
     expected = _META if encoding else _META | {"masked"}
     if type(manifest) is not dict or set(manifest) != expected:
         raise PackageError("Invalid analysis manifest")
@@ -129,7 +129,7 @@ def _validate(manifest, sections, *, encoding, masked):
             and times["actual_end"] <= times["cutoff"] <= times["created_at"]
             and times["requested_start"] < times["requested_end"]):
         raise PackageError("Invalid analysis period")
-    aliases = {} if encoding and masked else None
+    aliases = ({} if mask_aliases is None else mask_aliases) if encoding and masked else None
     verify_masked = masked and not encoding
     meta = {k: _clean_address(_text(manifest[k]), k, aliases, verify_masked) for k in _META - {"items"} - _TIMES}
     meta.update({k: manifest[k] for k in _TIMES})
@@ -225,10 +225,10 @@ def _packet_overhead(encrypt):
     return len(_PREFIX) + 1 + (_SALT_BYTES + _NONCE_BYTES + _TAG_BYTES if encrypt else _DIGEST_BYTES)
 
 
-def _package_body_chunks(manifest, sections, encrypt, mask_addresses):
+def _package_body_chunks(manifest, sections, encrypt, mask_addresses, mask_aliases=None):
     if type(encrypt) is not bool or type(mask_addresses) is not bool:
         raise PackageError("Protection options must be explicit booleans")
-    payload = _validate(manifest, sections, encoding=True, masked=mask_addresses)
+    payload = _validate(manifest, sections, encoding=True, masked=mask_addresses, mask_aliases=mask_aliases)
     remaining = MAX_PACKAGE_BYTES - _packet_overhead(encrypt)
     encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     for chunk in encoder.iterencode(payload):
@@ -247,12 +247,12 @@ def measure_package(manifest, sections, *, encrypt=True, mask_addresses=True):
         manifest,sections,encrypt,mask_addresses)))
 
 
-def encode_package(manifest, sections, *, password=None, encrypt=True, mask_addresses=True):
+def encode_package(manifest, sections, *, password=None, encrypt=True, mask_addresses=True, _mask_aliases=None):
     """Serialize projected records. Encryption and address masking are default-on."""
     if not encrypt and password is not None:
         raise PackageError("Password supplied for an unencrypted file")
     parts = bytearray()
-    for chunk in _package_body_chunks(manifest,sections,encrypt,mask_addresses):
+    for chunk in _package_body_chunks(manifest,sections,encrypt,mask_addresses,_mask_aliases):
         parts.extend(chunk)
     if encrypt:
         salt, nonce = os.urandom(_SALT_BYTES), os.urandom(_NONCE_BYTES)
@@ -262,6 +262,40 @@ def encode_package(manifest, sections, *, password=None, encrypt=True, mask_addr
     body = bytes(parts)
     digest = hashlib.sha256(head + body).digest()
     return head + digest + body
+
+
+def _content_digest(package):
+    hasher = hashlib.sha256()
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    for chunk in encoder.iterencode(package):
+        hasher.update(chunk.encode("utf-8"))
+    return hasher.digest()
+
+
+def encode_verified_package(manifest, sections, *, expected_size, password=None,
+                            encrypt=True, mask_addresses=True):
+    """Verify the exact selected bytes in memory before handing them to transport.
+
+    Uses one normal encode and at most one normal decode/KDF; no temp files or
+    unbounded buffer. The mask map exists only within this call.
+    """
+    if type(expected_size) is not int or not 0 < expected_size <= MAX_PACKAGE_BYTES:
+        raise PackageError("Analysis package verification failed")
+    aliases = {} if mask_addresses else None
+    expected = _content_digest(_validate(manifest, sections, encoding=True,
+                                        masked=mask_addresses, mask_aliases=aliases))
+    data = encode_package(manifest, sections, password=password, encrypt=encrypt,
+                          mask_addresses=mask_addresses, _mask_aliases=aliases)
+    if (type(data) is not bytes or len(data) != expected_size
+            or not data.startswith(_PREFIX + (b"E" if encrypt else b"P"))):
+        raise PackageError("Analysis package verification failed")
+    try:
+        reopened = decode_package(data, password=password)
+        if not hmac.compare_digest(expected, _content_digest(reopened)):
+            raise PackageError("Analysis package verification failed")
+    except PackageError:
+        raise PackageError("Analysis package verification failed") from None
+    return data
 
 
 def _unique_keys(pairs):

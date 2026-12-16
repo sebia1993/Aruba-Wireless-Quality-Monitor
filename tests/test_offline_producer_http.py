@@ -100,6 +100,26 @@ class OfflineProducerHTTPTests(unittest.TestCase):
                 chosen=confirm()
                 with patch.object(offline_analysis_package,"encode_package",return_value=b"wrong-length"):
                     self.assertEqual(request(receipt=chosen)[0],409)
+                def same_length_corrupt(*args,**kwargs):
+                    data=encode(*args,**kwargs)
+                    return data[:-1]+bytes([data[-1]^1])
+                def valid_but_different(manifest,sections,**kwargs):
+                    rows=[dict(row,utilization=88) for row in sections["radio"]]
+                    return encode(manifest,dict(sections,radio=rows),**kwargs)
+                for divergent_encoder in (same_length_corrupt,valid_but_different):
+                    chosen=confirm()
+                    with patch.object(offline_analysis_package,"encode_package",divergent_encoder):
+                        code,body,attachment=request(receipt=chosen)
+                    self.assertEqual(code,409)
+                    self.assertEqual(json.loads(body),{"error":"offline_preview_changed"})
+                    self.assertIsNone(attachment)
+                    self.assertEqual(request(receipt=chosen)[0],409)
+                chosen=confirm()
+                code,body,attachment=request(receipt=chosen)
+                self.assertEqual(code,200)
+                self.assertEqual(len(body),sizes[chosen])
+                self.assertIsNotNone(attachment)
+                self.assertEqual(decode_package(body,password="fixture-package-password")["sections"]["radio"][0]["utilization"],22)
                 chosen=confirm()
                 slot=devices.profiles.list()[0]
                 devices.profiles.set_device_role(slot,"mm")
