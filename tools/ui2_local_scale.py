@@ -105,7 +105,7 @@ def collected(devices):
 def wait_for_desktop_collection(devices, started, *, first_limit):
     """Assert each source by its own phase-relative fixture deadline."""
     offsets = {"show ap association": 1, "show ap bss-table": 2}
-    observed = set()
+    observed = {}
     complete = {}
     while len(complete) < 4:
         elapsed = time.monotonic() - started
@@ -117,9 +117,18 @@ def wait_for_desktop_collection(devices, started, *, first_limit):
                     continue
                 limit = first_limit + offsets.get(command,0) * devices.interval
                 if elapsed >= limit:
-                    raise RuntimeError(f"{slot} fixture {command} did not report {count} rows within {limit}s")
+                    # Preserve the original deadline. Report fixture counters
+                    # only, never the raw output or endpoint credentials.
+                    state = devices.monitor.state(slot)
+                    active = state.get("current_command")
+                    prior = {cmd: seen for (owner, cmd), seen in observed.items() if owner == slot}
+                    raise RuntimeError(
+                        f"{slot} fixture {command} did not report {count} rows within {limit}s; "
+                        f"elapsed={elapsed:.3f}, state={state.get('status')}, "
+                        f"active={active if active in ROWS else bool(active)}, "
+                        f"observed={sources.get(command)}, first_seen_seconds={prior}")
                 if sources.get(command) == ["parsed", count]:
-                    observed.add(key)
+                    observed[key] = round(elapsed, 3)
             if all((slot, cmd) in observed for cmd in ROWS):
                 complete.setdefault(slot, elapsed)
         if len(complete) < 4:
