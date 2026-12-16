@@ -138,6 +138,9 @@ def server(root, *, core_only=True):
     devices = DeviceWeb(profiles, Monitor(profiles), core_only=core_only)
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
+        # A closed browser can leave the last audit read in flight. Have the
+        # fixture server join handlers before Windows removes the profile.
+        http.daemon_threads = False
         worker = threading.Thread(target=http.serve_forever, daemon=True)
         worker.start()
         try:
@@ -145,6 +148,7 @@ def server(root, *, core_only=True):
         finally:
             http.shutdown()
             worker.join()
+            http.server_close()
             devices.close()
 
 
