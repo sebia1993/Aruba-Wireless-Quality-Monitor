@@ -22,8 +22,18 @@ def samples(now):
 
 
 def check(card):
+    expect(card.locator(".cmd-status-bar")).to_be_visible()
+    expect(card.locator(".wlc-collection-timeline")).to_be_visible()
     bins = card.locator(".wlc-collection-bin")
     expect(bins).to_have_count(20)
+    assert card.evaluate("""card => {
+        const rect = card.getBoundingClientRect();
+        return [...card.querySelectorAll(".wlc-collection-bin")].every(bin => {
+            const b = bin.getBoundingClientRect();
+            return b.width > 0 && b.height > 0 && b.left >= rect.left && b.right <= rect.right
+                && b.top >= rect.top && b.bottom <= rect.bottom;
+        });
+    }""")
     expect(bins.nth(16)).to_have_attribute("data-state", "unknown")
     expect(bins.nth(17)).to_have_attribute("data-state", "success")
     expect(bins.nth(18)).to_have_attribute("data-state", "delayed")
@@ -70,6 +80,7 @@ def run(root, pw):
             page.reload()
             expect(wlc(page)).to_be_visible()
             expect(wlc(page).locator(".wlc-collection-bin")).to_have_count(0)
+            assert "최근 1시간 수집 상태" not in wlc(page).get_attribute("aria-description")
     return version
 
 

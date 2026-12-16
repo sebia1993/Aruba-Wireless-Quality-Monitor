@@ -1535,14 +1535,13 @@ window.AwqmUnified = (() => {
       if (typeof dlg.showModal === "function") dlg.showModal();
       else dlg.setAttribute("open", "");
     }
-    function buildCommandStatusBar(row, data) {
+    function buildCommandStatusBar(row, data, stopped) {
       const counts = row.command_summary || {};
       const bar = node("span", null, "cmd-status-bar");
       bar.setAttribute("role", "button");
       bar.setAttribute("aria-haspopup", "dialog");
       bar.dataset.focusKey = "wlc-commands-"+row.id;
       bar.tabIndex = 0;
-      const stopped = counts.stopped || data.paused || row.ssh_connection?.status === "paused" || row.status === "중지됨";
       const labels = [];
       for (const [key,label] of [["failed","실패"],["held","보류"],["delayed","지연"],["clock","시각 확인 필요"],
                                   ["scheduled","예정"],["unknown","예정 미확인"]])
@@ -1679,7 +1678,9 @@ window.AwqmUnified = (() => {
       if (resourceHints.length) second.title = resourceHints.join(" · ");
       if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
       card.title = [host,role,state.text,second.textContent,...resourceHints,summaryText].filter(Boolean).join(" · ");
-      card.setAttribute("aria-description",card.title);
+      const stopped = row.command_summary?.stopped || data.paused || row.ssh_connection?.status === "paused" || row.status === "중지됨";
+      const timeline = !isMm && data.available === true && !stopped ? collectionTimeline(row.collection_timeline) : null;
+      card.setAttribute("aria-description",timeline ? card.title + " · " + timeline.title : card.title);
       // #11 & #12: remove CPU CLI XX ms, 실행 성공률, 예정 이행률, duplicate bars -> keep countdown + hint + #10 unified bar
       const compact=wlcCardSummary(row,data), line=node("span",null,"wlc-card-summary");
       const countdown=node("span",wlcCountdownText(compact.due));
@@ -1691,8 +1692,9 @@ window.AwqmUnified = (() => {
         prior.dataset.wlcPriorUntil=String(compact.priorRadioUntil);
         line.append(prior);
       }
-      const statusBar = buildCommandStatusBar(row, data);
+      const statusBar = buildCommandStatusBar(row, data, stopped);
       card.append(hostLine, metaLine, second, line, statusBar);
+      if (timeline) card.append(timeline);
       const radio=row.radio_observation_status;
       const needsCheck=["auth_blocked","disconnected","reconnecting"].includes(row.ssh_connection?.status) ||
         (!isMm && ["delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed"].includes(radio));
