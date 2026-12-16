@@ -915,9 +915,9 @@ async function loadIncidents(targetEl=null){
   past.onclick=()=>{
     const at=Date.parse(cutoffInput.value+"+09:00")/1000,now=Math.floor(Date.now()/1000);
     if(!Number.isSafeInteger(at)||at<Math.max(0,now-365*86400)||at>now){notice("최근 365일 이내의 조회 기준 시각을 선택하세요.");return;}
-    incidentReturnWindow=null;incidentCutoff=at;incidentPage=1;clearDetail();loadIncidents(out);
+    incidentReturnWindow=null;incidentCutoff=at;incidentPage=1;clearDetail();incidentsHubState.caseReload?.();loadIncidents(out);
   };
-  current.onclick=()=>{incidentCutoff=null;incidentPage=1;clearDetail();loadIncidents(out);};
+  current.onclick=()=>{incidentCutoff=null;incidentPage=1;clearDetail();incidentsHubState.caseReload?.();loadIncidents(out);};
   filters.append(status,reload,cutoffLabel,past);
   if(incidentCutoff!==null)filters.append(current);
   const returnHeading=returned?el("p","복귀 구간 · "+kst(start)+" 이상, "+kst(end)+" 미만 (KST)"):null;
@@ -7499,6 +7499,15 @@ function incidentIndex(section,openPanel){
   let ticket=0;
   async function load(){
     const serial=++ticket;
+    // The as-of ledger reconstructs RF evidence only. Keep present-day
+    // incident counts, attached actions and drafts out of that snapshot.
+    if(history&&incidentsHubState.tab==="history"&&incidentCutoff!==null){
+      form.hidden=true;
+      status.textContent="과거 시점 조회 중 · 선택한 시각까지 보존된 RF 근거만 표시합니다.";
+      results.replaceChildren();action.replaceChildren();
+      return;
+    }
+    form.hidden=false;
     const active=()=>!expired&&serial===ticket&&box.isConnected&&view==="incidents";
     const p=incidentScopeParams(new URLSearchParams({section,kind:state.kind,page:String(state.page),...incidentDateRange(section)}));
     if(state.q)p.set("q",state.q);
@@ -7587,6 +7596,7 @@ async function renderIncidentsHub(parent){
   panel.setAttribute("aria-labelledby","incident-tab-"+section);
   const openPanel=(next,reset=false)=>{
     if(expired||!hub.isConnected)return;
+    if(next!=="history"||reset)incidentCutoff=null;
     if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1});
     incidentsHubState.hangGroup=null;
     incidentsHubState.tab=next;
