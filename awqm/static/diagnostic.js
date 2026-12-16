@@ -6548,6 +6548,7 @@ async function renderObservationsHub(parent){
         unified.operatorHelp("단말 수 차이 안내","SSID/BSSID 조회는 성공했습니다. 장비가 보고한 전체 연결 수와 행 합계가 달라요. 현재 페이지의 행이나 중복을 뺀 단말 수와는 다른 값입니다."));
       const open=el("button","수집 원문 보기 · 행 합계 / 장비 보고 합계 / 차이");
       open.type="button";
+      open.dataset.focusKey="bss-capture-"+warning.controller;
       open.disabled=!cap||!window.localCapture?.openRecentCapture;
       const reason=el("span",open.disabled?" 같은 회차의 원문을 확인할 수 없습니다.":" "+kst(cap.captured_at));
       open.onclick=()=>{

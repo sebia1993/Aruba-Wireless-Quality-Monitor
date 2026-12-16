@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from tools.command_browser import open_command_browser
 from playwright.sync_api import expect
 
 from awqm.cli_observation import LocalTable
@@ -50,6 +51,7 @@ def verify_bss_totals(browser, server):
             page = context.new_page()
             page.goto(base + "devices#settings=" + token)
             page.locator("#start").click()
+            open_command_browser(page)
             expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 1 / 1대")
             calls = list(devices.monitor.requests)
             fixture = FIXTURE.read_text(encoding="utf-8")
