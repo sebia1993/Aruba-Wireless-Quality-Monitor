@@ -811,6 +811,43 @@ class Profiles:
                 (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
         return len(additions)
 
+    def replacement_impact(self, hosts, username):
+        """Return roster impact from one read-only snapshot without loading secrets."""
+        _validate_username(username)
+        if type(hosts) is not list or len(hosts) > 256:
+            raise ValueError("WLC 관리 IP 목록을 확인하세요.")
+        addresses = set()
+        for host in hosts:
+            if type(host) is not str or len(host) > 45:
+                raise ValueError("WLC 관리 IP 목록을 확인하세요.")
+            address = DeviceProfile("WLC-1", host, username).host
+            if address in addresses:
+                raise ValueError("중복된 WLC 관리 IP가 있습니다.")
+            addresses.add(address)
+        path = (self.root / "devices.sqlite3").resolve()
+        try:
+            with self._lock, closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                db.execute("BEGIN")
+                existing = dict(db.execute("SELECT host,id FROM profiles"))
+                removed = {slot for host, slot in existing.items() if host not in addresses}
+                groups = display_settings.read_groups(db)["groups"]
+                lost_groups = sum(
+                    any(member["controller"] in removed for member in group["members"])
+                    for group in groups
+                )
+                lost_exceptions = sum(slot in removed or bool(conflict) for slot, conflict in db.execute(
+                    """SELECT e.id, lower(e.username)=lower(?) FROM wlc_account_exceptions e
+                       JOIN profiles p ON p.id=e.id AND p.host=e.host
+                       AND p.fingerprint=e.fingerprint AND p.known_hosts=e.known_hosts
+                       WHERE lower(e.username)!=lower(p.username)""", (username,)
+                ))
+        except sqlite3.Error as error:
+            raise ValueError("저장된 장비 목록의 변경 영향을 확인할 수 없습니다.") from error
+        return {"counts": {"existing":len(existing), "retained":len(existing)-len(removed),
+                           "added":len(addresses-existing.keys()), "removed":len(removed),
+                           "lost_groups":lost_groups, "lost_exceptions":lost_exceptions},
+                "removed_slots": removed}
+
     def configure_shared(self, username, password, remember, hosts):
         """Replace the address list and common account together after validating all inputs."""
         _validate_username(username)

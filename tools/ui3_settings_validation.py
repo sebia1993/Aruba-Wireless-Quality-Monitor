@@ -41,11 +41,14 @@ def run():
                 # the unchanged account should not send a configure request.
                 page.locator("#password").fill("fixture-only-password")
                 expect(page.locator("#save")).to_be_enabled()
-                previews, writes = [], []
+                previews, writes, read_previews = [], [], []
                 def record_configure(request):
-                    if (request.method == "POST" and request.url.endswith("/api/desktop/devices")
-                            and request.post_data_json.get("action") == "configure"):
-                        writes.append(True)
+                    if request.method == "POST" and request.url.endswith("/api/desktop/devices"):
+                        payload = request.post_data_json
+                        if payload.get("action") in {"configure", "configure_start"}:
+                            writes.append(True)
+                        elif payload.get("action") == "preview_roster_replacement":
+                            read_previews.append(set(payload))
                 page.on("request",record_configure)
                 def decide(dialog, apply=False):
                     previews.append(dialog.message)
@@ -72,10 +75,14 @@ def run():
                 hosts = page.locator("#hosts")
                 original_hosts = hosts.input_value()
                 hosts.fill("192.0.2.1\n192.0.2.2\n192.0.2.99")
+                before = devices.profiles.root.joinpath("devices.sqlite3").read_bytes()
                 page.once("dialog",decide)
-                page.locator("#save").click()
+                with page.expect_event("dialog"):
+                    page.locator("#save").click()
+                assert devices.profiles.root.joinpath("devices.sqlite3").read_bytes() == before
+                assert read_previews == [{"action", "hosts", "username", "revision"}]
                 assert "WLC 4대 → 3대" in previews[-1] and "추가 1대" in previews[-1]
-                assert "등록 삭제 2대" in previews[-1] and "192.0.2." not in previews[-1]
+                assert "등록 삭제 2대" in previews[-1] and "유지 2대" in previews[-1] and "192.0.2." not in previews[-1]
                 assert len(writes)==1 and not devices.monitor.requests
                 hosts.fill(original_hosts)
                 expect(page.locator("#save")).to_be_disabled()

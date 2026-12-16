@@ -1582,6 +1582,20 @@ class DeviceWeb:
                     raise ValueError("현재 등록된 WLC를 확인하세요.")
                 self.profiles.set_memory_enabled(profile,data["enabled"])
                 return {"ok":True}
+            if action == "preview_roster_replacement":
+                if (set(data) != {"action", "hosts", "username", "revision"}
+                        or type(data["revision"]) is not int
+                        or data["revision"] != self.observation_scope_revision or self.handoff_pending):
+                    raise ValueError("등록 장비가 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
+                result = self.profiles.replacement_impact(data["hosts"], data["username"])
+                counts = result["counts"]
+                changed = counts["added"] > 0 or counts["removed"] > 0
+                return {"counts": counts,
+                        "removed_running": sum(bool((self.monitor.state(slot) or {}).get("running"))
+                                               for slot in result["removed_slots"]),
+                        "batch_cancelled_if_applied": changed and self.batch is not None,
+                        "probe_cancelled_if_applied": changed and self._exception_probe is not None,
+                        "ap_watch_impact": "unverified"}
             if action == "append_devices":
                 if (set(data)!={"action","hosts","revision"} or type(data["revision"]) is not int
                         or data["revision"]!=self.observation_scope_revision):

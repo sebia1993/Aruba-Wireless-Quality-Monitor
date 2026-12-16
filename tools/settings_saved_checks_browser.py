@@ -1,4 +1,5 @@
 """Actual Desktop ordinary Settings actions with synthetic saved-device probes only."""
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,16 @@ def main():
         hosts=[f"192.0.2.{i}" for i in range(1,8)]
         profiles.configure_shared("fixture","fixture-only-password",False,hosts)
         running,paused,*eligible=profiles.list()
+        cpu_protected=eligible[0]
+        held=Future()
+        start=devices.monitor.start
+        def controlled_start(profile,password,*,probe=False,preflight=False):
+            outcome=start(profile,password,probe=probe,preflight=preflight)
+            if preflight and profile.id==cpu_protected.id:
+                devices.monitor.states[profile.id]["preflight"].update(radio="cpu_protection",active="cpu_protection")
+                return held
+            return outcome
+        devices.monitor.start=controlled_start
         devices.monitor.states[running.id]={"profile":running,"running":True}
         profiles.set_collection_paused(paused,True)
         page=browser.new_page()
@@ -49,19 +60,35 @@ def main():
                 button.click()
             assert reply.value.json()["check_scope"]=={"scheduled":5,"running":1,"paused":1}
             expect(note).to_contain_text("수집 중 1대 · 일시정지 1대")
+            if action=="preflight_all":
+                try:
+                    expect(button).to_be_disabled()
+                    button.evaluate("(button)=>button.click()")
+                    assert len([r for r in observed if r.get("action")=="preflight_all"])==1
+                finally:
+                    held.set_result("success")
             expect(button).to_be_enabled()
             page.wait_for_function("""()=>[...document.querySelectorAll('#test-results tr')].filter(x=>
               ['success','failed'].includes(x.dataset.testStatus)).length>=5""")
             if action=="test_all":
                 assert not devices.monitor.states[eligible[0].id].get("preflight")
             else:
-                assert devices.monitor.states[eligible[0].id]["preflight"]["active"]=="permission_denied"
+                assert devices.monitor.states[eligible[1].id]["preflight"]["active"]=="permission_denied"
+                page.locator("#slot").select_option(cpu_protected.id)
+                stages=page.locator("#wlc-connection-stages")
+                expect(stages).to_contain_text("SSH 로그인 · 성공")
+                expect(stages).to_contain_text("CPU 조회 · 조회 성공")
+                expect(stages).to_contain_text("Radio 조회 · CPU 보호로 미실행")
+                expect(stages).to_contain_text("활성 AP 조회 · CPU 보호로 미실행")
+                page.locator("#slot").select_option(eligible[1].id)
+                expect(stages).to_contain_text("활성 AP 조회 · 조회 권한 부족")
         assert [r for r in observed if r.get("action") in ("test_all","preflight_all")]==[
             {"action":"test_all"},{"action":"preflight_all"}]
+        assert sorted(devices.monitor.requests)==sorted((profile.id,True) for profile in eligible for _ in range(2))
         assert all(probe and identifier not in (running.id,paused.id) for identifier,probe in devices.monitor.requests)
         assert not [r for r in observed if r.get("action") in ("configure","configure_start","start_all")]
         assert [item.host for item in profiles.list()]==hosts
-    print("Saved-config login and preflight are separate read-only actions; draft, running and paused scopes excluded")
+    print("Saved-config login and preflight are separate read-only actions; draft, running and paused excluded; CPU-protected vs denied outcomes and duplicate-click guard verified")
 
 
 if __name__=="__main__":

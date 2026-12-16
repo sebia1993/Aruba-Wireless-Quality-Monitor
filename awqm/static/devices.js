@@ -1244,8 +1244,9 @@ function toggleCollection(allowSaveStart) {
   }
   configure(true);
 }
-function configure(start, after = null) {
-  if (busy || !snapshot) return;
+let rosterPreviewPending = false;
+async function configure(start, after = null) {
+  if (busy || rosterPreviewPending || !snapshot) return;
   if (start && !edited && snapshot.slots.length) {
     togglePending = "starting";
     renderControls();
@@ -1267,6 +1268,35 @@ function configure(start, after = null) {
       if(added)diff.push("추가 "+added+"대");
       if(removed)diff.push("등록 삭제 "+removed+"대");
       if(reordered)diff.push("장비 순서 변경");
+      if(saved.length && (added || removed || reordered)){
+        const revision = snapshot.observation_scope_revision;
+        if(data.hosts.length <= 256){
+          rosterPreviewPending = true;
+          let preview;
+          try {
+            preview = await api({action:"preview_roster_replacement", hosts:data.hosts,
+              username:data.username, revision});
+          } finally { rosterPreviewPending = false; }
+          if(busy || !snapshot || snapshot.observation_scope_revision !== revision
+              || JSON.stringify(collectConfiguration()) !== JSON.stringify(data)){
+            status("장비 목록 또는 입력이 바뀌었습니다. 변경 영향을 다시 확인하세요.");
+            return;
+          }
+          const c = preview.counts;
+          diff.splice(0, diff.length, "WLC "+c.existing+"대 → "+(c.retained+c.added)+"대", "유지 "+c.retained+"대");
+          if(c.added)diff.push("추가 "+c.added+"대");
+          if(c.removed)diff.push("등록 삭제 "+c.removed+"대");
+          if(reordered && !c.added && !c.removed)diff.push("장비 순서 변경");
+          diff.push("해제될 표시 그룹 "+c.lost_groups+"개", "해제될 개별 계정 예외 "+c.lost_exceptions+"개");
+          if(preview.removed_running) diff.push("삭제 대상 중 수집 실행 "+preview.removed_running+"대");
+          if(preview.batch_cancelled_if_applied) diff.push("진행 중인 일괄 점검 취소");
+          if(preview.probe_cancelled_if_applied) diff.push("진행 중인 개별 계정 점검 취소");
+        } else {
+          diff.push("이 목록은 상세 영향 미리보기 범위를 초과했습니다.");
+        }
+        if(accountChanged || data.password) diff.push("공통 계정 변경으로 추가 수집이 중단될 수 있습니다.");
+        diff.push("AP 감시 영향은 확인되지 않았습니다.");
+      }
       if(accountChanged)diff.push("공통 조회 계정 변경");
       if(data.password)diff.push(snapshot.account.has_password?"비밀번호: 교체":"비밀번호: 새로 등록");
       if(rememberChanged)diff.push("비밀번호 저장: "+(data.remember?"꺼짐 → 켜짐":"켜짐 → 꺼짐"));
