@@ -777,6 +777,14 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     elif route == "/api/v15/self-diagnostics":
                         self._json(200, svc.self_diag.snapshot())
                     elif route == "/api/v15/hang/incidents":
+                        if "anchor" in q or "owner_wlc_id" in q:
+                            if not expected:
+                                self._json(403, {"error": "access_denied"}); return
+                            self._json(*hang_web.read_physical_incidents(
+                                path, view, svc.hang_investigations,
+                                allowed_owners={target.id for target in service_targets or ()},
+                            ))
+                            return
                         self._json(200, {"ok": True, "incidents": svc.hang_investigations.list_incidents(
                             physical_ap_id=q.get("physical_ap_id") or None,
                             state=q.get("state") or None,

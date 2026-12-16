@@ -2,7 +2,7 @@
 
 window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   const labels = {
-    WATCH:"관찰", INVESTIGATING:"조사 중", SUSPECTED:"행 의심", SUSTAINED:"지속",
+    WATCH:"관찰", INVESTIGATING:"조사 중", SUSPECTED:"Hang 의심", SUSTAINED:"지속",
     RECOVERING:"회복 관찰", RECOVERED:"관측상 회복", UNVERIFIED:"서비스 영향 미확인",
     IMPACT_CONFIRMED:"서비스 영향 확인", RECOVERY_CONFIRMED:"서비스 복구 확인",
     CONNECTION_FAILURE:"대상 AP 연결 불가", DATA_STALL:"연결 후 통신 불가",
@@ -29,7 +29,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   const messages = {
     hang_revision_conflict:"다른 근거가 추가됐습니다. 사건을 다시 열어 변경 내용을 확인하세요.",
     hang_write_unavailable:"저장하지 못했습니다. 저장 공간과 이력 DB 상태를 확인한 뒤 다시 시도하세요.",
-    hang_detection_disabled:"새 신고를 등록하려면 AP 행 관찰을 켜세요.",
+    hang_detection_disabled:"새 신고를 등록하려면 AP Hang 관찰을 켜세요.",
     hang_ap_unverified:"물리 AP를 확인할 수 없습니다. AP 목록에서 대상을 다시 선택하세요.",
     service_owner_required:"서비스 대시보드에서 확인하세요. 현재 소유자의 연결을 확인할 수 없습니다.",
     hang_role_unavailable:"이 장비의 역할 확인을 사용할 수 없습니다. 수집 소유자와 관찰 설정을 확인하세요.",
@@ -112,7 +112,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     };
     return node;
   }
-  function detail(parent,id) {
+  function detail(parent,id,{readOnly=false}={}) {
     const panel=el("section",null,"obs-detail-section");
     parent.replaceChildren(panel);
     panel.append(el("p","사건 근거 조회 중"));
@@ -159,10 +159,10 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         label(action.action_type),label(action.symptom_type),time(action.action_utc),time(action.created_utc),
         [action.bssid,action.last_ok_step,action.first_fail_step,action.neighbor_check,action.retest_result,action.note].filter(Boolean).join(" · ")
       ])));
-      if (!item.closed_utc) panel.append(form(null,item,saved=>detail(parent,saved)));
+      if (!readOnly && !item.closed_utc) panel.append(form(null,item,saved=>detail(parent,saved)));
     }).catch(()=>{if(usable(panel))panel.replaceChildren(el("p","사건 근거를 조회할 수 없습니다."));});
   }
-  function list(parent, {anchor=null, group=null}={}) {
+  function list(parent, {anchor=null, group=null, readOnly=false}={}) {
     const rows=el("div"), selected=el("div"), status=el("p");
     status.setAttribute("role","status"); parent.append(status,rows,selected);
     if (!anchor && !group) {
@@ -188,13 +188,13 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         status.textContent=anchor?"관측 품질 · "+label(page.observation_quality):"";
         const records=page.rows.map(item=>[item.ap_name || "AP 사건 "+String(item.incident_id).slice(0,8),
           label(item.entry_reason),label(item.stage),label(item.service_impact),time(item.first_auto_utc),
-          button("근거 보기",()=>detail(selected,item.incident_id))]);
+          button("근거 보기",()=>detail(selected,item.incident_id,{readOnly}))]);
         rows.replaceChildren(records.length?table(["AP","근거","단계","서비스 영향","최초 자동 후보 (KST)","상세"],records):el("p","저장된 AP 행 사건이 없습니다."));
         if (offset) rows.append(button("이전",()=>{offset-=25;load();}));
         if (page.has_next) rows.append(button("다음",()=>{offset+=25;load();}));
       } catch {if(usable(rows)&&ticket===serial)status.textContent="사건 이력을 조회할 수 없습니다.";}
     };
-    if (anchor) {
+    if (anchor && !readOnly) {
       const report=button("이 AP에 현장 신고 등록",()=>selected.replaceChildren(form(anchor,null,id=>{load();detail(selected,id);})));
       parent.insertBefore(report,rows);
     }
@@ -251,7 +251,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
       try {
         const policy=await read("/api/hang/policy"); if(!usable(section))return;
         const status=el("p",notice);status.setAttribute("role","status");
-        section.replaceChildren(el("h3","AP 행 관찰"),el("p",policy.enabled?"경로 C · 기존 수집으로 후보 기록":"관찰 꺼짐"),
+        section.replaceChildren(el("h3","AP Hang 관찰"),el("p",policy.enabled?"경로 C · 기존 수집으로 후보 기록":"관찰 꺼짐"),
           el("p","개별 관리 IP와 SSH 호스트 키가 확인된 MD만 관찰합니다. VRRP 가상 IP는 등록 대상에서 제외됩니다."),status);
         if (editable) section.append(button(policy.enabled?"관찰 끄기":"경로 C 관찰 켜기",async()=>{
           try { const value=await write("policy",{enabled:String(!policy.enabled)});
@@ -264,12 +264,32 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
             catch(error){if(usable(section))status.textContent=error.message;}
           }):"",editable?trustForm(r,status):"",pathControls(r,status)
         ])));
-      } catch {if(usable(section))section.textContent="AP 행 관찰 설정을 조회할 수 없습니다.";}
+      } catch {if(usable(section))section.textContent="AP Hang 관찰 설정을 조회할 수 없습니다.";}
     }
     load();
   }
   function rowStatus(parent,state){
-    if(state)parent.append(el("span","AP 행 · "+[state.stage,state.quality].filter(Boolean).map(label).join(" · "),"muted"));
+    if(state?.quality!=="OBSERVED"||!["SUSPECTED","SUSTAINED"].includes(state.badge))return;
+    const sustained=state.badge==="SUSTAINED";
+    const badge=el("span",sustained?"Hang 지속":"Hang 의심",
+      "status-badge hang-observation-badge "+(sustained?"hang-observation-danger":"hang-observation-watch"));
+    badge.title=[label(state.service_impact), "마지막 유효 관측 "+time(state.last_valid_utc)].join(" · ");
+    parent.append(badge);
   }
-  return {list,settings,time,rowStatus,detail};
+  function coverageNotice(status){
+    if(!status||status.state==="observed")return null;
+    const labels={
+      disabled:"AP Hang 관찰이 꺼져 있습니다.",
+      paused:"수집 일시 중지로 AP Hang 관측이 제한됩니다.",
+      storage_unavailable:"AP Hang 관측을 저장할 수 없습니다.",
+      read_unavailable:"AP Hang 관측 상태를 불러올 수 없습니다.",
+      limited:"일부 AP Hang 관측을 확인할 수 없습니다."
+    };
+    const caption=labels[status.state]||"AP Hang 관측 상태를 확인할 수 없습니다.";
+    const counts=status.state==="limited"&&Number.isSafeInteger(status.observed_on_page)&&
+      Number.isSafeInteger(status.rows_on_page)&&status.rows_on_page>0
+      ? " 이 페이지에서 "+status.observed_on_page+"/"+status.rows_on_page+"행 관측 확인." : "";
+    return el("p",caption+counts+" 배지가 없다고 정상인 것은 아닙니다.","obs-note hang-observation-coverage");
+  }
+  return {list,settings,time,rowStatus,coverageNotice,detail};
 };

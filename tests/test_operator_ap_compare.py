@@ -48,11 +48,22 @@ const row={id:"a".repeat(32),ap_name:'=Name, "test"',statistics_sample:{utilizat
 const other={...row,id:"b".repeat(32),ap_name:"AP-2",statistics_sample:{utilization:101,interference:null,clients:-1}};
 const valid=make([row,other],{available:true,paused:false,published_at:2000},2005);
 assert.match(valid,/^\uFEFF/);
-assert.match(valid,/"'=Name, ""test""",0,3\.5,8,"1970-01-01T09:33:20\+09:00","1970-01-01T09:33:20\+09:00"/);
-assert.match(valid,/"AP-2",,,,"","1970-01-01T09:33:20\+09:00"/);
+assert.match(valid,/"'=Name, ""test""",0,3\.5,8,"1970-01-01T09:33:20\+09:00",.*,"1970-01-01T09:33:20\+09:00"/);
+assert.match(valid,/"AP-2",,,,"",.*,"1970-01-01T09:33:20\+09:00"/);
 assert.match(make([row],{available:true,paused:false,published_at:2000},2025),
-  /"'=Name, ""test""",,,,"","1970-01-01T09:33:20\+09:00"/);
+  /"'=Name, ""test""",,,,"",.*,"1970-01-01T09:33:20\+09:00"/);
 assert.doesNotMatch(valid,/PRIVATE|aaaaaaaa/);
+assert.match(valid,/AP 전체 연결 단말.*AP 합계 근거.*부분 확인 단말/);
+const fresh = {available:true,paused:false,published_at:2000};
+const total = (state, count, partial, at=2000) => ({...row,operator_reading:{
+  ...row.operator_reading,total_clients:count,partial_clients:partial,client_total:{state,observed_at:at}}});
+assert.match(make([total("radio_sum",25,null)],fresh,2005), /,25,"Radio 합산",,"1970-01-01T09:33:20\+09:00","1970-01-01T09:33:20\+09:00"\r/);
+assert.match(make([total("confirmed",0,null)],fresh,2005), /,0,"접속 자료 대조",,"1970-01-01T09:33:20\+09:00","1970-01-01T09:33:20\+09:00"\r/);
+assert.match(make([total("partial",null,20)],fresh,2005), /,,"부분 관측",20,"1970-01-01T09:33:20\+09:00","1970-01-01T09:33:20\+09:00"\r/);
+assert.match(make([total("withheld",90,90)],fresh,2005), /,,"합계 보류",,"","1970-01-01T09:33:20\+09:00"\r/);
+assert.match(make([total("radio_sum",25,null)],fresh,2025), /,,"현재 미확인",,"","1970-01-01T09:33:20\+09:00"\r/);
+assert.match(make([total("radio_sum",25,null,2001)],fresh,2005), /,,"시각 미확인",,"","1970-01-01T09:33:20\+09:00"\r/);
+
 for (const malformed of [[],[row,row],[{...row,id:"unknown"}],[{...row,ap_name:"AP\n-2"}],Array(201).fill(row)])
   assert.equal(make(malformed,{available:true,paused:false,published_at:2000},2005),null);
 '''

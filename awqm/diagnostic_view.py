@@ -801,6 +801,8 @@ class DiagnosticView:
                     x.update(quality="unvalidated",quality_score=None,risk_status="UNKNOWN",approval=None,approval_until=None,incident_id=None)
                 x.update(row_cls)
                 x["maintenance_id"] = maintenance_id(self, self.ap_index.get(r["id"]))
+                if x["maintenance_id"] in paused_aps:
+                    x["maintenance_active"] = True
                 x["ap_token"] = (self.token("obs-ap\0"+physical)
                                  if (physical:=self.ap_index.get(r["id"])) is not None else None)
                 if location_lookup is not None:

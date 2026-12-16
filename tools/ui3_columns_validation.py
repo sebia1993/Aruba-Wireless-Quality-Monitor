@@ -76,7 +76,7 @@ def check_observations(browser, url):
         open_ap_mode(page, "ap")
         physical=page.locator('table[data-column-schema="obs-ap"]')
         expect(physical.locator("thead th:visible")).to_have_text([
-            "AP명","대역 / 채널","채널 사용률 최대 (%)","간섭률 최대 (%)","Radio 최대 단말 수","관측 상태"])
+            "AP명","대역 / 채널","채널 사용률 (%)","간섭률 (%)","AP 연결 단말 수","관측 상태"])
         assert physical.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
             "n => n.scrollWidth <= n.clientWidth + 1"), "default AP columns overflow at 1366px"
         expect(page.locator(".obs-radio-count")).to_contain_text("물리 AP")

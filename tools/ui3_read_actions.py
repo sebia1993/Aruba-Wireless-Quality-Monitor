@@ -112,7 +112,11 @@ def verify():
                             key = f"{mode}/{os_theme}/{parity}"
                             contrasts[key] = round(contrast(cell), 3)
                             assert contrasts[key] >= 4.5, (key, contrasts[key])
-                    page.locator("#theme-toggle").evaluate("button => button.click()")
+                    if mode=="dark":
+                        page.locator("#theme-toggle").evaluate("button => button.click()")
+                    elif mode=="light":
+                        # The CLI dialog intentionally owns focus; dedicated switch tests exercise the selector.
+                        page.evaluate("chooseTheme('system')")
                 page.keyboard.press("Escape")
                 expect(page.locator("#capture-view")).to_be_hidden()
                 page.locator("#nav [data-view=overview]").click()

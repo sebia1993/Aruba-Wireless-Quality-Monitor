@@ -144,11 +144,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return {**header, "hosts": hosts}
 
     def do_POST(self):
+        lifecycle_route = self.path == "/api/desktop/lifecycle"
         clients_route = self.path == "/api/desktop/clients"
         capture_route = self.path == "/api/desktop/local-capture"
         analysis_route = self.path == "/api/desktop/analysis"
         backup_route = self.path == _WLC_METADATA_BACKUP_PATH
-        if not clients_route and not analysis_route and not capture_route and not backup_route and self.path != "/api/desktop/devices":
+        if not lifecycle_route and not clients_route and not analysis_route and not capture_route and not backup_route and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
@@ -174,6 +175,13 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, OSError, RecursionError):
             return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
+        state = self.server.lifecycle()
+        if lifecycle_route:
+            if request != {}:
+                return self._json(400, {"error": "invalid_lifecycle_request"})
+            return self._json(200, {"state": state})
+        if state != "running":
+            return self._json(503, {"reason": "desktop_shutdown", "error": "AWQM 종료 요청을 받았습니다."})
         try:
             if clients_route:
                 server = self.server
@@ -240,6 +248,7 @@ def desktop_server(
     settings_token,
     devices,
     fixed=False,
+    lifecycle=lambda: "running",
     max_connections=DEFAULT_LOCAL_MAX_CONNECTIONS,
     socket_timeout=DEFAULT_LOCAL_SOCKET_TIMEOUT,
 ):
@@ -262,6 +271,7 @@ def desktop_server(
         server = bind(0)
     with server:
         server.settings_token = settings_token
+        server.lifecycle = lifecycle
         server.devices = devices
         owner = server.client_owner = secrets.token_hex(16)
         try:

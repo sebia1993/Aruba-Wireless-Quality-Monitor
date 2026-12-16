@@ -1880,6 +1880,10 @@ window.AwqmV15Panels = (() => {
     actionBtn.disabled = true;
     body.append(info, status, actionBtn);
 
+    if (opts.readinessOnly) {
+      status.textContent = "비활성: 확인된 실행 경로와 대상·권한 검증이 완료되기 전에는 재부팅을 요청할 수 없습니다.";
+      return box;
+    }
     box.addEventListener("toggle", async () => {
       if (!box.open) return;
       try {

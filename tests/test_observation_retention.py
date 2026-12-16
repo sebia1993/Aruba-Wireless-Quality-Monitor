@@ -39,6 +39,7 @@ const ctx=vm.createContext({
   updateAppliedFilters(params,data){applied.push([params.get("q"),data?.published_at]);},
   updateEmptyResult(data,total){if(data)emptyDraws.push(total);},
   showOperatorCollection(){}, syncPhysicalApSelection(){}, noteRenderedEvidence(){},showChangedObservationRows(){},
+  stopApRadioLayout(){},
   renderObsApRadiosBody(target,data){target.replaceChildren(data);}, publicationPending:false,
   el:(name,text)=>({text,children:[],replaceChildren(...children){this.children=children;}}),
   kst:stamp=>"T"+stamp, clearTimeout(){},

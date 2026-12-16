@@ -127,7 +127,7 @@ def _valid_preset_filter(value):
             options["area"] = {"1"}
         options["sort"] = {"severity", "name"} | _METRIC_SORTS
         if tab == "ap":
-            options["sort"].add("recent_change")
+            options["sort"].update(("recent_change", "total_clients", "total_clients_asc"))
     pairs = [part.split("=", 1) for part in fields]
     keys = [pair[0] for pair in pairs]
     return (keys == [key for key in options if key in keys]

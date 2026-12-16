@@ -36,6 +36,11 @@ const factory="share=1&view=observations&tab=ap&quick=factory_name";
 assert.equal(s({view:"observations",tab:"ap",quick:"factory_name"}),factory);
 assert.equal(r(factory).quick,"factory_name");
 assert.equal(r(factory.replace("tab=ap","tab=radios")),null);
+const total="share=1&view=observations&tab=ap&sort=total_clients_asc";
+assert.equal(s({view:"observations",tab:"ap",sort:"total_clients_asc"}),total);
+assert.equal(r(total).sort,"total_clients_asc");
+assert.equal(r(total.replace("tab=ap","tab=radios")),null);
+
 assert.equal(r("share=1&view=incidents&tab=hourly"),null);
 assert.equal(s({view:"incidents",tab:"current",band:"2.4GHz",quick:"clients"}),"share=1&view=incidents&tab=current&band=2.4GHz&quick=clients");
 for(const k of ["ap","physical","radios","ssids","client","wlc","rf-cluster"]){
@@ -71,6 +76,8 @@ for(const [hash,want] of [[privateOk,privateOk],[privateOk+"&wlc="+"d".repeat(32
   assert.equal(form.action,"/auth/login"+want);
 }
 for(const [hash,want] of [[ok,ok],["#share=1&view=overview","#share=1&view=overview"],
+  ["#share=1&view=observations&tab=ap&sort=total_clients","#share=1&view=observations&tab=ap&sort=total_clients"],
+  ["#share=1&view=observations&tab=radios&sort=total_clients",""],
   ["#share=1&view=observations&tab=radios&sort=interference_asc","#share=1&view=observations&tab=radios&sort=interference_asc"],
   ["#share=1&view=overview&settings=secret",""],["#radio/"+"a".repeat(32),"#radio/"+"a".repeat(32)],
   [ok+"&settings=secret",""],[ok+"&q=private",""],["#share=1&view=https://elsewhere.invalid&tab=ap",""],

@@ -75,14 +75,32 @@ window.AwqmUnified = (() => {
     const percent=value=>Number.isFinite(value)&&value>=0&&value<=100?Math.round(value*100)/100:null;
     const clients=value=>Number.isSafeInteger(value)&&value>=0?value:null;
     const lines=[["AP명","표본 최대 사용률 (%)","표본 최대 간섭률 (%)","Radio 최대 연결 단말 (참고)",
-      "관측 기준 시각 (KST)","화면 게시 시각 (KST)"].map(csvText).join(",")];
+      "관측 기준 시각 (KST)","AP 전체 연결 단말","AP 합계 근거","부분 확인 단말",
+      "AP 합계 관측 시각 (KST)","화면 게시 시각 (KST)"].map(csvText).join(",")];
     for(const row of rows){
       const name=operatorFieldValue("ap",row.ap_name);
       if(!name||/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(name))return null;
       const sample=live?row.statistics_sample:null, at=row.operator_reading?.oldest_observed_at;
       const metrics=[percent(sample?.utilization),percent(sample?.interference),clients(sample?.clients)];
       const observed=metrics.some(value=>value!==null)&&at<=tick?timestampKst(at):"";
-      lines.push([csvText(name),...metrics,csvText(observed),csvText(published)].join(","));
+      const reading=row.operator_reading, meta=reading?.client_total;
+      let total=null, partial=null, totalAt="", basis="미측정";
+      if(row.maintenance_active===true)basis="점검 중";
+      else if(!live)basis="현재 미확인";
+      else if(!meta)basis="이전 응답 · Radio 최대만 제공";
+      else if(meta.state==="delayed")basis="갱신 지연";
+      else if(meta.state==="withheld")basis="합계 보류";
+      else if(["confirmed","radio_sum","partial"].includes(meta.state)){
+        const count=clients(meta.state==="partial"?reading.partial_clients:reading.total_clients);
+        if(count!==null){
+          if(meta.observed_at<=tick)totalAt=timestampKst(meta.observed_at);
+          if(!totalAt)basis="시각 미확인";
+          else if(meta.state==="partial"){partial=count;basis="부분 관측";}
+          else{total=count;basis=meta.state==="confirmed"?"접속 자료 대조":"Radio 합산";}
+        }
+      }
+      lines.push([csvText(name),...metrics,csvText(observed),total,csvText(basis),partial,
+                  csvText(totalAt),csvText(published)].join(","));
     }
     return "\ufeff"+lines.join("\r\n")+"\r\n";
   }
@@ -118,10 +136,14 @@ window.AwqmUnified = (() => {
     const term=query.trim(), ranges=[];
     const namedChannel=channel&&/^ch\s*([1-9][0-9]{0,2})$/i.exec(term);
     if(namedChannel){
-      for(const match of value.matchAll(/\/\s*([0-9]{1,3})(?![0-9])/g)){
-        if(match[1]===namedChannel[1]){
+      const wanted=Number(namedChannel[1]);
+      if(wanted>233)return [];
+      // Highlight the numeric token in both the legacy and per-Radio labels.
+      for(const match of value.matchAll(/(?:\/\s*|·\s*ch\s*)([1-9][0-9]{0,2})(?![\p{L}\p{N}_])/giu)){
+        if(Number(match[1])===wanted){
           const index=match.index+match[0].length-match[1].length;
           ranges.push([index,index+match[1].length]);
+          if(ranges.length>=64)break;
         }
       }
     }else{
@@ -186,6 +208,7 @@ window.AwqmUnified = (() => {
     observations:["wlc","ap","radios","rf-cluster","ssids","client"],
     incidents:["current","history"],
   };
+  const apOnlySorts=["recent_change","total_clients","total_clients_asc"];
   const metricSorts=["utilization","utilization_asc","interference","interference_asc","clients","clients_asc"];
   function operatorShareFragment(state){
     const view=state?.view, tab=state?.tab;
@@ -199,7 +222,7 @@ window.AwqmUnified = (() => {
     if((radio||current)&&(["attention","high_utilization"].includes(state.quick)||current&&state.quick==="clients"||
         radio&&tab==="ap"&&state.quick==="factory_name"))p.set("quick",state.quick);
     if(view==="observations"&&tab==="ap"&&state.area===true)p.set("area","1");
-    if(radio&&(["severity","name",...metricSorts].includes(state.sort)||tab==="ap"&&state.sort==="recent_change"))p.set("sort",state.sort);
+    if(radio&&(["severity","name",...metricSorts].includes(state.sort)||tab==="ap"&&apOnlySorts.includes(state.sort)))p.set("sort",state.sort);
     return p.toString();
   }
   function operatorReadShare(hash){
@@ -359,7 +382,7 @@ window.AwqmUnified = (() => {
     if(!value||typeof value!=="object"||Array.isArray(value))return prefs;
     for(const [field, choices] of [
       ["view",preferenceViews],["tab",observationTabs],
-      ["sort",["severity","name","recent_change",...metricSorts]],["areaGrouped",[true,false]],
+      ["sort",["severity","name",...apOnlySorts,...metricSorts]],["areaGrouped",[true,false]],
       ["apPageSize",[25,50,100,200]],["hours",[1,6,24]],["theme",["system","dark","light"]],["font",["sm","md","lg"]],
       ["density",["roomy","compact"]],["shortcuts",[true,false]],["highContrast",[true,false]],
     ]){
@@ -418,17 +441,50 @@ window.AwqmUnified = (() => {
     readRequests.set(key, result);
     return result;
   }
-  function localResponse(path, options = {}) {
+  const desktopPendingWrites=new Map(), desktopLatestWrites=new Map(), desktopUnconfirmedWrites=new Set();
+  async function trackDesktopWrite(key,send){
+    if(!desktop)return send();
+    const marker={};
+    desktopPendingWrites.set(marker,key);desktopLatestWrites.set(key,marker);
+    try{
+      const result=await send();
+      if(result?.ok===false)desktopUnconfirmedWrites.add(key);
+      else if(desktopLatestWrites.get(key)===marker)desktopUnconfirmedWrites.delete(key);
+      return result;
+    }catch(error){
+      desktopUnconfirmedWrites.add(key);
+      throw error;
+    }finally{desktopPendingWrites.delete(marker);}
+  }
+  function desktopSaveUncertain(){return desktopPendingWrites.size>0||desktopUnconfirmedWrites.size>0;}
+  let desktopShutdownObserved = false;
+  function assertDesktopRunning() {
+    if (desktopShutdownObserved) throw Object.assign(Error("AWQM 종료 요청"), {desktopShutdown:true});
+  }
+  async function inspectDesktopResponse(response) {
+    if (desktop && !desktopShutdownObserved && response.status === 503) {
+      const value = await response.clone().json().catch(() => null);
+      if (!desktopShutdownObserved && value?.reason === "desktop_shutdown") {
+        desktopShutdownObserved = true;
+        window.dispatchEvent(new Event("awqm:desktop-shutdown"));
+      }
+    }
+    assertDesktopRunning();
+    return response;
+  }
+  async function localResponse(path, options = {}) {
     if (!desktop) return fetch(path, options);
     if (!credential) return Promise.resolve(new Response(JSON.stringify({error:"Windows AWQM에서 웹 화면을 다시 여세요."}), {status:403}));
+    assertDesktopRunning();
     const data = {source:path};
     if (options.method === "POST") {
       const fields = Object.fromEntries(new URLSearchParams(options.body));
       delete fields.csrf;
       data.fields = fields;
     }
-    return fetch("/api/desktop/analysis", {method:"POST", cache:"no-store", signal:options.signal,
-      headers:{"Content-Type":"application/json","X-AWQM-Settings":credential}, body:JSON.stringify(data)});
+    const send=()=>fetch("/api/desktop/analysis", {method:"POST", cache:"no-store", signal:options.signal,
+      headers:{"Content-Type":"application/json","X-AWQM-Settings":credential}, body:JSON.stringify(data)}).then(inspectDesktopResponse);
+    return options.method==="POST"?trackDesktopWrite(path.split("?")[0],send):send();
   }
   function wlcMetadataBackup(payload) {
     if (!desktop || !credential) return Promise.reject(Error("unavailable"));
@@ -3320,7 +3376,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
+      desktop, localResponse, inspectDesktopResponse, assertDesktopRunning, trackDesktopWrite, desktopSaveUncertain, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,

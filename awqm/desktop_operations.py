@@ -1297,6 +1297,8 @@ class DesktopOperations:
         if route == "/api/v15/self-diagnostics" and body is None:
             return 200, self.v15.self_diag.snapshot()
         if route == "/api/v15/hang/incidents" and body is None:
+            if "anchor" in params or "owner_wlc_id" in params:
+                return hang_web.read_physical_incidents(path, self.diagnostics.view(), self.v15.hang_investigations)
             return 200, {"ok": True, "incidents": self.v15.hang_investigations.list_incidents(
                 physical_ap_id=params.get("physical_ap_id") or None,
                 state=params.get("state") or None,

@@ -13,7 +13,7 @@ const searchSources = {
 const searchable = Object.keys(searchSources);
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", pollTimer, auditIncomplete=false;
-let togglePending = null;
+let togglePending = null, desktopStopping = false;
 let firstSetup = false, wizardStep = 1, wizardProbed = false;
 function wizardVisible() {
   return firstSetup && view === "settings" && currentTab === "devices";
@@ -67,7 +67,7 @@ function renderLocalPeriods(){
     tr.firstElementChild.scope="row";return tr;
   }));
 }
-function status(message) { $("notice").textContent = message; }
+function status(message) { if(!desktopStopping)$("notice").textContent = message; }
 function el(tag, value) {const node=document.createElement(tag);if(value!==undefined)node.textContent=String(value??"—");return node;}
 function deviceName(slot) {
   const name = slot.hostname_status === "key_changed" ? null : slot.hostname;
@@ -108,6 +108,7 @@ function syncDeviceMenus() {
   }
 }
 async function api(data, client=false) {
+  window.AwqmUnified.assertDesktopRunning();
   if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
   let type = "application/json", body = JSON.stringify(data);
   if (["configure", "configure_start"].includes(data.action) && new TextEncoder().encode(body).length > 32768) {
@@ -117,7 +118,7 @@ async function api(data, client=false) {
   }
   const send=async signal=>{
     const response=await fetch(client?"/api/desktop/clients":"/api/desktop/devices",{method:"POST",cache:"no-store",signal,
-      headers:{"Content-Type":type,"X-AWQM-Settings":token},body});
+      headers:{"Content-Type":type,"X-AWQM-Settings":token},body}).then(window.AwqmUnified.inspectDesktopResponse);
     const value=await response.json();
     if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
       {sessionClosed: response.status === 401 || response.status === 403 || value.reason === "session_closed"});
@@ -125,8 +126,10 @@ async function api(data, client=false) {
     return value;
   };
   // These are read actions carried in POST envelopes. Mutation handling is unchanged.
-  return ["read", "search"].includes(data.action) ?
-    window.AwqmUnified.guardRead("devices:" + body, send) : send();
+  if(["read","search"].includes(data.action))return window.AwqmUnified.guardRead("devices:"+body,send);
+  const writes=data.action.startsWith("set_")||["configure","configure_start","remove","raw_history_days",
+    "restore_observation_columns"].includes(data.action);
+  return writes?window.AwqmUnified.trackDesktopWrite(data.action,send):send();
 }
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
 function show(name) {
@@ -983,6 +986,7 @@ function headerState(data) {
   };
 }
 async function refresh() {
+  if(desktopStopping)return;
   const table=$("table").value, order=++sequence;
   const request = readRequest(table);
   let errorStateClosed = false;
@@ -1104,7 +1108,7 @@ async function checkServiceSetup() {
   finally { busy = false; render(); }
 }
 async function act(data, message, after) {
-  if(busy || !snapshot) return;
+  if(desktopStopping || busy || !snapshot) return;
   busy = true;
   auditIncomplete=false;
   ++sequence;
@@ -1132,7 +1136,7 @@ async function act(data, message, after) {
     status(message+(auditIncomplete?" 변경 기록은 저장하지 못했습니다.":""));
   } catch(error) {
     if (error.sessionClosed) discardSession();
-    status(error.message);
+    if (!desktopStopping) status(error.message);
   }
   finally {
     // Keep input locked until the saved snapshot replaces the pre-save state.
@@ -1714,6 +1718,18 @@ for(const button of document.querySelectorAll("[data-poll-seconds]")){
 }
 observationFilters.render($("table").value, null);
 renderControls();
+window.awqmDesktopDeviceDraft=()=>edited||intervalEdited||alertsEdited||quietEdited||
+  siteEditor.isDirty()||siteEditor.isSaving()||groupEditor.isDirty()||
+  Boolean(document.querySelector('[data-edited="1"]'));
+window.addEventListener("awqm:desktop-shutdown",()=>{
+  const unsaved=window.awqmDesktopDeviceDraft()||window.AwqmUnified.desktopSaveUncertain();
+  desktopStopping=true;
+  ++sequence;clearTimeout(pollTimer);
+  document.querySelectorAll('input[type="password"]').forEach(field=>{field.value="";});
+  if(!unifiedShell)$("notice").textContent=unsaved?
+    "저장되지 않은 내용이 있을 수 있습니다. 닫기 전에 입력 내용과 저장 결과를 확인하세요.":
+    "AWQM 종료 요청을 받아 자동 조회를 중지했습니다. 이 탭을 닫아도 됩니다.";
+});
 document.addEventListener("visibilitychange", () => {
   clearTimeout(pollTimer);
   if (!document.hidden) refresh();
