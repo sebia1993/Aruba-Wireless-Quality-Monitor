@@ -229,7 +229,9 @@ def bind_scope(path, view, context):
     fields = dict(pairs)
     if len(fields) != len(pairs):
         raise ValueError("duplicate query field")
-    if not SCOPE_KEYS.intersection(fields):
+    # Incident search also accepts direct links with no filter. The default
+    # service set must still exclude MM and retired registrations.
+    if not SCOPE_KEYS.intersection(fields) and route not in ("/api/incidents/targets", "/api/incidents/cases"):
         return path, view, None
     if route == "/api/radios" and not {"service_scope", "cluster_group"}.intersection(fields):
         return path, view, None  # Preserve legacy full registration choices alongside a Radio-only RF filter.

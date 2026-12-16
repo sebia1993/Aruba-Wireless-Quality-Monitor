@@ -159,15 +159,89 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("192.0.2.10",json.dumps(result))
         self.assertEqual(self.read(controller="WLC-1")["total"],2)
         with closing(sqlite3.connect(self._action_fixture())) as db, db:
-            db.execute("CREATE TABLE control_actions(request_id,owner_wlc_id,ap_name,state,sent_at,resolved_at)")
-            db.executemany("INSERT INTO control_actions VALUES (?,?,?,?,?,?)",
-                (("approved","WLC-1","TEST-AP-0001","APPROVED",None,None),
-                 ("sent","WLC-1","TEST-AP-0001","OUTCOME_UNCONFIRMED",self.now-10,None)))
+            db.execute("CREATE TABLE control_actions(request_id,owner_wlc_id,ap_name,state,sent_at,resolved_at,ap_mac)")
+            db.executemany("INSERT INTO control_actions VALUES (?,?,?,?,?,?,?)",
+                (("approved","WLC-1","TEST-AP-0001","APPROVED",None,None,None),
+                 ("sent","WLC-1","TEST-AP-0001","OUTCOME_UNCONFIRMED",self.now-10,None,self.pid.split(":",1)[1])))
         history = self.read(section="history")
         self.assertEqual(history["counts"]["reboot"],1)
         self.assertEqual([r["id"] for r in history["rows"] if r["source"]=="reboot"],["sent"])
         self.context["admin"] = False
         self.assertNotIn("reboot",self.read(section="history")["counts"])
+
+    def test_registration_role_and_owner_boundaries_are_applied_without_browser_filter(self):
+        manager = HangInvestigationManager(self.root, clock=lambda: self.now)
+        for i, slot in enumerate(("WLC-1", "WLC-2", "WLC-9")):
+            manager.register_manual_report(physical_ap_id=self.view.ap_index[self.view.rows[i]["id"]],
+                                           ap_name="AP-"+slot, owner_wlc_id=slot)
+        context = {"registered_controllers": ("WLC-1","WLC-2"), "device_roles": {"WLC-2":"mm"}}
+        url = f"/api/incidents/cases?section=current&page=1&start={self.now-3600}&end={self.now+1}"
+        _, body = read_query(urlsplit(url), self.view, None, incident_context=self.context, rf_context=context)
+        self.assertEqual([r["controller"] for r in body["rows"]], ["WLC-1"])
+        _, body = read_query(urlsplit("/api/incidents/targets?kind=wlc&page=1"), self.view, None,
+                             incident_context=self.context, rf_context=context)
+        self.assertEqual([r["id"] for r in body["rows"]], ["WLC-1"])
+        with patch("awqm.incident_workspace._hang", return_value=[dict(
+                id="retired", physical=self.pid, controller=None, started=self.now-5, updated=self.now)]):
+            self.assertFalse(self.read(controller="WLC-1", query="retired")["rows"])
+
+    def test_real_voc_action_and_availability_with_distinct_site_names(self):
+        from awqm.ap_stability_detector import evaluate
+        store = self.view.store.stability
+        store.configure({"enabled":True,"scopes":[{"site":"East","scope":"A","controllers":["WLC-1"],
+                        "skew":30,"uptime_verified":True}]}, version=0, now=self.now-120, actor="test", reason="sample")
+        uid = "East:"+self.pid.split(":",1)[1]
+        with store.write() as tx:
+            for stamp,state in [(self.now-90,"UP"),(self.now-30,"DOWN")]:
+                evaluate(tx,[dict(uid=uid, at=stamp, site="East", scope="A", state=state,
+                         name="TEST-AP-0001", controller="WLC-1", group="A", deadline=stamp+90, interval=60,
+                         db_flags="",active_flags="",uptime_source="database",uptime_verified=True,uptime=None)],stamp)
+            item = tx.rows("incidents")[0]
+            tx.put("inspections", "assigned", dict(uid=uid, at=self.now-20, state="working",
+                   assignee="operator-1", note="private-note", linked=[item["key"]]))
+            tx.put("incidents", item["key"], {**item, "inspection":"assigned"})
+        manager = HangInvestigationManager(self.root, clock=lambda: self.now)
+        # Original AP detail sends an opaque Radio handle.
+        handle = self.view.rows[0]["id"]
+        report = manager.register_manual_report(physical_ap_id=handle, ap_name="TEST-AP-0001",
+                                               owner_wlc_id="WLC-1")
+        manager.approve_and_queue(report["incident_id"], physical_ap_id=handle, ap_name="TEST-AP-0001",
+                                  owner_wlc_id="WLC-1")
+        body = self.read()
+        self.assertEqual((body["targets"], body["total"]), (1,2))
+        records = {r["source"]:r for r in body["rows"]}
+        self.assertEqual(records["hang_v15"]["action"], "QUEUED")
+        self.assertTrue(records["hang_v15"]["working"])
+        task = self.read(notes=True)["rows"][0]
+        self.assertEqual((task["assignee"],task["action"]), ("operator-1","working"))
+        self.assertNotIn("private-note",json.dumps(task))
+        self.assertNotIn("02:00:",json.dumps(body))
+        self.context["admin"]=False
+        hidden = self.read(kind="availability")["rows"][0]
+        self.assertIsNone(hidden["assignee"])
+        self.assertIsNone(hidden["target"])
+        self.assertNotIn("TEST-AP",hidden["name"])
+        self.assertFalse(self.read(kind="availability",notes=True)["rows"])
+
+    def test_scope_change_does_not_attach_another_wlcs_action_or_note(self):
+        manager = HangInvestigationManager(self.root, clock=lambda: self.now)
+        manager.register_manual_report(physical_ap_id=self.pid, ap_name="TEST-AP-0001", owner_wlc_id="WLC-1")
+        self.context["focus"] = lambda _: ({(self.pid,"WLC-2")}, {(self.pid,"WLC-2")})
+        self.assertFalse(self.read(notes=True)["rows"])
+        self.assertFalse(self.read(focus=True)["rows"])
+        self.context["focus"] = lambda _: ({(self.pid,"WLC-1")}, {(self.pid,"WLC-1")})
+        row = self.read(notes=True, focus=True)["rows"][0]
+        self.assertTrue(row["noted"])
+
+    def test_sent_action_does_not_reveal_resolution_after_exclusive_end(self):
+        with closing(sqlite3.connect(self._action_fixture())) as db, db:
+            db.execute("CREATE TABLE control_actions(request_id,owner_wlc_id,ap_name,state,sent_at,resolved_at,ap_mac)")
+            db.execute("INSERT INTO control_actions VALUES (?,?,?,?,?,?,?)", (
+                "sent","WLC-1","TEST-AP-0001","RESOLVED",self.now-20,self.now+2,self.pid.split(":",1)[1]))
+        record = self.read(section="history")["rows"][0]
+        self.assertEqual((record["state"], record["updated"], record["ended"]), ("SENT", self.now-20, None))
+        self.assertEqual(record["target"], self.view.token("obs-ap\0"+self.pid))
+        self.assertNotIn("02:00:", json.dumps(record))
 
     def _action_fixture(self):
         root = self.root/"control"

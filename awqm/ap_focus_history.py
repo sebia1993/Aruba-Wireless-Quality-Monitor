@@ -184,12 +184,14 @@ class APFocusHistory:
             db.execute("UPDATE episode SET location=? WHERE fingerprint=? AND ended IS NULL",(location,fingerprint))
         return location
 
-    def incident_flags(self):
-        """Internal physical keys only. No note, key or target name leaves the store."""
+    def incident_flags(self, *, by_controller=False):
+        """Return internal keys. A prior WLC's notes must not follow a moved AP."""
+        def key(row):
+            return (row[0], row[1]) if by_controller else row[0]
         with self._db() as db:
-            active = {r[0] for r in db.execute("SELECT fingerprint FROM episode WHERE ended IS NULL")}
-            noted = {r[0] for r in db.execute(
-                "SELECT DISTINCT fingerprint FROM episode JOIN note ON note.episode_id=episode.id")}
+            active = {key(r) for r in db.execute("SELECT fingerprint,controller FROM episode WHERE ended IS NULL")}
+            noted = {key(r) for r in db.execute(
+                "SELECT DISTINCT fingerprint,controller FROM episode JOIN note ON note.episode_id=episode.id")}
         return active, noted
 
     def active_index(self):

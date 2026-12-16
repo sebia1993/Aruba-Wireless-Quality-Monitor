@@ -97,10 +97,13 @@ def _rf(view, context, start, end):
     if view.incidents is None:
         raise RuntimeError("RF ledger unavailable")
     for row in _read(view, view.store.root / "core.db", """
-        SELECT incident_id AS id, radio_id, ap_name AS name, controller, band AS reason,
-               first_at AS started, last_at AS updated, ended_at AS ended, state,
-               persistent_at IS NOT NULL AS suspected
-          FROM rf_incidents WHERE first_at < ? AND last_at >= ? AND last_at < ?""", (end, start, end)):
+        SELECT i.incident_id AS id, radio_id, ap_name AS name, controller, band AS reason,
+               first_at AS started, COALESCE(ended_at,last_at) AS updated, ended_at AS ended, state,
+               persistent_at IS NOT NULL AS suspected,
+               (SELECT verdict FROM rf_incident_reviews r WHERE r.incident_id=i.incident_id
+                AND r.at < ? ORDER BY r.at DESC, r.rowid DESC LIMIT 1) AS action
+          FROM rf_incidents i WHERE first_at < ?
+               AND COALESCE(ended_at,last_at) >= ? AND COALESCE(ended_at,last_at) < ?""", (end, end, start, end)):
         rid = row.pop("radio_id")
         row["physical"] = _physical_ap({"ap_id": rid.rpartition(":")[0], "radio_id": rid})
         yield row
@@ -116,6 +119,7 @@ def _hang(view, context, start, end):
             SELECT i.incident_id, i.ap_key, i.owner_wlc_ip, i.stage, i.service_impact,
                    i.entry_reason, i.close_reason, i.first_observed_utc, i.first_auto_utc,
                    i.first_report_utc, i.first_registered_utc, i.updated_utc, i.closed_utc,
+                   i.recovered_utc, i.service_recovered_utc,
                    EXISTS(SELECT 1 FROM hang_operator_actions a WHERE a.incident_id=i.incident_id
                           AND a.note IS NOT NULL AND a.note!=''),
                    EXISTS(SELECT 1 FROM hang_operator_actions a WHERE a.incident_id=i.incident_id
@@ -127,26 +131,44 @@ def _hang(view, context, start, end):
             """, (start, end)).fetchmany(_MAX_CASES+1)
     if len(rows) > _MAX_CASES:
         raise RuntimeError("source capacity")
-    for ident, ap, owner, stage, impact, reason, close, first, auto, report, registered, updated, ended, note, confirmed, action in rows:
+    for (ident, ap, owner, stage, impact, reason, close, first, auto, report, registered,
+         updated, ended, observed_recovery, service_recovery, note, confirmed, action) in rows:
         if ap.startswith("service-group:"):
             continue
         yield {"id": ident, "physical": ap, "controller": context.get("owners", {}).get(owner),
                "state": stage, "impact": bool(confirmed or impact == "IMPACT_CONFIRMED"),
-               "service_state": impact,
-               "reason": reason, "close": close, "started": first or auto or report or registered,
+               "service_state": impact, "observed_recovery": observed_recovery,
+               "service_recovery": service_recovery, "working": action == "MITIGATION" and not ended,
+               "reason": reason, "close": close,
+               "started": min((t for t in (first, auto, report, registered) if t is not None), default=updated),
                "updated": updated, "ended": ended, "noted": bool(note), "action": action,
                "suspected": stage in ("SUSPECTED", "SUSTAINED"), "reported": reason == "OPERATOR_REPORT" and stage == "WATCH"}
 
 
 def _v15(view, context, start, end):
     from .hang_investigation import INVESTIGATION_DB
-    yield from _read(view, safe_path(context["root"], INVESTIGATION_DB), """
-        SELECT incident_id AS id, physical_ap_id AS physical, NULLIF(ap_name,physical_ap_id) AS name, owner_wlc_id AS controller,
-               state, COALESCE(first_auto_utc,first_report_utc,recorded_at) AS started,
-               updated_at AS updated, service_recovered_at AS ended, observed_recovered_at AS observed_recovery,
-               service_impact_confirmed AS impact, symptom_type AS reason, note!='' AS noted,
-               first_auto_utc IS NOT NULL AS suspected, first_auto_utc IS NULL AS reported
-          FROM hang_incidents_v15 WHERE updated_at >= ? AND updated_at < ?""", (start, end))
+    # An approval or cancellation changes the job, not the incident header.
+    # Bind both AP and owner, and expose only its state, never commands/results.
+    for row in _read(view, safe_path(context["root"], INVESTIGATION_DB), """
+        WITH latest AS (
+            SELECT incident_id, physical_ap_id, owner_wlc_id, state,
+                   COALESCE(finished_at,started_at,approved_at) AS changed,
+                   ROW_NUMBER() OVER (PARTITION BY incident_id,physical_ap_id,owner_wlc_id
+                                      ORDER BY approved_at DESC,rowid DESC) AS seq
+              FROM hang_investigations WHERE COALESCE(finished_at,started_at,approved_at) < ?
+        )
+        SELECT i.incident_id AS id, i.physical_ap_id AS physical,
+               NULLIF(i.ap_name,i.physical_ap_id) AS name, i.owner_wlc_id AS controller,
+               i.state, COALESCE(i.first_auto_utc,i.first_report_utc,i.recorded_at) AS started,
+               MAX(i.updated_at, COALESCE(j.changed,0)) AS updated, i.service_recovered_at AS ended,
+               i.observed_recovered_at AS observed_recovery, i.service_impact_confirmed AS impact,
+               i.symptom_type AS reason, i.note!='' AS noted, j.state AS action,
+               i.first_auto_utc IS NOT NULL AS suspected, i.first_auto_utc IS NULL AS reported
+          FROM hang_incidents_v15 i LEFT JOIN latest j ON j.incident_id=i.incident_id
+            AND i.physical_ap_id=j.physical_ap_id AND i.owner_wlc_id=j.owner_wlc_id AND j.seq=1
+         WHERE MAX(i.updated_at, COALESCE(j.changed,0)) >= ? AND i.updated_at < ?""", (end, start, end)):
+        row["working"] = row["action"] in ("QUEUED", "RUNNING") and row["ended"] is None
+        yield row
 
 
 def _availability(view, context, start, end):
@@ -159,6 +181,8 @@ def _availability(view, context, start, end):
         if len(rows) > _MAX_CASES:
             raise RuntimeError("source capacity")
         current = {r["uid"]: r for r in tx.rows("watermarks")}
+        configured = {(item["site"], item["scope"], slot)
+                      for item in tx.settings()["scopes"] for slot in item["controllers"]}
         for row in rows:
             uid = row.get("uid")
             if not uid or row.get("kind") not in ("STATE_DOWN", "UPTIME_RESET"):
@@ -166,10 +190,19 @@ def _availability(view, context, start, end):
             ap = current.get(uid, {})
             task = tx.get("inspections", row["inspection"], {}) if row.get("inspection") else {}
             admin = context.get("admin")
-            owners = tx.rows("events", incident=row["incident"], until=row.get("started_at"), limit=1, reverse=True)
-            slot = row.get("controller") or (owners[0].get("controller") if owners else None)
-            yield {"id": row["key"], "physical": uid, "ref": _ref(uid),
-                   "name": (ap.get("name") if admin else None) or "AP-"+_ref(uid)[:8],
+            slot = row.get("controller")
+            if not slot:
+                owners = tx.rows("events", incident=row["incident"], until=row.get("started_at"), limit=1, reverse=True)
+                slot = owners[0].get("controller") if owners else None
+            # The current detail endpoint is keyed by UID, not incident. Do
+            # not attach another WLC's current name or action controls.
+            same_owner = bool(slot and slot == ap.get("controller"))
+            if task.get("at", 0) >= end:
+                task = {}
+            name = row.get("name") or (ap.get("name") if same_owner else None)
+            yield {"id": row["key"], "physical": uid, "ref": _ref(uid) if same_owner else None,
+                   "verified_scope": same_owner and (row["site"], row["scope"], slot) in configured,
+                   "name": (name if admin else None) or "AP-"+_ref(uid)[:8],
                    "controller": slot,
                    "started": row.get("started_at"), "updated": row["at"], "ended": row.get("recovered_at"),
                    "state": row["state"], "reason": row["kind"], "suspected": True,
@@ -182,10 +215,11 @@ def _actions(view, context, start, end):
     from .control_ledger import LEDGER_DB
     # Sent receipts only. An intent, cancelled approval or estimate is not a reboot command.
     yield from _read(view, safe_path(context["root"], LEDGER_DB), """
-        SELECT request_id AS id, owner_wlc_id AS controller, ap_name AS name, state,
-               sent_at AS started, COALESCE(resolved_at,sent_at) AS updated, resolved_at AS ended,
-               'MANUAL_SENT' AS reason
-          FROM control_actions WHERE sent_at >= ? AND sent_at < ?""", (start, end))
+        SELECT request_id AS id, owner_wlc_id AS controller, ap_name AS name, ap_mac AS wired,
+               CASE WHEN resolved_at >= ? THEN 'SENT' ELSE state END AS state,
+               sent_at AS started, CASE WHEN resolved_at < ? THEN resolved_at ELSE sent_at END AS updated,
+               CASE WHEN resolved_at < ? THEN resolved_at END AS ended, 'MANUAL_SENT' AS reason
+          FROM control_actions WHERE sent_at >= ? AND sent_at < ?""", (end, end, end, start, end))
 
 
 def cases(view, context, *, section, start, end, page, size=25, kind="all", controller="",
@@ -197,13 +231,14 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
             or not 0 <= start < end <= min(start+366*86400, 2**62)):
         raise ValueError("invalid incident scope")
     with view.lock:
-        names = {}
-        keys = {}
+        names, keys, wired_ids = {}, {}, {}
         for row in view.rows:
             if physical := view.ap_index.get(row["id"]):
-                names[physical] = (row["ap_name"], row["controller"])
-                keys[row["id"]] = physical
-                keys[view.token("obs-ap\0" + physical)] = physical
+                slot = row["controller"]
+                names[physical, slot] = row["ap_name"]
+                keys[row["id"], slot] = physical
+                keys[view.token("obs-ap\0" + physical), slot] = physical
+                wired_ids.setdefault((physical.split(":", 1)[1], slot), set()).add(physical)
         scope = getattr(view, "observation_scope", None)
     if scope:
         from .observation_scope import in_window
@@ -214,9 +249,11 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
         loaders.append(("reboot", "availability", _actions))
     failed, records, matches, counts = [], [], {}, Counter()
     focused, noted = set(), set()
+    if focus and not context.get("focus"):
+        failed.append("focus")
     if context.get("focus") and (notes or focus):
         try:
-            focused, noted = context["focus"](names)
+            focused, noted = context["focus"]({pid for pid, _ in names})
         except (sqlite3.Error, OSError, ValueError, RuntimeError):
             failed.append("focus")
     for source, family, load in loaders:
@@ -234,28 +271,46 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
             row = dict(item)
             if section == "current" and row.get("ended") is not None:
                 continue
-            raw = row.pop("physical", "")
-            physical = keys.get(raw, raw) or ""
-            name, slot = names.get(physical, (None, None))
-            slot = row.get("controller") or (slot if section == "current" else None)
-            if section == "history" and scope and (not row.get("started") or
-                    not in_window(view.history_windows, slot, row["started"])):
-                continue
+            slot = row.get("controller")
+            # An old owner IP that is no longer registered is not proof of
+            # membership on the latest AP owner, even if the MAC is known.
             if (controller and slot != controller) or (scope and slot not in scope.slots):
                 continue
-            if focus and physical not in focused:
+            if section == "history" and scope and (row.get("started") is None or
+                    not in_window(view.history_windows, slot, row["started"])):
                 continue
-            if notes and not row.get("noted") and physical not in noted:
+            raw = row.pop("physical", "") or ""
+            physical = keys.get((raw, slot), raw)
+            wired = row.pop("wired", "") or ""
+            # Availability uses a configured site label. The live merger
+            # uses its own site namespace. Require a configured owner and
+            # one exact wired-MAC match before joining the two.
+            if row.pop("verified_scope", False):
+                wired = raw.partition(":")[2]
+            if wired and (physical, slot) not in names:
+                matches_for_owner = wired_ids.get((wired.replace("-", ":").lower(), slot), ())
+                if len(matches_for_owner) == 1:
+                    physical = next(iter(matches_for_owner))
+            name = names.get((physical, slot))
+            has_focus = physical in focused or (physical, slot) in focused
+            has_note = physical in noted or (physical, slot) in noted
+            if focus and not has_focus:
                 continue
+            if notes and not row.get("noted") and not has_note:
+                continue
+            if has_note:
+                row["noted"] = True
             row.update(name=row.get("name") or name or "이전 AP", controller=slot, kind=family,
                        source=source, impact=bool(row.get("impact")), suspected=bool(row.get("suspected")))
             if query.casefold() not in " ".join(str(row.get(k) or "") for k in ("name", "controller", "id")).casefold():
                 continue
             # Unknown identifiers are not APs. Never infer identity from a name or owner.
-            verified = physical in names or _physical_ap({"ap_id": physical, "radio_id": physical+":0"})
+            verified = (physical, slot) in names or _physical_ap({"ap_id": physical, "radio_id": physical+":0"})
+            row["can_open"] = (physical, slot) in names and physical not in getattr(view, "outside_owner_conflicts", ())
             if not context.get("admin") and source == "availability":
                 # No cross-reference from a redacted AP name to a live identity.
                 row["target"] = None
+                row["can_open"] = False
             else:
                 row["target"] = view.token("obs-ap\0"+physical) if verified else None
             row["sources"] = [{"source": source, "id": row["id"]}]
@@ -266,13 +321,21 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
                 original["sources"].append({"source":source, "id":row["id"], "state":row["state"],
                                             "updated":row["updated"], "ended":row.get("ended")})
                 original["impact"] |= row["impact"]
+                for key in ("suspected", "noted", "working"):
+                    original[key] = bool(original.get(key) or row.get(key))
+                for key in ("assignee", "action", "close", "observed_recovery", "ended"):
+                    if row.get(key) and (not original.get(key) or row["updated"] > original["updated"]):
+                        original[key] = row[key]
                 original["updated"] = max(original["updated"], row["updated"])
                 continue
             matches[signature] = row
             records.append(row)
     records.sort(key=lambda r: (-r["updated"], r["source"], r["id"]))
     incidents = [r for r in records if r["source"] != "reboot"]
+    missing_proof = (section == "history" and scope and
+                     not any(lo < end and hi > start for _, lo, hi in view.history_windows))
     return {"as_of": end-1, "total": len(records), "page": page, "size": size,
+            **({"history_basis": "membership_unconfirmed"} if missing_proof else {}),
             "targets": len({r["target"] for r in incidents if r["target"]}),
             "unidentified": sum(not r["target"] for r in incidents),
             "confirmed": sum(r["impact"] for r in incidents),

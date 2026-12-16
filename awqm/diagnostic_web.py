@@ -601,7 +601,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                                   "admin": s.role == "admin", "owner": True,
                                                   "registered": tuple(surge_targets),
                                                   "aliases": private_ap_alias_search if interests else None,
-                                                  "owners": {t.ip:t.id for t in service_config.targets} if service_config else {}
+                                                  "owners": {t.ip:t.id for t in (
+                                                      service_config.targets if service_config else service_targets or ()
+                                                  ) if getattr(t, "ip", None)}
                                               } if path.path in ("/api/incidents/cases","/api/incidents/targets") else None,
                                               source="service", role=s.role, desktop_cache=None, wlc_note_ids=wlc_note_ids, ap_note_ref=ap_note_ref,
                                               service_ap_alias_search=private_ap_alias_search if
