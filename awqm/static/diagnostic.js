@@ -3634,7 +3634,6 @@ function clearPrivateClients(){
   ++clientEpoch;
   for(const host of document.querySelectorAll("[data-private-clients]"))host.clearPrivate?.();
 }
-window.addEventListener("pagehide",clearPrivateClients);
 function clientScope(){
   return Object.fromEntries(applyObservationScope(new URLSearchParams()));
 }
@@ -10098,7 +10097,7 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   if(!deviceSection(view)){render();if(boardView(view))refresh(true);}
 };
 $("nav").addEventListener("click",e=>{const v=e.target.closest?.("button[data-view]")?.dataset.view || e.target.dataset.view;if(v==="diagnostics")openDiagnostics($("global-wlc").value);else if(v)navigate(v);});
-window.addEventListener("pagehide",()=>{interestTargets.clear();});
+window.addEventListener("pagehide",()=>{clearPrivateClients();interestTargets.clear();});
 window.addEventListener("pageshow",event=>{if(event.persisted)location.reload();});
 if($("role").textContent.trim()==="권한: admin"){
   for(const [id,title,limit] of [["inventory-ip","AP 관리 IP (정확히)",45],["inventory-group","AP 그룹 (정확히)",128]]){
