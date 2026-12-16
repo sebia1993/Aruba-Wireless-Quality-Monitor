@@ -3189,7 +3189,7 @@ window.AwqmUnified = (() => {
         }
         if(actions.hourly)output.append(actions.hourly());
         const opts={controller:actions.controllerFilter||"",band:actions.overviewBand||"5GHz",
-          onOpenComparison:actions.openComparison};
+          observationScope:data.observation_scope,onOpenComparison:actions.openComparison};
         for(const draw of [window.AwqmV15Panels?.hourlyRfPanel,window.AwqmV15Panels?.areaHeatmapPanel])
           if(draw)output.append(draw(opts));
       };

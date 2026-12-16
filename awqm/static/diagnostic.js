@@ -1047,6 +1047,10 @@ function openV15Comparison(opts={}){
   const out=$("detailBody");
   out.replaceChildren(window.AwqmV15Panels.comparisonPanel({
     ...opts,
+    controller:boardFilters.controller||opts.controller||"",
+    observationScope:primaryScopeSelected()?{
+      service_scope:boardFilters.service_scope,cluster_group:boardFilters.cluster_group
+    }:null,
     onBack:()=>restoreV15ReturnState(),
   }));
 }

@@ -256,6 +256,24 @@ window.AwqmV15Panels = (() => {
   }
 
   // UI-006: 24-hour Hourly RF Quality Panel.
+  function appendRfScope(qs, opts) {
+    if (opts.controller) qs.set("controller", opts.controller);
+    const scope = opts.observationScope;
+    if (!scope) return;
+    qs.set("service_scope", scope.service_scope || "all");
+    if (scope.cluster_group) qs.set("cluster_group", scope.cluster_group);
+    if (scope.rf_group) qs.set("rf_group", scope.rf_group);
+  }
+
+  function membershipNotice(data) {
+    const scope = data?.observation_scope;
+    if (!scope) return "";
+    if (scope.problem) return "선택 범위를 확인할 수 없습니다. WLC 소속과 필터를 확인하세요.";
+    if (scope.history_basis === "membership_unconfirmed") return "당시 WLC 소속 미확인 · 선택한 기간의 소속 근거가 없습니다.";
+    if (scope.history_basis === "confirmed_intervals") return "당시 WLC 소속이 확인된 구간만 집계했습니다.";
+    return "";
+  }
+
   function hourlyRfPanel(opts = {}) {
     const box = el("section", null, "panel v15-hourly-panel");
     box.id = "v15-hourly-rf-panel";
@@ -307,10 +325,11 @@ window.AwqmV15Panels = (() => {
       const mode = modeSel.value;
       const hours = Array.isArray(data?.hours) ? data.hours : [];
       if (!hours.length) {
-        status.textContent = "선택한 조건의 시간대별 RF 집계 기록이 없습니다.";
+        status.textContent = membershipNotice(data) || "선택한 조건의 시간대별 RF 집계 기록이 없습니다.";
         return;
       }
       status.textContent = `정책 ${data.policy_version || "v1.5"} · 대역 ${data.band} · 24시간 KST` + (data.business_hours ? " · 업무시간(08:00~17:00)" : "");
+      if (membershipNotice(data)) status.textContent += " · " + membershipNotice(data);
       for (const h of hours) {
         const z = h.zone || {};
         const state = h.state || "unmeasured";
@@ -387,7 +406,7 @@ window.AwqmV15Panels = (() => {
       const ds = kstDayStartFromDateInput(dateInput.value);
       if (ds != null) qs.set("day_start", String(ds));
       if (bizCheck.checked) qs.set("business_hours", "1");
-      if (opts.controller) qs.set("controller", opts.controller);
+      appendRfScope(qs, opts);
       if (opts.areaId) qs.set("area_id", opts.areaId);
       if (opts.physicalApId) qs.set("physical_ap_id", opts.physicalApId);
       try {
@@ -470,7 +489,7 @@ window.AwqmV15Panels = (() => {
       if (ds != null) qs.set("day_start", String(ds));
       if (bizCheck.checked) qs.set("business_hours", "1");
       if (searchInput.value.trim()) qs.set("search", searchInput.value.trim());
-      if (opts.controller) qs.set("controller", opts.controller);
+      appendRfScope(qs, opts);
       try {
         const data = await v15Get("/api/v15/area-heatmap?" + qs);
         if(ticket===areaEpoch&&box.isConnected)renderAreas(data);
@@ -483,8 +502,13 @@ window.AwqmV15Panels = (() => {
     function renderAreas(data) {
       areaHost.replaceChildren();
       pager.replaceChildren();
+      if (data?.available === false) {
+        status.textContent = membershipNotice(data) || "선택한 구역을 조회할 수 없습니다.";
+        return;
+      }
       const areas = data?.areas || [];
       status.textContent = `총 ${data?.total_areas || 0}개 구역 · ${curPage}페이지 · 정책 ${data?.policy_version || "v1.5"}`;
+      if (membershipNotice(data)) status.textContent += " · " + membershipNotice(data);
       if (!areas.length) {
         areaHost.append(el("p", "표시할 구역 관측 데이터가 없습니다.", "obs-note"));
         return;
@@ -535,10 +559,14 @@ window.AwqmV15Panels = (() => {
       const ds = kstDayStartFromDateInput(dateInput.value);
       if (ds != null) qs.set("day_start", String(ds));
       if (bizCheck.checked) qs.set("business_hours", "1");
-      if (opts.controller) qs.set("controller", opts.controller);
+      appendRfScope(qs, opts);
       try {
         const data = await v15Get("/api/v15/ap-heatmap?" + qs);
         if(ticket!==apEpoch||!box.isConnected)return;
+        if (data?.available === false) {
+          apHost.replaceChildren(el("p", membershipNotice(data) || "선택한 AP를 조회할 수 없습니다.", "obs-note"));
+          return;
+        }
         const header = el("div", null, "panel-tools");
         header.append(el("h5", `${areaLabel} · AP×24시간 (${data.total_aps || 0}대)`));
         if (opts.onOpenComparison) {
@@ -672,6 +700,7 @@ window.AwqmV15Panels = (() => {
         width: String(width),
         t_utc: String(currentT),
       });
+      appendRfScope(qs, opts);
       if (tSource) qs.set("t_source", tSource);
       if (opts.physical_ap_id) qs.set("physical_ap_id", opts.physical_ap_id);
       if (opts.radio_id) qs.set("radio_id", opts.radio_id);
@@ -705,6 +734,9 @@ window.AwqmV15Panels = (() => {
 
     function renderResult(data) {
       body.replaceChildren();
+      exportXlsxBtn.disabled = exportHtmlBtn.disabled = data.available === false;
+      if (membershipNotice(data)) body.append(el("p", membershipNotice(data), "obs-note"));
+      if (data.available === false) return;
       const ref = data.reference || {};
       const meta = el("p", `기준 시각: ${ref.t_kst || "미확인"} (${ref.source_label || "미확인"}) · 자료 출처: ${data.data_source || "raw"} · 정책 ${data.policy_version || ""}`, "obs-note");
       body.append(meta);

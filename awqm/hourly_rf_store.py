@@ -15,6 +15,7 @@ Key guarantees:
 - Zero extra SSH queries on any read, heatmap, or drilldown.
 """
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import threading
@@ -39,6 +40,16 @@ HOURLY_RF_DB = "hourly-rf-v2.db"
 HOURLY_RF_SCHEMA_VERSION = 2
 VALID_BANDS = frozenset(("2.4GHz", "5GHz", "6GHz"))
 DEFAULT_FRAME_ALIGNMENT_TOLERANCE = 90  # seconds; aligned within one cadence window
+
+
+def _restrict_hours(where, params, windows):
+    # Do not assign a partially overlapping hour to the last observed owner.
+    if windows is not None:
+        where.append("""EXISTS (SELECT 1 FROM json_each(?) w
+            WHERE owner_wlc_id = json_extract(w.value, '$[0]')
+              AND COALESCE(first_valid_at, hour_start) >= json_extract(w.value, '$[1]')
+              AND COALESCE(last_valid_at, hour_start + 3599) < json_extract(w.value, '$[2]'))""")
+        params.append(json.dumps(windows))
 
 
 class HourlyRFStore:
@@ -469,7 +480,8 @@ class HourlyRFStore:
                                 cur_streak_samples=?, cur_streak_start=?, cur_streak_last=?, cur_streak_owner=?
                                WHERE site=? AND physical_ap_id=? AND radio_id=? AND band=? AND hour_start=?""",
                             (
-                                ap_name, owner_wlc,
+                                # A mixed-owner aggregate cannot be split safely for scoped reads.
+                                ap_name, owner_wlc if existing["owner_wlc_id"] == owner_wlc else "",
                                 area_id, area_id,
                                 area_label, area_label,
                                 policy.policy_version, collection_policy.policy_version,
@@ -503,7 +515,8 @@ class HourlyRFStore:
                         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         ON CONFLICT(site, physical_ap_id, radio_id, band, bucket_start) DO UPDATE SET
                             ap_name=excluded.ap_name,
-                            owner_wlc_id=excluded.owner_wlc_id,
+                            owner_wlc_id=CASE WHEN rf_5m_v2.owner_wlc_id=excluded.owner_wlc_id
+                                              THEN excluded.owner_wlc_id ELSE '' END,
                             area_id=CASE WHEN excluded.area_id!='' THEN excluded.area_id ELSE rf_5m_v2.area_id END,
                             util_sum=rf_5m_v2.util_sum + excluded.util_sum,
                             util_count=rf_5m_v2.util_count + excluded.util_count,
@@ -620,6 +633,7 @@ class HourlyRFStore:
         *,
         band: str = "5GHz",
         controllers: set | list | None = None,
+        history_windows=None,
         area_id: str | None = None,
         physical_ap_id: str | None = None,
         business_hours: bool = False,
@@ -649,6 +663,7 @@ class HourlyRFStore:
             placeholders = ",".join("?" for _ in controllers)
             where.append(f"owner_wlc_id IN ({placeholders})")
             params.extend(sorted(controllers))
+        _restrict_hours(where, params, history_windows)
 
         sql = f"SELECT * FROM rf_hourly_v2 WHERE {' AND '.join(where)}"
         scope_key = (
@@ -659,7 +674,8 @@ class HourlyRFStore:
         with self._lock:
             db = self._connect()
             rows = [dict(r) for r in db.execute(sql, params).fetchall()]
-            frame_rows = [
+            # Global and area peaks cannot be decomposed into member WLCs.
+            frame_rows = [] if history_windows is not None and not scope_key.startswith("wlc:") else [
                 dict(r) for r in db.execute(
                     "SELECT * FROM rf_frame_stats_v2 WHERE scope_key=? AND (?='all' OR band=?) AND hour_start >= ? AND hour_start < ?",
                     (scope_key, band or "all", band or "5GHz", day_zero, day_zero + 86400),
@@ -674,6 +690,11 @@ class HourlyRFStore:
 
         frames_by_hour: dict[int, list] = {}
         for fr in frame_rows:
+            if history_windows is not None and not any(
+                scope_key == f"wlc:{owner}" and lo <= fr["hour_start"] and fr["hour_start"]+3600 <= hi
+                for owner, lo, hi in history_windows
+            ):
+                continue
             h = (fr["hour_start"] - day_zero) // 3600
             if 0 <= h < 24:
                 frames_by_hour.setdefault(h, []).append(fr)
@@ -783,6 +804,7 @@ class HourlyRFStore:
         *,
         band: str = "5GHz",
         controllers: set | list | None = None,
+        history_windows=None,
         business_hours: bool = False,
         area_resolver=None,
         policy: RFQualityPolicy = DEFAULT_RF_POLICY,
@@ -807,6 +829,7 @@ class HourlyRFStore:
             placeholders = ",".join("?" for _ in controllers)
             where.append(f"owner_wlc_id IN ({placeholders})")
             params.extend(sorted(controllers))
+        _restrict_hours(where, params, history_windows)
 
         with self._lock:
             db = self._connect()
@@ -1113,6 +1136,7 @@ class HourlyRFStore:
         area_id: str | None = None,
         band: str = "5GHz",
         controllers: set | list | None = None,
+        history_windows=None,
         business_hours: bool = False,
         area_resolver=None,
         policy: RFQualityPolicy = DEFAULT_RF_POLICY,
@@ -1140,6 +1164,7 @@ class HourlyRFStore:
             placeholders = ",".join("?" for _ in controllers)
             where.append(f"owner_wlc_id IN ({placeholders})")
             params.extend(sorted(controllers))
+        _restrict_hours(where, params, history_windows)
 
         with self._lock:
             db = self._connect()
@@ -1217,10 +1242,18 @@ class HourlyRFStore:
         band: str = "5GHz",
         physical_ap_id: str | None = None,
         area_id: str | None = None,
+        history_windows=None,
     ) -> list:
         """Read 5-minute rollup buckets in [start_utc, end_utc) for UI-018 raw-expired fallback."""
         where = ["bucket_start >= ?", "bucket_start < ?"]
         params: list = [int(start_utc), int(end_utc)]
+        if history_windows is not None:
+            # 5-minute buckets do not retain individual sample timestamps.
+            where.append("""EXISTS (SELECT 1 FROM json_each(?) w
+                WHERE owner_wlc_id = json_extract(w.value, '$[0]')
+                  AND bucket_start >= json_extract(w.value, '$[1]')
+                  AND bucket_start + 300 <= json_extract(w.value, '$[2]'))""")
+            params.append(json.dumps(history_windows))
         if band and band != "all":
             where.append("band = ?")
             params.append(band)

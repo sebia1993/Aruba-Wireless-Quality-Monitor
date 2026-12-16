@@ -51,6 +51,8 @@ def verify(page, *, service):
     expect(table).to_have_count(4)
     page.locator("#nav [data-view=overview]").click()
     expect(page.locator(".controller-card")).to_have_count(4)
+    page.locator("#operator-overview-history > summary").click()
+    expect(page.locator("#v15-area-heatmap-panel")).to_contain_text("당시 WLC 소속 미확인")
     page.go_back()
     expect(primary).to_have_value("group:east")
     expect(table).to_have_count(4)

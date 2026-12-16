@@ -1172,12 +1172,10 @@ class DesktopOperations:
             f = request["fields"]
             body = _json.loads(f["payload"]) if "payload" in f else dict(f)
 
-        if route == "/api/v15/hourly-rf" and body is None:
-            return 200, self.v15.query_hourly_rf(params)
-        if route == "/api/v15/area-heatmap" and body is None:
-            return 200, self.v15.query_area_heatmap(params)
-        if route == "/api/v15/ap-heatmap" and body is None:
-            return 200, self.v15.query_ap_heatmap(params)
+        if body is None and route in self.v15.RF_ROUTES:
+            if route.startswith("/api/v15/comparison/export."):
+                self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
+            return 200, self.v15.read_rf(path, self.diagnostics.view, self.rf_context)
         if route == "/api/v15/rf-policy":
             if body is None:
                 return 200, {"ok": True, "policy": self.v15.rf_policy().to_dict()}
@@ -1230,14 +1228,6 @@ class DesktopOperations:
                     for c in ctrls
                 ],
             }
-        if route == "/api/v15/comparison" and body is None:
-            return 200, self.v15.query_comparison(params)
-        if route == "/api/v15/comparison/export.xlsx" and body is None:
-            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
-            return 200, self.v15.export_comparison(params, fmt="xlsx")
-        if route == "/api/v15/comparison/export.html" and body is None:
-            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
-            return 200, self.v15.export_comparison(params, fmt="html")
         if route == "/api/v15/backup/policy-export" and body is None:
             meta = {}
             try:
