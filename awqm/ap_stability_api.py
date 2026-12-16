@@ -13,6 +13,7 @@ import re
 import secrets
 import sqlite3
 
+from .ap_stability_scope import LedgerScope
 from .operations_queries import query_fields
 from .reporting import cell, timestamp
 
@@ -23,6 +24,7 @@ FIELDS = {
     "filter",
     "scope",
     "controller",
+    "expected_controller",
     "ref",
     "window",
     "page",
@@ -91,10 +93,6 @@ def _resolve(tx, ref):
             if hmac.compare_digest(_ref(item["uid"]), ref):
                 return item
     raise ValueError("unknown target")
-
-
-def _inspection(tx, row):
-    return tx.get("inspections", row["inspection"], {}) if row.get("inspection") else {}
 
 
 def _revision(row, inspection, version):
@@ -210,15 +208,20 @@ def _configured_target(settings, row):
     )
 
 
-def _detail(tx, params, version, now, admin, token, rf_pairs):
+def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     from .ap_stability_cli import causes
 
     row = _current(_resolve(tx, params.get("ref")), now, tx.settings())
-    uid = row["uid"]
+    if (not row.get("controller") or row["at"] > now
+            or access.slots is not None and row["controller"] not in access.slots
+            or params.get("expected_controller", row["controller"]) != row["controller"]
+            or params.get("scope") and row["scope"] != params["scope"]):
+        raise ValueError("availability outside scope")
+    row, task, group = access.current(row)
     since = now - WINDOWS[params.get("window", "7d")] + 1
 
     def recent(table, n):
-        return tx.rows(table, uid=uid, since=since, until=now, limit=n, reverse=True)
+        return access.recent(table, row, since, n)
 
     events = recent("events", 201)
     evidence = recent("evidence", 10)
@@ -231,7 +234,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs):
     if latest and (latest.get("evidence_expired") or not matching):
         hints = _job(latest)["summary"]
     result = {
-        "item": _project(row, _inspection(tx, row), version, admin, token, rf_pairs),
+        "item": _project(row, task, version, admin, token, rf_pairs),
         "configured": _configured_target(tx.settings(), row),
         "timeline": [
             _pick(
@@ -255,7 +258,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs):
         "causes": hints,
         "maintenance": [
             _pick(m, "kind start end" + (" actor reason" if admin else ""))
-            for m in tx.rows("maintenance", uid=uid, limit=10, reverse=True)
+            for m in recent("maintenance", 10)
         ],
         "tasks": [
             _pick(
@@ -265,9 +268,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs):
             for task in recent("inspections", 20)
         ],
     }
-    parent = row.get("common") or row.get("common_candidate")
-    if parent:
-        group = tx.get("incidents", parent, {})
+    if group:
         result["group"] = {
             "state": group.get("state"),
             "causes": group.get("causes", []) if admin else [],
@@ -337,28 +338,20 @@ def _export(rows, window, at, fmt):
     return "\n".join(lines) + "\n"
 
 
-def _listing(tx, params, settings, admin, token, now, allowed_slots=None):
+def _listing(tx, params, settings, admin, token, now, access):
     selected = params.get("filter", "all")
     if selected not in (*FILTERS, "all"):
         raise ValueError("invalid filter")
     version = settings["version"]
-    rows = [_current(r, now, settings) for r in tx.rows("watermarks", scope=params.get("scope") or None)]
-    if allowed_slots is not None:
-        rows = [r for r in rows if r.get("controller") in allowed_slots]
-    if params.get("controller"):
-        rows = [r for r in rows if r.get("controller") == params["controller"]]
+    rows = tx.rows("watermarks", scope=params.get("scope") or None,
+                   controller=params.get("controller") or None, until=now)
+    rows = [access.current(_current(r, now, settings)) for r in rows if r.get("controller")
+            and (access.slots is None or r["controller"] in access.slots)]
     counts = dict.fromkeys(FILTERS, 0)
     counts["all"] = len(rows)
     selected_rows, top, revisions = [], {}, []
-    tasks = {}
     at = settings.get("updated_at", 0)
-    for row in sorted(rows, key=lambda r: _sort(r, True)):
-        task = {}
-        if row.get("inspection"):
-            key = row["inspection"]
-            if key not in tasks:
-                tasks[key] = _inspection(tx, row)
-            task = tasks[key]
+    for row, task, _ in sorted(rows, key=lambda r: _sort(r[0], True)):
         groups = _groups(row, task)
         for group in groups & counts.keys():
             counts[group] += 1
@@ -382,8 +375,9 @@ def _listing(tx, params, settings, admin, token, now, allowed_slots=None):
             scope=params.get("scope") or None,
             reverse=True,
             limit=1,
+            accept=access.direct,
         )
-        if alerts and (allowed_slots is None or alerts[0].get("controller") in allowed_slots):
+        if alerts:
             result["alert"] = _pick(alerts[0], "at state" + (" text" if admin else ""))
         return result
     page = _int(params.get("page", 1), 100000)
@@ -399,12 +393,18 @@ def _listing(tx, params, settings, admin, token, now, allowed_slots=None):
     return {**result, "rows": projected, "page": page, "size": size}
 
 
-def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None):
+def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None,
+          history_windows=None):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
+    if "expected_controller" in params and view != "detail":
+        raise ValueError("unexpected owner check")
+    if owner := params.get("controller"):
+        allowed_slots = {owner} if allowed_slots is None else {owner}.intersection(allowed_slots)
     with stability.read() as tx:
         settings = tx.settings()
+        access = LedgerScope(tx, now, allowed_slots, history_windows)
         base = {
             "enabled": settings["enabled"],
             "admin": admin,
@@ -421,7 +421,7 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
             )
             if admin:
                 base["changes"] = []
-                for event in tx.rows("audit", limit=10, reverse=True):
+                for event in tx.rows("audit", kind="settings", until=now, limit=10, reverse=True):
                     before, after = event.get("before", {}), event.get("after", {})
                     values = [
                         {"field": k, "before": before[k], "after": after[k]}
@@ -442,24 +442,22 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
                         _pick(c, "controller command at interval role state reason next_due"),
                         scope=_scope(c.get("scope") or "", admin),
                     )
-                    for c in tx.rows("coverage", controller=owner, scope=scope, limit=80, reverse=True)
+                    for c in tx.rows("coverage", controller=owner, scope=scope, limit=80,
+                                     until=now, reverse=True, accept=access.direct)
                 ],
                 "jobs": [
                     _job(j)
-                    for j in tx.rows("jobs", controller=owner, scope=scope, limit=40, reverse=True)
+                    for j in tx.rows("jobs", controller=owner, scope=scope, limit=40,
+                                     until=now, reverse=True, accept=access.direct)
                 ],
             }
         elif view == "detail":
-            if allowed_slots is not None and _resolve(tx, params.get("ref")).get("controller") not in allowed_slots:
-                raise ValueError("availability outside scope")
-            detail = _detail(tx, params, settings["version"], now, admin, token, rf_pairs)
-            if allowed_slots is not None:
-                detail["timeline"] = [r for r in detail["timeline"] if r.get("controller") in allowed_slots]
+            detail = _detail(tx, params, settings["version"], now, admin, token, rf_pairs, access)
             return {**base, **detail}
         elif view in ("list", "overview"):
             if view == "overview" and not settings["enabled"]:
                 return base
-            return {**base, **_listing(tx, params, settings, admin, token, now, allowed_slots)}
+            return {**base, **_listing(tx, params, settings, admin, token, now, access)}
         else:
             raise ValueError("invalid view")
     if admin:
@@ -476,6 +474,7 @@ def overview(view, filters, *, admin):
             admin=admin,
             now=int(view.clock()),
             allowed_slots=getattr(getattr(view, "observation_scope", None), "slots", None),
+            history_windows=getattr(view, "history_windows", None),
         )
         if info["enabled"] or info["problem"]:
             return {"ap_availability": info}
@@ -484,16 +483,18 @@ def overview(view, filters, *, admin):
     return {}
 
 
-def _change(tx, row, data, action, actor, reason, now, key, admin):
+def _change(tx, row, data, action, actor, reason, now, key, admin, controllers):
     uid = row["uid"]
-    task = _inspection(tx, row)
+    # The scoped revision authorizes the displayed task. Writer safety gates
+    # must still inspect the unredacted watermark, including excluded groups.
+    visible, task, _ = LedgerScope(tx, now, controllers).current(row)
     settings = tx.settings()
-    if data.get("revision") != _revision(row, task, settings["version"]):
+    if data.get("revision") != _revision(visible, task, settings["version"]):
         raise RuntimeError("target changed")
     if action == "confirm":
         from .ap_stability_detector import confirm_common
 
-        candidate = row.get("common_candidate")
+        candidate = visible.get("common_candidate")
         if not candidate or data.get("candidate") != _ref(candidate):
             raise RuntimeError("candidate changed")
         confirm_common(tx, candidate, now, actor, reason)
@@ -503,13 +504,17 @@ def _change(tx, row, data, action, actor, reason, now, key, admin):
         if not settings["enabled"] or not settings["deep"]:
             raise PermissionError("diagnostics disabled")
         if (
-            row["state"] != "UP"
+            not visible.get("incident")
+            or row["state"] != "UP"
             or row.get("common")
             or row.get("common_candidate")
             or row.get("exclusion")
         ):
             raise RuntimeError("unavailable target")
-        return _job(request(tx, uid, now, actor, key))
+        job = request(tx, uid, now, actor, key)
+        if job.get("controller") != row["controller"]:
+            raise RuntimeError("owner changed")
+        return _job(job)
     elif action == "maintenance":
         kind = data.get("kind")
         start, end = data.get("start"), data.get("end")
@@ -525,6 +530,8 @@ def _change(tx, row, data, action, actor, reason, now, key, admin):
             key,
             dict(
                 uid=uid,
+                controller=row["controller"],
+                scope=row["scope"],
                 at=now,
                 kind=kind,
                 start=start,
@@ -566,6 +573,8 @@ def _change(tx, row, data, action, actor, reason, now, key, admin):
             {
                 "at": now,
                 "uid": uid,
+                "controller": row["controller"],
+                "scope": row["scope"],
                 "incident": row.get("incident"),
                 "kind": action.upper(),
                 **_pick(update, "state actor assignee reason snooze_until"),
@@ -626,13 +635,12 @@ def mutate(stability, data, *, admin, actor, now, controllers=None):
                 raise RuntimeError("request changed")
             return receipt["result"]
         row = _current(_resolve(tx, data.get("ref")), now, tx.settings())
-        if action in ("diagnose", "maintenance", "confirm") and (
-            not _configured_target(tx.settings(), row)
-            or controllers is not None
-            and row.get("controller") not in controllers
-        ):
+        if (not row.get("controller") or row["at"] > now
+                or controllers is not None and row["controller"] not in controllers):
             raise RuntimeError("owner changed")
-        result = _change(tx, row, data, action, actor, reason, now, key, admin)
+        if action in ("diagnose", "maintenance", "confirm") and not _configured_target(tx.settings(), row):
+            raise RuntimeError("owner changed")
+        result = _change(tx, row, data, action, actor, reason, now, key, admin, controllers)
         tx.add("audit", key, dict(at=now, uid=row["uid"], kind=action, actor=actor, reason=reason))
         tx.add("receipts", key, dict(at=now, uid=row["uid"], digest=digest, result=result))
         return result
@@ -655,7 +663,7 @@ def route(
 ):
     try:
         if payload is None:
-            from .observation_scope import bind_scope
+            from .observation_scope import bind_scope, resolve_scope
             path, rf_view, scope = bind_scope(path, rf_view, rf_context)
             if scope and scope.problem:
                 raise ValueError("availability scope unavailable")
@@ -674,6 +682,12 @@ def route(
                         for r in rf_view.rows
                         if r.get("freshness") == "observed" and r["id"] in rf_view.ap_index
                     }
+            slots = scope.slots if scope else None
+            if not scope and rf_view is not None and rf_context is not None and params.get("view") != "settings":
+                # Direct URLs also obey the host's registration and role boundary.
+                slots = resolve_scope(rf_view, params, rf_context).slots
+            if controllers is not None:
+                slots = set(controllers) if slots is None else slots.intersection(controllers)
             result = query(
                 stability,
                 params,
@@ -681,12 +695,15 @@ def route(
                 now=now,
                 token=rf_view.token if pairs else None,
                 rf_pairs=pairs,
-                allowed_slots=scope.slots if scope else None,
+                allowed_slots=slots,
+                history_windows=getattr(rf_view, "history_windows", None),
             )
+            if scope:
+                result["history_basis"] = rf_view.history_basis
             if params.get("view") == "settings":
                 result["tray_consent"] = tray_consent
                 if admin:
-                    result["controllers"] = list(controllers)
+                    result["controllers"] = list(controllers or ())
             return 200, {**result, "writable": writable}
         if path.query or not isinstance(payload, str) or len(payload.encode()) > 8192:
             raise ValueError("invalid payload")

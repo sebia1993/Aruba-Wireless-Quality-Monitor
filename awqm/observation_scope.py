@@ -251,6 +251,7 @@ def bind_scope(path, view, context):
 
 
 HISTORY_ROUTES = {
+    "/api/ap-availability",
     "/api/ap-focus", "/api/ap-focus/detail",
     "/api/incidents/targets", "/api/incidents/cases",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",

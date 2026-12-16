@@ -174,14 +174,19 @@ def _v15(view, context, start, end):
 
 def _availability(view, context, start, end):
     from .ap_stability_api import _ref
+    from .ap_stability_scope import LedgerScope, incident_owner
     stability = view.store.stability
     with stability.read() as tx:
         if stability.problem:
             raise RuntimeError("availability unavailable")
-        rows = tx.rows("incidents", since=start, until=end-1, limit=_MAX_CASES+1)
+        rows = tx.rows("incidents", since=start, limit=_MAX_CASES+1,
+                       accept=lambda r: r.get("started_at", r["at"]) < end)
         if len(rows) > _MAX_CASES:
             raise RuntimeError("source capacity")
         current = {r["uid"]: r for r in tx.rows("watermarks")}
+        scope = getattr(view, "observation_scope", None)
+        access = LedgerScope(tx, end-1, scope.slots if scope else None,
+                             getattr(view, "history_windows", None))
         configured = {(item["site"], item["scope"], slot)
                       for item in tx.settings()["scopes"] for slot in item["controllers"]}
         for row in rows:
@@ -189,17 +194,33 @@ def _availability(view, context, start, end):
             if not uid or row.get("kind") not in ("STATE_DOWN", "UPTIME_RESET"):
                 continue  # A common-cause banner is never a second individual incident.
             ap = current.get(uid, {})
-            task = tx.get("inspections", row["inspection"], {}) if row.get("inspection") else {}
             admin = context.get("admin")
-            slot = row.get("controller")
-            if not slot:
-                owners = tx.rows("events", incident=row["incident"], until=row.get("started_at"), limit=1, reverse=True)
-                slot = owners[0].get("controller") if owners else None
+            slot = incident_owner(tx, row)
+            if scope and slot not in scope.slots:
+                continue
+            # The header retains the opening controller, but later updates
+            # (including recovery) may have come from the next owner.
+            opened = row.get("started_at", row["at"])
+            moves = tx.rows("events", uid=uid, since=opened, until=row["at"],
+                            kind="OWNER_MOVED", limit=1,
+                            accept=lambda event: event.get("controller") != slot)
+            cutoff = min(end, moves[0]["at"]) if moves else end
+            reconstructed = row["at"] >= cutoff
+            if reconstructed:
+                if not slot:
+                    continue
+                prior = tx.rows("events", uid=uid, incident=row["key"], controller=slot,
+                                since=max(start, opened), until=cutoff-1, reverse=True, limit=1,
+                                accept=access.direct)
+                stamp = prior[0]["at"] if prior else opened
+                if not start <= stamp < cutoff:
+                    continue
+                row = dict(row, at=stamp, recovered_at=None, common="",
+                           state="UNCONFIRMED" if cutoff < end else "open")
+            task = access.inspection(dict(row, controller=slot))
             # The current detail endpoint is keyed by UID, not incident. Do
             # not attach another WLC's current name or action controls.
-            same_owner = bool(slot and slot == ap.get("controller"))
-            if task.get("at", 0) >= end:
-                task = {}
+            same_owner = bool(not reconstructed and slot and slot == ap.get("controller") and ap["at"] < end)
             name = row.get("name") or (ap.get("name") if same_owner else None)
             yield {"id": row["key"], "physical": uid, "ref": _ref(uid) if same_owner else None,
                    "verified_scope": same_owner and (row["site"], row["scope"], slot) in configured,

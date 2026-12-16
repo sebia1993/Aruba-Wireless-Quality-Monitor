@@ -79,7 +79,8 @@ def _event(tx, row, kind, **detail):
 def _maintenance(sample, windows):
     for item in windows:
         if item.get("uid"):
-            matches = item["uid"] == sample["uid"]
+            matches = (item["uid"] == sample["uid"] and item.get("controller")
+                       and item["controller"] == sample.get("controller"))
         else:
             matches = (
                 item.get("scope") == sample["scope"]
@@ -208,6 +209,13 @@ def _review(tx, row, trigger):
     """A recovery is not a completion. Only a new trigger can reopen work."""
     review = tx.get("inspections", row["inspection"]) if row["inspection"] else None
     incident = row["incident"]
+    if review and row.get("controller") and incident not in review["linked"]:
+        from .ap_stability_scope import LedgerScope
+
+        if not LedgerScope(tx, row["at"]).task_matches(review, row):
+            # Do not move an existing note/assignment to a new owner's incident.
+            review = None
+            row["inspection"] = ""
     if review and review["state"] not in {"done", "exception"}:
         if incident and incident not in review["linked"] and review["uid"] == row["uid"]:
             review["linked"].append(incident)
@@ -224,6 +232,7 @@ def _review(tx, row, trigger):
                 uid=row["uid"],
                 at=row["at"],
                 scope=row["scope"],
+                controller=row.get("controller"),
                 state="open",
                 actor="",
                 note="",
@@ -398,6 +407,8 @@ def _apply(tx, old, sample, windows):
     else:
         row.pop("last_sample", None)
         row.update(last_valid=at, last_state=state)
+        if moved or not old:
+            row["owner_since"] = at
         if changed:
             row.update(continuous_since=at)
         if moved:
@@ -717,6 +728,13 @@ def confirm_common(tx, candidate_id, now, actor, reason):
 def evaluate(tx, samples, now):
     """Consume one settled batch. The owner admits attempts and commits once."""
     windows = tx.rows("maintenance")
+    # Legacy plans have no controller. Resolve them against the last recorded
+    # binding at approval time without rewriting the original plan.
+    for item in windows:
+        if item.get("uid") and not item.get("controller") and item.get("at") is not None:
+            records = tx.rows("observations", uid=item["uid"], until=item["at"], reverse=True, limit=1)
+            if records and records[0]["state"] in ("UP", "DOWN"):
+                item["controller"] = records[0].get("controller")
     rows, previous, starts = {}, {}, {}
     for sample in samples:
         uid = sample["uid"]

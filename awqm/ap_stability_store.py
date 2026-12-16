@@ -96,8 +96,11 @@ class Transaction:
         state=None,
         scope=None,
         controller=None,
+        include_unowned=False,
+        kind=None,
         limit=None,
         reverse=False,
+        accept=None,
     ):
         if self.db is None:
             return []
@@ -109,19 +112,34 @@ class Transaction:
             ("at<=", until),
             ("state=", state),
             ("scope=", scope),
-            ("json_extract(payload, '$.controller')=", controller),
+            ("json_extract(payload, '$.kind')=", kind),
         ):
             if val is not None:
                 clauses.append(expr + "?")
                 values.append(val)
+        if controller is not None:
+            owner = "json_extract(payload, '$.controller')"
+            clauses.append(f"({owner}=? OR {owner} IS NULL)" if include_unowned else f"{owner}=?")
+            values.append(controller)
         sql = f"SELECT payload FROM {_table(table)}"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY at DESC,key DESC" if reverse else " ORDER BY at,key"
-        if limit is not None:
+        # Legacy evidence and inspections may carry their owner only through
+        # a job or incident. Limit accepted records, not the raw UID stream.
+        if limit is not None and accept is None:
             sql += " LIMIT ?"
             values.append(limit)
-        return [json.loads(r[0]) for r in self.db.execute(sql, values)]
+        if accept is None:
+            return [json.loads(r[0]) for r in self.db.execute(sql, values)]
+        rows = []
+        for (payload,) in self.db.execute(sql, values):
+            item = json.loads(payload)
+            if accept(item):
+                rows.append(item)
+                if limit is not None and len(rows) == limit:
+                    break
+        return rows
 
     def _insert(self, table, key, row, conflict):
         values = [key, row["at"], *(row.get(k) for k in ("uid", "incident", "state", "scope"))]

@@ -36,15 +36,16 @@ def populate(root):
 
 
 @contextmanager
-def service_server(root, view):
+def service_server(root, view, *, service_targets=()):
     audit = AuditLog(root / "browser-audit.db")
     auth = Auth(ROLES, lambda u, p: p == PASSWORD, audit_sink=audit.auth_event)
     cert, key = certificate(root)
     cfg = SimpleNamespace(**vars(WebConfig("127.0.0.1","127.0.0.1:0",0,
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, ROLES, cert_expiry(cert,"127.0.0.1"))))
-    service = SimpleNamespace(root=root, hang_detection=HangPolicy(), targets=())
+    service = SimpleNamespace(root=root, hang_detection=HangPolicy(), targets=service_targets)
     stop = Event()
-    with RestrictedTLS(cfg, handler_for(view,auth,audit,cfg,stop=stop,service_config=service),
+    with RestrictedTLS(cfg, handler_for(view,auth,audit,cfg,stop=stop,service_config=service,
+                                       service_targets=service_targets),
                        tls_context(cert,key)) as http:
         cfg.authority = "127.0.0.1:" + str(http.server_port)
         thread = Thread(target=http.serve_forever, daemon=True)

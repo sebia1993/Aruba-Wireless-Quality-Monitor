@@ -7618,7 +7618,8 @@ function incidentIndex(section,openPanel){
           if(r.service_recovery)details.append(el("p","서비스 복구 확인 "+kst(r.service_recovery)));
           if(r.source==="rf")details.append(button("정책 근거 열기",()=>openIncident(r.id)));
           if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id)));
-          if(r.source==="availability"&&r.ref)details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d")));
+          if(r.source==="availability"&&r.ref&&r.controller&&!(history&&state.end))
+            details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d",r.controller)));
           if(r.source==="hang_v15"&&r.target&&r.can_open)details.append(button("AP 상세·조사",()=>openApDetail(r.target,0,r.controller)));
           if(r.target&&r.started&&r.owner_basis!=="current_radio")details.append(button("전후 비교",()=>openV15Comparison({
             scope:"ap",physical_ap_id:r.target,target_label:r.name,t_utc:Math.floor(r.started),
