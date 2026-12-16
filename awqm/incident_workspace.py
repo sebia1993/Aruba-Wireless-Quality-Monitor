@@ -223,7 +223,7 @@ def _actions(view, context, start, end):
 
 
 def cases(view, context, *, section, start, end, page, size=25, kind="all", controller="",
-          query="", notes=False, focus=False):
+          query="", notes=False, focus=False, _all_rows=False):
     """Resolve identities once, then count, sort and page across the selected sources."""
     _page(query, page, size)
     validate_filters(controller, "")
@@ -343,4 +343,57 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
             "suspected": sum(r["suspected"] and not r["impact"] for r in incidents),
             "reported": sum(bool(r.get("reported")) and not r["impact"] for r in incidents),
             "counts": dict(counts), "failed": failed, "complete": not failed,
-            "rows": records[(page-1)*size:page*size]}
+            "rows": records if _all_rows else records[(page-1)*size:page*size]}
+
+
+def common_causes(path, view, context, rf_context, resolve_area):
+    """Analyze the same complete, permitted source set used by the incident index."""
+    from .common_cause_analysis import analyze_common_causes
+    from .observation_scope import resolve_scope, scoped_view, SCOPE_KEYS
+    from .operations_queries import query_fields
+
+    filters = query_fields(path, (), SCOPE_KEYS | {"controller"})
+    scope = resolve_scope(view, filters, rf_context)
+    if scope.problem:
+        return {"available": False, "observation_scope": scope.public(), "complete": False}
+    selected = scoped_view(view, scope)
+    end = scope.at + 1
+    body = cases(selected, context, section="current", start=max(0, end-365*86400), end=end,
+                 page=1, _all_rows=True)
+    # Use only opaque IDs in the common-cause response, including followups.
+    # An AP must have a verified service Radio in the retained inventory.
+    by_owner, by_area, areas = {}, {}, {}
+    for row in selected.rows:
+        physical = selected.ap_index.get(row["id"])
+        if not physical or physical in selected.outside_owner_conflicts:
+            continue
+        token = selected.token("obs-ap\0" + physical)
+        slot = row["controller"]
+        if (token, slot) in areas:
+            continue
+        area = resolve_area(physical, ap_name=row["ap_name"])
+        areas[token, slot] = area
+        by_owner.setdefault(slot, set()).add(token)
+        if area.get("area_id"):
+            by_area.setdefault(area["area_id"], set()).add(token)
+    events, skipped = [], 0
+    for row in body["rows"]:
+        target, slot = row["target"], row["controller"]
+        area = areas.get((target, slot))
+        if not area or row.get("started") is None:
+            skipped += 1
+            continue
+        symptom = {"rf":"rf_quality", "availability":"disconnect"}.get(row["kind"], row.get("reason"))
+        events.append({
+            "physical_ap_id": target, "ap_name": row["name"], "owner_wlc_id": slot,
+            "area_id": area.get("area_id") or "", "area_label": area.get("label") or "구역 미확인",
+            "symptom": symptom, "observed_at": row["started"], "incident_id": row["id"],
+            "source": "manual" if row.get("reported") else "auto",
+            "auth_or_join_failure": symptom in ("join_fail", "comm_stall", "WLC_ASSOC_FAILURE"),
+            "collection_gap_only": row["source"] == "rf" and row["state"] in ("CONTEXT_LOST", "UNCONFIRMED"),
+        })
+    result = analyze_common_causes(events,
+        wlc_service_ap_totals={k:len(v) for k,v in by_owner.items()},
+        area_service_ap_totals={k:len(v) for k,v in by_area.items()})
+    return {**result, "observation_scope": scope.public(), "complete": body["complete"],
+            "failed": body["failed"], "unverified_targets": skipped}

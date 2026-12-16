@@ -253,7 +253,7 @@ class APFocusHistory:
         return self.detail(eid)
 
     def list(self, *, ended=False, query="", impact=None, controller="", page=1,
-             notes=False, start=0, end=2**62):
+             notes=False, start=0, end=2**62, windows=None):
         if not 0 <= start < end <= 2**62 or type(notes) is not bool:
             raise ValueError("invalid focus range")
         query=_text(query,128,empty=True).casefold()
@@ -265,9 +265,13 @@ class APFocusHistory:
             rows=db.execute("SELECT * FROM ("+self._query()+""") e
               WHERE (e.ended IS NOT NULL)=? AND (? IS NULL OR e.impact=?) AND (?='' OR e.controller=?)
               AND COALESCE(e.ended,e.started)>=? AND COALESCE(e.ended,e.started)<?
+              AND (? OR EXISTS(SELECT 1 FROM json_each(?) w
+                  WHERE e.controller=json_extract(w.value,'$[0]')
+                    AND e.started>=json_extract(w.value,'$[1]') AND e.started<json_extract(w.value,'$[2]')))
               AND (?=0 OR EXISTS(SELECT 1 FROM note n WHERE n.episode_id=e.id))
               AND (?='' OR instr(casefold(e.label),?)>0 OR instr(casefold(e.location),?)>0
                OR EXISTS(SELECT 1 FROM note n WHERE n.episode_id=e.id AND instr(casefold(n.text),?)>0))
               ORDER BY COALESCE(e.ended,e.started) DESC,e.id DESC LIMIT 51 OFFSET ?""",
-                            (int(ended),impact,impact,controller,controller,start,end,int(notes),query,query,query,query,(page-1)*50)).fetchall()
+                            (int(ended),impact,impact,controller,controller,start,end,windows is None,
+                             json.dumps(windows or ()),int(notes),query,query,query,query,(page-1)*50)).fetchall()
             return {"rows":[self._item(row) for row in rows[:50]],"page":page,"has_next":len(rows)>50}

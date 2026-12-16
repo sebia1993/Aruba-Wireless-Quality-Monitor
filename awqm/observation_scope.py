@@ -211,6 +211,7 @@ def scoped_view(view, scope):
 
 SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group"})
 SCOPED_PATHS = frozenset({
+    "/api/ap-availability", "/api/ap-focus", "/api/ap-focus/detail",
     "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
     "/api/operations/overview", "/api/neighbors", "/api/radios", "/api/radio", "/api/ap-radios", "/api/client", "/api/clients",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
@@ -239,7 +240,7 @@ def bind_scope(path, view, context):
         return path, view, None  # Original toolbar / hourly API already validates cluster_group.
     scope = resolve_scope(view, fields, context)
     removable = SCOPE_KEYS
-    if route in ("/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
+    if route in ("/api/ap-focus/detail", "/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
                  "/api/incident/evidence", "/api/incident/report", "/api/rf/groups", "/api/rf/radio"):
         removable = removable | {"controller"}
     stripped = path._replace(query=urlencode([(k, v) for k, v in pairs if k not in removable]))
@@ -250,6 +251,7 @@ def bind_scope(path, view, context):
 
 
 HISTORY_ROUTES = {
+    "/api/ap-focus", "/api/ap-focus/detail",
     "/api/incidents/targets", "/api/incidents/cases",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
     "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",

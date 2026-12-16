@@ -76,6 +76,16 @@ class AvailabilityTests(unittest.TestCase):
             **params,
         )
 
+    def test_scoped_rows_counts_and_detail_never_use_other_owners(self):
+        with self.s.write() as tx:
+            current = tx.get("watermarks",UID)
+            tx.put("watermarks",UID,{**current, "controller":"other", "name":"outside-group"})
+        scoped = api.query(self.s, {}, admin=True, now=NOW, allowed_slots={"ctrl"})
+        self.assertEqual((scoped["counts"]["all"],scoped["total"],len(scoped["rows"])),(7,7,7))
+        self.assertNotIn("outside-group",json.dumps(scoped))
+        with self.assertRaises(ValueError):
+            api.query(self.s,{"view":"detail","ref":api._ref(UID)},admin=True,now=NOW,allowed_slots={"ctrl"})
+
     def test_kpi_queue_masked_view_paging_and_time_windows(self):
         item = self.read(False, filter="repeat")
         self.assertEqual(item["total"], 1)

@@ -305,6 +305,12 @@ const linkedReads=new Set([
 function scopeRequestPath(path){
   const [route,query]=path.split("?",2), base=route.replace(/\.(csv|html|xlsx)$/,"");
   const current=observationReads.has(base);
+  if(view==="incidents"&&(primaryScopeSelected()||boardFilters.controller)&&
+      ["/api/ap-focus","/api/ap-focus/detail","/api/ap-availability"].includes(base)){
+    const params=new URLSearchParams(query);
+    if(!params.get("controller"))params.delete("controller");
+    return route+"?"+applyObservationScope(params);
+  }
   if(!(current&&view==="observations")&&!(primaryScopeSelected()&&(current||linkedReads.has(base))))return path;
   const params=applyObservationScope(new URLSearchParams(query));
   if(["/api/radio","/api/neighbors","/api/ap-radios"].includes(base)&&
@@ -7056,6 +7062,11 @@ async function renderFocusHub(body,ended){
       }
       const result=await request("/api/ap-focus?"+params);
       if(expired||!body.isConnected||ticket!==serial)return;
+      if(result.history_basis==="membership_unconfirmed"){
+        tableHost.replaceChildren();detailHost.replaceChildren();
+        status.textContent="당시 WLC 소속 미확인 · 종료된 집중 관측의 근거가 없습니다.";
+        return;
+      }
       const rows=result.rows||[];
       const content=rows.length?table(["AP","WLC","설치 위치","대역","지정 시각 KST",ended?"종료 시각 KST":"서비스 영향","상세"],
         rows.map(e=>{
@@ -7673,14 +7684,20 @@ async function renderIncidentsHub(parent){
     return;
   }
   if(incidentsHubState.tab==="hang"){
-    incidentsHubState.reload=hangPanel.list(body,{group:incidentsHubState.hangGroup});
+    if(primaryScopeSelected()||boardFilters.controller){
+      // The original Hang ledger takes an observed Hang group ID. A display
+      // group or a WLC selection must not fall back to its all-owner list.
+      body.append(el("p","선택한 WLC의 사건별 신고·조치와 내보내기는 위 표의 출처·근거에서 열 수 있습니다.","obs-note"));
+      incidentsHubState.reload=null;
+    }else incidentsHubState.reload=hangPanel.list(body,{group:incidentsHubState.hangGroup});
     return;
   }
   if(incidentsHubState.tab==="common-cause"){
     const renderCC=()=>{
       if(window.AwqmV15Panels?.commonCausePanel){
         body.replaceChildren(window.AwqmV15Panels.commonCausePanel({
-          controller:$("global-wlc")?.value||boardFilters.controller||"",
+          controller:boardFilters.controller||"",
+          observationScope:{service_scope:boardFilters.service_scope,cluster_group:boardFilters.cluster_group},
           onOpenComparison:openV15Comparison,
           onOpenIncident:id=>{
             if(expired||!hub.isConnected||typeof id!=="string")return;

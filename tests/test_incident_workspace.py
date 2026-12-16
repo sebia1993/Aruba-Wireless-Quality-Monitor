@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from awqm.ap_focus_history import APFocusHistory
 from awqm.diagnostic_view import DiagnosticView
 from awqm.hang_investigation import HangInvestigationManager
-from awqm.incident_workspace import cases, target_page
+from awqm.incident_workspace import cases, common_causes, target_page
 from awqm.incidents import Incidents
 from awqm.manual_investigation import run_manual_investigation
 from awqm.model import Radio
@@ -281,6 +281,52 @@ class WorkspaceTests(unittest.TestCase):
             compare("f"*32,export="/export.xlsx")
         with self.assertRaises(ValueError):
             compare("")
+
+    def test_common_causes_use_full_scoped_index_not_an_unfiltered_first_page(self):
+        from awqm.v15_api import V15Services
+        svc = V15Services(self.root, self.view.store.root, clock=lambda:self.now)
+        self.addCleanup(svc.close)
+        for item in self.view.rows[:2]:
+            svc.hang_investigations.register_manual_report(physical_ap_id=item["id"], ap_name=item["ap_name"],
+                                                           owner_wlc_id="WLC-1")
+        svc.hang_investigations.register_manual_report(physical_ap_id=self.view.rows[2]["id"],
+                                                       ap_name="other-group",owner_wlc_id="WLC-3")
+        # Two Radios belonging to the same AP are a single candidate.
+        with self.view.incidents.transaction() as db:
+            for idx in range(3):
+                pid = self.view.ap_index[self.view.rows[idx//2]["id"]]
+                db.execute("INSERT INTO rf_incidents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    f"{idx:032x}", pid+":"+str(idx%2), str(idx), "AP-RF", "WLC-1", "5GHz",
+                    self.now-90, self.now-5, self.now-89, None, "PERSISTENT", 1, "{}"))
+        ctx = {"registered_controllers":("WLC-1","WLC-2","WLC-3"),
+               "display_groups":{s:{"id":"east","type":"cluster"} for s in ("WLC-1","WLC-2")}}
+        def read(query):
+            return common_causes(urlsplit("/api/v15/common-cause?"+query), self.view, self.context,
+                                 ctx, svc.area_store.build_batch_resolver())
+        data = read("cluster_group=east")
+        self.assertTrue(data["complete"])
+        by_kind = {c["symptom_group"]:c for c in data["clusters"] if c["dimension"]=="same_wlc"}
+        self.assertEqual(by_kind["rf_quality"]["affected_ap_count"],2)
+        self.assertEqual(len(by_kind["rf_quality"]["incident_ids"]),3)
+        self.assertEqual(by_kind["access_hang"]["affected_ap_count"],2)
+        self.assertNotIn("other-group",json.dumps(data))
+        self.assertNotIn("02:00:",json.dumps(data))
+        self.assertFalse(read("cluster_group=east&controller=WLC-3")["available"])
+        with patch("awqm.incident_workspace._hang", side_effect=sqlite3.OperationalError("fixture")):
+            self.assertEqual(read("cluster_group=east")["failed"],["hang"])
+
+    def test_focus_membership_excludes_old_and_unrelated_episodes_before_paging(self):
+        clock = [self.now-100]
+        store = APFocusHistory(self.root/"focus.db", lambda:clock[0])
+        for i in range(55):
+            row = store.track(f"{i:064x}", "event-"+str(i), "", "5GHz",
+                              controller="WLC-1" if i < 2 else "WLC-2")
+            clock[0] += 1
+            store.finish(row["id"])
+        rows = store.list(ended=True, windows=(("WLC-1", self.now-99,self.now+1),))
+        self.assertEqual([r["label"] for r in rows["rows"]],["event-1"])
+        self.assertFalse(rows["has_next"])
+        self.assertFalse(store.list(ended=True,windows=())["rows"])
 
     def _action_fixture(self):
         root = self.root/"control"

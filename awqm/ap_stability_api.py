@@ -337,12 +337,14 @@ def _export(rows, window, at, fmt):
     return "\n".join(lines) + "\n"
 
 
-def _listing(tx, params, settings, admin, token, now):
+def _listing(tx, params, settings, admin, token, now, allowed_slots=None):
     selected = params.get("filter", "all")
     if selected not in (*FILTERS, "all"):
         raise ValueError("invalid filter")
     version = settings["version"]
     rows = [_current(r, now, settings) for r in tx.rows("watermarks", scope=params.get("scope") or None)]
+    if allowed_slots is not None:
+        rows = [r for r in rows if r.get("controller") in allowed_slots]
     if params.get("controller"):
         rows = [r for r in rows if r.get("controller") == params["controller"]]
     counts = dict.fromkeys(FILTERS, 0)
@@ -381,7 +383,7 @@ def _listing(tx, params, settings, admin, token, now):
             reverse=True,
             limit=1,
         )
-        if alerts:
+        if alerts and (allowed_slots is None or alerts[0].get("controller") in allowed_slots):
             result["alert"] = _pick(alerts[0], "at state" + (" text" if admin else ""))
         return result
     page = _int(params.get("page", 1), 100000)
@@ -397,7 +399,7 @@ def _listing(tx, params, settings, admin, token, now):
     return {**result, "rows": projected, "page": page, "size": size}
 
 
-def query(stability, params, *, admin, now, token=None, rf_pairs=()):
+def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
@@ -448,11 +450,16 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=()):
                 ],
             }
         elif view == "detail":
-            return {**base, **_detail(tx, params, settings["version"], now, admin, token, rf_pairs)}
+            if allowed_slots is not None and _resolve(tx, params.get("ref")).get("controller") not in allowed_slots:
+                raise ValueError("availability outside scope")
+            detail = _detail(tx, params, settings["version"], now, admin, token, rf_pairs)
+            if allowed_slots is not None:
+                detail["timeline"] = [r for r in detail["timeline"] if r.get("controller") in allowed_slots]
+            return {**base, **detail}
         elif view in ("list", "overview"):
             if view == "overview" and not settings["enabled"]:
                 return base
-            return {**base, **_listing(tx, params, settings, admin, token, now)}
+            return {**base, **_listing(tx, params, settings, admin, token, now, allowed_slots)}
         else:
             raise ValueError("invalid view")
     if admin:
@@ -468,6 +475,7 @@ def overview(view, filters, *, admin):
             {"view": "overview", "controller": filters.get("controller", "")},
             admin=admin,
             now=int(view.clock()),
+            allowed_slots=getattr(getattr(view, "observation_scope", None), "slots", None),
         )
         if info["enabled"] or info["problem"]:
             return {"ap_availability": info}
@@ -641,11 +649,16 @@ def route(
     audit,
     controllers,
     rf_view=None,
+    rf_context=None,
     writable=True,
     tray_consent=None,
 ):
     try:
         if payload is None:
+            from .observation_scope import bind_scope
+            path, rf_view, scope = bind_scope(path, rf_view, rf_context)
+            if scope and scope.problem:
+                raise ValueError("availability scope unavailable")
             params = query_fields(path, (), FIELDS)
             if "format" in params:
                 audit("ap_availability_export")
@@ -668,6 +681,7 @@ def route(
                 now=now,
                 token=rf_view.token if pairs else None,
                 rf_pairs=pairs,
+                allowed_slots=scope.slots if scope else None,
             )
             if params.get("view") == "settings":
                 result["tray_consent"] = tray_consent

@@ -326,6 +326,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(*ap_stability_api.route(
                         view.store.stability, path, None, admin=s.role=="admin", actor=s.username, now=int(view.clock()),
                         audit=lambda event:audit.record(s.username,event), rf_view=view,
+                        rf_context={"excluded_managers":excluded_managers, "display_groups": display_groups or {},
+                                    "display_group_error": bool(display_group_error),
+                                    "registered_controllers":tuple(t.id for t in service_targets) if service_targets else None},
                         controllers=tuple(t.id for t in service_targets or ())))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):
@@ -780,7 +783,20 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             "queue": svc.hang_investigations.queue_stats(),
                         })
                     elif route == "/api/v15/common-cause":
-                        self._json(200, svc.query_common_causes(store=getattr(view, "store", None), params=q))
+                        from .incident_workspace import common_causes
+                        if not expected:
+                            self._json(403, {"error":"access_denied"}); return
+                        self._json(200, common_causes(path, view, {
+                            "root": service_config.root if service_config else view.store.root.parent,
+                            "admin": s.role == "admin", "owner": True,
+                            "owners": {t.ip:t.id for t in (
+                                service_config.targets if service_config else service_targets or ()
+                            ) if getattr(t, "ip", None)},
+                        }, {
+                            "excluded_managers": excluded_managers, "display_groups": display_groups or {},
+                            "display_group_error": bool(display_group_error),
+                            "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                        }, svc.area_store.build_batch_resolver()))
                     elif route == "/api/v15/control/status":
                         self._json(200, svc.control_status())
                     else:

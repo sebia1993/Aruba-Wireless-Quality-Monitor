@@ -1705,9 +1705,15 @@ window.AwqmV15Panels = (() => {
     async function load() {
       try {
         const qs = new URLSearchParams();
-        if (opts.controller) qs.set("controller", opts.controller);
+        appendRfScope(qs, opts);
         const d = await v15Get("/api/v15/common-cause" + (qs.toString() ? "?" + qs : ""));
         body.replaceChildren();
+        if (d.available === false) {
+          body.append(el("p", membershipNotice(d), "notice"));
+          return;
+        }
+        if (d.complete === false) body.append(el("p", "일부 사건 출처 조회 불가 · 공통 원인 전체 건수 미확인", "notice"));
+        if (d.unverified_targets) body.append(el("p", "서비스 AP 식별·소속 근거 부족으로 제외한 기록 "+d.unverified_targets+"건", "obs-note"));
         const clusters = d.clusters || [];
         const gaps = d.collection_path_notices || [];
         const indiv = d.individual_incidents || [];

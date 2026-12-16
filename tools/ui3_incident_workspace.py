@@ -44,6 +44,8 @@ def exercise(page):
     comparison.get_by_role("button", name="이전 화면으로 돌아가기").click()
     page.get_by_label("메모 있음",exact=True).check()
     expect(panel).to_contain_text("관련 기록 1건")
+    page.locator("[data-inc-panel=common-cause]").click()
+    expect(page.locator("#v15-common-cause-panel")).to_contain_text("개별 조사 대상 AP 1건")
     current.press("ArrowRight")
     expect(history).to_have_attribute("aria-selected","true")
     expect(history).to_be_focused()
