@@ -14,6 +14,17 @@ const searchable = Object.keys(searchSources);
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", pollTimer, auditIncomplete=false;
 let togglePending = null, desktopStopping = false;
+let initialOperatorLocal = null;
+function publishOperatorLocal(value) {
+  if (!unifiedShell) return;
+  if (window.awqmOperatorLocalCollection) window.awqmOperatorLocalCollection(value);
+  else initialOperatorLocal = value;
+}
+if (unifiedShell) window.awqmTakeInitialLocalCollection = () => {
+  const current = initialOperatorLocal;
+  initialOperatorLocal = null;
+  return current;
+};
 let firstSetup = false, wizardStep = 1, wizardProbed = false;
 function wizardVisible() {
   return firstSetup && view === "settings" && currentTab === "devices";
@@ -1020,7 +1031,7 @@ async function refresh() {
     const initial = snapshot === null;
     snapshot = data;
     if (initial) firstSetup = !data.slots.length;
-    window.awqmOperatorLocalCollection?.({
+    publishOperatorLocal({
       seenAt:Date.now()/1000, interval:data.interval,
       header_control:headerState(data),
       handoff:data.handoff_pending === true,
@@ -1056,7 +1067,7 @@ async function refresh() {
     loading=false;
   } catch(error) {
     if(order===sequence) {
-      window.awqmOperatorLocalCollection?.(null);
+      publishOperatorLocal(null);
       loading=true;
       if (error.sessionClosed) {errorStateClosed = true; discardSession();}
       displayedRequest = null;
@@ -1724,6 +1735,7 @@ window.awqmDesktopDeviceDraft=()=>edited||intervalEdited||alertsEdited||quietEdi
 window.addEventListener("awqm:desktop-shutdown",()=>{
   const unsaved=window.awqmDesktopDeviceDraft()||window.AwqmUnified.desktopSaveUncertain();
   desktopStopping=true;
+  initialOperatorLocal=null;
   ++sequence;clearTimeout(pollTimer);
   document.querySelectorAll('input[type="password"]').forEach(field=>{field.value="";});
   if(!unifiedShell)$("notice").textContent=unsaved?

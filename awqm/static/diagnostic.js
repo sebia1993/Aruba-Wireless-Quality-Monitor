@@ -11328,11 +11328,16 @@ function showOperatorCollection(){
     banner.append(refreshButton);
   }
 }
-if(desktopHost)window.awqmOperatorLocalCollection=value=>{
-  const activeSet=v=>(v?.header_control?.controllers||[]).filter(row=>row.running&&!row.paused).map(row=>row.id).sort().join(",");
-  if(operatorLocal&&(activeSet(value)!==activeSet(operatorLocal)||!value||value.handoff))clearPrivateClients();
-  operatorLocal=value;showOperatorCollection();
-};
+if(desktopHost){
+  window.awqmOperatorLocalCollection=value=>{
+    const activeSet=v=>(v?.header_control?.controllers||[]).filter(row=>row.running&&!row.paused).map(row=>row.id).sort().join(",");
+    if(operatorLocal&&(activeSet(value)!==activeSet(operatorLocal)||!value||value.handoff))clearPrivateClients();
+    operatorLocal=value;showOperatorCollection();
+  };
+  // devices.js can finish its authenticated startup read before this module runs.
+  operatorLocal=window.awqmTakeInitialLocalCollection?.()??null;
+}
+
 setInterval(()=>{
   if(!document.hidden){
     showOperatorDisplay();
@@ -12276,7 +12281,10 @@ document.addEventListener("visibilitychange",async()=>{
 });
 window.addEventListener("pagehide",()=>{resetOperatorReturnScope();stopKioskRotation();stopNocClock();closeUpdates();});
 window.addEventListener("pageshow",()=>syncNocClock());
-if(desktopHost)setWsStatus("저장 관측 주기 조회");
+if(desktopHost){
+  setWsStatus("저장 관측 주기 조회");
+  if(operatorLocal)showOperatorCollection();
+}
 async function showReleaseNotice(){
   try {
     let data;
