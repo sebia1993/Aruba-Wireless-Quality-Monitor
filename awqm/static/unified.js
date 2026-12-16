@@ -3156,6 +3156,7 @@ window.AwqmUnified = (() => {
   function overviewHistoryDeck(parent,data,actions){
     let state=overviewHistoryDecks.get(parent);
     if(!state||state.scope!==actions.historyScope){
+      state?.dispose?.();
       const panel=node("details",null,"ui-collapsible-panel");
       panel.id="operator-overview-history";
       const body=node("div"), summary=node("summary","RF 이력·분포 보기");
@@ -3175,12 +3176,15 @@ window.AwqmUnified = (() => {
       };
     }
     // Retain the live deck across routine board updates, never prefetch hidden tabs.
+    state.data=data;
+    state.actions=actions;
     state.populate=()=>{
       const tabs=node("div",null,"panel-tools rf-history-tabs");
       tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","RF 이력과 분포");
       const output=node("div");output.id="rf-history-content";output.setAttribute("role","tabpanel");
       const options=[["hourly","시간대·구역 히트맵"],["distribution","대역·채널 분포"],["weekly","7일·반복 혼잡 Top 5"]];
       const activate=(key,focus)=>{
+        const {data,actions}=state;
         state.dispose?.();
         state.key=key;
         for(const tab of tabs.children){
