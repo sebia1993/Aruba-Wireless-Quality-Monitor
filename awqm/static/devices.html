@@ -34,6 +34,14 @@
     <label for="hosts">관리 IP를 한 줄에 하나씩 입력하세요.</label>
     <textarea id="hosts" placeholder="예: 192.0.2.10" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
   </fieldset>
+  <fieldset class="config-group" id="append-device-inputs" hidden disabled>
+    <legend>기존 목록에 장비 추가</legend>
+    <label for="append-device-hosts">추가할 관리 IP (한 줄에 하나씩)</label>
+    <textarea id="append-device-hosts" rows="3" maxlength="1000" spellcheck="false" autocomplete="off"></textarea>
+    <p>기존 장비·계정과 수집은 그대로 유지합니다. 이 작업은 사전 점검이나 수집을 시작하지 않습니다.</p>
+    <button type="button" id="append-devices">장비 추가</button>
+    <p id="append-device-result" role="status"></p>
+  </fieldset>
   <div id="wizard-actions" class="actions" hidden>
       <button type="button" id="wizard-next" class="primary">계정 입력으로</button>
       <button type="button" id="wizard-back">관리 IP로 돌아가기</button>
@@ -54,6 +62,12 @@
   </div>
   <div id="device-health">
   <h3>장비별 점검 상태</h3>
+  <label for="device-health-sort">표 정렬 (표시만 변경)</label>
+  <select id="device-health-sort">
+    <option value="">등록 순서</option>
+    <option value="name-asc">장비 이름 오름차순</option>
+    <option value="name-desc">장비 이름 내림차순</option>
+  </select>
   <p id="test-summary" role="status"></p>
   <section id="wlc-connection-checks" aria-label="선택 장비의 연결 확인" hidden>
     <h4>선택 장비 연결 확인</h4>

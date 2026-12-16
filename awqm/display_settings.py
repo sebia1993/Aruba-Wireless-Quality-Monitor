@@ -207,7 +207,10 @@ def _site_names(db, identities):
 def read_wlc_sites(db):
     identities = _site_identities(db)
     names = _site_names(db, identities)
-    revision = hashlib.sha256(json.dumps([identities, names], sort_keys=True).encode()).hexdigest()
+    # Site labels follow their stable host/trust identity. An edit receipt
+    # also binds the stored profile incarnation, even after same-address reuse.
+    registered = dict(db.execute("SELECT id,hex(revision) FROM profiles"))
+    revision = hashlib.sha256(json.dumps([identities, registered, names], sort_keys=True).encode()).hexdigest()
     return {"group_names": names, "revision": revision}
 
 

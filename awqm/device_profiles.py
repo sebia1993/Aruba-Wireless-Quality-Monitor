@@ -777,6 +777,40 @@ class Profiles:
             self._transient.clear()
             self._exception_session.clear()
 
+    def append_shared_devices(self, hosts):
+        """Add saved addresses without replacing existing profiles or account material."""
+        if type(hosts) is not list or not 1 <= len(hosts) <= 20:
+            raise ValueError("추가할 관리 IP를 1개에서 20개까지 입력하세요.")
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            shared = db.execute("SELECT username FROM shared_account WHERE id=1").fetchone()
+            registered = db.execute("SELECT id,host FROM profiles").fetchall()
+            if not shared or not registered:
+                raise ValueError("공통 조회 계정과 장비를 먼저 등록하세요.")
+            username = shared[0]
+            ids = {row[0] for row in registered}
+            addresses = {row[1] for row in registered}
+            free = (f"WLC-{n}" for n in count(1) if f"WLC-{n}" not in ids)
+            additions, errors = [], []
+            for line, host in enumerate(hosts, 1):
+                try:
+                    if type(host) is not str or len(host)>45:
+                        raise ValueError
+                    address = DeviceProfile("WLC-1",host,username).host
+                except ValueError:
+                    errors.append(f"{line}번: 올바른 관리 IP가 아닙니다.")
+                    continue
+                if address in addresses:
+                    errors.append(f"{line}번: 이미 등록됐거나 입력이 중복됐습니다.")
+                    continue
+                addresses.add(address)
+                additions.append((next(free),address,username,"","",secrets.token_bytes(16),None))
+            if errors:
+                raise ValueError(" ".join(errors))
+            db.executemany("""INSERT INTO profiles
+                (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
+        return len(additions)
+
     def configure_shared(self, username, password, remember, hosts):
         """Replace the address list and common account together after validating all inputs."""
         _validate_username(username)

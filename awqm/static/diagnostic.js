@@ -339,9 +339,30 @@ const readScoped = path => unified.guardRead("diagnostic:" + path, async signal=
   }
 });
 const hangPanel = window.AwqmHangPanel({el,button:unified.button,table,read:request,hostFetch,active:()=>!expired});
+const retentionReceipts={};
+const retentionReceiptLabels={
+  pending:"저장 확인 중",saved:"저장 확인 · 다시 저장할 필요 없음",
+  retry:"기존 값 유지 확인 · 이 항목만 다시 시도",recheck:"저장 미확인 · 새로고침 후 이 항목만 다시 확인",
+};
+function renderRetentionReceipts(){
+  const receipt=$("retention-save-receipt");
+  if(!receipt)return;
+  for(const [part,label] of [["radio","Radio 원시 이력"],["ap","AP 장애 데이터"]]){
+    receipt.querySelector("[data-retention-part="+part+"]").textContent=label+" — "+
+      (retentionReceiptLabels[retentionReceipts[part]?.state]||"이 화면에서 저장하지 않음");
+  }
+}
+if(desktopHost)window.awqmRetentionReceipt=(part,state)=>{
+  const generation=sessionGeneration, marker={state};retentionReceipts[part]=marker;renderRetentionReceipts();
+  return next=>{
+    if(expired||generation!==sessionGeneration||retentionReceipts[part]!==marker)return;
+    marker.state=next;renderRetentionReceipts();
+  };
+};
 const availability = window.AwqmAvailability?.({
   el, table, kst, read:request, hostFetch, button:unified.button,
   active:()=>!expired, openAp:openApDetail,
+  retentionReceipt:desktopHost?window.awqmRetentionReceipt:null,
   show:()=>{
     incidentsHubState.tab="availability";
     Object.assign(incidentIndexState.current,{kind:"availability",page:1,notes:false,focus:false,q:""});
@@ -10010,6 +10031,12 @@ function showSettings(c){
   }
 
   if(tab==="data"){
+    if(desktopHost){
+      const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
+      receipt.setAttribute("aria-label","보관 정책 저장 결과");
+      for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
+      c.append(receipt);renderRetentionReceipts();
+    }
     if(availability?.retentionSettings)c.append(availability.retentionSettings());
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){
       c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),
@@ -10937,6 +10964,7 @@ if(desktopHost){
 }
 if(unified)window.awqmSyncRegisteredWlcs=slots=>syncGlobalWlcOptions(slots,{source:"devices"});
 if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
+  delete retentionReceipts.radio;delete retentionReceipts.ap;renderRetentionReceipts();
   clearPrivateClients();
   if(expired)return;
   resetOperatorReturnScope();

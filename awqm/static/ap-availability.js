@@ -1,7 +1,7 @@
 "use strict";
 
 // One committed view across both hosts. No connection or CLI surface here.
-window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, openAp, show}) => {
+window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, openAp, show, retentionReceipt}) => {
   const path="/api/ap-availability";
   const limits="폴링 사이의 짧은 단절은 놓칠 수 있습니다. WLC 관측만으로 실제 서비스 중단이나 원인을 확정할 수 없습니다.";
   const filters={all:"전체",DOWN:"현재 DOWN",urgent:"긴급",repeat:"반복 불안정",queue:"미완료 점검",UNKNOWN:"확인 불가",
@@ -411,11 +411,13 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         }
         if(!onlyPreview&&!reason.value.trim()){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
         form.disabled=true;
+        const outcome=onlyPreview?null:retentionReceipt?.("ap","pending");
+        let needsReload=false;
         try{
           const reply=await submit({action:onlyPreview?"preview":"settings",version:options.version,
             request_id:crypto.randomUUID(),reason:reason.value,changes,preview_token:receipt?.token||""});
-          if(!valid(box))return;
           if(onlyPreview){
+            if(!valid(box))return;
             if(!/^[a-f0-9]{64}$/.test(reply.token||""))throw Error("invalid preview");
             review(reply);
             receipt={fingerprint,token:reply.token,expires:performance.now()+90000};
@@ -423,9 +425,10 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           }else{
             receipt=null;
             const check=await query({view:"settings"});
-            if(!valid(box))return;
             if(check.settings?.version!==reply.version||
                !Object.entries(changes).every(([key,value])=>check.settings[key]===value))throw Error("readback");
+            outcome?.("saved");
+            if(!valid(box))return;
             options=check.settings;
             history.value=options.history_days;evidence.value=options.evidence_days;auto.checked=options.retention;
             compare();if(check.preview)review(check.preview);
@@ -433,9 +436,16 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           }
         }catch(e){
           receipt=null;
+          if(!onlyPreview&&outcome){
+            // Refuse a blind repeat when the previous write may actually have committed.
+            try{needsReload=(await query({view:"settings"})).settings?.version!==options.version;}
+            catch{needsReload=true;}
+            outcome(needsReload?"recheck":"retry");
+          }
           if(valid(box))status.textContent=onlyPreview?"미리보기를 확인하지 못했습니다.":
+            needsReload?"저장을 확인하지 못했습니다. 새로고침하여 저장된 AP 정책을 확인하세요.":
             "저장을 확인하지 못했습니다. 저장 정책과 후보가 바뀌었는지 확인하고 다시 미리보세요.";
-        }finally{if(valid(box))form.disabled=false;}
+        }finally{if(valid(box))form.disabled=needsReload;}
       }
     }).catch(e=>{if(valid(box))status.textContent=error(e);});
     return box;

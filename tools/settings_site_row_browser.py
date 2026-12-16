@@ -28,22 +28,42 @@ def main():
             hosts=[f"192.0.2.{n}" for n in range(1,8)]
             profiles.configure_shared("fixture","not-used",False,hosts)
             a,b,*rest=profiles.list()
-            original={item.id:f"구역 {i}" for i,item in enumerate([a,b,*rest])}
+            original={item.id:"같은 구역" for item in [a,b,*rest]}
             profiles.set_wlc_sites(original,profiles.wlc_sites()["revision"])
+            with profiles._database() as db:
+                for profile in [a,b,*rest]:
+                    pin="SHA256:"+"A"*43
+                    db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",(profile.host,pin))
+                    db.execute("INSERT INTO controller_names(host,fingerprint,hostname,checked_at) VALUES(?,?,?,?)",
+                               (profile.host,pin,"fixture-shared",1700000000))
             normal,stale=browser.new_page(),browser.new_page()
-            for page in (normal,stale):
+            baseline=profiles.wlc_sites()
+            for page,order in ((normal,"name-desc"),(stale,"name-asc")):
                 enter(page,url,key)
+                rows=page.locator("#test-results tr[data-id]")
+                expect(rows).to_have_count(7)
+                sort=page.get_by_label("표 정렬 (표시만 변경)")
+                sort.select_option(order)
+                assert rows.evaluate_all("rows=>rows.map(row=>row.dataset.id)")==[
+                    p.id for p in (reversed([a,b,*rest]) if order=="name-desc" else [a,b,*rest])]
+                assert profiles.wlc_sites()==baseline
                 row=page.locator(f'#test-results tr[data-id="{b.id}"]')
+                expect(row).to_contain_text("fixture-shared")
                 row.get_by_role("button",name="지점·건물 표시명 편집",exact=False).click()
                 expect(page.locator("#wlc-site-name")).to_have_value(original[b.id])
                 expect(page.locator("#wlc-site-name")).to_be_focused()
                 expect(page.locator("#wlc-site-controller")).to_have_value(b.id)
             normal.locator("#wlc-site-name").fill("별관 2층")
+            normal.get_by_label("표 정렬 (표시만 변경)").select_option("name-asc")
+            expect(normal.locator("#wlc-site-name")).to_have_value("별관 2층")
+            expect(normal.locator("#wlc-site-controller")).to_have_value(b.id)
+            assert profiles.wlc_sites()==baseline
             with normal.expect_request(lambda r:r.url.endswith("/api/desktop/devices") and
                    r.method=="POST" and "set_wlc_site_row" in (r.post_data or "")) as action:
                 normal.locator("#wlc-site-save").click()
             payload=json.loads(action.value.post_data)
-            assert payload["id"]==b.id and payload["host"]==b.host and "group_names" not in payload
+            assert payload["id"]==b.id and payload["host"]==b.host and payload["revision"]==baseline["revision"]
+            assert "group_names" not in payload
             expect(normal.locator("#wlc-site-status")).to_contain_text("표시명을 저장했습니다")
             assert profiles.wlc_sites()["group_names"]=={**original,b.id:"별관 2층"}
             assert [item.host for item in profiles.list()]==hosts
@@ -60,6 +80,14 @@ def main():
             expect(normal.locator("#wlc-site-status")).to_contain_text("표시명을 해제했습니다")
             other_names={k:v for k,v in original.items() if k!=b.id}
             assert profiles.wlc_sites()["group_names"]==other_names
+            same_host_before=profiles.wlc_sites()
+            profiles.save(b,"",False)
+            assert [item.host for item in profiles.list()]==hosts
+            assert profiles.wlc_sites()["revision"]!=same_host_before["revision"]
+            replay={**payload,"revision":same_host_before["revision"],"group_name":"과거 장비 이름"}
+            response=normal.request.post(url.rstrip("/")+"/api/desktop/devices",data=json.dumps(replay),
+                headers={"Origin":url.rstrip("/"),"X-AWQM-Settings":key,"Content-Type":"application/json"})
+            assert response.status==400 and profiles.wlc_sites()["group_names"]==other_names
             # Reuse the slot with a different host. Even a caller attaching the
             # new revision to an old slot/host pair cannot write the row.
             changed=hosts.copy()

@@ -175,6 +175,7 @@ function syncSettingsVisibility(tab = currentTab) {
   $("account-inputs").hidden = false;
   $("host-inputs").hidden = false;
   $("device-health").hidden = !hasSlots;
+  $("append-device-inputs").hidden = !hasSlots || wizardVisible();
   if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots || (unifiedShell && tab !== "devices" && tab !== "account");
   renderFirstSetup();
 }
@@ -339,6 +340,7 @@ function renderControls() {
   const blocked = !snapshot || busy || snapshot.handoff_pending;
   for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
   $("save").disabled = blocked || !edited;
+  $("append-device-inputs").disabled=blocked||edited||!snapshot?.slots.length;
   const savedCheckNote=$("saved-check-scope");
   const checkable=!blocked&&!edited&&!snapshot.testing&&snapshot.slots.some(slot=>slot.profile&&!slot.running&&!slot.collection_paused)
     &&(snapshot.account.has_password||snapshot.slots.some(slot=>slot.account_exception?.has_password));
@@ -565,8 +567,15 @@ function renderConnectionChecks(slot) {
     return item;
   }));
 }
+const deviceTableCollator=new Intl.Collator("ko",{numeric:true});
 function renderTestResults() {
   const rows = $("test-results"), slots = snapshot.slots.filter(slot => slot.profile);
+  const order=$("device-health-sort").value;
+  if(order==="name-asc"||order==="name-desc"){
+    const sign=order==="name-asc"?1:-1;
+    slots.sort((a,b)=>sign*deviceTableCollator.compare(deviceName(a),deviceName(b)) ||
+      deviceTableCollator.compare(a.id,b.id));
+  }
   rows.replaceChildren();
   if (!slots.length) {
     const row = el("tr"), cell = el("td", "등록된 WLC가 없습니다.");
@@ -911,7 +920,7 @@ function render() {
   syncDeviceMenus();
   const retentionField = $("raw-history-days");
   if (!retentionField.dataset.edited) retentionField.value = String(snapshot.raw_history_days ?? "");
-  $("save-raw-history-days").disabled = busy || snapshot.handoff_pending || !retentionField.dataset.edited;
+  $("save-raw-history-days").disabled = busy || snapshot.handoff_pending || !retentionField.dataset.edited || retentionField.dataset.recheck==="1";
   if(!intervalEdited)$("interval").value=snapshot.interval;
   renderLocalPeriods();
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
@@ -1013,6 +1022,9 @@ function discardSession() {
   edited = intervalEdited = alertsEdited = quietEdited = false;
   for (const id of ["password", "username", "hosts","wlc-exception-user","wlc-exception-password"]) if($(id))$(id).value = "";
   $("remember").checked = false;
+  $("append-device-hosts").value="";
+  $("device-health-sort").value="";
+  $("append-device-result").textContent="";
   for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot","collection-slot",
                     "credential-note","service-setup-result","desktop-storage","group-page"]) $(id).replaceChildren();
   renderControls();
@@ -1455,7 +1467,8 @@ const siteEditor = (() => {
   const panel=$("wlc-site-editor"), chooser=$("wlc-site-controller"), field=$("wlc-site-name");
   const note=$("wlc-site-status"), save=$("wlc-site-save"), clear=$("wlc-site-clear");
   const reload=$("wlc-site-reload");
-  let state=null, roster=null, selected="", working=false, saving=false, sequence=0;
+  let state=null, roster=null, selected="", selectedHost="", working=false, saving=false, sequence=0;
+  const hostFor=id=>snapshot?.slots.find(slot=>slot.id===id)?.profile?.host||"";
   const open=()=>panel.open && view==="settings" && currentTab==="devices" && $("group-panel").open && !$("settings").hidden;
   const committed=()=>state && Object.hasOwn(state.group_names,selected) ? state.group_names[selected] : "";
   const dirty=()=>Boolean(state && selected && field.value.trim()!==committed());
@@ -1469,12 +1482,13 @@ const siteEditor = (() => {
     clear.disabled=locked || !selected || !committed();
   }
   function reset() {
-    sequence++;state=roster=null;selected="";working=saving=false;
+    sequence++;state=roster=null;selected=selectedHost="";working=saving=false;
     chooser.replaceChildren();field.value="";say("");controls();
   }
   function paint(id) {
     chooser.replaceChildren(...snapshot.slots.map(slot=>new Option(slot.id+" · "+deviceName(slot),slot.id)));
     selected=snapshot.slots.some(slot=>slot.id===id) ? id : (snapshot.slots[0]?.id || "");
+    selectedHost=hostFor(selected);
     chooser.value=selected;
     field.value=committed();
   }
@@ -1510,13 +1524,14 @@ const siteEditor = (() => {
   }
   async function change(remove) {
     if ((remove ? clear : save).disabled || !state || !open()) return;
-    const profile=snapshot.slots.find(slot=>slot.id===selected)?.profile;
-    if(!profile||roster!==scopeKey){say("등록 장비가 바뀌었습니다. 새로 불러오세요.");return;}
+    if(!selectedHost||hostFor(selected)!==selectedHost||roster!==scopeKey){
+      say("등록 장비가 바뀌었습니다. 새로 불러오세요.");return;
+    }
     const name=remove?"":field.value.trim();
     const epoch=++sequence, key=scopeKey;
     working=saving=true;controls();say("저장 중입니다.");
     try {
-      const result=await api({action:"set_wlc_site_row",id:selected,host:profile.host,group_name:name,revision:state.revision});
+      const result=await api({action:"set_wlc_site_row",id:selected,host:selectedHost,group_name:name,revision:state.revision});
       if (sequence!==epoch || key!==scopeKey || !open()) return;
       state={group_names:result.group_names,revision:result.revision};
       field.value=committed();
@@ -1544,7 +1559,7 @@ const siteEditor = (() => {
   }
   chooser.addEventListener("change",()=>{
     if (dirty() && !confirm("저장하지 않은 지점·건물 편집을 취소할까요?")) chooser.value=selected;
-    else {selected=chooser.value;field.value=committed();say("");}
+    else {selected=chooser.value;selectedHost=hostFor(selected);field.value=committed();say("");}
     controls();
   });
   panel.querySelector("summary").addEventListener("click",event=>{
@@ -1628,6 +1643,9 @@ function setDeviceRole(role){
 $("device-role")?.addEventListener("change",()=>setDeviceRole($("device-role").value));
 $("device-role-switch")?.addEventListener("click",()=>setDeviceRole(active()?.role_check?.observed));
 if ($("wlc-exception-slot")) $("wlc-exception-slot").addEventListener("change",()=>select($("wlc-exception-slot").value));
+$("device-health-sort").addEventListener("change",()=>{
+  if(snapshot)renderTestResults();
+});
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
 $("observation-search").addEventListener("submit",e=>{
@@ -1727,6 +1745,24 @@ $("stop").addEventListener("click",()=>act({action:"stop",id:selected},"조회 �
 $("remove").addEventListener("click",()=>{
   if(active() && confirm(deviceName(active())+" 장비 등록을 삭제할까요?")) act({action:"remove",id:selected},"장비 등록을 삭제했습니다.");
 });
+$("append-devices").addEventListener("click",()=>{
+  if(!snapshot||busy||edited||snapshot.handoff_pending||!snapshot.slots.length)return;
+  const field=$("append-device-hosts"),result=$("append-device-result");
+  const hosts=field.value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+  if(!hosts.length||hosts.length>20){result.textContent="추가할 관리 IP를 1개에서 20개까지 입력하세요.";return;}
+  const revision=snapshot.observation_scope_revision;
+  act(async()=>{
+    try{
+      const reply=await api({action:"append_devices",hosts,revision});
+      if(reply.added!==hosts.length)throw Error("등록 결과를 확인하지 못했습니다. 최신 목록을 다시 확인하세요.");
+      field.value="";
+      result.textContent=reply.added+"대 추가 확인 · 기존 장비와 계정 유지 · 점검 시작 안 함";
+    }catch(error){
+      if(!error.sessionClosed)result.textContent=error.message;
+      throw error;
+    }
+  },"기존 목록에 장비를 추가했습니다.");
+});
 for (const id of ["username","password","remember","hosts"]) $(id).addEventListener("input", noteEdit);
 $("interval").addEventListener("input",()=>{
   if (!snapshot) return;
@@ -1780,12 +1816,29 @@ $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("al
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
 $("raw-history-days").addEventListener("change", event => {
   event.target.dataset.edited = "1";
-  $("save-raw-history-days").disabled = busy || !!snapshot?.handoff_pending;
+  $("save-raw-history-days").disabled = busy || !!snapshot?.handoff_pending || event.target.dataset.recheck==="1";
 });
 $("save-raw-history-days").addEventListener("click", () => {
   const field = $("raw-history-days");
-  act({action:"raw_history_days", days:field.value ? Number(field.value) : null}, "보관 기간을 저장했습니다.",
-      () => { delete field.dataset.edited; });
+  if(!snapshot||busy||snapshot.handoff_pending||!field.dataset.edited||field.dataset.recheck==="1")return;
+  const days=field.value ? Number(field.value) : null, prior=snapshot.raw_history_days;
+  const receipt=window.awqmRetentionReceipt?.("radio","pending");
+  act(async()=>{
+    try{
+      const reply=await api({action:"raw_history_days",days});
+      if(reply.days!==days)throw Error();
+      delete field.dataset.edited;
+      receipt?.("saved");
+    }catch(err){
+      if(err.sessionClosed)throw err;
+      let unchanged=false;
+      try{unchanged=(await api({action:"read_raw_history_days"})).days===prior;}
+      catch(readError){if(readError.sessionClosed)throw readError;}
+      if(!unchanged)field.dataset.recheck="1";
+      receipt?.(unchanged?"retry":"recheck");
+      throw Error(unchanged?"Radio 원시 이력만 다시 저장할 수 있습니다.":"Radio 저장을 확인하지 못했습니다. 새로고침하여 저장된 값을 확인하세요.");
+    }
+  },"Radio 원시 이력 보관 기간 저장 확인 · 삭제를 실행하지 않았습니다.");
 });
 for(const button of document.querySelectorAll("[data-poll-seconds]")){
   button.addEventListener("click",()=>{

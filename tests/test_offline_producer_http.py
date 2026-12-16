@@ -125,3 +125,101 @@ class OfflineProducerHTTPTests(unittest.TestCase):
                 devices.profiles.set_device_role(slot,"mm")
                 self.assertEqual(request(receipt=chosen)[0],403)
                 self.assertFalse(devices.monitor.requests)
+
+    def test_authorized_download_rejects_actual_partition_prune_in_both_save_windows(self):
+        from urllib.parse import urlsplit
+
+        from awqm import offline_analysis_package as codec
+        from awqm.storage import day_for, day_start
+
+        for stage in ("after_preview", "after_authenticated_encoding"):
+            with self.subTest(stage=stage), TemporaryDirectory() as tmp, server(Path(tmp)/"desktop") as (url, key, devices):
+                devices.profiles.configure_shared("fixture", "fixture-not-used", False, ["192.0.2.1"])
+                now=int(time.time())
+                stamp=now-10
+                first=day_start(day_for(now))-10*86400+3600
+                next_day=first+86400
+                day=day_for(first)
+                physical="fixture:02:00:00:00:00:39"
+                raw=Radio(physical+":0", physical, "synthetic AP", "WLC-1", "5GHz", 44,
+                          stamp, 20, 2, -90, 0, source="aos8-cli-unvalidated", epoch="fixture")
+                with Store(Path(tmp)/"data",mode="diagnostic") as store:
+                    store.save_batch([replace(raw,observed_at=first,utilization=11),
+                                      replace(raw,observed_at=next_day,utilization=12),raw])
+                    store.aggregate_day(day,now)
+                    old_db=store.root/f"radio_{day}.db"
+                    self.assertTrue(old_db.is_file())
+                    view=DiagnosticView(store,time.time)
+                    view.publish({},current=[(raw.radio_id,stamp)])
+                    devices.operations.diagnostics._view=view
+                    token=view.token(raw.radio_id)
+                    host=urlsplit(url)
+                    password="synthetic portable password"
+
+                    def request(receipt=None):
+                        fields=dict(tokens=[token],start=first-1,end=next_day+1,encrypt=True,mask_addresses=True)
+                        if receipt is not None:
+                            fields.update(receipt=receipt,password=password)
+                        conn=HTTPConnection(host.hostname,host.port,timeout=5)
+                        try:
+                            conn.request("POST","/api/desktop/offline-observations"+("/preview" if receipt is None else ""),
+                                         json.dumps(fields),headers={"Content-Type":"application/json",
+                                             "Origin":url.rstrip("/"),"X-AWQM-Settings":key})
+                            reply=conn.getresponse()
+                            return reply.status,reply.read(),reply.getheader("Content-Disposition")
+                        finally:
+                            conn.close()
+
+                    def preview(count):
+                        status,body,attachment=request()
+                        self.assertEqual(status,200)
+                        self.assertIsNone(attachment)
+                        result=json.loads(body)
+                        self.assertEqual(result["items"]["radio"]["count"],count)
+                        return result["receipt"]
+
+                    initial=preview(2)
+                    status,saved,attachment=request(initial)
+                    self.assertEqual(status,200)
+                    self.assertIsNotNone(attachment)
+                    output=Path(tmp)/"previously-saved.awqmdata"
+                    output.write_bytes(saved)
+                    self.assertEqual([row["utilization"] for row in codec.decode_package(saved,password=password)["sections"]["radio"]],[11,12])
+                    stale=preview(2)
+                    proven_prunes=[]
+
+                    def retire_selected_partition():
+                        proven_prunes.extend(store.prune_raw(now,[day]))
+                        self.assertEqual(proven_prunes,[day])
+                        self.assertFalse(old_db.exists())
+                        with store._read_db(store.root/"core.db") as core:
+                            result=core.execute("SELECT retired FROM aggregate_manifest WHERE day=?",(day,)).fetchone()
+                        self.assertEqual(result[0],1)
+
+                    if stage=="after_preview":
+                        retire_selected_partition()
+                        rejected=request(stale)
+                    else:
+                        original=codec.encode_verified_package
+                        def after_reopen(*args,**kwargs):
+                            packet=original(*args,**kwargs)
+                            retire_selected_partition()
+                            return packet
+                        with patch.object(codec,"encode_verified_package",side_effect=after_reopen):
+                            rejected=request(stale)
+
+                    status,body,attachment=rejected
+                    self.assertEqual(status,409)
+                    self.assertEqual(json.loads(body),{"error":"offline_preview_changed"})
+                    self.assertIsNone(attachment)
+                    self.assertEqual(request(stale)[0],409)
+                    self.assertEqual(output.read_bytes(),saved)
+                    # The current Radio/owner witness and a different day remain
+                    # readable. A deliberate fresh preview can authorize the reduced scope.
+                    fresh=preview(1)
+                    status,data,attachment=request(fresh)
+                    self.assertEqual(status,200)
+                    self.assertIsNotNone(attachment)
+                    self.assertEqual([row["utilization"] for row in codec.decode_package(data,password=password)["sections"]["radio"]],[12])
+                    self.assertEqual(output.read_bytes(),saved)
+                    self.assertFalse(devices.monitor.requests)

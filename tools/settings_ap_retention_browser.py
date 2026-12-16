@@ -1,5 +1,6 @@
 """Verify actual AP retention settings preview/save on synthetic records; never run cleanup."""
 import os
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -95,6 +96,96 @@ def exercise(page, store):
         assert all(tx.get("events",key) for key in ("fixture-candidate","fixture-held","fixture-new-candidate"))
 
 
+def exercise_paired(page, store, devices):
+    panel=page.locator("#availability-retention")
+    receipt=page.get_by_role("status",name="보관 정책 저장 결과")
+    radio=page.locator("#raw-history-days")
+    save_radio=page.locator("#save-raw-history-days")
+    save_ap=panel.get_by_role("button",name="AP 보관 정책 저장")
+    preview_ap=panel.get_by_role("button",name="정리 미리보기")
+    history=panel.get_by_label("장애 이력 보존일")
+    reason=panel.get_by_label("변경 사유")
+    ap=store.stability
+    writes=[]
+    def requests(req):
+        if req.method!="POST" or not req.post_data or not req.url.endswith(("/api/desktop/devices","/api/desktop/analysis")):
+            return
+        data=json.loads(req.post_data)
+        if data.get("action")=="raw_history_days":
+            writes.append(data["action"])
+        elif data.get("source")=="/api/ap-availability" and data.get("fields",{}).get("payload"):
+            if json.loads(data["fields"]["payload"]).get("action")=="settings":
+                writes.append("settings")
+    page.on("request",requests)
+    history.fill("59")
+    reason.fill("synthetic paired retention only")
+    preview_ap.click()
+    expect(panel.get_by_role("status")).to_contain_text("미리보기 완료")
+    radio.select_option("14")
+    save_radio.click()
+    expect(receipt).to_contain_text("Radio 원시 이력 — 저장 확인 · 다시 저장할 필요 없음")
+    assert devices.raw_history_choice.get()==14
+    with ap.write() as tx:
+        tx.add("events","paired-late-candidate",{"at":NOW-70*DAY,"kind":"synthetic"})
+    save_ap.click()
+    expect(receipt).to_contain_text("AP 장애 데이터 — 기존 값 유지 확인 · 이 항목만 다시 시도")
+    expect(receipt).to_contain_text("Radio 원시 이력 — 저장 확인 · 다시 저장할 필요 없음")
+    expect(save_radio).to_be_disabled()
+    with ap.read() as tx:
+        assert tx.settings()["history_days"]==60
+    save_ap.click()
+    expect(panel.get_by_role("status")).to_contain_text("미리보기가 필요")
+    assert writes==["raw_history_days","settings"]
+    preview_ap.click()
+    expect(panel.get_by_role("status")).to_contain_text("미리보기 완료")
+    save_ap.click()
+    expect(receipt).to_contain_text("AP 장애 데이터 — 저장 확인 · 다시 저장할 필요 없음")
+    assert writes==["raw_history_days","settings","settings"]
+    with ap.read() as tx:
+        assert tx.settings()["history_days"]==59
+
+    radio.select_option("30")
+    with patch.object(devices.raw_history_choice,"set",side_effect=ValueError("synthetic Radio save failed")):
+        save_radio.click()
+        expect(receipt).to_contain_text("Radio 원시 이력 — 기존 값 유지 확인 · 이 항목만 다시 시도")
+    expect(receipt).to_contain_text("AP 장애 데이터 — 저장 확인 · 다시 저장할 필요 없음")
+    assert devices.raw_history_choice.get()==14
+    save_radio.click()
+    expect(receipt).to_contain_text("Radio 원시 이력 — 저장 확인 · 다시 저장할 필요 없음")
+    assert devices.raw_history_choice.get()==30
+    assert writes==["raw_history_days","settings","settings","raw_history_days","raw_history_days"]
+    with ap.read() as tx:
+        assert tx.settings()["history_days"]==59
+        assert tx.get("events","paired-late-candidate") and tx.get("events","fixture-held")
+    # The backend commits, but the response never reaches the browser. The
+    # local receipt must not invite a repeated save on an unknown outcome.
+    history.fill("58")
+    preview_ap.click()
+    expect(panel.get_by_role("status")).to_contain_text("미리보기 완료")
+    lost=[]
+    def drop_committed_response(route):
+        data=json.loads(route.request.post_data or "{}")
+        fields=data.get("fields",{})
+        if data.get("source")=="/api/ap-availability" and fields.get("payload") and json.loads(fields["payload"]).get("action")=="settings":
+            response=route.fetch()
+            lost.append(response.status)
+            route.abort()
+        else:
+            route.continue_()
+    page.route("**/api/desktop/analysis",drop_committed_response)
+    save_ap.click()
+    expect(receipt).to_contain_text("AP 장애 데이터 — 저장 미확인 · 새로고침 후 이 항목만 다시 확인")
+    expect(receipt).to_contain_text("Radio 원시 이력 — 저장 확인 · 다시 저장할 필요 없음")
+    expect(save_ap).to_be_disabled()
+    assert lost==[200]
+    assert writes[-2:]==["raw_history_days","settings"] and len(writes)==6
+    with ap.read() as tx:
+        assert tx.settings()["history_days"]==58
+        assert tx.get("events","paired-late-candidate") and tx.get("events","fixture-held")
+    page.unroute("**/api/desktop/analysis",drop_committed_response)
+    page.remove_listener("request",requests)
+
+
 def main():
     exe=os.environ.get("AWQM_TEST_CHROMIUM")
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -102,11 +193,12 @@ def main():
         with Store(root/"deskstore") as store, server(root/"desktop") as (url,key,devices), pw.chromium.launch(executable_path=exe) as browser:
             d=devices.operations.diagnostics
             view=DiagnosticView(store,lambda:NOW)
-            fixture=SimpleNamespace(engine=SimpleNamespace(store=store))
+            fixture=SimpleNamespace(engine=SimpleNamespace(store=store,workers={}))
             with patch.object(d,"view",return_value=view), patch.object(d,"_runtime",fixture), patch.object(d,"check_ready",return_value=None):
                 page=browser.new_page()
                 page.goto(url+"#settings="+key)
                 exercise(page,store)
+                exercise_paired(page,store,devices)
                 assert not devices.monitor.requests
         with Store(root/"svcstate"/"data") as store:
             with service_fixture(root/"https",DiagnosticView(store,lambda:NOW)) as (url,cert), pw.chromium.launch(
@@ -120,7 +212,7 @@ def main():
                 expect(panel.get_by_label("상세 진단 보존일")).to_have_value("14")
                 expect(panel.get_by_label("상세 진단 보존일")).to_be_disabled()
                 expect(panel.get_by_role("button",name="AP 보관 정책 저장")).to_have_count(0)
-    print("Retention moved to Data: Desktop/HTTPS preview expiry, changed candidates, backup failure, no-delete save, independent flag preservation and operator read-only verified")
+    print("Retention moved to Data: Desktop/HTTPS preview expiry, changed candidates, backup failure, no-delete save, independent flags, paired scoped retries, committed response loss and operator read-only verified")
 
 
 if __name__=="__main__":

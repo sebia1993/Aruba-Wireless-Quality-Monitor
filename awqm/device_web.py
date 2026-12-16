@@ -1259,12 +1259,17 @@ class DeviceWeb:
             if action == "set_display_preferences" and set(data) == {"action", "preferences"}:
                 self.profiles.set_display_preferences(data["preferences"])
                 return {"ok": True}
+            if action == "read_raw_history_days":
+                if set(data) != {"action"} or self.handoff_pending:
+                    raise ValueError("로컬 수집 설정과 보관 기간을 확인하세요.")
+                return {"days": self.raw_history_choice.get()}
             if action == "raw_history_days":
                 if set(data) != {"action", "days"} or self.handoff_pending:
                     raise ValueError("로컬 수집 설정과 보관 기간을 확인하세요.")
-                self.raw_history_choice.set(data["days"])
-                self.raw_history_days = data["days"]
-                return {"ok": True}
+                with self.raw_history_choice.lock:
+                    self.raw_history_choice.set(data["days"])
+                    self.raw_history_days = self.raw_history_choice.get()
+                return {"ok": True, "days": self.raw_history_days}
             if action == "interval":
                 if set(data) != {"action", "seconds"}:
                     raise ValueError("수집 주기를 확인하세요.")
@@ -1577,6 +1582,14 @@ class DeviceWeb:
                     raise ValueError("현재 등록된 WLC를 확인하세요.")
                 self.profiles.set_memory_enabled(profile,data["enabled"])
                 return {"ok":True}
+            if action == "append_devices":
+                if (set(data)!={"action","hosts","revision"} or type(data["revision"]) is not int
+                        or data["revision"]!=self.observation_scope_revision):
+                    raise ValueError("등록 장비가 바뀌었습니다. 최신 목록을 확인한 뒤 다시 추가하세요.")
+                added=self.profiles.append_shared_devices(data["hosts"])
+                self._saved()
+                self.observation_scope_revision += 1
+                return {"ok":True,"added":added}
             if action in ("configure", "configure_start"):
                 self._configure(data)
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}
