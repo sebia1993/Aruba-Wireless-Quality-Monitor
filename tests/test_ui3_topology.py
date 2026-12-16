@@ -51,7 +51,8 @@ class TopologyTests(unittest.TestCase):
                  {**link("b", "c"), "state": "candidate"}, {**link("a", "c"), "observed_at": None}]
         g, single = self.groups(rows, edges)
         self.assertEqual((g["type"], g["confirmed"], g["possible"]), ("cluster", 1, 1))
-        self.assertEqual([x["id"] for x in g["rows"]], ["b", "a"])
+        self.assertEqual([x["id"] for x in g["rows"]], ["a", "b"])
+        self.assertEqual(g["rows"][1]["membership"]["role"], "leader")
         self.assertEqual(single["type"], "single")
         self.assertTrue(all(not x["confirmed"] for x in self.groups(rows, edges, available=False)))
 
@@ -79,6 +80,13 @@ class TopologyTests(unittest.TestCase):
         groups = self.groups(rows, edges, [delayed, ambiguous])
         self.assertTrue(any(g["type"] == "single" and g["id"] == "d" for g in groups))
 
+    def test_only_server_display_grace_keeps_a_fully_stale_group(self):
+        rows = [row("b"), row("a", "leader")]
+        previous = {"from": "b", "to": "a", "reason": "membership_stale_or_unconfirmed"}
+        pending, = self.groups(rows, previous=[{**previous, "retain_display_membership": True}])
+        self.assertEqual((pending["type"], pending["confirmed"]), ("cluster", 0))
+        self.assertEqual([g["type"] for g in self.groups(rows, previous=[previous])], ["single", "single"])
+
     def test_partial_group_and_unconfirmed_candidate_never_imply_full_mesh(self):
         rows = [row(x, "leader" if x == "a" else "member") for x in "abcde"]
         groups = self.groups(rows, [link("a", "b"), link("b", "c")],
@@ -87,6 +95,19 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual((cluster["confirmed"], cluster["possible"], cluster["missing"]), (2, 3, 1))
         self.assertEqual((candidate["type"], candidate["confirmed"], candidate["conflicts"]), ("candidate", 0, 1))
         self.assertTrue(all(g["review"] for g in groups))
+
+    def test_connected_errors_or_role_change_never_move_a_card(self):
+        rows = [row("z"), row("b"), row("a", "leader"), row("c")]
+        links = [link("b", "a")]
+        for failure in (None, "auth_blocked", "disconnected", "reconnecting"):
+            rows[1]["ssh_connection"] = {"status": failure}
+            single, cluster, last = self.groups(rows, links)
+            self.assertEqual([single["id"], cluster["id"], last["id"]], ["z", "a", "c"])
+            self.assertEqual([r["id"] for r in cluster["rows"]], ["b", "a"])
+            if failure:
+                self.assertTrue(cluster["review"])
+            rows[1]["membership"]["role"] = "leader"
+            rows[2]["membership"]["role"] = "member"
 
     def test_role_uncertainty_and_ha_review(self):
         for roles in [("leader", "leader"), ("member", "member"), (None, "member"), ("leader", None)]:

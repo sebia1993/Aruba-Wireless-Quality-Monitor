@@ -7,6 +7,7 @@ import socket
 
 from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS, ROLE_COMMANDS, ROLE_PROBE
 from .cli_command_keys import HANG_FAILURE_COMMANDS, HANG_FAILURE_PROBE
+from .cli_command_keys import MM_COMMANDS, MM_QUERY
 
 MAC=re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}",re.ASCII)
 AP=re.compile(r"[A-Za-z0-9_.-]{1,128}",re.ASCII)
@@ -22,6 +23,8 @@ def command(name, target=None):
         if re.fullmatch(re.escape(name) + r'(?: ap-name (?:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}|"[A-Za-z0-9][ A-Za-z0-9_.-]{0,63}")| wired-mac (?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})?', wire):
             return wire
     if name in ROLE_COMMANDS and target is ROLE_PROBE:
+        return name
+    if name in MM_COMMANDS and target is MM_QUERY:
         return name
     if name in BASE_COMMANDS and target is None:
         return name

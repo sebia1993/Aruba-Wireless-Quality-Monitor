@@ -184,6 +184,16 @@ class APFocusHistory:
             db.execute("UPDATE episode SET location=? WHERE fingerprint=? AND ended IS NULL",(location,fingerprint))
         return location
 
+    def incident_flags(self, *, by_controller=False):
+        """Return internal keys. A prior WLC's notes must not follow a moved AP."""
+        def key(row):
+            return (row[0], row[1]) if by_controller else row[0]
+        with self._db() as db:
+            active = {key(r) for r in db.execute("SELECT fingerprint,controller FROM episode WHERE ended IS NULL")}
+            noted = {key(r) for r in db.execute(
+                "SELECT DISTINCT fingerprint,controller FROM episode JOIN note ON note.episode_id=episode.id")}
+        return active, noted
+
     def active_index(self):
         with self._db() as db:
             return {fingerprint:eid for fingerprint,eid in db.execute(
@@ -242,7 +252,10 @@ class APFocusHistory:
                            (text,impact or old["impact"],now,eid,note_id))
         return self.detail(eid)
 
-    def list(self, *, ended=False, query="", impact=None, controller="", page=1):
+    def list(self, *, ended=False, query="", impact=None, controller="", page=1,
+             notes=False, start=0, end=2**62, windows=None):
+        if not 0 <= start < end <= 2**62 or type(notes) is not bool:
+            raise ValueError("invalid focus range")
         query=_text(query,128,empty=True).casefold()
         controller=_text(controller,160,empty=True)
         if type(page) is not int or not 1<=page<=10000 or (impact is not None and impact not in IMPACT):
@@ -251,8 +264,14 @@ class APFocusHistory:
             db.create_function("casefold",1,str.casefold,deterministic=True)
             rows=db.execute("SELECT * FROM ("+self._query()+""") e
               WHERE (e.ended IS NOT NULL)=? AND (? IS NULL OR e.impact=?) AND (?='' OR e.controller=?)
+              AND COALESCE(e.ended,e.started)>=? AND COALESCE(e.ended,e.started)<?
+              AND (? OR EXISTS(SELECT 1 FROM json_each(?) w
+                  WHERE e.controller=json_extract(w.value,'$[0]')
+                    AND e.started>=json_extract(w.value,'$[1]') AND e.started<json_extract(w.value,'$[2]')))
+              AND (?=0 OR EXISTS(SELECT 1 FROM note n WHERE n.episode_id=e.id))
               AND (?='' OR instr(casefold(e.label),?)>0 OR instr(casefold(e.location),?)>0
                OR EXISTS(SELECT 1 FROM note n WHERE n.episode_id=e.id AND instr(casefold(n.text),?)>0))
               ORDER BY COALESCE(e.ended,e.started) DESC,e.id DESC LIMIT 51 OFFSET ?""",
-                            (int(ended),impact,impact,controller,controller,query,query,query,query,(page-1)*50)).fetchall()
+                            (int(ended),impact,impact,controller,controller,start,end,windows is None,
+                             json.dumps(windows or ()),int(notes),query,query,query,query,(page-1)*50)).fetchall()
             return {"rows":[self._item(row) for row in rows[:50]],"page":page,"has_next":len(rows)>50}

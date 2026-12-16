@@ -1,4 +1,5 @@
 """Synthetic loopback regression checks for live observations and table settings."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -98,7 +99,7 @@ def check_desktop(browser, root, view):
             page.locator('.obs-hub-body[aria-busy=false]').wait_for()
 
         def tab(key):
-            page.locator(f'[data-obs-tab="{key}"]').click()
+            open_ap_mode(page, key)
             ready()
 
         def refresh():
@@ -138,16 +139,16 @@ def check_desktop(browser, root, view):
         other = context.new_page()
         other.goto(base + "#settings=" + token)
         other.locator('#nav [data-view="observations"]').click()
-        expect(other.locator('[data-obs-tab="radios"]')).to_have_attribute("aria-selected", "true")
+        expect(other.locator('#ap-mode-radios')).to_have_attribute("aria-pressed", "true")
         # The second session edits the AP schema; actually open AP from the persisted Radio tab.
-        other.locator('[data-obs-tab="ap"]').click()
+        open_ap_mode(other, "ap")
         expect(other.locator('.column-settings[data-schema="obs-ap"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
         change_column(other, "obs-ap", "모델 / 그룹")
         assert set(devices.profiles.display_preferences()["columns"]) == {"obs-ap", "obs-radios"}
         other.close()
         count(103)
-        page.get_by_role("button", name="SSID·BSSID 탭에서 검색").click()
+        page.get_by_role("button", name="SSID·BSSID 검색 열기").click()
         ready()
         bss = page.locator('table[data-column-schema="obs-ssids"] tbody tr')
         expect(page.locator("#obs-hub-ssid option")).to_have_count(104)

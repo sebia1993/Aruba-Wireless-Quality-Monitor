@@ -25,47 +25,49 @@ def exercise(page, requests):
     page.set_default_timeout(7000)
     regions = page.locator("#content > [data-overview-region]")
     expect(regions).to_have_count(3)
-    assert regions.evaluate_all("(rs) => rs.map(r => r.dataset.overviewRegion)") == ["summary", "wlc", "ap"]
+    assert regions.evaluate_all("(rs) => rs.map(r => r.dataset.overviewRegion)") == ["summary", "wlc", "history"]
     assert page.locator("#content > :not([data-overview-region])").count() == 0
-    expect(regions.first.get_by_text("서비스 모니터링 WLC 그룹")).to_be_visible()
+    expect(regions.first.get_by_role("heading", name="관측 요약")).to_be_visible()
     expect(regions.nth(1).get_by_role("heading", name="WLC 구성 현황")).to_be_visible()
-    ap = regions.nth(2)
-    expect(ap.get_by_role("heading", name="AP 최근 RF 관측")).to_be_visible()
+    expect(regions.nth(1).locator(".wlc-coverage")).to_be_visible()
+    expect(page.locator(".operator-summary,#overview-optional-details")).to_have_count(0)
+    history = regions.last.locator("#operator-overview-history")
+    expect(history.locator(":scope > summary")).to_be_visible()
     assert any(is_overview(r,compact=True) for r in requests)
     assert not any(is_overview(r,compact=False) for r in requests)
-    optional = ap.locator("#overview-optional-details")
-    with page.expect_response(lambda r:is_overview(r.request,compact=False)):
-        optional.locator("summary").first.press("Enter")
-    expect(optional).to_have_attribute("open","")
-    expect(optional).to_contain_text("상세를 조회한 시점의 값입니다.")
-    with page.expect_response(lambda r:is_overview(r.request,compact=True)):
-        page.get_by_role("button",name="새로 고침",exact=True).click()
-    expect(optional).to_have_attribute("open","")
-    assert sum(is_overview(r,compact=False) for r in requests) == 1
-    optional.locator("summary").first.press("Enter")
-    expect(optional).not_to_have_attribute("open","")
-    optional.locator("summary").first.press("Enter")
-    expect(optional).to_contain_text("상세를 조회한 시점의 값입니다.")
-    assert sum(is_overview(r,compact=False) for r in requests) == 1
+    history.locator(":scope > summary").press("Enter")
+    expect(history).to_have_attribute("open","")
+    history.locator("#rf-tab-distribution").click()
+    expect(history.get_by_role("heading", name="대역별 Radio 분포")).to_be_visible()
+    assert not any(is_overview(r,compact=False) for r in requests)
 
-    expect(ap.get_by_text("최근 RF 관측이며 장비 Up/Down을 뜻하지 않습니다.")).to_be_visible()
-    target = ap.get_by_role("button", name="TEST-FIRST-AP", exact=True)
+    # AP rows live behind the AP KPI. Open the selected physical AP and
+    # confirm the drawer returns keyboard focus to the same row.
+    ap_kpi = regions.first.locator('[data-focus-key="kpi-ap"]')
+    with page.expect_request(lambda r: scoped(r,"/api/observations/aps","")):
+        ap_kpi.press("Enter")
+    rows = page.locator('table[data-column-schema="obs-ap"]')
+    target = rows.get_by_role("button", name="TEST-FIRST-AP", exact=True)
     expect(target).to_be_visible()
-    expect(ap.get_by_role("button", name="TEST-SECOND-AP", exact=True)).to_be_visible()
-    with page.expect_response(lambda r: scoped(r.request,"/api/observations/ap","WLC-1")):
+    expect(rows.get_by_role("button", name="TEST-SECOND-AP", exact=True)).to_be_visible()
+    with page.expect_response(lambda r: scoped(r.request,"/api/observations/ap","")) as detail:
         target.press("Enter")
+    data = detail.value.json()
+    assert (data["controller"], data["ap_name"]) == ("WLC-1", "TEST-FIRST-AP")
     expect(page.locator("#detail")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("#detail")).to_be_hidden()
     expect(target).to_be_focused()
+    page.locator("#nav [data-view=overview]").click()
     second = page.locator("#wlc-quick-scope").get_by_role("button",name="WLC-2",exact=True)
-    second.click()
-    expect(target).to_have_count(0)
-    expect(ap.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
-    expect(ap.locator("#overview-optional-details")).not_to_have_attribute("open","")
+    with page.expect_response(lambda r: scoped(r.request,"/api/operations/overview","WLC-2")):
+        second.click()
+    expect(history).not_to_have_attribute("open","")
     with page.expect_request(lambda r: scoped(r,"/api/observations/aps","WLC-2")):
-        ap.get_by_role("button",name="전체 AP 목록 보기",exact=True).click()
-    expect(page.locator("#obs-tab-ap")).to_have_attribute("aria-selected","true")
+        ap_kpi.click()
+    expect(page.locator("#ap-mode-ap")).to_have_attribute("aria-pressed","true")
+    expect(target).to_have_count(0)
+    expect(rows.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
 
 

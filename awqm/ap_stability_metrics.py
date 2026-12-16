@@ -13,13 +13,14 @@ def _day(stamp):
     return (stamp + _KST) // DAY
 
 
-def rollup(tx, row, *, changed=False):
+def rollup(tx, row, *, changed=False, entries=None):
     at = row["at"]
     if not changed and row.get("metrics") and at < row["next_metric_at"]:
         return
     # The AP/time index excludes all other APs. RANGE_END rows carry both
     # endpoints, including a start that lies outside the selected window.
-    entries = tx.rows("events", uid=row["uid"], since=at - 30 * DAY + 1)
+    if entries is None:
+        entries = tx.rows("events", uid=row["uid"], since=at - 30 * DAY + 1)
     corrected = {e["target"] for e in entries if e["kind"] == "CORRECTION"}
     days = set()
     due = []

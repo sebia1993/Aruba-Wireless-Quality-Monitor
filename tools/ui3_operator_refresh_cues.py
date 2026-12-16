@@ -1,4 +1,5 @@
 """Verify read-only UI cues on a private, synthetic loopback service."""
+from tools.ui3_routes import open_ap_mode
 import re
 import time
 from dataclasses import replace
@@ -59,11 +60,11 @@ def exercise(pw, output):
                 expect(skeleton.locator(".operator-skeleton-cards span")).to_have_count(4)
                 expect(skeleton.locator(".operator-skeleton-row")).to_have_count(6)
                 first.continue_()
-                expect(page.locator(".operator-summary")).to_be_visible()
+                expect(page.locator(".wlc-coverage")).to_be_visible()
                 expect(skeleton).to_have_count(0)
                 page.unroute(re.compile(r"/api/operations/overview\?"))
                 page.locator("#nav [data-view=observations]").click()
-                page.locator("#obs-tab-ap").click()
+                open_ap_mode(page, "ap")
                 first=take(held_aps,"initial AP request")
                 page.clock.run_for(160)
                 expect(skeleton).to_be_visible()
@@ -104,16 +105,11 @@ def exercise(pw, output):
                 expect(page.locator("tr").filter(has_text="AP-3F-02")).to_contain_text("42%")
                 expect(flash).to_have_count(0)
                 page.emulate_media(reduced_motion="no-preference")
-                freeze=page.locator("#operator-display-freeze")
-                freeze.click()
+                expect(page.locator("#operator-display-freeze")).to_have_count(0)
                 publish({1:78})
-                page.evaluate("automaticRefresh(true)")
-                page.clock.run_for(200)
-                expect(page.locator("tr").filter(has_text="AP-3F-02")).to_contain_text("42%")
-                expect(flash).to_have_count(0)
-                assert not held_aps
+                pulse=background()
+                pulse.continue_()
                 page.unroute(re.compile(r"/api/observations/aps\?"))
-                freeze.click()
                 expect(page.locator("tr").filter(has_text="AP-3F-02")).to_contain_text("78%")
 
                 q=page.locator("#obs-hub-query")

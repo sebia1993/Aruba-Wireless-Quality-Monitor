@@ -88,12 +88,14 @@
     const trigger = openerIdentity;
     clearDialog();
     // Routine refresh replaces the table rows, including the button that opened this dialog.
-    if (trigger?.element?.isConnected) trigger.element.focus({preventScroll:true});
-    else if (trigger) {
-      const row = Array.from($("source-results").rows).find(item =>
-        item.dataset.slot === trigger.slotId && item.dataset.command === trigger.command);
-      row?.querySelector(".raw-open")?.focus({preventScroll:true});
-    }
+    if (!trigger) return;
+    const row = Array.from($("source-results").rows).find(item =>
+      item.dataset.slot === trigger.slotId && item.dataset.command === trigger.command);
+    const buttons = Array.from(document.querySelectorAll("[data-focus-key]"));
+    const target = [trigger.element, buttons.find(item=>trigger.focusKey && item.dataset.focusKey===trigger.focusKey),
+      row?.querySelector(".raw-open"), buttons.find(item=>item.dataset.focusKey==="wlc-commands-"+trigger.slotId),
+      $("command-browser")].find(item=>item && item!==document.body && !item.disabled && item.getClientRects().length);
+    target?.focus({preventScroll:true});
   }
   function outsideDialog(event) {
     const box = dialog.getBoundingClientRect();
@@ -582,7 +584,7 @@
   }
   function open(slot, source, binding = null, pinned = null) {
     evidenceIdentity=binding;
-    openerIdentity = {slotId:slot.id, command:source.command,element:document.activeElement};
+    openerIdentity = {slotId:slot.id, command:source.command,element:document.activeElement, focusKey:document.activeElement?.dataset?.focusKey};
     const menu = $("capture-command");
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;

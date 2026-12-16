@@ -14,7 +14,7 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 def check(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="data"]').click()
     panel = page.locator("#operator-backup-preview")
     expect(panel).to_be_visible(timeout=5000)
     requests = []
@@ -43,8 +43,10 @@ def check(page):
     expect(panel).to_contain_text("변경할 설정이 없습니다.")
     file_input = panel.get_by_label("설정 백업 JSON 파일")
     picker = panel.get_by_label("미리보기 방식")
+    expect(page.locator("html")).to_have_attribute("data-row-density", "compact")
+    restore_display = b'{"version":1,"settings":{"display":{"density":"roomy","font":"lg"}}}'
     file_input.set_input_files({"name": "DO-NOT-ECHO.json", "mimeType": "application/json",
-                               "buffer": b'{"version":1,"settings":{"display":{"density":"compact","font":"lg"}}}'})
+                               "buffer": restore_display})
     expect(panel).to_contain_text("표 행 간격")
     expect(panel).to_contain_text("글꼴 크기")
     expect(panel).to_contain_text("저장되지")
@@ -67,17 +69,17 @@ def check(page):
     }""")
     dialog.get_by_role("button", name="적용", exact=True).click()
     expect(panel).to_contain_text("설정이 바뀌었습니다")
-    assert page.evaluate("document.documentElement.dataset.rowDensity") != "compact"
+    expect(page.locator("html")).to_have_attribute("data-row-density", "compact")
     file_input.set_input_files({"name": "restore.json", "mimeType": "application/json",
-                               "buffer": b'{"version":1,"settings":{"display":{"density":"compact","font":"lg"}}}'})
+                               "buffer": restore_display})
     expect(apply).to_be_enabled()
     apply.click()
     dialog.get_by_role("button", name="적용", exact=True).click()
     expect(page.locator("#notice")).to_contain_text("이 브라우저의 화면 설정을 복원했습니다.")
-    assert page.evaluate("document.documentElement.dataset.rowDensity") == "compact"
+    expect(page.locator("html")).to_have_attribute("data-row-density", "roomy")
     after = page.evaluate("""() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("awqm_ui_prefs_v1-"))))""")
     assert after["theme"] == "light" and after["drawerWidth"] == 500 and after["sort"] == "name"
-    assert after["font"] == "lg" and after["density"] == "compact" and after["thresholdAudit"] == [{"event":"saved","at":1}]
+    assert after["font"] == "lg" and after["density"] == "roomy" and after["thresholdAudit"] == [{"event":"saved","at":1}]
     file_input.set_input_files({"name": "invalid.json", "mimeType": "application/json",
                                "buffer": b'{"version":1,"settings":{"display":{"password":"NO-ECHO-MARKER"}}}'})
     expect(panel).to_contain_text("지원되는 설정 백업 파일이 아닙니다.")

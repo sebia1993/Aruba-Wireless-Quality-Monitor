@@ -17,6 +17,7 @@ DESKTOP_SETTINGS_EVENTS = frozenset({
     "desktop_interval_changed", "desktop_quiet_collection_changed", "desktop_alerts_changed",
     "desktop_wlc_metadata_restored", "desktop_rf_policy_changed", "desktop_collection_stopped",
     "desktop_collection_started", "desktop_area_updated", "desktop_backup_restored",
+    "desktop_device_role_changed",
 })
 BACKUP_EVENT = "verified_backup_completed"
 EVENTS |= DESKTOP_SETTINGS_EVENTS | {BACKUP_EVENT, UNDO_AUDIT_EVENT}

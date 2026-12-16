@@ -47,7 +47,7 @@ class AvailabilityTests(unittest.TestCase):
                         },
                     ),
                 )
-            tx.put("incidents", "incident", dict(at=NOW, uid=UID, incident="incident", state="open"))
+            tx.put("incidents", "incident", dict(at=NOW, uid=UID, incident="incident", state="open", controller="ctrl"))
             tx.put(
                 "inspections",
                 "inspection",
@@ -75,6 +75,309 @@ class AvailabilityTests(unittest.TestCase):
             request_id="a" * 32,
             **params,
         )
+
+    def test_scoped_rows_counts_and_detail_never_use_other_owners(self):
+        with self.s.write() as tx:
+            current = tx.get("watermarks",UID)
+            tx.put("watermarks",UID,{**current, "controller":"other", "name":"outside-group"})
+        scoped = api.query(self.s, {}, admin=True, now=NOW, allowed_slots={"ctrl"})
+        self.assertEqual((scoped["counts"]["all"],scoped["total"],len(scoped["rows"])),(7,7,7))
+        self.assertNotIn("outside-group",json.dumps(scoped))
+        with self.assertRaises(ValueError):
+            api.query(self.s,{"view":"detail","ref":api._ref(UID)},admin=True,now=NOW,allowed_slots={"ctrl"})
+
+    def moved(self):
+        # Same AP and still-open case, but the current owner changed in the same cluster.
+        with self.s.write() as tx:
+            tx.put("watermarks", UID, dict(tx.get("watermarks", UID), controller="B", moved=True))
+            old = dict(uid=UID, incident="incident", at=NOW-60, scope="east")
+            tx.put("incidents", "incident", dict(old, controller="ctrl", state="open",
+                   kind="STATE_DOWN", site="site", started_at=NOW-120, inspection="inspection"))
+            tx.put("inspections", "inspection", dict(old, state="working", actor="prior-tech",
+                   assignee="prior-tech", note="prior-note", linked=["incident"]))
+            tx.add("jobs", "old", dict(old, controller="ctrl", state="complete",
+                   summary=[dict(category="prior-summary")]))
+            tx.add("evidence", "port", dict(old, job="old", command="D07",
+                   port_change=True, link_errors=999))
+            tx.add("maintenance", "plan", dict(old, controller="ctrl", reason="prior-plan",
+                   actor="prior-tech", kind="PLANNED_UPGRADE", start=NOW-60, end=NOW+60))
+            tx.add("events", "move", dict(old, at=NOW, controller="B", kind="OWNER_MOVED"))
+            tx.add("events", "previous", dict(old, controller="ctrl", kind="GAP"))
+
+    def test_moved_detail_rejects_foreign_sources_for_both_roles(self):
+        self.moved()
+        params = dict(view="detail", ref=api._ref(UID))
+        for admin in (False, True):
+            for slots in (None, {"B"}, {"B", "ctrl"}):
+                with self.subTest(admin=admin, slots=slots):
+                    d = api.query(self.s, params, admin=admin, now=NOW, allowed_slots=slots)
+                    self.assertEqual(d["jobs"] + d["tasks"] + d["maintenance"] + d["evidence"], [])
+                    self.assertEqual([e["kind"] for e in d["timeline"]], ["OWNER_MOVED"])
+                    self.assertEqual(d["item"]["task"], {})
+                    self.assertFalse(d["item"]["has_incident"])
+                    self.assertNotIn("tunnel", [c["code"] for c in d["causes"]])
+                    self.assertNotIn("prior-", json.dumps(d))
+        with self.s.read() as tx:
+            self.assertEqual(tx.get("inspections", "inspection")["note"], "prior-note")
+            self.assertEqual(tx.get("evidence", "port")["link_errors"], 999)
+
+    def test_moved_queue_snapshot_exports_and_incident_history(self):
+        from types import SimpleNamespace
+        from awqm.incident_workspace import _availability
+
+        self.moved()
+        params = dict(controller="B")
+        rows = self.read(**params)
+        self.assertEqual(rows["counts"]["queue"], 0)
+        self.assertEqual(rows["counts"]["active"], 0)
+        self.assertEqual(self.read(filter="queue", **params)["total"], 0)
+        self.assertNotIn("prior-", json.dumps(rows))
+        for fmt in ("csv", "markdown"):
+            content = self.read(format=fmt, snapshot=rows["snapshot"], **params)["content"]
+            self.assertNotIn("prior", content)
+        old = list(_availability(SimpleNamespace(store=self.store), {"admin":True}, NOW-180, NOW))
+        self.assertEqual((old[0]["controller"], old[0]["assignee"], old[0]["ref"]),
+                         ("ctrl", "prior-tech", None))
+        with self.s.write() as tx:
+            tx.put("incidents", "new", dict(tx.get("incidents", "incident"), at=NOW,
+                   controller="B", incident="new", started_at=NOW))
+        later = list(_availability(SimpleNamespace(store=self.store), {"admin":True}, NOW, NOW+1))
+        self.assertEqual((later[0]["assignee"], later[0]["action"], later[0]["noted"]), (None, None, False))
+
+    def test_controller_scope_and_registered_owner_intersect_before_detail(self):
+        self.moved()
+        for params in ({"controller":"ctrl"}, {"scope":"west"}):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                api.query(self.s, dict(view="detail", ref=api._ref(UID), **params),
+                          admin=True, now=NOW, allowed_slots={"ctrl", "B"})
+        for admin in (True, False):
+            code, _ = api.route(self.s, urlsplit(api.ROUTE+"?view=detail&ref="+api._ref(UID)),
+                                None, admin=admin, actor="test", now=NOW, audit=lambda *_: None,
+                                controllers=("ctrl",))
+            self.assertEqual(code, 400)
+
+    def test_explicit_empty_registration_never_enables_reader_or_writer(self):
+        def request(controllers):
+            return api.route(self.s, urlsplit(api.ROUTE+"?view=detail&ref="+api._ref(UID)),
+                             None, admin=False, actor="test", now=NOW, audit=lambda *_: None,
+                             controllers=controllers)[0]
+
+        self.assertEqual(request(None), 200)
+        self.assertEqual(request(()), 400)
+        self.assertEqual(api.query(self.s, {}, admin=True, now=NOW, allowed_slots=set())["total"], 0)
+        with self.assertRaises(RuntimeError):
+            api.mutate(self.s, self.action(state="ack"), admin=False, actor="tester",
+                       now=NOW, controllers=())
+
+    def test_resolve_indirect_owners_before_limits_and_reject_ambiguous_sources(self):
+        self.moved()
+        with self.s.write() as tx:
+            cur = dict(uid=UID, incident="new", at=NOW-30, scope="east")
+            tx.put("watermarks", UID, dict(tx.get("watermarks", UID), incident="new", inspection="current"))
+            tx.add("incidents", "new", dict(cur, controller="B", started_at=NOW-30))
+            tx.add("inspections", "current", dict(cur, state="open", actor="present", linked=["new"]))
+            tx.add("inspections", "mixed", dict(cur, state="open", note="prior-mixed", linked=["incident","new"]))
+            tx.add("jobs", "current", dict(cur, controller="B", state="complete"))
+            tx.add("evidence", "newport", dict(cur, job="current", command="D07", link_errors=5))
+            tx.add("evidence", "orphan", dict(cur, job="missing", link_errors=23))
+            tx.add("evidence", "conflict", dict(cur, job="old", link_errors=24))
+            tx.add("evidence", "wrong-uid", dict(cur, job="other", link_errors=25))
+            tx.add("jobs", "other", dict(cur, uid=UID+"1", controller="B", state="complete"))
+            tx.add("jobs", "future", dict(cur, controller="B", state="complete", ended_at=NOW+1))
+            tx.add("maintenance", "unknown", dict(at=NOW, uid=UID, actor="prior-unknown"))
+            tx.add("maintenance", "future", dict(cur, controller="B", at=NOW+1, actor="prior-future"))
+            tx.add("maintenance", "current", dict(cur, controller="B", actor="present"))
+            for i in range(201):
+                key = str(i)
+                foreign = dict(cur, at=NOW-1, incident="incident", controller="ctrl")
+                tx.add("events", key, dict(foreign, kind="GAP"))
+                if i < 41:
+                    tx.add("jobs", key, dict(foreign, state="prior-job"))
+                    tx.add("evidence", key, dict(foreign, job=key, link_errors=7))
+                    tx.add("inspections", key, dict(foreign, state="working", note="prior-note"))
+            tx.add("events", "inside", dict(cur, controller="B", kind="RECOVERY"))
+        d = api.query(self.s, dict(view="detail", ref=api._ref(UID)), admin=True, now=NOW, allowed_slots={"B"})
+        self.assertFalse(d["truncated"])
+        self.assertEqual([e["kind"] for e in d["timeline"]], ["OWNER_MOVED", "RECOVERY"])
+        self.assertEqual([e["link_errors"] for e in d["evidence"]], [5])
+        self.assertEqual([e["state"] for e in d["jobs"]], ["complete"])
+        self.assertEqual([e["actor"] for e in d["tasks"]], ["present"])
+        self.assertEqual([e["actor"] for e in d["maintenance"]], ["present"])
+        self.assertEqual(d["item"]["task"]["actor"], "present")
+        self.assertEqual(d["causes"][0]["code"], "tunnel")
+        self.assertNotIn("prior-", json.dumps(d))
+        diag = api.query(self.s, dict(view="diagnostics"), admin=False, now=NOW, allowed_slots={"B"})
+        self.assertEqual([j["state"] for j in diag["jobs"]], ["complete","complete"])
+
+    def test_moved_ownership_does_not_allow_editing_old_task(self):
+        self.moved()
+        row = self.read(controller="B")["rows"][0]
+        with self.assertRaises(RuntimeError):
+            self.write(dict(action="inspection", ref=row["ref"], revision=row["revision"],
+                            state="ack", request_id="a"*32, reason="attempt"))
+        with self.s.read() as tx:
+            self.assertEqual(tx.get("inspections", "inspection")["note"], "prior-note")
+
+    def test_unconfirmed_membership_cannot_relabel_prior_history(self):
+        from awqm.diagnostic_view import DiagnosticView
+
+        self.moved()
+        reg = ("B", "B2", "ctrl")
+        view = DiagnosticView(self.store, lambda: NOW, selected_controllers=reg)
+        context = dict(registered_controllers=reg,
+                       display_groups={s:dict(type="cluster", id="group") for s in ("B","B2")})
+        with self.s.write() as tx:
+            tx.add("jobs", "new", dict(uid=UID, at=NOW-1, controller="B", state="complete"))
+        params = "?view=detail&cluster_group=group&controller=B&ref="+api._ref(UID)
+        for admin in (False,True):
+            code, data = api.route(self.s, urlsplit(api.ROUTE+params), None, admin=admin,
+                                   actor="test", now=NOW, audit=lambda *_: None,
+                                   controllers=reg, rf_view=view, rf_context=context)
+            self.assertEqual(code, 200)
+            self.assertEqual(data["jobs"], [])
+            self.assertEqual(data["timeline"], [])
+            self.assertEqual(data["history_basis"], "membership_unconfirmed")
+
+    def test_actual_move_preserves_original_incident_and_its_rollup_only_on_that_owner(self):
+        from awqm.ap_stability_detector import evaluate
+
+        uid = "site:02:00:00:00:00:29"
+        with self.s.write() as tx:
+            for delta, state in enumerate(("UP", "DOWN", "UP", "DOWN", "UP", "UP", "UP")):
+                at = NOW + 60 * delta
+                owner = "ctrl" if delta < 5 else "B"
+                evaluate(tx, [dict(uid=uid, controller=owner, name="shared", site="site",
+                            scope="east", at=at, interval=60, deadline=at+90, state=state)], at)
+            mark = tx.get("watermarks", uid)
+            self.assertEqual(mark["metrics"]["24h"]["occurrences"], 2)
+            self.assertEqual(mark["risk"], "R2")
+            self.assertEqual(tx.get("incidents", mark["incident"])["controller"], "ctrl")
+        now = NOW + 360
+        listing = api.query(self.s, {}, admin=True, now=now, allowed_slots={"B"})
+        self.assertEqual(listing["counts"]["repeat"], 0)
+        current = listing["rows"][0]
+        self.assertIsNone(current.get("last_down"))
+        self.assertEqual(current["metrics"]["24h"]["occurrences"], 0)
+        self.assertEqual(current["task"], {})
+        with self.s.read() as tx:
+            self.assertEqual(tx.get("watermarks", uid), mark)
+
+    def test_unconfirmed_totals_and_foreign_notes_are_hidden(self):
+        self.write(dict(self.action(state="working"), reason="old-note"))
+        self.moved()
+        settings = self.read(view="settings", controller="B")
+        self.assertNotIn("old-note", json.dumps(settings))
+        detail = api.query(self.s, dict(view="detail", ref=api._ref(UID)), now=NOW, admin=True,
+                           allowed_slots={"B"}, history_windows=())
+        self.assertEqual(detail["item"]["metrics"], {})
+        self.assertNotEqual(detail["item"]["risk"], "R2")
+
+    def test_handover_does_not_carry_last_owner_duration_or_span(self):
+        from awqm.ap_stability_detector import evaluate
+
+        for n, states in enumerate((["UP", "UP", "UP"], ["UP", "DOWN", "UP"],
+                                    ["UP"] + ["DOWN"] * 11)):
+            uid = f"site:02:00:00:00:00:3{n}"
+            with self.s.write() as tx:
+                for delta, state in enumerate(states):
+                    at = NOW + 60 * delta
+                    owner = "B" if delta >= (1 if n == 0 else len(states)-1) else "ctrl"
+                    evaluate(tx, [dict(uid=uid, controller=owner, name="same", site="site",
+                                scope="east", at=at, interval=60, deadline=at+90, state=state)], at)
+            detail = api.query(self.s, dict(view="detail", ref=api._ref(uid)),
+                               now=at, admin=True, allowed_slots={"B"})
+            row = detail["item"]
+            self.assertEqual(row["started_at"], NOW+60 if not n else at)
+            self.assertNotIn("RANGE_END", [r["kind"] for r in detail["timeline"]])
+            self.assertTrue(all(r.get("previous_at", at) >= row["started_at"] for r in detail["timeline"]))
+            if n == 2:
+                self.assertEqual(row["severity"], "watch")
+
+    def test_current_common_group_must_have_authorized_members(self):
+        with self.s.write() as tx:
+            members = {UID: {"incident":"incident"}, UID+"1": {"incident":"other"}}
+            tx.put("incidents", "other", dict(at=NOW, uid=UID+"1", controller="B", incident="other"))
+            tx.put("incidents", "group", dict(at=NOW, uid="group", members=list(members),
+                   sources=members, causes=["group-source"], state="candidate"))
+            for uid, child in members.items():
+                tx.put("watermarks", uid, dict(tx.get("watermarks", uid), **child,
+                       controller="ctrl" if uid == UID else "B", common_candidate="group"))
+        p = dict(view="detail", ref=api._ref(UID))
+        self.assertEqual(self.read(**p)["group"]["causes"], ["group-source"])
+        d = api.query(self.s, p, now=NOW, admin=True, allowed_slots={"ctrl"})
+        self.assertNotIn("group", d)
+        self.assertFalse(d["item"]["candidate"])
+        self.assertNotIn(api._ref(UID+"1"), json.dumps(d))
+        # A row click pins the AP's expected owner, not the entire selected cluster.
+        group = api.query(self.s, dict(p, expected_controller="ctrl"), now=NOW,
+                          admin=True, allowed_slots={"ctrl","B"})
+        self.assertEqual(len(group["group"]["members"]), 2)
+        with self.assertRaises(ValueError):
+            self.read(**p, expected_controller="B")
+
+    def test_legacy_opening_owner_requires_unambiguous_proof(self):
+        with self.s.write() as tx:
+            case = dict(at=NOW, started_at=NOW, uid=UID, incident="incident", state="open")
+            tx.put("incidents", "incident", case)
+        self.assertEqual(self.read(filter="queue")["total"], 0)
+        with self.s.write() as tx:
+            tx.add("events", "open", dict(case, kind="OPENED", controller="ctrl"))
+        self.assertEqual(self.read(filter="queue")["total"], 1)
+        with self.s.write() as tx:
+            tx.add("events", "ambiguous", dict(case, kind="OPENED", controller="B"))
+        self.assertEqual(self.read(filter="queue")["total"], 0)
+
+    def test_recovery_after_move_is_not_the_original_owners_recovery(self):
+        from types import SimpleNamespace
+        from awqm.ap_stability_detector import evaluate
+        from awqm.incident_workspace import _availability
+
+        uid = "site:02:00:00:00:00:88"
+        with self.s.write() as tx:
+            for delta in range(15):
+                at = NOW + delta*60
+                evaluate(tx, [dict(uid=uid, controller="ctrl" if delta < 2 else "B",
+                            name="shared", site="site", scope="east", at=at, interval=60,
+                            deadline=at+90, state="DOWN" if delta == 1 else "UP")], at)
+            self.assertEqual(tx.get("watermarks", uid)["recovered_at"], NOW+720)
+        view = SimpleNamespace(store=self.store, observation_scope=SimpleNamespace(slots={"ctrl"}))
+        for end, state in ((NOW+120, "open"), (NOW+900, "UNCONFIRMED")):
+            history = list(_availability(view, {"admin":True}, NOW, end))
+            self.assertEqual(len(history), 1)
+            self.assertEqual((history[0]["updated"], history[0]["ended"], history[0]["state"]),
+                             (NOW+60, None, state))
+
+    def test_maintenance_saved_on_one_owner_does_not_follow_the_ap(self):
+        from awqm.ap_stability_detector import _maintenance
+
+        self.s.configure(dict(scopes=[dict(site="site", scope="east", controllers=["ctrl","B"],
+                             skew=30, uptime_verified=True)]), version=1, now=NOW,
+                             actor="admin", reason="test")
+        with self.s.write() as tx:
+            tx.put("watermarks", UID, dict(tx.get("watermarks", UID), site="site"))
+        self.write(dict(self.action(), action="maintenance", kind="MAINTENANCE_MODE",
+                        start=NOW, end=NOW+60))
+        with self.s.read() as tx:
+            work = tx.rows("maintenance")
+            mark = tx.get("watermarks", UID)
+            self.assertEqual(_maintenance(mark, work), "MAINTENANCE_MODE")
+            self.assertFalse(_maintenance(dict(mark, controller="B"), work))
+
+    def test_legacy_maintenance_uses_owner_at_approval_not_owner_at_start(self):
+        from awqm.ap_stability_detector import evaluate
+
+        uid = "site:02:00:00:00:00:70"
+        with self.s.write() as tx:
+            for delta, owner in ((0, "ctrl"), (60, "ctrl"), (120, "B")):
+                at = NOW+delta
+                evaluate(tx, [dict(uid=uid, controller=owner, site="site", scope="east", at=at,
+                                   interval=60, deadline=at+90, state="UP")], at)
+                if delta == 60:
+                    tx.add("maintenance", "old", dict(uid=uid, at=at, kind="MAINTENANCE_MODE",
+                           start=NOW+120, end=NOW+180, approved_by="prior", reason="prior"))
+            mark = tx.get("watermarks", uid)
+            self.assertEqual((mark["controller"], mark["state"]), ("B", "UP"))
+            self.assertNotIn("controller", tx.get("maintenance", "old"))
 
     def test_kpi_queue_masked_view_paging_and_time_windows(self):
         item = self.read(False, filter="repeat")
@@ -323,7 +626,9 @@ class AvailabilityTests(unittest.TestCase):
             expires_at=time.time() + 86400,
         )
         view = DiagnosticView(self.store, lambda: NOW)
-        server = RestrictedTLS(cfg, handler_for(view, auth, audit, cfg), tls_context(cert, key))
+        targets = (SimpleNamespace(id="ctrl", ip="192.0.2.1"),)
+        server = RestrictedTLS(cfg, handler_for(view, auth, audit, cfg, service_targets=targets),
+                               tls_context(cert, key))
         cfg.authority = f"127.0.0.1:{server.server_port}"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

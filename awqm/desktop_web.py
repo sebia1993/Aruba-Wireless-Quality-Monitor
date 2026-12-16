@@ -3,6 +3,8 @@ import errno
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 import hmac
+import secrets
+from . import desktop_clients
 import json
 from pathlib import Path
 import sqlite3
@@ -142,10 +144,11 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return {**header, "hosts": hosts}
 
     def do_POST(self):
+        clients_route = self.path == "/api/desktop/clients"
         capture_route = self.path == "/api/desktop/local-capture"
         analysis_route = self.path == "/api/desktop/analysis"
         backup_route = self.path == _WLC_METADATA_BACKUP_PATH
-        if not analysis_route and not capture_route and not backup_route and self.path != "/api/desktop/devices":
+        if not clients_route and not analysis_route and not capture_route and not backup_route and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
@@ -172,6 +175,16 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError):
             return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
         try:
+            if clients_route:
+                server = self.server
+                session = server.client_owner
+                def authorized():
+                    return (session is not None and session == server.client_owner and
+                            hmac.compare_digest(supplied, server.settings_token))
+                value = desktop_clients.dispatch(server.devices, request, owner=session, authorized=authorized)
+                if not authorized():
+                    return self._json(403, {"error": "access_denied"})
+                return self._json(200, value)
             if analysis_route:
                 status, data = self.server.devices.operations.dispatch(request)
                 if isinstance(data, tuple):
@@ -199,6 +212,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except ReviewConflict:
             return self._json(409, {"error": "evidence_revision_changed"})
         except ValueError as error:
+            if clients_route:
+                return self._json(400, {"error": "단말 검색 형식과 대상을 확인하세요."})
             if analysis_route:
                 return self._json(400, {"error": "invalid_analysis_request"})
             if capture_route:
@@ -248,4 +263,12 @@ def desktop_server(
     with server:
         server.settings_token = settings_token
         server.devices = devices
-        yield server
+        owner = server.client_owner = secrets.token_hex(16)
+        try:
+            yield server
+        finally:
+            server.client_owner = None
+            diagnostics = getattr(getattr(devices, "operations", None), "diagnostics", None)
+            clear = getattr(diagnostics, "clear_client_tables", None)
+            if clear:
+                clear(owner)

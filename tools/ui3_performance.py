@@ -4,6 +4,7 @@ Use the same script for baseline/candidate, with the target checkout on PYTHONPA
 The optional disk fixture applies only to this disposable diagnostic root.
 No SSH content, token, request body, endpoint parameters or real profile is logged.
 """
+from tools.ui3_routes import open_ap_mode
 import argparse
 from collections import Counter, deque
 from contextlib import closing
@@ -144,7 +145,20 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
             # Normalized HTTP statuses distinguish browser resource errors
             # from script errors. Keep the same zero-error release gate.
             match = re.search(r"status of ([45][0-9]{2})\b", msg.text)
-            errors.append("console_http_" + match[1] if match else "console_error")
+            network = re.search(r"\bnet::(ERR_[A-Z_]{1,64})\b", msg.text)
+            if match:
+                errors.append("console_http_" + match[1])
+            elif network:
+                errors.append("console_" + network[1])
+            else:
+                # Keep a fixed category only. Do not retain message text,
+                # console arguments, origins or profile-dependent paths.
+                kind = next((label for clue, label in (
+                    ("Content Security Policy", "csp"), ("attribute", "attribute"),
+                    ("ResizeObserver", "resize_observer"), ("permissions policy", "permissions"),
+                    ("Failed to load resource", "resource"), ("EventSource", "stream"),
+                ) if clue in msg.text), "other")
+                errors.append("console_error_" + kind)
     page.on("console", console_error)
     page.add_init_script(TIMERS)
     page.set_default_timeout(12000)
@@ -171,9 +185,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
 
     def search():
         page.locator("#nav [data-view=observations]").click()
-        if not page.locator("[data-obs-tab=radios]").count():
-            page.locator("[data-obs-tab=ap]").click()
-        page.locator('[data-ap-subview="radios"]').click()
+        open_ap_mode(page, "radios")
         rows = page.locator('.obs-hub-body [data-focus-key^="radio-"]')
         expect(rows).to_have_count(50, timeout=15000)
         latency, api = [], []
@@ -213,7 +225,10 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
             try:
                 with page.expect_response(lambda response: response.url.endswith("/api/desktop/analysis")
                                           and urlsplit(response.request.post_data_json["source"]).path==endpoint) as receipt:
-                    page.locator("#refresh").click()
+                    if phase == "noc":
+                        page.evaluate("window.awqmRefreshOverview()")
+                    else:
+                        page.get_by_role("button", name="관측 갱신", exact=True).click()
                     clicked=True
             except Exception:
                 print("Synthetic refresh timeout context: " + json.dumps({
@@ -286,7 +301,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     (toggle if toggle.count() else page.locator("#nav [data-view=noc]")).click()
     expect(page.locator("body")).to_have_attribute("data-screen", "noc")
     expect(page.locator(".operator-noc")).to_be_visible()
-    expect(page.locator("#refresh")).to_be_hidden()
+    expect(page.locator("#refresh")).to_have_count(0)
     expect(page.locator(".operator-noc-card").first).to_be_visible()
     expect(page.locator(".operator-noc-card")).to_have_count(12)
     page.locator("#noc-detail-mode").click()

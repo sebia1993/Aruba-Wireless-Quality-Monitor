@@ -68,7 +68,7 @@ const doc = {
   body: new NodeEl("body"),
   documentElement: new NodeEl("html"),
   createElement: (tag) => new NodeEl(tag),
-  getElementById: (id) => byId.get(id) || makeById(id),
+  getElementById: (id) => byId.get(id) || null,
   querySelector: (sel) => {
     if (sel === "input[name=csrf]") return { value: "csrf-token" };
     return null;
@@ -85,6 +85,7 @@ assert(startIdx > 0 && endIdx > startIdx, "failed to slice interestPanel from di
 let fetchHandler = null;
 const sandbox = {
   unified: null, desktopHost: false,
+  boardFilters: {}, observationKey: () => "ap", primaryScopeSelected: () => false,
   hostFetch: (...args) => sandbox.fetch(...args),
   listView: name => name === "incidents" || name === "history" || name === "workbench",
   console,
@@ -493,7 +494,8 @@ const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
   listView: name => name === "incidents" || name === "history" || name === "workbench",
-  console, URLSearchParams, document: doc,
+  console, URLSearchParams, document: doc, scopeRequestPath:path=>path,
+  URL:class extends URL {constructor(path){super(path,"https://fixture.invalid");}},
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
   table: (h, rows) => { const w = doc.createElement("div"); for (const r of rows) { const tr = doc.createElement("tr"); for (const c of r) { const td = doc.createElement("td"); if (c instanceof NodeEl) td.append(c); else td.textContent = c == null ? "" : String(c); tr.append(td); } w.append(tr); } return w; },
@@ -702,7 +704,8 @@ const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
   listView: name => name === "incidents" || name === "history" || name === "workbench",
-  console, URLSearchParams, document: doc,
+  console, URLSearchParams, document: doc, scopeRequestPath:path=>path,
+  URL:class extends URL {constructor(path){super(path,"https://fixture.invalid");}},
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
   table: (h, rows) => { const w = doc.createElement("div"); for (const r of rows) { const tr = doc.createElement("tr"); for (const c of r) { const td = doc.createElement("td"); if (c instanceof NodeEl) td.append(c); else td.textContent = c == null ? "" : String(c); tr.append(td); } w.append(tr); } return w; },
@@ -906,7 +909,8 @@ const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
   listView: name => name === "incidents" || name === "history" || name === "workbench",
-  console, URLSearchParams, document: doc,
+  console, URLSearchParams, document: doc, scopeRequestPath:path=>path,
+  URL:class extends URL {constructor(path){super(path,"https://fixture.invalid");}},
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
   table: (h, rows) => { const w = doc.createElement("div"); for (const r of rows) { const tr = doc.createElement("tr"); for (const c of r) { const td = doc.createElement("td"); if (c instanceof NodeEl) td.append(c); else td.textContent = c == null ? "" : String(c); tr.append(td); } w.append(tr); } return w; },

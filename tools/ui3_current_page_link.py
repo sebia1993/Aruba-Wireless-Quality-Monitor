@@ -1,4 +1,5 @@
 """Synthetic HTTPS sharing: current screen, scoped safe filters, no privileged links."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
@@ -27,29 +28,32 @@ def verify(page, new_page, base):
     assert state == {"share": ["1"], "view": ["overview"]}
     assert urlsplit(page.url).fragment=="share=1&view=overview"
     page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-radios").click()
+    open_ap_mode(page, "radios")
     page.wait_for_function("new URLSearchParams(location.hash.slice(1)).get('tab')==='radios'")
     page.locator("#wlc-quick-scope").get_by_role("button", name="WLC-2", exact=True).click()
     page.locator('[data-operator-band="5GHz"]').click()
     page.wait_for_function("new URLSearchParams(location.hash.slice(1)).get('band')==='5GHz'")
     assert "WLC-2" not in page.url
     page.reload()
-    expect(page.locator("#obs-tab-radios")).to_have_attribute("aria-selected","true")
+    expect(page.locator("#ap-mode-radios")).to_have_attribute("aria-pressed","true")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
     page.go_back()
     expect(page.locator("#content [data-overview-region]")).to_have_count(3)
     page.go_forward()
-    expect(page.locator("#obs-tab-radios")).to_have_attribute("aria-selected","true")
+    expect(page.locator("#ap-mode-radios")).to_have_attribute("aria-pressed","true")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
     page.evaluate("history.replaceState(history.state,'','/?private=FIXTURE#credentials=NEVER_COPY')")
     copied, state = copy()
     assert state["view"] == ["observations"] and state["tab"] == ["radios"]
+    assert state["band"] == ["5GHz"]
     assert all(x not in copied for x in ("WLC-2","private","FIXTURE","credentials","NEVER_COPY"))
     login(new_page, base, "admin", "#" + urlsplit(copied).fragment)
-    expect(new_page.locator("#obs-tab-radios")).to_have_attribute("aria-selected","true")
+    expect(new_page.locator("#ap-mode-radios")).to_have_attribute("aria-pressed","true")
+    expect(new_page.locator("#obs-hub-band")).to_have_value("5GHz")
     expect(new_page.locator("#global-wlc")).to_have_value("")
     open_secondary(page, "incidents")
-    page.locator('[data-inc-tab="manual"]').click()
+    page.locator('[data-inc-tab="history"]').click()
+    page.locator('[data-inc-panel="manual"]').click()
     expect(control).to_be_hidden()
     page.locator('[data-inc-tab="history"]').click()
     expect(control).to_be_visible()

@@ -36,15 +36,16 @@ def populate(root):
 
 
 @contextmanager
-def service_server(root, view):
+def service_server(root, view, *, service_targets=()):
     audit = AuditLog(root / "browser-audit.db")
     auth = Auth(ROLES, lambda u, p: p == PASSWORD, audit_sink=audit.auth_event)
     cert, key = certificate(root)
     cfg = SimpleNamespace(**vars(WebConfig("127.0.0.1","127.0.0.1:0",0,
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, ROLES, cert_expiry(cert,"127.0.0.1"))))
-    service = SimpleNamespace(root=root, hang_detection=HangPolicy(), targets=())
+    service = SimpleNamespace(root=root, hang_detection=HangPolicy(), targets=service_targets)
     stop = Event()
-    with RestrictedTLS(cfg, handler_for(view,auth,audit,cfg,stop=stop,service_config=service),
+    with RestrictedTLS(cfg, handler_for(view,auth,audit,cfg,stop=stop,service_config=service,
+                                       service_targets=service_targets),
                        tls_context(cert,key)) as http:
         cfg.authority = "127.0.0.1:" + str(http.server_port)
         thread = Thread(target=http.serve_forever, daemon=True)
@@ -59,7 +60,7 @@ def service_server(root, view):
 
 def exercise(page, store):
     open_secondary(page, "incidents")
-    page.get_by_role("tab", name="AP 행 사건").click()
+    page.locator("[data-case-kind=hang]").click()
     page.get_by_role("button", name="근거 보기", exact=True).click()
     panel = page.locator("#incidents-hub .obs-detail-section")
     expect(panel).to_contain_text("기준선 10")
@@ -144,6 +145,8 @@ def run():
         page = browser.new_page()
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
         login(page,url,"operator")
+        # The navigation markup is visible before the dashboard binds its handlers.
+        expect(page.locator("body")).to_have_attribute("data-screen", "overview")
         service_result = exercise(page,service_view.store)
         assert not errors, errors
         return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0}

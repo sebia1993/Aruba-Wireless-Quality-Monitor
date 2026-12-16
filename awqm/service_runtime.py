@@ -553,7 +553,8 @@ def run_service(root,stop,on_ready=None):
         cleanup_stale_temp_files((data_path, status_path.parent))
         role_gate = None
         hang_policy = load_hang_policy(cfg.root, getattr(cfg, "hang_detection", None))
-        if hang_policy.enabled:
+        if (hang_policy.enabled or safe_path(cfg.root, "config/hang-role-scope.json").exists()
+                or safe_path(cfg.root, "data/controller-roles.sqlite3").exists()):
             from .device_profiles import _configured_keys
             from .hang_role_scope import load_field_role_probe
             def known_role_keys(slot, ip):

@@ -107,7 +107,8 @@ class OperatorHourlyRF:
                     # partial result into a normal-looking all-scope number.
                     self._hours[hour] = None
 
-    def read(self, now, *, controllers, band="", excluded=(), start=None, page=1, size=50, business_hours=False, include_anchor=False):
+    def read(self, now, *, controllers, band="", excluded=(), start=None, page=1, size=50, business_hours=False, include_anchor=False, windows=None):
+        from .observation_scope import in_window
         with self._lock:
             if type(business_hours) is not bool:
                 raise ValueError("invalid business hours flag")
@@ -133,9 +134,10 @@ class OperatorHourlyRF:
             measured = {}
             for (slot, candidate_band, token), value in bucket or ():
                 if (slot not in controllers or (band and candidate_band != band)
-                        or token in excluded or value[1] > now):
+                        or token in excluded or value[1] > now or not in_window(windows, slot, value[1])):
                     continue
-                if start is None and peak_admissible and hour <= current:
+                if (start is None and peak_admissible and hour <= current
+                        and in_window(windows, slot, -value[5][1])):
                     util, at, name, anchor = value[5]
                     peak = (util, at, name, candidate_band, anchor, slot, token)
                     if utilization_peak is None or utilization_peak < peak:

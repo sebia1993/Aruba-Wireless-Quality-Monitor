@@ -162,7 +162,15 @@ class FocusActions(DesktopFixture):
 class DesktopFocusTests(FocusActions, unittest.TestCase):
     def test_configured_desktop_collects_only_on_slot_and_stops_with_star(self):
         self.start()
+        def radio_in_ap_detail():
+            status, detail = self.api.dispatch(dict(source="/api/observations/ap?id="+self.token))
+            self.assertEqual(status, 200)
+            return next(r for r in detail["radios"] if r["id"] == self.anchor)
+        self.assertIsNone(radio_in_ap_detail()["focus_id"])
         self.assertEqual(self.focus(),"local_provider")
+        detail = radio_in_ap_detail()
+        self.assertEqual(detail["focus_id"], self.eid)
+        self.assertIn("focus_generation", detail)
         self.assertIsNone(self.web._ap_thread)
         self.web.poll_ap_detail()
         self.assertEqual(self.read()["phase"],"waiting")
@@ -181,6 +189,7 @@ class DesktopFocusTests(FocusActions, unittest.TestCase):
         self.assertIn("packet_activity",{r["state"] for r in item["traffic"]["devices"]})
         self.assertNotIn("02:00:",json.dumps(item))
         self.assertEqual(self.api.dispatch(dict(source="/api/ap-focus/end",fields={"id":str(self.eid)}))[0],200)
+        self.assertIsNone(radio_in_ap_detail()["focus_id"])
         self.round()
         self.assertEqual(len(self.details()),2)
 

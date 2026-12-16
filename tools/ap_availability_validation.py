@@ -5,6 +5,7 @@ from pathlib import Path
 import argparse
 import json
 import tempfile
+from types import SimpleNamespace
 
 from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
@@ -46,7 +47,8 @@ def populate(root, site="fixture"):
             ),
         )
         tx.put("inspections", "work", dict(at=now, uid=uid, incident="case", state="open"))
-        tx.put("incidents", "case", dict(at=now, uid=uid, incident="case", state="open"))
+        tx.put("incidents", "case", dict(at=now, uid=uid, incident="case", state="open",
+                                         controller="WLC-1", started_at=now-60))
         tx.add("events", "event", dict(at=now - 60, uid=uid, kind="STATE_UP", incident="case"))
     return view
 
@@ -148,8 +150,10 @@ def run():
         resources.callback(view.store.close)
         resources.callback(desktop.store.close)
         base, token, devices = resources.enter_context(server(root / "desktop"))
+        devices.profiles.configure_shared("fixture", "fixture", False, ["192.0.2.1"])
         devices.operations.diagnostics._view = desktop
-        url, key = resources.enter_context(service_server(root / "service", view))
+        targets = (SimpleNamespace(id="WLC-1", ip="192.0.2.1"),)
+        url, key = resources.enter_context(service_server(root / "service", view, service_targets=targets))
         pw = resources.enter_context(sync_playwright())
         browser = pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + key])
         resources.callback(browser.close)

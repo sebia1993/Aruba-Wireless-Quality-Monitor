@@ -1,0 +1,208 @@
+"""Default-off Desktop MM status queries, separate from the admission probe."""
+from dataclasses import dataclass, field
+from ipaddress import ip_address
+import json
+import re
+import sqlite3
+import time
+
+from .cli_command_keys import MM_QUERY
+from .collector import DENIED, UNSUPPORTED
+from .hang_role_scope import BUILD, FP
+from .hang_roles import RoleHeld, attested_mm_context
+from .service_config import safe_path
+
+SWITCHES = "show switches"
+VRRP = "show vrrp"
+LABELS = {SWITCHES: "관리 WLC", VRRP: "VRRP"}
+LIMIT = 64
+TIMEOUT = 3
+ISOLATED = frozenset(("parse_error", "timeout", "permission_denied", "unsupported", "transport_error"))
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate field")
+    return result
+
+
+@dataclass(frozen=True)
+class Grant:
+    command: str
+    seconds: int
+    members: tuple
+    expires: int
+
+
+def _member(command, value):
+    if command == SWITCHES and isinstance(value, str) and "%" not in value:
+        return str(ip_address(value))
+    if command == VRRP and type(value) is int and 1 <= value <= 255:
+        return value
+    raise ValueError("invalid approved member")
+
+
+def _grants(root, context, now):
+    """Read only local, per-build, per-command, expiring approvals. No HTTP override."""
+    path = safe_path(root, "config/mm-collection.json")
+    with path.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("oversize approval")
+    doc = json.loads(raw, object_pairs_hook=_unique)
+    if (set(doc) != {"version", "nodes"} or type(doc["version"]) is not int or doc["version"] != 1
+            or not isinstance(doc["nodes"], list) or len(doc["nodes"]) > LIMIT):
+        raise ValueError("invalid approval")
+    found = {}
+    for row in doc["nodes"]:
+        if (set(row) != {"ip", "fingerprint", "approved_build", "expires_at", "commands"}
+                or not FP.fullmatch(row["fingerprint"]) or not BUILD.fullmatch(row["approved_build"])
+                or type(row["expires_at"]) is not int or not isinstance(row["commands"], dict)):
+            raise ValueError("invalid identity")
+        scope = (_member(SWITCHES, row["ip"]), row["fingerprint"], row["approved_build"])
+        if scope in found:
+            raise ValueError("duplicate approval")
+        found[scope] = grants = []
+        for name, spec in row["commands"].items():
+            if (name not in LABELS or set(spec) != {"seconds", "members"}
+                    or type(spec["seconds"]) is not int or not 120 <= spec["seconds"] <= 300
+                    or not isinstance(spec["members"], list) or not 1 <= len(spec["members"]) <= LIMIT):
+                raise ValueError("invalid command")
+            members = tuple(_member(name, value) for value in spec["members"])
+            if len(set(members)) != len(members) or scope[0] in members:
+                raise ValueError("invalid members")
+            grants.append(Grant(name, spec["seconds"], members, row["expires_at"]))
+    selected = found.get(context)
+    if selected and now >= selected[0].expires:
+        return "expired", ()
+    if not selected:
+        return "unconfigured", ()
+    return "enabled", tuple(selected)
+
+
+def approved(root, session, now):
+    if root is None:
+        return "unconfigured", ()
+    try:
+        context = attested_mm_context(session)
+        if not context:
+            return "unverified", ()
+        return _grants(root, context, now)
+    except FileNotFoundError:
+        return "unconfigured", ()
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, sqlite3.Error):
+        return "invalid", ()
+
+
+def parse_status(grant, reply):
+    """Bounded, literal table contract. Never infer a missing or ambiguous state."""
+    name, ev = grant.command, reply.evidence
+    text = reply.text
+    if (ev.command_key != name or ev.source != "ssh" or ev.sequence is None
+            or ev.prompt_status != "matched" or ev.echo_status == "mismatch"
+            or ev.received_bytes is None or not 0 < ev.received_bytes <= 65536
+            or not isinstance(text, str) or not 0 < len(text) <= 65536 or "\ufffd" in text):
+        return "parse_error", ()
+    if DENIED.search(text):
+        return "permission_denied", ()
+    if UNSUPPORTED.search(text):
+        return "unsupported", ()
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    switches = name == SWITCHES
+    header = "IP Address Status" if switches else "VRID State Admin State"
+    if not 2 <= len(lines) <= LIMIT + 3 or lines[0] != header:
+        return "parse_error", ()
+    if re.fullmatch(r"-+(?: -+){1,2}", lines[1]):
+        del lines[1]
+    if lines[-1].startswith("Total "):
+        prefix = "Total Switches:" if switches else "Total VRIDs:"
+        footer = lines.pop().replace(": ", ":")
+        if footer != prefix + str(len(lines) - 1):
+            return "parse_error", ()
+    result = {}
+    for line in lines[1:]:
+        cells = line.split()
+        if len(cells) != (2 if switches else 3):
+            return "parse_error", ()
+        if switches:
+            member = _member(name, cells[0])
+            status = cells[1].upper()
+            if status not in ("UP", "DOWN"):
+                return "parse_error", ()
+            row = {"member": member, "state": status}
+        else:
+            if not re.fullmatch(r"[1-9][0-9]{0,2}", cells[0]):
+                return "parse_error", ()
+            member = _member(name, int(cells[0]))
+            state, admin = cells[1].upper(), cells[2].upper()
+            if state not in ("MASTER", "BACKUP", "INIT") or admin not in ("ENABLED", "DISABLED", "UP", "DOWN"):
+                return "parse_error", ()
+            row = {"member": member, "state": state, "admin": admin}
+        if member not in grant.members or member in result:
+            return "parse_error", ()
+        result[member] = row
+    if not result:
+        return "parse_error", ()
+    rows = tuple(result.get(key, {"member": key, "state": "UNKNOWN"}) for key in grant.members)
+    return ("parsed" if len(result) == len(rows) else "partial"), rows
+
+
+@dataclass
+class MMCollection:
+    """One optional command per spare round. A failure isolates only that command."""
+    grants: tuple = ()
+    records: dict = field(default_factory=dict)
+    next_mono: dict = field(default_factory=dict)
+    details: dict = field(default_factory=dict)
+
+    def configure(self, root, session, now, *, cadence=60):
+        status, grants = approved(root, session, now)
+        if grants != self.grants:
+            self.grants = grants
+            self.records.clear()
+            self.next_mono.clear()
+            self.details.clear()
+            for index, item in enumerate(grants):
+                due = now + index * cadence
+                self.records[item.command] = dict(
+                    command=item.command, label=LABELS[item.command], status="not_run", rows=None,
+                    last_attempt_at=None, last_success_at=None, next_due_at=due, scheduled_at=due,
+                    period_seconds=item.seconds, attempted_in_run=False, success_in_run=False)
+        return status
+
+    def due(self, mono):
+        eligible = [g for g in self.grants if self.records[g.command]["status"] not in ISOLATED
+                    and self.next_mono.get(g.command, 0) <= mono]
+        return min(eligible, key=lambda g: self.next_mono.get(g.command, 0), default=None)
+
+    def run(self, grant, session, *, wall=time.time, clock=time.monotonic):
+        name = grant.command
+        start = wall()
+        self.next_mono[name] = clock() + grant.seconds
+        rows = ()
+        try:
+            reply = session.run_response(name, target=MM_QUERY, timeout=TIMEOUT, idle_timeout=TIMEOUT)
+        except RoleHeld:
+            return False
+        except Exception as exc:
+            diag = getattr(exc, "diagnostics", None)
+            reason = (getattr(diag, "structure", None) or {}).get("collection_status")
+            status = "timeout" if isinstance(exc, TimeoutError) or reason == "timeout" else "transport_error"
+        else:
+            try:
+                status, rows = parse_status(grant, reply)
+            except (ValueError, TypeError, AttributeError):
+                status = "parse_error"
+        end = wall()
+        record = self.records[name]
+        self.details.pop(name, None)
+        record.update(status=status, last_attempt_at=start, attempted_in_run=True,
+                      next_due_at=None if status in ISOLATED else start + grant.seconds,
+                      rows=sum(row["state"] != "UNKNOWN" for row in rows) if rows else None,
+                      omitted_rows=sum(row["state"] == "UNKNOWN" for row in rows) if rows else None)
+        if status == "parsed":
+            record.update(last_success_at=end, success_in_run=True, scheduled_at=start + grant.seconds)
+        if rows:
+            self.details[name] = {"observed_at": end, "rows": rows}
+        return status in ("timeout", "transport_error")

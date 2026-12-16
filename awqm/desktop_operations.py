@@ -17,6 +17,7 @@ from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIG
 from .display_settings import index_groups
 from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .cli_response import sanitize_diagnostics
+from .command_status import TIMING_FIELDS
 from .diagnostic_exports import ExportDenied, prepare_export
 from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
@@ -206,13 +207,26 @@ class DesktopOperations:
         view=self.diagnostics.view()
         fields=request.get("fields")
         if "fields" not in request:
+            from .observation_scope import bind_scope, in_window
+            path, view, scope = bind_scope(path, view, self.rf_context)
+            if scope and scope.problem:
+                raise ValueError("focus scope unavailable")
             if route=="/api/ap-focus":
-                q=query_fields(path,(),("state","q","impact","controller","page"))
+                q=query_fields(path,(),("state","q","impact","controller","page","notes","start","end"))
                 state=q.get("state","active")
-                if state not in {"active","ended"}:
+                if state not in {"active","ended"} or q.get("notes","1")!="1":
                     raise ValueError("invalid focus status")
-                return 200,self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
-                                           controller=q.get("controller",""),page=int(q.get("page","1")))
+                windows = None
+                if scope:
+                    windows = (view.history_windows if state=="ended" else
+                               tuple((slot, 0, 2**62) for slot in scope.slots))
+                result = self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
+                                           controller=q.get("controller",""),page=int(q.get("page","1")),
+                                           notes="notes" in q,start=int(q.get("start","0")),
+                                           end=int(q.get("end",str(2**62))), windows=windows)
+                if windows == ():
+                    result["history_basis"] = "membership_unconfirmed"
+                return 200,result
             if route=="/api/ap-focus/location":
                 q=query_fields(path,{"anchor"})
                 fingerprint,_=self._focus_target(view,q["anchor"])
@@ -226,7 +240,9 @@ class DesktopOperations:
                 q=query_fields(path,{"id"})
                 eid=self._episode_id(q["id"])
                 item=self.focus.detail(eid)
-                if item is None:
+                if item is None or scope and (
+                        item["controller"] not in scope.slots or
+                        item["ended"] is not None and not in_window(view.history_windows, item["controller"], item["started"])):
                     return 404,{"error":"focus_episode_unknown"}
                 info=self._focus_handles.get(eid)
                 ap_token=None
@@ -348,7 +364,9 @@ class DesktopOperations:
         monitor = self.devices.monitor
         planned = getattr(monitor, "planned_maintenance_remaining", None)
         planned_st = getattr(monitor, "planned_maintenance_status", None)
-        metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
+        read_metadata = (monitor.overview_metadata if hasattr(type(monitor), "overview_metadata")
+                         else getattr(monitor, "tray_metadata", None))
+        metadata = read_metadata(ordered_ids) if ordered_ids and read_metadata else ()
         indexed = {r["id"]: r for r in metadata or ()}
         cadence = getattr(self.devices, "interval", None)
         read_cadence = getattr(self.devices, "collection_cadence", None)
@@ -370,7 +388,7 @@ class DesktopOperations:
                 s_item = {
                     k: src.get(k) for k in (
                         "command", "label", "status", "rows", "reason_code",
-                        "last_success_at", "last_attempt_at", "next_due_at", "run_id",
+                        "last_success_at", "last_attempt_at", "next_due_at", "run_id", *TIMING_FIELDS,
                     )
                 }
                 s_item["stale"] = bool(src.get("stale"))
@@ -385,14 +403,19 @@ class DesktopOperations:
                     except Exception:
                         s_item["capture"] = None
                 safe_sources.append(s_item)
-            device_role = (
-                self.devices.profiles.device_role(prof)
-                if prof is not None and hasattr(self.devices.profiles, "device_role")
-                else "wlc"
-            )
+            try:
+                device_role = (
+                    self.devices.profiles.device_role(prof)
+                    if prof is not None and hasattr(self.devices.profiles, "device_role")
+                    else "wlc"
+                )
+            except (OSError, RuntimeError, SqliteError, ValueError):
+                device_role = "unknown"
             status.append({
                 "id": slot,
                 "device_role": device_role,
+                "mm_details": item.get("mm_details", {}) if device_role == "mm" else {},
+                "collection_role": "unknown" if device_role == "unknown" else item.get("collection_role"),
                 "status": item.get("status"),
                 "connection": item.get("connection"),
                 "running": bool(item.get("running", False)),
@@ -445,6 +468,9 @@ class DesktopOperations:
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
+        if getattr(view, "observation_scope", None) is not None:
+            # The legacy Hang/availability summaries have no multi-controller scope.
+            return result
         state = self._service_state()
         if state == "running":
             from .hang_local_client import LocalServiceUnavailable, service_request
@@ -592,6 +618,8 @@ class DesktopOperations:
             result["ap_stability_evidence"] = lookup
         if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
             result["ap_down_reports"] = lookup_down
+        if include_ap_down and callable(lookup_identified := getattr(monitor, "down_inventory", None)):
+            result["down_inventory"] = lookup_identified
         if include_ap_idle and callable(lookup_idle := getattr(monitor, "ap_idle_reports", None)):
             result["ap_idle_reports"] = lookup_idle
         if include_ap_area_loss and callable(lookup_area := getattr(monitor, "ap_area_loss_reports", None)):
@@ -640,16 +668,32 @@ class DesktopOperations:
                     groups = index_groups(self.devices.profiles.display_groups()["groups"], {p.id for p in profiles_list})
                 except Exception:
                     group_error = True
+            roles = self.devices.profiles.device_roles() if profiles_list and hasattr(self.devices.profiles, "device_roles") else {}
         registered = tuple(p.id for p in profiles_list) if profiles_list else slots
         return {
+            "device_roles": {p.id: roles.get(p.host, "wlc") for p in profiles_list},
             "display_groups": groups,
             "display_group_error": group_error,
-            "registered_controllers": registered,
+            "registered_controllers": registered or None,
         }
 
     def _service_state(self):
         status = getattr(self.devices, "service_status", None)
         return status() if status else "missing"
+
+    def _incident_context(self):
+        profiles = tuple(self.devices.profiles.list())
+        def focus(physical_ids):
+            active, noted = self.focus.incident_flags(by_controller=True)
+            # Resolve the validated store once per request, not once per AP.
+            fingerprint = self.interests.ap_fingerprint
+            keys = {fingerprint(pid): pid for pid in physical_ids}
+            return ({(keys[key], slot) for key, slot in active if key in keys},
+                    {(keys[key], slot) for key, slot in noted if key in keys})
+        return {"root": self.root, "admin": True, "aliases": self._search_ap_locations,
+                "registered": tuple(p.id for p in profiles), "owners": {p.host: p.id for p in profiles},
+                "owner": self._service_state() in ("missing", "stopped") and not self.devices.handoff_pending,
+                "focus": focus}
 
     def _hang(self, path, request):
         route = path.path
@@ -696,10 +740,11 @@ class DesktopOperations:
                     return 409, {"error": "stop_collection_before_policy_change"}
                 enabled = fields["enabled"] == "true"
                 with local_collection_lease():
-                    gate = self.devices.make_role_gate() if enabled else None
+                    gate = self.devices.make_role_gate()
                     self.record("hang_policy")
                     set_hang_pilot(self.root, enabled)
-                    self.devices.monitor.role_gate = gate
+                    self.devices.monitor.registration_gate = gate
+                    self.devices.monitor.role_gate = gate if enabled else None
                 return 200, {"enabled": enabled}
             if route == "/api/hang/trust" and isinstance(fields, dict) and set(fields) == {"id", "public_key", "fingerprint"}:
                 gate = getattr(self.devices.monitor, "role_gate", None)
@@ -738,7 +783,7 @@ class DesktopOperations:
             if "fields" not in request:
                 return ap_stability_api.route(view.store.stability, path, None,
                     writable=self.diagnostics.status()["writer_active"],
-                    tray_consent=self.devices.alerts_enabled, **options)
+                    tray_consent=self.devices.alerts_enabled, rf_context=self.rf_context, **options)
             fields = request["fields"]
             if not isinstance(fields, dict) or set(fields) != {"payload"} or not isinstance(fields["payload"], str):
                 raise ValueError("invalid availability operation")
@@ -961,9 +1006,11 @@ class DesktopOperations:
         if path.path == "/api/manual-jobs" and not path.query:
             return self._manual("list", {})
         view = self.diagnostics.view()
-        if path.path == "/api/interests" and not path.query:
+        if path.path == "/api/interests":
+            from .operations_queries import scoped_interests
             self.record("interest_list", "self")
-            return 200, self.interests.list("desktop-user", view)
+            return 200, scoped_interests(path, view, self.rf_context,
+                                         lambda: self.interests.list("desktop-user", view))
         if path.path in READ_PATHS:
             from .preflight import evaluate_preflight
             manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None
@@ -981,6 +1028,8 @@ class DesktopOperations:
                             if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
+                incident_context=self._incident_context() if path.path in
+                ("/api/incidents/targets", "/api/incidents/cases") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
@@ -998,7 +1047,7 @@ class DesktopOperations:
                 ap_intermittent_events=(getattr(self.devices.monitor, "ap_intermittent_events", None)
                                         if path.path == "/api/observations/aps" else None),
                 manual_available=manual_enabled,
-                rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
@@ -1015,6 +1064,25 @@ class DesktopOperations:
                 except (OSError, RuntimeError, ValueError, SqliteError) as exc:
                     record_suppressed_exception("desktop_operations.annotate_rf_gaps", exc)
                     data["history_incomplete"] = True
+            if status == 200 and path.path == "/api/observations/ap":
+                # An episode belongs to a physical AP. Use each verified Radio
+                # anchor and the same generation check as /api/ap-focus/detail.
+                active = self.focus.active_index()
+                for radio in data.get("radios", ()):
+                    if radio.get("band") not in BANDS:
+                        continue
+                    fingerprint, _ = self._focus_target(view, radio["id"])
+                    if not fingerprint:
+                        continue
+                    eid = active.get(fingerprint)
+                    radio["focus_id"] = eid
+                    if eid:
+                        handle = self._focus_handles.get(eid)
+                        host = handle[0]() if handle else None
+                        if (host is not None and not self.devices.handoff_pending and
+                                host is getattr(self.devices, "ap_detail", None) and
+                                handle[1] == data["id"] and host.is_current(*handle[1:])):
+                            radio["focus_generation"] = handle[3]
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()
                 if active:
@@ -1036,7 +1104,7 @@ class DesktopOperations:
             event, target, render = prepare_export(
                 request["source"], "operator", view, query_fields,
                 host_source="desktop", manual_available=manual_enabled,
-                rf_context=self.rf_context if path.path.startswith("/api/rf/") else None,
+                rf_context=self.rf_context,
             )
             self.record(event, target)
             return 200, render()
@@ -1141,12 +1209,10 @@ class DesktopOperations:
             f = request["fields"]
             body = _json.loads(f["payload"]) if "payload" in f else dict(f)
 
-        if route == "/api/v15/hourly-rf" and body is None:
-            return 200, self.v15.query_hourly_rf(params)
-        if route == "/api/v15/area-heatmap" and body is None:
-            return 200, self.v15.query_area_heatmap(params)
-        if route == "/api/v15/ap-heatmap" and body is None:
-            return 200, self.v15.query_ap_heatmap(params)
+        if body is None and route in self.v15.RF_ROUTES:
+            if route.startswith("/api/v15/comparison/export."):
+                self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
+            return 200, self.v15.read_rf(path, self.diagnostics.view, self.rf_context)
         if route == "/api/v15/rf-policy":
             if body is None:
                 return 200, {"ok": True, "policy": self.v15.rf_policy().to_dict()}
@@ -1199,14 +1265,6 @@ class DesktopOperations:
                     for c in ctrls
                 ],
             }
-        if route == "/api/v15/comparison" and body is None:
-            return 200, self.v15.query_comparison(params)
-        if route == "/api/v15/comparison/export.xlsx" and body is None:
-            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
-            return 200, self.v15.export_comparison(params, fmt="xlsx")
-        if route == "/api/v15/comparison/export.html" and body is None:
-            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
-            return 200, self.v15.export_comparison(params, fmt="html")
         if route == "/api/v15/backup/policy-export" and body is None:
             meta = {}
             try:
@@ -1269,7 +1327,9 @@ class DesktopOperations:
             self.record("hang_operator_action", inc["incident_id"])
             return 200, {"ok": True, "incident": inc}
         if route == "/api/v15/common-cause" and body is None:
-            return 200, self.v15.query_common_causes(store=self._store, params=params)
+            from .incident_workspace import common_causes
+            return 200, common_causes(path, self.diagnostics.view(), self._incident_context(), self.rf_context,
+                                      self.v15.area_store.build_batch_resolver())
         if route == "/api/v15/control/status" and body is None:
             return 200, self.v15.control_status()
         if route == "/api/v15/control/account" and body is not None:

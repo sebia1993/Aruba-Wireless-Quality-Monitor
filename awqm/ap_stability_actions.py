@@ -124,7 +124,8 @@ def schedule(tx, previous, current, now):
 
 
 def _reason(row, job, now):
-    if not row or row.get("incident") != job["incident"] or row.get("scope") != job["scope"]:
+    if (not row or row.get("incident") != job["incident"] or row.get("scope") != job["scope"]
+            or row.get("controller") != job["controller"]):
         return "incident_changed"
     if row.get("common") or row.get("common_candidate"):
         return "common"
@@ -209,6 +210,7 @@ def _port(tx, row, job, now, lookup):
             dict(
                 job=job["key"],
                 uid=job["uid"],
+                controller=row["controller"],
                 at=port["at"],
                 incident=job["incident"],
                 command="D07",
@@ -318,6 +320,7 @@ def _record(tx, job, stamp, key, now, evidence):
             evidence,
             uid=uid,
             at=now,
+            controller=job["controller"],
             incident=job["incident"],
             job=job["key"],
             stamp=stamp,

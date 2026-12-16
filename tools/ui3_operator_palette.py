@@ -1,4 +1,4 @@
-"""Read-only quick navigation and response scoping in local synthetic browser."""
+"""Unclaimed browser shortcuts and scoped AP search in local synthetic browser."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,6 +11,7 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import sample_view, service_fixture
 from tools.ui3_overview_history_lazy import path_of
+from tools.ui3_routes import open_ap_mode, open_display_options
 
 
 def scoped_query(req):
@@ -30,28 +31,27 @@ def check(page, *, desktop):
     page.keyboard.press("Control+k")
     form=page.get_by_role("dialog",name="빠른 이동")
     expect(form).to_have_count(0)
-    scope=page.locator("#wlc-quick-scope")
-    wlc=scope.get_by_role("button",name="WLC-1",exact=False)
-    wlc.click()
-    expect(wlc).to_have_attribute("aria-pressed","true")
     workspace.focus()
     observed=[]
     page.on("request",lambda req: observed.append(path_of(req)))
-    page.keyboard.press("Control+k" if desktop else "Meta+k")
-    expect(form).to_be_visible()
-    expect(form.get_by_role("searchbox")).to_be_focused()
-    assert "/api/observations/aps" not in observed
-    find=form.get_by_role("searchbox")
-    find.fill("DEMO-RF")
-    area=form.get_by_role("button",name="구역 DEMO-RF · WLC-1")
-    expect(area).to_be_visible()
-    with page.expect_request(lambda req: "chip" in scoped_query(req) and scoped_query(req).get("controller")==["WLC-1"]):
-        area.click()
-    expect(page.locator("#obs-hub-query")).to_have_value("DEMO-RF")
-    workspace.focus()
+    page.evaluate("""()=>{window.fixtureKeys=[];
+        window.addEventListener("keydown",e=>{if(e.key==="k")window.fixtureKeys.push(e.defaultPrevented);});}""")
     page.keyboard.press("Control+k")
-    find.fill("WLC-1")
-    expect(form.get_by_role("button",name="WLC WLC-1",exact=False)).to_be_visible()
+    page.keyboard.press("Meta+k")
+    expect(form).to_have_count(0)
+    assert page.evaluate("window.fixtureKeys")==[False,False]
+    assert "/api/observations/aps" not in observed
+    page.locator("#nav [data-view=observations]").click()
+    open_ap_mode(page, "ap")
+    wlc=page.locator("#obs-hub-wlc")
+    if not wlc.is_visible():
+        page.locator("#obs-radio-filter-details > summary").click()
+    with page.expect_request(lambda req: scoped_query(req).get("controller")==["WLC-1"]):
+        wlc.select_option("WLC-1")
+    find=page.locator("#obs-hub-query")
+    rows=page.locator('table[data-column-schema="obs-ap"]')
+    find.fill("DEMO-RF")
+    expect(rows.get_by_role("button",name="DEMO-RF-1",exact=True)).to_be_visible()
     held=[]
     def hold_one(route):
         if scoped_query(route.request).get("q")==["DEMO-RF-1"]:
@@ -62,27 +62,23 @@ def check(page, *, desktop):
     with page.expect_request(lambda req:scoped_query(req).get("q")==["DEMO-RF-1"]):
         find.fill("DEMO-RF-1")
     find.fill("west-fixture" if desktop else "DEMO-RF-2")
-    target=form.get_by_role("button",name="AP DEMO-RF-2",exact=False)
+    target=rows.get_by_role("button",name="DEMO-RF-2",exact=True)
     expect(target).to_be_visible()
     assert len(held)==1
     with page.expect_response(lambda r:scoped_query(r.request).get("q")==["DEMO-RF-1"]):
         held.pop().continue_()
-    expect(form.get_by_role("button",name="AP DEMO-RF-1",exact=False)).to_have_count(0)
+    expect(rows.get_by_role("button",name="DEMO-RF-1",exact=True)).to_have_count(0)
     page.unroute(pattern,hold_one)
-    page.keyboard.press("ArrowDown")
+    target.focus()
     expect(target).to_be_focused()
     page.keyboard.press("Enter")
     expect(form).to_have_count(0)
     expect(page.locator("#detail")).to_be_visible()
     expect(page.locator("#detailBody")).to_contain_text("DEMO-RF-2")
     page.keyboard.press("Escape")
-    expect(workspace).to_be_focused()
-    page.keyboard.press("Control+k")
-    find.fill("설정")
-    settings=form.get_by_role("button",name="화면 설정",exact=True)
-    expect(settings).to_be_visible()
-    settings.click()
-    expect(page.get_by_label("화면 테마",exact=True)).to_be_visible()
+    expect(target).to_be_focused()
+    open_display_options(page)
+    expect(page.locator("#v15-display-theme")).to_be_visible()
 
 
 def main():
@@ -105,7 +101,7 @@ def main():
             page=br.new_page(viewport={"width":1200,"height":850})
             login(page,url,"operator")
             check(page,desktop=False)
-            print("Authenticated Service palette PASS",br.version,flush=True)
+            print("Authenticated Service scoped search PASS",br.version,flush=True)
 
 
 if __name__=="__main__":

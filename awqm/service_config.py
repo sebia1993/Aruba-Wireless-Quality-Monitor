@@ -158,14 +158,24 @@ def safe_path(root,relative):
     if any(not p or p in (".","..") or ":" in p or p.endswith((" ",".")) for p in parts):
         raise ValueError("unsafe relative path")
     root=Path(root).absolute()
-    p=root
-    for part in parts:
-        p=p/part
-        if p.is_symlink() or getattr(p,"is_junction",lambda:False)():
-            raise ValueError("reparse points not supported")
-    resolved=p.resolve()
-    if root.resolve() not in resolved.parents:raise ValueError("path escapes protected root")
-    return resolved
+    for check in range(2):
+        p=root
+        for part in parts:
+            p=p/part
+            if p.is_symlink() or getattr(p,"is_junction",lambda:False)():
+                raise ValueError("reparse points not supported")
+        resolved=p.resolve()
+        if root.resolve() in resolved.parents:
+            return resolved
+        # NTFS may move a SQLite sidecar into $Deleted between the two
+        # lookups in realpath, or leave an extended-length prefix in place.
+        # Never use that path. Validate the original components again once,
+        # including every reparse and containment check.
+        if (check or sys.platform!="win32" or not p.name.endswith(("-wal","-shm","-journal"))
+                or not (str(resolved)=="\\\\?\\"+str(p) or re.fullmatch(
+                    r"\\\\\?\\[A-Z]:\\\$Extend\\\$Deleted\\[0-9A-F]+",str(resolved),re.I))):
+            break
+    raise ValueError("path escapes protected root")
 
 def fixed_local(path):
     p=Path(path).absolute()

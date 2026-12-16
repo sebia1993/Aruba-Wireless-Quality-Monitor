@@ -1,4 +1,5 @@
 """Exercise AP-name area cards and keyboard drilldown in synthetic browsers."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -32,7 +33,7 @@ def sample_view(root):
 
 def check(page):
     page.locator("#nav [data-view=observations]").click()
-    page.locator('[data-obs-tab="ap"]').click()
+    open_ap_mode(page, "ap")
     page.get_by_role("button", name="구역별 묶기").click()
     groups = page.locator(".operator-area-group")
     expect(groups).to_have_count(2)

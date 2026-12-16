@@ -1,4 +1,5 @@
 """Exercise the dashboard on real browser engines with isolated display profiles."""
+from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import expand_advanced_settings, open_secondary
 import json
 import math
@@ -61,11 +62,23 @@ def check_page(page, views, width, height, dpi, zoom, theme):
           }
           return [...new Set(issues)];
         }""")
+        if view == "observations":
+            presets = page.locator("#obs-quick-presets")
+            presets.locator("summary").click()
+            field = presets.get_by_label("프리셋 이름")
+            expect(field).to_be_visible()
+            if not field.evaluate("""node => {
+                const r = node.getBoundingClientRect(), p = node.closest("details").getBoundingClientRect();
+                return r.width > 0 && r.left >= p.left - 1 && r.right <= p.right + 1
+                       && r.right <= document.documentElement.clientWidth + 1;
+            }"""):
+                issues.append("open filter preset")
+            presets.locator("summary").click()
         if issues:
             raise AssertionError(f"Layout {width}x{height}/{dpi}/{zoom}/{view}: {issues}")
     page.locator('#nav [data-view="observations"]').click()
-    page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-    page.locator('#obs-hub button[data-obs-tab="radios"]').click()
+    open_ap_mode(page, "ap")
+    open_ap_mode(page, "radios")
     page.locator("#obs-hub-query").fill("DEMO-BROWSER-0001")
     page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     target = page.locator("#obs-hub").get_by_role("button", name="DEMO-BROWSER-0001", exact=True)

@@ -1,4 +1,5 @@
 """Synthetic HTTPS browser exercise of AP drawer selection, dismissal and resize."""
+from tools.ui3_routes import open_ap_mode
 import re
 import time
 from pathlib import Path
@@ -46,7 +47,7 @@ def exercise(pw, output):
                         theme.click()
                     expect(page.locator("html")).to_have_attribute("data-theme",scheme)
                     page.locator("#nav [data-view=observations]").click()
-                    page.locator("#obs-tab-ap").click()
+                    open_ap_mode(page, "ap")
                     out=page.locator("#detailBody")
                     drawer=page.locator("#detail")
                     handle=page.locator("#operator-drawer-resize")
@@ -82,8 +83,8 @@ def exercise(pw, output):
                         page.wait_for_function("""() => Object.keys(localStorage).some(k=>k.startsWith('awqm_ui_prefs_v1-')
                           &&JSON.parse(localStorage[k]).drawerWidth===360)""")
                         page.reload()
-                        if page.locator("#obs-tab-ap").get_attribute("aria-selected")!="true":
-                            page.locator("#obs-tab-ap").click()
+                        if page.locator("#ap-mode-ap").get_attribute("aria-pressed")!="true":
+                            open_ap_mode(page, "ap")
                         open_ap("AP-3F-01")
                         assert round(drawer.bounding_box()["width"])==360
                         handle.dblclick(position={"x":3,"y":40})
@@ -101,7 +102,7 @@ def exercise(pw, output):
                     if width>820:
                         prior=row("AP-3F-02").element_handle()
                         with page.expect_response(lambda r:"/api/observations/aps?" in r.url):
-                            page.locator("#refresh").evaluate("(button)=>button.click()")
+                            page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
                         page.wait_for_function("(row)=>!row.isConnected",arg=prior)
                         expect(row("AP-3F-02")).to_have_class(re.compile(r"\bawqm-row-selected\b"))
                         expect(drawer).to_be_visible()
@@ -160,7 +161,7 @@ def exercise_scope_and_scroll(pw):
                 page.set_default_timeout(6500)
                 login(page,url,"operator")
                 page.locator("#nav [data-view=observations]").click()
-                page.locator("#obs-tab-ap").click()
+                open_ap_mode(page, "ap")
                 query=page.locator("#obs-hub-query")
                 query.fill("LAB-KEEP")
                 table=page.locator('table[data-column-schema="obs-ap"]')
@@ -190,7 +191,7 @@ def exercise_scope_and_scroll(pw):
                 expect(table.locator(".awqm-row-selected")).to_have_count(0)
                 previous=row.element_handle()
                 with page.expect_response(lambda r:"/api/observations/aps?" in r.url):
-                    page.locator("#refresh").evaluate("(button)=>button.click()")
+                    page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
                 page.wait_for_function("(row)=>!row.isConnected",arg=previous)
                 expect(row).to_have_class(re.compile(r"\bawqm-row-last-viewed\b"))
                 expect(table.locator(".awqm-row-last-viewed")).to_have_count(1)

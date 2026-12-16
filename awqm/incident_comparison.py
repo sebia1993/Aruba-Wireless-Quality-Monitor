@@ -486,6 +486,7 @@ def compare_incident_windows(
     raw_samples: list[dict] | None = None,
     rollup_5m_rows: list[dict] | None = None,
     hourly_rf_store=None,
+    history_windows=None,
     area_resolver=None,
     target_ap_ids: set[str] | list[str] | None = None,
     policy: RFQualityPolicy = DEFAULT_RF_POLICY,
@@ -571,6 +572,7 @@ def compare_incident_windows(
         q_end = ((after_end + 299) // 300) * 300
         rollups_5m = hourly_rf_store.query_5m_window(
             start_utc=q_start,
+            **({"history_windows": history_windows} if history_windows is not None else {}),
             end_utc=q_end,
             band=band,
             physical_ap_id=physical_ap_id if scope in ("ap", "radio") else None,

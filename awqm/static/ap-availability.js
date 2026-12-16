@@ -122,7 +122,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     box.ontoggle=()=>{if(box.open)list(pane,controller,false);else pane.replaceChildren();};
     return box;
   }
-  function list(target,controller,incident=true){
+  function list(target,controller,incident=true,layoutReady=null){
     const initial=incident?entry:null;
     if(incident)entry=null;
     let serial=0, page=1, snapshot=initial?.snapshot||"", jump=!!initial;
@@ -142,18 +142,19 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       detail.replaceChildren();body.replaceChildren();
       try{
         const d=await query(params);
+        if(jump&&layoutReady)await layoutReady;
         if(!current())return;
         snapshot=d.snapshot;
         const pages=Math.max(1,Math.ceil(d.total/d.size));
         status.textContent=stamp(d.at)+" KST · "+d.total+"대 · "+page+" / "+pages+"쪽";
         body.append(policy(d));
-        const open=ref=>showDetail(detail,ref,first,windowSize.value);
+        const open=(ref,owner)=>showDetail(detail,ref,first,windowSize.value,owner,controller);
         // Scroll only once the final table height is available on a compact screen.
         const reveal=()=>{if(jump){box.scrollIntoView({block:"start"});jump=false;}};
         if(!d.rows.length){body.append(help("해당 조건의 AP가 없습니다."));reveal();return;}
         const items=d.rows.map(r=>{
           const metric=r.metrics[params.window]||{};
-          return [button(r.name,()=>open(r.ref)),r.scope,r.controller,
+          return [button(r.name,()=>open(r.ref,r.controller)),r.scope,r.controller,
             r.state+" "+(states[r.severity]||""),r.risk+(r.mandatory?" · 필수":r.watching?" · 관찰":""),
             states[r.task.state]||"—",metric.transitions,metric.cycles,metric.occurrences,
             r.metrics["60m"]?.occurrences,r.metrics["24h"]?.occurrences,stamp(r.at),stamp(r.last_down),stamp(r.first_up),
@@ -183,15 +184,17 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     load();
     return first;
   }
-  async function showDetail(host,ref,reload,windowSize){
+  async function showDetail(host,ref,reload,windowSize,expected,controller){
     const box=section("detail","상세 근거"), status=el("p","근거 조회 중");
     host.replaceChildren(box);
     box.append(status);
     status.setAttribute("role","status");
     try{
-      const d=await query({view:"detail",ref,window:windowSize}),r=d.item;
+      const d=await query({view:"detail",ref,window:windowSize,...(controller?{controller}:{}),
+        ...(expected?{expected_controller:expected}:{})}),r=d.item;
       if(!valid(box))return;
       status.textContent="";
+      if(d.history_basis==="membership_unconfirmed")status.textContent="당시 WLC 소속을 확인할 수 없어 이력을 표시하지 않습니다.";
       box.append(tools(el("strong",r.name+" · "+r.state+" · "+r.risk),button("닫기",()=>host.replaceChildren()),
         r.ap_token?button("AP 전체 분석·집중 관측",()=>openAp(r.ap_token,0,r.controller)):
           el("span","현재 RF 관측과 사이트·AP·담당 WLC가 일치할 때 전체 분석을 열 수 있습니다.")),
@@ -207,7 +210,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         el("h4","원인 후보와 다음 점검"),
         table(["관측 사실","가능한 원인","신뢰도","부족한 근거","다음 확인"],d.causes.map(c=>[c.fact,c.category,c.confidence,c.missing||"—",c.next])));
       if(d.group)box.append(tools(el("strong","공통 사건 · "+d.group.state+" · "+d.group.causes.join(" / ")),...d.group.members.map(key=>
-        button("AP-"+key.slice(0,8),()=>showDetail(host,key,reload,windowSize)))));
+        button("AP-"+key.slice(0,8),()=>showDetail(host,key,reload,windowSize,null,controller)))));
       box.append(el("h4","점검 기록 · "+(states[r.task.state]||"없음")),
         help([r.task.assignee,r.task.note,r.task.snooze_until?"알림 보류 만료 "+stamp(r.task.snooze_until):""].filter(Boolean).join(" · ")));
       if(d.tasks.length)box.append(table(["기록 (KST)","점검","담당","점검 결과"],
@@ -342,5 +345,5 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     }).catch(e=>{if(valid(box))status.textContent=error(e);});
     return box;
   }
-  return {board,list,settings,observations,diagnostics};
+  return {board,list,settings,observations,diagnostics,showDetail};
 };

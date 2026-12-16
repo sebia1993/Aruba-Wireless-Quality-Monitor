@@ -11,6 +11,7 @@ import threading
 import time
 
 from .field_validation import fingerprint
+from .cli_command_keys import MM_COMMANDS, MM_QUERY
 from .service_config import safe_path
 
 PENDING = "ROLE_PENDING"
@@ -36,6 +37,7 @@ class _Ticket:
     keys: tuple
     epoch: str
     passive_only: bool = False
+    resource_only: bool = False
 
 
 class _AdmittedSession:
@@ -65,23 +67,69 @@ class _AdmittedSession:
             return operation
         @wraps(operation)
         def guarded(*args, **kwargs):
-            if not confirmed_md(self):
+            if not _active_identity(self):
                 raise RoleHeld(UNKNOWN, "approval_revoked")
+            command = args[0] if args else kwargs.get("name")
+            target = args[1] if len(args) > 1 else kwargs.get("target")
+            if target is MM_QUERY:
+                if command not in MM_COMMANDS or not confirmed_mm(self):
+                    raise RoleHeld(UNKNOWN, "approval_revoked")
+            elif self._admission[1].resource_only:
+                if target is not None or command not in ("show hostname", "show cpuload", "show memory"):
+                    raise RoleHeld(MM, "resource_only")
             return operation(*args, **kwargs)
         return guarded
 
 
-def confirmed_md(session):
-    """Return the active, authenticated (management IP, fingerprint), including a borrowed desktop shell."""
-    if not isinstance(session, _AdmittedSession):
-        session = getattr(session, "source", None)
-    if not isinstance(session, _AdmittedSession):
-        return None
+def _active_identity(session):
     gate, ticket, key = session._admission
     with gate.lock:
         if gate.active.get(ticket.slot) == session._receipt:
             return ticket.ip, key
     return None
+
+
+def confirmed_md(session):
+    """Return the active, authenticated MD, including a borrowed desktop shell."""
+    if not isinstance(session, _AdmittedSession):
+        session = getattr(session, "source", None)
+    if isinstance(session, _AdmittedSession) and not session._admission[1].resource_only:
+        return _active_identity(session)
+    return None
+
+
+def confirmed_mm(session):
+    """Registration alone never attests MM or authorizes optional commands."""
+    if (isinstance(session, _AdmittedSession) and session._admission[1].resource_only
+            and not session._passive_only):
+        return _active_identity(session)
+    return None
+
+
+def attested_mm_context(session):
+    """A separate approval must still bind the optional command to this build."""
+    pair = confirmed_mm(session)
+    if not pair:
+        return None
+    gate, ticket, key = session._admission
+    scope = getattr(gate.probe, "scopes", {}).get(pair)
+    if (scope and key in gate.trusted_keys(ticket.slot, ticket.ip)
+            and gate.probe.confirms_context(session, *pair)):
+        return (*pair, scope.build)
+    return None
+
+
+def registration_check(registered, status):
+    """Only a matching, verified journal decision supplies a role suggestion."""
+    role = status.get("role")
+    reason = status.get("reason")
+    observed = {MD: "wlc", MM: "mm"}.get(role) if reason == "verified" else None
+    mismatch = bool(observed and observed != registered)
+    return {"observed": observed, "mismatch": mismatch,
+            "checked_at": status.get("checked_at"),
+            "reason": reason if reason in REASONS or reason in (
+                "awaiting_role", "key_changed", "trust_required", "context_unverified",
+                "role_store_unavailable", "approval_revoked", "probe_interrupted") else "unmapped"}
 
 
 def confirmed_md_strict(session):
@@ -190,6 +238,13 @@ class RoleGate:
                 self._reset(db, slot, str(ipaddress.ip_address(ip)))
             self.storage_held.discard(slot)
 
+    def revoke_session(self, slot):
+        """Cancel in-flight tickets and sessions, retaining verified role and denials."""
+        with self.lock:
+            self.active.pop(slot, None)
+            with self._transaction(slot) as db:
+                db.execute("UPDATE controller_role SET epoch=? WHERE slot=?", (secrets.token_hex(16), slot))
+
     def reject_key(self, slot, ip, epoch=None):
         with self.lock:
             with self._transaction(slot) as db:
@@ -199,7 +254,7 @@ class RoleGate:
                 self._reset(db, slot, ip)
                 db.execute("UPDATE controller_role SET role=?,reason='key_changed' WHERE slot=?", (UNTRUSTED,slot))
 
-    def prepare(self, slot, ip):
+    def prepare(self, slot, ip, *, resource_only=False):
         ip = str(ipaddress.ip_address(ip))
         with self.lock:
             if slot in self.storage_held:
@@ -218,10 +273,15 @@ class RoleGate:
                 # host-key mismatch is still blocked before password transmission by open_session.
                 with self.lock, self._transaction(slot) as db:
                     row = self._row(db, slot)
-                    if row is not None and row["ip"] == ip and row["role"] == MM:
+                    if row is not None and row["ip"] == ip and row["role"] == MM and not resource_only:
                         raise RoleHeld(MM, row["reason"])
+                    if row is not None and row["ip"] == ip and row["key"]:
+                        raise RoleHeld(UNTRUSTED, "key_changed")
                     if row is not None and row["ip"] == ip and row["role"] == UNTRUSTED and row["reason"] == "key_changed":
                         raise RoleHeld(UNTRUSTED, "key_changed")
+                    if getattr(self.probe, "covers_ip", lambda _: False)(ip):
+                        # A scoped endpoint must explicitly trust the scoped pin first.
+                        raise RoleHeld(UNTRUSTED, "trust_required")
                 return None
             raise RoleHeld(UNTRUSTED, "trust_required")
         with self.lock, self._transaction(slot) as db:
@@ -232,51 +292,42 @@ class RoleGate:
             if row["key"] and row["key"] not in keys:
                 self.active.pop(slot, None)
                 raise RoleHeld(UNTRUSTED, "key_changed")
-            if row["role"] == MM:
+            if row["role"] in (MD, MM) and row["role"] != (MM if resource_only else MD):
+                self.active.pop(slot, None)
                 raise RoleHeld(row["role"], row["reason"])
-            if row["role"] not in (PENDING, MD):
+            if row["role"] not in (PENDING, MD, MM):
                 if not (self.allow_passive_unmapped and row["role"] == UNKNOWN and row["reason"] == "mapping_unavailable"):
                     raise RoleHeld(row["role"], row["reason"])
             scoped = (self.probe is not None and
                       (not hasattr(self.probe, "matches") or self.probe.matches(ip, keys)))
             if not scoped:
+                if (self.allow_passive_unmapped and hasattr(self.probe, "conflicts")
+                        and self.probe.conflicts(ip, keys)):
+                    self.active.pop(slot, None)
+                    raise RoleHeld(UNTRUSTED, "key_changed")
                 if self.allow_passive_unmapped:
                     # Isolate Hang field mapping from base collection: allow read-only WLC collection
                     # and Path C passive observation (0 extra CLI) bound to the trusted host key.
-                    return _Ticket(slot, ip, (row["key"],) if row["key"] else keys, row["epoch"], passive_only=True)
+                    return _Ticket(slot, ip, (row["key"],) if row["key"] else keys, row["epoch"],
+                                   passive_only=True, resource_only=resource_only)
                 self.active.pop(slot, None)
                 db.execute("UPDATE controller_role SET role=?,reason='mapping_unavailable',checked_at=? WHERE slot=?",
                            (UNKNOWN, int(self.clock()), slot))
                 db.commit()
                 raise RoleHeld(UNKNOWN, "mapping_unavailable")
-            return _Ticket(slot, ip, (row["key"],) if row["key"] else keys, row["epoch"], passive_only=False)
+            return _Ticket(slot, ip, (row["key"],) if row["key"] else keys, row["epoch"],
+                           resource_only=resource_only)
 
-    def admit_after_tofu(self, shell, slot, ip):
-        """Bind a freshly TOFU-registered Desktop session to Path C passive observation."""
+    def admit_after_tofu(self, shell, slot, ip, *, resource_only=False):
+        """Recheck the just-persisted host key before using the same admission path."""
         if not self.allow_tofu:
             return shell
         ip = str(ipaddress.ip_address(ip))
         key = getattr(shell, "host_key_fingerprint", None) or fingerprint(shell)
-        if not key:
-            return shell
-        try:
-            keys = tuple(self.trusted_keys(slot, ip))
-        except (ValueError, RuntimeError, OSError):
-            return shell
-        if key not in keys:
-            return shell
-        with self.lock, self._transaction(slot) as db:
-            row = self._row(db, slot)
-            if row is None or row["ip"] != ip:
-                self._reset(db, slot, ip)
-                row = self._row(db, slot)
-            if row["role"] == MM:
-                raise RoleHeld(MM, row["reason"])
-            ticket = _Ticket(slot, ip, (key,), row["epoch"], passive_only=True)
-            if self.probe is not None and (not hasattr(self.probe, "matches") or self.probe.matches(ip, (key,))):
-                ticket = _Ticket(slot, ip, (key,), row["epoch"], passive_only=False)
-                return self.admit(shell, ticket)
-            return _AdmittedSession(shell, self, ticket, key, passive_only=True)
+        ticket = self.prepare(slot, ip, resource_only=resource_only)
+        if ticket is None or not key or key not in ticket.keys:
+            raise RoleHeld(UNTRUSTED, "trust_required")
+        return self.admit(shell, ticket)
 
     def admit(self, shell, ticket):
         key = getattr(shell, "host_key_fingerprint", None) or fingerprint(shell)
@@ -287,10 +338,11 @@ class RoleGate:
             row = self._row(db, ticket.slot)
             if not row or row["epoch"] != ticket.epoch:
                 raise RoleHeld(UNKNOWN, "approval_revoked")
+            expected = MM if ticket.resource_only else MD
+            if row["role"] in (MD, MM) and row["role"] != expected:
+                raise RoleHeld(row["role"], row["reason"])
             if ticket.passive_only and self.allow_passive_unmapped:
                 # Passive Path C observation only; never grants Path A/B or reboot authority.
-                if row["role"] == MM:
-                    raise RoleHeld(MM, row["reason"])
                 return _AdmittedSession(shell, self, ticket, key, passive_only=True)
             # Reuse a prior role only if this new authenticated session still
             # matches the locally attested firmware, account and CLI context.
@@ -301,7 +353,7 @@ class RoleGate:
                            (UNKNOWN,ticket.slot))
                 db.commit()
                 raise RoleHeld(UNKNOWN,"context_unverified")
-            if row["role"] == MD and row["key"] == key:
+            if row["role"] == expected and row["key"] == key:
                 if hasattr(self.probe, "can_reuse_context") and not self.probe.can_reuse_context(shell,ticket.ip,key):
                     self.active.pop(ticket.slot,None)
                     db.execute("UPDATE controller_role SET role=?,reason='build_unverified' WHERE slot=?", (UNKNOWN,ticket.slot))
@@ -327,6 +379,6 @@ class RoleGate:
             db.execute("UPDATE controller_role SET role=?,reason=?,checked_at=? WHERE slot=?",
                        (role,reason,int(self.clock()),ticket.slot))
             db.commit()
-            if role != MD:
+            if role != expected:
                 raise RoleHeld(role,reason)
             return _AdmittedSession(shell,self,ticket,key,passive_only=False)

@@ -371,16 +371,17 @@ class TestLiveHookAndStaticInvariantsStage3(unittest.TestCase):
         self.assertNotIn("Radio 관측 및 검증 상태 상세 보기", unified_js)
         self.assertNotIn("단말 집계 상태 상세 보기", unified_js)
 
-        # 5. UI-009 direct 3-way #quality-pages in diagnostic.html
+        # 5. UI-009 AP and incident navigation in diagnostic.html
         diag_html = (static_dir / "diagnostic.html").read_text(encoding="utf-8")
         self.assertIn('id="quality-ap"', diag_html)
-        self.assertIn('id="quality-client"', diag_html)
+        self.assertNotIn('id="quality-client"', diag_html)
         self.assertIn('id="quality-incidents"', diag_html)
         self.assertNotIn('id="quality-observations"', diag_html)
         self.assertIn('/v15-panels.js', diag_html)
 
         # 6. UI-016 compact openWlcDetail has exact 4 shortcuts and no duplicate Radio button
         diag_js = (static_dir / "diagnostic.js").read_text(encoding="utf-8")
+        self.assertIn('clientMode.id="ap-client-mode"', diag_js)
         m = re.search(r"function openWlcDetail\(.*?\n\}\n", diag_js, re.S)
         self.assertIsNotNone(m)
         wlc_body = m.group(0)

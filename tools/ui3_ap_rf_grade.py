@@ -1,4 +1,5 @@
 """Exercise AP scoped RF grade and evidence in synthetic Desktop and Service."""
+from tools.ui3_routes import open_ap_mode
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def check(page):
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
 
     def row(idx):

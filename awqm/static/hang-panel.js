@@ -271,5 +271,5 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   function rowStatus(parent,state){
     if(state)parent.append(el("span","AP 행 · "+[state.stage,state.quality].filter(Boolean).map(label).join(" · "),"muted"));
   }
-  return {list,settings,time,rowStatus};
+  return {list,settings,time,rowStatus,detail};
 };

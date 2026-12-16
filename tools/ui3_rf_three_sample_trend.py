@@ -1,4 +1,5 @@
 """Compare three consecutive synthetic frames on the shared browser views."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -47,7 +48,7 @@ def sample_view(root):
 def check(page, clock):
     page.locator("#nav [data-view=observations]").click()
     for tab_name, schema in (("ap", "obs-ap"), ("radios", "obs-radios")):
-        page.locator(f'[data-obs-tab="{tab_name}"]').click()
+        open_ap_mode(page, tab_name)
         row=page.locator(f'table[data-column-schema="{schema}"] tbody tr').filter(has_text="TREND FIXTURE")
         trails=row.locator(".operator-rf-trend")
         expect(trails).to_have_count(2)
@@ -56,7 +57,7 @@ def check(page, clock):
     clock[0] += 21
     page.reload()
     page.locator("#nav [data-view=observations]").click()
-    page.locator('[data-obs-tab="radios"]').click()
+    open_ap_mode(page, "radios")
     expect(page.locator(".operator-rf-trend")).to_have_count(0)
 
 

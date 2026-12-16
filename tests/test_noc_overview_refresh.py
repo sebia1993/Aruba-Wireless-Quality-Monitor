@@ -14,6 +14,7 @@ assert(start !== -1 && end > start);
 const requests = [], publications = [], noticeFrames = [];
 const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
+  awaitBookmarkScope:()=>false, primaryScopeSelected:()=>false,
   view:"noc", nocDetailed:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
@@ -82,6 +83,11 @@ vm.runInContext(source.slice(start,end),page);
     requests.at(-1).resolve({available:true,published_at:900});
     await updated;
   }
+  const oldScope=page.refresh(true);
+  page.displayEpoch++;
+  requests.at(-1).resolve({available:true,published_at:1000});
+  await oldScope;
+  assert.strictEqual(publications.at(-1),900,"manual reads cannot survive a scope change");
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
 

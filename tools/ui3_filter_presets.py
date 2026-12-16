@@ -1,4 +1,5 @@
 """Exercise browser-local observation presets without contacting equipment."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,7 +15,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 def check(page):
     page.set_default_timeout(6500)
     page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-radios").click()
+    open_ap_mode(page, "radios")
     band = page.locator("#obs-hub-band")
     page.locator("#obs-radio-filter-details summary").click()
     band.select_option("5GHz")
@@ -33,10 +34,10 @@ def check(page):
     expect(band).to_have_value("5GHz")
     expect(query).to_have_value("synthetic-only-marker")
     expect(panel.locator("summary")).to_be_focused()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     expect(panel.get_by_role("button", name="5GHz 후보", exact=True)).to_have_count(0)
     page.reload()
-    page.locator("#obs-tab-radios").click()
+    open_ap_mode(page, "radios")
     panel.locator("summary").click()
     panel.get_by_role("button", name="5GHz 후보 삭제", exact=True).click()
     expect(panel.locator('[role="status"]')).to_have_text("프리셋을 삭제했습니다.")

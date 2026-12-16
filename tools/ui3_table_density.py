@@ -1,4 +1,5 @@
 """Verify row spacing is independent of text size and isolated to the current browser identity."""
+from tools.ui3_routes import open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -19,11 +20,11 @@ def exercise(page, *, touch=False):
     settings = page.get_by_label("표 행 간격")
     def open_ap():
         nav.locator("[data-view=observations]").click()
-        page.locator("#obs-tab-ap").click()
+        open_ap_mode(page, "ap")
         expect(cell).to_be_visible()
     def open_density():
         nav.locator("[data-view=settings]").click()
-        page.locator("[data-settings-tab=display]").click()
+        open_display_options(page)
         expect(settings).to_be_visible()
     def metrics():
         return cell.evaluate("""n=>[n.getBoundingClientRect().height,
@@ -32,6 +33,10 @@ def exercise(page, *, touch=False):
     open_ap()
     page.get_by_role("button",name="글자 크게").click()
     expect(root).to_have_attribute("data-font-scale","lg")
+    open_density()
+    expect(settings).to_have_value("compact")
+    settings.select_option("roomy")
+    open_ap()
     roomy = metrics()
     open_density()
     expect(settings).to_have_value("roomy")

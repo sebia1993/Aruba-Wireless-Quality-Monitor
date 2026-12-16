@@ -23,7 +23,9 @@ const normal=(stamp=at)=>({available:true,paused:false,published_at:stamp,total:
   {id:"radio-1",controller:"wlc-1",display_fresh:true,observed_at:stamp-1,clients:7,utilization:0,interference:4,noise:-90}
 ]});
 const ctx=vm.createContext({
-  body, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
+  renderedRfGroup:"",resetOperatorDisplay(){ctx.displayEpoch++;},
+  observationKey:()=>"radios",operatorPinPath:"/api/interests",syncOperatorPins(){},loadOperatorPins(){},
+  body, apSelectionScope:undefined, apSelection:new Set(), boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
   hub:{isConnected:true}, details:null, groupSel:null, countBar:null,
   retainedObservationFrame:null, document:{activeElement:null,hidden:false},
@@ -42,6 +44,8 @@ const ctx=vm.createContext({
   kst:stamp=>"T"+stamp, clearTimeout(){},
   request:source=>new Promise((resolve,reject)=>sends.push({source,resolve,reject})),
 });
+vm.runInContext(js.slice(js.indexOf("function primaryScopeSelected("),js.indexOf("const request = path =>")),ctx);
+vm.runInContext(js.slice(js.indexOf("function interestPath("),js.indexOf("function syncPinScope(")),ctx);
 vm.runInContext(js.slice(evidenceStart,evidenceEnd)+js.slice(start,end),ctx);
 const load=(background=true)=>ctx.loadObsTab(true,background);
 async function deliver(data,background=true){const p=load(background);sends.at(-1).resolve(data);await p;}
@@ -50,6 +54,12 @@ const warning=/직전 정상 데이터 유지 중/;
 (async()=>{
   const scenario=process.argv[2];
   if (scenario==="recovery"){
+    ctx.obsHubState.rfGroup="east";await deliver(normal());
+    ctx.obsHubState.rfGroup="west";await deliver(normal());
+    await deliver(normal());
+    ctx.obsHubState.rfGroup="";await deliver(normal());
+    a.equal(ctx.displayEpoch,3,"each RF group switch or clear invalidates the previous measurements");
+    ctx.retainedObservationFrame=null;
     await fail();
     a.doesNotMatch(ctx.statusLine.textContent,warning);
     const first=normal();await deliver(first,false);await fail();

@@ -918,6 +918,41 @@ console.log(JSON.stringify([
         self.assertEqual(radio["risk_status"], "WATCH")
         self.assertEqual(radio["attestation_status"], "aos8_observed")
 
+    def test_ap_retry_lifetime_is_shortest_across_aliases_and_targets(self):
+        def client(seed, name, ratio, ttl):
+            row = self._sample_client_row(seed, "WLC-1", name)
+            row.update(station_retry=ratio, station_start=self.now-65, station_end=self.now-5,
+                       station_until=self.now+ttl, station_tx_activity="successful_tx_observed")
+            return row
+
+        self._publish_base(client_enabled=True, client_views=[
+            client("first", "AP-NEW", 15, 14), client("second", "AP-OLD", 0, 3),
+            client("unrelated", "OTHER-AP", 25, 1),
+        ])
+        token = summarize_aps(self.view, source="service", controller="WLC-1")["rows"][0]["id"]
+
+        def snapshot(source):
+            detail = ap_detail(self.view, token, source=source, role="local" if source == "desktop" else "operator")
+            return detail["clients"]["attested_detail"]
+
+        for source in ("desktop", "service"):
+            result = snapshot(source)
+            self.assertEqual(result["refresh_after"], 3)
+            self.assertEqual(result["total"], 2)
+            self.assertEqual({row["station_retry"] for row in result["rows"]}, {0, 15})
+            for row in result["rows"]:
+                self.assertEqual((row["station_start"], row["station_end"]), (self.now-65, self.now-5))
+                self.assertNotIn("station_until", row)
+        self.now += 3
+        result = snapshot("desktop")
+        self.assertEqual(result["refresh_after"], 11)
+        self.assertEqual({row["station_retry"] for row in result["rows"]}, {None, 15})
+        self.now += 11
+        for row in snapshot("service")["rows"]:
+            self.assertIsNone(row["station_retry"])
+            self.assertIsNone(row["station_start"])
+            self.assertIsNone(row["station_end"])
+
     def test_ap_detail_five_sections_and_service_vs_desktop_boundaries(self):
         # Enable attested client on AP-NEW and another client on OTHER-AP
         self._publish_base(
@@ -1452,7 +1487,7 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             self.assertIn('id="noc-mode" data-view="noc"', html)
             quality = html.split('<nav id="quality-pages"',1)[1].split("</nav>",1)[0]
             self.assertIn('id="quality-ap"', quality)
-            self.assertIn('id="quality-client"', quality)
+            self.assertNotIn('id="quality-client"', quality)
             self.assertIn('id="quality-incidents"', quality)
             self.assertIn('>장애 관리</button>', quality)
             self.assertIn('data-settings-tab="collection" data-view="operations"', html)

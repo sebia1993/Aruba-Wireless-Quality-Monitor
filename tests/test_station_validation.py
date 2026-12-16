@@ -65,6 +65,30 @@ class StationTests(unittest.TestCase):
             self.assertTrue(load_station_approvals(cfg,{"w1":a},1000)["w1"].permits("client",1000,1000))
             d["checks"]["counter_scope"]=False;f.write_text(json.dumps(doc))
             with self.assertRaises(ValueError):load_station_approvals(cfg,{"w1":a},1000)
+    def test_station_retry_interval_volume_and_continuity_boundaries(self):
+        for gap, sent, retries, count, expected in (
+            (29,100,15,1,None),(30,100,0,1,0),(60,1000,150,1,15),(180,100,15,1,15),
+            (181,100,15,1,None),(60,99,15,1,None),(60,100,-1,1,None),
+            (60,100,101,1,None),(60,-1,0,1,None),(60,100,15,2,None)
+        ):
+            with self.subTest(gap=gap, sent=sent, retries=retries, count=count):
+                radio,snapshot,quality,claim,assoc,bss,detail=fixture()
+                ledger=LiveClients({"w1":ClientApproval("tag",900,1900,True,"ct")},key=b"fixture",
+                                  station_approvals={"w1":StationApproval("ct",900,1800)})
+                for at,volume,repeat,connection in [(1010,10000,1000,1),(1010+gap,10000+sent,1000+retries,count)]:
+                    r=replace(radio,observed_at=at)
+                    q={"r1":dict(quality["r1"],observed_at=at)}
+                    a=replace(assoc,observed_at=at)
+                    args=("w1",snapshot,a,bss,[r],q,{MAC:claim},at)
+                    self.assertEqual(ledger.ingest(replace(detail,observed_at=at),*args),1)
+                    sample=AssociationStamp(claim["ap_name"],BSS,SSID,2,connection,at-500,at)
+                    reading=Reading("show ap debug client-stats","success",at,
+                        {"before":sample,"after":sample,"counters":{"sent":volume,"retried":repeat}},
+                        generation=1,target=MAC)
+                    self.assertEqual(ledger.ingest(reading,*args),1)
+                    result=ledger.publish([r],[snapshot],q,{MAC:claim},at)[0]
+                    self.assertEqual(result["station_retry"],None if at==1010 else expected)
+
     def test_live_interval_and_reset(self):
         r,s,q,a,assoc,bss,d=fixture()
         l=LiveClients({"w1":ClientApproval("tag",900,1900,True,"ct")},key=b"fixture",

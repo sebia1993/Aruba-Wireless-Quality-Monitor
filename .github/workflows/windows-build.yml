@@ -531,6 +531,20 @@ jobs:
         run: |
           python -m tools.ui3_navigation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_observation_scope
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_redesign_navigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_desktop_clients
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_registered_roles_validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_business_hours
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_weekly_rf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_overview_history_lazy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_columns_validation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_settings_validation
@@ -539,7 +553,10 @@ jobs:
       - name: Round-trip a profile through the pinned pre-UI 3 source
         run: python -m tools.ui3_profile_rollback
       - name: Verify scoped incidents, manual investigations and command-bound captures
-        run: python -m tools.ui3_incident_diagnostics
+        run: |
+          python -m tools.ui3_incident_diagnostics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_incident_workspace
       - name: Verify AP incident evidence and operator actions in Desktop and authenticated Service
         run: python -m tools.ui3_hang_validation --output browser-unified/ap-hang.json
       - name: Verify CLI stages and downloads without initiating SSH

@@ -4,6 +4,7 @@ Count all synthetic SSH channel writes, including paging and startup, before and
 after scope changes, history downloads, diagnostics, the CLI viewer and NOC.
 No report contents or capture data leave the per-test temporary profile.
 """
+from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import open_secondary
 import json
 import os
@@ -69,7 +70,7 @@ def verify():
                 page.locator('[data-controller="WLC-1"].controller-card').click()
                 expect(page.locator("#detailBody")).to_contain_text("논리 멤버십")
                 page.get_by_role("button", name="AP 보기", exact=True).click()
-                page.locator("#obs-tab-radios").click()
+                open_ap_mode(page, "radios")
                 expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
                 page.locator('[data-operator-band="5GHz"]').click()
                 query = page.locator("#obs-hub-query")

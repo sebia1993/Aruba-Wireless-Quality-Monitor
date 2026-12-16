@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+import time
 import unittest
 from unittest.mock import Mock
 
@@ -12,6 +13,7 @@ from awqm.local_diagnostics import LocalDiagnostics
 from awqm.operations_overview import summarize
 from awqm.rf_rollup import compute_group_client_peak
 from awqm.storage import Store
+from awqm.tray_status import LocalTraySnapshot, TrayInput, derive_tray_presentation
 from test_cluster_load_distribution import _DesktopClusterShell
 from tools.fixtures.fixture_session import FixtureSession
 
@@ -84,6 +86,53 @@ class DeviceRoleTests(unittest.TestCase):
                     self.assertEqual((row["radio"], row["active"]), ("not_run", "not_run"))
             finally:
                 monitor.close()
+
+    def test_cpu_protection_is_visible_without_a_held_memory_command_and_clears_on_recovery(self):
+        monitor = DeviceMonitor(role_policy=self.profiles.device_role, memory_policy=lambda _: False)
+        self.addCleanup(monitor.close)
+        monitor._states[self.mm.id] = {"running": True, "connection": "SSH 인증 성공"}
+        shell = _DesktopClusterShell({})
+        for percent, reason in ((69, "healthy"), (70, "cpu_protection"), (80, "cpu_protection"),
+                                (None, "parse_error"), (10, "healthy")):
+            with self.subTest(percent=percent):
+                shell.responses[CPU] = ("invalid" if percent is None else
+                                        f"user {percent}%, system 0%, idle {100-percent}%")
+                monitor._poll(self.mm, shell, _OneRound(), once=False)
+                devices = monitor.tray_state([self.mm.id])["devices"]
+                state = devices[0]
+                counts = state["command_summary"]
+                self.assertEqual((counts["ok"], counts["active"], counts["held"]), (int(percent is not None), 1, 0))
+                tray = derive_tray_presentation(TrayInput(
+                    local=LocalTraySnapshot(monitored_ids=(self.mm.id,), devices=devices), now=time.time()))
+                self.assertEqual(tray.reason_code, reason)
+                self.assertEqual(tray.healthy_count, int(reason == "healthy"))
+                if reason == "healthy":
+                    self.assertEqual((state["observation"], tray.icon_key), ("정상 관측", "ok"))
+                else:
+                    self.assertEqual(tray.icon_key, "warning")
+                    self.assertNotIn("수집 정상", tray.tooltip)
+                    self.assertIsNone(tray.all_healthy_at)
+                    if reason == "cpu_protection":
+                        self.assertIn("CPU 보호", state["status"])
+                        self.assertIn("CPU 보호", state["observation"])
+                        self.assertIn("CPU 보호", tray.summary)
+        self.assertEqual(shell.calls, [CPU] * 5)
+
+    def test_mm_and_wlc_cpu_holds_and_command_failures_cannot_be_healthy(self):
+        monitor = DeviceMonitor(role_policy=self.profiles.device_role)
+        self.addCleanup(monitor.close)
+        devices = []
+        for profile in (self.mm, self.wlc):
+            monitor._states[profile.id] = {"running": True}
+            shell = _DesktopClusterShell({CPU: "user 70%, system 0%, idle 30%"})
+            monitor._poll(profile, shell, _OneRound(), once=False)
+            devices.append(monitor.tray_state([profile.id])["devices"][0])
+            self.assertEqual(shell.calls, [CPU])
+            self.assertGreater(devices[-1]["command_summary"]["held"], 0)
+        ids = (self.mm.id, self.wlc.id)
+        tray = derive_tray_presentation(TrayInput(
+            local=LocalTraySnapshot(monitored_ids=ids, devices=tuple(devices)), now=time.time()))
+        self.assertEqual((tray.icon_key, tray.reason_code, tray.issue_count), ("warning", "cpu_protection", 2))
 
     def test_overview_retains_mm_card_but_excludes_it_from_wlc_scope(self):
         ids = (self.mm.id, self.wlc.id)

@@ -3,6 +3,7 @@
 Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
+from tools.ui3_routes import open_ap_mode, open_interest
 from tools.ui3_routes import expand_advanced_settings, open_secondary
 import argparse
 import base64
@@ -20,7 +21,7 @@ from ipaddress import IPv4Network
 from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import parse_qs, urlsplit, urljoin
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -378,7 +379,7 @@ def cross_menu_search(page):
     radios.get_by_role("button", name="관심 추가", exact=True).click()
     expect(radios.get_by_role("button", name="관심 해제", exact=True)).to_have_attribute("aria-pressed", "true")
     clients.get_by_role("button", name="관심 추가", exact=True).click()
-    page.get_by_role("button", name="관심 대상", exact=True).click()
+    open_interest(page)
     interests = page.get_by_role("region", name="관심 대상 목록")
     expect(interests.get_by_text("2 / 20건", exact=True)).to_be_visible()
     expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
@@ -407,9 +408,29 @@ def cross_menu_search(page):
     interests.get_by_role("button", name="관심 해제", exact=True).first.click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     expect(page.locator("#detail")).to_be_hidden()
+    wlc = page.locator("#global-wlc")
+    expect(wlc).to_have_value("WLC-1")
+    bulk_delete = interests.get_by_role("button", name="계정 저장 전체 삭제", exact=True)
+    expect(bulk_delete).to_have_count(0)
+    expect(interests.get_by_role("button", name="관심 전체 해제", exact=True)).to_have_count(0)
+    interests.get_by_role("button", name="선택 범위의 탭 목록 비우기", exact=True).click()
+    expect(interests.get_by_text("선택 범위에서 확인된 관심 대상 없음", exact=True)).to_be_visible()
+    expect(page.locator("#notice")).to_contain_text("계정 저장 목록은 유지됩니다.")
+    with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/interests"
+                              and parse_qs(urlsplit(reply.url).query).get("controller") == ["WLC-1"]
+                              and reply.status == 200):
+        interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
+    expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
+    expect(bulk_delete).to_have_count(0)
+
+    # Account-wide actions require an explicit switch back to all WLCs.
+    wlc.select_option("")
+    open_interest(page)
+    expect(wlc).to_have_value("")
+    expect(bulk_delete).to_be_enabled()
     interests.get_by_role("button", name="관심 전체 해제", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
-    with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
+    with page.expect_response(lambda reply: reply.url.endswith("/api/interests") and reply.status == 200):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
@@ -421,13 +442,14 @@ def cross_menu_search(page):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     with page.expect_response(lambda reply: "/api/interests/remove" in reply.url and reply.status == 200):
-        interests.get_by_role("button", name="계정 저장 전체 삭제", exact=True).click()
+        bulk_delete.click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
     expect(page.locator("#notice")).to_contain_text("계정 저장 관심 대상 1건을 모두 삭제했습니다.")
     with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
     expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 대상이 없습니다.")
+    wlc.select_option("WLC-1")
     search.get_by_role("button", name="검색", exact=True).click()
     radios = page.get_by_role("region", name="AP / Radio")
     expect(radios.get_by_role("button", name="관심 추가", exact=True)).to_be_visible()
@@ -578,10 +600,10 @@ def browser_test(output, display_channels=()):
                             for removed in ("radios","clients","rf","admin","operations","noc"):
                                 expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
                             page.locator('#nav [data-view="observations"]').click()
-                            page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-                            expect(page.locator('#obs-hub [role="tab"]')).to_have_text(
-                                ["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
-                            page.locator('#obs-hub button[data-obs-tab="radios"]').click()
+                            open_ap_mode(page, "ap")
+                            expect(page.locator('#obs-hub .ap-mode-actions [data-ap-subview]')).to_have_text(
+                                ["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
+                            open_ap_mode(page, "radios")
                             table=page.locator("#obs-hub .obs-hub-body .table-wrap tbody tr")
                             expect(table).to_have_count(50)
                             page.locator("#obs-hub").get_by_role("button",name="다음",exact=True).click()
@@ -605,7 +627,7 @@ def browser_test(output, display_channels=()):
                             # Renamed sibling resolves to the same opaque physical group.
                             expect(page.get_by_role("button",name="물리 AP 관심 해제",exact=True)).to_be_visible()
                             page.locator("#close").click()
-                            page.get_by_role("button",name="관심 대상",exact=True).click()
+                            open_interest(page)
                             interests=page.get_by_role("region",name="관심 대상 목록")
                             expect(interests.get_by_text("1 / 20건",exact=True)).to_be_visible()
                             expect(interests.get_by_text("물리 AP",exact=True)).to_be_visible()
@@ -613,7 +635,7 @@ def browser_test(output, display_channels=()):
                             with page.expect_response(lambda r: "/api/interests/add-ap" in r.url and r.status == 200):
                                 interests.get_by_role("button",name="서버 저장",exact=True).click()
                             page.reload()
-                            page.get_by_role("button",name="관심 대상",exact=True).click()
+                            open_interest(page)
                             interests.get_by_role("button",name="서버 저장 목록 불러오기",exact=True).click()
                             expect(interests.get_by_text("물리 AP",exact=True)).to_be_visible()
                             expect(interests.get_by_text("계정 저장 · 관측 중",exact=True)).to_be_visible()
@@ -625,8 +647,8 @@ def browser_test(output, display_channels=()):
                                 interests.get_by_role("button",name="계정 저장 삭제",exact=True).click()
                             expect(interests.get_by_text("등록된 관심 대상 없음",exact=True)).to_be_visible()
                             page.locator('#nav [data-view="observations"]').click()
-                            page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-                            page.locator('#obs-hub button[data-obs-tab="radios"]').click()
+                            open_ap_mode(page, "ap")
+                            open_ap_mode(page, "radios")
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0001")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(table).to_have_count(1)
@@ -671,7 +693,7 @@ def browser_test(output, display_channels=()):
                             require(actual_csv==expected_csv,"native CSV bytes differ from HTTPS response")
                             result["scenarios"][f"{width}x{height}-{theme}-csv"]="pass"
                             page.locator("#close").click()
-                            page.locator('#quality-client').click()
+                            page.locator('#ap-client-mode').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
                             disclosure=page.locator('#obs-hub [data-diagnostic-note="client-observation"]')
@@ -689,7 +711,7 @@ def browser_test(output, display_channels=()):
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             page.locator('#quality-ap').click()
                             expect(page.locator("#obs-hub-query")).to_have_value("")
-                            page.locator('#obs-hub button[data-obs-tab="radios"]').click()
+                            open_ap_mode(page, "radios")
                             expect(page.locator("#obs-hub-query")).to_have_value("DEMO-BROWSER-0001")
                             expect(table).to_have_count(1)
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
@@ -697,7 +719,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                                "RF 확인 후보 전체", "정식 장애 이력", "AP 가용성", "AP 행 사건", "공통 원인 분석", "수동 조사"])
+                                "현재 장애", "지난 장애 · 이력 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.
@@ -783,10 +805,14 @@ def browser_test(output, display_channels=()):
                             toggle.click()
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
+                            # The AP list and Radio comparison retain separate search state.
+                            # Verify the Radio fallback against its own published table.
+                            open_ap_mode(page,"radios")
+                            expect(page.locator("table[data-column-schema=obs-radios] tbody tr").first).to_be_visible()
                             # Closing the live EventSource must not break HTTP fallback queries.
                             page.evaluate("if(updateSocket)updateSocket.close()")
                             with page.expect_response(lambda reply: "/api/radios?" in reply.url and reply.status == 200):
-                                page.locator("#refresh").click()
+                                page.get_by_role("button", name="관측 갱신", exact=True).click()
                             expect(page.locator("#content table tbody tr").first).to_be_visible()
                             if theme=="light":
                                 # Server-side session revocation while UI is open.
@@ -797,7 +823,7 @@ def browser_test(output, display_channels=()):
                                 expect(page.get_by_text("인증 만료. 새로고침 후 다시 로그인하세요.",exact=True)).to_be_visible()
                                 expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 세션 만료")
                                 expect(page.locator("#detail")).to_be_hidden()
-                                expect(page.locator("#interest-open")).to_be_disabled()
+                                expect(page.locator("#ap-interest-menu")).to_have_count(0)
                             else:
                                 submit_form(page,url,"/auth/logout",page.get_by_role("button",name="로그아웃",exact=True))
                                 expect(page.locator('input[name="username"]')).to_be_visible()
@@ -881,7 +907,6 @@ def browser_test(output, display_channels=()):
                         with page.expect_response(lambda r: "/api/admin/selected-history?" in r.url) as second:
                             history.get_by_role("button",name="다음 이력").click()
                         require(second.value.status==200,"selected history cursor failed")
-                        from urllib.parse import parse_qs
                         q1=parse_qs(urlsplit(first.value.url).query)
                         q2=parse_qs(urlsplit(second.value.url).query)
                         require(all(q1[k]==q2[k] for k in ("start","end","command","controller","limit")),

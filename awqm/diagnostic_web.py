@@ -10,7 +10,7 @@ from email.message import Message
 from http import HTTPStatus
 from io import BytesIO
 from types import SimpleNamespace
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs,quote
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier,ReauthenticationDenied
@@ -32,12 +32,13 @@ from .operations import OperationConflict,OperationRejected
 from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
-from .http_bounds import BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
+from .http_bounds import AWQMHTTPServer,BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
 from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
 from .ap_alias_backup import decode_alias_backup, encode_alias_backup
 from . import ap_pin_backup
 from . import hang_web, ap_stability_api
+from .hang_roles import MM, UNKNOWN, UNTRUSTED
 from .service_config import load_hang_policy, set_hang_pilot
 
 STATIC = Path(__file__).with_name("static")
@@ -85,7 +86,7 @@ class CoordinatedVerifier:
             finally:self.gate.lock.release()
         finally:w.lock.release()
 
-class RestrictedTLS(ThreadingHTTPServer):
+class RestrictedTLS(AWQMHTTPServer):
     daemon_threads=False
     block_on_close=True
     request_queue_size=32
@@ -143,6 +144,13 @@ class RestrictedTLS(ThreadingHTTPServer):
             finally:self.capacity.release()
 
 def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,wlc_site_names=None,wlc_site_error=False,wlc_note_proofs=None,command_timeline=None,ap_flap_timeline=None,service_config=None):
+    def excluded_managers():
+        # Existing role evidence is local. Never ask a worker to run a probe on a read.
+        from .hang_roles import MM
+        return {t.id for t in service_targets or ()
+                if (gate := getattr((workers or {}).get(t.id), "role_gate", None)) is not None
+                and gate.status(t.id, t.ip).get("role") == MM}
+
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     _v15_lock = threading.RLock()
@@ -318,6 +326,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(*ap_stability_api.route(
                         view.store.stability, path, None, admin=s.role=="admin", actor=s.username, now=int(view.clock()),
                         audit=lambda event:audit.record(s.username,event), rf_view=view,
+                        rf_context={"excluded_managers":excluded_managers, "display_groups": display_groups or {},
+                                    "display_group_error": bool(display_group_error),
+                                    "registered_controllers":tuple(t.id for t in service_targets) if service_targets else None},
                         controllers=tuple(t.id for t in service_targets or ())))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):
@@ -486,6 +497,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             roles.append(hang_web.node_status(service_config.root, target.id, target.ip, gate, policy))
                     self._json(200, {"enabled": policy.enabled, "mode": "shadow", "path": "PATH_C_PASSIVE_ONLY", "roles": roles})
                 elif path.path in READ_PATHS:
+                    if path.path in ("/api/incidents/cases", "/api/incidents/targets") and (
+                            not expected or s.role not in ("operator", "admin")):
+                        self._json(403, {"error":"access_denied"}); return
                     def ap_note_ref(physical):
                         return interests.ap_note_id(s.username, physical) if interests else None
                     def overview(active_view, filters):
@@ -507,8 +521,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                 planned_st = getattr(w, "planned_maintenance_status", None)
                                 cpu_display = getattr(w, "cpu_display_snapshot", None)
                                 peak, routine_cpu = cpu_display() if callable(cpu_display) else (None, None)
+                                command_sources = getattr(w, "collection_sources", ())
+                                if not isinstance(command_sources, tuple):
+                                    command_sources = ()
+                                cpu_period = next((item.get("period_seconds") for item in command_sources
+                                                   if item.get("command") == "show cpuload"), None)
                                 svc_status.append({
                                     "id": target.id,
+                                    "device_role": "mm" if pipe.get("blocked") == MM else "wlc",
+                                    "collection_role": ("unknown" if pipe.get("blocked") in (MM, UNKNOWN, UNTRUSTED)
+                                                        else None),
+                                    "sources": command_sources,
+                                    "cpu_interval_seconds": int(cpu_period) if cpu_period else None,
                                     "collection_success": rate() if callable(rate) else None,
                                     "collection_timeline": timeline() if callable(timeline) else None,
                                     "collection_schedule_summary": sched_sum() if callable(sched_sum) else None,
@@ -532,6 +556,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
                                          ap_note_ref=ap_note_ref)
+                        if getattr(active_view, "observation_scope", None) is not None:
+                            return result
                         if expected and s.role in ("operator", "admin"):
                             result.update(ap_stability_api.overview(active_view, filters, admin=s.role=="admin"))
                         if service_config is not None and s.role in ("operator", "admin"):
@@ -544,6 +570,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             outputs.append({"id": target.id, "schedule": plan() if callable(plan) else None})
                         return {"source": "service", "controllers": outputs}
                     rf_ctx = {
+                        "excluded_managers": excluded_managers,
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
@@ -572,12 +599,21 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             return None  # Keep ordinary AP name search available.
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview,
+                                              incident_context={
+                                                  "root": service_config.root if service_config else view.store.root.parent,
+                                                  "admin": s.role == "admin", "owner": True,
+                                                  "registered": tuple(surge_targets),
+                                                  "aliases": private_ap_alias_search if interests else None,
+                                                  "owners": {t.ip:t.id for t in (
+                                                      service_config.targets if service_config else service_targets or ()
+                                                  ) if getattr(t, "ip", None)}
+                                              } if path.path in ("/api/incidents/cases","/api/incidents/targets") else None,
                                               source="service", role=s.role, desktop_cache=None, wlc_note_ids=wlc_note_ids, ap_note_ref=ap_note_ref,
                                               service_ap_alias_search=private_ap_alias_search if
                                               path.path=="/api/observations/aps" and expected and interests is not None
                                               and s.role in ("operator","admin") else None,
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                                              rf_context=rf_ctx,
                                               command_periods=command_periods,
                                               ap_client_surge=ap_client_surge if path.path in (
                                                   "/api/observations/aps", "/api/observations/ap",
@@ -616,6 +652,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                     "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html",
                                     "/api/rf/export.xlsx","/api/rf/export.html","/api/rf/export.csv"):
                     rf_ctx = {
+                        "excluded_managers": excluded_managers,
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
@@ -623,7 +660,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     event,target,render=prepare_export(
                         self.path,s.role,view,self._query,
                         host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                        rf_context=rf_ctx if path.path.startswith("/api/rf/") else None,
+                        rf_context=rf_ctx,
                     )
                     audit.record(s.username,event,target)
                     self._attachment(render())
@@ -634,9 +671,17 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,preset_snapshot(view,q["preset"],q["id"],view.clock()))
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
-                elif self.path=="/api/interests":
+                elif path.path=="/api/interests":
+                    from .operations_queries import scoped_interests
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
-                    result=interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    def read_interests():
+                        return interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    result = scoped_interests(path, view, {
+                        "excluded_managers": excluded_managers,
+                        "display_groups": display_groups or {},
+                        "display_group_error": bool(display_group_error),
+                        "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                    }, read_interests)
                     audit.record(s.username,"interest_list","self")
                     self._json(200,result)
                 elif path.path=="/api/association-history":
@@ -687,12 +732,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     svc = _v15()
                     q = {k: v[-1] for k, v in parse_qs(path.query, keep_blank_values=True).items() if v}
                     route = path.path
-                    if route == "/api/v15/hourly-rf":
-                        self._json(200, svc.query_hourly_rf(q))
-                    elif route == "/api/v15/area-heatmap":
-                        self._json(200, svc.query_area_heatmap(q))
-                    elif route == "/api/v15/ap-heatmap":
-                        self._json(200, svc.query_ap_heatmap(q))
+                    if route in svc.RF_ROUTES:
+                        rf_ctx = {
+                            "excluded_managers": excluded_managers,
+                            "display_groups": display_groups or {},
+                            "display_group_error": bool(display_group_error),
+                            "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                        }
+                        if route.startswith("/api/v15/comparison/export."):
+                            audit.record(s.username, "comparison_export")
+                            self._attachment(svc.read_rf(path, view, rf_ctx))
+                        else:
+                            self._json(200, svc.read_rf(path, view, rf_ctx))
                     elif route == "/api/v15/rf-policy":
                         self._json(200, {"ok": True, "policy": svc.rf_policy().to_dict()})
                     elif route == "/api/v15/collection-policy":
@@ -703,14 +754,6 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         self._json(200, {"ok": True, "assignments": svc.area_store.list_assignments()})
                     elif route == "/api/v15/areas/export.csv":
                         self._attachment(("text/csv; charset=utf-8", "awqm-ap-areas.csv", svc.area_store.export_csv().encode("utf-8")))
-                    elif route == "/api/v15/comparison":
-                        self._json(200, svc.query_comparison(q))
-                    elif route == "/api/v15/comparison/export.xlsx":
-                        audit.record(s.username, "comparison_export")
-                        self._attachment(svc.export_comparison(q, fmt="xlsx"))
-                    elif route == "/api/v15/comparison/export.html":
-                        audit.record(s.username, "comparison_export")
-                        self._attachment(svc.export_comparison(q, fmt="html"))
                     elif route == "/api/v15/collection-schedule":
                         wid = q.get("id")
                         ctrls = []
@@ -748,7 +791,20 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             "queue": svc.hang_investigations.queue_stats(),
                         })
                     elif route == "/api/v15/common-cause":
-                        self._json(200, svc.query_common_causes(store=getattr(view, "store", None), params=q))
+                        from .incident_workspace import common_causes
+                        if not expected:
+                            self._json(403, {"error":"access_denied"}); return
+                        self._json(200, common_causes(path, view, {
+                            "root": service_config.root if service_config else view.store.root.parent,
+                            "admin": s.role == "admin", "owner": True,
+                            "owners": {t.ip:t.id for t in (
+                                service_config.targets if service_config else service_targets or ()
+                            ) if getattr(t, "ip", None)},
+                        }, {
+                            "excluded_managers": excluded_managers, "display_groups": display_groups or {},
+                            "display_group_error": bool(display_group_error),
+                            "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                        }, svc.area_store.build_batch_resolver()))
                     elif route == "/api/v15/control/status":
                         self._json(200, svc.control_status())
                     else:
@@ -776,6 +832,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if not hmac.compare_digest(d["csrf"],s.csrf):
                         self._json(403,{"error":"invalid_request"});return
                     rf_ctx = {
+                        "excluded_managers": excluded_managers,
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
@@ -783,7 +840,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     event,target,render=prepare_export(
                         d["source"],s.role,view,self._query,
                         host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                        rf_context=rf_ctx if d["source"].startswith("/api/rf/") else None,
+                        rf_context=rf_ctx,
                     )
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)

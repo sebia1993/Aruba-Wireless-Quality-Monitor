@@ -1,6 +1,8 @@
 """Service-owned loopback delegation for explicitly mapped local Windows operators."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from .http_bounds import NumericLoopbackBind
 from threading import Thread
 from urllib.parse import urlsplit
 import hmac
@@ -125,7 +127,7 @@ def dispatch(cfg, view, workers, audit, principal, method, target, data, stop):
     return 404, {"error":"local_route_unknown"}
 
 
-class _LoopbackServer(HTTPServer):
+class _LoopbackServer(NumericLoopbackBind, HTTPServer):
     allow_reuse_address = False
 
     def handle_error(self, request, client_address):

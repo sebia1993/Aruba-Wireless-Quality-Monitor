@@ -11,6 +11,7 @@ Verifies:
 - Zero horizontal overflow at 1366x768 (100%) and 911x512 (150%) in dark & light themes
 - Zero JS page errors and zero SSH executions
 """
+from tools.ui3_routes import open_ap_mode
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from ipaddress import IPv4Network
@@ -319,12 +320,15 @@ def _verify_desktop(pw):
             # Overview: 3 nav buttons, 5 KPI cards, 2 RF cluster cards + 3 unconfirmed WLCs
             expect(p.locator("#nav button")).to_have_count(3)
             expect(p.locator("#content .ui-kpi")).to_have_count(5)
-            expect(p.locator(".operator-summary")).to_be_visible()
-            expect(p.locator(".operator-summary-signals")).to_contain_text("동시 관측 WLC")
-            assert p.locator("#content > [data-overview-region=summary] > .operator-summary + .ui-kpis").count() == 1
+            expect(p.locator(".operator-summary")).to_have_count(0)
+            expect(p.locator(".wlc-cluster-panel .wlc-coverage")).to_contain_text("관측")
+            expect(p.locator(".wlc-coverage")).to_contain_text("마지막 게시")
+            expect(p.locator(".wlc-coverage")).to_contain_text("점검 제외")
+            expect(p.locator("#content > [data-overview-region=summary] > .ui-kpis")).to_have_count(1)
             p.locator("#operator-overview-history > summary").click()
             expect(p.locator(".operator-hourly-strip button")).to_have_count(24)
             assert p.locator(".operator-hourly-strip [data-tone=unknown]").count() == 24
+            p.locator("#rf-tab-weekly").click()
             expect(p.locator("#overview-rf-cluster-section")).to_be_visible()
             _assert_no_overflow(p, "desktop-overview-1366")
 
@@ -352,7 +356,7 @@ def _verify_desktop(pw):
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_have_attribute("data-pinned", "true")
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_b}"]')).to_have_attribute("data-pinned", "false")
             # Refresh NOC: pinned Group A stays pinned (first card)
-            p.locator("#refresh").evaluate("b => b.click()")
+            p.evaluate("window.awqmRefreshOverview()")
             expect(p.locator("#content")).to_have_attribute("aria-busy", "false")
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_have_attribute("data-pinned", "true")
             assert p.locator(".rf-overview-panel .rf-cluster-card").first.get_attribute("data-rf-group") == gid_a
@@ -361,8 +365,8 @@ def _verify_desktop(pw):
 
             # UI-009 consolidated observations hub exposes 3 AP/Radio/SSID tabs; RF cluster opens via workspace action.
             p.locator("#nav [data-view=observations]").click()
-            expect(p.locator('#obs-hub [role="tab"]')).to_have_text(["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
-            p.locator("#obs-tab-radios").click()
+            expect(p.locator('#obs-hub .ap-mode-actions [data-ap-subview]')).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
+            open_ap_mode(p, "radios")
             expect(p.locator("#rf-cluster-panel")).to_have_count(0)
             p.get_by_role("button", name="RF 클러스터 분석 탭 열기", exact=True).click()
             expect(p.locator("#rf-cluster-panel")).to_be_visible()
@@ -470,7 +474,7 @@ def _verify_desktop(pw):
 
             # Revisit the RF cluster panel after switching to observations and preserve state
             p.locator("#nav [data-view=observations]").click()
-            p.locator("#obs-tab-radios").click()
+            open_ap_mode(p, "radios")
             p.get_by_role("button", name="RF 클러스터 분석 탭 열기", exact=True).click()
             expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
             expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
@@ -612,7 +616,7 @@ def _verify_service_https(pw):
                     panel = p.locator("#rf-cluster-panel")
                     expect(panel).to_have_attribute("data-rf-loading", "true")
                     panel.evaluate("n => { n.dataset.syntheticPending = 'kept'; }")
-                    p.locator("#refresh").click()
+                    p.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
                     expect(panel).to_have_attribute("data-synthetic-pending", "kept")
                     assert len(held) == 1
                 finally:

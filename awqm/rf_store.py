@@ -469,6 +469,32 @@ class RFStore:
             disc = self._discovery_states_map(db)
             return details, disc, slot_map
 
+    def membership_windows(self, group, slots, now):
+        """Confirmed membership in the registered generation, never a recycled slot."""
+        from .cluster import MEMBERSHIP_MAX_AGE
+        if not self._exists():
+            return ()
+        with self._read_db() as db:
+            if not self._available(db):
+                return ()
+            current = (dict(db.execute("SELECT generation, slot FROM rf_generations_v1"))
+                       if self._has_table(db, "rf_generations_v1") else {})
+            active_slots = set(current.values())
+            retired = ({row[0] for row in db.execute("SELECT generation FROM rf_retired_generations_v1")}
+                       if self._has_table(db, "rf_retired_generations_v1") else set())
+            for gen, slot in self._controller_slot_map(db).items():
+                if slot not in active_slots and gen not in retired:
+                    current[gen] = slot
+            active = db.execute("""
+                SELECT m.controller,m.start_at,COALESCE(m.end_at, g.last_at+?+1)
+                FROM rf_membership_v1 m JOIN rf_group_v1 g ON g.id=m.group_id
+                WHERE m.group_id=? AND m.start_at<=? ORDER BY m.start_at DESC LIMIT 4097
+            """, (MEMBERSHIP_MAX_AGE, group, now)).fetchall()
+            if len(active) > 4096:
+                return ()
+            return tuple((current.get(gen, gen), lo, min(hi, now+1))
+                         for gen, lo, hi in active if current.get(gen, gen) in slots)
+
     def slot_generations(self, group, slot, start, end):
         """Resolve a display slot to controller generations belonging to group in [start, end)."""
         if not self._exists():
@@ -1073,7 +1099,7 @@ class RFStore:
             )
 
     def radio_detail(self, *, group, allowed_groups, radio, band, start, end,
-                     threshold=75, pairing_seconds=30, freshness_seconds=120):
+                     threshold=75, pairing_seconds=30, freshness_seconds=120, allowed_slots=None):
         """Return single-group physical Radio detail, dual-metric series, gaps, and transitions."""
         if group not in allowed_groups or not self._exists():
             raise ValueError("RF group unavailable")
@@ -1091,6 +1117,12 @@ class RFStore:
                 """, (group, radio)).fetchone()
             rollups = Rollups(RawHistory(db, initialize=False), initialize=False)
             rows = rollups.read_radio_samples(group=group, band=band, radio=radio, start=start, end=end)
+            if allowed_slots is not None:
+                rows = [r for r in rows if slot_map.get(r.controller, r.controller) in allowed_slots]
+                if not rows:
+                    raise LookupError("RF radio unavailable in selected scope")
+                if cat_row and slot_map.get(cat_row[3], cat_row[3]) not in allowed_slots:
+                    cat_row = None
             if cat_row is None and not rows:
                 in_group = db.execute(
                     "SELECT 1 FROM rf_raw_v1 WHERE radio=? AND group_id=? LIMIT 1", (radio, group)

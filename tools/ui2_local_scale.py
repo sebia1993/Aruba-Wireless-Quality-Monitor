@@ -6,12 +6,15 @@ and both the desktop HTTP server and UI are the checked-out product's defaults.
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+import base64
+import hashlib
 import secrets
 import tempfile
 from threading import Thread
 import time
 from urllib.parse import urlsplit
 
+from tools.command_browser import open_command_browser
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.desktop_web import desktop_server
@@ -67,6 +70,12 @@ def local_server(root, *, extended=False):
         clock = Clock()
         shell = ShellSession(Transport(wire), clock.now, clock.sleep)
         shell.open()
+        # The synthetic transport replaces open_session, including its TOFU pin.
+        digest = hashlib.sha256(("synthetic-" + profile.id).encode()).digest()
+        shell.host_key_fingerprint = "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+        with profiles._database() as db:
+            db.execute("INSERT OR IGNORE INTO ssh_host_keys(host, port, fingerprint) VALUES (?,22,?)",
+                       (profile.host, shell.host_key_fingerprint))
         return shell
     devices = DeviceWeb(profiles=profiles)
     devices.monitor._factory = connect
@@ -96,7 +105,7 @@ def collected(devices):
 def wait_for_desktop_collection(devices, started, *, first_limit):
     """Assert each source by its own phase-relative fixture deadline."""
     offsets = {"show ap association": 1, "show ap bss-table": 2}
-    observed = set()
+    observed = {}
     complete = {}
     while len(complete) < 4:
         elapsed = time.monotonic() - started
@@ -108,9 +117,18 @@ def wait_for_desktop_collection(devices, started, *, first_limit):
                     continue
                 limit = first_limit + offsets.get(command,0) * devices.interval
                 if elapsed >= limit:
-                    raise RuntimeError(f"{slot} fixture {command} did not report {count} rows within {limit}s")
+                    # Preserve the original deadline. Report fixture counters
+                    # only, never the raw output or endpoint credentials.
+                    state = devices.monitor.state(slot)
+                    active = state.get("current_command")
+                    prior = {cmd: seen for (owner, cmd), seen in observed.items() if owner == slot}
+                    raise RuntimeError(
+                        f"{slot} fixture {command} did not report {count} rows within {limit}s; "
+                        f"elapsed={elapsed:.3f}, state={state.get('status')}, "
+                        f"active={active if active in ROWS else bool(active)}, "
+                        f"observed={sources.get(command)}, first_seen_seconds={prior}")
                 if sources.get(command) == ["parsed", count]:
-                    observed.add(key)
+                    observed[key] = round(elapsed, 3)
             if all((slot, cmd) in observed for cmd in ROWS):
                 complete.setdefault(slot, elapsed)
         if len(complete) < 4:
@@ -145,6 +163,7 @@ def measure_view(browser, base, token, dimensions, zoom, unified, distribution):
         page.goto(base + ("/" if unified else "/devices") + "#settings=" + token)
         nav = "#nav" if unified else "#device-nav"
         page.locator(nav + " [data-view=observations]").click()
+        open_command_browser(page)
         page.locator("#table").select_option("Radio")
         rows = page.locator("#readings tbody tr")
         expect(rows).to_have_count(100, timeout=20000)

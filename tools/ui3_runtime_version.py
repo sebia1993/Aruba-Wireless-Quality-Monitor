@@ -1,6 +1,7 @@
 """Synthetic Chromium check of existing theme persistence and the runtime version."""
 import argparse
 from pathlib import Path
+from tools.ui3_routes import open_display_options
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
@@ -20,9 +21,8 @@ def exercise(page, verify_version):
         expect(page.locator("#awqm-runtime-version")).to_be_visible()
         expect(page.locator("#awqm-settings-version")).to_be_hidden()
     page.locator("#nav [data-view=settings]").click()
-    page.locator("[data-settings-tab=display]").click()
-    settings = page.locator("#content .display-options")
-    chooser = settings.get_by_label("화면 테마", exact=True)
+    settings = open_display_options(page)
+    chooser = settings.locator("#v15-display-theme")
     expect(chooser).to_have_value("dark")
     if verify_version:
         expect(page.locator("#awqm-settings-version")).to_have_text("현재 AWQM 버전: v" + __version__)

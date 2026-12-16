@@ -186,6 +186,15 @@ def _format_metric_block(m, slot_map):
     }
 
 
+def _group_permitted(scope, group):
+    if scope is None:
+        return True
+    # A group aggregate with an unknown/forbidden member cannot be narrowed after aggregation.
+    members = set(group["member_slots"])
+    return (bool(members & scope.slots) and members <= set(scope.primary)
+            and (not scope.observed or scope.observed == group["group"]))
+
+
 def list_rf_groups(view, *, display_groups=None, display_group_error=False,
                    controller_status=(), registered_controllers=None, band="5GHz", window=86400,
                    current_enabled=None):
@@ -207,6 +216,10 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
         )
     ))
     reg_set = set(reg_list)
+    selection = getattr(view, "observation_scope", None)
+    if selection:
+        details = [g for g in details if _group_permitted(selection, g)
+                   and set(g["member_slots"]) <= selection.slots]
     confirmed_slots = set()
     for g in details:
         confirmed_slots.update(g["member_slots"])
@@ -397,7 +410,9 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         raise ValueError("invalid RF export scope")
     if export_scope == "all":
         top_int = RF_EXPORT_ROW_CAP+1
-        controller = channel = location = ""
+        if getattr(view, "observation_scope", None) is None:
+            controller = ""
+        channel = location = ""
     order_str = order or "max"
     if order_str not in ALLOWED_ORDER:
         raise ValueError("invalid RF sort order")
@@ -430,7 +445,8 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
     rf = RFStore(view.store)
     details = rf.group_details()
     ginfo = next((g for g in details if g["group"] == gid), None)
-    if ginfo is None:
+    selection = getattr(view, "observation_scope", None)
+    if ginfo is None or not _group_permitted(selection, ginfo):
         raise ValueError("RF group unavailable")
 
     ctrl_gens = None
@@ -450,6 +466,13 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         ctrl_gens = matched_gens
         ctrl_filter_slot = controller
 
+    if selection:
+        mapping = rf.controller_slots()
+        ctrl_gens = tuple(gen for gen in ginfo["member_generations"]
+                          if mapping.get(gen, gen) in selection.slots and (not controller or mapping.get(gen, gen) == controller))
+        if not ctrl_gens:
+            raise ValueError("RF member unavailable")
+        ginfo = {**ginfo, "member_slots": [s for s in ginfo["member_slots"] if s in selection.slots]}
     expected_members = len(ginfo["member_slots"])
     max_step = 300 if (e_int - s_int) <= 3600 else 86400
     raw_ranked = rf.rank(
@@ -461,6 +484,8 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
 
     slot_map = rf.controller_slots()
     catalog = rf.radio_catalog(gid)
+    if selection:
+        catalog = {rid: item for rid, item in catalog.items() if item["last_slot"] in selection.slots}
     disc = rf.discovery_states()
     now = int(view.clock())
     # Interference provides exact retained raw mean/max. p95 has no supplemental rollup;
@@ -502,7 +527,8 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
             })
         return out
 
-    obs_slots = sorted({slot_map.get(c, c) for c in raw_ranked.get("controllers_observed") or ()})
+    obs_slots = sorted({slot_map.get(c, c) for c in raw_ranked.get("controllers_observed") or ()
+                        if selection is None or c in ctrl_gens})
     member_set = set(ginfo["member_slots"])
     observed_in_group = len(set(obs_slots) & member_set) if member_set else len(obs_slots)
     now = int(view.clock())
@@ -526,6 +552,8 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         )["channels"]
     except (ValueError,sqlite3.OperationalError,OSError):
         current_channels=[]
+    if selection and ctrl_filter_slot:
+        current_channels = []  # The group-wide live channel distribution is not a per-WLC metric.
     if raw_ranked.get("boundary_reason"):
         withhold_reasons.append(raw_ranked["boundary_reason"])
 
@@ -620,15 +648,19 @@ def query_rf_radio_detail(view, *, group, radio_token, band="5GHz", preset="24h"
     rf = RFStore(view.store)
     details = rf.group_details()
     ginfo = next((g for g in details if g["group"] == gid), None)
-    if ginfo is None:
+    selection = getattr(view, "observation_scope", None)
+    if ginfo is None or not _group_permitted(selection, ginfo):
         raise ValueError("RF group unavailable")
 
     rid = _resolve_group_radio(view, rf, gid, radio_token)
     detail = rf.radio_detail(
-        group=gid, allowed_groups={gid}, radio=rid, band=band, start=s_int, end=e_int, threshold=thresh_val
+        group=gid, allowed_groups={gid}, radio=rid, band=band, start=s_int, end=e_int, threshold=thresh_val,
+        allowed_slots=selection.slots if selection else None
     )
     slot_map = rf.controller_slots()
     catalog = rf.radio_catalog(gid)
+    if selection:
+        catalog = {rid: item for rid, item in catalog.items() if item["last_slot"] in selection.slots}
     labels = _radio_display_labels(view, catalog, [rid], band)
     dname = _match_display_group(ginfo["member_slots"], display_groups, display_group_error, registered_controllers)
     summary_raw = detail["summary"]

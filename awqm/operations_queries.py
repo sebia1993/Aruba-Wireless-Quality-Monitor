@@ -3,9 +3,11 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
+from .observation_scope import bind_scope, resolve_scope, scoped_cache
 from .manual_investigation import run_manual_investigation
 from .observations_view import (
     ap_detail,
+    down_inventory,
     ap_capacity_candidates,
     area_client_trend,
     ap_as_of,
@@ -41,7 +43,7 @@ READ_PATHS = frozenset({
     "/api/publication", "/api/operations/command-periods", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
-    "/api/incidents/manual-investigation",
+    "/api/incidents/manual-investigation", "/api/incidents/cases", "/api/incidents/targets",
     "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
     "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
     "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly",
@@ -54,6 +56,32 @@ def query_fields(path, required, optional=()):
     if not set(required) <= query.keys() <= allowed or any(len(values) != 1 for values in query.values()):
         raise ValueError("Unexpected query fields")
     return {key: values[0] for key, values in query.items()}
+
+
+def scoped_interests(path, view, context, read_account):
+    """Preserve the account list for management, restrict scoped views to confirmed owners."""
+    if not path.query:
+        return read_account()
+    fields = query_fields(path, ("service_scope",), ("cluster_group", "controller", "rf_group", "scope_only"))
+    only = fields.pop("scope_only", None)
+    if only not in (None, "1"):
+        raise ValueError("invalid scope request")
+    scope = resolve_scope(view, fields, context)
+    result = {"observation_scope": scope.public()}
+    if only:
+        return result
+    if scope.problem:
+        return {**result, "rows": [], "total": 0}
+    data = read_account()
+    radios = {row["id"] for row in data["rows"] if row["kind"] == "radios"}
+    with view.lock:
+        owners = {row["id"]: row["controller"] for row in view.rows if row["id"] in radios}
+    rows = []
+    for row in data["rows"]:
+        slot = row.get("controller") if row["kind"] == "aps" else owners.get(row["id"])
+        if slot in scope.slots:
+            rows.append({**row, "controller": slot})
+    return {**result, "rows": rows, "total": len(rows), "limit": data["limit"]}
 
 
 def previous_rf_query(path):
@@ -184,7 +212,35 @@ def wlc_pin_identity_payload(note_ids):
     return {"kind":"wlc-pins","bindings":rows}
 
 
-def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
+def read_query(path, view, record, **options):
+    if (path.path in ("/api/incidents/cases", "/api/incidents/targets")
+            and options.get("role", "operator") not in ("operator", "admin")):
+        return 403, {"error": "access_denied"}
+    path, view, scope = bind_scope(path, view, options.get("rf_context"))
+    if scope is not None:
+        if scope.problem:
+            return 200, {"available": False, "reason": scope.problem, "observation_scope": scope.public(),
+                         "rows": [], "total": 0, "page": 1, "size": 50, "registered_controllers": []}
+        cache = options.get("desktop_cache")
+        if cache is not None:
+            options["desktop_cache"] = scoped_cache(cache() if callable(cache) else cache, scope.slots)
+        options["ap_loss_service_slots"] = tuple(s for s in options.get("ap_loss_service_slots", ()) if s in scope.slots)
+        ctx = options.get("rf_context")
+        options["rf_context"] = {**(ctx() if callable(ctx) else ctx or {}),
+                                 "registered_controllers": view.registered_controllers}
+    status, data = _read_query(path, view, record, **options)
+    if scope is not None and status == 200:
+        data = {**data, "observation_scope": scope.public()}
+        if hasattr(view, "history_basis"):
+            data["observation_scope"]["history_basis"] = data.get("history_basis", view.history_basis)
+        if path.path == "/api/operations/overview":
+            data["service_ap_monitoring"].update(cluster_groups=list(scope.groups), selected_group=scope.configured or None)
+        if "rf_groups" in data:
+            data["rf_groups"] = [g for g in data["rf_groups"] if set(g["slots"]) <= set(scope.primary)]
+    return status, data
+
+
+def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None, incident_context=None,
                source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, ap_locations=None, ap_location_search=None, service_ap_alias_search=None, wlc_note_ids=None, ap_note_ref=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
@@ -232,8 +288,15 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
                     row["operator_note_id"] = token
         return 200, data
     if route == "/api/observations/aps":
-        q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent", "pins", "area_chips", "chip", "model_chips", "model", "observed_order"))
+        q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "down", "sort", "maintenance",
+                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order"))
+        if "down" in q:
+            if set(q) - {"q", "controller", "page", "size", "down"}:
+                raise ValueError("invalid Down inventory filter")
+            cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+            return 200, down_inventory(
+                cache, source=source, controller=q.get("controller", ""), query=q.get("q", ""),
+                page=int(q.get("page", 1)), size=int(q.get("size", 50)), mode=q["down"])
         if "recent" in q:
             tokens = q["recent"].split(",") if len(q["recent"]) <= 164 else []
             if set(q)-{"recent", "controller"} or not 1 <= len(tokens) <= 5 or len(set(tokens)) != len(tokens):
@@ -242,6 +305,8 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             cache = desktop_cache() if callable(desktop_cache) else desktop_cache
             return 200, {"rows": recent_ap_labels(
                 view, tokens, source=source, controller=q.get("controller", ""), desktop_cache=cache)}
+        if q.get("pins_only", "1") != "1" or ("pins_only" in q and q.get("quick") == "long_down"):
+            raise ValueError("invalid AP interest filter")
         if q.get("areas", "1") != "1" or q.get("area_chips", "1") != "1":
             raise ValueError("invalid area grouping mode")
         if q.get("model_chips", "1") != "1":
@@ -260,7 +325,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache, interests=interests, quick=q.get("quick",""), sort=q.get("sort",""),
             maintenance=q.get("maintenance",""),
             pins=tuple(q["pins"].split(",")) if "pins" in q else (),
-            operator_summary="sort" in q, areas="areas" in q, area=q.get("area",""),
+            pins_only="pins_only" in q, operator_summary="sort" in q, areas="areas" in q, area=q.get("area",""),
             area_chips="area_chips" in q, chip=q.get("chip", ""),
             model_chips="model_chips" in q, model=q.get("model", ""),
             channel=int(q["channel"]) if "channel" in q else None,
@@ -392,6 +457,25 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         record("history", ident)
         return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"),
                                  controller=q.get("controller", ""))
+    if route in ("/api/incidents/targets", "/api/incidents/cases"):
+        from .incident_workspace import target_page, cases
+        if role not in ("operator", "admin"):
+            return 403, {"error":"access_denied"}
+        context = incident_context or {}
+        if route == "/api/incidents/targets":
+            q = query_fields(path, {"kind", "page"}, ("size", "q", "wanted", "controller"))
+            return 200, target_page(view, kind=q["kind"], query=q.get("q",""), page=int(q["page"]),
+                                    size=int(q.get("size", 50)), wanted=q.get("wanted",""),
+                                    controller=q.get("controller",""), aliases=context.get("aliases"),
+                                    registered=context.get("registered", ()))
+        q = query_fields(path, {"section", "start", "end", "page"},
+                         ("size", "kind", "q", "controller", "notes", "focus"))
+        if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
+            raise ValueError("invalid incident filters")
+        return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
+                          kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
+                          page=int(q["page"]), size=int(q.get("size", 25)),
+                          notes="notes" in q, focus="focus" in q)
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":
@@ -452,12 +536,14 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         epoch = getattr(view, "operator_daily_peak_epoch", None)
         now = int(view.clock())
         business = "biz_hours" in q
+        windows = getattr(view, "history_windows", None)
+        historical_subset = windows is not None and view.history_basis != "recorded_controller"
         if "client_peak_days" in q:
             if q["client_peak_days"]!="30" or "start" in q or "client_focus_at" in q:
                 raise ValueError("invalid client peak comparison")
             clients=getattr(view,"operator_daily_clients",None)
             comparison=(clients.compare_window(now,slots,business_hours=business)
-                        if clients is not None and not (band or excluded) else None)
+                        if clients is not None and not (band or excluded or historical_subset) else None)
             if epoch!=getattr(view,"operator_daily_peak_epoch",None):
                 comparison=None
             return 200,{"client_peak_comparison":comparison}
@@ -467,14 +553,14 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
                 raise ValueError("invalid client peak focus")
             clients = getattr(view, "operator_daily_clients", None)
             focus = (clients.focus(now, slots, int(raw), business_hours=business)
-                     if clients is not None and not (band or excluded) else None)
+                     if clients is not None and not (band or excluded or historical_subset) else None)
             if epoch != getattr(view, "operator_daily_peak_epoch", None):
                 focus = None
             return 200, {"client_focus":focus}
         result = view.operator_hourly_rf.read(
             now, controllers=slots, band=band, excluded=excluded, business_hours=business,
             start=int(q["start"]) if "start" in q else None,
-            page=int(q.get("page", "1")), size=int(q.get("size", "50")), include_anchor="start" not in q)
+            page=int(q.get("page", "1")), size=int(q.get("size", "50")), include_anchor="start" not in q, windows=windows)
         if "start" not in q:
             peak = result.get("peak_utilization")
             candidate = peak.pop("_focus_candidate", None) if isinstance(peak, dict) else None
@@ -493,7 +579,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
                                     and row.get("observed_at", -1)>=peak["at"] for row in view.rows)):
                         peak["focus"] = {"radio":anchor,"controller":slot,"at":peak["at"]}
             clients = getattr(view, "operator_daily_clients", None)
-            unsupported = bool(band or excluded)
+            unsupported = bool(band or excluded or historical_subset)
             result["peak_clients"] = (
                 clients.read(now, slots, business_hours=business) if clients is not None and not unsupported else None
             )

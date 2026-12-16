@@ -73,7 +73,7 @@ def validate(page, sizes):
         layout:groups.map((el,i) => {
           const nodes=[...el.querySelectorAll('.controller-card')];
           return {type:el.dataset.type, size:nodes.length, height:rects[i].height, width:rects[i].width,
-                  role:nodes[0].querySelector('.wlc-role').textContent,
+                  roles:nodes.map(n=>n.querySelector('.wlc-role').textContent),
                   columns:nodes.filter(n=>n.offsetTop===nodes[0].offsetTop).length};
         })
       };
@@ -83,9 +83,9 @@ def validate(page, sizes):
     assert len(standard) <= 1, result
     for group in result["layout"]:
         if group["type"] == "cluster":
-            assert group["role"] == "Leader" and group["columns"] == 2, result
+            assert group["roles"] == ["Member"]*(group["size"]-1) + ["Leader"] and group["columns"] == 2, result
         if group["type"] == "ha":
-            assert group["role"] == "Active" and group["columns"] == 1, result
+            assert group["roles"] == ["Standby", "Active"] and group["columns"] == 1, result
     if 4 in sizes and 2 in sizes:
         widths = {g["type"]: g["width"] for g in result["layout"]}
         assert abs(widths["cluster"] - 2 * widths["ha"] - 12) < 1, result
@@ -94,6 +94,43 @@ def validate(page, sizes):
     expect(page.locator("#evidence")).to_contain_text("논리 멤버십")
     if sizes[0] == 4:
         expect(page.locator("#evidence tbody tr")).to_have_count(3)
+
+
+def verify_refresh(page):
+    """Keep focus and order, but update the action bound to the live status bar."""
+    data = fixture((4, 2))
+    source = {"label": "CPU", "command": "show cpuload", "status": "not_run",
+              "display_state": "scheduled", "next_due_at": 1800000000}
+    data["controllers"][4].update(sources=[source], command_summary={"active": 1, "ok": 0, "scheduled": 1})
+    page.evaluate("""data => {
+        const ui = window.AwqmUnified;
+        document.getElementById("content").replaceChildren(ui.controllers(data, () => {}));
+    }""", data)
+    target = page.locator('[data-controller="WLC-05"] .cmd-status-bar')
+    expect(target).to_have_attribute("data-tone", "idle")
+    target.focus()
+    data["controllers"][0]["membership"]["role"] = "leader"
+    data["controllers"][3]["membership"]["role"] = "member"
+    source.update(status="permission_denied", display_state="failed", attempted_in_run=True)
+    data["controllers"][4]["command_summary"] = {"active": 2, "ok": 1, "failed": 1}
+    page.evaluate("""data => {
+        const draft = document.createElement("div");
+        draft.append(window.AwqmUnified.controllers(data, () => {}));
+        window.AwqmDiagnosticDom.patchChildren(document.getElementById("content"), draft);
+    }""", data)
+    expect(target).to_be_focused()
+    expect(target).to_have_attribute("data-tone", "issue")
+    fill = target.locator(".cmd-status-fill")
+    assert fill.evaluate("el => el.style.width") == "50%", "Live WLC progress did not refresh under CSP"
+    order = page.locator(".controller-card").evaluate_all("cards => cards.map(c => c.dataset.controller)")
+    assert order == [item["id"] for item in data["controllers"]], order
+    expect(page.locator('[data-controller="WLC-01"] .wlc-role')).to_have_text("Leader")
+    page.keyboard.press("Enter")
+    dialog = page.locator("#awqm-cmd-diag-modal")
+    expect(dialog).to_contain_text("권한 부족")
+    expect(dialog).to_contain_text("수집 실패")
+    page.keyboard.press("Escape")
+    expect(target).to_be_focused()
 
 
 def verify_cluster_rename(page):
@@ -141,6 +178,47 @@ def verify_mm_scope(page):
         AwqmUnified.controllers(data,()=>{}))""", data)
     expect(page.locator('.wlc-group[data-type=mm] .controller-card')).to_have_count(3)
     expect(page.locator('.wlc-group[data-type=cluster]')).to_have_count(0)
+    observed = 1800000000
+    mm = data["controllers"][0]
+    mm.update(collection_role="mm", command_summary={"active": 4, "ok": 3, "failed": 1},
+              sources=[{"command": name, "status": "parsed", "display_state": "ok",
+                        "last_success_at": observed, "success_in_run": True}
+                       for name in ("show cpuload", "show memory", "show vrrp")] +
+                      [{"command":"show switches", "status":"partial", "display_state":"failed",
+                        "omitted_rows":1}],
+              mm_details={"show vrrp": {"observed_at": observed,
+                                        "rows":[{"member":1, "state":"MASTER", "admin":"ENABLED"},
+                                                {"member":2, "state":"BACKUP", "admin":"ENABLED"}]},
+                          "show switches": {"observed_at": observed,
+                                            "rows":[{"member":"192.0.2.2", "state":"UP"},
+                                                    {"member":"192.0.2.3", "state":"UNKNOWN"}]}})
+    page.evaluate("""data => document.getElementById('content').replaceChildren(
+        AwqmUnified.controllers(data,()=>{}))""", data)
+    page.locator('.is-mm-card .cmd-status-bar').first.click()
+    dialog = page.locator("#awqm-cmd-diag-modal")
+    expect(dialog.locator("tbody tr")).to_have_count(4)
+    expect(dialog.locator('tr[data-command="show vrrp"]')).to_contain_text("정상")
+    expect(dialog).to_contain_text("VRID 2 · BACKUP")
+    expect(dialog).to_contain_text("192.0.2.3 · 미확인")
+    expect(dialog).not_to_contain_text("DOWN")
+    dialog.get_by_role("button", name="닫기").click()
+
+
+def verify_mm_cpu(page):
+    data = fixture((1,))
+    mm = data["controllers"][0]
+    mm.update(device_role="mm", collection_role="mm", command_summary={"active": 1, "ok": 1, "disabled": 1},
+              resource_collection={"memory_status": "disabled", "cpu_status": "observed"})
+    card = page.locator(".is-mm-card")
+    for cpu in (69, 70, 80, 10):
+        protected = cpu >= 70
+        mm.update(cpu=cpu, status="CPU 보호 · 이용률 70% 이상" if protected else "조회 완료")
+        page.evaluate("""data => document.getElementById('content').replaceChildren(
+            AwqmUnified.controllers(data,()=>{}))""", data)
+        expect(card.locator(".observation-state")).to_have_text("CPU 보호" if protected else "정상 관측")
+        expect(card.locator(".observation-state")).to_have_attribute("data-tone", "warn" if protected else "good")
+        expect(card.locator(".cmd-status-bar")).to_have_attribute("data-tone", "warn" if protected else "ok")
+        expect(card.locator(".wlc-values")).to_contain_text("MEM OFF")
 
 
 def verify_peer_evidence(page):
@@ -183,6 +261,7 @@ def verify(output):
                     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
                     for name in ("diagnostic.css", "unified.css"):
                         page.add_style_tag(path=str(STATIC / name))
+                    page.add_script_tag(path=str(STATIC / "diagnostic-dom.js"))
                     page.add_script_tag(path=str(STATIC / "unified.js"))
                     for sizes in [(), (1,), (3,), (5,), (4, 4), (4, 2), (2, 2, 2), (4, 4, 2)]:
                         validate(page, sizes)
@@ -203,8 +282,19 @@ def verify(output):
                     expect(target).to_contain_text("자원 지연")
                     expect(target).to_contain_text(re.compile(r"CPU [0-9.,]+% \(갱신 지연\)"))
                     expect(target).to_contain_text("<img src=x")
+                    # Enforce the production style policy after loading the offline fixture's stylesheets.
+                    page.on("console", lambda msg: errors.append("CSP violation") if
+                            msg.type == "error" and "Content Security Policy" in msg.text else None)
+                    page.evaluate("""() => {
+                        const policy = document.createElement("meta");
+                        policy.httpEquiv = "Content-Security-Policy";
+                        policy.content = "style-src 'self'";
+                        document.head.append(policy);
+                    }""")
+                    verify_refresh(page)
                     verify_peer_evidence(page)
                     verify_mm_scope(page)
+                    verify_mm_cpu(page)
                     verify_cluster_rename(page)
                     page.close()
         browser.close()

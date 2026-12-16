@@ -15,6 +15,8 @@ import base64
 from contextlib import closing
 import json
 from pathlib import Path
+from urllib.parse import parse_qsl
+import re
 import sqlite3
 import threading
 import time
@@ -26,9 +28,12 @@ from .ap_area_store import (
 )
 from .collection_policy import CollectionPolicy, active_base_interval, load_collection_policy, save_collection_policy
 from .control_ledger import ControlLedger
-from .hourly_rf_store import HourlyRFStore
+from .hourly_rf_store import HourlyRFStore, kst_day_start
+from .observation_scope import SCOPE_KEYS, _history_windows, resolve_scope
 from .incident_comparison import (
     DEFAULT_WIDTH,
+    VALID_WIDTHS,
+    resolve_reference_time,
     compare_incident_windows,
     export_comparison_html,
     export_comparison_xlsx,
@@ -57,6 +62,7 @@ def read_raw_samples_from_store(
     physical_ap_id: str | None = None,
     radio_id: str | None = None,
     limit: int = 50000,
+    history_windows=None,
 ) -> list[dict]:
     """Read raw Radio samples from radio_YYYYMMDD.db partitions in [start_utc, end_utc) (read-only, 0 SSH)."""
     root = Path(data_dir)
@@ -81,16 +87,24 @@ def read_raw_samples_from_store(
         try:
             uri = f"file:{path.as_posix()}?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+                where = ["observed_at>=?", "observed_at<?"]
+                params = [int(start_utc), int(end_utc)]
                 if radio_id:
-                    rows = conn.execute(
-                        "SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at>=? AND observed_at<? ORDER BY observed_at LIMIT ?",
-                        (radio_id, int(start_utc), int(end_utc), limit - len(out)),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT payload FROM radio_raw WHERE observed_at>=? AND observed_at<? ORDER BY observed_at LIMIT ?",
-                        (int(start_utc), int(end_utc), limit - len(out)),
-                    ).fetchall()
+                    where.append("radio_id=?")
+                    params.append(radio_id)
+                if history_windows is not None:
+                    # Restrict the population before the SQL limit or a busier
+                    # outside group can crowd out the selected sample.
+                    where.append("""json_valid(payload) AND EXISTS (SELECT 1 FROM json_each(?) w
+                        WHERE json_extract(payload,'$.controller') = json_extract(w.value, '$[0]')
+                          AND observed_at >= json_extract(w.value, '$[1]')
+                          AND observed_at < json_extract(w.value, '$[2]'))""")
+                    params.append(json.dumps(history_windows))
+                params.append(limit - len(out))
+                rows = conn.execute(
+                    f"SELECT payload FROM radio_raw WHERE {' AND '.join(where)} ORDER BY observed_at LIMIT ?",
+                    params,
+                ).fetchall()
         except sqlite3.Error:
             continue
         for (raw_payload,) in rows:
@@ -303,7 +317,70 @@ class V15Services:
             now=now_ts,
         )
 
-    def query_hourly_rf(self, params: dict) -> dict:
+    RF_ROUTES = frozenset({
+        "/api/v15/hourly-rf", "/api/v15/area-heatmap", "/api/v15/ap-heatmap",
+        "/api/v15/comparison", "/api/v15/comparison/export.xlsx", "/api/v15/comparison/export.html",
+    })
+
+    def read_rf(self, path, view, context):
+        """Use one server-side scope for grids, comparison and both file formats."""
+        pairs = parse_qsl(path.query, keep_blank_values=True, max_num_fields=32)
+        params = dict(pairs)
+        if len(params) != len(pairs):
+            raise ValueError("duplicate RF field")
+        scope_info = windows = None
+        comparison = path.path.startswith("/api/v15/comparison")
+        export = path.path.startswith("/api/v15/comparison/export.")
+        target = params.get("physical_ap_id", "")
+        opaque = comparison and re.fullmatch(r"[0-9a-f]{32}", target)
+        if comparison and params.get("scope", "ap") == "ap" and not target:
+            raise ValueError("missing AP comparison target")
+        if SCOPE_KEYS.intersection(params) or params.get("controller") or opaque:
+            current = view() if callable(view) else view
+            scope = resolve_scope(current, params, context)
+            windows, basis = _history_windows(current, scope)
+            if not comparison:
+                day = kst_day_start(int(params.get("day_start") or self.clock()))
+                windows = tuple(w for w in windows if w[1] < day+86400 and w[2] > day)
+            if scope.problem or not windows:
+                if export:
+                    raise ValueError("RF membership unavailable")
+                return {"available": False, "reason": scope.problem or "membership_unconfirmed",
+                        "observation_scope": {**scope.public(), "history_basis": "membership_unconfirmed"}}
+            scope_info = {**scope.public(), "history_basis": basis}
+            if opaque:
+                # The browser only knows session handles. Never treat an expired
+                # handle as an empty filter or return a private wired MAC.
+                with current.lock:
+                    matches = {pid for row in current.rows if row["controller"] in scope.slots
+                               if (pid := current.ap_index.get(row["id"]))
+                               if target in (row["id"], current.token("obs-ap\0"+pid))}
+                if len(matches) != 1:
+                    if export:
+                        raise ValueError("expired AP comparison target")
+                    return {"available": False, "reason": "target_unavailable", "observation_scope": scope_info}
+                params["physical_ap_id"] = next(iter(matches))
+                params["target_label"] = params.get("target_label") or "AP-"+target[:10]
+        if export:
+            return self.export_comparison(params, fmt=path.path.rsplit(".", 1)[1], history_windows=windows)
+        query = {
+            "/api/v15/hourly-rf": self.query_hourly_rf, "/api/v15/area-heatmap": self.query_area_heatmap,
+            "/api/v15/ap-heatmap": self.query_ap_heatmap, "/api/v15/comparison": self.query_comparison,
+        }[path.path]
+        result = query(params, history_windows=windows)
+        if opaque:
+            result["physical_ap_id"] = target
+            if sample := result.get("nearest_sample"):
+                sample["physical_ap_id"] = target
+                if sample.get("ap_name") == params["physical_ap_id"]:
+                    sample["ap_name"] = params["target_label"]
+        if scope_info:
+            if result.get("reason") == "membership_unconfirmed":
+                scope_info["history_basis"] = "membership_unconfirmed"
+            result["observation_scope"] = scope_info
+        return result
+
+    def query_hourly_rf(self, params: dict, *, history_windows=None) -> dict:
         now = int(self.clock())
         day_start = int(params.get("day_start") or now)
         band = str(params.get("band") or "5GHz")
@@ -317,7 +394,7 @@ class V15Services:
         return self.hourly_rf.query_day_24h(
             day_start,
             band=band,
-            controllers=controllers,
+            controllers=controllers, history_windows=history_windows,
             area_id=area_id,
             physical_ap_id=ap_id,
             business_hours=biz,
@@ -326,7 +403,7 @@ class V15Services:
             now=now,
         )
 
-    def query_area_heatmap(self, params: dict) -> dict:
+    def query_area_heatmap(self, params: dict, *, history_windows=None) -> dict:
         now = int(self.clock())
         day_start = int(params.get("day_start") or now)
         band = str(params.get("band") or "5GHz")
@@ -341,7 +418,7 @@ class V15Services:
         return self.hourly_rf.query_area_24h_heatmap(
             day_start,
             band=band,
-            controllers=controllers,
+            controllers=controllers, history_windows=history_windows,
             business_hours=biz,
             area_resolver=resolver,
             policy=self.rf_policy(),
@@ -352,7 +429,7 @@ class V15Services:
             search=search,
         )
 
-    def query_ap_heatmap(self, params: dict) -> dict:
+    def query_ap_heatmap(self, params: dict, *, history_windows=None) -> dict:
         now = int(self.clock())
         day_start = int(params.get("day_start") or now)
         band = str(params.get("band") or "5GHz")
@@ -368,7 +445,7 @@ class V15Services:
             day_start,
             area_id=area_id,
             band=band,
-            controllers=controllers,
+            controllers=controllers, history_windows=history_windows,
             business_hours=biz,
             area_resolver=resolver,
             policy=self.rf_policy(),
@@ -378,7 +455,7 @@ class V15Services:
             size=size,
         )
 
-    def query_comparison(self, params: dict) -> dict:
+    def query_comparison(self, params: dict, *, history_windows=None) -> dict:
         """Compute UI-018 before/after comparison from local raw DB or 5m rollup (0 SSH)."""
         now = int(self.clock())
         scope = str(params.get("scope") or "ap")
@@ -398,12 +475,23 @@ class V15Services:
         interval_override = _opt_int(params.get("interval_override"))
 
         # Determine anchor window so we only read needed raw partition days
-        probe_t = t_utc or actual_report_at or first_valid_anomaly_at or auto_candidate_at or manual_kst_at
+        if width not in VALID_WIDTHS:
+            raise ValueError("invalid comparison width")
+        probe_t = resolve_reference_time(
+            actual_report_at=actual_report_at, first_valid_anomaly_at=first_valid_anomaly_at,
+            auto_candidate_at=auto_candidate_at, manual_kst_at=manual_kst_at if manual_kst_at is not None else t_utc,
+            preferred_source=preferred_source,
+        )["t_utc"]
+        if history_windows is not None and probe_t is not None:
+            history_windows = tuple(w for w in history_windows if w[1] < probe_t + width and w[2] > probe_t - width)
+            if not history_windows:
+                return {"available": False, "reason": "membership_unconfirmed"}
         raw_samples = []
         if probe_t is not None and probe_t > 0:
             raw_samples = read_raw_samples_from_store(
                 self.data_dir,
                 start_utc=max(0, probe_t - width),
+                history_windows=history_windows,
                 end_utc=probe_t + width,
                 band=band,
                 physical_ap_id=physical_ap_id if scope in ("ap", "radio") else None,
@@ -432,6 +520,7 @@ class V15Services:
             target_label=target_label,
             raw_samples=raw_samples,
             hourly_rf_store=self.hourly_rf,
+            history_windows=history_windows,
             area_resolver=resolver,
             policy=self.rf_policy(),
             collection_policy=self.collection_policy(),
@@ -439,8 +528,10 @@ class V15Services:
             now=now,
         )
 
-    def export_comparison(self, params: dict, *, fmt: str = "xlsx") -> tuple[str, str, bytes]:
-        comp = self.query_comparison(params)
+    def export_comparison(self, params: dict, *, fmt: str = "xlsx", history_windows=None) -> tuple[str, str, bytes]:
+        comp = self.query_comparison(params, history_windows=history_windows)
+        if comp.get("reason") == "membership_unconfirmed":
+            raise ValueError("RF membership unavailable")
         if fmt == "xlsx":
             return (
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -1,4 +1,5 @@
 """Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
+from tools.command_browser import open_command_browser
 from tools.ui3_routes import expand_advanced_settings
 from contextlib import contextmanager
 from concurrent.futures import Future
@@ -41,7 +42,9 @@ class Monitor:
         return self.states.get(id, {})
 
     def tray_metadata(self, ids):
-        return tuple({"id": dev_id, "memory": self.state(dev_id).get("memory")} for dev_id in ids)
+        return tuple({"id": dev_id, **{k: self.state(dev_id).get(k) for k in (
+            "memory", "hostname", "hostname_status", "running", "status", "connection", "observed_at")},
+            "sources": self.state(dev_id).get("sources", ())} for dev_id in ids)
 
     def publish_recent(self, owner, command, *, marker, status="parsed", transport="complete",
                        mode="routine", diagnostics=None, blocks=None, truncated=False):
@@ -136,6 +139,9 @@ def server(root, *, core_only=True):
     devices = DeviceWeb(profiles, Monitor(profiles), core_only=core_only)
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
+        # A closed browser can leave the last audit read in flight. Have the
+        # fixture server join handlers before Windows removes the profile.
+        http.daemon_threads = False
         worker = threading.Thread(target=http.serve_forever, daemon=True)
         worker.start()
         try:
@@ -143,6 +149,7 @@ def server(root, *, core_only=True):
         finally:
             http.shutdown()
             worker.join()
+            http.server_close()
             devices.close()
 
 
@@ -159,6 +166,7 @@ def verify_missing_structure(browser):
                 page.goto(base + "devices#settings=" + token)
             page.locator("#start").click()
             expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 2 / 2대", timeout=10000)
+            open_command_browser(page)
             panel = page.locator("#source-diagnostics-panel > summary")
             expect(panel).to_be_visible()
             panel.click()
@@ -221,6 +229,7 @@ def verify_capture(browser):
                 source.capture?.snapshot_id && source.capture.run_id === source.run_id;
         }""", arg=previous, timeout=10000)
         expect(page.locator("#heading")).to_have_text("AP 장애 분석")
+        open_command_browser(page)
 
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
@@ -247,6 +256,7 @@ def verify_capture(browser):
             # A routine start supplies reopenable observations without extra SSH.
             page.locator("#start").click()
             expect(page.locator("#heading")).to_have_text("AP 장애 분석")
+            open_command_browser(page)
             expect(page.locator("#capture-controls, #capture-start, #capture-enable, #capture-detail, #capture-target, "
                                 "#capture-pattern, #capture-copy, #capture-copy-status")).to_have_count(0)
             # Navigation follows the start acknowledgement; later WLC logins run
@@ -297,6 +307,7 @@ def verify_capture(browser):
             # Reload tab and reopen -> still readable without precision mode or SSH.
             page.reload()
             page.locator("#device-nav [data-view=observations]").click()
+            open_command_browser(page)
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
             page.locator("#source-diagnostics-panel > summary").click()
             opener.click()
@@ -370,6 +381,7 @@ def verify_capture(browser):
                       if req.url.endswith("/api/desktop/local-capture") and req.post_data_json["action"] == "open" else None)
             second.goto(base + "devices#settings=" + token)
             second.locator("#device-nav [data-view=observations]").click()
+            open_command_browser(second)
             expect(second.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
             second.locator("#source-diagnostics-panel > summary").click()
             second.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open').click()
@@ -385,7 +397,7 @@ def verify_capture(browser):
             # Busy also disables Stop. Wait for both tabs to render the stopped slot before opening its snapshot.
             expect(second.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
             expect(second.locator("#stop")).to_be_disabled()
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("점검 중지 · 마지막 수집 원문")
@@ -394,7 +406,7 @@ def verify_capture(browser):
 
             # Situational notices: CPU gate (previous_attempt), parse_error with previous good observation, evicted, not_collected.
             devices.monitor.states["WLC-1"]["sources"][0]["status"] = "cpu_protection"
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(source_row).to_contain_text("CPU 보호로 보류")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("이번 주기 미실행 · 아래 원문은 이전 실행")
@@ -411,7 +423,7 @@ def verify_capture(browser):
             devices.monitor.states["WLC-1"]["sources"][0].update(
                 status="parse_error", run_id=err_run, diagnostics=err_diag, last_success_at=1700000000,
             )
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(source_row).to_contain_text("응답 해석 실패")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("최근 시도는 파싱 실패 · 관측 표는 마지막 정상값을 표시 중")
@@ -433,7 +445,7 @@ def verify_capture(browser):
             devices.monitor.states["WLC-1"]["sources"].append(
                 dict(command="show ap database long", label="AP 목록", status="parsed", last_success_at=1700000000)
             )
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap database long"] .raw-open').click()
             expect(page.locator("#capture-notice")).to_contain_text("보관 한도로 원문이 제거되었습니다")
             page.locator("#capture-close").click()
@@ -442,7 +454,7 @@ def verify_capture(browser):
             devices.monitor.states["WLC-1"]["sources"].append(
                 dict(command="show ap active details", label="활성 AP", status="not_run")
             )
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap active details"] .raw-open').click()
             expect(page.locator("#capture-notice")).to_contain_text("아직 수집된 원문이 없습니다")
             expect(page.locator("#capture-notice")).not_to_contain_text("기다려")
@@ -475,11 +487,21 @@ def verify_capture(browser):
             save_password(second, "fixture-only-password")
             expect(second.locator("#save")).to_be_disabled()
             # After account change, old recent captures were revoked and diagnostics panel collapsed.
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            # The previous account revision also has a collapsed panel. Its replacement
+            # closes the disclosure again before rendering the revoked command row.
+            page.wait_for_function("""revision => {
+                const radio = snapshot?.slots.find(s => s.id === 'WLC-1')?.sources.find(
+                    s => s.command === 'show ap radio-summary');
+                return snapshot?.observation_scope_revision === revision &&
+                    radio?.capture?.availability === 'revoked' && !radio.capture.snapshot_id;
+            }""", arg=devices.observation_scope_revision, timeout=10000)
             page.locator("#source-diagnostics-panel > summary").click()
+            expect(page.locator("#source-diagnostics-panel")).to_have_attribute("open", "")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("폐기")
+            assert events.count("view") == reads
             page.locator("#capture-close").click()
 
             # Re-populate routine capture, hold an in-flight 'open' response, then change account in second tab.
@@ -513,7 +535,7 @@ def verify_capture(browser):
 
             # Page unload releases an active routine grant.
             devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             start_routine(page)
             if page.locator("#source-diagnostics-panel").get_attribute("open") is None:
                 page.locator("#source-diagnostics-panel > summary").click()
@@ -540,6 +562,7 @@ def verify_capture_interaction(browser):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(base + "devices#settings=" + token)
             page.locator("#start").click()
+            open_command_browser(page)
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
             page.locator("#source-diagnostics-panel > summary").click()
             command = "show ap radio-summary"
@@ -719,9 +742,11 @@ def verify_capture_interaction(browser):
 
 def verify(output):
     from tools.browser_bss_totals import verify_bss_totals
+    from tools.redesign_controls import verify as verify_controls
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
+            verify_controls(browser, server)
             verify_bss_totals(browser, server)
             verify_capture_interaction(browser)
             from tools.capture_presentation_validation import verify_normalized, verify_grids
@@ -745,6 +770,7 @@ def verify(output):
             expect(page.locator("#host-inputs #hosts")).to_be_editable()
             expect(page.locator("#settings :is(#trust-host, #fingerprint, #known_hosts)")).to_have_count(0)
             page.locator("#device-nav [data-view=observations]").click()
+            open_command_browser(page)
             expect(page.locator("#readings tbody")).to_have_text("미측정")
             page.locator("#device-nav [data-view=settings]").click()
             page.locator("#wizard-manual").click()
@@ -765,6 +791,7 @@ def verify(output):
                 raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
             # Wait for the actual save-and-start response before checking its navigation.
             expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
+            open_command_browser(page)
             expect(page.locator("#source-results")).to_contain_text("2건 확인")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
@@ -805,7 +832,7 @@ def verify(output):
                              source_kind="ssh", field_validated=False),
                          last_success_at=1700000010, next_due_at=1700000070),
                 ])
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#observed")).to_contain_text("무선 명령 5개 해석 실패")
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
             page.locator("#source-diagnostics-panel > summary").click()
@@ -830,7 +857,7 @@ def verify(output):
                     raise RuntimeError("Copied diagnostics leaked sensitive identifier")
             if devices.monitor.requests != requests_before_diag:
                 raise RuntimeError("Expanding or copying diagnostics triggered collector requests")
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
             page.locator("#table").select_option("SSID / BSSID")
             raw = ("APs Radios information\nName            Private-Fixture\n"
@@ -844,7 +871,7 @@ def verify(output):
             else:
                 raise RuntimeError("Malformed synthetic header unexpectedly parsed")
             devices.monitor.states["WLC-1"]["sources"] = [malformed]
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(diag_row).to_contain_text("HEADER_MISMATCH")
             expect(diag_row.locator(".diag-list")).to_contain_text("미등록 열 1개")
             expect(diag_row.locator(".diag-list")).to_contain_text("1단계 · 표 분리")
@@ -862,7 +889,7 @@ def verify(output):
             devices.monitor.states["WLC-1"]["sources"] = [
                 dict(command="show ap radio-summary", label="Radio", status="partial",
                      rows=len(valid), diagnostics=ctx.diagnostics.to_dict())]
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(diag_row).to_contain_text("부분 조회 · 유효 2건 · 제외 1행")
             expect(diag_row.locator(".diag-list")).to_contain_text("추출 3행")
             expect(diag_row.locator(".diag-list")).to_contain_text("INVALID_NUMERIC_CAST · 1행")
@@ -871,7 +898,7 @@ def verify(output):
                 dict(command=cmd, label=label, status="parsed", rows=0, last_success_at=1700000000,
                      next_due_at=1700000060) for cmd, label in (
                          ("show ap association", "단말"), ("show ap bss-table", "SSID / BSSID"))]
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#readings tbody")).to_have_text("0건 확인")
             page.locator("#table").select_option("Radio")
             expect(page.locator("#readings tbody tr")).to_have_count(2)
@@ -897,8 +924,12 @@ def verify(output):
             page = browser.new_page(viewport={"width":390,"height":844})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base + "devices#settings=" + token)
-            expect(page.locator("#cards .kpi")).to_have_count(7)
-            expect(page.locator("#cards")).to_contain_text(fifth_name)
+            page.locator("#nav [data-view=overview]").click()
+            expect(page.locator("#content .controller-card")).to_have_count(7)
+            expect(page.locator('.controller-card[data-controller="WLC-5"] .wlc-host-line')).to_have_text("fixture-WLC-5")
+            expect(page.locator("#cards")).to_be_empty()
+            expect(page.locator("#overview")).to_be_hidden()
+            expect(page.locator("#header-collection-action")).to_contain_text("점검 중지")
             page.locator("#device-nav [data-view=settings]").click()
             page.locator("#slot").select_option(label=fifth_name)
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
@@ -964,7 +995,7 @@ def verify(output):
             alerts = devices.poll_alerts()
             if [a["status"] for a in alerts if a["id"] == "WLC-1"] != ["SSH 연결 실패"] or devices.poll_alerts():
                 raise RuntimeError("Alert deduplication failed")
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             page.locator("#device-nav [data-view=settings]").click()
             page.locator("[data-settings-tab=collection]").click()

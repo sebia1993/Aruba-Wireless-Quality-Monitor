@@ -1,4 +1,5 @@
 """Exercise the unified desktop HTTP shell at physical Windows display sizes using synthetic stores."""
+from tools.ui3_routes import open_ap_mode, open_interest
 from tools.ui3_routes import open_secondary
 import argparse
 import base64
@@ -34,6 +35,7 @@ def overview_distribution(page, *, measured=True):
         expect(board.get_by_role("heading",name=title,exact=True)).to_have_count(0)
     disclosure.press("Enter")
     expect(panel).to_have_attribute("open","")
+    page.locator("#rf-tab-distribution").click()
     grid = panel.locator(".ui-panels")
     expect(grid.get_by_role("heading")).to_have_text(titles)
     if measured:
@@ -100,12 +102,14 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.get_by_role("heading",name="대역별 Radio 분포",exact=True)).to_be_visible()
                 expect(page.get_by_role("heading",name="채널별 Radio 분포",exact=True)).to_be_visible()
             if view == "observations":
-                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
+                expect(page.locator('table[data-column-schema="obs-ap"] tbody tr').first).to_be_visible()
+                expect(page.locator('#obs-hub .ap-mode-actions [data-ap-subview]')).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
             if view == "incidents":
+                expect(page.locator("#incident-index")).to_contain_text("관련 기록")
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 가용성", "AP 행 사건", "공통 원인 분석", "수동 조사"])
-                expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
-                expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
+                    "현재 장애", "지난 장애 · 이력 조사"])
+                expect(page.locator('[data-inc-tab="current"]')).to_have_attribute("aria-selected", "true")
+                expect(page.locator('[data-inc-panel="focus"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
             if view not in ("overview", "noc"):
                 page.screenshot(path=output / f"{view}-{width}x{height}-{scale}-{theme}.png")
@@ -114,11 +118,29 @@ def check_layout(browser, url, output, size, scale, theme):
                     page.get_by_role("button", name="화면 갱신 일시 중지", exact=True).click()
                     page.get_by_role("button", name="화면 갱신 재개", exact=True).click()
                     expect(page.get_by_role("button", name="전체 화면 종료", exact=True)).to_be_visible()
+                # Opening the distribution can scroll the document. The CDP clip
+                # starts at the document origin, outside that scrolled viewport.
+                page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
+                page.wait_for_function("window.scrollY === 0 && window.scrollX === 0")
+                expect(page.locator("#content .ui-kpi").first).to_be_visible()
+                page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 # Capture the fractional CSS edge at the requested physical dimensions.
                 bounds = {"x": 0, "y": 0, "width": width / scale, "height": height / scale, "scale": scale}
                 screenshot = capture.send("Page.captureScreenshot", {"format": "png", "clip": bounds})
                 pixels = base64.b64decode(screenshot["data"], validate=True)
                 assert struct.unpack(">II", pixels[16:24]) == size
+                # The KPI row may be below the fold at 150% zoom. Check the
+                # actual PNG for a blank crop regardless of visible controls.
+                assert page.evaluate("""async data => {
+                    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                    const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+                    const canvas = new OffscreenCanvas(96, 54);
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(bitmap, 0, 0, 96, 54);
+                    bitmap.close();
+                    const colors = new Uint32Array(ctx.getImageData(0,0,96,54).data.buffer);
+                    return new Set(colors).size > 16;
+                }""", screenshot["data"]), ("blank capture", view, size, scale, theme)
                 (output / f"{view}-{width}x{height}-{scale}-{theme}.png").write_bytes(pixels)
                 if view == "noc":
                     page.get_by_role("button", name="전체 화면 종료", exact=True).click()
@@ -180,12 +202,12 @@ def states_and_exports(browser, url):
             else:
                 route.abort("internetdisconnected")
         page.route("**/api/desktop/analysis", fail_overview)
-        page.locator("#refresh").click()
+        page.evaluate("window.awqmRefreshOverview()")
         expect(page.locator("#content")).to_contain_text("권한 부족")
-        page.locator("#refresh").click()
+        page.evaluate("window.awqmRefreshOverview()")
         expect(page.locator("#content")).to_contain_text("관측 조회 실패")
         page.unroute("**/api/desktop/analysis", fail_overview)
-        page.locator("#refresh").click()
+        page.evaluate("window.awqmRefreshOverview()")
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
     finally:
         context.close()
@@ -202,19 +224,23 @@ def context_and_scope(browser, url, devices):
         card=page.get_by_role("button",name="WLC-1 관측 조회",exact=True)
         card.focus()
         with page.expect_response(lambda response: scope_request(response)):
-            page.locator("#refresh").evaluate("button => button.click()")
+            page.evaluate("window.awqmRefreshOverview()")
         expect(page.locator("#content")).to_have_attribute("aria-busy","false")
         expect(card).to_be_focused()
+        # The heading now scrolls away. A mouse click scrolls the page to
+        # the button first. Use keyboard activation at the actual saved offset.
+        page.locator("#noc-mode").focus()
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
         assert original>300
-        page.locator('#noc-mode').click()
+        page.keyboard.press("Enter")
         expect(page.locator("#content .operator-noc-signal")).to_be_visible()
         page.locator("#noc-detail-mode").click()
         expect(page.get_by_role("heading", name="대역별 Radio 분포", exact=True)).to_be_visible()
         page.locator('#noc-mode').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
-        page.locator('#noc-mode').click()
+        page.locator("#noc-mode").evaluate("b=>b.focus({preventScroll:true})")
+        page.keyboard.press("Enter")
         page.locator("#noc-detail-mode").click()
         expect(page.get_by_role("heading", name="채널별 Radio 분포", exact=True)).to_be_visible()
         page.locator('#noc-mode').click()
@@ -222,9 +248,9 @@ def context_and_scope(browser, url, devices):
         page.locator("#global-wlc").select_option("WLC-2")
         expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-2")
         page.locator('#nav [data-view="observations"]').click()
-        expect(page.locator('#obs-hub button[data-obs-tab="ap"]')).to_be_visible()
-        page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-        page.locator('#obs-hub button[data-ap-subview="ssids"]').click()
+        expect(page.locator('#ap-mode-ap')).to_be_visible()
+        open_ap_mode(page, "ap")
+        open_ap_mode(page, "ssids")
         page.locator("#obs-hub-wlc").select_option("WLC-2")
         page.locator("#obs-hub-band").select_option("5GHz")
         expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-2")
@@ -254,7 +280,7 @@ def verify(output):
         page.goto(url)
         expect(page.locator("#content")).to_contain_text("이 범위에서 관측한 WLC가 없습니다.")
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("미측정")
-        page.locator("#interest-open").click()
+        open_interest(page)
         page.get_by_role("button", name="이 PC의 저장 목록 불러오기", exact=True).click()
         expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 대상이 없습니다.")
         context.close()

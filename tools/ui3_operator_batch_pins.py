@@ -1,4 +1,5 @@
 """Synthetic Chromium checks of protected AP batch pinning."""
+from tools.ui3_routes import open_ap_mode
 import csv
 import io
 from pathlib import Path
@@ -11,12 +12,13 @@ from playwright.sync_api import expect, sync_playwright
 from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
+from tools.ui3_ap_large_list import ap_source
 from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 
 def verify(page):
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     first = rows.filter(has_text="DEMO-RF-1").locator(".operator-ap-pin")
     second = rows.filter(has_text="DEMO-RF-2").locator(".operator-ap-pin")
@@ -25,8 +27,8 @@ def verify(page):
     expect(first).to_have_attribute("aria-pressed", "true")
     calls = []
     page.on("request", lambda req: calls.append(req) if req.method == "POST" else None)
-    page.get_by_label("통계에 DEMO-RF-1 선택", exact=True).check()
-    page.get_by_label("통계에 DEMO-RF-2 선택", exact=True).check()
+    page.get_by_label("DEMO-RF-1 선택", exact=True).check()
+    page.get_by_label("DEMO-RF-2 선택", exact=True).check()
     batch = page.get_by_role("button", name="선택 AP 일괄 고정", exact=True)
     expect(batch).to_be_enabled(timeout=5000)
     batch.click()
@@ -34,11 +36,33 @@ def verify(page):
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="취소", exact=True).click()
     assert not calls
+    pending_lists = []
+
+    def hold_new_scope(route):
+        params = ap_source(route.request)
+        if params and len(params.get("pins", [""])[0].split(",")) == 2:
+            pending_lists.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/**", hold_new_scope)
     batch.click()
     dialog.get_by_role("button", name="고정", exact=True).click()
     expect(second).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#notice")).to_contain_text("새 고정 1대")
     expect(page.locator("#notice")).to_contain_text("이미 고정 1대")
+    # The pin set changes AP order. Old checkboxes must stop advertising
+    # selections immediately, even if fetching the new list is slow.
+    for label in ("DEMO-RF-1", "DEMO-RF-2"):
+        checkbox = page.get_by_label(label + " 선택", exact=True)
+        expect(checkbox).to_be_disabled()
+        expect(checkbox).not_to_be_checked()
+    assert pending_lists
+    for held in pending_lists:
+        held.continue_()
+    page.unroute("**/api/**", hold_new_scope)
+    expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+
     def route(req):
         path = urlsplit(req.url).path
         return req.post_data_json.get("source", "") if path == "/api/desktop/analysis" else path
@@ -48,7 +72,7 @@ def verify(page):
     assert not [req for req in calls if route(req).startswith("/api/ap-detail-evidence")]
     export = page.get_by_role("button", name="선택 AP CSV 다운로드", exact=True)
     for label in ("DEMO-RF-1", "DEMO-RF-2"):
-        page.get_by_label("통계에 "+label+" 선택", exact=True).check()
+        page.get_by_label(""+label+" 선택", exact=True).check()
     expect(export).to_be_enabled(timeout=6000)
     with page.expect_download(timeout=5000) as pending:
         export.click()

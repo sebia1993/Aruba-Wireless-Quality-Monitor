@@ -59,7 +59,9 @@
   </table></div>
   <div class="actions">
     <label>관리할 장비<select id="slot"></select></label>
-    <label>장비 유형<select id="device-role"><option value="wlc">WLC (기본)</option><option value="mm">MM (상위 관리)</option></select></label>
+    <label>장비 유형<select id="device-role" aria-describedby="device-role-proof"><option value="wlc">WLC (기본)</option><option value="mm">MM (상위 관리)</option></select></label>
+    <span id="device-role-proof" role="status" aria-live="polite"></span>
+    <button type="button" id="device-role-switch" hidden></button>
     <button type="button" id="retry">선택 장비 연결 진단</button>
     <button type="button" id="stop">점검 중지</button>
     <button type="button" id="pause-wlc" disabled>선택 WLC 수집 일시정지</button>
@@ -135,7 +137,9 @@
     </details>
   </details>
 </section>
-<section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
+<p id="observation-storage-warning" class="operator-collection-alert" role="status" hidden></p>
+<button id="command-browser" type="button" aria-expanded="false" aria-controls="observations" hidden>수집 명령과 원문 · 장비별 상세 자료</button>
+<section id="observations" hidden><h3>수집 명령과 원문</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
 <fieldset id="observation-filters" class="config-group">
   <legend>관측 필터</legend>
   <div class="filter-controls">
@@ -158,7 +162,7 @@
     </div>
   </div>
 </fieldset>
-<p id="observation-storage-warning" class="operator-collection-alert" role="status" hidden></p><p id="observed" role="status"></p><details id="source-diagnostics-panel" class="source-diagnostics-panel" hidden><summary>수집 출처 · 구조 진단 · 최근 원문 (세부 진단)</summary><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div></details><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
+<p id="observed" role="status"></p><details id="source-diagnostics-panel" class="source-diagnostics-panel" hidden><summary>수집 출처 · 구조 진단 · 최근 원문 (세부 진단)</summary><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div></details><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
 <section id="operations" hidden>
 <div id="collection-settings">
 <h3>수집 설정</h3>

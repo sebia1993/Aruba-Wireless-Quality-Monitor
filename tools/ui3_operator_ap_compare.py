@@ -1,4 +1,5 @@
 """Synthetic, HTTPS browser exercise of operator AP compare and area shortcuts."""
+from tools.ui3_routes import open_ap_mode
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -45,15 +46,17 @@ def exercise(pw, output):
                         theme.click()
                     expect(page.locator("html")).to_have_attribute("data-theme",scheme)
                     page.locator("#nav [data-view=observations]").click()
-                    page.locator("#obs-tab-ap").click()
+                    open_ap_mode(page, "ap")
                     out=page.locator("#detailBody")
                     chip=out.locator(".operator-area-neighbors")
                     btn=out.get_by_role("button",name="비교 담기",exact=True)
                     panel=page.locator("#operator-ap-comparison")
                     ap=lambda name: page.locator("#content").get_by_role("button",name=name,exact=True)
                     ap("AP-3F-01").click()
-                    expect(chip.get_by_role("button")).to_have_count(2)
-                    expect(chip.get_by_role("button").first).to_contain_text("AP-3F-02")
+                    # Same-site area membership includes WLC-2, never private-fixture.
+                    expect(chip.get_by_role("button")).to_have_count(3)
+                    expect(chip.get_by_role("button").first).to_contain_text("AP-3F-05")
+                    expect(chip).not_to_contain_text("AP-3F-04")
                     btn.click()
                     expect(panel).to_contain_text("비교 대기: AP-3F-01")
                     chip.get_by_role("button",name="AP-3F-02",exact=False).click()
@@ -85,13 +88,13 @@ def exercise(pw, output):
                     page.locator("#nav [data-view=overview]").click()
                     expect(panel).to_have_count(0)
                     page.locator("#nav [data-view=observations]").click()
-                    page.locator("#obs-tab-ap").click()
-                    stats=page.locator('[data-ap-statistics="true"]')
+                    open_ap_mode(page, "ap")
+                    stats=page.locator('[data-ap-selection="true"]')
                     compare=stats.get_by_role("button",name="선택한 AP 2대 비교",exact=True)
-                    expect(compare).to_be_disabled()
-                    first=page.get_by_label("통계에 AP-3F-01 선택",exact=True)
-                    second=page.get_by_label("통계에 AP-3F-02 선택",exact=True)
-                    third=page.get_by_label("통계에 AP-3F-03 선택",exact=True)
+                    expect(stats).to_be_hidden()
+                    first=page.get_by_label("AP-3F-01 선택",exact=True)
+                    second=page.get_by_label("AP-3F-02 선택",exact=True)
+                    third=page.get_by_label("AP-3F-03 선택",exact=True)
                     first.check()
                     expect(compare).to_be_disabled()
                     second.check()

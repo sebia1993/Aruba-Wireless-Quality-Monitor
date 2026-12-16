@@ -10,6 +10,7 @@ import sqlite3
 
 from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
+from .ap_stability import down_identity
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
@@ -464,7 +465,8 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         bss_vals = [b["bss_clients"] for b in ap_bsses if isinstance(b.get("bss_clients"), int)]
 
         move = owner_refs.get(physical)
-        current_owners = reference_owners.get(physical)
+        conflict = physical in getattr(view, "outside_owner_conflicts", ())
+        current_owners = None if conflict else reference_owners.get(physical)
         move_ref = (
             {"from": move[0], "to": move[1], "observed_at": move[2], "reference_only": True}
             if move and current_owners == {move[1]} and controller == move[1]
@@ -472,7 +474,7 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         )
         physical_records.append({
             "_wlc_move_reference": move_ref,
-            "_loss_owner": controller if loss_owners.get(physical) == {controller} else None,
+            "_loss_owner": controller if not conflict and loss_owners.get(physical) == {controller} else None,
             "_client_surge_owner": controller if (include_client_surge and current_owners == {controller}
                                                     and freshest["freshness"] == "observed") else None,
             "physical_id": physical,
@@ -701,6 +703,52 @@ def _filtered_ap_statistics(rows):
                 "average":totals[field]/counts[field] if counts[field] else None, "max":maximums[field]}
         for field in _AP_STATS_METRICS
     }}
+
+
+def down_inventory(cache, *, source, controller="", query="", page=1, size=50, mode="current"):
+    """Count physical devices separately from reports. Opaque keys stay on this side of HTTP."""
+    validate_filters(controller, "")
+    page, size = _parse_page_args(page, size, limit=200)
+    if mode not in ("current", "hour"):
+        raise ValueError("invalid Down inventory interval")
+    threshold = 3600 if mode == "hour" else 0
+    terms, macs = ap_search_terms(query)
+    identities = {down_identity(mac) for mac in macs}
+    text = query.strip().casefold()
+    lookup = (cache or {}).get("down_inventory") if source == "desktop" else None
+    slots = [s for s in (cache or {}).get("slots", {}) if not controller or s == controller]
+    by_ap, missing, observed = {}, [], {}
+    count = 0
+    for slot in slots:
+        try:
+            snapshot = lookup(slot) if callable(lookup) else None
+        except (OSError, RuntimeError, ValueError):
+            snapshot = None
+        if snapshot is None:
+            missing.append(slot)
+            continue
+        rows, stamp = snapshot
+        observed[slot] = stamp
+        for identity, name, elapsed in rows:
+            if elapsed < threshold or (text and not terms.matches(name)
+                                       and identity not in identities and text not in slot.casefold()):
+                continue
+            by_ap.setdefault(identity, []).append((elapsed, name, slot, stamp))
+            count += 1
+    visible = []
+    for reports in by_ap.values():
+        elapsed, name, slot, stamp = max(reports)
+        visible.append({"ap_name": name, "controller": slot, "elapsed_seconds": elapsed,
+                        "observed_at": stamp, "controllers": sorted({r[2] for r in reports}),
+                        "report_count": len(reports)})
+    visible.sort(key=lambda r: (-r["elapsed_seconds"], r["ap_name"].casefold(), r["controller"]))
+    offset = (page - 1) * size
+    status = ("unsupported" if not callable(lookup) else "unavailable" if not observed
+              else "partial" if missing else "complete")
+    return {"source": source, "available": bool(observed), "status": status, "missing": missing,
+            "observed_at": observed, "minimum_seconds": threshold, "page": page, "size": size,
+            "total": len(visible) if observed else None, "report_count": count if observed else None,
+            "rows": visible[offset:offset + size], "field_validated": False}
 
 
 def _inventory_ap_panel(cache, *, lookup_key, controller, query, size, page, threshold, compatible):
@@ -1051,7 +1099,7 @@ def _ap_model_chips(view, matched, records, cache, selected):
 
 def summarize_aps(view, *, source, query="", controller="", band="", freshness="", risk_status="",
                   page=1, size=50, desktop_cache=None, interests=None, quick="", sort="", operator_summary=False, maintenance="",
-                  areas=False, area="", channel=None, channel_at=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, pins=(),
+                  areas=False, area="", channel=None, channel_at=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, pins=(), pins_only=False,
                   area_chips=False, chip="", model_chips=False, model="", ap_locations=None, ap_location_search=None,
                   service_ap_alias_search=None,
                   ap_note_ref=None, observed_order=""):
@@ -1083,13 +1131,15 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     if (model_chips and quick == "long_down") or (model and (not model_chips or not AREA_ID.fullmatch(model))):
         raise ValueError("invalid AP model scope")
     effective_cache = desktop_cache if source == "desktop" else None
+    if type(pins_only) is not bool or (pins_only and quick == "long_down"):
+        raise ValueError("invalid AP interest filter")
     long_down = quick == "long_down"
     down_panel = _inventory_ap_panel(
         effective_cache, lookup_key="ap_down_reports", controller=controller, query=q.casefold(),
         size=size if long_down else 10, page=page if long_down else 1,
         threshold=0,
         compatible=(not band or band == "unknown") and not (risk_status or freshness or area or channel),
-    ) if (not quick or long_down) and not (chip or model) else None
+    ) if (not quick or long_down) and not (chip or model or pins_only) else None
     if long_down:
         # This scope is deliberately independent of physical AP and Radio.
         return {
@@ -1103,7 +1153,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         effective_cache, lookup_key="ap_idle_reports", controller=controller, query=q.casefold(),
         size=10, page=1, threshold=86400,
         compatible=not (band or risk_status or freshness or area or channel),
-    ) if not (quick or chip or model) else None
+    ) if not (quick or chip or model or pins_only) else None
     with view.lock:
         now = int(view.clock())
         meta = dict(view.meta)
@@ -1116,7 +1166,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                             and not (band or channel is not None or query_channel(q.casefold()) is not None or freshness))
         loss_enabled = transition_scope and callable(ap_loss)
         intermittent_enabled = transition_scope and callable(ap_intermittent)
-        pub_state, ctrl_map, _, _, raw_unidentified = view._radio_observation_context(
+        pub_state, ctrl_map, ctrl_items, _, raw_unidentified = view._radio_observation_context(
             now, controller=controller, band=band, query=q.casefold(),
         )
         reg_ids, _, _ = view.cluster_continuity()
@@ -1127,6 +1177,12 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             controller_filter=controller, include_client_surge=surge_enabled, include_loss=loss_enabled or intermittent_enabled,
         )
 
+    # Opaque pins only narrow already-authorized physical records. Apply
+    # them before summaries, groups and paging, never to a displayed page.
+    if pins_only:
+        pin_fingerprint = getattr(interests, "ap_fingerprint", None)
+        records = [ap for ap in records if available and callable(pin_fingerprint) and
+                   view.token("physical-ap\0" + pin_fingerprint(ap["physical_id"])) in pin_rank] if pin_rank else []
     registered_controllers = list(dict.fromkeys([
         *(reg_ids or ()),
         *((effective_cache or {}).get("slots") or {}).keys(),
@@ -1146,9 +1202,9 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     area_loss_panel = _ap_area_loss_panel(
         source, effective_cache, service_area_refs, now=now, controller=controller, query=folded,
         impact_lookup=ap_group_loss if not meta.get("paused") else None,
-    ) if not (band or risk_status or freshness or area or chip or model or channel_query or quick or paused_aps) else []
+    ) if not (pins_only or band or risk_status or freshness or area or chip or model or channel_query or quick or paused_aps) else []
     inventory_loss, inventory_intermittent = [], []
-    if (available and not meta.get("paused") and page == 1
+    if (available and not pins_only and not meta.get("paused") and page == 1
             and not (band or risk_status or freshness or area or chip or model or channel is not None
                      or channel_query is not None or quick or paused_aps)):
         proven_slots = (ap_loss_service_slots if source == "service"
@@ -1374,6 +1430,12 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "scope": "verified_physical_aps_only",
+        # The page may contain only stale APs or no matches. Use the selected
+        # controllers' last successful observations, never the request time.
+        "radio_observation": {"controllers": {"items": [
+            {key: item[key] for key in ("last_radio_success_at", "scheduled_radio_interval")}
+            for item in ctrl_items
+        ]}},
         "registered_controllers": registered_controllers,
         "total": total,
         "page": page,
@@ -1390,7 +1452,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         **({"areas":area_data} if area_data is not None else {}),
         **({"area_chips":chip_data} if chip_data is not None else {}),
         **({"model_chips":model_data} if model_data is not None else {}),
-        **({} if chip or model else {"unidentified": {
+        **({} if chip or model or pins_only else {"unidentified": {
             "raw_radio_reference": raw_unidentified,
             "stored_without_physical_id": {
                 "count": len(filtered_stored_unid),
@@ -1679,6 +1741,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         seen_clients = set()
         matched_clients = []
         client_snapshot = None
+        client_refresh_after = None
         for ctrl in target["controllers"]:
             for name in dict.fromkeys([target["ap_name"], *target["observed_names"]]):
                 snap = view.clients_page(query=name, page=1, size=100, controller=ctrl)
@@ -1688,6 +1751,10 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                     if c.get("controller") in ctrl_set and c.get("ap_name") in ap_name_set and c.get("id") not in seen_clients:
                         seen_clients.add(c.get("id"))
                         matched_clients.append(c)
+                        # A physical AP may have multiple names and owners. Never
+                        # extend the earliest Station Stats or publication expiry.
+                        ttl = snap.get("refresh_after", 0)
+                        client_refresh_after = ttl if client_refresh_after is None else min(client_refresh_after, ttl)
         if client_snapshot is None:
             client_snapshot = view.clients_page(query="", page=1, size=1, controller=target["controller"])
         # Extract anchor observations from the underlying stored rows if still fresh.
@@ -1797,6 +1864,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                 "airtime_validated": False,
                 "total": len(matched_clients),
                 "rows": matched_clients,
+                "refresh_after": client_refresh_after or 0,
             },
         },
         "history": {
