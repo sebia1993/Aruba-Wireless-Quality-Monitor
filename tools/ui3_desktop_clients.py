@@ -74,6 +74,33 @@ def exercise():
             expect(page.locator(".client-match,.client-selected")).to_have_count(0)
             page.keyboard.press("Escape")
             page.locator("#obs-client-find > summary").click()
+            # Isolate button behavior from the separate scheduled collector tests.
+            # Use the real scoped POST and publication token, fake the dispatch result only.
+            devices.core_only = False
+            def respond(action, token, **_):
+                assert token == view.token("obs-ap\0"+next(iter(view.ap_index.values())))
+                return dict(controller="WLC-1", ap_name="LAB-AP", command_count=0, reason=None,
+                            status={"request":"pending", "cancel":"cancelled", "status":"ready"}[action])
+            with patch.object(devices.operations.diagnostics, "client_table", side_effect=respond):
+                address.fill(CLIENT)
+                go.click()
+                page.locator(".client-match button").click()
+                request = page.get_by_role("button", name="단말 표 조회 요청")
+                expect(request).to_be_visible()
+                page.once("dialog", lambda d: d.dismiss())
+                request.click()
+                assert actions[-2:] == ["lookup", "status"]
+                page.once("dialog", lambda d: d.accept())
+                request.evaluate("b => { b.click(); b.click(); }")
+                page.get_by_role("button", name="요청 취소", exact=True).click()
+                expect(page.locator(".client-diagnostic")).to_contain_text("취소됨")
+                assert actions[-3:] == ["status", "request", "cancel"] and actions.count("request") == 1
+                assert not devices.monitor.requests
+            devices.core_only = True
+            page.keyboard.press("Escape")
+            page.locator("#obs-client-find").evaluate("box => {box.open=false;}")
+            expect(page.locator(".client-match,.client-selected")).to_have_count(0)
+            page.locator("#obs-client-find > summary").click()
             # Do not repopulate a changed session from a delayed response.
             def delay(route):
                 fetched = route.fetch()
