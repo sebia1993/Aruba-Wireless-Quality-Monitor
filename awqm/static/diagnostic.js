@@ -46,7 +46,7 @@ let overviewSparklines=new Map(), recentRecoveryScope=null, overviewHistoryEpoch
 let operatorTableScroller=null, operatorScrollFrame=0;
 let operatorLocal=null, operatorAlertKey="", operatorRetry=null;
 let displayEpoch=0;
-let renderedEvidenceAt=null, renderedCadence=null;
+let renderedEvidenceAt=null, renderedCadence=null, renderedRfGroup="";
 let operatorMaintenance=new Map(), maintenanceLabels=new Map(), maintenanceTimer=null, operatorActionUndo=null;
 let boardOverviewRequest=null;
 const viewContext = new Map();
@@ -2310,10 +2310,11 @@ function updateScopeBar(){
 function syncControllerScope(controller, updateRecent=true, keepPrimary=true) {
   if(!pendingPrivateBookmark)bookmarkFailure="";
   if((boardFilters.controller||"")!==controller||!keepPrimary){
+    // Primary changes and private bookmark restores replace the entire scope.
+    // Invalidate outstanding reads before accepting an older WLC's first frame.
+    resetOperatorDisplay();
     resetApComparison();
     resetOperatorReturnScope();
-  }
-  if((boardFilters.controller||"")!==controller||!keepPrimary){
     resetOperatorNotifications();
     overviewSparklines.clear();
     clearDetail();
@@ -5717,6 +5718,11 @@ async function renderObservationsHub(parent){
   async function loadObsTab(recoverPage=true,background=false){
     if(expired||!hub.isConnected||obsHubState.debounceTimer)return;
     if(background&&body.querySelector("[data-ap-selection] dialog[open]"))return;
+    const radioGroup=activeKey==="radios"?obsHubState.rfGroup||"":"";
+    if(renderedRfGroup!==radioGroup){
+      resetOperatorDisplay();
+      renderedRfGroup=radioGroup;
+    }
     if(!background)syncSafeBookmark();
     if(interestPath()!==operatorPinPath){
       syncOperatorPins();
@@ -10284,7 +10290,7 @@ async function refresh(force=false){
   if(board&&overviewData&&!force)showOperatorCollection();
   try {
     const data=await request(source);
-    if(serial!==revision||expired||(!force&&requestedDisplayEpoch!==displayEpoch))return;
+    if(serial!==revision||expired||requestedDisplayEpoch!==displayEpoch)return;
     if(board&&data.observation_scope?.problem){
       overviewData=null;
       c.replaceChildren(el("p",scopeIssue(data.observation_scope.problem)+" · 조회 범위를 확인하세요.","obs-note"));
@@ -10308,7 +10314,7 @@ async function refresh(force=false){
       if(noticeEpoch===operatorNotificationEpoch)checkOperatorNotifications(data,source);
     }
   }catch(error){
-    if(serial!==revision||expired||(!force&&requestedDisplayEpoch!==displayEpoch))return;
+    if(serial!==revision||expired||requestedDisplayEpoch!==displayEpoch)return;
     overviewError=error.status===403?"권한 부족 · 장비 설정을 연 Windows 계정이나 서비스 로그인 권한을 확인하세요.":"관측 조회 실패 · 연결을 확인하고 새로 고치세요.";
     const retained=board&&browserTransportError(error)&&overviewSource===source&&
       overviewData?.available===true&&Number.isFinite(overviewData.published_at)&&overviewData;
@@ -10930,6 +10936,7 @@ function showOperatorDisplay(){
 function resetOperatorDisplay(){
   displayEpoch++;
   renderedEvidenceAt=renderedCadence=null;
+  renderedRfGroup="";
   showOperatorDisplay();
 }
 function noteRenderedEvidence(data){
@@ -10937,7 +10944,8 @@ function noteRenderedEvidence(data){
   const now=Date.now()/1000;
   const sane=at=>Number.isFinite(at)&&at>0&&at<=now;
   if(!sane(data.published_at))return;
-  const controllers=data.radio_observation?.controllers?.items||[];
+  const controllers=data.radio_observation?.controllers?.items||
+    (data.rows||[]).map(row=>row.radio_observation).filter(Boolean);
   const epochs=controllers.map(row=>row.last_radio_success_at).filter(sane);
   if(!epochs.length)for(const row of data.rows||[]){
     const at=row.observed_at;
@@ -10950,9 +10958,10 @@ function noteRenderedEvidence(data){
   // A new envelope, a retry or a cadence change cannot renew stale evidence.
   if(renderedEvidenceAt!==null&&evidenceAt<=renderedEvidenceAt)return;
   renderedEvidenceAt=evidenceAt;
-  const periods=controllers.map(row=>row.scheduled_radio_interval).filter(i=>Number.isFinite(i)&&i>0&&i<=3600);
-  renderedCadence=desktopHost&&Number.isFinite(operatorLocal?.interval)?operatorLocal.interval:
-    periods.length?Math.max(...periods):null;
+  const periods=controllers.filter(row=>sane(row.last_radio_success_at))
+    .map(row=>row.scheduled_radio_interval).filter(i=>Number.isFinite(i)&&i>0&&i<=3600);
+  renderedCadence=periods.length?Math.max(...periods):
+    desktopHost&&Number.isFinite(operatorLocal?.interval)?operatorLocal.interval:null;
   showOperatorDisplay();
 }
 $("operator-stale-refresh").addEventListener("click",async event=>{

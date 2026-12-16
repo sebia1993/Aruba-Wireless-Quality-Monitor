@@ -23,6 +23,7 @@ const normal=(stamp=at)=>({available:true,paused:false,published_at:stamp,total:
   {id:"radio-1",controller:"wlc-1",display_fresh:true,observed_at:stamp-1,clients:7,utilization:0,interference:4,noise:-90}
 ]});
 const ctx=vm.createContext({
+  renderedRfGroup:"",resetOperatorDisplay(){ctx.displayEpoch++;},
   observationKey:()=>"radios",operatorPinPath:"/api/interests",syncOperatorPins(){},loadOperatorPins(){},
   body, apSelectionScope:undefined, apSelection:new Set(), boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
@@ -53,6 +54,12 @@ const warning=/직전 정상 데이터 유지 중/;
 (async()=>{
   const scenario=process.argv[2];
   if (scenario==="recovery"){
+    ctx.obsHubState.rfGroup="east";await deliver(normal());
+    ctx.obsHubState.rfGroup="west";await deliver(normal());
+    await deliver(normal());
+    ctx.obsHubState.rfGroup="";await deliver(normal());
+    a.equal(ctx.displayEpoch,3,"each RF group switch or clear invalidates the previous measurements");
+    ctx.retainedObservationFrame=null;
     await fail();
     a.doesNotMatch(ctx.statusLine.textContent,warning);
     const first=normal();await deliver(first,false);await fail();

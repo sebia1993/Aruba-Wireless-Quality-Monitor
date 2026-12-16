@@ -83,6 +83,11 @@ vm.runInContext(source.slice(start,end),page);
     requests.at(-1).resolve({available:true,published_at:900});
     await updated;
   }
+  const oldScope=page.refresh(true);
+  page.displayEpoch++;
+  requests.at(-1).resolve({available:true,published_at:1000});
+  await oldScope;
+  assert.strictEqual(publications.at(-1),900,"manual reads cannot survive a scope change");
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
 

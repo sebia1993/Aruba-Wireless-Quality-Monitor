@@ -7,6 +7,39 @@ import unittest
 
 @unittest.skipUnless(shutil.which("node"), "Node is required")
 class OperatorDisplayFreshness(unittest.TestCase):
+    def test_scope_lifetime_and_monotonic_evidence(self):
+        harness = r"""
+const assert=require("node:assert/strict"), vm=require("node:vm");
+const src=require("node:fs").readFileSync("./awqm/static/diagnostic.js","utf8");
+const noop=()=>{}, now=10000, ctx=vm.createContext({
+  Date:{now:()=>now*1000}, boardFilters:{}, pendingPrivateBookmark:null, overviewSparklines:new Map(),
+  incidentsHubState:{}, obsHubState:{}, boardView:()=>true, expired:false, detailRoute:null,
+  sessionGeneration:1, revision:1, view:"overview", desktopHost:false, $:()=>null,
+  renderedEvidenceAt:null, renderedCadence:null, renderedRfGroup:"", displayEpoch:0, showOperatorDisplay:noop,
+  operatorDisplaySupported:()=>true, updateScopeBar:noop, renderOperatorRecent:noop,
+  resetApComparison:noop, resetOperatorReturnScope:noop, resetOperatorNotifications:noop, clearDetail:noop,
+});
+vm.runInContext(src.slice(src.indexOf("function syncControllerScope("),src.indexOf("function applyScope("))+
+  src.slice(src.indexOf("function resetOperatorDisplay("),src.indexOf('$("operator-stale-refresh").addEventListener')),ctx);
+const collect=(age,period,pub=now)=>ctx.noteRenderedEvidence({available:true,published_at:pub,
+  radio_observation:{controllers:{items:[{last_radio_success_at:now-age,scheduled_radio_interval:period}]}}});
+const check=(age,period)=>assert.deepEqual([ctx.renderedEvidenceAt,ctx.renderedCadence],[now-age,period]);
+ctx.syncControllerScope("A");collect(5,300);check(5,300);
+ctx.syncControllerScope("B");collect(600,60);check(600,60);
+ctx.syncControllerScope("B");collect(600,3600);collect(650,120);collect(-1,120);collect(1,120,now+1);
+ctx.noteRenderedEvidence({available:true,published_at:now,rows:[]});
+check(600,60);
+ctx.syncControllerScope("A");collect(5,300);check(5,300);
+ctx.syncControllerScope("",false,false);collect(1200,120);check(1200,120);
+ctx.resetOperatorDisplay();
+assert.equal(ctx.renderedEvidenceAt,null);assert.equal(ctx.renderedCadence,null);
+ctx.desktopHost=true;ctx.operatorLocal={interval:60};
+collect(200,120);check(200,120);
+"""
+        result = subprocess.run(["node", "-e", harness], cwd=Path(__file__).resolve().parents[1],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_real_timestamps_and_twice_interval_with_three_minute_floor(self):
         harness = r"""
 const assert=require("node:assert/strict");

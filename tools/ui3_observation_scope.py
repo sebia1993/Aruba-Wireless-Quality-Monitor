@@ -44,21 +44,39 @@ def verify(page, *, service):
     wlc.select_option("WLC-3")
     expect(table).to_have_count(1)
     expect(page.locator("#scope-summary")).to_contain_text("WLC 한정 WLC-3")
+    stale = page.locator("#operator-display-stale")
+    expect(stale).to_be_visible()
+    expect(stale).to_contain_text("10분 전")
+    wlc.select_option("WLC-2")
+    expect(table).to_contain_text("ap-WLC-2")
+    expect(stale).to_be_hidden()
+    wlc.select_option("WLC-3")
+    expect(table).to_contain_text("ap-WLC-3")
+    expect(stale).to_be_visible()
     page.locator("#clear-global-wlc").click()
     expect(primary).to_have_value("group:east")
     expect(table).to_have_count(4)
+    expect(stale).to_be_hidden()
     primary.select_option("group:west")
     expect(table).to_have_count(2)
     expect(page.locator("#obs-panel")).to_contain_text("west-only")
+    expect(stale).to_be_visible()
     primary.select_option("standalone")
     expect(table).to_have_count(1)
     expect(page.locator("#obs-panel")).to_contain_text("solo-only")
+    expect(stale).to_be_hidden()
     primary.select_option("group:east")
     expect(table).to_have_count(4)
     page.locator("#nav [data-view=overview]").click()
     expect(page.locator(".controller-card")).to_have_count(4)
     page.locator("#operator-overview-history > summary").click()
     expect(page.locator("#v15-area-heatmap-panel")).to_contain_text("당시 WLC 소속 미확인")
+    page.go_back()
+    expect(primary).to_have_value("group:east")
+    expect(table).to_have_count(4)
+    expect(stale).to_be_hidden()
+    page.go_forward()
+    expect(page.locator(".controller-card")).to_have_count(4)
     page.go_back()
     expect(primary).to_have_value("group:east")
     expect(table).to_have_count(4)
@@ -112,6 +130,7 @@ def verify_private_scope(page, service):
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     page.locator("#obs-hub-query").fill("")
     page.locator("#obs-hub-query").press("Enter")
+    expect(rows).to_have_count(4)
     primary.select_option("all")
     expect(rows).to_have_count(8)
     for name in ("west-only","ap-WLC-2","solo-only"):
@@ -119,15 +138,16 @@ def verify_private_scope(page, service):
         button.click()
         expect(button).to_have_attribute("aria-pressed","true")
 
+    primary_tags = {}
     for value,count,allowed in (("group:east",4,"ap-WLC-2"),("standalone",1,"solo-only")):
         primary.select_option(value)
         expect(rows).to_have_count(count)
-        page.wait_for_function("""()=> {
+        primary_tags[value] = page.wait_for_function("""()=> {
             const p=new URLSearchParams(location.hash.slice(1));
             const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
             const tag=b.get("primary");
-            return tag && tag!=="0".repeat(32);
-        }""")
+            return tag && tag!=="0".repeat(32) && tag;
+        }""").json_value()
         assert value.split(":")[-1] not in page.url
         menu=page.locator("#ap-interest-menu")
         menu.locator(":scope > summary").click()
@@ -157,6 +177,14 @@ def verify_private_scope(page, service):
         expect(rows).to_have_count(count)
     primary.select_option("group:east")
     expect(rows).to_have_count(4)
+    # Verify the primary bookmark has actually replaced the standalone one
+    # before requesting a second, controller-specific bookmark.
+    expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+    page.wait_for_function("""tag=>{
+        const p=new URLSearchParams(location.hash.slice(1));
+        const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
+        return b.get("primary")===tag && !b.has("wlc");
+    }""", arg=primary_tags["group:east"])
     selector=page.locator("#obs-hub-wlc")
     if not selector.is_visible():
         page.locator("#obs-radio-filter-details > summary").click()
@@ -173,10 +201,18 @@ def verify_private_scope(page, service):
     expect(selector).to_have_value("WLC-2")
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("ap-WLC-2")
+    expect(page.locator("#operator-display-stale")).to_be_hidden()
     page.locator("#clear-global-wlc").click()
     expect(primary).to_have_value("group:east")
     expect(rows).to_have_count(4)
     # An unresolvable tag must not reveal a broader AP list on reload.
+    # Wait for the asynchronous replacement of the WLC bookmark before
+    # corrupting the primary tag, or the real save can overwrite the fixture.
+    page.wait_for_function("""()=>{
+        const p=new URLSearchParams(location.hash.slice(1));
+        const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
+        return !b.has("wlc") && b.get("primary") && b.get("primary")!=="0".repeat(32);
+    }""")
     page.evaluate("""()=>{
         const p=new URLSearchParams(location.hash.slice(1));
         const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
@@ -209,7 +245,16 @@ def main():
                               35, 5, -96, 3, source="aos8-cli-unvalidated"))
         store.save_batch(rows)
         view = DiagnosticView(store, lambda: now, selected_controllers=slots)
-        view.publish({"cluster": {"nodes": [
+        def radio_status(slot):
+            stale = slot in {"WLC-3", "WLC-5", "WLC-6"}
+            at = now - (600 if stale else 5)
+            command = {"status":"success", "last_success_at":at, "last_success_generation":1,
+                       "sample_interval":60, "scheduled_interval":60 if stale else 120}
+            return {"pipeline":{"mode":"standard", "generation":1, "connected":True,
+                                "commands":{"show ap radio-summary":command}},
+                    "strict_fresh":not stale, "identified_count":1, "last_db_commit_at":at}
+        view.publish({"radio_observation":{"controllers":{s:radio_status(s) for s in slots}},
+                      "cluster": {"nodes": [
             {"controller": slot, "observed_at": now, "membership_affiliation":
              "standalone" if slot == slots[6] else "awaiting" if slot == slots[7] else "confirmed"}
             for slot in slots]}}, [(r.radio_id, now) for r in rows])

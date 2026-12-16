@@ -1166,7 +1166,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                             and not (band or channel is not None or query_channel(q.casefold()) is not None or freshness))
         loss_enabled = transition_scope and callable(ap_loss)
         intermittent_enabled = transition_scope and callable(ap_intermittent)
-        pub_state, ctrl_map, _, _, raw_unidentified = view._radio_observation_context(
+        pub_state, ctrl_map, ctrl_items, _, raw_unidentified = view._radio_observation_context(
             now, controller=controller, band=band, query=q.casefold(),
         )
         reg_ids, _, _ = view.cluster_continuity()
@@ -1430,6 +1430,12 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "scope": "verified_physical_aps_only",
+        # The page may contain only stale APs or no matches. Use the selected
+        # controllers' last successful observations, never the request time.
+        "radio_observation": {"controllers": {"items": [
+            {key: item[key] for key in ("last_radio_success_at", "scheduled_radio_interval")}
+            for item in ctrl_items
+        ]}},
         "registered_controllers": registered_controllers,
         "total": total,
         "page": page,
