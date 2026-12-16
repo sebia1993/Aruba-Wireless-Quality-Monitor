@@ -107,7 +107,7 @@ function syncDeviceMenus() {
     select.disabled = busy || !devices.length;
   }
 }
-async function api(data) {
+async function api(data, client=false) {
   if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
   let type = "application/json", body = JSON.stringify(data);
   if (["configure", "configure_start"].includes(data.action) && new TextEncoder().encode(body).length > 32768) {
@@ -116,7 +116,7 @@ async function api(data) {
     body = [JSON.stringify(header), ...hosts.map(host => JSON.stringify(host))].join("\n");
   }
   const send=async signal=>{
-    const response=await fetch("/api/desktop/devices",{method:"POST",cache:"no-store",signal,
+    const response=await fetch(client?"/api/desktop/clients":"/api/desktop/devices",{method:"POST",cache:"no-store",signal,
       headers:{"Content-Type":type,"X-AWQM-Settings":token},body});
     const value=await response.json();
     if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
@@ -1516,6 +1516,7 @@ if (unifiedShell) {
     retryCollection: id => api({action:"retry_collection",id}),
   };
   window.awqmDevicePanel = showDevicePanel;
+  window.awqmClientAction = data=>api(data,true);
   window.awqmDisplayPreferences = {
     read: () => api({action:"display_preferences"}),
     save: preferences => api({action:"set_display_preferences", preferences}),

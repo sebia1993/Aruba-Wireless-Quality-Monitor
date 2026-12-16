@@ -532,6 +532,7 @@ jobs:
           python -m tools.ui3_navigation
           python -m tools.ui3_observation_scope
           python -m tools.ui3_redesign_navigation
+          python -m tools.ui3_desktop_clients
           python -m tools.ui3_business_hours
           python -m tools.ui3_weekly_rf
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

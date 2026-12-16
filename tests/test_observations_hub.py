@@ -1452,7 +1452,7 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             self.assertIn('id="noc-mode" data-view="noc"', html)
             quality = html.split('<nav id="quality-pages"',1)[1].split("</nav>",1)[0]
             self.assertIn('id="quality-ap"', quality)
-            self.assertIn('id="quality-client"', quality)
+            self.assertNotIn('id="quality-client"', quality)
             self.assertIn('id="quality-incidents"', quality)
             self.assertIn('>장애 관리</button>', quality)
             self.assertIn('data-settings-tab="collection" data-view="operations"', html)
