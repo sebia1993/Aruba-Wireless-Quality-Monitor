@@ -10094,7 +10094,8 @@ async function refresh(force=false){
   }
   if(listView(view)){
     if($("incidents-hub")?.isConnected && incidentsHubState.reload){
-      incidentsHubState.caseReload?.();
+      const index=$("incident-index");
+      if(force||!index?.contains(document.activeElement))incidentsHubState.caseReload?.();
       return incidentsHubState.reload();
     }
     return renderIncidentsHub($("content"));
