@@ -671,9 +671,17 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,preset_snapshot(view,q["preset"],q["id"],view.clock()))
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
-                elif self.path=="/api/interests":
+                elif path.path=="/api/interests":
+                    from .operations_queries import scoped_interests
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
-                    result=interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    def read_interests():
+                        return interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    result = scoped_interests(path, view, {
+                        "excluded_managers": excluded_managers,
+                        "display_groups": display_groups or {},
+                        "display_group_error": bool(display_group_error),
+                        "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                    }, read_interests)
                     audit.record(s.username,"interest_list","self")
                     self._json(200,result)
                 elif path.path=="/api/association-history":

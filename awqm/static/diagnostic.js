@@ -311,7 +311,9 @@ function scopeRequestPath(path){
     if(!params.get("controller"))params.delete("controller");
     return route+"?"+applyObservationScope(params);
   }
-  if(!(current&&view==="observations")&&!(primaryScopeSelected()&&(current||linkedReads.has(base))))return path;
+  const interestView=view==="interest"||view==="pinned";
+  if(!(current&&(view==="observations"||interestView&&boardFilters.controller))&&
+     !(primaryScopeSelected()&&(current||linkedReads.has(base))))return path;
   const params=applyObservationScope(new URLSearchParams(query));
   if(["/api/radio","/api/neighbors","/api/ap-radios"].includes(base)&&
      view==="observations"&&observationKey()==="radios"&&obsHubState.rfGroup)params.set("rf_group",obsHubState.rfGroup);
@@ -1474,6 +1476,24 @@ function interestKey(kind,id){
   return kind+":"+id;
 }
 let operatorPinRows=null, operatorPinRead=null, operatorPinChecked=0, operatorPinMutating=false;
+let operatorPinPath="", operatorPinControllers=null, scopedSavedKeys=null;
+function interestPath(){
+  const rf=observationKey()==="radios"&&obsHubState.rfGroup;
+  if(!primaryScopeSelected()&&!boardFilters.controller&&!rf)return "/api/interests";
+  const params=applyObservationScope(new URLSearchParams());
+  if(rf)params.set("rf_group",rf);
+  return "/api/interests?"+params;
+}
+function syncPinScope(){
+  const path=interestPath();
+  if(operatorPinPath!==path){
+    if(operatorPinPath)clearOperatorActionUndo("ap-pin");
+    operatorPinPath=path;
+    operatorPinRead=null;operatorPinRows=null;operatorPinChecked=0;operatorPinControllers=null;scopedSavedKeys=null;
+    $("operator-ap-pins")?.remove();
+  }
+  return path;
+}
 const wlcListPins=new Set(), wlcListPinRefs=new Map();
 let wlcExceptionsOnly=false;
 const wlcAttentionLabels={auth_blocked:"SSH 인증 확인",disconnected:"SSH 끊김",reconnecting:"재연결 중",
@@ -1482,6 +1502,7 @@ const wlcAttentionLabels={auth_blocked:"SSH 인증 확인",disconnected:"SSH 끊
 function resetOperatorPins(){
   clearOperatorActionUndo("ap-pin");
   operatorPinRows=null;operatorPinRead=null;operatorPinChecked=0;operatorPinMutating=false;
+  operatorPinPath="";operatorPinControllers=null;scopedSavedKeys=null;
   wlcListPins.clear();wlcListPinRefs.clear();wlcExceptionsOnly=false;
 }
 function updateOperatorPinControl(button){
@@ -1494,6 +1515,7 @@ function updateOperatorPinControl(button){
   button.disabled=!button.dataset.pinId||(!saved&&!button.dataset.pinReady)||operatorPinMutating||operatorPinRows===null;
 }
 function syncOperatorPins(){
+  if(!expired)syncPinScope();
   for(const button of document.querySelectorAll(".operator-ap-pin"))updateOperatorPinControl(button);
   const marker=$("operator-ap-pins"), summary=$("ap-interest-actions");
   if(expired||view!=="observations"||!summary||!operatorPinRows?.length){marker?.remove();return;}
@@ -1538,17 +1560,22 @@ function syncOperatorPins(){
   }else summary.after(section);
 }
 function loadOperatorPins(force=false){
-  if(expired||(!force&&operatorPinRead))return operatorPinRead;
+  if(expired)return null;
+  const path=syncPinScope();
+  if(!force&&operatorPinRead)return operatorPinRead;
   if(!force&&Date.now()-operatorPinChecked<15000)return Promise.resolve(operatorPinRows!==null);
   const generation=sessionGeneration;
   operatorPinChecked=Date.now();
   const pending=(async()=>{
     try{
-      const data=await request("/api/interests");
-      if(expired||generation!==sessionGeneration||operatorPinRead!==pending)return false;
+      const data=await request(path);
+      if(expired||generation!==sessionGeneration||operatorPinRead!==pending||path!==interestPath())return false;
       if(!Array.isArray(data?.rows))return false;
+      operatorPinControllers=path==="/api/interests"?null:new Set(data.observation_scope?.controllers||[]);
+      scopedSavedKeys=operatorPinControllers?new Set(data.rows.map(row=>interestKey(row.kind,row.id))):null;
       const previousIds=operatorPinRows?.map(row=>row.id).join(",")||"";
-      operatorPinRows=data.rows.filter(r=>r.kind==="aps"&&interestKey("aps",r.id)&&typeof r.label==="string").slice(0,INTEREST_LIMIT);
+      operatorPinRows=data.rows.filter(r=>r.kind==="aps"&&interestKey("aps",r.id)&&typeof r.label==="string"&&
+        (!operatorPinControllers||operatorPinControllers.has(r.controller))).slice(0,INTEREST_LIMIT);
       syncOperatorPins();
       if(view==="observations"&&obsHubState.tab==="ap"&&obsHubState.apSubView==="physical"&&
          obsHubState.quickRadio!=="long_down"&&previousIds!==operatorPinRows.map(row=>row.id).join(",")){
@@ -1608,6 +1635,7 @@ function operatorPinButton(id,anchor){
   button.onclick=async event=>{
     const button=event.currentTarget;
     if(expired||operatorPinMutating||operatorPinRows===null||!button.isConnected||button.disabled)return;
+    if(operatorPinPath!==interestPath())return;
     const generation=sessionGeneration, original=operatorPinRows.find(r=>r.id===id), saved=Boolean(original);
     if(!saved&&!button.dataset.pinReady)return;
     clearOperatorActionUndo("ap-pin");
@@ -1663,7 +1691,7 @@ function interestButton(kind,row){
       interestTargets.delete(key);
       if(existing&&existing.saved)notice("현재 탭 목록에서만 제외했습니다. 계정 저장 삭제는 관심 대상 화면에서 실행하세요.");
     }else if(interestTargets.size>=INTEREST_LIMIT){notice("관심 대상은 탭당 최대 20건입니다.");return;}
-    else interestTargets.set(key,{kind,id:row.id,label:kind==="radios"?row.ap_name+" · "+row.band:kind==="aps"?row.ap_name:row.id.slice(0,16),saved:false,currently_published:null,...(kind==="aps"?{anchor:row.anchor}:{})});
+    else interestTargets.set(key,{kind,id:row.id,controller:row.controller,label:kind==="radios"?row.ap_name+" · "+row.band:kind==="aps"?row.ap_name:row.id.slice(0,16),saved:false,currently_published:null,...(kind==="aps"?{anchor:row.anchor}:{})});
     sync();
   };
   return b;
@@ -1673,15 +1701,10 @@ function pinnedDevicesPanel(parent){
   panel.setAttribute("aria-label","내 관심 장비");
   const explain=el("p","직접 고정한 장비만 표시합니다. AP는 계정에 저장하고, WLC 고정은 현재 탭에서만 유지합니다.");
   const refreshButton=el("button","고정 장비 다시 조회");refreshButton.type="button";
-  const generation=sessionGeneration, controller=boardFilters.controller||"", group=boardFilters.cluster_group||"";
-  const current=()=>!expired&&view==="pinned"&&panel.isConnected&&generation===sessionGeneration&&
-    controller===(boardFilters.controller||"")&&group===(boardFilters.cluster_group||"");
+  const generation=sessionGeneration, controller=boardFilters.controller||"", path=interestPath();
+  const current=()=>!expired&&view==="pinned"&&panel.isConnected&&generation===sessionGeneration&&path===interestPath();
   panel.append(explain,refreshButton,content);parent.append(panel);
-  if(group){
-    refreshButton.hidden=true;
-    content.append(el("p","선택한 클러스터를 벗어나지 않기 위해 이 화면에서는 장비를 표시하지 않습니다."));
-    return;
-  }
+  if(path!=="/api/interests")explain.append(" 선택한 범위에 소속이 확인된 장비만 표시합니다.");
   function list(title,rows,label,empty){
     const box=el("div"), targets=el("ul");box.append(el("h3",title));
     if(rows.length){
@@ -1699,14 +1722,15 @@ function pinnedDevicesPanel(parent){
     const ok=await loadOperatorPins(true);
     if(!current())return;
     refreshButton.disabled=false;
-    const wlcs=registeredWlcCatalog.filter(row=>wlcListPins.has(row.id)&&(!controller||row.id===controller));
+    if(!ok){content.replaceChildren(el("p","고정 장비의 조회 범위를 확인하지 못했습니다."));return;}
+    const wlcs=registeredWlcCatalog.filter(row=>wlcListPins.has(row.id)&&(!controller||row.id===controller)&&
+      (!operatorPinControllers||operatorPinControllers.has(row.id)));
     content.replaceChildren(list("고정 WLC",wlcs,row=>{
       const b=el("button",row.label);b.type="button";
       b.onclick=()=>{if(current()&&wlcListPins.has(row.id)&&registeredWlcCatalog.some(x=>x.id===row.id))
         jumpObservation("wlc",row.id);};
       return [b];
     },"등록한 WLC가 없습니다."));
-    if(!ok){content.append(el("p","저장한 AP 목록을 확인하지 못했습니다."));return;}
     const aps=(operatorPinRows||[]).filter(row=>!controller||row.controller===controller);
     content.append(list("고정 물리 AP",aps,row=>{
       const b=el("button",row.label);b.type="button";
@@ -1724,6 +1748,10 @@ function pinnedDevicesPanel(parent){
 function interestPanel(parent){
   const panel=el("section"),filters=el("div",null,"client-tabs"),body=el("div");
   let activeKind="all";
+  const path=syncPinScope(), restricted=path!=="/api/interests";
+  let slots=restricted?new Set():null;
+  const visible=item=>!slots||slots.has(item.controller);
+  const inScope=([key,item])=>visible(item)&&(!restricted||!item.saved||scopedSavedKeys?.has(key));
   panel.setAttribute("aria-label","관심 대상 목록");
   const filterKinds=[["all","전체"],["radios","Radio만"],["aps","물리 AP만"],["clients","단말만"]];
   const filterButtons=filterKinds.map(([k,label])=>{
@@ -1755,7 +1783,7 @@ function interestPanel(parent){
     }
     let cleared=0;
     for(const [key,item] of interestTargets.entries()){
-      if(item.saved&&!serverKeys.has(key)){
+      if(visible(item)&&item.saved&&!serverKeys.has(key)){
         item.saved=false;
         item.currently_published=null;
         cleared++;
@@ -1764,21 +1792,27 @@ function interestPanel(parent){
     return {serverKeys,cleared};
   }
   async function fetchServerRows(gen){
-    const r=await hostFetch("/api/interests",{cache:"no-store"});
+    const r=await hostFetch(path,{cache:"no-store"});
     if(expired||gen!==sessionGeneration)return null;
     if(r.status===401){invalidate();return null;}
     let d=null;try{d=await r.json();}catch(_){}
     if(expired||gen!==sessionGeneration)return null;
     if(!r.ok||!d)return {error:interestErrorMessage(r.status,d,"저장된 관심 목록 조회 실패")};
-    return {rows:Array.isArray(d.rows)?d.rows:[]};
+    if(restricted){
+      if(!panel.isConnected||path!==interestPath())return null;
+      slots=new Set(d.observation_scope?.controllers||[]);
+      scopedSavedKeys=new Set((d.rows||[]).map(savedKey));
+    }
+    return {rows:Array.isArray(d.rows)?d.rows.filter(visible):[]};
   }
   function draw(){
     if(expired||!panel.isConnected)return;
     for(const [k,b] of filterButtons)b.setAttribute("aria-pressed",String(k===activeKind));
     syncClearSaved();
-    body.replaceChildren(el("p",interestTargets.size+" / "+INTEREST_LIMIT+"건"));
-    if(!interestTargets.size){body.append(el("p","등록된 관심 대상 없음"));return;}
-    const entries=[...interestTargets].filter(([,item])=>activeKind==="all"||item.kind===activeKind);
+    const shown=[...interestTargets].filter(inScope);
+    body.replaceChildren(el("p",shown.length+" / "+INTEREST_LIMIT+"건"));
+    if(!shown.length){body.append(el("p",restricted?"선택 범위에서 확인된 관심 대상 없음":"등록된 관심 대상 없음"));return;}
+    const entries=shown.filter(([,item])=>activeKind==="all"||item.kind===activeKind);
     if(!entries.length){body.append(el("p","선택한 구분의 관심 대상 없음"));return;}
     body.append(table(["구분","대상","저장 상태","동작"],entries.map(([key,item])=>{
       const actions=el("div"),open=el("button","현재 관측 조회");
@@ -1823,7 +1857,10 @@ function interestPanel(parent){
               interestSyncSeq++;
               operatorPinChecked=0;
               const cur=interestTargets.get(key);
-              if(cur){cur.saved=true;cur.currently_published=payload.currently_published??true;}
+              if(cur){
+                cur.saved=true;cur.currently_published=payload.currently_published??true;
+                if(restricted&&path===interestPath())scopedSavedKeys?.add(key);
+              }
               if(panel.isConnected)draw();
               notice(payload.duplicate?"이미 계정에 저장된 대상입니다.":"관심 대상을 사용자 계정에 저장했습니다.");
             }catch(e){if(!expired&&gen===sessionGeneration)notice("관심 대상 저장 실패");}
@@ -1926,13 +1963,14 @@ function interestPanel(parent){
         if(interestTargets.has(key)){
           const existing=interestTargets.get(key);
           existing.saved=true;
+          existing.controller=row.controller;
           existing.currently_published=Boolean(row.currently_published);
           if(existing.kind==="aps"){existing.anchor=row.anchor;existing.label=row.label;}
           updated++;
           continue;
         }
         if(interestTargets.size>=INTEREST_LIMIT){skippedFull++;continue;}
-        interestTargets.set(key,{kind:row.kind??"radios",id:row.id,label:row.label,anchor:row.anchor,saved:true,currently_published:Boolean(row.currently_published)});
+        interestTargets.set(key,{kind:row.kind??"radios",id:row.id,controller:row.controller,label:row.label,anchor:row.anchor,saved:true,currently_published:Boolean(row.currently_published)});
         added++;
       }
       knownServerUnloaded=skippedFull;
@@ -1947,11 +1985,12 @@ function interestPanel(parent){
   };
   clear.onclick=()=>{
     if(expired)return;
-    interestTargets.clear();clearDetail();draw();
+    for(const [key,item] of interestTargets)if(inScope([key,item]))interestTargets.delete(key);
+    clearDetail();draw();
     notice("현재 탭의 임시 표시 목록만 비웠습니다. 계정 저장 목록은 유지됩니다.");
   };
   clearSaved.onclick=async()=>{
-    if(expired)return;
+    if(expired||restricted)return;
     const gen=sessionGeneration,startSeq=++interestSyncSeq;
     clearSaved.disabled=true;
     let removed=0;
@@ -2008,6 +2047,7 @@ function interestPanel(parent){
         if(k&&interestTargets.has(k)){
           const existing=interestTargets.get(k);
           existing.saved=true;
+          existing.controller=row.controller;
           existing.currently_published=Boolean(row.currently_published);
           if(existing.kind==="aps"){existing.anchor=row.anchor;existing.label=row.label;}
         }
@@ -2020,7 +2060,16 @@ function interestPanel(parent){
     }finally{if(clearSaved.isConnected)syncClearSaved();}
   };
   controls.append(loadSaved,clear,clearSaved);
+  if(restricted){
+    clearSaved.hidden=true;
+    clear.textContent="선택 범위의 탭 목록 비우기";
+    panel.append(el("p","선택 범위에 소속이 확인된 대상만 표시합니다. 미관측 대상과 계정 전체 삭제는 전체 범위에서 관리할 수 있습니다."));
+  }
   panel.append(controls);parent.append(panel);draw();
+  if(restricted)void loadOperatorPins(true).then(ok=>{
+    if(!panel.isConnected||path!==interestPath()||expired)return;
+    slots=ok?operatorPinControllers||new Set():new Set();draw();
+  });
 }
 function markOperatorMatch(host,display,query,channel=false,apName=false){
   if(!query||!unified)return display;
@@ -5661,6 +5710,10 @@ async function renderObservationsHub(parent){
     if(expired||!hub.isConnected||obsHubState.debounceTimer)return;
     if(background&&body.querySelector("[data-ap-selection] dialog[open]"))return;
     if(!background)syncSafeBookmark();
+    if(interestPath()!==operatorPinPath){
+      syncOperatorPins();
+      void loadOperatorPins();
+    }
     clearTimeout(obsHubState.clientTimer);
     obsHubState.clientTimer=null;
     loadObsTab.closeQuickPreview?.();
@@ -9499,7 +9552,7 @@ function showSettings(c){
     }
   }
 }
-let privateWlcBookmark=null, privateAreaBookmark=null, privateBookmarkEpoch=0, areaBookmarkEpoch=0, pendingPrivateBookmark=null;
+let privatePrimaryBookmark=null, privateWlcBookmark=null, privateAreaBookmark=null, privateBookmarkEpoch=0, areaBookmarkEpoch=0, pendingPrivateBookmark=null;
 let handledOperatorHistory=null;
 let bookmarkFailure="";
 function awaitBookmarkScope(){
@@ -9515,7 +9568,7 @@ function awaitBookmarkScope(){
     choose.type="button";
     choose.onclick=()=>{
       bookmarkFailure="";
-      syncControllerScope("");
+      syncControllerScope("",true,false);
       clearObservationContext();
       syncPrivateWlcBookmark("");
       render();
@@ -9541,6 +9594,11 @@ function privateBookmarkAvailable(){
   return !detailRoute&&!expired&&!document.body.dataset.sessionPending&&
     (desktopHost?Boolean(desktopBookmarkEnvelope()):location.protocol==="https:"&&location.pathname==="/");
 }
+function invalidPrivateBookmark(own){
+  if(own||!privateBookmarkAvailable())return false;
+  const raw=desktopHost?desktopBookmarkEnvelope()?.get("bm"):location.hash.slice(1);
+  return !!raw&&new URLSearchParams(raw).has("bookmark");
+}
 function readCurrentBookmark(){
   if(!privateBookmarkAvailable())return null;
   if(!desktopHost)return unified.operatorReadPrivateBookmark(location.hash.slice(1));
@@ -9558,21 +9616,41 @@ async function privateBookmarkWlcChoices(){
   if(data?.kind!=="wlc-pins"||!Array.isArray(data.bindings)||data.bindings.length>200)return [];
   return data.bindings.map(row=>({id:row?.slot,proof:row?.ref}));
 }
+function primaryBookmarkId(){
+  if(boardFilters.cluster_group)return "group:"+boardFilters.cluster_group;
+  return boardFilters.service_scope==="standalone"?"standalone":"";
+}
+async function primaryBookmarkChoices(){
+  // This read only resolves current membership, not any saved device rows.
+  const data=await request("/api/interests?service_scope=standalone&scope_only=1");
+  const scope=data.observation_scope;
+  const choices=(scope?.groups||[]).map(group=>({id:"group:"+group.id,controllers:group.controllers}));
+  if(scope?.standalone_count)choices.push({id:"standalone",controllers:scope.controllers});
+  return choices.map(item=>({...item,proof:item.id}));
+}
 function syncPrivateWlcBookmark(controller){
   const number=++privateBookmarkEpoch, epoch=sessionGeneration;
-  privateWlcBookmark=null;privateAreaBookmark=null;areaBookmarkEpoch++;pendingPrivateBookmark=null;
+  privatePrimaryBookmark=privateWlcBookmark=privateAreaBookmark=null;
+  areaBookmarkEpoch++;pendingPrivateBookmark=null;
   if(!privateBookmarkAvailable())return;
   syncSafeBookmark();
-  if(!controller||!registeredWlcCatalog.some(row=>row.id===controller))return;
-  const key=privateBookmarkKey();
+  const key=privateBookmarkKey(), primary=primaryBookmarkId();
   if(!key)return;
+  if(primary)void unified.operatorPrivateBookmarkRef(key,"primary",primary).then(tag=>{
+    if(!tag||number!==privateBookmarkEpoch||epoch!==sessionGeneration||!privateBookmarkAvailable()||
+       primary!==primaryBookmarkId())return;
+    privatePrimaryBookmark={id:primary,tag};
+    syncSafeBookmark();
+  });
+  const listed=()=>registeredWlcCatalog.some(row=>row.id===controller)||obsHubState.wlcOptions.includes(controller);
+  if(!controller||!listed())return;
   void (async()=>{
     try{
       const candidates=(await privateBookmarkWlcChoices()).filter(row=>row.id===controller);
       if(candidates.length!==1||number!==privateBookmarkEpoch)return;
       const tag=await unified.operatorPrivateBookmarkRef(key,"wlc",candidates[0].proof);
       if(!tag||number!==privateBookmarkEpoch||epoch!==sessionGeneration||!privateBookmarkAvailable()||
-         boardFilters.controller!==controller||!registeredWlcCatalog.some(row=>row.id===controller))return;
+         boardFilters.controller!==controller||!listed())return;
       privateWlcBookmark={controller,tag};
       syncSafeBookmark();
     }catch{}
@@ -9593,21 +9671,23 @@ function syncPrivateAreaBookmark(group){
     syncSafeBookmark();
   })();
 }
-async function privateBookmarkAreaChoices(controller,screen){
+async function privateBookmarkAreaChoices(controller,screen,primary){
   if(screen?.view!=="observations"||screen.tab!=="ap"||screen.area!==true)return [];
   const params=new URLSearchParams({areas:"1",page:"1",size:"1"});
   if(controller)params.set("controller",controller);
   if(screen.band)params.set("band",screen.band);
   if(screen.quick)params.set("quick",screen.quick);
   if(screen.sort)params.set("sort",screen.sort);
-  const data=await request("/api/observations/aps?"+params);
+  params.set("service_scope",primary==="standalone"?"standalone":"all");
+  if(primary?.startsWith("group:"))params.set("cluster_group",primary.slice(6));
+  const data=await readScoped("/api/observations/aps?"+params);
   const groups=data?.areas?.groups;
   if(!Array.isArray(groups)||groups.length>200)return [];
   return groups.filter(row=>row?.controller&&(!controller||row.controller===controller))
     .map(row=>({id:row.id,proof:row.id}));
 }
 async function restorePrivateWlcBookmark(bookmark){
-  if(!privateBookmarkAvailable()||!bookmark||(!bookmark.wlc&&!bookmark.area))return;
+  if(!privateBookmarkAvailable()||!bookmark||(!bookmark.wlc&&!bookmark.area&&!bookmark.primary))return;
   const number=++privateBookmarkEpoch, epoch=sessionGeneration, hash=location.hash;
   pendingPrivateBookmark=bookmark;
   bookmarkFailure="";
@@ -9615,26 +9695,36 @@ async function restorePrivateWlcBookmark(bookmark){
   awaitBookmarkScope();
   const active=()=>number===privateBookmarkEpoch&&epoch===sessionGeneration&&privateBookmarkAvailable()&&
     location.hash===hash&&view===bookmark.screen.view;
-  let controller=null,area=null;
+  let controller=null,area=null,primary=null;
   try{
     const key=privateBookmarkKey();
     if(key&&bookmark.wlc)
       controller=await unified.operatorResolvePrivateBookmark(key,"wlc",bookmark.wlc,await privateBookmarkWlcChoices());
-    if(key&&bookmark.area&&active()&&(!bookmark.wlc||controller))
+    if(key&&bookmark.primary&&active()){
+      const choices=await primaryBookmarkChoices();
+      primary=await unified.operatorResolvePrivateBookmark(key,"primary",bookmark.primary,choices);
+      if(controller&&!choices.find(row=>row.id===primary)?.controllers?.includes(controller))controller=null;
+    }
+    if(key&&bookmark.area&&active()&&(!bookmark.wlc||controller)&&(!bookmark.primary||primary))
       area=await unified.operatorResolvePrivateBookmark(key,"area",bookmark.area,
-        await privateBookmarkAreaChoices(controller,bookmark.screen));
+        await privateBookmarkAreaChoices(controller,bookmark.screen,primary));
   }catch{}
   if(pendingPrivateBookmark!==bookmark)return;
   pendingPrivateBookmark=null;
   if(!active())return;
   $("content").setAttribute("aria-busy","false");
-  if((bookmark.wlc&&!controller)||(bookmark.area&&!area)){
-    bookmarkFailure=bookmark.wlc&&!controller?"저장된 WLC를 복원할 수 없습니다. 장비 등록과 접근 권한을 확인하세요.":
+  if((bookmark.primary&&!primary)||(bookmark.wlc&&!controller)||(bookmark.area&&!area)){
+    bookmarkFailure=bookmark.primary&&!primary?"저장된 조회 범위를 복원할 수 없습니다. 클러스터 소속과 접근 권한을 확인하세요.":
+      bookmark.wlc&&!controller?"저장된 WLC를 복원할 수 없습니다. 장비 등록과 접근 권한을 확인하세요.":
       "저장된 구역을 복원할 수 없습니다. 다시 선택하세요.";
-    privateWlcBookmark=privateAreaBookmark=null;
+    privatePrimaryBookmark=privateWlcBookmark=privateAreaBookmark=null;
     awaitBookmarkScope();
     return;
   }
+  syncControllerScope(controller||"",false,false);
+  if(primary==="standalone")boardFilters.service_scope="standalone";
+  else if(primary)boardFilters.cluster_group=primary.slice(6);
+  privatePrimaryBookmark=primary?{id:primary,tag:bookmark.primary}:null;
   privateWlcBookmark=controller?{controller,tag:bookmark.wlc}:null;
   privateAreaBookmark=area?{controller:controller||"",id:area,tag:bookmark.area}:null;
   if(view==="observations"){
@@ -9650,11 +9740,15 @@ function safeBookmarkURL(){
   if(detailRoute||(desktopHost?!local:location.protocol!=="https:"||location.pathname!=="/"))return null;
   const state=operatorScreenShareState();
   const controller=boardFilters.controller||"";
-  const wlc=privateWlcBookmark?.controller===controller?privateWlcBookmark.tag:null;
+  // While a tag is pending, the address must not become a wider public
+  // bookmark. An unresolvable reference prompts an explicit scope choice.
+  const waiting="0".repeat(32), id=primaryBookmarkId();
+  const primary=id?(privatePrimaryBookmark?.id===id?privatePrimaryBookmark.tag:waiting):null;
+  const wlc=privateWlcBookmark?.controller===controller?privateWlcBookmark.tag:primary&&controller?waiting:null;
   const area=state?.view==="observations"&&state.tab==="ap"&&state.area&&obsHubState.areaPicked&&
     obsHubState.areaChannel==null&&privateAreaBookmark?.controller===controller&&privateAreaBookmark.id===obsHubState.areaId&&
     (!controller||wlc)?privateAreaBookmark.tag:null;
-  const fragment=unified.operatorPrivateBookmarkFragment(state,{wlc,area})||unified.operatorShareFragment(state);
+  const fragment=unified.operatorPrivateBookmarkFragment(state,{wlc,area,primary})||unified.operatorShareFragment(state);
   // Desktop keeps its existing native launch grant in place. Bookmark
   // information is nested, non-authorizing and never used for public copy.
   if(local){
@@ -9715,16 +9809,19 @@ function openBoardKpi(kind){
   jumpObservation(kind);
 }
 function jumpObservation(kind,controller=boardFilters.controller||""){
+  const changed=(boardFilters.controller||"")!==controller;
   if(kind==="wlc"){
     syncControllerScope(controller);
     clearDetail();
     navigate("overview");
+    if(changed)syncPrivateWlcBookmark(controller);
     return;
   }
   if(kind==="rf-cluster"){
     syncControllerScope(controller);
     clearDetail();
     navigate("overview");
+    if(changed)syncPrivateWlcBookmark(controller);
     requestAnimationFrame(()=>{
       const deck=$("operator-overview-history");
       if(deck){deck.selectHistory("weekly");deck.scrollIntoView({block:"start"});}
@@ -9738,6 +9835,7 @@ function jumpObservation(kind,controller=boardFilters.controller||""){
   syncControllerScope(controller);
   clearDetail();
   if(view==="observations")renderObservationsHub($("content"));else navigate("observations");
+  if(changed)syncPrivateWlcBookmark(controller);
 }
 function setKioskURL(enabled){
   const u=new URL(location.href);
@@ -10659,6 +10757,14 @@ if(unified){
   window.addEventListener("popstate",e=>{
     if(expired||detailRoute)return;
     const own=readCurrentBookmark();
+    if(invalidPrivateBookmark(own)){
+      pendingPrivateBookmark=null;
+      bookmarkFailure="저장된 조회 범위를 복원할 수 없습니다. 개인 북마크 형식을 확인하세요.";
+      clearDetail();
+      if(view!=="overview")navigate("overview",false);
+      else awaitBookmarkScope();
+      return;
+    }
     const knownRoute=Object.hasOwn(names,e.state?.awqm);
     if(!own&&!knownRoute)return;
     if(knownRoute&&privateBookmarkAvailable()){
@@ -10669,10 +10775,10 @@ if(unified){
     restoring=true;
     if(!Object.hasOwn(names,e.state?.awqm)){
       try{
-        if(own.wlc||own.area)pendingPrivateBookmark=own;
+        if(own.wlc||own.area||own.primary)pendingPrivateBookmark=own;
         applySafeBookmark(own.screen);
         if(view!==own.screen.view)navigate(own.screen.view,false);
-        if(own.wlc||own.area)void restorePrivateWlcBookmark(own);
+        if(own.wlc||own.area||own.primary)void restorePrivateWlcBookmark(own);
         else{syncControllerScope("");render();}
       }finally{restoring=false;}
       return;
@@ -10696,14 +10802,14 @@ if(unified){
         }
       }
       if(privateBookmarkAvailable()){
-        if(own&&(own.wlc||own.area)&&own.screen.view===e.state.awqm){
+        if(own&&(own.wlc||own.area||own.primary)&&own.screen.view===e.state.awqm){
           pendingPrivateBookmark=own;
           applySafeBookmark(own.screen);
           if(view!==own.screen.view)navigate(own.screen.view,false);
           void restorePrivateWlcBookmark(own);
           return;
         }
-        privateBookmarkEpoch++;areaBookmarkEpoch++;privateWlcBookmark=privateAreaBookmark=null;pendingPrivateBookmark=null;
+        privateBookmarkEpoch++;areaBookmarkEpoch++;privatePrimaryBookmark=privateWlcBookmark=privateAreaBookmark=null;pendingPrivateBookmark=null;
         const saved=desktopHost?own?.screen:unified.operatorReadShare(location.hash.slice(1));
         if(saved?.view===e.state.awqm){
           applySafeBookmark(saved);
@@ -11768,7 +11874,7 @@ if(detailRoute)showDetailPage(detailRoute[1],detailRoute[2],detailRoute[3]);
 else{
   const hash=location.hash.slice(1), sharedURL=new URLSearchParams(hash).has("share");
   const own=readCurrentBookmark();
-  const admitted=own&&(own.wlc||own.area)?own:null;
+  const admitted=own&&(own.wlc||own.area||own.primary)?own:null;
   if(admitted)pendingPrivateBookmark=admitted;
   const shared=own?.screen||(sharedURL&&!desktopHost&&location.protocol==="https:"?unified.operatorReadShare(hash):null);
   const {view:initial,tab:oldTab}=shared||unified.operatorViewStart(
@@ -11788,8 +11894,9 @@ else{
   }
   const kioskValues=new URLSearchParams(location.search).getAll("kiosk");
   kioskActive=!sharedURL&&location.pathname==="/"&&kioskValues.length===1&&kioskValues[0]==="1";
-  if(admitted)kioskActive=false;
-  const first=kioskActive?"noc":initial;
+  if(invalidPrivateBookmark(own))bookmarkFailure="저장된 조회 범위를 복원할 수 없습니다. 개인 북마크 형식을 확인하세요.";
+  if(admitted||bookmarkFailure)kioskActive=false;
+  const first=bookmarkFailure?"overview":kioskActive?"noc":initial;
   if(first!=="overview")navigate(first,false);
   else{if(unified)setLocation(view);render();refresh();}
   rememberRoute(true);

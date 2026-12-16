@@ -13,6 +13,7 @@ from awqm.diagnostic_web import handler_for
 from awqm.display_settings import index_groups
 from awqm.model import Radio
 from awqm.storage import Store
+from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
@@ -106,6 +107,90 @@ def verify(page, *, service):
     assert not errors, errors
 
 
+def verify_private_scope(page, service):
+    primary=page.locator("#obs-hub-scope")
+    rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
+    page.locator("#obs-hub-query").fill("")
+    page.locator("#obs-hub-query").press("Enter")
+    primary.select_option("all")
+    expect(rows).to_have_count(8)
+    for name in ("west-only","ap-WLC-2","solo-only"):
+        button=rows.filter(has_text=name).locator(".operator-ap-pin")
+        button.click()
+        expect(button).to_have_attribute("aria-pressed","true")
+
+    for value,count,allowed in (("group:east",4,"ap-WLC-2"),("standalone",1,"solo-only")):
+        primary.select_option(value)
+        expect(rows).to_have_count(count)
+        page.wait_for_function("""()=> {
+            const p=new URLSearchParams(location.hash.slice(1));
+            const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
+            const tag=b.get("primary");
+            return tag && tag!=="0".repeat(32);
+        }""")
+        assert value.split(":")[-1] not in page.url
+        menu=page.locator("#ap-interest-menu")
+        menu.locator(":scope > summary").click()
+        pins=menu.locator("#operator-ap-pins")
+        expect(pins.locator("li")).to_have_count(1)
+        expect(pins).to_contain_text(allowed)
+        expect(pins).not_to_contain_text("west-only")
+        menu.get_by_role("button", name="내 관심 장비", exact=True).click()
+        panel=page.locator(".pinned-devices-panel")
+        expect(panel).to_contain_text(allowed)
+        expect(panel).not_to_contain_text("west-only")
+        page.locator("#nav [data-view=observations]").click()
+        expect(primary).to_have_value(value)
+        expect(rows).to_have_count(count)
+        page.reload()
+        expect(primary).to_have_value(value)
+        expect(rows).to_have_count(count)
+        expect(rows.filter(has_text="west-only")).to_have_count(0)
+        page.locator("#ap-interest-menu > summary").click()
+        menu.get_by_role("button", name="관심 대상", exact=True).click()
+        panel=page.get_by_role("region", name="관심 대상 목록")
+        panel.get_by_role("button",name="서버 저장 목록 불러오기" if service else "이 PC의 저장 목록 불러오기").click()
+        expect(panel).to_contain_text(allowed)
+        expect(panel).not_to_contain_text("west-only")
+        expect(panel.get_by_role("button",name="계정 저장 전체 삭제")).to_have_count(0)
+        page.locator("#nav [data-view=observations]").click()
+        expect(rows).to_have_count(count)
+    primary.select_option("group:east")
+    expect(rows).to_have_count(4)
+    selector=page.locator("#obs-hub-wlc")
+    if not selector.is_visible():
+        page.locator("#obs-radio-filter-details > summary").click()
+    selector.select_option("WLC-2")
+    expect(rows).to_have_count(1)
+    page.wait_for_function("""()=> {
+        const p=new URLSearchParams(location.hash.slice(1));
+        const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
+        return ["primary","wlc"].every(name=>b.get(name)&&b.get(name)!=="0".repeat(32));
+    }""")
+    assert "WLC-2" not in page.url and "east" not in page.url
+    page.reload()
+    expect(primary).to_have_value("group:east")
+    expect(selector).to_have_value("WLC-2")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("ap-WLC-2")
+    page.locator("#clear-global-wlc").click()
+    expect(primary).to_have_value("group:east")
+    expect(rows).to_have_count(4)
+    # An unresolvable tag must not reveal a broader AP list on reload.
+    page.evaluate("""()=>{
+        const p=new URLSearchParams(location.hash.slice(1));
+        const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
+        b.set("primary","f".repeat(32));
+        if(p.has("bm"))p.set("bm",b.toString());
+        history.replaceState(history.state,"","#"+p.toString());
+    }""")
+    page.reload()
+    expect(page.locator("#bookmark-scope-check")).to_contain_text("저장된 조회 범위를 복원할 수 없습니다")
+    expect(rows).to_have_count(0)
+    page.locator("#bookmark-scope-check button").click()
+    expect(rows).to_have_count(8)
+
+
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
@@ -133,6 +218,9 @@ def main():
             devices.dispatch({"action": "configure", "username": "fixture", "password": "fixture-local",
                               "remember": False, "hosts": hosts})
             devices.profiles.set_display_groups(groups, devices.profiles.display_groups()["revision"])
+            with devices.profiles._database() as db:
+                db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                           (hosts[1], "synthetic-key"))
             elapsed = [3600]*10 + [3599, 0]
             reports = [(i, "same" if i == 0 else "east-" + str(i), d) for i, d in enumerate(elapsed)]
             devices.monitor.down_inventory = lambda slot: {
@@ -145,15 +233,18 @@ def main():
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
                 page.goto(url + "#settings=" + token)
                 verify(page, service=False)
+                verify_private_scope(page, False)
             assert not devices.monitor.requests
         targets = tuple(SimpleNamespace(id=s, ip=h) for s, h in zip(slots, hosts))
         fixture = partial(handler_for, display_groups=index_groups(groups, set(slots)))
         with patch("tools.ui3_incident_rf_filters.handler_for", fixture), service_fixture(
-                root / "service", view, service_targets=targets) as (url, cert):
+                root / "service", view, service_targets=targets, interests=UserInterests(root/"interests.db"),
+                wlc_note_proofs={"WLC-2":"synthetic-key"}) as (url, cert):
             with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]) as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
                 login(page, url, "operator")
                 verify(page, service=True)
+                verify_private_scope(page, True)
         store.close()
         print("PASS Desktop and Service observation scope, strict intersection, history navigation, SSH=0")
 

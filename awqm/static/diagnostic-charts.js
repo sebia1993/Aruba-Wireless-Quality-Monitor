@@ -608,7 +608,7 @@ window.AwqmDiagnosticCharts = (() => {
             return;
           }
           out.append(el("p", value.total + "개 저장 Radio · 조회 시점 기준" + (value.available ? "" : " · 현재 수집 확인 불가")));
-          if (expectedGroup === null) out.append(interestButton("aps", {id: value.group_id, anchor: r.id, ap_name: r.ap_name}));
+          if (expectedGroup === null) out.append(interestButton("aps", {id: value.group_id, anchor: r.id, ap_name: r.ap_name, controller: r.controller}));
           if (value.rows.length) {
             out.append(table(["AP 관측 이름", "WLC", "대역", "채널", "관측 시각 KST", "관측 상태", "품질 검증", "품질 점수", "Radio 상세"], value.rows.map(row => {
               let control;

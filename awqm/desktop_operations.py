@@ -1004,9 +1004,11 @@ class DesktopOperations:
         if path.path == "/api/manual-jobs" and not path.query:
             return self._manual("list", {})
         view = self.diagnostics.view()
-        if path.path == "/api/interests" and not path.query:
+        if path.path == "/api/interests":
+            from .operations_queries import scoped_interests
             self.record("interest_list", "self")
-            return 200, self.interests.list("desktop-user", view)
+            return 200, scoped_interests(path, view, self.rf_context,
+                                         lambda: self.interests.list("desktop-user", view))
         if path.path in READ_PATHS:
             from .preflight import evaluate_preflight
             manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None

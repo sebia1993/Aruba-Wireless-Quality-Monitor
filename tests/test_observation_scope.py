@@ -16,7 +16,7 @@ from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from xml.etree import ElementTree
 from awqm.observation_scope import bind_scope
-from awqm.operations_queries import query_fields, read_query
+from awqm.operations_queries import query_fields, read_query, scoped_interests
 from awqm.operations_overview import summarize
 from awqm.rf_store import RFStore
 from awqm.storage import Store
@@ -161,6 +161,32 @@ class ObservationScopeTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in overview["controllers"]}, set(A))
         self.assertEqual(overview["kpis"]["aps"], 4)
         self.assertEqual(len(self.view.rows), len(self.slots))
+
+    def test_interests_keep_management_list_and_restrict_both_kinds_by_owner(self):
+        all_rows = [{"kind": "aps", "id": slot, "controller": slot} for slot in self.slots]
+        all_rows.append({"kind": "aps", "id": "past", "controller": None})
+        all_rows.extend({"kind": "radios", "id": row["id"]} for row in self.view.rows)
+        account = {"rows": all_rows, "limit": 20, "total": len(all_rows)}
+
+        def read(query, load=lambda: account):
+            return scoped_interests(urlsplit("/api/interests"+query), self.view, self.ctx, load)
+
+        self.assertEqual(read(""), account)
+        rows = read("?service_scope=all&cluster_group=A")["rows"]
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({row["controller"] for row in rows}, set(A))
+        self.assertEqual({row["kind"] for row in rows}, {"aps","radios"})
+        self.assertEqual(read("?service_scope=all&cluster_group=A&controller=B1")["rows"], [])
+        self.assertEqual(read("?service_scope=standalone")["total"], 2)
+        catalog = read("?service_scope=standalone&scope_only=1", lambda: self.fail("unexpected account read"))
+        self.assertNotIn("rows", catalog)
+        self.assertEqual(catalog["observation_scope"]["controllers"], ["Solo"])
+        for query in ("?controller=A1", "?service_scope=all&service_scope=all",
+                      "?service_scope=all&scope_only=", "?service_scope=all&unexpected=1"):
+            with self.assertRaises(ValueError):
+                read(query)
+        self.now += 121
+        self.assertEqual(read("?service_scope=standalone")["rows"], [])
 
     def test_standalone_mm_unknown_expired_and_wrong_group_never_widen(self):
         path = "/api/observations/aps?"

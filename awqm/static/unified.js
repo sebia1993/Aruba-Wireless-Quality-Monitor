@@ -239,8 +239,15 @@ window.AwqmUnified = (() => {
       return await crypto.subtle.importKey("raw",bytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
     }catch{return null;}
   }
+  // Only the authenticated browser derives a tag. A primary ID is never
+  // serialized in a URL, and must be resolved against a fresh server list.
+  function validBookmarkInput(kind, proof){
+    if(kind==="primary")return typeof proof==="string"&&(proof==="standalone"||
+      (proof.startsWith("group:")&&proof.length>6&&proof.length<=134));
+    return ["wlc","area"].includes(kind)&&bookmarkProof(proof);
+  }
   async function privateBookmarkTag(key, storageKey, kind, proof){
-    if(!key||!["wlc","area"].includes(kind)||!bookmarkProof(proof))return null;
+    if(!key||!validBookmarkInput(kind,proof))return null;
     try{
       const bound=new TextEncoder().encode(JSON.stringify(["awqm-private-bookmark-v1",storageKey,kind,proof]));
       const signature=await crypto.subtle.sign("HMAC",key,bound);
@@ -248,14 +255,14 @@ window.AwqmUnified = (() => {
     }catch{return null;}
   }
   async function operatorPrivateBookmarkRef(storageKey, kind, proof){
-    if(!["wlc","area"].includes(kind)||!bookmarkProof(proof))return null;
+    if(!validBookmarkInput(kind,proof))return null;
     const key=await privateBookmarkCryptoKey(storageKey,true);
     return privateBookmarkTag(key,storageKey,kind,proof);
   }
   async function operatorResolvePrivateBookmark(storageKey, kind, ref, admitted){
-    if(!["wlc","area"].includes(kind)||!bookmarkProof(ref)||!Array.isArray(admitted)||
+    if(!["wlc","area","primary"].includes(kind)||!bookmarkProof(ref)||!Array.isArray(admitted)||
        !admitted.length||admitted.length>200||admitted.some(row=>
-       !row||typeof row.id!=="string"||!row.id||row.id.length>128||!bookmarkProof(row.proof))||
+       !row||typeof row.id!=="string"||!row.id||row.id.length>(kind==="primary"?134:128)||!validBookmarkInput(kind,row.proof))||
        new Set(admitted.map(row=>row.id)).size!==admitted.length)return null;
     const key=await privateBookmarkCryptoKey(storageKey,false);
     if(!key)return null;
@@ -266,10 +273,11 @@ window.AwqmUnified = (() => {
     return matches.length===1?matches[0].id:null;
   }
   function operatorPrivateBookmarkFragment(state, refs){
-    const wlc=refs?.wlc, area=refs?.area, screen=operatorShareFragment(state);
-    if(!screen||(!wlc&&!area)||(wlc&&!bookmarkProof(wlc))||
+    const wlc=refs?.wlc, area=refs?.area, primary=refs?.primary, screen=operatorShareFragment(state);
+    if(!screen||(!wlc&&!area&&!primary)||(primary&&!bookmarkProof(primary))||(wlc&&!bookmarkProof(wlc))||
        (area&&(!bookmarkProof(area)||state.view!=="observations"||state.tab!=="ap")))return null;
     const p=new URLSearchParams({bookmark:"1",screen});
+    if(primary)p.set("primary",primary);
     if(wlc)p.set("wlc",wlc);
     if(area)p.set("area",area);
     return p.toString();
@@ -280,13 +288,13 @@ window.AwqmUnified = (() => {
     if(p.get("bookmark")!=="1")return null;
     const screen=operatorReadShare(p.get("screen"));
     if(!screen)return null;
-    const wlc=p.get("wlc"),area=p.get("area");
-    const fragment=operatorPrivateBookmarkFragment(screen,{wlc,area});
+    const wlc=p.get("wlc"),area=p.get("area"),primary=p.get("primary");
+    const fragment=operatorPrivateBookmarkFragment(screen,{wlc,area,primary});
     if(!fragment)return null;
     const canonical=new URLSearchParams(fragment);
     if(canonical.size!==p.size||[...p].some(([key,value])=>
        p.getAll(key).length!==1||canonical.get(key)!==value))return null;
-    return {screen,wlc,area};
+    return {screen,wlc,area,primary};
   }
   function operatorFilterPresetName(value){
     if(typeof value!=="string"||value.length>96||/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value))return "";

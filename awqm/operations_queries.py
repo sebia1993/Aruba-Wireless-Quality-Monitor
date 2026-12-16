@@ -3,7 +3,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
-from .observation_scope import bind_scope, scoped_cache
+from .observation_scope import bind_scope, resolve_scope, scoped_cache
 from .manual_investigation import run_manual_investigation
 from .observations_view import (
     ap_detail,
@@ -56,6 +56,32 @@ def query_fields(path, required, optional=()):
     if not set(required) <= query.keys() <= allowed or any(len(values) != 1 for values in query.values()):
         raise ValueError("Unexpected query fields")
     return {key: values[0] for key, values in query.items()}
+
+
+def scoped_interests(path, view, context, read_account):
+    """Preserve the account list for management, restrict scoped views to confirmed owners."""
+    if not path.query:
+        return read_account()
+    fields = query_fields(path, ("service_scope",), ("cluster_group", "controller", "rf_group", "scope_only"))
+    only = fields.pop("scope_only", None)
+    if only not in (None, "1"):
+        raise ValueError("invalid scope request")
+    scope = resolve_scope(view, fields, context)
+    result = {"observation_scope": scope.public()}
+    if only:
+        return result
+    if scope.problem:
+        return {**result, "rows": [], "total": 0}
+    data = read_account()
+    radios = {row["id"] for row in data["rows"] if row["kind"] == "radios"}
+    with view.lock:
+        owners = {row["id"]: row["controller"] for row in view.rows if row["id"] in radios}
+    rows = []
+    for row in data["rows"]:
+        slot = row.get("controller") if row["kind"] == "aps" else owners.get(row["id"])
+        if slot in scope.slots:
+            rows.append({**row, "controller": slot})
+    return {**result, "rows": rows, "total": len(rows), "limit": data["limit"]}
 
 
 def previous_rf_query(path):

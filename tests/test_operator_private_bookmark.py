@@ -42,6 +42,18 @@ vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ct
   const decoded=ui.operatorReadPrivateBookmark(encoded);
   assert.equal(decoded.screen.tab,"ap");assert.equal(decoded.wlc,wlc);assert.equal(decoded.area,zone);
   assert.equal(ui.operatorReadShare(encoded),null);
+  const selected="group:east";
+  const primary=await ui.operatorPrivateBookmarkRef(account,"primary",selected);
+  const classified=ui.operatorPrivateBookmarkFragment(state,{wlc,primary,area:zone});
+  assert.ok(classified&&!classified.includes("east"));
+  assert.equal(ui.operatorReadPrivateBookmark(classified).primary,primary);
+  assert.equal(ui.operatorReadPrivateBookmark(classified+"&primary="+primary),null);
+  assert.equal(ui.operatorReadShare(classified),null);
+  assert.equal(ui.operatorReadShare(ui.operatorShareFragment(state)+"&primary="+primary),null);
+  const choices=[selected,"standalone"].map(id=>({id,proof:id}));
+  assert.equal(await ui.operatorResolvePrivateBookmark(account,"primary",primary,choices),selected);
+  assert.equal(await ui.operatorResolvePrivateBookmark(account,"primary",primary,choices.slice(1)),null);
+  assert.equal(await ui.operatorResolvePrivateBookmark(other,"primary",primary,choices),null);
   assert.equal(ui.operatorReadPrivateBookmark(encoded+"&wlc="+wlc),null);
   assert.equal(ui.operatorReadPrivateBookmark(encoded+"&settings=PRIVATE"),null);
   assert.equal(ui.operatorPrivateBookmarkFragment({view:"incidents",tab:"current"},{area:zone}),null);
