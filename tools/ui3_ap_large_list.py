@@ -1,5 +1,6 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
 from tools.ui3_routes import open_ap_mode
+from base64 import urlsafe_b64encode
 import json
 import re
 import tempfile
@@ -52,6 +53,11 @@ def check(page, *, service=False):
         latencies.append(round((time.monotonic()-start)*1000))
         assert all(p["size"] == ["50"] for p in calls), calls
 
+    expect(rows).to_have_count(25)
+    expect(pager).to_contain_text("1 / 25 · 624건")
+    assert calls and all(p["size"] == ["25"] for p in calls), calls
+    calls.clear()
+    page.locator("#obs-ap-page-size").select_option("50")
     expect(rows).to_have_count(50)
     expect(pager).to_contain_text("1 / 13 · 624건")
     assert len(calls) >= 1, calls
@@ -134,6 +140,8 @@ def check(page, *, service=False):
     assert calls[-1]["page"]==["1"] and calls[-1]["size"]==["50"]
     if service:
         # Use the real notification debounce entrypoint, not an artificial sleep.
+        ap_id = rows.first.locator("[data-physical-ap]").get_attribute("data-physical-ap")
+        observed_order = urlsafe_b64encode(bytes.fromhex(ap_id)).decode("ascii").rstrip("=")
         before_refresh = len(calls)
         page.evaluate("()=>{for(let i=0;i<20;i++)schedulePublicationRefresh();}")
         page.clock.run_for(100)
@@ -143,7 +151,7 @@ def check(page, *, service=False):
         assert refreshed.value.ok
         expect(rows).to_have_count(1)
         page.clock.run_for(250)
-        assert len(calls)==before_refresh+1 and calls[-1]==calls[-2], calls[before_refresh:]
+        assert calls[before_refresh:] == [dict(calls[before_refresh-1], observed_order=[observed_order])], calls[before_refresh:]
     assert not errors, errors
     return {"APs":COUNT,"slots":2,"max_page_rows":50,"last_page_rows":24,
             "page_and_scope_samples_ms":latencies,"debounced_search_requests":1,
