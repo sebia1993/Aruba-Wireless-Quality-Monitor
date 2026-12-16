@@ -8140,6 +8140,7 @@ function settingsAuditPanel(){
     wlc_planned_maintenance_off:"WLC 계획 점검 해제",wlc_planned_maintenance_1h:"WLC 계획 점검 1시간",
     wlc_planned_maintenance_4h:"WLC 계획 점검 4시간",wlc_planned_maintenance_undo:"WLC 계획 점검 변경 복원",
     desktop_interval_changed:"수집 주기 변경",desktop_quiet_collection_changed:"저빈도 수집 설정 변경",
+    desktop_device_role_changed:"장비 등록 유형 변경",
     desktop_wlc_metadata_restored:"WLC 메타 설정 복원",
     desktop_alerts_changed:"수집 오류 알림 설정 변경",verified_backup_completed:"검증된 백업 생성 완료",
   });

@@ -6,6 +6,8 @@ and both the desktop HTTP server and UI are the checked-out product's defaults.
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+import base64
+import hashlib
 import secrets
 import tempfile
 from threading import Thread
@@ -68,6 +70,12 @@ def local_server(root, *, extended=False):
         clock = Clock()
         shell = ShellSession(Transport(wire), clock.now, clock.sleep)
         shell.open()
+        # The synthetic transport replaces open_session, including its TOFU pin.
+        digest = hashlib.sha256(("synthetic-" + profile.id).encode()).digest()
+        shell.host_key_fingerprint = "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+        with profiles._database() as db:
+            db.execute("INSERT OR IGNORE INTO ssh_host_keys(host, port, fingerprint) VALUES (?,22,?)",
+                       (profile.host, shell.host_key_fingerprint))
         return shell
     devices = DeviceWeb(profiles=profiles)
     devices.monitor._factory = connect

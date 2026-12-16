@@ -53,7 +53,7 @@ from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
-from .hang_roles import RoleHeld
+from .hang_roles import RoleHeld, UNTRUSTED, registration_check
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
@@ -578,6 +578,7 @@ class DeviceMonitor:
         self._wan_policy = wan_policy
         self._role_policy = role_policy
         self.role_gate = role_gate
+        self.registration_gate = None
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
         self._continuous_requests = set()
@@ -1605,6 +1606,7 @@ class DeviceMonitor:
     def forget(self, id):
         stale_isolated = None
         with self._lock:
+            self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
             self._stop_locked(id)
             isolated_entry = self._isolated_slots.get(id)
             if isolated_entry is not None:
@@ -1984,10 +1986,13 @@ class DeviceMonitor:
         while not stopped.is_set():
             session, retry, ticket = None, False, None
             result, final = "failed", {}
+            gate = self.role_gate or self.registration_gate
+            registered = self._collection_role(profile)
             try:
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
-                ticket = self.role_gate.prepare(id, profile.host) if self.role_gate is not None else None
+                if gate is not None:
+                    ticket = gate.prepare(id, profile.host, resource_only=registered != "wlc")
                 target = profile
                 if ticket is not None and len(ticket.keys) == 1:
                     # Pin the exact saved key before Paramiko can transmit the password.
@@ -1998,10 +2003,17 @@ class DeviceMonitor:
                     session = self._connect(target,password,stopped,generation,True)
                 else:
                     session = self._connect(target,password,stopped,generation)
+                if stopped.is_set():
+                    break
                 if ticket is not None:
-                    session = self.role_gate.admit(session, ticket)
-                elif self.role_gate is not None:
-                    session = self.role_gate.admit_after_tofu(session, id, profile.host)
+                    session = gate.admit(session, ticket)
+                elif gate is not None:
+                    session = gate.admit_after_tofu(session, id, profile.host, resource_only=registered != "wlc")
+                if gate is not None:
+                    status = gate.status(id, profile.host)
+                    if getattr(session, "_passive_only", False):
+                        status = {"reason": "mapping_unavailable"}
+                    self._publish(id, stopped, role_check=registration_check(registered, status))
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -2105,7 +2117,11 @@ class DeviceMonitor:
                         failures = 0
             except RoleHeld as exc:
                 result = "role_held"
+                status = gate.status(id, profile.host) if gate is not None else {}
+                status.update(role=exc.role, reason=exc.reason)
                 final = dict(status="장비 역할 확인 필요", connection="수집 보류", cli="미실행",
+                             observation="역할 미확인 · 무선 관측 보류", collection_role="unknown",
+                             role_check=registration_check(registered, status),
                              device_role=exc.role, role_reason=exc.reason)
             except _LoginBlocked:
                 result = "auth_blocked"
@@ -2153,8 +2169,11 @@ class DeviceMonitor:
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
                              hostname_status="unavailable")
             if result == "key_changed":
-                if self.role_gate is not None:
-                    self.role_gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
+                if gate is not None:
+                    gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
+                final.update(collection_role="unknown", role_check=registration_check(
+                    registered, {"role":UNTRUSTED, "reason":"key_changed"}))
+            if result in ("key_changed", "role_held"):
                 with self._lock:
                     self._histories.pop(id, None)
                 if self.captures is not None:

@@ -708,10 +708,11 @@ class DesktopOperations:
                     return 409, {"error": "stop_collection_before_policy_change"}
                 enabled = fields["enabled"] == "true"
                 with local_collection_lease():
-                    gate = self.devices.make_role_gate() if enabled else None
+                    gate = self.devices.make_role_gate()
                     self.record("hang_policy")
                     set_hang_pilot(self.root, enabled)
-                    self.devices.monitor.role_gate = gate
+                    self.devices.monitor.registration_gate = gate
+                    self.devices.monitor.role_gate = gate if enabled else None
                 return 200, {"enabled": enabled}
             if route == "/api/hang/trust" and isinstance(fields, dict) and set(fields) == {"id", "public_key", "fingerprint"}:
                 gate = getattr(self.devices.monitor, "role_gate", None)

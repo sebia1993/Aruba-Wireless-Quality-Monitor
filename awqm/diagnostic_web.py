@@ -38,6 +38,7 @@ from .user_interests import UserInterests,InterestRejected
 from .ap_alias_backup import decode_alias_backup, encode_alias_backup
 from . import ap_pin_backup
 from . import hang_web, ap_stability_api
+from .hang_roles import MM, UNKNOWN, UNTRUSTED
 from .service_config import load_hang_policy, set_hang_pilot
 
 STATIC = Path(__file__).with_name("static")
@@ -521,6 +522,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                                    if item.get("command") == "show cpuload"), None)
                                 svc_status.append({
                                     "id": target.id,
+                                    "device_role": "mm" if pipe.get("blocked") == MM else "wlc",
+                                    "collection_role": ("unknown" if pipe.get("blocked") in (MM, UNKNOWN, UNTRUSTED)
+                                                        else None),
                                     "sources": command_sources,
                                     "cpu_interval_seconds": int(cpu_period) if cpu_period else None,
                                     "collection_success": rate() if callable(rate) else None,

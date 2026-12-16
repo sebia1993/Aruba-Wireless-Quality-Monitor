@@ -88,6 +88,7 @@ class _LoginBatch:
     start_offsets: dict = field(default_factory=dict)
     epoch: float = 0.0
     preflight: bool = False
+    retired: set = field(default_factory=set)
 
 
 class DeviceWeb:
@@ -107,8 +108,9 @@ class DeviceWeb:
                                          wan_policy=getattr(self.profiles, "wan_slow_link", None),
                                          role_policy=getattr(self.profiles, "device_role", None))
             from .service_config import load_hang_policy
+            self.monitor.registration_gate = self.make_role_gate()
             if load_hang_policy(self.profiles.root).enabled:
-                self.monitor.role_gate = self.make_role_gate()
+                self.monitor.role_gate = self.monitor.registration_gate
         else:
             self.monitor = monitor
             if isinstance(monitor, DeviceMonitor) and getattr(monitor, "_role_policy", None) is None:
@@ -555,6 +557,7 @@ class DeviceWeb:
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
                 "device_role": getattr(self.profiles, "device_role", lambda _: "wlc")(p),
+                "role_check": state.get("role_check") if observed and observed.host == p.host else None,
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
@@ -764,6 +767,8 @@ class DeviceWeb:
                     if fut not in done:
                         continue
                     batch.active.pop(dev_id, None)
+                    if dev_id in batch.retired:
+                        continue
                     result = fut.result()
                     self._save_identity(dev_id, result)
                     self.checks[dev_id] = result if result != "cancelled" else "untested"
@@ -800,7 +805,7 @@ class DeviceWeb:
                     return
 
     def _save_identity(self, id, result):
-        if result in ("auth_failed", "auth_blocked", "key_changed"):
+        if result in ("auth_failed", "auth_blocked", "key_changed", "role_held"):
             self.observation_scope_revision += 1
         state = self.monitor.state(id)
         profile = state.get("profile")
@@ -1518,14 +1523,38 @@ class DeviceWeb:
                 return {"ok": True}
             if action == "device_role":
                 role = data.get("role")
-                if set(data) != {"action", "id", "role"} or type(id) is not str or role not in ("wlc", "mm"):
+                if (set(data) - {"host"} != {"action", "id", "role"}
+                        or type(id) is not str or role not in ("wlc", "mm")):
                     raise ValueError("장비 역할 설정 요청을 확인하세요.")
                 profile = self._saved().get(id)
-                if profile is None:
+                if profile is None or data.get("host", profile.host) != profile.host:
                     raise ValueError("현재 등록된 장비를 확인하세요.")
+                if self.profiles.device_role(profile) == role:
+                    return {"ok": True, "id": id, "role": role}
+                if self._exception_probe is not None and self._exception_probe[0] == id:
+                    self._cancel_exception_probe()
+                if self.batch:
+                    self.batch.remaining = deque(p for p in self.batch.remaining if p.id != id)
+                    self.batch.retired.add(id)
+                self._paused_targets = tuple(p for p in self._paused_targets if p.id != id)
+                self.monitored.discard(id)
+                self.checks.pop(id, None)
+                self.alert_conditions.pop(id, None)
+                self._oneshot_kinds.pop(id, None)
+                self._exception_status.pop(id, None)
+                self.unsaved_names.discard(id)
+                self.observation_scope_revision += 1
+                self.monitor.forget(id)
+                self.captures.invalidate_owner(id)
+                gate = getattr(self.monitor, "role_gate", None) or getattr(self.monitor, "registration_gate", None)
+                if gate:
+                    gate.revoke_session(id)
+                forget_rf = getattr(self.operations.diagnostics, "forget_rf_slot", None)
+                if callable(forget_rf):
+                    forget_rf(id)
                 self.profiles.set_device_role(profile, role)
-                self.operations.record("desktop_device_role_changed", f"{id}:{role}")
-                return {"ok": True, "id": id, "role": role}
+                result = self._saved_settings_result("desktop_device_role_changed", True)
+                return {**result, "id": id, "role": role}
             if action == "memory_collection":
                 if set(data)!={"action","id","enabled"} or type(data["enabled"]) is not bool:
                     raise ValueError("메모리 수집 요청을 확인하세요.")
