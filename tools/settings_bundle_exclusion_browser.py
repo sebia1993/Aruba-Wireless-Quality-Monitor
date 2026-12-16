@@ -67,6 +67,15 @@ def main():
             page.on("request",lambda req:applies.append(req.url) if req.url.endswith("/policy-apply") else None)
             page.goto(url+"#settings="+key)
             panel=settings(page)
+            def expect_untouched_scope():
+                scope=panel.get_by_text("백업·복원 제외:",exact=False)
+                expect(scope).to_contain_text("장비 등록 IP·역할")
+                expect(scope).to_contain_text("개별 계정 예외")
+                expect(scope).to_contain_text("AP 가용성·보관 설정")
+                expect(scope).to_contain_text("권한·동의 상태")
+                expect(scope).to_be_visible()
+
+            expect_untouched_scope()
             with page.expect_download() as event:
                 panel.get_by_role("button",name="통합 백업 다운로드").click()
             raw=event.value.path().read_bytes()
@@ -87,6 +96,8 @@ def main():
             panel.get_by_role("button",name="선택한 설정 미리보기").click()
             apply=panel.get_by_role("button",name="미리 본 설정 복원")
             expect(apply).to_be_enabled()
+            expect_untouched_scope()
+            expect(panel.get_by_text("복원해도 이 PC의 기존 값은 유지됩니다.",exact=False)).to_be_visible()
             apply.click()
             expect(panel.get_by_role("status")).to_contain_text("운영 정책 확인 완료")
             assert len(applies)==1 and load_rf_quality_policy(root).util_watch==53

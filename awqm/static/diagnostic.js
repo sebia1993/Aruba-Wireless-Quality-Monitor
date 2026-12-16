@@ -9954,7 +9954,8 @@ function unifiedSettingsBundlePanel(canPolicy){
     }
   };
   revoke();
-  panel.append(el("h3","통합 설정 백업·복원"),info,exportScope,noteLabel,save,
+  const excludedScope=el("p","백업·복원 제외: 장비 등록 IP·역할, 개별 계정 예외, AP 가용성·보관 설정, 권한·동의 상태. 복원해도 이 PC의 기존 값은 유지됩니다.","obs-note");
+  panel.append(el("h3","통합 설정 백업·복원"),info,exportScope,excludedScope,noteLabel,save,
     label,modeLabel,checklist,tableLabel,metadataLabel,preview,apply,status);
   return panel;
 }

@@ -3,10 +3,11 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from awqm.collection_policy import CollectionPolicy, read_saved_collection_policy, save_collection_policy
+from awqm.collection_policy import CollectionPolicy, POLICY_FILE, load_collection_policy, read_saved_collection_policy, save_collection_policy
 from awqm.diagnostic_view import DiagnosticView
 from awqm.service_config import Target
 from awqm.storage import Store
@@ -50,6 +51,21 @@ def main():
                 expect(status).to_contain_text("최근 1시간 정기 Radio 성공 기록 1/1대")
                 section.get_by_label("업무 주기",exact=True).select_option("120")
                 section.get_by_label("비업무 주기",exact=True).select_option("180")
+                path=state/POLICY_FILE
+                before=path.read_bytes()
+                with patch("awqm.collection_policy.atomic_write_text", side_effect=OSError("synthetic disk write failure")) as failed:
+                    section.get_by_role("button",name="수집 정책 저장").click()
+                    expect(status).to_contain_text("저장 결과를 확정할 수 없습니다.")
+                    expect(status).not_to_contain_text("수집 정책 저장 확인")
+                    assert failed.call_count==1
+                assert path.read_bytes()==before
+                assert read_saved_collection_policy(state)==saved and a.schedule.policy==saved
+                page.reload()
+                section=panel(page)
+                status=section.get_by_role("status")
+                expect(section.get_by_label("업무 주기",exact=True)).to_have_value("60")
+                section.get_by_label("업무 주기",exact=True).select_option("120")
+                section.get_by_label("비업무 주기",exact=True).select_option("180")
                 section.get_by_role("button",name="수집 정책 저장").click()
                 expect(status).to_contain_text("수집 정책 저장 확인")
                 expect(status).to_contain_text("저장 버전 일치 0/2대")
@@ -79,7 +95,21 @@ def main():
                 completed(workers[targets[0].id],changed.updated_at+1)
                 page.reload()
                 expect(panel(page).get_by_role("status")).to_contain_text("정기 Radio 성공 기록 1/1대")
-    print("Real HTTPS saved-vs-loaded-vs-executed cadence receipt; stale and incomplete worker coverage remain explicit")
+        # Restart the synthetic HTTPS server and worker against the same persisted state.
+        persisted=load_collection_policy(state)
+        assert persisted==changed
+        restarted=worker(targets[0],persisted)
+        with Store(state/"data",mode="diagnostic") as reopened:
+            with service_fixture(root/"https-restarted",DiagnosticView(reopened,lambda:now),
+                    workers={targets[0].id:restarted},service_targets=targets) as (url,cert), pw.chromium.launch(
+                    executable_path=chrome,args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
+                page=browser.new_page()
+                login(page,url,"admin")
+                section=panel(page)
+                expect(section.get_by_label("업무 주기",exact=True)).to_have_value("120")
+                expect(section.get_by_role("status")).to_contain_text("저장 버전 일치 1/2대")
+                expect(section.get_by_role("status")).to_contain_text("정기 Radio 성공 기록 0/1대")
+    print("HTTPS cadence: failed disk write preserved prior policy, restart loaded durable policy without assuming a successful collection")
 
 
 if __name__=="__main__":
