@@ -120,6 +120,7 @@ def main():
                 args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
             page = browser.new_page(viewport={"width":390,"height":844})
             login(page,url,"operator")
+            expect(page.locator("body")).to_have_attribute("data-screen", "overview")
             exercise(page, now)
         view.store.close()
     print("Two incident tabs, partial source recovery, AP #51 and archived AP #2000 PASS (Desktop + HTTPS Service)")

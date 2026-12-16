@@ -145,6 +145,8 @@ def run():
         page = browser.new_page()
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
         login(page,url,"operator")
+        # The navigation markup is visible before the dashboard binds its handlers.
+        expect(page.locator("body")).to_have_attribute("data-screen", "overview")
         service_result = exercise(page,service_view.store)
         assert not errors, errors
         return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0}
