@@ -49,3 +49,9 @@ def open_display_options(page):
     if not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()
     return panel
+
+
+def open_wlc_card(page, slot="WLC-1"):
+    page.locator("#nav [data-view=overview]").click()
+    page.get_by_role("button", name=f"{slot} 관측 조회", exact=True).click()
+    return page.locator("#detailBody")

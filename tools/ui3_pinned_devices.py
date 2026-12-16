@@ -1,5 +1,5 @@
 """Read-only dedicated view for AP stars and session WLC stars."""
-from tools.ui3_routes import open_interest
+from tools.ui3_routes import open_interest, open_wlc_card
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -17,9 +17,11 @@ from tools.ui3_operator_pins import add_from_list
 def check(page):
     page.set_default_timeout(6500)
     add_from_list(page)
-    page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-wlc").click()
-    page.locator(".operator-wlc-pin").first.click()
+    pin = open_wlc_card(page).locator(".operator-wlc-pin")
+    expect(pin).to_have_attribute("aria-pressed", "false")
+    pin.click()
+    expect(pin).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
     open_interest(page, pinned=True)
     panel=page.get_by_role("region",name="내 관심 장비")
     expect(panel.get_by_role("heading",name="고정 WLC")).to_be_visible()

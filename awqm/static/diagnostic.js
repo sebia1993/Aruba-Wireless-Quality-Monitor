@@ -2855,6 +2855,52 @@ function operatorApStabilityPanel(slot,stillCurrent){
   return pane;
 }
 
+function wlcPinControl(id,proof,current,onChange){
+  if(typeof id!=="string"||!/^[A-Za-z0-9_.-]{1,64}$/.test(id))return null;
+  const pin=el("button",null,"operator-wlc-pin");
+  pin.type="button";pin.dataset.focusKey="obs-wlc-pin-"+id;
+  pin.title="현재 탭에서만 고정 · 수집 순서와 WLC 카드 위치는 바뀌지 않습니다.";
+  function sync(){
+    const pinned=wlcListPins.has(id);
+    pin.textContent=pinned?"★ 관심 고정 해제":"☆ 관심 고정";
+    pin.setAttribute("aria-pressed",String(pinned));
+    pin.setAttribute("aria-label",id+(pinned?" 관심 고정 해제":" 관심 고정"));
+  }
+  pin.onclick=()=>{
+    if(!pin.isConnected||expired||document.body.dataset.sessionPending||!current())return;
+    if(wlcListPins.has(id)){wlcListPins.delete(id);wlcListPinRefs.delete(id);}
+    else if(wlcListPins.size<INTEREST_LIMIT){
+      wlcListPins.add(id);
+      if(unified.operatorApToken(proof))wlcListPinRefs.set(id,proof);
+    }else{notice("WLC는 최대 "+INTEREST_LIMIT+"대까지 고정할 수 있습니다.");return;}
+    sync();onChange?.();
+  };
+  sync();
+  return pin;
+}
+
+async function mountWlcInterests(host,row,current){
+  // Overview cards do not carry a per-user note identity. Only a confirmed
+  // binding may open a memo or be included in a portable pin backup.
+  let proof=row.operator_note_id;
+  if(!unified.operatorApToken(proof)&&operatorApContextUsable()){
+    try{
+      const choices=await privateBookmarkWlcChoices();
+      proof=choices.find(item=>item.id===row.id)?.proof;
+    }catch{} // Session-only pins remain available without a trusted identity.
+  }
+  if(!current()||!host.isConnected||document.body.dataset.sessionPending)return;
+  const pin=wlcPinControl(row.id,proof,current);
+  if(pin)host.append(pin,el("small","현재 탭에서만 유지 · AP 목록 → 관심 대상 관리 → 내 관심 장비"));
+  const memo=operatorWlcNoteEditor(proof,current);
+  if(memo){
+    const wrap=el("details",null,"obs-detail-section"),summary=el("summary","WLC 메모");
+    const icon=operatorNoteBadge(proof,"wlc");
+    if(icon)summary.append(icon);
+    wrap.append(summary,memo);host.after(wrap);
+  }
+}
+
 function openWlcDetail(row,data=overviewData){
   if(!row||expired)return;
   const detailTicket={kind:"wlc",id:row.id};
@@ -2920,17 +2966,16 @@ function openWlcDetail(row,data=overviewData){
   if(detailProof)basicSec.append(detailProof);
 
   const current=()=>!expired&&selected===detailTicket;
-  const memo=operatorWlcNoteEditor(row.operator_note_id,current);
-  const memoWrap=memo?el("details",null,"obs-detail-section"):null;
-  if(memoWrap){
-    memoWrap.append(el("summary","WLC 메모"),memo);
-  }
-
+  const interests=el("div",null,"panel-tools");
+  interests.append(operatorIncidentLineButton("wlc",{
+    available:data?.available,paused:data?.paused,published_at:data?.published_at,ssh_connection:row.ssh_connection
+  },current));
   out.replaceChildren(
     el("h3",(row.hostname||row.id)+" · WLC 요약"),
     el("p","등록·수집·부하 핵심 요약입니다. 명령별 이력·리소스 설정은 수집 진단/수집 관리, 이벤트·수동 조사는 장애 관리, AP 교체·안정성은 AP 장애 분석에서 조회하세요.","obs-note"),
-    actions, basicSec, ...(memoWrap?[memoWrap]:[])
+    actions, interests, basicSec
   );
+  void mountWlcInterests(interests,row,current);
   if(desktopHost)window.localCapture?.refreshShortcut();
 }
 
@@ -5742,25 +5787,10 @@ async function renderObservationsHub(parent){
           b.onclick=()=>openWlcDetail(r,data);
           b.awqmRefreshAction=true;
           const shown=el("span",null,"operator-ap-name");
-          if(typeof r.id==="string"&&/^[A-Za-z0-9_.-]{1,64}$/.test(r.id)){
-            const pinned=wlcListPins.has(r.id);
-            const pin=el("button",pinned?"★":"☆","operator-wlc-pin");
-            pin.type="button";pin.dataset.focusKey="obs-wlc-pin-"+r.id;
-            pin.setAttribute("aria-pressed",String(pinned));
-            pin.setAttribute("aria-label",r.id+(pinned?" 목록 고정 해제":" 목록 상단 고정"));
-            pin.title="현재 화면 세션에서만 고정 · 수집 순서는 바뀌지 않음";
-            pin.onclick=()=>{
-              if(wlcListPins.has(r.id)){wlcListPins.delete(r.id);wlcListPinRefs.delete(r.id);}
-              else if(wlcListPins.size<INTEREST_LIMIT){
-                wlcListPins.add(r.id);
-                if(unified.operatorApToken(r.operator_note_id))wlcListPinRefs.set(r.id,r.operator_note_id);
-              }
-              else {notice("WLC는 최대 "+INTEREST_LIMIT+"대까지 상단 고정할 수 있습니다.");return;}
-              obsHubState.page=1;
-              loadObsTab();
-            };
-            shown.append(pin);
-          }
+          const pin=wlcPinControl(r.id,r.operator_note_id,()=>hub.isConnected,()=>{
+            obsHubState.page=1;loadObsTab();
+          });
+          if(pin)shown.append(pin);
           shown.append(b);
           const memo=operatorNoteBadge(r.operator_note_id,"wlc");
           if(memo)shown.append(memo);

@@ -1,5 +1,5 @@
 """Exercise the user-triggered clipboard and recorded durations over loopback only."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, open_wlc_card
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,11 +51,10 @@ def verify_service_wlc(pw):
             page = context.new_page()
             page.set_default_timeout(6500)
             login(page, url, "operator")
-            page.locator('#nav [data-view="observations"]').click()
-            page.locator("#obs-tab-wlc").click()
-            page.locator('table[data-column-schema="obs-wlc"]').get_by_role("button", name="WLC-1", exact=True).click()
+            open_wlc_card(page)
             assert_incident_line(page, "WLC SSH")
             page.keyboard.press("Escape")
+            page.locator('#nav [data-view="observations"]').click()
             open_ap_mode(page, "ap")
             page.locator("#content").get_by_role("button", name="TEST-FIRST-AP", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
@@ -126,9 +125,7 @@ def verify(browser):
             assert_incident_line(page, "AP RF 이력")
             expect(out.locator(".operator-duration")).to_contain_text("방금 관측")
             page.keyboard.press("Escape")
-            page.locator('#nav [data-view="observations"]').click()
-            page.locator("#obs-tab-wlc").click()
-            page.locator('table[data-column-schema="obs-wlc"]').get_by_role("button", name="WLC-1", exact=True).click()
+            open_wlc_card(page)
             assert_incident_line(page, "WLC SSH")
             assert not errors, errors
             assert not devices.monitor.requests

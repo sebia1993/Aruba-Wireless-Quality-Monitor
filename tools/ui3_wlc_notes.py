@@ -12,13 +12,15 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
+from tools.ui3_routes import open_wlc_card
 
 
 def open_note(page, slot="WLC-1"):
-    page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-wlc").click()
-    table = page.locator('table[data-column-schema="obs-wlc"]')
-    table.get_by_role("button", name=slot, exact=True).click()
+    drawer = open_wlc_card(page, slot)
+    expect(drawer.locator(".operator-wlc-pin")).to_be_visible()
+    summary = drawer.locator("summary").filter(has_text="WLC 메모")
+    if summary.count():
+        summary.click()
     return page.locator("#operator-wlc-note-editor")
 
 
@@ -35,8 +37,8 @@ def verify(page):
     expect(form.get_by_role("status")).to_have_text("이 브라우저에 저장했어요.")
     raw = page.evaluate("Object.entries(localStorage).filter(([k])=>k.startsWith('awqm_wlc_notes_v1-'))")
     assert len(raw) == 1 and "192.0.2." not in str(raw) and "synthetic-key" not in str(raw)
+    expect(page.locator('#detailBody [data-note-kind="wlc"]:visible')).to_have_count(1)
     page.keyboard.press("Escape")
-    expect(page.locator('table [data-note-kind="wlc"]:visible')).to_have_count(1)
     page.reload()
     form = open_note(page)
     expect(form.get_by_role("textbox")).to_have_value("합성 테스트 메모")
@@ -93,10 +95,10 @@ def verify(page):
     assert all("복원할 회의실 메모" not in value and saved_ref not in value for value in uploaded)
     form=open_note(page)
     expect(form.get_by_role("textbox")).to_have_value("복원할 회의실 메모")
+    drawer=page.locator("#detailBody")
+    drawer.get_by_role("button",name="WLC-1 관심 고정",exact=True).click()
+    expect(drawer.get_by_role("button",name="WLC-1 관심 고정 해제")).to_be_visible()
     page.locator("#close").click()
-    table=page.locator('table[data-column-schema="obs-wlc"]')
-    table.get_by_role("button",name="WLC-1 목록 상단 고정").click()
-    expect(table.get_by_role("button",name="WLC-1 목록 고정 해제")).to_be_visible()
     def pin_panel():
         page.locator('#nav [data-view="settings"]').click()
         page.locator('[data-settings-tab="data"]').click()
@@ -110,8 +112,8 @@ def verify(page):
     pins=result.value.path().read_bytes()
     assert json.loads(pins)=={"version":1,"wlcPins":[saved_ref]} and b"WLC-1" not in pins
     form=open_note(page)
+    drawer.get_by_role("button",name="WLC-1 관심 고정 해제").click()
     page.locator("#close").click()
-    table.get_by_role("button",name="WLC-1 목록 고정 해제").click()
     panel=pin_panel()
     panel.get_by_label("고정 WLC JSON 파일").set_input_files({"name":"wlc.json","mimeType":"application/json","buffer":pins})
     expect(panel).to_contain_text("추가 1개")
@@ -119,13 +121,11 @@ def verify(page):
     page.get_by_role("dialog",name="고정 WLC 복원 확인").get_by_role("button",name="복원",exact=True).click()
     expect(panel).to_contain_text("고정 WLC 1개를 추가했습니다.")
     form=open_note(page)
+    expect(drawer.get_by_role("button",name="WLC-1 관심 고정 해제")).to_be_visible()
     page.locator("#close").click()
-    expect(table.get_by_role("button",name="WLC-1 목록 고정 해제")).to_be_visible()
     page.reload()
     form=open_note(page)
-    page.locator("#close").click()
-    expect(table.get_by_role("button",name="WLC-1 목록 상단 고정")).to_be_visible()
-    open_note(page)
+    expect(drawer.get_by_role("button",name="WLC-1 관심 고정",exact=True)).to_be_visible()
     return raw[0][0]
 
 
