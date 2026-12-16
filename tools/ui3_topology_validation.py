@@ -204,6 +204,23 @@ def verify_mm_scope(page):
     dialog.get_by_role("button", name="닫기").click()
 
 
+def verify_mm_cpu(page):
+    data = fixture((1,))
+    mm = data["controllers"][0]
+    mm.update(device_role="mm", collection_role="mm", command_summary={"active": 1, "ok": 1, "disabled": 1},
+              resource_collection={"memory_status": "disabled", "cpu_status": "observed"})
+    card = page.locator(".is-mm-card")
+    for cpu in (69, 70, 80, 10):
+        protected = cpu >= 70
+        mm.update(cpu=cpu, status="CPU 보호 · 이용률 70% 이상" if protected else "조회 완료")
+        page.evaluate("""data => document.getElementById('content').replaceChildren(
+            AwqmUnified.controllers(data,()=>{}))""", data)
+        expect(card.locator(".observation-state")).to_have_text("CPU 보호" if protected else "정상 관측")
+        expect(card.locator(".observation-state")).to_have_attribute("data-tone", "warn" if protected else "good")
+        expect(card.locator(".cmd-status-bar")).to_have_attribute("data-tone", "warn" if protected else "ok")
+        expect(card.locator(".wlc-values")).to_contain_text("MEM OFF")
+
+
 def verify_peer_evidence(page):
     data = fixture((3,))
     member = data["controllers"][0]
@@ -277,6 +294,7 @@ def verify(output):
                     verify_refresh(page)
                     verify_peer_evidence(page)
                     verify_mm_scope(page)
+                    verify_mm_cpu(page)
                     verify_cluster_rename(page)
                     page.close()
         browser.close()

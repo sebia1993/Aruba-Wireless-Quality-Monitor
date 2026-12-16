@@ -1083,6 +1083,7 @@ window.AwqmUnified = (() => {
     if (row.collection_role === "unknown") return {text:"역할 미확인",tone:"warn"};
     if (summary.failed) return {text:"일부 수집 실패",tone:"warn"};
     if (summary.clock) return {text:"시각 확인 필요",tone:"warn"};
+    if (row.status?.startsWith("CPU 보호")) return {text:"CPU 보호",tone:"warn"};
     if (summary.held) return {text:"수집 보류",tone:"warn"};
     if (summary.delayed) return {text:"수집 지연",tone:"warn"};
     if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:data.published_at ? "warn" : ""};
@@ -1095,7 +1096,6 @@ window.AwqmUnified = (() => {
     if (row.status === "조회 완료") return {text:"조회 완료",tone:"good"};
     if (row.status === "일부 조회 · 명령 결과 확인") return {text:"일부 조회",tone:"warn"};
     if (row.status === "조회 완료 · 관측 행 없음") return {text:"관측 없음",tone:""};
-    if (row.status?.startsWith("CPU 보호")) return {text:"CPU 보호",tone:"warn"};
     if (row.recent_error) return {text:"오류 기록",tone:"warn"};
     if (["observed","fresh","정상 관측"].includes(row.status)) return {text:"관측",tone:"good"};
     if (row.status === "connected_observed") return {text:"멤버십",tone:"good"};
@@ -1115,7 +1115,8 @@ window.AwqmUnified = (() => {
     else if(ssh==="disconnected"||ssh==="reconnecting") hint="SSH 미연결 · 수집 PC 경로와 연결 상태 확인";
     else if(row.radio_db_status==="commit_failed"||radio==="storage_failed") hint="저장 실패 · 수집 PC 저장소 확인";
     else if(data.available===false) hint="최신 게시 없음 · 수집 진단 확인";
-    else if(radio==="protection_withheld"||row.status?.startsWith("CPU 보호")) hint="보호 보류 · WLC CPU 확인";
+    else if(radio==="protection_withheld"||row.status?.startsWith("CPU 보호"))
+      hint=row.device_role==="mm" ? "보호 보류 · MM CPU 확인" : "보호 보류 · WLC CPU 확인";
     else if(radio==="permission_denied") hint="명령 권한 부족 · 읽기 전용 권한 확인";
     else if(radio==="failed"||row.recent_error||row.status==="일부 조회 · 명령 결과 확인") hint="일부 명령 미확인 · 수집 진단 확인";
     else if(["delayed","publication_delayed"].includes(radio)) hint="관측 지연 · 마지막 성공 시각 확인";
@@ -1546,10 +1547,11 @@ window.AwqmUnified = (() => {
       for (const [key,label] of [["failed","실패"],["held","보류"],["delayed","지연"],["clock","시각 확인 필요"],
                                   ["scheduled","예정"],["unknown","예정 미확인"]])
         if (counts[key]) labels.push(label+" "+counts[key]);
-      const progress = counts.active ? "정상 "+counts.ok+"/"+counts.active : "수집 대기";
+      const protectedCpu = row.status?.startsWith("CPU 보호");
+      const progress = counts.active ? (protectedCpu ? "성공 " : "정상 ")+counts.ok+"/"+counts.active : "수집 대기";
       const text = stopped ? "수집 중지" : [progress,...labels].join(" · ");
       bar.dataset.tone = stopped ? "idle" : counts.failed ? "issue" :
-        counts.held || counts.delayed || counts.clock ? "warn" : labels.length || !counts.active ? "idle" : "ok";
+        protectedCpu || counts.held || counts.delayed || counts.clock ? "warn" : labels.length || !counts.active ? "idle" : "ok";
       bar.title = text+" · 명령별 수집 진단 보기";
       bar.setAttribute("aria-label", bar.title);
       const track = node("span", null, "cmd-status-track");

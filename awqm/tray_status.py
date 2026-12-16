@@ -229,6 +229,10 @@ def _evaluate_device(
             return ("warning", failure["status"], "일부 수집 실패", None)
         if counts["clock"]:
             return ("warning", "clock_unverified", "시각 확인 필요", None)
+        # A successful CPU sample can activate protection even when the MM
+        # has no other enabled command to mark as held.
+        if status.startswith("CPU 보호"):
+            return ("warning", "cpu_protection", "CPU 보호", None)
         if counts["held"]:
             return ("warning", "collection_held", "수집 보류", None)
         if counts["delayed"] or dev.get("stale"):
