@@ -62,7 +62,7 @@ def verify(page):
     assert "192.0.2." not in str(proof) and "synthetic-key" not in str(proof)
     page.locator("#close").click()
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="data"]').click()
     panel=page.locator("#operator-memo-backup")
     panel.get_by_text("장비 메모 백업·복원",exact=True).click()
     panel.get_by_label("메모 종류").select_option("wlc")
@@ -99,7 +99,7 @@ def verify(page):
     expect(table.get_by_role("button",name="WLC-1 목록 고정 해제")).to_be_visible()
     def pin_panel():
         page.locator('#nav [data-view="settings"]').click()
-        page.locator('[data-settings-tab="display"]').click()
+        page.locator('[data-settings-tab="data"]').click()
         panel=page.locator("#wlc-pin-backup")
         panel.get_by_text("고정 WLC 백업·복원",exact=True).click()
         return panel

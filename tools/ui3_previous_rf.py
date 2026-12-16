@@ -1,4 +1,5 @@
 """Verify the bounded historical comparison through loopback Desktop and HTTPS."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -66,7 +67,7 @@ def validate_drawer(page, view, tokens):
     page.set_default_timeout(7000)
     with patch.object(view, "previous_rf", wraps=view.previous_rf) as observed:
         page.locator('#nav [data-view="observations"]').click()
-        page.locator('[data-ap-subview="radios"]').click()
+        open_ap_mode(page, "radios")
         page.locator('table[data-column-schema="obs-radios"]').get_by_role("button", name="Fixture AP 1", exact=True).click()
         panel = page.locator("#radio-previous-rf")
         y = panel.get_by_role("button", name="어제 동시간대", exact=True)

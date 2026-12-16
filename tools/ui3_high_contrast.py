@@ -1,4 +1,5 @@
 """Verify persisted contrast, non-color cues and unchanged RF evidence."""
+from tools.ui3_routes import open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -16,10 +17,10 @@ def check(page):
     opt = page.get_by_label("고대비 및 상태 기호")
     def display():
         nav.locator("[data-view=settings]").click()
-        page.locator("[data-settings-tab=display]").click()
+        open_display_options(page)
     def grades():
         nav.locator("[data-view=observations]").click()
-        page.locator("#obs-tab-ap").click()
+        open_ap_mode(page, "ap")
     def badge(i):
         return page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(
             has_text=f"DEMO-RF-{i}").locator(".ap-rf-grade")
@@ -52,7 +53,7 @@ def check(page):
         assert figure in style_figure(node)
         assert ratio(node)>=7, (label,ratio(node))
     display()
-    page.get_by_label("화면 테마",exact=True).select_option("light")
+    page.locator("#v15-display-theme").select_option("light")
     grades()
     expect(root).to_have_attribute("data-theme","light")
     for i in (1,2,3):

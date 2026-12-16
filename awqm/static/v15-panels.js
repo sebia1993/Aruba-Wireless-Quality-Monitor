@@ -747,115 +747,60 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
-  // UI-011: Inline Topbar Display Settings Popover (immediate apply, preserves state, Esc/outside-click close, 0 SSH).
-  function mountDisplaySettingsPopover(anchorBtn, opts = {}) {
-    if (!anchorBtn) return { open() {}, close() {} };
-    let pop = null;
-    let outsideHandler = null;
-    let keyHandler = null;
+  function displaySettings(container, opts) {
+    const state = opts.getState();
+    const themeLbl = el("label", "테마 ");
+    const themeSel = el("select");
+    themeSel.id = "v15-display-theme";
+    for (const [v, l] of [["dark", "다크 (기본)"], ["light", "라이트"], ["system", "시스템"]]) themeSel.append(new Option(l, v));
+    themeSel.value = state.theme || "dark";
+    themeSel.addEventListener("change", () => opts.onTheme?.(themeSel.value));
+    themeLbl.append(themeSel);
 
-    function close(restoreFocus = false) {
-      if (pop) {
-        pop.remove();
-        pop = null;
-      }
-      if (outsideHandler) {
-        document.removeEventListener("pointerdown", outsideHandler, true);
-        outsideHandler = null;
-      }
-      if (keyHandler) {
-        document.removeEventListener("keydown", keyHandler, true);
-        keyHandler = null;
-      }
-      anchorBtn.setAttribute("aria-expanded", "false");
-      if (restoreFocus && anchorBtn.isConnected) anchorBtn.focus({ preventScroll: true });
-    }
+    const fontLbl = el("label", "글자 크기 ");
+    const fontSel = el("select");
+    fontSel.id = "v15-display-font";
+    for (const [v, l] of [["sm", "작게"], ["md", "보통"], ["lg", "크게"]]) fontSel.append(new Option(l, v));
+    fontSel.value = state.font || "md";
+    fontSel.addEventListener("change", () => opts.onFont?.(fontSel.value));
+    fontLbl.append(fontSel);
 
-    function open() {
-      if (pop) { close(true); return; }
-      const state = opts.getState ? opts.getState() : { theme: "dark", font: "md", density: "compact", highContrast: false, shortcuts: true };
-      pop = el("section", null, "v15-popover v15-display-popover");
-      pop.id = "operator-display-settings-popover";
-      pop.setAttribute("role", "dialog");
-      pop.setAttribute("aria-label", "화면 설정");
+    const densLbl = el("label", "표 행 간격 ");
+    const densSel = el("select");
+    densSel.id = "v15-display-density";
+    for (const [v, l] of [["compact", "촘촘하게 (기본)"], ["roomy", "넉넉하게"]]) densSel.append(new Option(l, v));
+    densSel.value = state.density || "compact";
+    densSel.addEventListener("change", () => opts.onDensity?.(densSel.value));
+    densLbl.append(densSel);
 
-      const head = el("div", null, "panel-heading");
-      head.append(el("h4", "화면 설정"), btn("닫기", () => close(true)));
+    const hcInput = el("input");
+    hcInput.type = "checkbox";
+    hcInput.checked = Boolean(state.highContrast);
+    hcInput.addEventListener("change", () => opts.onContrast?.(hcInput.checked));
+    const hcLbl = el("label", " 고대비 및 상태 기호");
+    hcLbl.prepend(hcInput);
 
-      const themeLbl = el("label", "테마 ");
-      const themeSel = el("select");
-      themeSel.id = "v15-display-theme";
-      for (const [v, l] of [["dark", "다크 (기본)"], ["light", "라이트"], ["system", "시스템"]]) themeSel.append(new Option(l, v));
-      themeSel.value = state.theme || "dark";
-      themeSel.addEventListener("change", () => opts.onTheme?.(themeSel.value));
-      themeLbl.append(themeSel);
+    const keyInput = el("input");
+    keyInput.type = "checkbox";
+    keyInput.checked = state.shortcuts !== false;
+    keyInput.addEventListener("change", () => opts.onShortcuts?.(keyInput.checked));
+    const keyLbl = el("label", " 문자 단축키 사용");
+    keyLbl.prepend(keyInput);
 
-      const fontLbl = el("label", "글자 크기 ");
-      const fontSel = el("select");
-      fontSel.id = "v15-display-font";
-      for (const [v, l] of [["sm", "작게"], ["md", "보통"], ["lg", "크게"]]) fontSel.append(new Option(l, v));
-      fontSel.value = state.font || "md";
-      fontSel.addEventListener("change", () => opts.onFont?.(fontSel.value));
-      fontLbl.append(fontSel);
+    const actions = el("div", null, "panel-tools");
+    if (opts.onKiosk) actions.append(btn("관제실 키오스크 열기", () => opts.onKiosk()));
+    if (opts.onShortcutHelp) actions.append(btn("단축키 도움말", () => opts.onShortcutHelp()));
+    const resetWrap = el("details", null, "v15-reset-details");
+    const resetBody = el("div", null, "panel-tools");
+    resetWrap.append(el("summary", "범위별 초기화"), resetBody);
+    resetBody.append(
+      btn("전역 표시 초기화", () => opts.onResetScope?.("display")),
+      btn("전체 표 기본 열 복원", () => opts.onResetScope?.("columns")),
+      el("small", "장비·계정·관측 이력·메모·관심 장비·저장 프리셋은 유지됩니다.", "obs-note")
+    );
 
-      const densLbl = el("label", "표 행 간격 ");
-      const densSel = el("select");
-      densSel.id = "v15-display-density";
-      for (const [v, l] of [["compact", "촘촘하게 (기본)"], ["roomy", "넉넉하게"]]) densSel.append(new Option(l, v));
-      densSel.value = state.density || "compact";
-      densSel.addEventListener("change", () => opts.onDensity?.(densSel.value));
-      densLbl.append(densSel);
-
-      const hcInput = el("input");
-      hcInput.type = "checkbox";
-      hcInput.checked = Boolean(state.highContrast);
-      hcInput.addEventListener("change", () => opts.onContrast?.(hcInput.checked));
-      const hcLbl = el("label", " 고대비 및 상태 기호");
-      hcLbl.prepend(hcInput);
-
-      const keyInput = el("input");
-      keyInput.type = "checkbox";
-      keyInput.checked = state.shortcuts !== false;
-      keyInput.addEventListener("change", () => opts.onShortcuts?.(keyInput.checked));
-      const keyLbl = el("label", " 문자 단축키 사용");
-      keyLbl.prepend(keyInput);
-
-      const actions = el("div", null, "panel-tools");
-      if (opts.onShortcutHelp) actions.append(btn("단축키 도움말", () => { close(false); opts.onShortcutHelp(); }));
-      const resetWrap = el("details", null, "v15-reset-details");
-      const resetBody = el("div", null, "panel-tools");
-      resetWrap.append(el("summary", "범위별 초기화"), resetBody);
-      resetBody.append(
-        btn("전역 표시 초기화", () => opts.onResetScope?.("display")),
-        btn("전체 표 기본 열 복원", () => opts.onResetScope?.("columns")),
-        el("small", "장비·계정·관측 이력·메모·관심 장비·저장 프리셋은 유지됩니다.", "obs-note")
-      );
-
-      pop.append(
-        head,
-        el("p", "변경 즉시 현재 화면에 반영됩니다. 필터·검색·스크롤·화면 고정은 유지되며 추가 SSH를 실행하지 않습니다.", "obs-note"),
-        themeLbl, fontLbl, densLbl, hcLbl, keyLbl, actions, resetWrap
-      );
-
-      const rect = anchorBtn.getBoundingClientRect();
-      pop.style.top = Math.min(window.innerHeight - 120, rect.bottom + 6) + "px";
-      pop.style.right = Math.max(12, window.innerWidth - rect.right) + "px";
-      document.body.appendChild(pop);
-      anchorBtn.setAttribute("aria-expanded", "true");
-      themeSel.focus({ preventScroll: true });
-
-      outsideHandler = (ev) => {
-        if (pop && !pop.contains(ev.target) && !anchorBtn.contains(ev.target)) close(false);
-      };
-      keyHandler = (ev) => {
-        if (ev.key === "Escape") { ev.preventDefault(); close(true); }
-      };
-      document.addEventListener("pointerdown", outsideHandler, true);
-      document.addEventListener("keydown", keyHandler, true);
-    }
-
-    anchorBtn.addEventListener("click", () => open());
-    return { open, close };
+    container.replaceChildren(themeLbl, fontLbl, densLbl, hcLbl, keyLbl, actions, resetWrap);
+    container.append(el("small", "표시 변경은 바로 적용됩니다. 화면을 초기화해도 장비와 이력은 유지됩니다.", "obs-note"));
   }
 
   // UI-022: Common Top Header Direct Collection Start/Stop Control (A-plan).
@@ -1886,7 +1831,7 @@ window.AwqmV15Panels = (() => {
     hourlyRfPanel,
     areaHeatmapPanel,
     comparisonPanel,
-    mountDisplaySettingsPopover,
+    displaySettings,
     renderHeaderCollectionControl,
     areaManagementPanel,
     selfDiagnosticsPanel,

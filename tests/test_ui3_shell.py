@@ -19,7 +19,10 @@ class ConsoleTests(unittest.TestCase):
             self.assertNotIn('<details id="settings-advanced"', page)
             for old in ['operations', 'noc']:
                 self.assertIn(f'data-view="{old}"', page)
-            self.assertIn('id="operator-display-settings-btn"', page)
+            self.assertIn('<details id="operator-display-settings"', page)
+            self.assertIn('<summary>화면 표시 옵션</summary>', page)
+            for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
+                self.assertNotIn(f'id="{removed}"', page)
             self.assertIn('id="operator-collection-control"', page)
             self.assertIn('품질·장애', nav)
             self.assertIn('id="quality-pages" aria-label="품질 및 장애 화면" hidden', page)

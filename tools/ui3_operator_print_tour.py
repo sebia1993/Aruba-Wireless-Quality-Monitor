@@ -1,4 +1,5 @@
 """Inspect saved-observation summaries, opt-in guidance and actual A4 PDF output."""
+from tools.ui3_routes import open_ap_mode
 import re
 import shutil
 import subprocess
@@ -49,21 +50,19 @@ def exercise(pw, output):
                 quiet=page.locator(".operator-quiet-summary")
                 expect(quiet).to_contain_text("최근 1시간 내 기준선 복귀 1건")
                 expect(quiet).to_contain_text("마지막 공통 확인")
-                page.locator("#operator-display-freeze").click()
-                expect(quiet).to_be_hidden()
-                page.locator("#operator-display-freeze").click()
+                page.locator(".wlc-coverage-detail > summary").click()
                 expect(quiet).to_be_visible()
                 guide=page.locator("#operator-tour-open")
                 dialog=page.locator("#operator-tour")
                 expect(dialog).to_have_count(0)
                 guide.click()
                 expect(dialog.get_by_role("heading")).to_contain_text("1/4")
-                expect(page.locator(".operator-summary-signals")).to_have_class(
+                expect(page.locator(".wlc-coverage")).to_have_class(
                     re.compile("operator-tour-target"))
                 dialog.get_by_role("button",name="다음",exact=True).click()
                 expect(dialog.get_by_role("heading")).to_contain_text("2/4")
                 page.locator("#nav [data-view=observations]").click()
-                page.locator("#obs-tab-ap").click()
+                open_ap_mode(page, "ap")
                 ap=page.locator("#content").get_by_role("button",name="AP-3F-01",exact=True)
                 expect(ap).to_be_visible()
                 ap.click()
@@ -99,9 +98,10 @@ def exercise(pw, output):
                 page.emulate_media(media="screen")
                 page.keyboard.press("Escape")
                 page.locator("#nav [data-view=overview]").click()
+                page.locator(".wlc-coverage-detail > summary").click()
                 expect(quiet).to_be_visible()
                 publish(end+1,ready=False)
-                page.locator("#refresh").click()
+                page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
                 expect(quiet).to_have_count(0)
                 assert not errors,errors
                 page.close()

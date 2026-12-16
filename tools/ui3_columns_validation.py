@@ -1,4 +1,5 @@
 """Synthetic Chromium checks of UI 3 observation tabs, table preferences and expired scopes."""
+from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import open_secondary
 import json
 import tempfile
@@ -22,8 +23,8 @@ def check_observations(browser, url):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url)
         page.locator('#nav [data-view="observations"]').click()
-        tabs = page.locator("#obs-hub [role=tab]")
-        expect(tabs).to_have_text(["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
+        tabs = page.locator("#obs-hub .ap-mode-actions [data-ap-subview]")
+        expect(tabs).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
         page.locator("#obs-radio-filter-details > summary").click()
         scope = page.locator("#obs-hub-wlc")
         scope.select_option("WLC-1")
@@ -35,7 +36,11 @@ def check_observations(browser, url):
         page.locator('#nav [data-view="observations"]').click()
         expect(scope).to_have_value("")
         tabs.first.focus()
-        tabs.first.press("ArrowRight")
+        tabs.first.press("Tab")
+        compare = page.locator("#ap-compare-search > summary")
+        expect(compare).to_be_focused()
+        compare.press("Enter")
+        compare.press("Tab")
         expect(tabs.nth(1)).to_be_focused()
         tabs.nth(1).press("Enter")
         radio = page.locator('#obs-hub table[data-column-schema="obs-radios"]')
@@ -68,7 +73,7 @@ def check_observations(browser, url):
         page.set_viewport_size({"width":1366,"height":768})
         assert radio.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
             "n => n.scrollWidth <= n.clientWidth + 1"), "default Radio columns overflow at 1366px"
-        page.locator("#obs-tab-ap").click()
+        open_ap_mode(page, "ap")
         physical=page.locator('table[data-column-schema="obs-ap"]')
         expect(physical.locator("thead th:visible")).to_have_text([
             "AP명","대역 / 채널","채널 사용률 최대 (%)","간섭률 최대 (%)","Radio 최대 단말 수","관측 상태"])
@@ -82,7 +87,7 @@ def check_observations(browser, url):
         expect(page.locator(".obs-radio-count")).to_contain_text("주의/위험만")
         page.locator(".obs-radio-count").get_by_role("button",name="모든 필터 해제").click()
         expect(page.locator('[data-radio-quick=""]')).to_have_attribute("aria-pressed","true")
-        page.locator("#obs-tab-radios").click()
+        open_ap_mode(page, "radios")
 
         expect(page.locator(".obs-radio-count")).to_contain_text("저장된 Radio")
         page.locator('[data-operator-band="5GHz"]').click()
@@ -102,14 +107,14 @@ def check_observations(browser, url):
         query.fill("DEMO-BROWSER-0001")
         query.press("Enter")
         expect(radio.locator("tbody tr")).to_have_count(1)
-        page.locator("#obs-tab-ssids").click()
+        open_ap_mode(page, "ssids")
         expect(query).to_have_value("")
         expect(page.locator("#obs-hub-band option")).to_have_text(["전체", "2.4 GHz", "5 GHz", "6 GHz", "미확인"])
         expect(page.locator("#obs-hub-ssid")).to_be_attached()
         page.locator("#quality-client").click()
         expect(page.locator(".obs-capability-card")).to_be_visible()
         page.locator("#quality-ap").click()
-        page.locator("#obs-tab-radios").click()
+        open_ap_mode(page, "radios")
         expect(query).to_have_value("DEMO-BROWSER-0001")
         expect(radio.locator("tbody tr")).to_have_count(1)
         # A late reply for an earlier term cannot replace a newer query.
@@ -165,7 +170,7 @@ def check_desktop_profile(browser, root, view):
                     page.route("**/api/desktop/devices", hold_profile)
                 page.goto(url + "#settings=" + token)
                 page.locator('#nav [data-view="observations"]').click()
-                page.locator('[data-obs-tab="radios"]').click()
+                open_ap_mode(page, "radios")
                 button = page.locator('.column-settings[data-schema="obs-radios"]')
                 noise = page.locator('table[data-column-schema="obs-radios"] th', has_text="NF dBm")
                 expect(noise).to_be_attached()

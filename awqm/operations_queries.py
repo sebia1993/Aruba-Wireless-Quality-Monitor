@@ -260,7 +260,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, data
     if route == "/api/observations/aps":
         q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "down", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent", "pins", "area_chips", "chip", "model_chips", "model", "observed_order"))
+                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order"))
         if "down" in q:
             if set(q) - {"q", "controller", "page", "size", "down"}:
                 raise ValueError("invalid Down inventory filter")
@@ -276,6 +276,8 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             cache = desktop_cache() if callable(desktop_cache) else desktop_cache
             return 200, {"rows": recent_ap_labels(
                 view, tokens, source=source, controller=q.get("controller", ""), desktop_cache=cache)}
+        if q.get("pins_only", "1") != "1" or ("pins_only" in q and q.get("quick") == "long_down"):
+            raise ValueError("invalid AP interest filter")
         if q.get("areas", "1") != "1" or q.get("area_chips", "1") != "1":
             raise ValueError("invalid area grouping mode")
         if q.get("model_chips", "1") != "1":
@@ -294,7 +296,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             desktop_cache=cache, interests=interests, quick=q.get("quick",""), sort=q.get("sort",""),
             maintenance=q.get("maintenance",""),
             pins=tuple(q["pins"].split(",")) if "pins" in q else (),
-            operator_summary="sort" in q, areas="areas" in q, area=q.get("area",""),
+            pins_only="pins_only" in q, operator_summary="sort" in q, areas="areas" in q, area=q.get("area",""),
             area_chips="area_chips" in q, chip=q.get("chip", ""),
             model_chips="model_chips" in q, model=q.get("model", ""),
             channel=int(q["channel"]) if "channel" in q else None,

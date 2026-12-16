@@ -46,3 +46,25 @@ class FilteredAPStatisticsTests(unittest.TestCase):
         d = self.read(controller="W1", band="5GHz")
         self.assertEqual(d["filtered_statistics"]["metrics"]["clients"]["count"], 0)
         self.assertIsNone(d["filtered_statistics"]["metrics"]["clients"]["sum"])
+
+    def test_pin_filter_precedes_paging_preserves_statistics_and_never_widens(self):
+        from types import SimpleNamespace
+        interests = SimpleNamespace(ap_fingerprint=lambda identity: identity)
+        all_pins = [self.read(interests=interests, page=i)["rows"][0]["interest_group_id"] for i in range(1, 5)]
+        opts = dict(interests=interests, pins_only=True)
+        pins = [all_pins[3], all_pins[1]]
+        filtered = self.read(pins=pins, **opts)
+        self.assertEqual(filtered["total"], 2)
+        self.assertEqual(filtered["rows"][0]["interest_group_id"], pins[0])
+        self.assertEqual(filtered["filtered_statistics"]["matched"], 2)
+        self.assertEqual(self.read(pins=pins, page=2, **opts)["rows"][0]["interest_group_id"], pins[1])
+        self.assertEqual(self.read(pins=pins, controller="W1", **opts)["total"], 1)
+        self.assertEqual(self.read(pins=[], **opts)["total"], 0)
+        self.assertEqual(self.read(pins=["f"*32], **opts)["total"], 0)
+        self.assertEqual(self.read(pins=pins, pins_only=True)["total"], 0)
+        self.assertNotIn("unidentified", filtered)
+        self.assertNotIn("down_inventory", filtered)
+        with self.assertRaises(ValueError):
+            self.read(pins=pins, quick="long_down", **opts)
+        with self.assertRaises(ValueError):
+            self.read(pins=[pins[0]]*2, **opts)

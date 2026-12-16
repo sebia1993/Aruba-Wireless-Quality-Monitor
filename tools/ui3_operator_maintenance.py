@@ -1,4 +1,5 @@
 """Loopback DOM regression for temporary AP display separation."""
+from tools.ui3_routes import open_ap_mode
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def apply_in_ap_detail(page, choice="hour"):
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     row=rows.filter(has_text="DEMO-RF-4")
     row.get_by_role("button",name="DEMO-RF-4",exact=True).click()
@@ -26,8 +27,8 @@ def apply_in_ap_detail(page, choice="hour"):
 
 def verify(page):
     page.locator("#nav [data-view=overview]").click()
-    overview=page.locator(".operator-summary")
-    expect(overview).to_contain_text("혼잡·위험 Radio")
+    overview=page.locator(".wlc-coverage")
+    expect(overview).to_contain_text("확인 후보 전체 보기")
     expect(page).to_have_title(re.compile(r"\(2\) 위험 참고"))
     icon=page.locator("#operator-browser-icon")
     expect(icon).to_have_attribute("href","/tab-bad.svg")
@@ -37,7 +38,7 @@ def verify(page):
     }""")
     apply_in_ap_detail(page)
     expect(overview).not_to_contain_text("DEMO-RF-4")
-    expect(overview).to_contain_text("점검 중 1대 제외")
+    expect(overview).to_contain_text("점검 제외 1대")
     expect(overview).to_contain_text("DEMO-RF-2")
     expect(page).to_have_title(re.compile(r"\(1\) 위험 참고"))
     chip=page.locator("#operator-maintenance")
@@ -91,7 +92,7 @@ if __name__ == "__main__":
                 expect(page.get_by_role("button",name="점검 표시 변경 실행 취소")).to_have_count(0)
                 page.clock.fast_forward(3601000)
                 expect(page.locator("#operator-maintenance")).to_be_hidden()
-                expect(page.locator(".operator-summary")).to_contain_text("DEMO-RF-4")
+                expect(page.locator(".wlc-coverage")).to_contain_text("DEMO-RF-4")
             assert not devices.monitor.requests
         with service_fixture(root/"service",view) as (url,cert):
             with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as b:
@@ -103,6 +104,6 @@ if __name__ == "__main__":
                 expect(page.locator("#operator-maintenance")).to_be_visible()
                 page.get_by_role("button",name="로그아웃",exact=True).click()
                 login(page,url,"admin")
-                expect(page.locator(".operator-summary")).to_contain_text("DEMO-RF-4")
+                expect(page.locator(".wlc-coverage")).to_contain_text("DEMO-RF-4")
                 expect(page.locator("#operator-maintenance")).to_be_hidden()
     print("Operator maintenance Chromium: PASS (Desktop & TLS overview, marking, ordering, reload and unmask)")

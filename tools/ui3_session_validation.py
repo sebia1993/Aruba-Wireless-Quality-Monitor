@@ -1,4 +1,5 @@
 """Real loopback TLS, shared cookies, two roles, no production credentials."""
+from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import expand_advanced_settings
 import tempfile
 import threading
@@ -35,7 +36,7 @@ def assert_revoked(page):
 
 def radio(page):
     page.locator("#nav [data-view=observations]").click()
-    page.locator("[data-obs-tab=radios]").click()
+    open_ap_mode(page, "radios")
     page.locator("table[data-column-schema=obs-radios]").wait_for()
 
 

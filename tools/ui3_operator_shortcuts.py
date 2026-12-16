@@ -1,4 +1,5 @@
 """Real Chromium contract for display-only keyboard shortcuts."""
+from tools.ui3_routes import open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -8,32 +9,28 @@ from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_overview_history_lazy import path_of
 from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
 def exercise(page):
     page.set_default_timeout(6500)
-    freeze = page.locator("#operator-display-freeze")
+    removed = page.locator("#operator-display-freeze,#operator-apply-update,#refresh")
     theme = page.locator("#theme-toggle")
     workspace = page.locator("#workspace")
     find = page.locator("#global-query")
-    expect(freeze).to_be_visible()
+    expect(removed).to_have_count(0)
     workspace.focus()
     page.keyboard.press("/")
     expect(find).to_be_focused()
     page.keyboard.type("afrd/?")
     expect(find).to_have_value("afrd/?")
-    expect(freeze).to_have_attribute("aria-pressed","false")
     expect(theme).to_have_text("테마: 다크")
     find.fill("")
     workspace.focus()
-    page.keyboard.press("f")
-    expect(freeze).to_have_attribute("aria-pressed","true")
-    page.keyboard.press("f")
-    expect(freeze).to_have_attribute("aria-pressed","false")
-    with page.expect_response(lambda r: path_of(r.request)=="/api/operations/overview"):
-        page.keyboard.press("r")
+    for key in ("f", "r"):
+        assert workspace.evaluate("""(node,key)=>node.dispatchEvent(
+            new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true}))""",key)
+    expect(removed).to_have_count(0)
     for flags in ({"isComposing": True}, {"repeat": True}, {"ctrlKey": True}, {"altKey": True}):
         workspace.dispatch_event("keydown", {"key":"d", "bubbles":True, **flags})
     expect(theme).to_have_text("테마: 다크")
@@ -49,7 +46,7 @@ def exercise(page):
     expect(workspace).to_be_focused()
     nav = page.locator("#nav")
     nav.locator("[data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     attention = page.locator('button[data-radio-quick="attention"]')
     expect(attention).to_have_attribute("aria-pressed","false")
     workspace.focus()
@@ -68,13 +65,13 @@ def exercise(page):
     expect(page.locator("#detail")).to_be_hidden()
     expect(ap).to_be_focused()
     nav.locator("[data-view=settings]").click()
-    page.locator("[data-settings-tab=display]").click()
+    open_display_options(page)
     enabled=page.get_by_label("문자 단축키 사용")
     expect(enabled).to_be_checked()
     enabled.uncheck()
     page.reload()
     nav.locator("[data-view=settings]").click()
-    page.locator("[data-settings-tab=display]").click()
+    open_display_options(page)
     expect(enabled).not_to_be_checked()
     workspace.focus()
     page.keyboard.press("d")

@@ -1,4 +1,5 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
+from tools.ui3_routes import open_ap_mode
 import json
 import re
 import tempfile
@@ -38,7 +39,7 @@ def check(page, *, service=False):
     clock_start = datetime.now(timezone.utc)
     page.clock.install(time=clock_start)
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     body = page.locator(".obs-hub-body")
     rows = body.locator('table[data-column-schema="obs-ap"] tbody tr')
     pager = body.locator(".pager")
@@ -87,7 +88,7 @@ def check(page, *, service=False):
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0624")
     assert calls[-1]["sort"] == ["recent_change"]
     with page.expect_response(re.compile(r"/api/radios\?|/api/desktop/analysis$")):
-        page.locator("#obs-tab-radios").click()
+        open_ap_mode(page, "radios")
     sort = page.locator("#obs-hub-radio-sort")
     if not sort.is_visible():
         page.locator("#obs-radio-filter-details summary").click()
@@ -104,7 +105,7 @@ def check(page, *, service=False):
     radio_head.click()
     expect(sort).to_have_value("severity")
     expect(radio_table.locator("tbody tr").first).to_contain_text("SITE-AP-0001")
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     if not sort.is_visible():
         page.locator("#obs-radio-filter-details summary").click()
     expect(sort).to_have_value("severity")

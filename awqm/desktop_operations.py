@@ -1027,6 +1027,25 @@ class DesktopOperations:
                 except (OSError, RuntimeError, ValueError, SqliteError) as exc:
                     record_suppressed_exception("desktop_operations.annotate_rf_gaps", exc)
                     data["history_incomplete"] = True
+            if status == 200 and path.path == "/api/observations/ap":
+                # An episode belongs to a physical AP. Use each verified Radio
+                # anchor and the same generation check as /api/ap-focus/detail.
+                active = self.focus.active_index()
+                for radio in data.get("radios", ()):
+                    if radio.get("band") not in BANDS:
+                        continue
+                    fingerprint, _ = self._focus_target(view, radio["id"])
+                    if not fingerprint:
+                        continue
+                    eid = active.get(fingerprint)
+                    radio["focus_id"] = eid
+                    if eid:
+                        handle = self._focus_handles.get(eid)
+                        host = handle[0]() if handle else None
+                        if (host is not None and not self.devices.handoff_pending and
+                                host is getattr(self.devices, "ap_detail", None) and
+                                handle[1] == data["id"] and host.is_current(*handle[1:])):
+                            radio["focus_generation"] = handle[3]
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()
                 if active:

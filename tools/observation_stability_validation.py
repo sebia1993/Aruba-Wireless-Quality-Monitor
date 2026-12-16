@@ -1,4 +1,5 @@
 """Exercise stable physical AP pages on the production Desktop and authenticated Service routes."""
+from tools.ui3_routes import open_ap_mode
 import argparse
 import os
 from contextlib import ExitStack
@@ -132,8 +133,16 @@ def exercise(pw, root, desktop):
         expect(pin).to_have_attribute("aria-pressed", "true")
         publish({f"LAB-AP-{n:03d}": 80 for n in range(1, 17)})
         page.locator("#nav [data-view=overview]").click()
+        page.locator("#nav [data-view=observations]").click()
+        page.locator("#ap-interest-menu > summary").click()
         pins = board.locator("#operator-ap-pins")
         expect(pins).to_contain_text("LAB-AP-001")
+        pins.locator(".operator-ap-pin").first.focus()
+        page.get_by_role("button",name="관측 갱신",exact=True).evaluate("b=>b.click()")
+        expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+        expect(pins.locator(".operator-ap-pin").first).to_be_focused()
+        page.locator("#nav [data-view=overview]").click()
+        board.locator(".wlc-coverage-detail > summary").click()
         mini = board.locator(".operator-mini-trend").first
         expect(mini).to_be_visible()
         mini.locator("summary").click()
@@ -146,7 +155,7 @@ def exercise(pw, root, desktop):
         assert len(hourly_reads)==1, hourly_reads
         overview_scroll=page.evaluate("""() => {
             const b=document.querySelector('#content');
-            window.fixtureBoard=[b.querySelector('#operator-ap-pins'),b.querySelector('.operator-mini-trend[open]'),
+            window.fixtureBoard=[b.querySelector('.wlc-coverage-detail'),b.querySelector('.operator-mini-trend[open]'),
               b.querySelector('.operator-hourly-strip button:not(:disabled)')];
             window.fixtureHistory=b.querySelector('#operator-overview-history');
             window.fixtureHourly=fixtureBoard[2].closest('.operator-hourly-strip');
@@ -328,7 +337,7 @@ def exercise(pw, root, desktop):
         expect(names).to_have_count(100)
         # An AP-only quick filter must not leak into the Radio query.
         page.locator('[data-radio-quick="intermittent"]').click()
-        page.locator("#obs-tab-radios").click()
+        open_ap_mode(page, "radios")
         expect(page.locator('table[data-column-schema="obs-radios"] tbody tr')).to_have_count(50)
         if desktop:
             devices.operations.interventions.record_intervention(

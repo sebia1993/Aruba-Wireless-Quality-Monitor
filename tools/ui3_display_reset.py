@@ -1,4 +1,5 @@
 """Read-only synthetic evidence that a confirmed display reset preserves operator data."""
+from tools.ui3_routes import open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -16,7 +17,7 @@ def exercise(page):
     nav=page.locator("#nav")
     root=page.locator("html")
     nav.locator("[data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     query=page.locator("#obs-hub-query")
     query.fill("TEST-FIRST-AP")
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
@@ -29,8 +30,8 @@ def exercise(page):
     hidden=page.locator('table[data-column-schema="obs-ap"] th',has_text="간섭률 최대 (%)")
     expect(hidden).to_be_hidden()
     nav.locator("[data-view=settings]").click()
-    page.locator("[data-settings-tab=display]").click()
-    page.get_by_label("표 행 간격").select_option("compact")
+    open_display_options(page)
+    page.get_by_label("표 행 간격").select_option("roomy")
     page.get_by_label("고대비 및 상태 기호").check()
     state=page.evaluate("""() => {
       const pref=Object.keys(localStorage).find(k=>k.startsWith("awqm_ui_prefs_v1-"));
@@ -39,31 +40,32 @@ def exercise(page):
       localStorage.setItem(note,value);
       return [pref,note,value];
     }""")
-    reset=page.get_by_role("button",name="화면 표시 설정만 초기화",exact=True)
+    page.locator(".v15-reset-details > summary").click()
+    reset=page.get_by_role("button",name="전역 표시 초기화",exact=True)
     reset.click()
     modal=page.get_by_role("dialog",name="화면 표시 설정만 초기화")
     expect(modal).to_be_visible()
     modal.get_by_role("button",name="취소",exact=True).click()
     expect(modal).to_have_count(0)
     expect(reset).to_be_focused()
-    expect(root).to_have_attribute("data-row-density","compact")
+    expect(root).to_have_attribute("data-row-density","roomy")
     reset.click()
     modal.get_by_role("button",name="초기화",exact=True).click()
     expect(modal).to_have_count(0)
-    expect(reset).to_be_focused()
-    expect(root).to_have_attribute("data-row-density","roomy")
+    expect(page.locator("#operator-display-settings > summary")).to_be_focused()
+    expect(root).to_have_attribute("data-row-density","compact")
     expect(root).to_have_attribute("data-contrast","high")
     assert page.evaluate("([_,key,value])=>localStorage.getItem(key)===value",state)
     nav.locator("[data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     expect(query).to_have_value("")
     expect(rows).to_have_count(2)
     expect(hidden).to_be_visible()
     page.reload()
     nav.locator("[data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     expect(hidden).to_be_visible()
-    expect(root).to_have_attribute("data-row-density","roomy")
+    expect(root).to_have_attribute("data-row-density","compact")
     expect(root).to_have_attribute("data-contrast","high")
     assert page.evaluate("([_,key,value])=>localStorage.getItem(key)===value",state)
 

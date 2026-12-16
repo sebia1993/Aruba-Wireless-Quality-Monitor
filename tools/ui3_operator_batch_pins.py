@@ -1,4 +1,5 @@
 """Synthetic Chromium checks of protected AP batch pinning."""
+from tools.ui3_routes import open_ap_mode
 import csv
 import io
 from pathlib import Path
@@ -16,7 +17,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def verify(page):
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     first = rows.filter(has_text="DEMO-RF-1").locator(".operator-ap-pin")
     second = rows.filter(has_text="DEMO-RF-2").locator(".operator-ap-pin")
@@ -25,8 +26,8 @@ def verify(page):
     expect(first).to_have_attribute("aria-pressed", "true")
     calls = []
     page.on("request", lambda req: calls.append(req) if req.method == "POST" else None)
-    page.get_by_label("통계에 DEMO-RF-1 선택", exact=True).check()
-    page.get_by_label("통계에 DEMO-RF-2 선택", exact=True).check()
+    page.get_by_label("DEMO-RF-1 선택", exact=True).check()
+    page.get_by_label("DEMO-RF-2 선택", exact=True).check()
     batch = page.get_by_role("button", name="선택 AP 일괄 고정", exact=True)
     expect(batch).to_be_enabled(timeout=5000)
     batch.click()
@@ -48,7 +49,7 @@ def verify(page):
     assert not [req for req in calls if route(req).startswith("/api/ap-detail-evidence")]
     export = page.get_by_role("button", name="선택 AP CSV 다운로드", exact=True)
     for label in ("DEMO-RF-1", "DEMO-RF-2"):
-        page.get_by_label("통계에 "+label+" 선택", exact=True).check()
+        page.get_by_label(""+label+" 선택", exact=True).check()
     expect(export).to_be_enabled(timeout=6000)
     with page.expect_download(timeout=5000) as pending:
         export.click()

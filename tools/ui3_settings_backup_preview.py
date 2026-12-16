@@ -14,7 +14,7 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 def check(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="data"]').click()
     panel = page.locator("#operator-backup-preview")
     expect(panel).to_be_visible(timeout=5000)
     requests = []

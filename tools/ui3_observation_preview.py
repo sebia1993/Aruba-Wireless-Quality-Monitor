@@ -1,4 +1,5 @@
 """Check quick-observation previews in Chromium; never access a real device."""
+from tools.ui3_routes import open_ap_mode
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -21,7 +22,7 @@ def check(page, *, touch=False):
     page.on("request", lambda request: requests.append(request.url) if "/api/" in request.url else None)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     name = page.locator("#obs-hub").get_by_role("button", name="SITE-AP-01", exact=True)
     expect(name).to_be_visible()
     name.click()
@@ -75,15 +76,13 @@ def check(page, *, touch=False):
     expect(card).to_contain_text("미측정")
     expect(card).to_contain_text("메모")
     expect(card).not_to_contain_text("점검 <b>메모</b>")
-    page.locator("#obs-tab-radios").click()
+    open_ap_mode(page, "radios")
     expect(card).to_be_hidden()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     expect(name).to_be_visible()
     # A forward wall-clock jump can otherwise trigger a normal publication
     # refresh that closes the preview before this specific stale-data assertion.
-    freeze = page.locator("#operator-display-freeze")
-    freeze.click()
-    expect(freeze).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#operator-display-freeze")).to_have_count(0)
     page.clock.set_fixed_time(datetime.now(timezone.utc)+timedelta(seconds=140))
     if touch:
         page.get_by_role("button", name="SITE-AP-01 빠른 미리보기").tap()

@@ -1,4 +1,5 @@
 """Browser acceptance for applied observation filters (synthetic local records only)."""
+from tools.ui3_routes import open_ap_mode
 import tempfile
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ def exercise(page, *, service=False):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     chips = page.get_by_role("group", name="적용 중인 필터")
     query = page.locator("#obs-hub-query")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
@@ -80,7 +81,7 @@ def exercise(page, *, service=False):
     chips.get_by_role("button", name="WLC 상태: 이상 항목만 해제").click()
     expect(exceptions).to_have_attribute("aria-pressed", "false")
     expect(chips.get_by_role("button", name="WLC: WLC-1 해제")).to_be_visible()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     expect(chips.get_by_role("button", name="검색: TEST-AP 해제")).to_be_visible()
     params = request_params(lambda: chips.get_by_role("button", name="모두 초기화").click())
     if service:
@@ -136,7 +137,7 @@ def exercise(page, *, service=False):
         assert "controller" not in request_params(scope_reset.click)
         expect(empty.get_by_role("status")).to_contain_text("현재 확인된 관측 자료")
         page.unroute(route_pattern, empty_response)
-        page.locator("#obs-tab-ssids").click()
+        open_ap_mode(page, "ssids")
         expect(page.get_by_text("서비스 공개 관측에는 원시 SSID/BSSID", exact=False)).to_be_visible()
         expect(empty).to_be_hidden()
     assert not errors, errors

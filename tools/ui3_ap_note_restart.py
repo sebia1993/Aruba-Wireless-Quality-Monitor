@@ -1,4 +1,5 @@
 """Synthetic AP note persistence across a new diagnostic publication view."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 def open_list(page):
     page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="TEST-FIRST-AP")
     expect(row).to_have_count(1)
     return row

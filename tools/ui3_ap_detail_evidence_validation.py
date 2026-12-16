@@ -1,4 +1,5 @@
 """Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
+from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import open_secondary
 from contextlib import ExitStack
 import json
@@ -33,7 +34,7 @@ def verify(base, token, devices, browser):
     page.on("pageerror",lambda e: errors.append(type(e).__name__))
     page.goto(base+"/#settings="+token)
     page.locator("#nav [data-view=observations]").click()
-    page.locator("[data-obs-tab=ap]").click()
+    open_ap_mode(page, "ap")
     button=page.locator('[data-focus-key^="obs-ap-"]').first
     button.wait_for(timeout=15000)
     ap_token=button.get_attribute("data-focus-key").removeprefix("obs-ap-")
@@ -126,7 +127,7 @@ def verify(base, token, devices, browser):
     # The AP-wide star reaches the same approved provider through a durable episode.
     devices.operations.focus._clock=lambda:at[0]
     page.locator("#close").click()
-    page.locator('[data-obs-tab="radios"]').click()
+    open_ap_mode(page, "radios")
     # The utilization-sorted first page need not include the AP selected above.
     query=page.locator("#obs-hub-query")
     query.fill(detail["ap_name"])
@@ -189,18 +190,20 @@ def verify_desktop_slot(browser):
         page.on("pageerror",lambda error:errors.append(type(error).__name__))
         page.goto(f"http://127.0.0.1:{server.server_port}/#settings="+token)
         page.locator("#nav [data-view=observations]").click()
-        page.locator('[data-obs-tab="ap"]').click()
+        open_ap_mode(page, "ap")
         page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
         panel=page.locator("#ap-traffic-evidence")
         expect(panel).to_contain_text("상세 수집 전")
         expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).to_be_enabled()
-        page.locator("#close").click()
-        page.locator('[data-obs-tab="radios"]').click()
-        star=page.locator(f'[data-focus-key="focus-{lab.anchor}"]')
+        # Exercise designation from the physical AP, independent of interest pins.
+        star=page.locator(f'[data-focus-key="focus-detail-{lab.anchor}"]')
+        expect(star).to_have_text("집중 관측 시작")
         assert lab.details()==[]
         star.click()
         expect(star).to_have_attribute("aria-pressed","true")
         expect(page.locator("#notice")).to_contain_text("집중 관측 지정됨 · 첫 표본 대기")
+        expect(star).to_have_text("집중 관측 종료")
+        page.locator("#close").click()
         open_secondary(page, "incidents")
         page.locator('[data-inc-tab=focus]').click()
         page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()

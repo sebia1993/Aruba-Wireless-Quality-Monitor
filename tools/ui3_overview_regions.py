@@ -65,7 +65,7 @@ def exercise(page, requests):
     expect(ap.locator("#overview-optional-details")).not_to_have_attribute("open","")
     with page.expect_request(lambda r: scoped(r,"/api/observations/aps","WLC-2")):
         ap.get_by_role("button",name="전체 AP 목록 보기",exact=True).click()
-    expect(page.locator("#obs-tab-ap")).to_have_attribute("aria-selected","true")
+    expect(page.locator("#ap-mode-ap")).to_have_attribute("aria-pressed","true")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
 
 
