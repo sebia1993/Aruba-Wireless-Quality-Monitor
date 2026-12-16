@@ -14,6 +14,15 @@ from tools.https_validation import FixtureSocket,certificate
 from wsproto.events import AcceptConnection
 
 class HTTPBoundsTests(unittest.TestCase):
+    def test_loopback_bind_does_not_block_on_reverse_dns(self):
+        from unittest.mock import patch
+        from awqm.http_bounds import AWQMHTTPServer
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected lookup")):
+            with AWQMHTTPServer(("127.0.0.1", 0), object) as server:
+                self.assertEqual(server.server_name, "127.0.0.1")
+                self.assertGreater(server.server_port, 0)
+                self.assertEqual(server.server_port, server.socket.getsockname()[1])
+
     def test_header_budget(self):
         stream=io.BytesIO(b"X: 1\r\nY: 2\r\n\r\n")
         r=HeaderBudget(stream,total=14,line=8)

@@ -6,6 +6,7 @@ An admitted WebSocket transfers to its existing bounded lifetime.
 """
 import http.client,socket,threading,time
 from http.server import ThreadingHTTPServer
+from socketserver import TCPServer
 
 DEFAULT_LOCAL_MAX_CONNECTIONS = 24
 DEFAULT_LOCAL_SOCKET_TIMEOUT = 10.0
@@ -61,7 +62,18 @@ class HeaderBudget:
         return data
 
 
-class BoundedLocalHTTPServer(ThreadingHTTPServer):
+class AWQMHTTPServer(ThreadingHTTPServer):
+    """Do not wait for reverse DNS before serving a loopback dashboard."""
+
+    def server_bind(self):
+        if self.server_address[0] != "127.0.0.1":
+            return super().server_bind()
+        # HTTPServer.server_bind also calls getfqdn, even for numeric loopback.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class BoundedLocalHTTPServer(AWQMHTTPServer):
     """Loopback ThreadingHTTPServer with bounded concurrency and per-socket timeout."""
     daemon_threads = True
     # Absorb the desktop shell's parallel asset connections on Python 3.12/3.13.

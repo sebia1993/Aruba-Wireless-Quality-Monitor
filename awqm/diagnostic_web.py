@@ -10,7 +10,7 @@ from email.message import Message
 from http import HTTPStatus
 from io import BytesIO
 from types import SimpleNamespace
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs,quote
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier,ReauthenticationDenied
@@ -32,7 +32,7 @@ from .operations import OperationConflict,OperationRejected
 from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
-from .http_bounds import BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
+from .http_bounds import AWQMHTTPServer,BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
 from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
 from .ap_alias_backup import decode_alias_backup, encode_alias_backup
@@ -85,7 +85,7 @@ class CoordinatedVerifier:
             finally:self.gate.lock.release()
         finally:w.lock.release()
 
-class RestrictedTLS(ThreadingHTTPServer):
+class RestrictedTLS(AWQMHTTPServer):
     daemon_threads=False
     block_on_close=True
     request_queue_size=32
