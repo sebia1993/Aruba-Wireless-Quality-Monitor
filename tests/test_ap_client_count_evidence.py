@@ -89,6 +89,7 @@ class APClientCountEvidenceTests(unittest.TestCase):
     def test_negative_provenance_survives_atomic_recovery_without_changing_payload_shape(self):
         import json
         import sqlite3
+        from contextlib import closing
         from dataclasses import replace
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -105,7 +106,7 @@ class APClientCountEvidenceTests(unittest.TestCase):
                 with patch.object(store, "recover", side_effect=RuntimeError("simulated interruption")):
                     with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
                         store.save(row)
-            with sqlite3.connect(Path(root) / "core.db") as db:
+            with closing(sqlite3.connect(Path(root) / "core.db")) as db:
                 pending = json.loads(db.execute("SELECT payload FROM pending").fetchone()[0])
                 self.assertNotIn("client_count_basis", pending)
             with Store(root, mode="diagnostic") as store:
@@ -114,14 +115,14 @@ class APClientCountEvidenceTests(unittest.TestCase):
                 self.assertEqual(recovered["client_count_basis"], "active_fallback")
                 # Same Radio id and timestamp without matching bytes cannot
                 # reuse the sidecar and also cannot turn into a verified total.
-                with sqlite3.connect(Path(root) / "core.db") as db:
+                with closing(sqlite3.connect(Path(root) / "core.db")) as db, db:
                     db.execute("UPDATE radio_client_provenance_v1 SET payload_hash='not-this-observation'")
                 self.assertEqual(store.snapshot()["radios"][0]["client_count_basis"], "provenance_unavailable")
                 later = replace(row, observed_at=2001, clients=5, client_count_basis="radio_summary")
                 store.save(later)
                 self.assertEqual(store.snapshot()["radios"][0]["clients"], 5)
                 self.assertIsNone(store.snapshot()["radios"][0]["client_count_basis"])
-            with sqlite3.connect(Path(root) / "core.db") as db:
+            with closing(sqlite3.connect(Path(root) / "core.db")) as db:
                 payload = json.loads(db.execute("SELECT payload FROM latest").fetchone()[0])
                 self.assertNotIn("client_count_basis", payload)
                 self.assertEqual(db.execute("SELECT count(*) FROM radio_client_provenance_v1").fetchone()[0], 0)
