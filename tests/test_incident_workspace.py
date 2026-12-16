@@ -328,6 +328,26 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(rows["has_next"])
         self.assertFalse(store.list(ended=True,windows=())["rows"])
 
+    def test_legacy_report_before_hang_observation_has_only_a_current_owner(self):
+        from awqm.hang_store import HangStore
+        ledger = HangStore(self.view.store,clock=lambda:self.now)
+        report = ledger.operator_action({"request_id":"voc","action_type":"REPORT","ap_key":self.pid,
+                                         "symptom_type":"DATA_STALL","note":"private-note"},actor="test")
+        def read(section, controller):
+            url=f"/api/incidents/cases?section={section}&page=1&start={self.now-3600}&end={self.now+1}"
+            return read_query(urlsplit(url+"&controller="+controller),self.view,None,
+                              incident_context=self.context,
+                              rf_context={"registered_controllers":("WLC-1","WLC-2")})[1]
+        data = read("current","WLC-1")
+        self.assertEqual((data["reported"], data["confirmed"]), (1,0))
+        self.assertEqual(data["rows"][0]["owner_basis"], "current_radio")
+        self.assertEqual(data["rows"][0]["id"],report["incident_id"])
+        self.assertNotIn("private-note",json.dumps(data))
+        self.assertFalse(read("history","WLC-1")["rows"])
+        self.assertFalse(read("current","WLC-2")["rows"])
+        self.view.clock=lambda:self.now+21
+        self.assertFalse(read("current","WLC-1")["rows"])
+
     def _action_fixture(self):
         root = self.root/"control"
         root.mkdir(exist_ok=True)

@@ -136,6 +136,7 @@ def _hang(view, context, start, end):
         if ap.startswith("service-group:"):
             continue
         yield {"id": ident, "physical": ap, "controller": context.get("owners", {}).get(owner),
+               "unassigned_report": not owner and reason == "OPERATOR_REPORT",
                "state": stage, "impact": bool(confirmed or impact == "IMPACT_CONFIRMED"),
                "service_state": impact, "observed_recovery": observed_recovery,
                "service_recovery": service_recovery, "working": action == "MITIGATION" and not ended,
@@ -231,11 +232,15 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
             or not 0 <= start < end <= min(start+366*86400, 2**62)):
         raise ValueError("invalid incident scope")
     with view.lock:
-        names, keys, wired_ids = {}, {}, {}
+        names, keys, wired_ids, observed_owners = {}, {}, {}, {}
+        fresh = (view.meta.get("available") and not view.meta.get("paused") and
+                 0 <= int(view.clock()) - view.meta.get("published_at", 0) <= 20)
         for row in view.rows:
             if physical := view.ap_index.get(row["id"]):
                 slot = row["controller"]
                 names[physical, slot] = row["ap_name"]
+                if fresh and row.get("freshness") == "observed":
+                    observed_owners.setdefault(physical,set()).add(slot)
                 keys[row["id"], slot] = physical
                 keys[view.token("obs-ap\0" + physical), slot] = physical
                 wired_ids.setdefault((physical.split(":", 1)[1], slot), set()).add(physical)
@@ -272,6 +277,15 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
             if section == "current" and row.get("ended") is not None:
                 continue
             slot = row.get("controller")
+            # A VOC created before the first Hang observation may have no
+            # owner in its header. A single fresh Radio owner can establish
+            # the current AP only, never ownership at the report time.
+            if row.pop("unassigned_report", False) and section == "current":
+                pid = row.get("physical")
+                owners = observed_owners.get(pid, ())
+                if len(owners) == 1 and pid not in getattr(view, "outside_owner_conflicts", ()):
+                    slot = next(iter(owners))
+                    row["owner_basis"] = "current_radio"
             # An old owner IP that is no longer registered is not proof of
             # membership on the latest AP owner, even if the MAC is known.
             if (controller and slot != controller) or (scope and slot not in scope.slots):
@@ -380,7 +394,7 @@ def common_causes(path, view, context, rf_context, resolve_area):
     for row in body["rows"]:
         target, slot = row["target"], row["controller"]
         area = areas.get((target, slot))
-        if not area or row.get("started") is None:
+        if not area or row.get("started") is None or row.get("owner_basis") == "current_radio":
             skipped += 1
             continue
         symptom = {"rf":"rf_quality", "availability":"disconnect"}.get(row["kind"], row.get("reason"))

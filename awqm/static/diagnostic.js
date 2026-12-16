@@ -7560,7 +7560,7 @@ function incidentIndex(section,openPanel){
           if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id)));
           if(r.source==="availability"&&r.ref)details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d")));
           if(r.source==="hang_v15"&&r.target&&r.can_open)details.append(button("AP 상세·조사",()=>openApDetail(r.target,0,r.controller)));
-          if(r.target&&r.started)details.append(button("전후 비교",()=>openV15Comparison({
+          if(r.target&&r.started&&r.owner_basis!=="current_radio")details.append(button("전후 비교",()=>openV15Comparison({
             scope:"ap",physical_ap_id:r.target,target_label:r.name,t_utc:Math.floor(r.started),
             controller:r.controller,band:r.source==="rf"?r.reason:undefined
           })));
@@ -7568,7 +7568,8 @@ function incidentIndex(section,openPanel){
           const ended=r.ended?(r.state==="RECOVERED_CONFIRMED"?"복구 완료":"종료"):"";
           const outcome=r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.working?"조치 중":"",basis,r.state,r.service_state].filter(Boolean).join(" · ");
           const reason=({STATE_DOWN:"Down",UPTIME_RESET:"재부팅 추정",MANUAL_SENT:"수동 재부팅 명령 전송",OPERATOR_REPORT:"운영자 신고"})[r.reason]||r.reason;
-          return [kst(r.started),r.name+" · "+(r.controller||"소속 미확인"),
+          const owner=r.owner_basis==="current_radio"?"현재 관측 "+r.controller+" (신고 당시 소속 미확인)":r.controller||"소속 미확인";
+          return [kst(r.started),r.name+" · "+owner,
             [sources[r.source],reason,r.recurrence?"반복 단절":null,r.common?"공통 사건 연계":null].filter(Boolean).join(" · "),
             outcome,[r.assignee,r.action,r.close,r.noted?"메모 있음":""].filter(Boolean).join(" · ")||"—",kst(r.updated),details];
         })));
