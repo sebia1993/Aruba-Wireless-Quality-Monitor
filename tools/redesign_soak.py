@@ -160,9 +160,33 @@ class Session:
         # retained-node count, while tracking queue depth and peaks separately.
         self.activity.drain(self.page)
         self.page.locator('#content:not([aria-busy=true]) .ui-kpi').first.wait_for(state="visible")
+        # A periodic refresh can replace a KPI tree after the first paint.
+        # Record its transient size as well as the retained tree after a quiet
+        # interval. Fail if publication churn never allows the page to settle.
+        transient = self.cdp.send("Memory.getDOMCounters")
+        self.page.evaluate("""() => new Promise((resolve, reject) => {
+            const root = document.querySelector('#content');
+            let quiet;
+            const observer = new MutationObserver(watch);
+            function finish(ok) {
+                observer.disconnect();
+                clearTimeout(quiet);
+                clearTimeout(limit);
+                if (ok) resolve();
+                else reject(new Error('Overview refresh did not settle'));
+            }
+            function watch() {
+                clearTimeout(quiet);
+                quiet = setTimeout(() => finish(true), 350);
+            }
+            const limit = setTimeout(() => finish(false), 6000);
+            observer.observe(root, {childList:true, subtree:true});
+            watch();
+        })""")
+        self.activity.drain(self.page)
         paint(self.page)
         self.cdp.send("HeapProfiler.collectGarbage")
-        return {**self.activity.summary(), **self.cdp.send("Memory.getDOMCounters"),
+        return {**self.activity.summary(), "before_settling": transient, **self.cdp.send("Memory.getDOMCounters"),
                 "live_dom": self.page.locator("*").count(),
                 "heap_bytes": int(self.cdp.send("Runtime.getHeapUsage")["usedSize"]),
                 **self.page.evaluate("awqmProbeTimers()")}

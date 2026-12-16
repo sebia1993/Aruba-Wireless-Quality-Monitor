@@ -116,11 +116,29 @@ def check_layout(browser, url, output, size, scale, theme):
                     page.get_by_role("button", name="화면 갱신 일시 중지", exact=True).click()
                     page.get_by_role("button", name="화면 갱신 재개", exact=True).click()
                     expect(page.get_by_role("button", name="전체 화면 종료", exact=True)).to_be_visible()
+                # Opening the distribution can scroll the document. The CDP clip
+                # starts at the document origin, outside that scrolled viewport.
+                page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
+                page.wait_for_function("window.scrollY === 0 && window.scrollX === 0")
+                expect(page.locator("#content .ui-kpi").first).to_be_visible()
+                page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 # Capture the fractional CSS edge at the requested physical dimensions.
                 bounds = {"x": 0, "y": 0, "width": width / scale, "height": height / scale, "scale": scale}
                 screenshot = capture.send("Page.captureScreenshot", {"format": "png", "clip": bounds})
                 pixels = base64.b64decode(screenshot["data"], validate=True)
                 assert struct.unpack(">II", pixels[16:24]) == size
+                # The KPI row may be below the fold at 150% zoom. Check the
+                # actual PNG for a blank crop regardless of visible controls.
+                assert page.evaluate("""async data => {
+                    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                    const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+                    const canvas = new OffscreenCanvas(96, 54);
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(bitmap, 0, 0, 96, 54);
+                    bitmap.close();
+                    const colors = new Uint32Array(ctx.getImageData(0,0,96,54).data.buffer);
+                    return new Set(colors).size > 16;
+                }""", screenshot["data"]), ("blank capture", view, size, scale, theme)
                 (output / f"{view}-{width}x{height}-{scale}-{theme}.png").write_bytes(pixels)
                 if view == "noc":
                     page.get_by_role("button", name="전체 화면 종료", exact=True).click()
