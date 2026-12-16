@@ -17,6 +17,28 @@
 
 [기준선](REDESIGN_BASELINE.md)은 v1.0.44와 같은 소스 트리인 `1c9152e10e1e135749f135f9eb0057c56bab6c08`이다. 개발과 합성 검증, 단계별 PR, main 병합, 정식 릴리스, 게시 확인 후 1회 배포 안내까지 승인됐다. 운영 장비 연결과 실제 제어는 범위 밖이다.
 
+### Windows 보완 및 재검증 · 2026-12-17 KST
+
+[#30](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/30)에서 #24–29를 통합한다. 다음은 보완 중의 개별 재현 및 회귀 결과다. 최종 후보와 병합 후 main의 정확한 SHA, 실행 번호·시도, 설치 파일 및 공개 다운로드 SHA-256은 #30의 검증 기록에서 확인한다.
+
+| 검토 | 최초 불일치와 변경 | 수정 후 합성 시험 |
+|---|---|---|
+| [R06](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/29#discussion_r4940837308) · 00d1eb7 | 담당 변경 후 이전 조사·점검·포트·기간·원인 혼입. 담당과 당시 소속이 입증된 기록만 표시하고 원본은 유지 | API 포함 126건, ap_availability_validation의 Desktop·운영자·관리자 |
+| [R04](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/29#discussion_r4940837293) · [R05](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/29#discussion_r4940837298) · bbfa594 | 기간과 겹치는 RF 사건 누락 및 이전 판정 오표시. 두 표에서 종료 직전까지의 유효 근거를 복원한 뒤 상태·총계·페이지 계산 | 사건 관련 107건, ui3_incident_workspace. 2,000대 메모 조회 시 동일 경로 검사 2,000→1회 |
+| [R01](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/25#discussion_r4940391197) · 9d0fa51, 322aa66 | 17시 순연 시 지연 3건 오표시. 명령별 실제 배정 가능 회차 및 비업무 배율 반영. 실패·보호·예산 보류는 기한 유지 | 158건, 60/90/120/180초와 CPU 소요 시간, 시작 분 조합 88건 |
+| [R02](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/25#discussion_r4940391205) · 604a5da | 메모리를 끈 MM이 CPU 70·80%에도 녹색. 트레이·카드에서 CPU 보호 판정 우선 | test_mm_collection 7건, ui3_topology_validation 12조건 |
+| [R03](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/27#discussion_r4940560580) · 4d6d9a9 | A의 5초 전 관측이 B의 600초 전 관측을 가림. WLC·그룹별 시각·주기 및 요청 수명 분리 | test_operator_display_freshness, test_noc_overview_refresh, test_observation_retention, ui3_observation_scope, ui3_operator_display, ui3_operator_refresh_cues |
+
+Service 로그인 직후 메뉴는 보이지만 아직 이벤트 처리가 시작되지 않은 경우를 재현했다. a8a3ff6에서 두 사건 시험은 초기 화면이 설정된 뒤 클릭한다. 개인 북마크 시험도 비동기 저장된 범위 태그를 확인한 뒤 다음 변경을 수행한다. 기존 클릭·접근 거부·마스킹·읽기 전용 검사는 유지한다.
+
+### 이번 배포의 단축 안정성 판정
+
+소유자가 2026-12-16 23:45 KST에 승인한 대체 기준을 적용한다. 07:45 KST 보고 목표와 병합 후 Windows 재검증 시간을 고려해 **21,600초 연속**으로 사전 확정한다. 두 브라우저와 합성 수집만 사용한다. 원본 24시간 시험은 미완료이며 RF 24시간 이력 기능과 현장 72시간 인수는 그대로 유지한다.
+
+1. 깨끗한 후보에서 저장소 밖 새 SHA별 경로를 선택한다. 120초 예행연습 뒤 `python -m tools.short_soak_acceptance --seconds 21600 --directory <새_경로>`를 실행한다. 계획, PID, 로그, 원본 JSON 및 JSONL을 같은 디렉터리에 기록한다.
+2. 원본 `smoke_only=true`, `pass=false`를 유지한다. 정상 종료, 동일 소스, 실제 경과, 360회 이상, 연속성, 수집·요청·큐·자원 상한, 디스크 복구와 재시작 후 신규 관측을 확인한다. `short-soak-acceptance.json`의 별도 판정과 원본 해시를 대조한다. 중단·절전·소스 변경 시 기존 시간을 합산하지 않는다.
+3. 후보의 모든 게이트가 통과한 경우에만 병합한다. 동일 트리인지 확인하고 main의 새 전체 실행에서 나온 영수증과 단일 EXE만 사용한다. 게시된 파일을 독립적으로 내려받아 대조한 다음 기존 발송 여부를 확인한다. 실장비와 현장 72시간은 `FIELD_UNVERIFIED`다.
+
 ## 변경 순서와 재현 경로
 
 각 단계는 바로 앞 단계의 코드와 시험을 포함한다. 공유 API와 화면 자산은 함께 반영한다. 각 커밋 사이의 전체 파일 목록은 `git diff --name-status <이전> <대상>`으로 확인한다.
