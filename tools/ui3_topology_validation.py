@@ -112,7 +112,7 @@ def verify_refresh(page):
     data["controllers"][0]["membership"]["role"] = "leader"
     data["controllers"][3]["membership"]["role"] = "member"
     source.update(status="permission_denied", display_state="failed", attempted_in_run=True)
-    data["controllers"][4]["command_summary"] = {"active": 1, "ok": 0, "failed": 1}
+    data["controllers"][4]["command_summary"] = {"active": 2, "ok": 1, "failed": 1}
     page.evaluate("""data => {
         const draft = document.createElement("div");
         draft.append(window.AwqmUnified.controllers(data, () => {}));
@@ -120,6 +120,8 @@ def verify_refresh(page):
     }""", data)
     expect(target).to_be_focused()
     expect(target).to_have_attribute("data-tone", "issue")
+    fill = target.locator(".cmd-status-fill")
+    assert fill.evaluate("el => el.style.width") == "50%", "Live WLC progress did not refresh under CSP"
     order = page.locator(".controller-card").evaluate_all("cards => cards.map(c => c.dataset.controller)")
     assert order == [item["id"] for item in data["controllers"]], order
     expect(page.locator('[data-controller="WLC-01"] .wlc-role')).to_have_text("Leader")
@@ -239,6 +241,15 @@ def verify(output):
                     expect(target).to_contain_text("자원 지연")
                     expect(target).to_contain_text(re.compile(r"CPU [0-9.,]+% \(갱신 지연\)"))
                     expect(target).to_contain_text("<img src=x")
+                    # Enforce the production style policy after loading the offline fixture's stylesheets.
+                    page.on("console", lambda msg: errors.append("CSP violation") if
+                            msg.type == "error" and "Content Security Policy" in msg.text else None)
+                    page.evaluate("""() => {
+                        const policy = document.createElement("meta");
+                        policy.httpEquiv = "Content-Security-Policy";
+                        policy.content = "style-src 'self'";
+                        document.head.append(policy);
+                    }""")
                     verify_refresh(page)
                     verify_peer_evidence(page)
                     verify_mm_scope(page)
