@@ -29,6 +29,7 @@ from .ap_stability import (
 from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_diagnostics
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
+from .mm_collection import MMCollection, TIMEOUT as MM_TIMEOUT
 from .command_status import TIMING_FIELDS, command_summary
 from .collection_owner import CollectionBusy, local_collection_lease
 from .collection_policy import (
@@ -49,11 +50,12 @@ from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, D
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
+from .desktop_clients import AssociationIndex, lookup_disabled
 from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
-from .hang_roles import RoleHeld
+from .hang_roles import RoleHeld, UNTRUSTED, registration_check
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
@@ -358,6 +360,7 @@ _DELAY_WARNING = "CLI_DELAY_EARLY_WARNING"
 
 @dataclass
 class _ObservationHistory:
+    mm: MMCollection = field(default_factory=MMCollection)
     values: dict = field(default_factory=dict)
     times: dict = field(default_factory=dict)
     complete_times: dict = field(default_factory=dict)
@@ -455,6 +458,30 @@ def _observation_status(outcomes, cpu, transport_failed, role="wlc"):
     return summary
 
 
+def _mm_observation(sources, cpu, role, now):
+    """Keep registration status aligned with the card and tray for this publication."""
+    outcomes = {s["command"]: s for s in sources}
+    base = _observation_status(outcomes, cpu, False, role)
+    if base != "정상 관측":
+        return base
+    items, _ = command_summary(sources, now)
+    for state in ("failed", "clock", "held", "delayed", "scheduled", "unknown"):
+        item = next((s for s in items if s["display_state"] == state), None)
+        if item is None:
+            continue
+        label = item["label"]
+        if state == "failed":
+            reason = {"partial": "일부 항목 미확인", "timeout": "시간 초과"}.get(item["status"])
+            return f"부분 관측 · {label} {reason or OUTCOMES.get(item['status'], '미확인')}"
+        if state == "held":
+            return f"관측 보류 · {label} {OUTCOMES.get(item['status'], '보류')}"
+        if state == "scheduled":
+            return f"관측 대기 · {label} 수집 예정"
+        reason = {"clock": "시각 확인 필요", "delayed": "갱신 지연"}.get(state, "미확인")
+        return f"부분 관측 · {label} {reason}"
+    return base
+
+
 def _login_failure(exc):
     if isinstance(exc, (HostKeyMismatch, paramiko.BadHostKeyException)):
         return "SSH 키 불일치", "키 불일치 · 비밀번호 전송 전 중단. 장비 교체 여부를 확인하세요.", "미실행"
@@ -506,6 +533,8 @@ class _Slot:
     active_token: str | None = None
     stopped: Event = field(default_factory=Event)
     session: object = None
+    client_index: AssociationIndex | None = field(default=None, repr=False)
+    client_incomplete: bool = False
     retry_poll: bool = False
     poll_inflight: bool = False
     last_retry_poll: float | None = None
@@ -535,6 +564,8 @@ class _Slot:
 
     def cancel(self):
         self.poll_progress = self.recovery_due = None
+        self.client_index = None
+        self.client_incomplete = False
         self.stopped.set()
         if self.session is not None:
             cancel = getattr(self.session, "cancel", None)
@@ -560,6 +591,7 @@ class DeviceMonitor:
         wan_policy=None,
         role_policy=None,
         role_gate=None,
+        mm_root=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
@@ -578,6 +610,8 @@ class DeviceMonitor:
         self._wan_policy = wan_policy
         self._role_policy = role_policy
         self.role_gate = role_gate
+        self.registration_gate = None
+        self._mm_root = mm_root
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
         self._continuous_requests = set()
@@ -852,7 +886,7 @@ class DeviceMonitor:
         with self._lock:
             return self._ownership_state_locked()
 
-    def _tray_metadata_locked(self, ids):
+    def _tray_metadata_locked(self, ids, *, include_mm=False):
         items = []
         for dev_id in ids:
             state = self._states.get(dev_id)
@@ -946,6 +980,8 @@ class DeviceMonitor:
                    if cpu_peak is not None else {}),
                 "cpu_reply_ms": cpu_reply_ms,
                 "cpu_reply_at": cpu_reply_at,
+                **({"mm_details": state.get("mm_details", {})} if include_mm
+                   and state.get("collection_role") == "mm" and state.get("running") else {}),
                 "sources": sources,
             })
         return tuple(items)
@@ -958,6 +994,11 @@ class DeviceMonitor:
             return self._tray_metadata_locked(tuple(ids))
         finally:
             self._lock.release()
+
+    def overview_metadata(self, ids):
+        """Copy only bounded, typed MM member rows alongside this exact observation."""
+        with self._lock:
+            return self._tray_metadata_locked(tuple(ids), include_mm=True)
 
     def daily_collection_snapshot(self, device_id, *, expected_profile=None, days=1):
         """Copy only an exact, currently admitted profile/host-key rollup."""
@@ -1605,6 +1646,7 @@ class DeviceMonitor:
     def forget(self, id):
         stale_isolated = None
         with self._lock:
+            self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
             self._stop_locked(id)
             isolated_entry = self._isolated_slots.get(id)
             if isolated_entry is not None:
@@ -1659,6 +1701,51 @@ class DeviceMonitor:
                     raise RuntimeError("수집 또는 저장소 종료 확인 실패")
                 return not self._owner_failed and not self._isolated_slots and self._owner is None
 
+    def client_indexes(self, profiles, slots, now, pins=None):
+        result = {}
+        with self._lock:
+            for id in slots:
+                slot = self._slots.get(id)
+                registered = profiles.get(id)
+                state = self._states.get(id, {})
+                active = state.get("profile")
+                if not slot:
+                    continue
+                key = state.get("host_key_fingerprint")
+                if (not slot.routine or slot.stopped.is_set() or slot.pending or slot.session is None
+                        or not active or active != registered or not state.get("running")
+                        or state.get("collection_role") in ("unknown", "mm")
+                        or getattr(slot.session, "host_key_fingerprint", key) != key
+                        or (registered.fingerprint and key != registered.fingerprint)
+                        or (pins is not None and (key or pins.get(id)) and key not in pins.get(id, ()))):
+                    slot.client_index = None
+                    slot.client_incomplete = False
+                    continue
+                if slot.client_index and slot.client_index.state(now) == "expired":
+                    slot.client_index = None
+                result[id] = slot.client_index, slot.client_incomplete
+        return result
+
+    def _update_clients(self, id, stopped, wireless, index, incomplete):
+        with self._lock:
+            slot = self._slots.get(id)
+            if not slot or slot.stopped is not stopped or stopped.is_set() or not slot.routine:
+                return
+            if lookup_disabled():
+                slot.client_index = None
+                slot.client_incomplete = False
+                return
+            if not wireless or (slot.client_index and slot.client_index.state(int(time.time())) == "expired"):
+                slot.client_index = None
+            if wireless and index is not None:
+                if slot.client_index and index.at < slot.client_index.at:
+                    slot.client_incomplete = True
+                    return
+                slot.client_index = index
+                slot.client_incomplete = False
+            elif incomplete:
+                slot.client_incomplete = True
+
     def _publish(self, id, stopped, **fields):
         with self._lock:
             if not stopped.is_set():
@@ -1685,6 +1772,7 @@ class DeviceMonitor:
                             if slot.poll_progress is not None:
                                 slot.poll_progress = now
                     last_scan = now
+                    self._expire_client_indexes_locked(int(time.time()))
                     cancellations = self._find_stalled_locked(now)
                 for session in cancellations:
                     try:
@@ -1698,6 +1786,11 @@ class DeviceMonitor:
                 self._watching = False
                 if not self._closed and any(s.poll_progress is not None for s in self._slots.values()):
                     self._ensure_watchdog_locked()
+
+    def _expire_client_indexes_locked(self, now):
+        for slot in self._slots.values():
+            if slot.client_index is not None and slot.client_index.state(now) == "expired":
+                slot.client_index = None
 
     def _ensure_watchdog_locked(self):
         if not self._watching:
@@ -1726,6 +1819,7 @@ class DeviceMonitor:
                     or now < slot.poll_progress + 3 * max(60, self._interval)):
                 continue
             slot.poll_progress = None
+            slot.client_index = None
             slot.stopped.set()
             delays = (5, 15, 30)
             if slot.recovery_attempts < len(delays):
@@ -1910,6 +2004,8 @@ class DeviceMonitor:
         finally:
             with self._lock:
                 slot.session = None
+                slot.client_index = None
+                slot.client_incomplete = False
                 slot.poll_inflight = False
                 if slot.focus_until is not None:
                     slot.focus_until = None
@@ -1925,6 +2021,8 @@ class DeviceMonitor:
                     return
                 request, slot.pending = slot.pending, None
                 slot.active_host = request[0].host
+                slot.client_index = None
+                slot.client_incomplete = False
                 slot.active_token = request[7]
                 stopped = slot.stopped = Event()
                 slot.retry_poll = False
@@ -1984,10 +2082,13 @@ class DeviceMonitor:
         while not stopped.is_set():
             session, retry, ticket = None, False, None
             result, final = "failed", {}
+            gate = self.role_gate or self.registration_gate
+            registered = self._collection_role(profile)
             try:
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
-                ticket = self.role_gate.prepare(id, profile.host) if self.role_gate is not None else None
+                if gate is not None:
+                    ticket = gate.prepare(id, profile.host, resource_only=registered != "wlc")
                 target = profile
                 if ticket is not None and len(ticket.keys) == 1:
                     # Pin the exact saved key before Paramiko can transmit the password.
@@ -1998,10 +2099,17 @@ class DeviceMonitor:
                     session = self._connect(target,password,stopped,generation,True)
                 else:
                     session = self._connect(target,password,stopped,generation)
+                if stopped.is_set():
+                    break
                 if ticket is not None:
-                    session = self.role_gate.admit(session, ticket)
-                elif self.role_gate is not None:
-                    session = self.role_gate.admit_after_tofu(session, id, profile.host)
+                    session = gate.admit(session, ticket)
+                elif gate is not None:
+                    session = gate.admit_after_tofu(session, id, profile.host, resource_only=registered != "wlc")
+                if gate is not None:
+                    status = gate.status(id, profile.host)
+                    if getattr(session, "_passive_only", False):
+                        status = {"reason": "mapping_unavailable"}
+                    self._publish(id, stopped, role_check=registration_check(registered, status))
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -2028,6 +2136,7 @@ class DeviceMonitor:
                                 history.ap_surge_sources.clear()
                                 history.ap_surge_marker = None
                             if verified_key is None:
+                                history.mm = MMCollection()
                                 history.outcomes.clear()
                                 history.diagnostics.clear()
                                 if not once:
@@ -2105,7 +2214,11 @@ class DeviceMonitor:
                         failures = 0
             except RoleHeld as exc:
                 result = "role_held"
+                status = gate.status(id, profile.host) if gate is not None else {}
+                status.update(role=exc.role, reason=exc.reason)
                 final = dict(status="장비 역할 확인 필요", connection="수집 보류", cli="미실행",
+                             observation="역할 미확인 · 무선 관측 보류", collection_role="unknown",
+                             role_check=registration_check(registered, status),
                              device_role=exc.role, role_reason=exc.reason)
             except _LoginBlocked:
                 result = "auth_blocked"
@@ -2153,8 +2266,11 @@ class DeviceMonitor:
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
                              hostname_status="unavailable")
             if result == "key_changed":
-                if self.role_gate is not None:
-                    self.role_gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
+                if gate is not None:
+                    gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
+                final.update(collection_role="unknown", role_check=registration_check(
+                    registered, {"role":UNTRUSTED, "reason":"key_changed"}))
+            if result in ("key_changed", "role_held"):
                 with self._lock:
                     self._histories.pop(id, None)
                 if self.captures is not None:
@@ -2184,6 +2300,53 @@ class DeviceMonitor:
 
     def _wlc_commands_enabled(self, profile):
         return self._collection_role(profile) == "wlc"
+
+    def _mm_after_base(self, profile, session, stopped, history, sources, cpu, deadline, *, routine):
+        """Never hold or queue for a regular slot. Publish base readings before extra I/O."""
+        mm = history.mm
+        config = mm.configure(self._mm_root, session, time.time(),
+                              cadence=self._interval * self._collection_factor())
+
+        def publish(current=None):
+            projected = [*sources, *(dict(src) for src in mm.records.values())]
+            role = "unknown" if config == "unverified" or getattr(session, "_passive_only", False) is True else "mm"
+            self._publish(profile.id, stopped, current_command=current, sources=projected,
+                          mm_config=config, mm_details=dict(mm.details), collection_role=role,
+                          observation=_mm_observation(projected, cpu, role, time.time()))
+
+        now = time.monotonic()
+        due = mm.due(now)
+        lost = False
+        if due is not None:
+            reason = None
+            if cpu is None or not 0 <= cpu < 70:
+                reason = "cpu_protection"
+            elif not routine or deadline - now < MM_TIMEOUT + MIN_ROUND_COOLDOWN:
+                reason = "budget_deferred"
+            elif not stopped.is_set():
+                with self._changed:
+                    competing = any(slot.waiting_for_capacity or slot.retry_poll or
+                                    0 < slot.scheduled_until <= now + MM_TIMEOUT
+                                    for slot in self._slots.values())
+                    available = not competing and self._poll_semaphore.acquire(blocking=False)
+                if not available:
+                    reason = "budget_deferred"
+                else:
+                    try:
+                        if (not stopped.is_set() and self._collection_role(profile) == "mm"
+                                and time.time() < due.expires):
+                            publish(due.command)
+                            lost = mm.run(due, session)
+                    finally:
+                        self._release_poll_slot()
+            if reason:
+                mm.records[due.command]["status"] = reason
+        if stopped.is_set():
+            return False
+        # A changed approval or closed capability cannot expose an in-flight reply.
+        config = mm.configure(self._mm_root, session, time.time()) if due and not lost else config
+        publish()
+        return lost
 
     def _collection_role(self, profile):
         """Never infer a confirmed MM from a failed role lookup."""
@@ -2381,8 +2544,21 @@ class DeviceMonitor:
                 break
             diagnostic_readings = readings.copy() if self.diagnostics is not None else None
             association_rows = readings.get(ASSOCIATION)
+            client_index = None
             association_resolved = None
             if association_rows is not None:
+                if (not once and wireless and not lookup_disabled() and ASSOCIATION in at and
+                        any(r["command"] == ASSOCIATION and r["status"] == "parsed" for r in attempted)
+                        and at[ASSOCIATION] >= history.complete_times.get(ASSOCIATION, 0)):
+                    try:
+                        # Do not infer a band from an unrelated or historical BSSID.
+                        client_index = AssociationIndex.build(
+                            association_rows, at[ASSOCIATION], max(1, period(ASSOCIATION)) * (2 if paging_hint else 1),
+                            readings.get(BSS, ()) if any(r["command"] == BSS and r["status"] == "parsed"
+                                                        for r in attempted) else ())
+                    except (TypeError, KeyError, ValueError, OverflowError, MemoryError):
+                        # A bad optional field cannot fail the mandatory collection.
+                        client_index = None
                 association_resolved = merge_association_tables((association_rows,))
                 readings[ASSOCIATION] = _association_counts(association_rows, resolved=association_resolved)
             recover_isolated_wire = False
@@ -2735,15 +2911,18 @@ class DeviceMonitor:
                         publish_status=pub_status,
                         publish_reason="storage_error" if storage_failed else "",
                     )
+            display_role = "unknown" if role == "mm" and getattr(session, "_passive_only", False) is True else role
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
-                           _observation_status(visible_outcomes, cpu, failed_transport, role))
+                           _observation_status(visible_outcomes, cpu, failed_transport, display_role))
+            if role == "mm" and not terminal and self._mm_root and observation == "정상 관측":
+                observation = "기본 관측 완료 · 선택 항목 확인 중"
             fields = dict(status=cli, cli=f"{cli} · {paging_hint}" if paging_hint else cli,
                           paging_status=paging_status if paging_hint else None, observed_at=observed_at,
                           cpu=cpu if (cpu is not None and not failed_transport) else None,
                           _routine_cpu=routine_cpu if not terminal else None,
                           memory=memory_state,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
-                          observation=observation, collection_role=role,
+                          observation=observation, collection_role=display_role,
                           current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)
             if not once:
@@ -2841,7 +3020,15 @@ class DeviceMonitor:
                 fields["retryable_disconnect"] = not storage_failed and (recover_isolated_wire or transport_lost)
                 fields["last_transport_failure_at"] = time.time() if transport_lost and not storage_failed and not once else None
                 return fields
+            self._update_clients(profile.id, stopped, wireless, client_index, any(
+                r["command"] == ASSOCIATION and r["status"] != "budget_deferred" for r in attempted))
             self._publish(profile.id, stopped, **fields)
+            if role == "mm" and not once:
+                if self._mm_after_base(profile, session, stopped, history, sources, cpu, deadline,
+                                       routine=not (extra_focus or retry_pending or slow_link)):
+                    return {"retryable_disconnect": True, "status": "MM 선택 조회 후 재연결",
+                            "connection": "연결 종료", "cli": "기본 조회 완료 · 선택 명령 통신 실패"}
+                sources = [*sources, *(dict(src) for src in history.mm.records.values())]
             remaining = max(0, deadline - time.monotonic())
             with self._changed:
                 slot = self._slots.get(profile.id)

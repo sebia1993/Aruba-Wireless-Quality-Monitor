@@ -175,7 +175,7 @@ def verify(browser):
             expect(save_days).to_be_disabled()
         assert not devices.monitor.requests
         page.locator("#nav [data-view=observations]").click()
-        page.locator('#quality-client').click()
+        page.locator('#ap-client-mode').click()
         expect(page.locator("#obs-hub")).to_contain_text("단말 로밍 이력 미측정")
         expect(page.locator("#obs-hub")).to_contain_text("관리자 인증")
         assert not devices.monitor.requests

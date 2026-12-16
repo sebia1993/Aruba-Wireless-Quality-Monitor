@@ -349,7 +349,9 @@ class DesktopOperations:
         monitor = self.devices.monitor
         planned = getattr(monitor, "planned_maintenance_remaining", None)
         planned_st = getattr(monitor, "planned_maintenance_status", None)
-        metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
+        read_metadata = (monitor.overview_metadata if hasattr(type(monitor), "overview_metadata")
+                         else getattr(monitor, "tray_metadata", None))
+        metadata = read_metadata(ordered_ids) if ordered_ids and read_metadata else ()
         indexed = {r["id"]: r for r in metadata or ()}
         cadence = getattr(self.devices, "interval", None)
         read_cadence = getattr(self.devices, "collection_cadence", None)
@@ -397,6 +399,7 @@ class DesktopOperations:
             status.append({
                 "id": slot,
                 "device_role": device_role,
+                "mm_details": item.get("mm_details", {}) if device_role == "mm" else {},
                 "collection_role": "unknown" if device_role == "unknown" else item.get("collection_role"),
                 "status": item.get("status"),
                 "connection": item.get("connection"),
@@ -708,10 +711,11 @@ class DesktopOperations:
                     return 409, {"error": "stop_collection_before_policy_change"}
                 enabled = fields["enabled"] == "true"
                 with local_collection_lease():
-                    gate = self.devices.make_role_gate() if enabled else None
+                    gate = self.devices.make_role_gate()
                     self.record("hang_policy")
                     set_hang_pilot(self.root, enabled)
-                    self.devices.monitor.role_gate = gate
+                    self.devices.monitor.registration_gate = gate
+                    self.devices.monitor.role_gate = gate if enabled else None
                 return 200, {"enabled": enabled}
             if route == "/api/hang/trust" and isinstance(fields, dict) and set(fields) == {"id", "public_key", "fingerprint"}:
                 gate = getattr(self.devices.monitor, "role_gate", None)

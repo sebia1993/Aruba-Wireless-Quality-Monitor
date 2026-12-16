@@ -48,8 +48,13 @@ def _client_record(row, optional):
             health, radio_health = (optional(value, nullable_measurement, 0, 100) for value in match.groups())
         else:
             optional.reasons["OPTIONAL_FIELD_INVALID"] += 2
+    phy = row.get("phy") or row.get("phy type") or row.get("phy_type")
+    observed_phy = ({"phy": phy} if isinstance(phy, str)
+                    and re.fullmatch(r"(?:802\.11(?:[abgn]|ac|ax|be)|(?:[ag]-)?(?:ht|vht|he|eht)(?:20|40|80|160|320)?)",
+                                     phy, re.I | re.ASCII) else {})
     return dict(
         client_mac=client, bssid=bssid, ssid=row["essid"], assoc_state=required(row["assoc_state"]),
+        **observed_phy,
         tx_packets=optional(row["tx_pkts"]) if missing(row["tx_pkts"]) else optional_count(row["tx_pkts"]),
         rx_packets=optional(row["rx_pkts"]) if missing(row["rx_pkts"]) else optional_count(row["rx_pkts"]),
         tx_retries=optional(row.get("tx_retries"), optional_count),

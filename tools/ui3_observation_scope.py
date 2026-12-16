@@ -22,9 +22,14 @@ def verify(page, *, service):
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # The login form can return before the asynchronous startup route is
+    # applied. Wait for the initial dashboard to mount before navigating.
+    expect(page.locator("#content .ui-kpi")).to_have_count(5)
     page.locator("#nav [data-view=observations]").click()
+    expect(page.locator("body")).to_have_attribute("data-screen", "observations")
     primary = page.locator("#obs-hub-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
+    expect(primary).to_be_visible()
     expect(table).to_have_count(8)
     expect(page.locator("#obs-scope-note")).to_contain_text("소속 미확인 1대")
     expect(primary).to_have_value("all")

@@ -21,6 +21,7 @@ function wizardVisible() {
 const testLabels = {
   untested: "미연결", pending: "연결 대기", testing: "연결 확인 중", success: "연결 성공",
   unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경",
+  role_held: "장비 역할 확인 필요",
   ssh_algorithm_incompatible: "SSH 알고리즘 불일치", close_failed: "세션 격리 (종료 실패)",
   failed: "연결 실패", skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
 };
@@ -106,7 +107,7 @@ function syncDeviceMenus() {
     select.disabled = busy || !devices.length;
   }
 }
-async function api(data) {
+async function api(data, client=false) {
   if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
   let type = "application/json", body = JSON.stringify(data);
   if (["configure", "configure_start"].includes(data.action) && new TextEncoder().encode(body).length > 32768) {
@@ -115,7 +116,7 @@ async function api(data) {
     body = [JSON.stringify(header), ...hosts.map(host => JSON.stringify(host))].join("\n");
   }
   const send=async signal=>{
-    const response=await fetch("/api/desktop/devices",{method:"POST",cache:"no-store",signal,
+    const response=await fetch(client?"/api/desktop/clients":"/api/desktop/devices",{method:"POST",cache:"no-store",signal,
       headers:{"Content-Type":type,"X-AWQM-Settings":token},body});
     const value=await response.json();
     if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
@@ -340,6 +341,25 @@ function renderControls() {
   if ($("device-role")) {
     $("device-role").value = slot?.device_role === "mm" ? "mm" : "wlc";
     $("device-role").disabled = blocked || edited || !slot?.profile;
+    const check=slot?.role_check, evidence=$("device-role-proof"), change=$("device-role-switch");
+    const at=check?.checked_at ? " · "+new Date(check.checked_at*1000).toLocaleString("ko-KR") : "";
+    const reasons={mapping_unavailable:"현장 역할 설정 없음 · 기본 수집만 허용",trust_required:"SSH 키 승인 필요",
+      key_changed:"SSH 키 불일치",permission_denied:"조회 권한 필요",unsupported:"역할 조회 미지원",
+      incomplete:"불완전한 응답",unmapped:"미등록 응답",conflict:"역할 근거 충돌",context_unverified:"접속 환경 미확인",
+      build_unverified:"버전 미확인",transport_error:"응답 수신 실패",probe_interrupted:"역할 확인 중단"};
+    if(evidence) evidence.textContent=!slot?.profile ? "" : !check ? "연결 시 역할 확인" : check.observed
+      ? "신뢰된 SSH 키 · 확인 역할 "+check.observed.toUpperCase()+at+(check.mismatch?" · 등록 불일치로 수집 보류":"")
+      : "역할 미확인 · "+(reasons[check.reason]||"신뢰 정보와 역할 설정 확인")+at;
+    if(evidence && slot?.device_role==="mm" && slot.mm_config){
+      const mm={unconfigured:"선택 명령 설정 없음",unverified:"역할 근거 부족으로 선택 명령 보류",
+        expired:"선택 명령 승인 만료",invalid:"선택 명령 설정 확인 필요",enabled:"승인된 선택 명령 사용"};
+      evidence.textContent+=" · "+(mm[slot.mm_config]||"선택 명령 미확인");
+    }
+    if(change){
+      change.hidden=!check?.mismatch;
+      change.disabled=$("device-role").disabled || change.hidden;
+      change.textContent=check?.mismatch ? check.observed.toUpperCase()+"로 전환" : "";
+    }
   }
   pause.textContent=paused?"선택 WLC 수집 재개":"선택 WLC 수집 일시정지";
   pause.disabled=blocked||edited||!slot?.profile||(paused&&snapshot.testing);
@@ -1496,6 +1516,7 @@ if (unifiedShell) {
     retryCollection: id => api({action:"retry_collection",id}),
   };
   window.awqmDevicePanel = showDevicePanel;
+  window.awqmClientAction = data=>api(data,true);
   window.awqmDisplayPreferences = {
     read: () => api({action:"display_preferences"}),
     save: preferences => api({action:"set_display_preferences", preferences}),
@@ -1527,12 +1548,16 @@ $("collection-slot").addEventListener("change",()=>select($("collection-slot").v
 $("collection-start").addEventListener("click",()=>toggleCollection(false));
 $("collection-stop").addEventListener("click",()=>$("stop").click());
 $("slot").addEventListener("change",()=>select($("slot").value));
-if ($("device-role")) $("device-role").addEventListener("change",()=>{
+function setDeviceRole(role){
   const slot=active();
-  if(!slot?.profile)return;
-  const role=$("device-role").value==="mm"?"mm":"wlc";
-  act({action:"device_role",id:slot.id,role}, role==="mm"?"선택 장비를 MM(상위 관리)으로 지정했습니다.":"선택 장비를 WLC(기본)로 지정했습니다.");
-});
+  if(!slot?.profile || !["mm","wlc"].includes(role))return;
+  if(!window.confirm(deviceName(slot)+"의 등록 유형을 "+role.toUpperCase()+"로 바꿀까요? 이 장비의 연결과 예약을 중지하고 임시 관측 자료를 지웁니다.")){
+    renderControls();return;
+  }
+  act({action:"device_role",id:slot.id,host:slot.profile.host,role}, "장비 유형을 변경했습니다. 연결 진단 후 점검을 시작하세요.");
+}
+$("device-role")?.addEventListener("change",()=>setDeviceRole($("device-role").value));
+$("device-role-switch")?.addEventListener("click",()=>setDeviceRole(active()?.role_check?.observed));
 if ($("wlc-exception-slot")) $("wlc-exception-slot").addEventListener("change",()=>select($("wlc-exception-slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});

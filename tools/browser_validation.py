@@ -672,7 +672,7 @@ def browser_test(output, display_channels=()):
                             require(actual_csv==expected_csv,"native CSV bytes differ from HTTPS response")
                             result["scenarios"][f"{width}x{height}-{theme}-csv"]="pass"
                             page.locator("#close").click()
-                            page.locator('#quality-client').click()
+                            page.locator('#ap-client-mode').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
                             disclosure=page.locator('#obs-hub [data-diagnostic-note="client-observation"]')

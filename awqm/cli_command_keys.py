@@ -3,6 +3,8 @@
 # Private server-side capability; an HTTP/JSON string cannot request a role command.
 ROLE_PROBE = object()
 ROLE_COMMANDS = frozenset(("show roleinfo", "show switches"))
+MM_QUERY = object()
+MM_COMMANDS = frozenset(("show switches", "show vrrp"))
 HANG_FAILURE_PROBE = object()
 HANG_FAILURE_COMMANDS = frozenset(("show ap debug association-failure", "show ap remote debug association-failure"))
 

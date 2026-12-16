@@ -63,6 +63,12 @@ class FieldRoleProbe:
     def matches(self, ip, keys):
         return any((ip,key) in self.scopes for key in keys)
 
+    def covers_ip(self, ip):
+        return any(host == ip for host, _ in self.scopes)
+
+    def conflicts(self, ip, keys):
+        return self.covers_ip(ip) or any(key in keys for _, key in self.scopes)
+
     def confirms_context(self, session, ip, key):
         scope = self.scopes.get((ip,key))
         if scope is None:

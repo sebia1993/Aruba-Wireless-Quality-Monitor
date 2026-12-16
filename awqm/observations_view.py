@@ -1735,6 +1735,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         seen_clients = set()
         matched_clients = []
         client_snapshot = None
+        client_refresh_after = None
         for ctrl in target["controllers"]:
             for name in dict.fromkeys([target["ap_name"], *target["observed_names"]]):
                 snap = view.clients_page(query=name, page=1, size=100, controller=ctrl)
@@ -1744,6 +1745,10 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                     if c.get("controller") in ctrl_set and c.get("ap_name") in ap_name_set and c.get("id") not in seen_clients:
                         seen_clients.add(c.get("id"))
                         matched_clients.append(c)
+                        # A physical AP may have multiple names and owners. Never
+                        # extend the earliest Station Stats or publication expiry.
+                        ttl = snap.get("refresh_after", 0)
+                        client_refresh_after = ttl if client_refresh_after is None else min(client_refresh_after, ttl)
         if client_snapshot is None:
             client_snapshot = view.clients_page(query="", page=1, size=1, controller=target["controller"])
         # Extract anchor observations from the underlying stored rows if still fresh.
@@ -1853,6 +1858,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                 "airtime_validated": False,
                 "total": len(matched_clients),
                 "rows": matched_clients,
+                "refresh_after": client_refresh_after or 0,
             },
         },
         "history": {

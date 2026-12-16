@@ -530,9 +530,17 @@ jobs:
       - name: Check UI 3 navigation, expiry and profile isolation
         run: |
           python -m tools.ui3_navigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_observation_scope
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_redesign_navigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_desktop_clients
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_registered_roles_validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_business_hours
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_weekly_rf
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_columns_validation

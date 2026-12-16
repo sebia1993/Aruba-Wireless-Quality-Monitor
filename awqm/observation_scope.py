@@ -279,4 +279,3 @@ def _history_windows(view, scope):
 
 def in_window(windows, slot, at):
     return windows is None or any(slot == owner and lo <= at < hi for owner, lo, hi in windows)
-
