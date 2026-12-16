@@ -4,7 +4,7 @@ No SQLite backing, no free-form command targets. One private digest index per
 WLC poll owner. Only a complete successful response can supersede the index.
 """
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hmac
 import re
 import secrets
@@ -42,7 +42,12 @@ class AssociationIndex:
     @classmethod
     def build(cls, rows, at, period, bsses=()):
         index = cls(int(at), int(period))
-        bands = {(b["ap_name"], b["ssid"], b["bssid"]): b["band"] for b in bsses}
+        bands = {}
+        for b in bsses:
+            key = b["ap_name"], b["ssid"], b["bssid"]
+            band = b.get("band")
+            if band in ("2.4GHz", "5GHz", "6GHz"):
+                bands[key] = band if bands.get(key, band) == band else None
         overhead = 512
         for row in rows:
             if row["active"] is not True:
@@ -54,7 +59,15 @@ class AssociationIndex:
             if len(ap) > 256 or len(ssid) > 128:
                 index.partial = True
                 continue
-            digest = index.digest(normalize_mac(row["client_mac"]))
+            mac = normalize_mac(row["client_mac"])
+            # A device label or malformed BSSID can echo the entire station
+            # identifier. Never put that value back into the searchable tuple.
+            if (mac == bssid.replace(":", "").lower()
+                    or any(normalize_mac(match.group()) == mac for label in (ap, ssid)
+                           if len(label) >= 12 for match in _MAC.finditer(label))):
+                index.partial = True
+                continue
+            digest = index.digest(mac)
             item = (ap, ssid, bssid, bands.get((ap, ssid, bssid)), row["authenticated"])
             # Upper bound including dict/list growth and a separate copy of every string.
             size = overhead + sys.getsizeof(item) + sum(map(sys.getsizeof, item))
@@ -68,13 +81,14 @@ class AssociationIndex:
 
     def state(self, now):
         age = now - self.at
-        if age < 0 or age > self.period * 2:
+        if age < 0 or age >= self.period * 2:
             return "expired"
         return "stale" if age > self.period else "observed"
 
 
 def matches(indexes, slots, mac, now, *, ap="", ssid=""):
     rows, coverage = [], []
+    expires_at = now + 60
     truncated = False
     for controller in sorted(slots):
         index, partial = indexes.get(controller, (None, False))
@@ -84,6 +98,7 @@ def matches(indexes, slots, mac, now, *, ap="", ssid=""):
                              observed_at=index.at if index else None))
         if state not in ("observed", "stale"):
             continue
+        expires_at = min(expires_at, index.at + 2 * index.period)
         for name, network, bssid, band, authenticated in index.entries.get(index.digest(mac), ()):
             if (ap and ap.casefold() not in name.casefold()) or (ssid and ssid != network):
                 continue
@@ -97,7 +112,7 @@ def matches(indexes, slots, mac, now, *, ap="", ssid=""):
     status = ("ambiguous" if len(rows) > 1 else "stale" if rows and rows[0]["state"] == "stale"
               else "partial" if incomplete and (rows or any(c["state"] in ("observed", "stale") for c in coverage))
               else "observed" if rows else "unavailable" if incomplete or not coverage else "no_match")
-    return dict(status=status, coverage=coverage, rows=rows, truncated=truncated,
+    return dict(status=status, coverage=coverage, rows=rows, truncated=truncated, expires_at=expires_at,
                 masked_mac="**:**:**:**:"+mac[-4:-2]+":"+mac[-2:])
 
 
@@ -105,8 +120,15 @@ def _published_aps(view, slots):
     owners = defaultdict(set)
     reverse = defaultdict(set)
     with view.lock:
+        now = int(view.clock())
+        published = view.meta.get("published_at")
+        if (not view.meta.get("available") or view.meta.get("paused")
+                or type(published) not in (int, float) or not 0 <= now - published <= 20):
+            return owners, reverse
         for row in view.rows:
-            if row["controller"] not in slots or row["freshness"] != "observed":
+            observed = row.get("observed_at")
+            if (row["controller"] not in slots or row["freshness"] != "observed"
+                    or type(observed) not in (int, float) or not 0 <= now - observed <= 90):
                 continue
             key = row["controller"], row["ap_name"]
             physical = view.ap_index.get(row["id"])
@@ -139,6 +161,11 @@ def dispatch(devices, request, *, owner, authorized):
                     not devices._paused_targets and devices.observation_scope_revision == revision)
         if not valid():
             return {"status": "blocked", "reason": "paused"}
+        if action == "cancel":
+            # Losing a publication must not prevent the owner from cancelling.
+            # Do not disclose the previous target under a different scope.
+            response = operations.diagnostics.client_table(action, request["ap_token"], owner=owner, valid=valid)
+            return {k: response[k] for k in ("status", "reason", "command_count")}
         view = operations.diagnostics.view()
         context = operations.rf_context()
         scope = resolve_scope(view, request, context)
@@ -147,11 +174,27 @@ def dispatch(devices, request, *, owner, authorized):
         owners, reverse = _published_aps(view, scope.slots)
         if lookup:
             now = int(time.time())
-            indexes = devices.monitor.client_indexes(devices._saved(), scope.slots, now)
+            # Resolve account and trust metadata before taking the monitor lock.
+            # No credential decryption and no files or database reads under that lock.
+            saved = devices._saved()
+            overrides = devices.profiles.exception_metadata()
+            roles = devices.profiles.device_roles()
+            pins = {}
+            for slot in scope.slots:
+                if slot not in saved:
+                    continue
+                if roles.get(saved[slot].host, "wlc") != "wlc":
+                    saved.pop(slot)
+                    continue
+                if slot in overrides:
+                    saved[slot] = replace(saved[slot], username=overrides[slot]["username"])
+                pins[slot] = devices.profiles.trusted_role_keys(slot, saved[slot].host)
+            indexes = devices.monitor.client_indexes(saved, scope.slots, now, pins)
             result = matches(indexes, scope.slots, mac, now, ap=request.get("ap", ""), ssid=request.get("ssid", ""))
             for row in result["rows"]:
                 tokens = owners[row["controller"], row["ap_name"]]
-                if len(tokens) == 1 and None not in tokens:
+                if (len(tokens) == 1 and None not in tokens and len(reverse[next(iter(tokens))]) == 1
+                        and row["state"] == "observed" and not row["partial"]):
                     row["ap_token"] = next(iter(tokens))
             return result
         token = request["ap_token"]

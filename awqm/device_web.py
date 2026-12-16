@@ -1226,6 +1226,7 @@ class DeviceWeb:
                 if self.handoff_pending:
                     raise CollectionBusy(reason="handoff_pending")
                 self.profiles.set_display_groups(data["groups"], data["revision"])
+                self.observation_scope_revision += 1
                 return {"ok": True}
             if action == "wlc_sites" and set(data) == {"action"}:
                 return self.profiles.wlc_sites()

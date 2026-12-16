@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.desktop_client_table import _parse
+from awqm.desktop_clients import dispatch
 from awqm.diagnostic import COMMANDS
 from awqm.hang_roles import MD
 from test_desktop_ap_focus import D01, DesktopFixture
@@ -29,6 +30,30 @@ class OneShotTests(DesktopFixture, unittest.TestCase):
 
     def call(self, action="status", *, token=None, owner="local-session"):
         return self.diag.client_table(action, token or self.token, owner=owner, valid=lambda:self.live)
+
+    def test_scoped_dispatch_cancels_without_an_ap_publication_and_invalidates_on_scope_revision(self):
+        def action(kind, **fields):
+            return dispatch(self.web, dict(action=kind, ap_token=self.token, **fields),
+                            owner="local-session", authorized=lambda: self.live)
+
+        self.assertEqual(action("status", controller="WLC-2")["status"], "blocked")
+        self.assertEqual(action("request")["status"], "pending")
+        with patch("awqm.desktop_clients._published_aps", side_effect=AssertionError("no active AP")):
+            self.assertEqual(action("cancel", controller="WLC-2"),
+                             dict(status="cancelled", reason="cancelled", command_count=0))
+        self.round(5)
+        self.assertEqual(action("request")["status"], "pending")
+        self.web.observation_scope_revision += 1
+        self.round(5)
+        self.assertFalse(self.details())
+        self.assertEqual(action("status")["reason"], "expired")
+        self.assertEqual(action("request")["status"], "pending")
+        self.round(5)
+        result = action("status")
+        self.assertEqual(self.details(), [self.raw.ap])
+        self.assertEqual((result["status"], result["command_count"]), ("success", 1))
+        self.assertEqual(result["rows"][0]["masked_mac"], "**:**:**:**:00:01")
+        self.assertNotIn("02:00:00:01:00:01", json.dumps(result))
 
     def test_read_has_zero_cli_request_reuses_slot_one_client_table_no_support_commands(self):
         calls = list(self.raw.calls)

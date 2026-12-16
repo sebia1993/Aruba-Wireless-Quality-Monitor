@@ -65,7 +65,10 @@ def exercise():
             assert all(CLIENT not in s.lower() and CLIENT.replace(":", "%3a") not in s.lower() for s in urls)
             assert CLIENT not in page.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])").lower()
             assert not devices.monitor.requests
+            page.locator("#obs-client-find").evaluate("box => {box.open=false;}")
+            expect(page.locator(".client-match,.client-selected")).to_have_count(0)
             page.keyboard.press("Escape")
+            page.locator("#obs-client-find > summary").click()
             # Do not repopulate a changed session from a delayed response.
             def delay(route):
                 fetched = route.fetch()

@@ -3663,6 +3663,7 @@ function clientFinder(){
   let seq=0,expiry;
   const reset=()=>{
     ++seq;clearTimeout(expiry);submit.disabled=false;result.replaceChildren();
+    document.querySelector(".client-selected")?.clearPrivate?.();
   };
   box.clearPrivate=()=>{reset();fields.reset();};
   clear.onclick=()=>{box.clearPrivate();mac.focus();};
@@ -3684,6 +3685,8 @@ function clientFinder(){
     try{
       const data=await window.awqmClientAction({action:"lookup",mac:value,ap:ap.value.trim(),ssid:ssid.value,...scope});
       if(!valid())return;
+      const expiresAt=Math.min(Date.now()+60000,Number.isFinite(data.expires_at)?data.expires_at*1000:Infinity);
+      if(expiresAt<=Date.now()){box.clearPrivate();return;}
       const states={observed:"마지막 정상 관측",no_match:"선택 범위에 일치하는 활성 연결 관측 없음",
         partial:"일부 장비 미수집 또는 부분 결과",ambiguous:"로밍·중복 가능성 · 후보별 시각과 출처를 확인하세요",
         stale:"오래된 관측",unavailable:"유효한 관측 없음",blocked:"현재 범위에서 조회 불가"};
@@ -3702,12 +3705,12 @@ function clientFinder(){
         if(row.ap_token){
           const open=el("button","AP 상세 열기");open.type="button";
           open.onclick=()=>{if(valid())openApDetail(row.ap_token,0,row.controller,
-            {caption:data.masked_mac+" · "+summary,epoch:clientEpoch,valid});};
+            {caption:data.masked_mac+" · "+summary,epoch:clientEpoch,valid,expiresAt});};
           line.append(open);
         }else line.append(el("span","물리 AP 식별 보류"));
         result.append(line);
       }
-      expiry=setTimeout(()=>{if(valid())clearPrivateClients();},60000);
+      expiry=setTimeout(()=>{if(ticket===seq)box.clearPrivate();},Math.max(0,expiresAt-Date.now()));
     }catch(error){
       if(error.sessionClosed)invalidate();
       else if(valid())result.textContent="단말 관측을 조회할 수 없습니다. 수집 상태와 범위를 확인하세요.";
@@ -4062,10 +4065,11 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       operatorEventTimelinePanel({ap:apToken},()=>!expired&&selected===ticket)
     );
     if(desktopHost){
-      if(clientMatch?.epoch===clientEpoch&&clientMatch.valid()){
+      if(clientMatch?.epoch===clientEpoch&&clientMatch.valid()&&clientMatch.expiresAt>Date.now()){
         const found=el("mark","선택한 단말 · "+clientMatch.caption,"client-selected");
         found.dataset.privateClients="";
-        found.clearPrivate=()=>found.remove();
+        const expire=setTimeout(()=>found.remove(),clientMatch.expiresAt-Date.now());
+        found.clearPrivate=()=>{clearTimeout(expire);found.remove();};
         out.querySelector("h3").after(found);
       }
       clSec.append(clientTablePanel(apToken,d,()=>!expired&&selected===ticket));

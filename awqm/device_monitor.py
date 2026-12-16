@@ -1677,22 +1677,29 @@ class DeviceMonitor:
                     raise RuntimeError("수집 또는 저장소 종료 확인 실패")
                 return not self._owner_failed and not self._isolated_slots and self._owner is None
 
-    def client_indexes(self, profiles, slots, now):
+    def client_indexes(self, profiles, slots, now, pins=None):
         result = {}
         with self._lock:
             for id in slots:
                 slot = self._slots.get(id)
                 registered = profiles.get(id)
-                active = self._states.get(id, {}).get("profile")
-                if (not slot or not slot.routine or slot.stopped.is_set() or slot.pending
-                        or not active or not registered or
-                        (active.host, active.username) != (registered.host, registered.username)
-                        or (registered.fingerprint and registered.fingerprint not in
-                            (active.fingerprint, self._states[id].get("host_key_fingerprint")))):
+                state = self._states.get(id, {})
+                active = state.get("profile")
+                if not slot:
                     continue
-                result[id] = slot.client_index, slot.client_incomplete
+                key = state.get("host_key_fingerprint")
+                if (not slot.routine or slot.stopped.is_set() or slot.pending or slot.session is None
+                        or not active or active != registered or not state.get("running")
+                        or state.get("collection_role") in ("unknown", "mm")
+                        or getattr(slot.session, "host_key_fingerprint", key) != key
+                        or (registered.fingerprint and key != registered.fingerprint)
+                        or (pins is not None and (key or pins.get(id)) and key not in pins.get(id, ()))):
+                    slot.client_index = None
+                    slot.client_incomplete = False
+                    continue
                 if slot.client_index and slot.client_index.state(now) == "expired":
                     slot.client_index = None
+                result[id] = slot.client_index, slot.client_incomplete
         return result
 
     def _update_clients(self, id, stopped, wireless, index, incomplete):
@@ -1703,6 +1710,9 @@ class DeviceMonitor:
             if not wireless or (slot.client_index and slot.client_index.state(int(time.time())) == "expired"):
                 slot.client_index = None
             if wireless and index is not None:
+                if slot.client_index and index.at < slot.client_index.at:
+                    slot.client_incomplete = True
+                    return
                 slot.client_index = index
                 slot.client_incomplete = False
             elif incomplete:
@@ -1734,6 +1744,7 @@ class DeviceMonitor:
                             if slot.poll_progress is not None:
                                 slot.poll_progress = now
                     last_scan = now
+                    self._expire_client_indexes_locked(int(time.time()))
                     cancellations = self._find_stalled_locked(now)
                 for session in cancellations:
                     try:
@@ -1747,6 +1758,11 @@ class DeviceMonitor:
                 self._watching = False
                 if not self._closed and any(s.poll_progress is not None for s in self._slots.values()):
                     self._ensure_watchdog_locked()
+
+    def _expire_client_indexes_locked(self, now):
+        for slot in self._slots.values():
+            if slot.client_index is not None and slot.client_index.state(now) == "expired":
+                slot.client_index = None
 
     def _ensure_watchdog_locked(self):
         if not self._watching:
@@ -1960,6 +1976,8 @@ class DeviceMonitor:
         finally:
             with self._lock:
                 slot.session = None
+                slot.client_index = None
+                slot.client_incomplete = False
                 slot.poll_inflight = False
                 if slot.focus_until is not None:
                     slot.focus_until = None
@@ -2504,7 +2522,7 @@ class DeviceMonitor:
                             association_rows, at[ASSOCIATION], max(1, period(ASSOCIATION)) * (2 if paging_hint else 1),
                             readings.get(BSS, ()) if any(r["command"] == BSS and r["status"] == "parsed"
                                                         for r in attempted) else ())
-                    except (TypeError, KeyError, ValueError, OverflowError):
+                    except (TypeError, KeyError, ValueError, OverflowError, MemoryError):
                         # A bad optional field cannot fail the mandatory collection.
                         client_index = None
                 association_resolved = merge_association_tables((association_rows,))
