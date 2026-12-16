@@ -228,7 +228,8 @@ async def render_read(page, url, query):
         location = urlsplit(response.url)
         return (location.netloc == urlsplit(url).netloc and location.path == "/api/radios"
                 and parse_qs(location.query, keep_blank_values=True) == {
-                    "q": [query], "page": ["1"], "size": ["50"], "sort": ["name"]})
+                    "q": [query], "page": ["1"], "size": ["50"], "sort": ["name"],
+                    "service_scope": ["all"]})
     start = time.perf_counter()
     await page.locator("#obs-hub-query").fill(query)
     async with page.expect_response(target) as pending:
