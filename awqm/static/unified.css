@@ -1012,6 +1012,15 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
   background:var(--panel);color:var(--fg);padding:1rem;
 }
 .operator-daily-report::backdrop {background:#0007;}
+.obs-down-dialog {width:min(62rem,calc(100% - 1.5rem));overflow-wrap:anywhere;}
+.obs-down-dialog .panel-tools {flex-wrap:wrap;gap:.55rem;align-items:end;}
+.obs-down-dialog label {display:grid;gap:.2rem;min-width:0;}
+.obs-down-dialog input,.obs-down-dialog select {max-width:100%;min-width:0;}
+.obs-inventory-summary {margin-block:1rem;}
+.obs-inventory-summary summary > * {display:inline-block;margin:.2rem .9rem .2rem 0;}
+.obs-inventory-summary summary small {color:var(--muted);}
+.obs-inventory-summary[data-attention] {border-inline-start:.25rem solid var(--warn);}
+.obs-inventory-summary[data-attention] summary strong:first-child {color:var(--warn);}
 .daily-report-coverage {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;}
 .daily-report-coverage div {border:1px solid var(--line);padding:.35rem;}
 .daily-report-coverage dd {margin:.2rem 0 0;font-weight:700;}

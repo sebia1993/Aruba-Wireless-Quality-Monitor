@@ -196,6 +196,7 @@ function invalidate(){
   closeOperatorTour(false);
   $("operator-shortcut-help")?.close();
   $("operator-daily-report")?.close();
+  $("obs-down-dialog")?.close();
   $("operator-display-settings").hidden=true;
   $("operator-display-reset-confirm")?.close();
   if($("operator-tour-open"))$("operator-tour-open").disabled=true;
@@ -4343,6 +4344,97 @@ function renderObsPager(total,curPage,pageSize,onPage){
   return bar;
 }
 
+function downElapsed(seconds){
+  const hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60);
+  return [hours?hours+"시간":"",minutes?minutes+"분":"",!hours&&!minutes||seconds%60?seconds%60+"초":""].filter(Boolean).join(" ");
+}
+
+function openDownInventory(trigger){
+  if(expired||document.body.dataset.sessionPending||document.querySelector("dialog[open]"))return;
+  const dialog=el("dialog",null,"operator-daily-report obs-down-dialog"), title=el("h2","Down AP");
+  dialog.id="obs-down-dialog";title.id="obs-down-title";
+  dialog.setAttribute("aria-labelledby",title.id);
+  const controls=el("div",null,"panel-tools"),close=el("button","닫기"),reload=el("button","다시 조회");
+  const mode=el("select"),search=el("input"),modeLabel=el("label","Down 조건 "),searchLabel=el("label","검색 ");
+  mode.id="obs-down-mode";mode.append(new Option("현재 Down 전체","current"),new Option("1시간 이상 Down","hour"));
+  modeLabel.append(mode);
+  search.id="obs-down-search";search.type="search";search.maxLength=1280;
+  search.placeholder="AP 이름 · MAC · WLC";searchLabel.append(search);
+  const q=obsHubState.q.trim(),channel=/^ch\s*[1-9]\d{0,2}$/i.test(q);
+  search.value=channel?"":q;
+  const scoped=applyObservationScope(new URLSearchParams());
+  const rf=observationKey()==="radios"&&obsHubState.rfGroup;
+  if(rf)scoped.set("rf_group",rf);
+  const caption=$("scope-summary")?.textContent||"전체 서비스 WLC";
+  const status=el("p"),results=el("div");
+  status.id="obs-down-status";status.setAttribute("role","status");
+  controls.append(modeLabel,searchLabel,reload,close);
+  dialog.append(title,el("p",caption+(rf?" · "+obsHubState.rfGroupLabel:"")),controls,
+    el("p","대역·채널·RF 상태와 목록의 빠른 필터는 이 창에서 해제됩니다. 닫으면 원래 목록으로 돌아갑니다.","obs-note"),
+    el("p","같은 WLC에서 연속으로 Down을 확인한 경과입니다. 실제 서비스 장애 시간은 알 수 없습니다. 중복 보고는 최장 관측 경과를 표시합니다.","obs-note"),
+    status,results);
+  const generation=sessionGeneration;
+  let serial=0,timer=null;
+  function current(id){
+    return !expired&&generation===sessionGeneration&&serial===id&&dialog.open&&dialog.isConnected&&
+      trigger.isConnected&&view==="observations";
+  }
+  async function read(page){
+    const id=++serial;
+    clearTimeout(timer);
+    results.replaceChildren();
+    status.textContent="현재 인벤토리 확인 중…";
+    const params=new URLSearchParams(scoped);
+    params.set("down",mode.value);params.set("page",String(page));params.set("size","50");
+    if(search.value.trim())params.set("q",search.value.trim());
+    try{
+      const result=await request("/api/observations/aps?"+params);
+      if(!current(id))return;
+      if(result.observation_scope?.problem){
+        status.textContent=scopeIssue(result.observation_scope.problem)+" · 원래 목록에서 범위를 확인하세요.";return;
+      }
+      if(!result.available){
+        status.textContent=result.status==="unsupported"?"현재 모드에서는 Down 인벤토리 조회를 지원하지 않습니다.":
+          "확인 불가 · 유효한 인벤토리가 없습니다. 수집 상태와 마지막 관측 시각을 확인하세요.";
+        return;
+      }
+      const partial=result.status==="partial";
+      status.textContent=(partial?"일부 미수집 · 확인한 범위에서 ":"")+"Down AP "+result.total+"대 · Down 보고 "+result.report_count+"건";
+      if(partial)results.append(el("p","미수집 또는 만료된 WLC "+result.missing.join(", ")+" · 전체 Down 수는 확인할 수 없습니다.","obs-note"));
+      const stamps=Object.values(result.observed_at);
+      if(stamps.length)results.append(el("p","관측 "+kst(Math.min(...stamps))+" ~ "+kst(Math.max(...stamps))+" KST","obs-note"));
+      if(!result.total){
+        results.append(el("p",mode.value==="hour"?"확인한 범위에서 1시간 이상 연속 Down으로 관측된 AP가 없습니다.":
+          "확인한 범위에서 현재 Down으로 관측된 AP가 없습니다."));
+        return;
+      }
+      if(!result.rows.length&&page>1){void read(1);return;}
+      results.append(table(["AP 이름","보고 WLC","Down 보고","연속 Down 관측 경과","관측 시각 KST"],
+        result.rows.map(r=>[r.ap_name,r.controllers.join(", "),r.report_count+"건",downElapsed(r.elapsed_seconds),kst(r.observed_at)])));
+      if(result.total>result.size)results.append(renderObsPager(result.total,result.page,result.size,read));
+    }catch{
+      if(current(id))status.textContent="Down 인벤토리를 불러올 수 없습니다. 검색 조건이나 연결 상태를 확인하세요.";
+    }
+  }
+  search.oninput=()=>{
+    serial++;clearTimeout(timer);status.textContent="검색 중…";results.replaceChildren();
+    timer=setTimeout(()=>void read(1),200);
+  };
+  search.onkeydown=event=>{if(event.key==="Enter"&&!event.isComposing){event.preventDefault();void read(1);}};
+  mode.onchange=reload.onclick=()=>void read(1);
+  close.onclick=()=>dialog.close();
+  dialog.onkeydown=event=>{
+    if(event.key==="Escape"&&!event.isComposing){
+      event.preventDefault();event.stopPropagation();dialog.close();
+    }
+  };
+  dialog.onclose=()=>{
+    clearTimeout(timer);serial++;dialog.remove();
+    if(!expired&&trigger.isConnected)trigger.focus({preventScroll:true});
+  };
+  $("obs-hub").append(dialog);dialog.showModal();mode.focus();void read(1);
+}
+
 function observationKey(){
   if(obsHubState.tab==="rf-cluster")return "rf-cluster";
   return obsHubState.tab==="ap"&&obsHubState.apSubView!=="physical"?obsHubState.apSubView:obsHubState.tab;
@@ -4516,6 +4608,11 @@ async function renderObservationsHub(parent){
     backBtn.type="button";
     backBtn.addEventListener("click",()=>restoreV15ReturnState());
     topTools.append(backBtn);
+  }
+  if(!isClientView){
+    const down=el("button","Down AP");
+    down.id="obs-open-down";down.type="button";down.setAttribute("aria-haspopup","dialog");
+    down.onclick=()=>openDownInventory(down);topTools.append(down);
   }
   const reloadBtn=el("button","관측 갱신");
   reloadBtn.addEventListener("click",()=>loadObsTab());
@@ -5135,7 +5232,7 @@ async function renderObservationsHub(parent){
       if(data.paused===true)text="수집 일시 정지 · 최신 관측 결과를 확인할 수 없습니다.";
       else if(activeKey==="client"&&client?.enabled===false)text="단말 상세 수집이 꺼져 있습니다. 연결 단말 0대를 뜻하지 않습니다.";
       else if(activeKey==="wlc"&&data.registered_total===0)text="현재 조회 범위에 등록된 WLC가 없습니다.";
-      else if(down&&!data.down_inventory)text="장기 Down을 판정할 장비 이력을 확인할 수 없습니다.";
+      else if(down)text=data.down_inventory?"현재 조건에서 표시할 Down 보고가 없습니다.":"현재 Down 인벤토리를 확인할 수 없습니다.";
       else if(!down&&(data.available!==true||activeKey==="client"&&client?.available!==true)){
         if(activeKey==="ssids")text="조회할 수 있는 SSID·BSSID 수집 자료가 없습니다.";
         else if(data.published_at)text="갱신 지연 · 최신 관측 결과를 확인할 수 없습니다.";
@@ -5513,7 +5610,7 @@ async function renderObservationsHub(parent){
           inventoryDownAvailable=data.source==="desktop"&&
             (data.down_inventory!=null||inventoryDownAvailable);
           if(obsHubState.quickRadio==="long_down")statusLine.textContent=
-            "장기 Down · 같은 WLC에서 1시간 이상 연속 확인 "+(data.down_inventory?.total||0)+"건";
+            data.down_inventory?"현재 Down 보고 "+data.down_inventory.total+"건 · 첫 관측 0초 포함":"현재 Down 인벤토리 확인 불가";
           updateQuickControls();
           showRadioCount(data);
           renderObsApPhysicalBody(nextBody,data);
@@ -5786,24 +5883,19 @@ async function renderObservationsHub(parent){
     return cell;
   }
 
-  function renderApInventoryDown(data,onlyLong){
+  function renderApInventoryDown(data){
     const panel=data.down_inventory;
-    if(!onlyLong&&!panel?.rows?.length)return null;
     const box=el("section",null,"obs-unidentified-box");
     box.setAttribute("aria-label","WLC 인벤토리에서 확인한 Down AP");
-    box.append(el("h4",onlyLong?"장기 Down AP (1시간 이상)":"WLC 인벤토리에서 확인한 Down AP"),
+    box.append(el("h4","현재 Down 보고 전체 · 첫 관측 0초 포함"),
       el("p","같은 WLC에서 처음·마지막으로 Down을 연속 확인한 시점의 차이예요. 실제 장애 시작 시각이나 RF 품질을 뜻하지 않아요.","obs-note"));
     if(!panel?.rows?.length){
-      box.append(el("p",panel?"현재 검색·WLC 조건에서 1시간 이상 연속 확인된 AP가 없어요.":"이 화면에서는 WLC 인벤토리 Down 기록을 확인할 수 없어요."));
+      box.append(el("p",panel?"현재 검색·WLC 조건에서 표시할 Down 보고가 없습니다.":"이 화면에서는 WLC 인벤토리 Down 기록을 확인할 수 없어요."));
       return box;
     }
-    const elapsed=seconds=>seconds>=86400?Math.floor(seconds/86400)+"일째":
-      seconds>=3600?Math.floor(seconds/3600)+"시간째":seconds>=60?Math.floor(seconds/60)+"분째":"확인 시작";
     box.append(table(["보고 WLC","AP 이름","Down 관측 경과"],
-      panel.rows.map(row=>[row.controller,row.ap_name,elapsed(row.elapsed_seconds)])));
-    if(onlyLong)box.append(renderObsPager(panel.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
-    else if(panel.total>panel.rows.length)
-      box.append(el("p","현재 "+panel.total+"건 중 "+panel.rows.length+"건을 표시해요. 검색이나 WLC 선택으로 좁힐 수 있어요."));
+      panel.rows.map(row=>[row.controller,row.ap_name,downElapsed(row.elapsed_seconds)])));
+    box.append(renderObsPager(panel.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
     return box;
   }
 
@@ -5856,6 +5948,28 @@ async function renderObservationsHub(parent){
     box.append(table(["보고 WLC","AP 이름","마지막 확인 KST","구분"],
       data.ap_inventory_intermittent.map(row=>[row.controller,row.ap_name,kst(row.intermittent_reference.observed_at),apIntermittentBadge(row.intermittent_reference)||"—"])));
     return box;
+  }
+
+  function renderInventorySummary(data){
+    const details=el("details",null,"ui-collapsible-panel obs-inventory-summary");
+    details.id="obs-inventory-summary";details.open=$("obs-inventory-summary")?.open||false;
+    const head=el("summary"),area=data.ap_area_loss,loss=data.ap_inventory_loss,
+      intermittent=data.ap_inventory_intermittent,idle=data.idle_inventory;
+    const shown=(n,unit)=>n==null?"미확인":n+unit;
+    const idleAvailable=!obsHubState.band&&!obsHubState.freshness&&!obsHubState.risk_status&&!obsHubState.areaId;
+    head.append(el("strong","인벤토리 요약"),el("span","같은 구역 동시 이탈 "+shown(area?.length,"구역")),
+      el("span","최근 Down 전환·Radio 미연결 "+shown(loss?.length,"건")),
+      el("span","간헐적 상태 전환 "+shown(intermittent?.length,"대")),
+      el("span","24시간 이상 단말 0대 "+shown(idleAvailable?idle?.total:null,"건")),
+      el("small","게시 "+kst(data.published_at)+" KST · 항목별 최근 최대 10건"));
+    if(area?.length){details.dataset.attention="true";head.prepend(el("strong","동시 이탈 확인 "));}
+    details.append(head,el("p","같은 AP가 여러 항목에 포함될 수 있습니다. 간헐적 전환은 최근 24시간의 상태 변화 횟수입니다. 장애 건수를 뜻하지 않습니다. 단말 0대는 WLC별 보고 건수입니다.","obs-note"),
+      el("p","미확인은 수집 근거나 현재 조건에서 표시할 기록이 없다는 뜻입니다. 일부 전환 이력은 첫 페이지에만 제공됩니다.","obs-note"));
+    for(const render of [renderApAreaLoss,renderApInventoryLoss,renderApInventoryIntermittent,renderApInventoryIdle]){
+      const section=render(data);
+      if(section)details.append(section);
+    }
+    return details;
   }
 
   function renderFlatApAreaChips(value){
@@ -6094,10 +6208,8 @@ async function renderObservationsHub(parent){
   }
 
   function renderObsApPhysicalBody(target,data){
-    const onlyLong=data.scope==="explicit_inventory_down_only";
-    const inventory=renderApInventoryDown(data,onlyLong);
-    if(onlyLong){
-      target.replaceChildren(inventory);
+    if(data.scope==="explicit_inventory_down_only"){
+      target.replaceChildren(renderApInventoryDown(data));
       return;
     }
     const out=[];
@@ -6105,15 +6217,6 @@ async function renderObservationsHub(parent){
     if(chips)out.push(chips);
     const models=renderApModelChips(data.model_chips,data.source);
     if(models)out.push(models);
-    const areaLoss=renderApAreaLoss(data);
-    if(areaLoss)out.push(areaLoss);
-    const inventoryLoss=renderApInventoryLoss(data);
-    if(inventoryLoss)out.push(inventoryLoss);
-    const inventoryIntermittent=renderApInventoryIntermittent(data);
-    if(inventoryIntermittent)out.push(inventoryIntermittent);
-    if(inventory)out.push(inventory);
-    const idle=renderApInventoryIdle(data);
-    if(idle)out.push(idle);
     out.push(el("p","Wired MAC·AAC 기반으로 물리 식별이 확인된 AP 목록입니다. 이름·IP만으로 임의 병합하지 않습니다.","obs-legacy-note"));
     const rows=data.rows||[];
     const availableIds=new Set(rows.map(row=>row.id));
@@ -6305,7 +6408,7 @@ async function renderObservationsHub(parent){
       }
       out.push(region);
     }else out.push(...list);
-
+    out.push(renderInventorySummary(data));
     target.replaceChildren(...out);
   }
 
