@@ -1,5 +1,20 @@
 # AWQM v1.0.45 변경 및 검증 안내
 
+## Windows 재개 · 2026-12-16 KST
+
+복구 브랜치 `fix/awqm-redesign-resume-v1045`는 [#29](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/29)의 `448b6b55d9ab39d205fcdd233f64bfd01a78370c`에서 분리했다. 시작 시 main은 `1c9152e10e1e135749f135f9eb0057c56bab6c08`, #24–29는 모두 열려 있었다. [기존 6/6](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49724223914)은 이전 후보의 기록이다. #25의 수집 기한·트레이, #27의 범위 전환, #29의 RF 기간·판정과 AP 담당 범위에 대한 회귀를 새 후보에서 검증한다.
+
+### #26 분기 대조
+
+`8a2aa4fe..9e9e9220`의 다섯 파일을 `448b6b5`와 대조했다. `git cherry`의 두 차이는 주변 코드와 함께 검토했다. 별도 패치 이식은 필요하지 않다.
+
+| #26 | 통합 후보 | 보존한 검사 |
+|---|---|---|
+| d91e089 | be2e617 | ui3_performance의 HTTP·네트워크·CSP 등 오류 유형만 기록하고 원문은 저장하지 않는다. |
+| 3ed993f | 4151df9 | diagnostic-dom.js의 blob이 같다. ui3_topology_validation에서 CSP 적용 후 50% 진행률과 초점을 검사한다. |
+| 9526a5f | 8fdaea7 | browser_device_validation은 새 화면의 갱신 경로에서 설정 버전, 폐기된 캡처와 추가 읽기 0회를 대조한다. |
+| 9e9e922 | 5ae033e | observation_stability_validation의 초기 15초 여유와 10초 단위 게시 전 브라우저 시계 검사를 유지한다. |
+
 [기준선](REDESIGN_BASELINE.md)은 v1.0.44와 같은 소스 트리인 `1c9152e10e1e135749f135f9eb0057c56bab6c08`이다. 개발과 합성 검증, 단계별 PR, main 병합, 정식 릴리스, 게시 확인 후 1회 배포 안내까지 승인됐다. 운영 장비 연결과 실제 제어는 범위 밖이다.
 
 ## 변경 순서와 재현 경로
