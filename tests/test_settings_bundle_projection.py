@@ -46,6 +46,33 @@ const api=ctx.window.AwqmPortableBackup,key="a".repeat(32),marker="합성 메모
  assert.equal(clean.sections.rf_policy.util_watch,52.5);
  assert.equal(clean.sections.rf_policy.history,undefined);
  assert.equal(clean.sections.wlc_metadata,undefined);
+ const emitted={kind:"awqm_device_policy_bundle",version:1,exported_at:1800000000,
+   excluded_note:"세부 내용 제외",sections:{rf_policy:{version:1,util_watch:52.5}}};
+ const file=x=>new Blob([JSON.stringify(x)]);
+ const restored=await api.readLegacyRestore(file(emitted));
+ assert.equal(restored.sections.policy.count,1);
+ assert.equal(api.policyUpload(restored,[]),null);
+ const upload=JSON.parse(api.policyUpload(restored,["policy"]));
+ assert.equal(upload.exported_at,1800000000);
+ assert.equal(upload.sections.rf_policy.util_watch,52.5);
+ assert.equal(upload.excluded_note,undefined);
+ const combined={...emitted,sections:{
+   collection_policy:{version:1,business_interval:90,updated_at:0,policy_version:"cp-v1-abcd1234abcd"},
+   rf_policy:{version:1,util_watch:52.5,updated_at:null,history:[]},
+   areas:[],wlc_metadata:{groups:[{id:"g1",type:"cluster",name:"실습",members:[{controller:"WLC-1",role:"member"}]}],sites:{"WLC-1":"실습"}}
+ }};
+ const projected=await api.readLegacyRestore(file(combined));
+ assert.equal(projected.excluded.wlcMetadata,"unsupported");
+ assert.equal(projected.sections.wlcMetadata,undefined);
+ const safeUpload=JSON.parse(api.policyUpload(projected,["policy","wlcMetadata"]));
+ assert.equal(safeUpload.sections.collection_policy.business_interval,90);
+ assert.equal(safeUpload.sections.collection_policy.updated_at,undefined);
+ assert.equal(safeUpload.sections.rf_policy.history,undefined);
+ assert.equal(safeUpload.sections.wlc_metadata,undefined);
+ for(const extra of [{wlc_metadata:{groups:[{password:"synthetic"}]}},{unknown:{}},{rf_policy:{util_watch:52.5,password:"synthetic"}}])
+   await assert.rejects(api.readLegacyRestore(file({...emitted,sections:{...emitted.sections,...extra}})),/Invalid settings backup/);
+ await assert.rejects(api.readLegacyRestore(new Blob([JSON.stringify(emitted).replace('"version":1','"version":1,"version":1')])),/Invalid settings backup/);
+
 })().catch(error=>{console.error(error);process.exitCode=1;});
 '''
         result=subprocess.run(["node","-e",program,str(static)],capture_output=True,text=True)

@@ -9695,7 +9695,7 @@ function unifiedSettingsBundlePanel(canPolicy){
       for(const [key,title] of Object.entries(categories)){
         const entry=doc.sections[key], check=el("input"), item=el("label",title+" ");
         check.type="checkbox";check.disabled=!entry||!supported(key);
-        check.checked=Boolean(entry&&supported(key)&&!["notes","aliases","apPins","wlcPins"].includes(key));
+        check.checked=Boolean(entry&&supported(key)&&!["notes","aliases","apPins","wlcPins"].includes(key)&&legacyKind!=="policy");
         if(entry&&supported(key))controls.set(key,check);
         check.onchange=()=>{
           if(key==="aliases") for(const [box] of aliasControls.values()) box.disabled=!check.checked;
@@ -9739,6 +9739,11 @@ function unifiedSettingsBundlePanel(canPolicy){
           "구버전 WLC 핀입니다. 이 계정에는 WLC 핀을 복원할 권한이 없습니다."):
         legacyKind==="notes"?(canNote?"구버전 장비 메모입니다. 이 브라우저에만 저장할 변경을 미리보세요.":
           "구버전 장비 메모입니다. 이 계정에는 메모를 복원할 권한이 없습니다."):
+        legacyKind==="wlcMetadata"?(canMetadata?"구버전 WLC 메타데이터입니다. 확인된 장비의 복원 항목을 선택해 미리보세요.":
+          "구버전 WLC 메타데이터입니다. 확인된 Desktop 장비에서만 복원할 수 있습니다."):
+        legacyKind==="policy"?(canPolicy?("구버전 운영 정책입니다. 복원할 항목을 직접 선택해 미리보세요."+
+          (doc.excluded.wlcMetadata==="unsupported"?" 이 파일의 WLC 그룹·지점은 장비 식별을 확인할 수 없어 적용하지 않습니다.":"")):
+          "구버전 운영 정책입니다. 이 계정에는 운영 정책을 복원할 권한이 없습니다."):
         "복원할 항목을 선택해 미리보세요. 관측 표는 선택한 한 개만 바뀝니다.";
     }catch{if(active()&&mark===revision)status.textContent="지원되는 통합 설정 파일이 아닙니다.";}
   };
@@ -9831,7 +9836,10 @@ function unifiedSettingsBundlePanel(canPolicy){
         const found=await policyPost("/api/v15/backup/policy-preview",{raw,mode:method,selected_sections:null});
         if(!current(mark))return;
         if(found.preview_token)plan.policy={raw,mode:method,selected_sections:found.confirmed_sections,preview_token:found.preview_token};
-        messages.push("운영 정책 추가 "+(found.counts?.add||0)+" · 변경 "+(found.counts?.update||0)+" · 충돌 "+(found.counts?.conflict||0));
+        const sourceAreas=parsed.sections.policy.payload.sections.areas;
+        const listedAreas=Array.isArray(sourceAreas)?" · 파일 내 AP 구역 "+sourceAreas.length.toLocaleString("ko-KR")+"행":"";
+        messages.push("운영 정책 (항목 기준) 추가 "+(found.counts?.add||0)+" · 변경 "+(found.counts?.update||0)+
+          " · 충돌 "+(found.counts?.conflict||0)+listedAreas);
       }
       if(!current(mark))return;
       const actionable=plan.policy||plan.metadata||plan.columns||plan.aliases||plan.apPins||plan.wlcPins||plan.display?.proposed.changes.length||plan.notes.some(item=>item.notes.changed.length);

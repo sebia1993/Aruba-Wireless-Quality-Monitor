@@ -457,8 +457,71 @@ window.AwqmPortableBackup = (() => {
       return JSON.parse(encodeBundle(payloads,{createdAt:doc.createdAt,appVersion:doc.appVersion,exclusions:doc.excluded}));
     }catch{throw invalid();}
   }
+  function legacyPolicyImport(sections) {
+    if(!object(sections)||Object.keys(sections).some(k=>!["collection_policy","rf_policy","areas","wlc_metadata"].includes(k)))throw invalid();
+    const short=text=>typeof text==="string"&&text.length<=160&&!/[\u0000-\u001f\u007f]/.test(text);
+    const stamp=value=>value===null||(Number.isSafeInteger(value)&&value>=0);
+    const transferable={};
+    for(const key of ["collection_policy","rf_policy"]){
+      if(!Object.hasOwn(sections,key))continue;
+      const source=sections[key], fields=key==="collection_policy"?collectionFields:rfFields;
+      if(!object(source))throw invalid();
+      const output={};
+      for(const [field,value] of Object.entries(source)){
+        if(fields.has(field))output[field]=value;
+        else if(field==="updated_at"&&stamp(value))continue;
+        else if(field==="policy_version"&&key==="collection_policy"&&typeof value==="string"&&/^cp-v1-[a-f0-9]{12}$/.test(value))continue;
+        else if(field==="history"&&key==="rf_policy"&&Array.isArray(value)&&value.length<=64&&value.every(entry=>
+          exact(entry,["effective_until","policy_version","actor","thresholds"])&&stamp(entry.effective_until)&&
+          typeof entry.policy_version==="string"&&/^rfp-v1-[a-f0-9]{12}$/.test(entry.policy_version)&&short(entry.actor)&&
+          exact(entry.thresholds,["utilization","interference","noise","zone"])&&
+          ["utilization","interference","noise"].every(name=>{
+            const t=entry.thresholds[name];
+            return exact(t,["watch","danger","operator","unit"])&&[t.watch,t.danger].every(Number.isFinite)&&
+              t.operator===(name==="noise"?">":">=")&&t.unit===(name==="noise"?"dBm":"%");
+          })&&exact(entry.thresholds.zone,["watch_pct","danger_pct","combined_watch_pct","ap_min_valid_pct","zone_min_valid_pct"])&&
+          Object.values(entry.thresholds.zone).every(Number.isFinite)))continue;
+        else throw invalid();
+      }
+      if(Object.keys(output).length)transferable[key]=output;
+    }
+    if(Object.hasOwn(sections,"areas"))transferable.areas=sections.areas;
+    const excluded={};
+    if(Object.hasOwn(sections,"wlc_metadata")){
+      const meta=sections.wlc_metadata;
+      if(!object(meta)||Object.keys(meta).some(k=>!["sites","groups"].includes(k)))throw invalid();
+      const groups=Object.hasOwn(meta,"groups")?meta.groups:[], sites=Object.hasOwn(meta,"sites")?meta.sites:{};
+      if(!Array.isArray(groups)||groups.length>256||!object(sites)||Object.keys(sites).length>256||
+         Object.entries(sites).some(([k,v])=>!/^WLC-\d{1,4}$/.test(k)||!short(v))||
+         groups.some(g=>!exact(g,["id","type","name","members"])||![g.id,g.type,g.name].every(short)||
+           !Array.isArray(g.members)||g.members.length>256||
+           g.members.some(m=>!exact(m,["controller","role"])||!/^WLC-\d{1,4}$/.test(m.controller)||!short(m.role))))throw invalid();
+      // This old envelope carries slot labels, not the verified device identity needed for restore.
+      if(groups.length||Object.keys(sites).length)excluded.wlcMetadata="unsupported";
+    }
+    return {section:typeBundleSection("policy",{sections:transferable}),excluded};
+  }
   async function readLegacyRestore(file){
-    const legacy=await readFile(file);
+    if(!Number.isSafeInteger(file?.size)||file.size<1||file.size>policyBytes)throw invalid();
+    let legacy;
+    try{
+      const bytes=await file.arrayBuffer();
+      if(bytes.byteLength!==file.size)throw invalid();
+      const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+      const parsed=readSyntax(text,true);
+      if(parsed?.kind===policyKind){
+        const keys=["kind","version","exported_at","sections"];
+        if(Object.hasOwn(parsed,"excluded_note"))keys.push("excluded_note");
+        if(!exact(parsed,keys)||parsed.version!==1||!Number.isSafeInteger(parsed.exported_at)||
+           parsed.exported_at<0||(Object.hasOwn(parsed,"excluded_note")&&
+           (typeof parsed.excluded_note!=="string"||parsed.excluded_note.length>200)))throw invalid();
+        const {section,excluded}=legacyPolicyImport(parsed.sections);
+        if(!section.count)throw invalid();
+        return {createdAt:parsed.exported_at,sections:{policy:section},excluded};
+      }
+      if(file.size>maxBytes)throw invalid();
+      legacy=readSyntax(text);
+    }catch{throw invalid();}
     if(legacy?.version!==1)throw invalid();
     for(const key of ["apPins","wlcPins"]){
       if(!exact(legacy,["version",key]))continue;
@@ -471,6 +534,12 @@ window.AwqmPortableBackup = (() => {
       const section=typeBundleSection("notes",{[legacy.kind]:legacy});
       if(!section.count)throw invalid();
       return {sections:{notes:section},excluded:{}};
+    }
+    for(const [kind,key] of Object.entries({sites:"siteNames",groups:"displayGroups",links:"wlc"})){
+      if(!exact(legacy,["version",key]))continue;
+      const section=typeBundleSection("wlcMetadata",{[kind]:legacy});
+      if(!section.count)throw invalid();
+      return {sections:{wlcMetadata:section},excluded:{}};
     }
     if(exact(legacy,["version","aliases"])){
       const section=typeBundleSection("aliases",legacy);

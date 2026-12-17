@@ -35,6 +35,28 @@ class OfflineAnalysisReportTests(TestCase):
         with self.assertRaises(PackageError):
             render_offline_report(workspace,g,"wlc",fmt="html",filters={"wlc_id":"not-in-file"})
 
+    def test_reports_distinguish_requested_from_observed_period_and_retain_coverage(self):
+        manifest, sections = sample()
+        requested = "2025-12-31T23:30:00+09:00"
+        manifest["requested_start"] = requested
+        manifest["items"]["radio"] = {"unit":"radio","status":"not_collected"}
+        sections["radio"] = []
+        workspace = OfflineAnalysisWorkspace()
+        generation = workspace.open(encode_package(manifest, sections, password="synthetic"),
+                                    password="synthetic")["generation"]
+        for fmt in ("html","xlsx"):
+            _, _, report = render_offline_report(workspace,generation,"wlc",fmt=fmt)
+            if fmt == "xlsx":
+                with ZipFile(BytesIO(report)) as book:
+                    body = book.read("xl/workbook.xml") + b"".join(book.read(f"xl/worksheets/sheet{i}.xml") for i in (1,2,3))
+            else:
+                body = report
+            for item in ("파일 요청 기간",requested,"파일 관측 기간",START,"기록 기준 시각",
+                         "주소 마스킹","파일 관측 범위","not_collected"):
+                self.assertIn(item.encode(),body)
+            self.assertNotIn(b"192.0.2.1",body)
+            self.assertNotIn(b"00:11:22:33:44:55",body)
+
     def test_comparison_report_receipt_freezes_windows_and_safe_numeric_evidence(self):
         manifest,_=sample()
         manifest["items"]={"radio":{"unit":RAW_RADIO_UNIT,"status":"partial_raw"}}
