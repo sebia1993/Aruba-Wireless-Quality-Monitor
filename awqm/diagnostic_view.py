@@ -126,6 +126,7 @@ class DiagnosticView:
         self.overview_inventory = OverviewInventory()
         self._ap_area_loss_refs=()
         self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
+        self._desktop_ap_clients={}
         self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
         self.last_cluster_links={}
         self.last_cluster_timing={}
@@ -149,14 +150,17 @@ class DiagnosticView:
         with self.lock:
             return self.token(radio_id) in self.index
     def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None,station_controllers=None,*,ap_owner_site="",ap_owner_references=(),
-                ap_area_loss_references=(), overview_inventory_workers=None):
+                ap_area_loss_references=(), overview_inventory_workers=None, desktop_ap_clients=None):
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
             self._radio_scores.clear()
             self.pending_writes_blocked=False
+            self._desktop_ap_clients={}
             if available:
-                snapshot=self.store.snapshot()
+                candidate_hashes = (frozenset(rid for _, _, proof in desktop_ap_clients.values() for rid, _ in proof)
+                                    if desktop_ap_clients else frozenset())
+                snapshot=self.store.snapshot(radio_hashes_for=candidate_hashes) if candidate_hashes else self.store.snapshot()
                 if snapshot["pending_writes"]:
                     # A multi-file write has not completed. Do not publish a new
                     # coherent view or treat prior observations as current.
@@ -214,6 +218,17 @@ class DiagnosticView:
                     self._capture_operator_hourly(result, now, rows, ap_index)
                     self._capture_operator_episodes(result, rows)
                     self.rows=rows;self.index=index;self.ap_index=ap_index
+                    if candidate_hashes:
+                        expected = {}
+                        for token, ap in ap_index.items():
+                            expected.setdefault(ap,set()).add(index[token])
+                        hashes = snapshot.get("radio_hashes",{})
+                        for ap, (controller, summary, proof) in desktop_ap_clients.items():
+                            stamp = summary[3]
+                            if (0 <= now-stamp <= 150 and expected.get(ap) == {rid for rid,_ in proof}
+                                    and all((rid,stamp) in current and hashes.get(rid) == digest
+                                            for rid,digest in proof)):
+                                self._desktop_ap_clients[ap] = (controller, summary)
             else:
                 self.rows=[dict(r,freshness="stale_or_unconfirmed") for r in self.rows]
             if not available:

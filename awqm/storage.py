@@ -568,7 +568,7 @@ class Store:
                 self._observation_disk_level, usage.free, usage.total)
             return self._observation_disk_level != "critical"
 
-    def _save_observations(self,rows,max_items,*,on_commit=None):
+    def _save_observations(self,rows,max_items,*,on_commit=None,on_committed_payload=None):
         items={}
         active_fallback={}
         for row in rows:
@@ -617,6 +617,8 @@ class Store:
             advanced = self.recover()
             if on_commit is not None:
                 on_commit((rid,stamp) for rid,stamp,_,_ in staged)
+            if on_committed_payload is not None:
+                on_committed_payload(iter(staged))
             return advanced
 
     def recover(self):
@@ -699,17 +701,22 @@ class Store:
         with self.lock,self._read_db(self.root/"core.db") as c:
             return c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
 
-    def snapshot(self):
+    def snapshot(self, *, radio_hashes_for=None):
         with self.lock,self._read_db(self.root/"core.db") as c:
+            if radio_hashes_for:
+                c.execute("BEGIN")
             data=c.execute("""SELECT l.payload,l.state,h.payload_hash FROM latest AS l
                 LEFT JOIN radio_client_provenance_v1 AS h
                 ON h.radio_id=l.radio_id AND h.observed_at=l.observed_at
                 ORDER BY l.radio_id""").fetchall()
             pending=c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
         rows=[]
+        radio_hashes = {}
         for p,s,hint in data:
             row=Radio(**json.loads(p))
             if row.source=="aos8-cli-unvalidated":
+                if radio_hashes_for and row.radio_id in radio_hashes_for:
+                    radio_hashes[row.radio_id] = sha256(p.encode("utf-8")).digest()
                 basis = None if hint is None else (
                     "active_fallback" if hint == sha256(p.encode("utf-8")).hexdigest() else
                     "provenance_unavailable"
@@ -717,7 +724,10 @@ class Store:
                 rows.append({**asdict(row),"score":None,**json.loads(s),"client_count_basis":basis})
         # Diagnostic incident events are recorded by QualityLedger. Legacy
         # fixture transition tables have no diagnostic provenance.
-        return {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}
+        snapshot = {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}
+        if radio_hashes_for:
+            snapshot["radio_hashes"] = radio_hashes
+        return snapshot
 
     @contextmanager
     def _aggregate_slot(self, cancel):

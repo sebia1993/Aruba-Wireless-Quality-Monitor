@@ -472,7 +472,11 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             if move and current_owners == {move[1]} and controller == move[1]
             and 0 <= now - move[2] < 86400 else None
         )
+        verified_total = getattr(view, "_desktop_ap_clients",{}).get(physical)
+        verified_total = (verified_total[1] if verified_total and verified_total[0] == controller
+                          and current_owners == {controller} and 0 <= now-verified_total[1][3] <= 150 else None)
         physical_records.append({
+            "_desktop_verified_client_total": verified_total,
             "_client_owner_conflict": conflict or len(current_owners or ()) > 1,
             "_wlc_move_reference": move_ref,
             "_loss_owner": controller if not conflict and loss_owners.get(physical) == {controller} else None,
@@ -595,7 +599,7 @@ _UNALIGNED_CLIENT_COUNTS = frozenset(("active_fallback", "provenance_unavailable
 
 
 def _client_total(ap):
-    """Make only a Radio-derived claim; the paginated client list isn't completeness evidence."""
+    """Prefer scope-verified association evidence; otherwise use observed Radio data."""
     unique = {}
     owner = ap.get("controller")
     state, reason, expected, at, values = "unmeasured", "no_current_count", None, None, []
@@ -623,7 +627,8 @@ def _client_total(ap):
         state, reason = "withheld", "unconfirmed_owner"
     if state != "withheld":
         # A known cohort comes from a complete independent Active frame only.
-        expected = ap.get("_expected_client_radios")
+        proof = ap.get("_desktop_verified_client_total")
+        expected = proof[1] if proof else ap.get("_expected_client_radios")
         fresh = [r for r in rows if r.get("display_fresh") and r.get("observation_status") == "observed"]
         clocks = {r.get("observed_at") for r in fresh}
         if len(clocks) > 1 or (clocks and not all(type(t) is int and t > 0 for t in clocks)):
@@ -642,8 +647,13 @@ def _client_total(ap):
                 state, reason = "partial", "radio_count_unaligned" if unaligned else "radio_count_missing"
             elif values:
                 state, reason = "radio_sum", "same_round_observed_radios"
+                if proof and proof[3] == at and proof[1] == len(values):
+                    if proof[0] == "confirmed" and proof[2] == sum(values):
+                        state, reason = "confirmed", "association_cross_check"
+                    elif proof[0] == "mismatch":
+                        state, reason = "withheld", "association_mismatch"
                 checked = ap.get("_comparable_client_count")
-                if checked is not None:
+                if not proof and checked is not None:
                     if checked == sum(values):
                         state, reason = "confirmed", "association_cross_check"
                     else:

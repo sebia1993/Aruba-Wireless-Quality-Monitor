@@ -2806,12 +2806,15 @@ class DeviceMonitor:
                                     reason_code=reason_code, diagnostics=diag,
                                     last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
                                     next_due_at=None))
+            routine_receipt = None
             if recent_run is not None and self.captures is not None:
                 if stopped.is_set():
                     self.captures.cancel_run(recent_run)
                     break
                 try:
-                    self.captures.publish_recent(recent_run, is_cancelled=stopped.is_set)
+                    installed = self.captures.publish_recent(recent_run, is_cancelled=stopped.is_set)
+                    if wireless and not (once or extra_focus or failed_transport or gated):
+                        routine_receipt = (profile.host, recent_run, installed)
                 except Exception as exc:
                     record_suppressed_exception("device_monitor.publish_recent", exc)
                     self.captures.cancel_run(recent_run)
@@ -2849,11 +2852,14 @@ class DeviceMonitor:
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
+                    receipt_kw = ({"routine_receipt": routine_receipt}
+                                  if getattr(self.diagnostics, "_receives_routine_receipts", False) is True else {})
                     lost, last_reply = self.diagnostics.accept(
                         profile.id, session, diagnostic_readings, at, attempted, sources, self.captures,
                         identity_epoch, started=now, stopped=stopped,
                         supplemental=wireless and not (once or extra_focus or failed_transport or gated),
-                        schedule=command_schedule, attempts=dict(history.attempts), visible_outcomes=visible_outcomes)
+                        schedule=command_schedule, attempts=dict(history.attempts), visible_outcomes=visible_outcomes,
+                        **receipt_kw)
                     if last_reply is not None:
                         quiet_from = max(quiet_from, last_reply)
                     evidence=getattr(self.diagnostics,"desktop_observed_version",None)
