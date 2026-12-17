@@ -9,6 +9,7 @@ import shutil
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from hashlib import sha256
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from threading import Lock, RLock
@@ -188,6 +189,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS latest(radio_id TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending(radio_id TEXT,observed_at INTEGER,payload TEXT NOT NULL,
                     day TEXT NOT NULL,PRIMARY KEY(radio_id,observed_at));
+                CREATE TABLE IF NOT EXISTS radio_client_provenance_v1(
+                    radio_id TEXT NOT NULL, observed_at INTEGER NOT NULL,
+                    payload_hash TEXT NOT NULL, PRIMARY KEY(radio_id,observed_at));
                 CREATE TABLE IF NOT EXISTS aggregate_manifest(day TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,
                     completed_revision INTEGER,raw_count INTEGER,retired INTEGER NOT NULL DEFAULT 0);
                 """)
@@ -505,7 +509,11 @@ class Store:
         if row.source!="aos8-cli-unvalidated":
             raise ValueError("diagnostic Radio provenance required")
         day=day_for(row.observed_at)
-        return (row.radio_id,row.observed_at,json.dumps(asdict(row),ensure_ascii=False,allow_nan=False,sort_keys=True),day)
+        payload = asdict(row)
+        # v1 Radio payload is consumed by older AWQM readers. This optional
+        # negative hint belongs to the separately versioned core sidecar.
+        payload.pop("client_count_basis", None)
+        return (row.radio_id,row.observed_at,json.dumps(payload,ensure_ascii=False,allow_nan=False,sort_keys=True),day)
 
     @staticmethod
     def _same(a,b):
@@ -560,14 +568,17 @@ class Store:
                 self._observation_disk_level, usage.free, usage.total)
             return self._observation_disk_level != "critical"
 
-    def _save_observations(self,rows,max_items,*,on_commit=None):
+    def _save_observations(self,rows,max_items,*,on_commit=None,on_committed_payload=None):
         items={}
+        active_fallback={}
         for row in rows:
             x=self._encode(row)
             key=x[:2]
-            if key in items and not self._same(items[key][2],x[2]):
+            fallback = row.client_count_basis == "active_fallback"
+            if key in items and (not self._same(items[key][2],x[2]) or active_fallback[key] != fallback):
                 raise ValueError("conflicting batch sample")
             items[key]=x
+            active_fallback[key]=fallback
             if len(items)>max_items:raise ValueError(f"maximum batch size {max_items}")
         if not items:return 0
         with self.lock, self._connection_scope():
@@ -596,6 +607,9 @@ class Store:
                 if staged and pending+len(staged)>self.pending_limit:
                     raise RuntimeError("durable queue limit reached")
                 c.executemany("INSERT INTO pending VALUES(?,?,?,?)",staged)
+                c.executemany("""INSERT OR REPLACE INTO radio_client_provenance_v1 VALUES(?,?,?)""",
+                              ((rid, t, sha256(p.encode("utf-8")).hexdigest()) for rid,t,p,_ in staged
+                               if active_fallback[(rid,t)]))
                 # Invalidate only newly staged days BEFORE any raw write.
                 for day in {x[3] for x in staged}:
                     c.execute("""INSERT INTO aggregate_manifest(day,revision) VALUES(?,1)
@@ -603,6 +617,8 @@ class Store:
             advanced = self.recover()
             if on_commit is not None:
                 on_commit((rid,stamp) for rid,stamp,_,_ in staged)
+            if on_committed_payload is not None:
+                on_committed_payload(iter(staged))
             return advanced
 
     def recover(self):
@@ -643,6 +659,14 @@ class Store:
                               (rid,t,p,json.dumps(asdict(state))))
                             advanced+=1
                         c.execute("DELETE FROM pending WHERE radio_id=? AND observed_at=?",(rid,t))
+                    # Keep only receipts still anchored to pending or current
+                    # rows. An older writer may have advanced latest without
+                    # knowing this optional table exists.
+                    c.execute("""DELETE FROM radio_client_provenance_v1 AS hint
+                        WHERE NOT EXISTS (SELECT 1 FROM latest
+                            WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)
+                        AND NOT EXISTS (SELECT 1 FROM pending
+                            WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)""")
                     stamp=max(t for _,t,_,_ in items)
                     c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
                         ON CONFLICT(key) DO UPDATE SET value=excluded.value
@@ -677,18 +701,33 @@ class Store:
         with self.lock,self._read_db(self.root/"core.db") as c:
             return c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
 
-    def snapshot(self):
+    def snapshot(self, *, radio_hashes_for=None):
         with self.lock,self._read_db(self.root/"core.db") as c:
-            data=c.execute("SELECT payload,state FROM latest ORDER BY radio_id").fetchall()
+            if radio_hashes_for:
+                c.execute("BEGIN")
+            data=c.execute("""SELECT l.payload,l.state,h.payload_hash FROM latest AS l
+                LEFT JOIN radio_client_provenance_v1 AS h
+                ON h.radio_id=l.radio_id AND h.observed_at=l.observed_at
+                ORDER BY l.radio_id""").fetchall()
             pending=c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
         rows=[]
-        for p,s in data:
+        radio_hashes = {}
+        for p,s,hint in data:
             row=Radio(**json.loads(p))
             if row.source=="aos8-cli-unvalidated":
-                rows.append({**asdict(row),"score":None,**json.loads(s)})
+                if radio_hashes_for and row.radio_id in radio_hashes_for:
+                    radio_hashes[row.radio_id] = sha256(p.encode("utf-8")).digest()
+                basis = None if hint is None else (
+                    "active_fallback" if hint == sha256(p.encode("utf-8")).hexdigest() else
+                    "provenance_unavailable"
+                )
+                rows.append({**asdict(row),"score":None,**json.loads(s),"client_count_basis":basis})
         # Diagnostic incident events are recorded by QualityLedger. Legacy
         # fixture transition tables have no diagnostic provenance.
-        return {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}
+        snapshot = {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}
+        if radio_hashes_for:
+            snapshot["radio_hashes"] = radio_hashes
+        return snapshot
 
     @contextmanager
     def _aggregate_slot(self, cancel):
@@ -896,6 +935,46 @@ class Store:
                     if row.get("controller") == controller:
                         rows.append(row)
         return rows, False
+
+    def offline_raw_radio_rows(self, radio_ids, start, end, *, limit=2500):
+        """Read an explicit bounded raw cohort; never borrow aggregate or pending values."""
+        if (not isinstance(radio_ids, tuple) or not 1 <= len(radio_ids) <= 20 or
+                any(type(value) is not str or not 1 <= len(value) <= 192 for value in radio_ids) or
+                len(set(radio_ids)) != len(radio_ids) or type(start) is not int or type(end) is not int or
+                not 0 <= start < end or end-start > 7*86400 or type(limit) is not int or not 1 <= limit <= 2500):
+            raise ValueError("Invalid offline observation range")
+        marks = ",".join("?" for _ in radio_ids)
+        predicate = f"radio_id IN ({marks}) AND observed_at>=? AND observed_at<?"
+        parameters = (*radio_ids, start, end)
+        start_day = day_start(day_for(start))
+        output=[]
+        # Serialize only the brief read snapshot against this Store's writer.
+        with self.lock:
+            core = self._rf_reference_path("core.db")
+            with closing(self._open_conn(core, read_only=True, read_timeout_ms=150)) as reader:
+                if reader.execute("SELECT 1 FROM pending WHERE "+predicate+" LIMIT 1", parameters).fetchone():
+                    raise RuntimeError("offline_raw_pending")
+            for t in range(start_day, end, 86400):
+                path = self._rf_reference_path(f"radio_{day_for(t)}.db")
+                if not path.is_file():
+                    continue
+                with closing(self._open_conn(path, read_only=True, read_timeout_ms=150)) as reader:
+                    for rid, stamp, payload in reader.execute(
+                            "SELECT radio_id,observed_at,CASE WHEN length(CAST(payload AS BLOB))<=16384 "
+                            "THEN payload END FROM radio_raw WHERE "+predicate
+                            +" ORDER BY observed_at,radio_id LIMIT ?", (*parameters, limit+1-len(output))):
+                        if len(output) >= limit:
+                            raise ValueError("Narrow the offline observation selection")
+                        row = json.loads(payload) if payload is not None else None
+                        if (type(row) is not dict or row.get("radio_id") != rid or
+                                type(row.get("observed_at")) is not int or row["observed_at"] != stamp):
+                            raise ValueError("Invalid stored offline observation")
+                        output.append(row)
+            # A separate Desktop writer has a different process/Store lock.
+            with closing(self._open_conn(core, read_only=True, read_timeout_ms=150)) as reader:
+                if reader.execute("SELECT 1 FROM pending WHERE "+predicate+" LIMIT 1", parameters).fetchone():
+                    raise RuntimeError("offline_raw_pending")
+        return output
 
     def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller="",windows=None):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:

@@ -1,19 +1,24 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
 from tools.ui3_routes import open_ap_mode
 from base64 import urlsafe_b64encode
+import csv
 import json
+import os
 import re
 import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.diagnostic_view import DiagnosticView
+from awqm.hang_investigation import HangInvestigationManager
+from awqm.observations_view import ap_detail
 from awqm.model import Radio
 from awqm.radio_observation_status import RADIO_COMMAND
 from awqm.storage import Store
@@ -57,6 +62,13 @@ def check(page, *, service=False):
     expect(pager).to_contain_text("1 / 25 · 624건")
     assert calls and all(p["size"] == ["25"] for p in calls), calls
     calls.clear()
+    for size,pages in ((100,7),(200,4)):
+        calls.clear()
+        page.locator("#obs-ap-page-size").select_option(str(size))
+        expect(rows).to_have_count(size)
+        expect(pager).to_contain_text(f"1 / {pages} · 624건")
+        assert calls and calls[-1]["size"] == [str(size)], calls
+    calls.clear()
     page.locator("#obs-ap-page-size").select_option("50")
     expect(rows).to_have_count(50)
     expect(pager).to_contain_text("1 / 13 · 624건")
@@ -73,18 +85,34 @@ def check(page, *, service=False):
     page.locator("#obs-radio-filter-details summary").click()
     sort = page.locator("#obs-hub-radio-sort")
     sort_button = rows.locator("xpath=ancestor::table").first.locator(
-        "thead button[data-focus-key=observation-sort-obs-ap-clients]")
+        "thead button[data-focus-key=observation-sort-obs-ap-total_clients]")
     heading = sort_button.locator("xpath=..")
     sort_button.focus()
     sort_button.press("Enter")
     expect(heading).to_have_attribute("aria-sort", "descending")
     expect(sort_button).to_be_focused()
-    expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0624")
-    assert calls[-1]["page"]==["1"] and calls[-1]["sort"]==["clients"]
+    expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0623")
+    expect(rows.first).to_contain_text("37대 · Radio 합산")
+    expect(rows.nth(1)).to_contain_text("35대 · Radio 합산")
+    assert calls[-1]["page"]==["1"] and calls[-1]["sort"]==["total_clients"]
+    for selected in (rows.first, rows.nth(1)):
+        selected.locator("[data-ap-statistics-checkbox]").check()
+    with page.expect_download(timeout=6000) as exported:
+        page.get_by_role("button",name="선택 AP CSV 다운로드",exact=True).click()
+    with exported.value.path().open(encoding="utf-8-sig", newline="") as stream:
+        downloaded = {item["AP명"]:item for item in csv.DictReader(stream)}
+    assert set(downloaded)=={"SITE-AP-0623","SITE-AP-0624"}, downloaded
+    for name,total,maximum in (("SITE-AP-0623","37","34"),("SITE-AP-0624","35","35")):
+        item = downloaded[name]
+        assert (item["AP 전체 연결 단말"],item["Radio 최대 연결 단말 (참고)"],item["AP 합계 근거"])==(
+            total,maximum,"Radio 합산"), item
+        assert item["AP 합계 관측 시각 (KST)"].endswith("+09:00")
+    for selected in (rows.first, rows.nth(1)):
+        selected.locator("[data-ap-statistics-checkbox]").uncheck()
     sort_button.press("Space")
     expect(heading).to_have_attribute("aria-sort", "ascending")
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0020")
-    assert calls[-1]["sort"]==["clients_asc"]
+    assert calls[-1]["sort"]==["total_clients_asc"]
     sort_button.press("Enter")
     expect(sort).to_have_value("severity")
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0001")
@@ -99,7 +127,7 @@ def check(page, *, service=False):
     if not sort.is_visible():
         page.locator("#obs-radio-filter-details summary").click()
     expect(sort).to_have_value("severity")
-    expect(sort.locator("option[value=recent_change]")).to_have_count(0)
+    expect(sort.locator("option[value=recent_change], option[value=total_clients]")).to_have_count(0)
     radio_table = body.locator('table[data-column-schema="obs-radios"]')
     radio_head = radio_table.locator("thead button[data-focus-key=observation-sort-obs-radios-clients]")
     radio_head.click()
@@ -158,7 +186,285 @@ def check(page, *, service=False):
             "publication_burst_requests":1 if service else None}
 
 
+def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=False):
+    """Real routed page with a deterministically delivered synthetic next publication."""
+    page.set_default_timeout(7500)
+    page.locator("#nav [data-view=observations]").click()
+    open_ap_mode(page, "ap")
+    table = page.locator('table[data-column-schema="obs-ap"]')
+    rows = table.locator("tbody tr")
+    page.locator("#obs-ap-page-size").select_option(str(size))
+    expect(rows).to_have_count(size)
+    if edit_columns:
+        editor = page.locator('.column-settings[data-schema="obs-ap"]')
+        dialog = page.locator("dialog.column-editor")
+        editor.click()
+        dialog.get_by_role("checkbox",name="간섭률 (%)",exact=True).press("Space")
+        dialog.get_by_role("button",name="적용",exact=True).click()
+        expect(table.get_by_role("columnheader",name="간섭률 (%)")).to_have_count(0)
+        editor.click()
+        dialog.get_by_role("checkbox",name="간섭률 (%)",exact=True).press("Space")
+        dialog.get_by_role("button",name="간섭률 (%) 위로",exact=True).press("Enter")
+        dialog.get_by_role("button",name="적용",exact=True).click()
+        columns = table.locator("thead th:visible").all_text_contents()
+        assert columns.index("간섭률 (%)") < columns.index("채널 사용률 (%)"), columns
+    columns = table.locator("thead th:visible").all_text_contents()
+    page.evaluate('document.documentElement.dataset.fontScale="lg"')
+    target = rows.nth(15)
+    first = target if grow_selected else rows.nth(3)
+    selected = target.locator("[data-ap-statistics-checkbox]")
+    selected.check()
+    selected.focus()
+    grow_id = first.locator("[data-physical-ap]").get_attribute("data-physical-ap")
+    anchor_id = target.locator("[data-physical-ap]").get_attribute("data-physical-ap")
+    wrap = table.locator("xpath=..")
+    wrap.evaluate("""(wrap,id) => {
+      // Disable incidental browser anchoring: product behavior must be explicit.
+      wrap.style.overflowAnchor="none";
+      const row=[...wrap.querySelectorAll("tbody tr")].find(r=>r.querySelector("[data-physical-ap]")?.dataset.physicalAp===id);
+      wrap.scrollTop+=row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-135;
+    }""", anchor_id)
+    def status():
+        return wrap.evaluate("""(wrap,id) => {
+          const node=[...wrap.querySelectorAll("tbody tr")].find(r=>r.querySelector("[data-physical-ap]")?.dataset.physicalAp===id);
+          const check=node?.querySelector("[data-ap-statistics-checkbox]");
+          const box=wrap.getBoundingClientRect(), row=node?.getBoundingClientRect();
+          return {relative:row?row.top-box.top:null, bottom:row?row.bottom-box.top:null,
+                  height:box.height, checked:check?.checked??false, focused:document.activeElement===check,
+                  fallback:document.activeElement?.id, scroll:wrap.scrollTop};
+        }""", anchor_id)
+    before = status()
+    assert before["checked"] and before["focused"] and before["scroll"] > 0, before
+    mode = "grow"
+    def intercept(route):
+        response = route.fetch()
+        body = response.json()
+        if not body.get("rows"):
+            route.fulfill(response=response)
+            return
+        if mode == "drop":
+            body["rows"] = [r for r in body["rows"] if r["id"] != anchor_id]
+        else:
+            item = next(r for r in body["rows"] if r["id"] == grow_id)
+            entries = item["operator_reading"]["band_readings"]
+            seed = entries[0]
+            for suffix,band,channel,utilization,interference in (("a","2.4GHz",6,81,7),("b","6GHz",5,16,32)):
+                entries.append(dict(seed,id=suffix*32,band=band,channel=channel,label=f"{band} · ch{channel}",
+                                    utilization=utilization,interference=interference))
+        route.fulfill(response=response,json=body)
+    pattern = re.compile(r"/api/observations/aps\?")
+    page.route(pattern,intercept)
+    page.evaluate("() => schedulePublicationRefresh()")
+    expect(first.locator("td .ap-radio-stack").first.locator("[data-ap-radio-line]")).to_have_count(3)
+    page.evaluate("() => new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))")
+    after = status()
+    assert table.locator("thead th:visible").all_text_contents() == columns
+    for radio_id, texts in (("a"*32, ["2.4GHz · ch6", "81%", "7%"]), ("b"*32, ["6GHz · ch5", "16%", "32%"])):
+        assert first.evaluate("""(row,id) => {
+          const lines=[...row.querySelectorAll("[data-ap-radio-line]")].filter(line=>line.dataset.apRadioLine===id);
+          return lines.length===3 && new Set(lines.map(line=>line.getBoundingClientRect().top)).size===1;
+        }""",radio_id)
+        contents = first.locator(f'[data-ap-radio-line="{radio_id}"] .ap-radio-line-content').all_text_contents()
+        assert sorted(contents) == sorted(texts), (size, radio_id, contents)
+    assert after["checked"] and after["focused"], after
+    assert abs(after["relative"]-before["relative"])<=3 and after["bottom"] <= after["height"], (before,after)
+    mode = "drop"
+    page.evaluate("() => schedulePublicationRefresh()")
+    expect(table.locator(f'[data-physical-ap="{anchor_id}"]')).to_have_count(0)
+    dropped = status()
+    assert dropped["fallback"] == "obs-hub-query" and not dropped["checked"], dropped
+    expect(table.locator("input[type=checkbox]:checked")).to_have_count(0)
+    page.unroute(pattern, intercept)
+    return {"page_size":size, "expanded":"selected" if grow_selected else "above",
+            "radio_lines":3, "anchor_delta_px":round(after["relative"]-before["relative"],1),
+            "dropped_focus":dropped["fallback"]}
+
+def check_ap_detail_tabs(page):
+    page.set_default_timeout(6000)
+    page.locator("#nav [data-view=observations]").click()
+    open_ap_mode(page,"ap")
+    rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
+    expect(rows).to_have_count(25)
+    target=rows.nth(2).locator("[data-physical-ap]")
+    opened_id=target.get_attribute("data-physical-ap")
+    target.click()
+    drawer=page.locator("#detailBody")
+    tabs=drawer.get_by_role("tablist",name="AP 상세")
+    items=tabs.get_by_role("tab")
+    expect(items).to_have_text(["현재 상태","단말·SSID","이력·조치"])
+    current, clients, history=[items.nth(i) for i in range(3)]
+    expect(current).to_have_attribute("aria-selected","true")
+    current.focus()
+    current.press("ArrowRight")
+    expect(clients).to_be_focused()
+    expect(current).to_have_attribute("aria-selected","true")
+    expect(clients).to_have_attribute("aria-selected","false")
+    clients.press("Enter")
+    expect(clients).to_have_attribute("aria-selected","true")
+    expect(drawer.get_by_role("tabpanel",name="단말·SSID")).to_be_visible()
+    clients.press("End")
+    expect(history).to_be_focused()
+    expect(clients).to_have_attribute("aria-selected","true")
+    history.press("Space")
+    expect(history).to_have_attribute("aria-selected","true")
+    expect(drawer.get_by_role("tabpanel",name="이력·조치")).to_be_visible()
+    drawer.locator("#v15-manual-ap-reboot-panel > summary").click()
+    expect(drawer.get_by_role("button",name="단일 AP 수동 재부팅 요청 (최종 확인 필요)")).to_be_disabled()
+    page.locator("#close").click()
+    expect(page.locator(f'[data-physical-ap="{opened_id}"]')).to_be_focused()
+    return {"AP_detail_tabs":3,"activation":"manual","reboot_enabled":False,"focus_restored":True}
+
+def check_ap_detail_scope(page):
+    page.set_default_timeout(6500)
+    page.locator("#nav [data-view=observations]").click()
+    open_ap_mode(page,"ap")
+    expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(25)
+    a,b="a"*32,"b"*32
+    first=[]
+    recorded=[]
+    canary="합성 메모 내보내기 금지 팔일"
+    page.on("request", lambda req: recorded.append((req.url,req.post_data or "")))
+    now=int(time.time())
+    def route_detail(route):
+        token=parse_qs(urlsplit(route.request.url).query)["id"][0]
+        payload={"id":token,"identity_verified":True,"available":True,"paused":False,"ap_name":"같은 이름 시험 AP",
+                 "controller":"WLC-A" if token==a else "WLC-B","inventory":{},"radios":[],
+                 "anchor_radio_id":"1"*32 if token==a else "2"*32,
+                 "operator_note_id":"c"*32 if token==a else "d"*32,"maintenance_id":"e"*32 if token==a else "f"*32,
+                 "clients":{"attested_detail":{"enabled":True,"refresh_after":100,"rows":[
+                     {"id":f"{n:032x}","band":"5GHz","observed_at":now} for n in range(100)] if token==b else []}},
+                 "operator_reading":{"total_clients":101 if token==b else 11,"client_total":{"state":"confirmed"}}}
+        if token==a and not first:
+            first.append((route,payload))
+            return
+        route.fulfill(status=200,json=payload)
+    page.route(re.compile(r"/api/observations/ap\?"),route_detail)
+    with page.expect_request(lambda request: "/api/observations/ap?" in request.url and a in request.url):
+        page.evaluate("key=>void openApDetail(key)",a)
+    page.evaluate("key=>void openApDetail(key)",b)
+    drawer=page.locator("#detailBody")
+    expect(drawer.locator(".ap-detail-heading")).to_contain_text("WLC-B")
+    assert len(first)==1, first
+    try:  # Some Chromium versions cancel interception when the old fetch is aborted.
+        first[0][0].fulfill(status=200,json=first[0][1])
+    except Exception as exc:
+        if "closed" not in str(exc).lower() and "invalid" not in str(exc).lower() and "not found" not in str(exc).lower():
+            raise
+    expect(drawer.locator(".ap-detail-heading")).not_to_contain_text("WLC-A")
+    current=drawer.get_by_role("tab",name="현재 상태")
+    current.focus()
+    current.press("ArrowRight")
+    expect(current).to_have_attribute("aria-selected","true")
+    clients=drawer.get_by_role("tab",name="단말·SSID")
+    clients.press("Enter")
+    client_panel=drawer.get_by_role("tabpanel",name="단말·SSID")
+    expect(client_panel).to_contain_text("AP 전체 연결 단말: 101대")
+    expect(client_panel).to_contain_text("표시 100건 · AP 전체 단말 수 아님")
+    note=drawer.get_by_role("textbox",name="현장 메모")
+    note.fill(canary)
+    note.press("Enter")
+    expect(drawer.locator(".operator-ap-note-editor [role=status]")).to_have_text("이 브라우저에 저장했어요.")
+    page.locator("#close").click()
+    page.evaluate("key=>void openApDetail(key)",b)
+    expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(canary)
+    draft_text=canary+" 미저장"
+    drawer.get_by_role("textbox",name="현장 메모").fill(draft_text)
+    page.locator("#close").click()
+    page.evaluate("key=>void openApDetail(key)",a)
+    expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value("")
+    page.evaluate("key=>void openApDetail(key)",b)
+    expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(draft_text)
+    assert not page.evaluate("text=>Object.values(localStorage).some(v=>v.includes(text))",draft_text)
+    drawer.locator(".operator-ap-note-editor").get_by_role("button",name="미저장 입력 취소").click()
+    expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(canary)
+    formal=[]
+    def incident_page(route):
+        params=parse_qs(urlsplit(route.request.url).query)
+        assert params["physical_ap_id"]==[b] and params["anchor"]==["2"*32] and params["owner_wlc_id"]==["WLC-B"]
+        n=int(params["offset"][0])
+        formal.append(n)
+        if len(formal)==1:
+            route.fulfill(status=409,json={"error":"hang_ap_scope_unverified"})
+        else:
+            route.fulfill(json={"source":"physical_ap_incidents","offset":n,"has_next":n==0,
+                "rows":[{"incident_id":"FORMAL-"+str(n+1),"channel":"voc","symptom_type":"join_fail",
+                         "state":"OPEN_MANUAL","recorded_at":now}]})
+    page.route(re.compile(r"/api/v15/hang/incidents\?"),incident_page)
+    page.route(re.compile(r"/api/hang/ap\?"),lambda r:r.fulfill(json={"rows":[],"observation_quality":"OBSERVED","offset":0,"has_next":False}))
+    history=drawer.get_by_role("tab",name="이력·조치")
+    current.focus()
+    current.press("End")
+    expect(history).to_be_focused()
+    assert not formal
+    history.press("Enter")
+    expect(drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)).to_be_visible()
+    assert not formal
+    drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True).click()
+    expect(drawer.get_by_text("일부 이력 조회 실패",exact=False)).to_be_visible()
+    expect(drawer.get_by_text("저장된 AP 행 사건이 없습니다.",exact=True)).to_be_visible()
+    drawer.get_by_role("button",name="신고·조사 이력 다시 조회").click()
+    expect(drawer.get_by_text("FORMAL-1",exact=True)).to_be_visible()
+    drawer.get_by_role("button",name="신고·조사 다음").click()
+    expect(drawer.get_by_text("FORMAL-9",exact=True)).to_be_visible()
+    assert formal==[0,0,8],formal
+    assert all(canary not in (url+body) for url,body in recorded)
+    assert all(not any(bit in url for bit in ("/api/v15/control/", "/api/v15/hang/manual-report", "/api/ap-detail-evidence/designate"))
+               for url,_ in recorded)
+    return {"late_AP_A_rejected":True,"same_AP_name":True,"AP_B_total":101,"visible_client_rows":100,"notes_local":True}
+
+def check_real_history(page,view,manager,*,desktop=False):
+    page.set_default_timeout(6500)
+    page.locator("#nav [data-view=observations]").click()
+    open_ap_mode(page,"ap")
+    target=page.locator('table[data-column-schema="obs-ap"] tbody tr').first.locator("[data-physical-ap]")
+    token=target.get_attribute("data-physical-ap")
+    observed=ap_detail(view,token,source="desktop" if desktop else "service",role="operator")
+    incident=manager.register_manual_report(physical_ap_id=token,ap_name=observed["ap_name"],
+        owner_wlc_id=observed["controller"],note="fixture rendered private note")
+    reads=[]
+    def inspect(req):
+        source=req.url
+        if desktop and req.url.endswith("/api/desktop/analysis") and req.method=="POST":
+            source=req.post_data_json.get("source","")
+        if any(word in source for word in ("/api/v15/hang/incidents","/api/hang/ap","/api/ap-detail-evidence")):
+            reads.append(source)
+    page.on("request",inspect)
+    target.click()
+    drawer=page.locator("#detailBody")
+    current=drawer.get_by_role("tab",name="현재 상태")
+    expect(current).to_have_attribute("aria-selected","true")
+    if desktop:
+        loc=drawer.get_by_label("설치 위치",exact=True)
+        expect(loc).to_be_enabled()
+        loc.fill("합성 미저장 설치 위치")
+        page.locator("#close").click()
+        target.click()
+        expect(drawer.get_by_label("설치 위치",exact=True)).to_have_value("합성 미저장 설치 위치")
+        loc.locator("xpath=ancestor::form").get_by_role("button",name="미저장 입력 취소").click()
+        expect(loc).to_have_value("")
+        expect(drawer.locator("#ap-traffic-evidence")).not_to_be_attached()
+    current.focus()
+    current.press("End")
+    history=drawer.get_by_role("tab",name="이력·조치")
+    expect(history).to_be_focused()
+    assert not reads
+    history.press("Enter")
+    if desktop:
+        expect(drawer.locator("#ap-traffic-evidence")).to_be_visible()
+    summary=drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)
+    expect(summary).to_be_visible()
+    assert not any("/api/v15/hang/incidents" in path for path in reads)
+    with page.expect_response(lambda response: any(path in response.url for path in ["api/v15/hang/incidents","api/desktop/analysis"])
+                              and "/api/v15/hang/incidents" in (response.request.post_data or response.request.url)):
+        summary.click()
+    expect(drawer.get_by_text(incident["incident_id"],exact=True)).to_be_visible()
+    expect(drawer.get_by_text("fixture rendered private note",exact=True)).not_to_be_attached()
+    assert all("/designate" not in source for source in reads)
+    return {"actual_scoped_history":True,"private_metadata_omitted":True,"desktop":desktop}
+
+
 def main():
+    executable = os.environ.get("AWQM_TEST_CHROMIUM")
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
         now = int(time.time())
@@ -169,13 +475,18 @@ def main():
             records.append(Radio(ap+":0",ap,f"SITE-AP-{n:04d}",
                                  "WLC-1" if n<=COUNT//2 else "WLC-2","5GHz",36,now,
                                  35,5,-96,35 if n==COUNT else n%20,source="aos8-cli-unvalidated"))
+        # The AP with the largest total (3 + 34) differs from the
+        # AP with the largest single-Radio count (35).
+        two_radios=records[-2]
+        records.append(replace(two_radios, radio_id=two_radios.radio_id.removesuffix(":0")+":1",
+                               band="2.4GHz", channel=6, clients=34))
         view=DiagnosticView(store,lambda:stamp)
         for stamp, previous in ((now-60, None), (now, now-60)):
             sample = [replace(row, observed_at=stamp, clients=row.clients + int(
                 previous is None and n == COUNT)) for n, row in enumerate(records, 1)]
             store.save_batch(sample)
-            payload = {slot: {"strict_fresh": True, "identified_count": COUNT//2,
-                              "unidentified_count": 0, "raw_service_count": COUNT//2,
+            payload = {slot: {"strict_fresh": True, "identified_count": COUNT//2 + int(slot == "WLC-2"),
+                              "unidentified_count": 0, "raw_service_count": COUNT//2 + int(slot == "WLC-2"),
                               "db_status": "committed", "last_db_commit_at": stamp,
                               "pipeline": {"connected": True, "generation": 1,
                                            "radio_worker_instance": "fixture",
@@ -187,16 +498,34 @@ def main():
             view.publish({"radio_observation":{"controllers":payload}},
                          [(r.radio_id,stamp) for r in sample])
         with server(root/"desktop") as (url, token, devices), patch.object(devices.operations.diagnostics,"view",return_value=view):
-            with pw.chromium.launch() as browser:
+            with pw.chromium.launch(executable_path=executable) as browser:
                 page=browser.new_page(viewport={"width":390,"height":840})
                 page.goto(url+"#settings="+token)
                 print(json.dumps(dict(check(page),surface="Desktop 390px",chromium=browser.version)),flush=True)
+                desk=browser.new_page(viewport={"width":1200,"height":850})
+                desk.goto(url+"#settings="+token)
+                print(json.dumps(check_real_history(desk,view,devices.operations.v15.hang_investigations,desktop=True)),flush=True)
                 assert not devices.monitor.requests
-        with service_fixture(root/"service",view) as (url,cert),                 pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
+        targets=[SimpleNamespace(id=f"WLC-{i}",ip=f"192.0.2.{i}") for i in (1,2)]
+        with service_fixture(root/"service",view,service_targets=targets) as (url,cert),                 pw.chromium.launch(executable_path=executable,args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
             page=browser.new_page(viewport={"width":1200,"height":850})
             page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
             login(page,url,"operator")
             print(json.dumps(dict(check(page, service=True),surface="Authenticated Service",chromium=browser.version)),flush=True)
+            anchor_page=browser.new_page(viewport={"width":1200,"height":850},ignore_https_errors=True)
+            anchor_page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
+            login(anchor_page,url,"operator")
+            for size in (25, 50, 100, 200):
+                if size != 25:
+                    anchor_page.reload()
+                print(json.dumps(check_passive_anchor(anchor_page, size=size, grow_selected=size != 25,
+                                                      edit_columns=size == 25)),flush=True)
+            detail_page=browser.new_page(viewport={"width":1200,"height":850},ignore_https_errors=True)
+            detail_page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
+            login(detail_page,url,"operator")
+            print(json.dumps(check_ap_detail_tabs(detail_page)),flush=True)
+            print(json.dumps(check_ap_detail_scope(detail_page)),flush=True)
+            print(json.dumps(check_real_history(page,view,HangInvestigationManager(root))),flush=True)
 
 
 if __name__=="__main__":

@@ -139,6 +139,13 @@ load("function diagnosticsInteracting(", "\nfunction setWsStatus(");
     document.activeElement=outside;
     page.automaticRefresh(true);
     assert.strictEqual(requests.length,1,"refresh must resume after editing");
+  }else if(scenario==="offline-modal"){
+    document.body={dataset:{offlineAnalysis:"true"}};
+    page.automaticRefresh(true);
+    assert.strictEqual(requests.length,0,"an offline modal must suppress diagnostics refresh");
+    delete document.body.dataset.offlineAnalysis;
+    page.automaticRefresh(true);
+    assert.strictEqual(requests.length,1,"diagnostics refresh must resume after closing the modal");
   }else if(scenario==="in-flight"){
     await seed();
     const previous=out.children;
@@ -179,6 +186,9 @@ class DiagnosticsRefreshTests(unittest.TestCase):
 
     def test_open_details_and_focused_input_suppress_auto_refresh(self):
         self.run_scenario("editing")
+
+    def test_offline_modal_suppresses_refresh_until_closed(self):
+        self.run_scenario("offline-modal")
 
     def test_newly_opened_details_survive_inflight_response(self):
         self.run_scenario("in-flight")

@@ -321,3 +321,19 @@ body:has(#settings-draft-actions:not([hidden])) main {padding-bottom:9rem}
 @media(prefers-reduced-motion:reduce) {
   .device-refresh-pending::before { animation:none; }
 }
+
+:is(#offline-analysis, #offline-create) {
+  width: min(64rem, 90vw);
+  max-height: 88vh;
+  color: var(--text, CanvasText);
+  background: var(--panel, Canvas);
+  border: 1px solid currentColor;
+  border-radius: .6rem;
+  padding: 1.2rem;
+}
+:is(#offline-analysis, #offline-create)::backdrop { background: rgb(0 0 0 / 70%); }
+:is(#offline-analysis, #offline-create) label { display: block; margin-block: .65rem; }
+#offline-analysis section div { overflow-x: auto; }
+#offline-analysis th { white-space: nowrap; }
+
+.offline-comparison-chart { display: block; width: 100%; max-width: 32rem; height: auto; }

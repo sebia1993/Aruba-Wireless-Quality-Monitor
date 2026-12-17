@@ -213,14 +213,21 @@ def verify_private_scope(page, service):
         const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
         return !b.has("wlc") && b.get("primary") && b.get("primary")!=="0".repeat(32);
     }""")
-    page.evaluate("""()=>{
-        const p=new URLSearchParams(location.hash.slice(1));
+    target=page.evaluate("""()=>{
+        const target=new URL(location.href);
+        const p=new URLSearchParams(target.hash.slice(1));
         const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
         b.set("primary","f".repeat(32));
         if(p.has("bm"))p.set("bm",b.toString());
-        history.replaceState(history.state,"","#"+p.toString());
+        target.hash=p.toString();
+        return target.href;
     }""")
-    page.reload()
+    # Keep the exact invalid input outside the live document. Its asynchronous
+    # bookmark writer could otherwise restore a valid hash before reload.
+    # Hard-navigate within the same tab and authenticated context.
+    page.goto("about:blank")
+    page.goto(target)
+    expect(page).to_have_url(target)
     expect(page.locator("#bookmark-scope-check")).to_contain_text("저장된 조회 범위를 복원할 수 없습니다")
     expect(rows).to_have_count(0)
     page.locator("#bookmark-scope-check button").click()

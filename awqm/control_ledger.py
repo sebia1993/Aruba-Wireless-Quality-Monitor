@@ -112,6 +112,27 @@ def cross_session_mutex(root: Path, *, timeout: float = 5.0):
                 os.close(fd)
 
 
+@contextmanager
+def settings_restore_guard(root: Path):
+    """Hold the existing control mutex without changing ledger state or approvals."""
+    with cross_session_mutex(root):
+        path = safe_path(root, LEDGER_DB)
+        if path.exists():
+            for suffix in ("-wal", "-shm", "-journal"):
+                safe_path(root, LEDGER_DB + suffix)
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+                if (db.execute("SELECT 1 FROM control_locks LIMIT 1").fetchone()
+                        or db.execute(
+                            "SELECT 1 FROM control_actions WHERE state IN "
+                            "('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') LIMIT 1"
+                        ).fetchone()
+                        or db.execute(
+                            "SELECT 1 FROM control_meta WHERE key='restore_pending' AND value='1'"
+                        ).fetchone()):
+                    raise ControlRestoreBlocked("settings_restore_control_busy")
+        yield
+
+
 def _acquire_win32_global_mutex(name: str, *, timeout: float):
     import ctypes
     from ctypes import wintypes

@@ -48,7 +48,7 @@ def sample_view(root):
 
 @contextmanager
 def service_fixture(root, view, *, interests=None, service_targets=None, workers=None,
-                    wlc_site_names=None, wlc_site_error=False, wlc_note_proofs=None,
+                    wlc_site_names=None, wlc_site_error=False, wlc_note_proofs=None, maintenance_status=None,
                     command_timeline=None, ap_intermittent_events=None):
     root.mkdir()
     audit = AuditLog(root / "audit.db")
@@ -61,6 +61,7 @@ def service_fixture(root, view, *, interests=None, service_targets=None, workers
                                             service_targets=service_targets, workers=workers,
                                             wlc_site_names=wlc_site_names, wlc_site_error=wlc_site_error,
                                             wlc_note_proofs=wlc_note_proofs, command_timeline=command_timeline,
+                                            maintenance_status=maintenance_status,
                                             ap_intermittent_events=ap_intermittent_events), tls_context(cert, key))
     cfg.authority = "127.0.0.1:" + str(http.server_port)
     thread = Thread(target=http.serve_forever, daemon=True)

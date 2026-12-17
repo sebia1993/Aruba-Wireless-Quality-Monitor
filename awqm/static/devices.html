@@ -34,6 +34,14 @@
     <label for="hosts">관리 IP를 한 줄에 하나씩 입력하세요.</label>
     <textarea id="hosts" placeholder="예: 192.0.2.10" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
   </fieldset>
+  <fieldset class="config-group" id="append-device-inputs" hidden disabled>
+    <legend>기존 목록에 장비 추가</legend>
+    <label for="append-device-hosts">추가할 관리 IP (한 줄에 하나씩)</label>
+    <textarea id="append-device-hosts" rows="3" maxlength="1000" spellcheck="false" autocomplete="off"></textarea>
+    <p>기존 장비·계정과 수집은 그대로 유지합니다. 이 작업은 사전 점검이나 수집을 시작하지 않습니다.</p>
+    <button type="button" id="append-devices">장비 추가</button>
+    <p id="append-device-result" role="status"></p>
+  </fieldset>
   <div id="wizard-actions" class="actions" hidden>
       <button type="button" id="wizard-next" class="primary">계정 입력으로</button>
       <button type="button" id="wizard-back">관리 IP로 돌아가기</button>
@@ -44,10 +52,22 @@
   <div class="actions" id="manual-device-actions">
     <button type="button" class="primary" id="start" disabled>저장하고 점검 시작</button>
     <button type="button" id="save">설정만 저장</button>
-    <button type="button" id="preflight" disabled>저장하고 사전 점검</button>
+    <fieldset id="saved-check-actions" class="config-group">
+      <legend>전체 점검 · 저장된 장비만</legend>
+      <button type="button" id="test-all-saved" disabled>전체 로그인 확인</button>
+      <button type="button" id="preflight" disabled>전체 수집 권한 사전 점검</button>
+      <p>로그인 확인은 기본 장비 식별까지, 수집 권한 사전 점검은 역할에 따라 추가 조회를 확인합니다. 둘 다 정기 수집을 시작하지 않습니다.</p>
+      <p id="saved-check-scope" role="status"></p>
+    </fieldset>
   </div>
   <div id="device-health">
   <h3>장비별 점검 상태</h3>
+  <label for="device-health-sort">표 정렬 (표시만 변경)</label>
+  <select id="device-health-sort">
+    <option value="">등록 순서</option>
+    <option value="name-asc">장비 이름 오름차순</option>
+    <option value="name-desc">장비 이름 내림차순</option>
+  </select>
   <p id="test-summary" role="status"></p>
   <section id="wlc-connection-checks" aria-label="선택 장비의 연결 확인" hidden>
     <h4>선택 장비 연결 확인</h4>
@@ -184,7 +204,7 @@
 <p>아래 값은 로컬 수집기의 목표 간격입니다. 명령 응답 제한 시간과 실제 실행 시각은 별개입니다.</p>
 <p id="local-period-preview" role="status"></p>
 <div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">변경 미리보기</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
-</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 트레이 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p id="ap-popup-readiness" role="status">AP 가용성 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 가용성 팝업은 별도 조건을 따르며 Windows 알림 정책에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
 <div id="advanced-settings">
 <h3>PC 로그오프 후에도 계속 수집하기</h3>
 <p id="local-ownership" role="status">현재 수집 방식 확인 중</p>

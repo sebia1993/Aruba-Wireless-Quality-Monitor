@@ -11,6 +11,18 @@ from awqm.device_web import DeviceWeb
 
 
 class QuietCollectionTests(unittest.TestCase):
+    def test_saved_policy_readback_never_substitutes_defaults_for_invalid_file(self):
+        from awqm.collection_policy import CollectionPolicy, POLICY_FILE, read_saved_collection_policy, save_collection_policy
+        from json import dumps
+        with TemporaryDirectory() as root:
+            self.assertIsNone(read_saved_collection_policy(root))
+            saved=save_collection_policy(root,CollectionPolicy(business_interval=120),now=123)
+            self.assertEqual(read_saved_collection_policy(root),saved)
+            file=Path(root)/POLICY_FILE
+            for raw in ("{}",dumps(dict(saved.to_dict(),policy_version="forged")),"[]","{"+" "*132000):
+                file.write_text(raw,encoding="utf-8")
+                self.assertIsNone(read_saved_collection_policy(root))
+
     def test_kst_weekday_edges_and_full_weekend(self):
         monitor = dm.DeviceMonitor(interval=60)
         try:

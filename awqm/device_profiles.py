@@ -601,6 +601,10 @@ class Profiles:
         with self._lock, self._database() as db:
             display_settings.replace_wlc_sites(db, names, revision)
 
+    def set_wlc_site_row(self, slot, host, name, revision):
+        with self._lock, self._database() as db:
+            return display_settings.change_wlc_site_row(db,slot,host,name,revision)
+
     def display_preferences(self):
         if not (self.root / "devices.sqlite3").exists():
             return {}
@@ -634,6 +638,31 @@ class Profiles:
         with self._lock, self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             return claim(db, "desktop")
+
+    def collection_preference_rows(self):
+        """Snapshot the explicit values, not the defaults for absent rows."""
+        with self._lock:
+            if not (self.root / "devices.sqlite3").exists():
+                return None, None
+            with self._database() as db:
+                def value(table, column):
+                    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        return None
+                    row = db.execute(f"SELECT {column} FROM {table} WHERE id=1").fetchone()
+                    return row[0] if row else None
+                return value("desktop_settings","interval"), value("desktop_quiet_collection","enabled")
+
+    def restore_collection_preference_rows(self, values):
+        """Restore only the two compatibility profile rows in one local transaction."""
+        with self._lock, self._database() as db:
+            for (table,column,value) in (("desktop_settings","interval",values[0]),
+                                         ("desktop_quiet_collection","enabled",values[1])):
+                if value is None:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        db.execute(f"DELETE FROM {table} WHERE id=1")
+                else:
+                    db.execute(f"INSERT INTO {table}(id,{column}) VALUES(1,?) "
+                               f"ON CONFLICT(id) DO UPDATE SET {column}=excluded.{column}", (value,))
 
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():
@@ -747,6 +776,77 @@ class Profiles:
             self._shared_session = None
             self._transient.clear()
             self._exception_session.clear()
+
+    def append_shared_devices(self, hosts):
+        """Add saved addresses without replacing existing profiles or account material."""
+        if type(hosts) is not list or not 1 <= len(hosts) <= 20:
+            raise ValueError("추가할 관리 IP를 1개에서 20개까지 입력하세요.")
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            shared = db.execute("SELECT username FROM shared_account WHERE id=1").fetchone()
+            registered = db.execute("SELECT id,host FROM profiles").fetchall()
+            if not shared or not registered:
+                raise ValueError("공통 조회 계정과 장비를 먼저 등록하세요.")
+            username = shared[0]
+            ids = {row[0] for row in registered}
+            addresses = {row[1] for row in registered}
+            free = (f"WLC-{n}" for n in count(1) if f"WLC-{n}" not in ids)
+            additions, errors = [], []
+            for line, host in enumerate(hosts, 1):
+                try:
+                    if type(host) is not str or len(host)>45:
+                        raise ValueError
+                    address = DeviceProfile("WLC-1",host,username).host
+                except ValueError:
+                    errors.append(f"{line}번: 올바른 관리 IP가 아닙니다.")
+                    continue
+                if address in addresses:
+                    errors.append(f"{line}번: 이미 등록됐거나 입력이 중복됐습니다.")
+                    continue
+                addresses.add(address)
+                additions.append((next(free),address,username,"","",secrets.token_bytes(16),None))
+            if errors:
+                raise ValueError(" ".join(errors))
+            db.executemany("""INSERT INTO profiles
+                (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
+        return len(additions)
+
+    def replacement_impact(self, hosts, username):
+        """Return roster impact from one read-only snapshot without loading secrets."""
+        _validate_username(username)
+        if type(hosts) is not list or len(hosts) > 256:
+            raise ValueError("WLC 관리 IP 목록을 확인하세요.")
+        addresses = set()
+        for host in hosts:
+            if type(host) is not str or len(host) > 45:
+                raise ValueError("WLC 관리 IP 목록을 확인하세요.")
+            address = DeviceProfile("WLC-1", host, username).host
+            if address in addresses:
+                raise ValueError("중복된 WLC 관리 IP가 있습니다.")
+            addresses.add(address)
+        path = (self.root / "devices.sqlite3").resolve()
+        try:
+            with self._lock, closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                db.execute("BEGIN")
+                existing = dict(db.execute("SELECT host,id FROM profiles"))
+                removed = {slot for host, slot in existing.items() if host not in addresses}
+                groups = display_settings.read_groups(db)["groups"]
+                lost_groups = sum(
+                    any(member["controller"] in removed for member in group["members"])
+                    for group in groups
+                )
+                lost_exceptions = sum(slot in removed or bool(conflict) for slot, conflict in db.execute(
+                    """SELECT e.id, lower(e.username)=lower(?) FROM wlc_account_exceptions e
+                       JOIN profiles p ON p.id=e.id AND p.host=e.host
+                       AND p.fingerprint=e.fingerprint AND p.known_hosts=e.known_hosts
+                       WHERE lower(e.username)!=lower(p.username)""", (username,)
+                ))
+        except sqlite3.Error as error:
+            raise ValueError("저장된 장비 목록의 변경 영향을 확인할 수 없습니다.") from error
+        return {"counts": {"existing":len(existing), "retained":len(existing)-len(removed),
+                           "added":len(addresses-existing.keys()), "removed":len(removed),
+                           "lost_groups":lost_groups, "lost_exceptions":lost_exceptions},
+                "removed_slots": removed}
 
     def configure_shared(self, username, password, remember, hosts):
         """Replace the address list and common account together after validating all inputs."""

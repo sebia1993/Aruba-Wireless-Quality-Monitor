@@ -1,7 +1,7 @@
 "use strict";
 
 // One committed view across both hosts. No connection or CLI surface here.
-window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, openAp, show}) => {
+window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, openAp, show, retentionReceipt}) => {
   const path="/api/ap-availability";
   const limits="폴링 사이의 짧은 단절은 놓칠 수 있습니다. WLC 관측만으로 실제 서비스 중단이나 원인을 확정할 수 없습니다.";
   const filters={all:"전체",DOWN:"현재 DOWN",urgent:"긴급",repeat:"반복 불안정",queue:"미완료 점검",UNKNOWN:"확인 불가",
@@ -267,6 +267,22 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     const status=el("p","설정 확인 중");
     status.setAttribute("role","status");
     box.append(status);
+    const availabilityReadiness=el("p","감시 대상 수 확인 중…","obs-note");
+    availabilityReadiness.dataset.apWatchReadiness="true";
+    availabilityReadiness.setAttribute("aria-live","polite");
+    box.append(availabilityReadiness);
+    query({view:"watch_readiness"}).then(summary=>{
+      if(!valid(box))return;
+      const count=n=>Number.isSafeInteger(n)&&n>=0?n+"대":"미확인";
+      const labels={disabled:"감시 꺼짐",approval_required:"감시 준비 필요 · 현재 등록과 일치하는 승인 없음",
+        unverified:"판단 보류 · 현재 수집 근거 미확인",pending:"관측 대기 · 확인한 새 자료 없음",
+        partial:"일부 승인 범위 관측 확인",observed:"확인된 승인 범위 관측"};
+      availabilityReadiness.textContent=(labels[summary.state]||labels.unverified)+
+        " · 등록 "+count(summary.registered)+" / 저장 승인 "+count(summary.approved)+
+        " / 검증된 현재 자료 "+count(summary.verified)+" / 저장 관측 확인 "+count(summary.observed)+
+        (summary.shadow===true?" · 무알림 관찰 설정 켜짐":"")+
+        " · 저장 승인은 등록 ID 기준이며 정상 또는 장애 확정이 아닙니다.";
+    }).catch(()=>{if(valid(box))availabilityReadiness.textContent="감시 대상 확인 불가 · 정상 또는 장애로 판단하지 않습니다.";});
     query({view:"settings"}).then(d=>{
       if(!valid(box))return;
       const options=d.settings, form=el("fieldset"), controls={}, groups=el("div"), membership=[];
@@ -276,27 +292,18 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       box.append(policy(d),help("DOWN 관찰 5분부터 경고, 15분부터 긴급 · 60분 내 유효 발생 2건이면 우선 점검합니다. 현재 UP이어도 점검은 유지됩니다."));
       const switches=el("div",null,"availability-switches");
       for(const [key,title] of Object.entries({enabled:"가용성 감시",shadow:"무알림 관찰",tray:"트레이 수신 동의",
-          deep:"관리자 상세 조회 허용",auto:"의심 AP 자동 상세 진단",retention:"장애 데이터 자동 정리"})){
+          deep:"관리자 상세 조회 허용",auto:"의심 AP 자동 상세 진단"})){
+        if(key==="tray"&&d.tray_consent===null)continue;
         controls[key]=input("checkbox",options[key]);
         switches.append(field(title,controls[key]));
       }
-      controls.history_days=input("number",options.history_days);
-      controls.evidence_days=input("number",options.evidence_days);
-      if(d.tray_consent===null)controls.tray.disabled=true;
       const consent=d.tray_consent===null?"트레이 팝업은 데스크톱에서만 지원합니다.":
         "데스크톱 전체 알림 "+(d.tray_consent?"ON":"OFF")+" · 전체 알림과 트레이 수신에 동의하고 무알림 관찰을 끈 경우에만 팝업을 보냅니다.";
       form.append(switches,help(consent),help("신규 상세 명령은 현장 확인 전까지 보류하며 기존에 승인된 포트 자료만 재사용합니다."),
-        tools(field("장애 이력 보존일",controls.history_days),field("상세 진단 보존일",controls.evidence_days)));
+        help("장애 이력과 상세 근거 보관, 자동 정리는 데이터 관리에서 바꿀 수 있습니다."));
       if(!d.admin){box.append(form);return;}
-      const reason=input(), space=el("p"), save=button("AP 설정 저장",()=>apply(false)), preview=button("정리 미리보기",()=>apply(true));
-      let token="";
-      const review=p=>{
-        space.textContent="보유량 "+p.bytes.toLocaleString()+" B · 최근 24시간 기록 "+p.growth.toLocaleString()+
-          " B · 정리 후보 "+p.candidates+"건 · 보호 "+p.protected+"건 · 가장 오래된 후보 "+stamp(p.oldest)+
-          (options.retention&&options.enabled?"":" · 현재 삭제 예정 0건");
-      };
-      review(d.preview);
-      const reset=()=>{token="";status.textContent="변경 사항이 있습니다. 자동 정리를 켜거나 보존일을 줄이면 먼저 미리보기를 실행하세요.";};
+      const reason=input(), save=button("AP 설정 저장",()=>apply());
+      const reset=()=>{status.textContent="아직 저장하지 않은 변경입니다.";};
       function addScope(scope={}){
         const group={site:input("text",scope.site),scope:input("text",scope.scope),
           controllers:input("text",(scope.controllers||[]).join(",")),skew:input("number",scope.skew??""),
@@ -307,12 +314,11 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           button("범위 제거",()=>{membership.splice(membership.indexOf(group),1);row.remove();reset();}));
         membership.push(group);groups.append(row);
       }
+      const normalizeScope=({site,scope,skew,controllers,uptime_verified})=>({site,scope,skew,controllers,uptime_verified});
       options.scopes.forEach(addScope);
       form.append(el("h4","승인한 WLC 범위"),help("등록된 WLC ID · "+(d.controllers.join(", ")||"없음")),
         help("동일 사이트의 실제 담당 가능 WLC만 묶으세요. 신뢰 키와 역할 확인이 필요합니다. 시차는 실제 수집 편차를 기준으로 입력하세요."),
-        groups,button("범위 추가",()=>{addScope();reset();}),space,
-        help("저장 시 바로 삭제하지 않습니다. 자동 정리는 백업 검증을 통과한 자료만 처리합니다."),
-        tools(field("변경 사유",reason),preview,save));
+        groups,button("범위 추가",()=>{addScope();reset();}),tools(field("변경 사유",reason),save));
       form.oninput=e=>{if(e.target!==reason)reset();};
       box.append(form);
       if(d.changes.length){
@@ -322,28 +328,134 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         box.append(table(["적용 (KST)","작업자","변경","사유"],d.changes.map(c=>[stamp(c.at),c.actor,
           c.values.map(v=>labels[v.field]+" "+text(v.before)+" → "+text(v.after)).join(" · ")||c.kind,c.reason])));
       }
-      async function apply(onlyPreview){
-        const changes=Object.fromEntries(Object.entries(controls).map(([k,n])=>[k,n.type==="checkbox"?n.checked:n.valueAsNumber]));
-        changes.scopes=membership.map(g=>({site:g.site.value.trim(),scope:g.scope.value.trim(),skew:g.skew.valueAsNumber,
+      async function apply(){
+        if(!d.admin||!d.writable||!valid(box)||form.disabled)return;
+        const changes=Object.fromEntries(Object.entries(controls).filter(([k,n])=>options[k]!==n.checked)
+          .map(([k,n])=>[k,n.checked]));
+        const scopes=membership.map(g=>({site:g.site.value.trim(),scope:g.scope.value.trim(),skew:g.skew.valueAsNumber,
           controllers:g.controllers.value.split(",").map(id=>id.trim()),uptime_verified:g.verified.checked}));
-        if(!onlyPreview&&!reason.value.trim()){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
+        if(JSON.stringify(scopes)!==JSON.stringify(options.scopes.map(normalizeScope)))changes.scopes=scopes;
+        if(!Object.keys(changes).length){status.textContent="저장할 변경 사항이 없습니다.";return;}
+        // Auto-label a switch-only change within an existing registered,
+        // saved scope. Scope/privilege/notification changes still require a reason.
+        const savedScope=options.scopes.some(scope=>scope.uptime_verified===true&&scope.controllers.length>0
+          &&scope.controllers.every(id=>d.controllers.includes(id)));
+        const onlyWatch=Object.keys(changes).length===1&&Object.hasOwn(changes,"enabled");
+        const reasonText=reason.value.trim()||(onlyWatch&&savedScope?
+          "가용성 감시 "+(changes.enabled?"켜기":"끄기")+" (기존 승인 범위 유지)":"");
+        if(!reasonText){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
         form.disabled=true;
         try{
-          const reply=await submit({action:onlyPreview?"preview":"settings",version:options.version,reason:reason.value,
-            request_id:crypto.randomUUID(),changes,preview_token:token});
+          const reply=await submit({action:"settings",version:options.version,reason:reasonText,
+            request_id:crypto.randomUUID(),changes});
           if(!valid(box))return;
-          if(onlyPreview){
-            token=reply.token;review(reply);status.textContent="미리보기 완료 · 후보와 보호 건수를 확인한 후 저장하세요.";
-          }else{
-            const next=settings();
-            next.prepend(help("저장 완료 · "+stamp(reply.updated_at)+" KST"));
-            box.replaceWith(next);
-          }
+          const next=settings();
+          next.prepend(help("저장 완료 · "+stamp(reply.updated_at)+" KST"));
+          box.replaceWith(next);
         }catch(e){if(valid(box))status.textContent=error(e);}
         finally{if(valid(box))form.disabled=false;}
       }
     }).catch(e=>{if(valid(box))status.textContent=error(e);});
     return box;
   }
-  return {board,list,settings,observations,diagnostics,showDetail};
+  function retentionSettings(){
+    const box=section("retention","AP 장애 데이터 보관 기간");
+    const status=el("p","저장된 보관 기간 확인 중…");
+    status.setAttribute("role","status");
+    box.append(status,help("AP 장애 이력과 상세 진단 근거만 관리합니다. 로컬 Radio 원시 이력은 별도입니다. 상세 근거는 이력보다 먼저 정리될 수 있습니다."));
+    query({view:"settings"}).then(d=>{
+      if(!valid(box))return;
+      let options=d.settings, receipt=null;
+      const form=el("fieldset"), history=input("number",options.history_days), evidence=input("number",options.evidence_days);
+      const auto=input("checkbox",options.retention), reason=input();
+      history.min=evidence.min="1";
+      const labels={history_days:"장애 이력",evidence_days:"상세 진단 근거",retention:"자동 정리"};
+      const delta=el("p",null,"obs-note"), estimate=el("p",null,"obs-note");
+      form.disabled=!d.admin||!d.writable;
+      form.append(tools(field("장애 이력 보존일",history),field("상세 진단 보존일",evidence),field("장애 데이터 자동 정리",auto)),
+        delta,help("감시와 자동 정리가 모두 켜지고 백업·보호 조건을 통과할 때만 정리합니다. 보관 정책 저장은 삭제 실행이 아닙니다."));
+      status.textContent=!d.admin?"관리자만 보관 정책을 변경할 수 있습니다.":!d.writable?
+        "점검을 시작하면 보관 정책을 변경할 수 있습니다.":"저장된 AP 보관 정책";
+      box.append(form);
+      if(!d.admin)return;
+      const preview=button("정리 미리보기",()=>apply(true));
+      const save=button("AP 보관 정책 저장",()=>apply(false));
+      form.append(estimate,tools(field("변경 사유",reason),preview,save));
+      function draft(){
+        const current={history_days:history.valueAsNumber,evidence_days:evidence.valueAsNumber,retention:auto.checked};
+        if(![current.history_days,current.evidence_days].every(n=>Number.isSafeInteger(n)&&n>0))return null;
+        return Object.fromEntries(Object.entries(current).filter(([key,value])=>options[key]!==value));
+      }
+      const text=(value)=>typeof value==="boolean"?(value?"켜짐":"꺼짐"):value+"일";
+      function compare(){
+        const changes=draft();
+        delta.textContent=changes?Object.entries(changes).map(([k,v])=>labels[k]+" "+text(options[k])+" → "+text(v)).join(" · "):
+          "보관 기간은 1일 이상의 정수로 입력하세요.";
+      }
+      function review(p){
+        estimate.textContent="정리 후보 "+p.candidates+"건 · 보호 "+p.protected+"건 · 가장 오래된 후보 "+stamp(p.oldest)+
+          " · 미리보기이며 지금 삭제하지 않습니다.";
+      }
+      if(d.preview)review(d.preview);
+      form.oninput=e=>{if(e.target!==reason){receipt=null;estimate.textContent="";compare();}};
+      async function apply(onlyPreview){
+        if(!d.admin||!d.writable||!valid(box)||form.disabled)return;
+        const changes=draft();
+        if(!changes||!Object.keys(changes).length){
+          status.textContent=changes?"저장할 변경 사항이 없습니다.":"보관 기간은 1일 이상의 정수로 입력하세요.";
+          return;
+        }
+        const fingerprint=JSON.stringify([options.version, changes]);
+        const required=changes.retention===true||changes.history_days<options.history_days||changes.evidence_days<options.evidence_days;
+        if(!onlyPreview&&required){
+          if(!receipt||receipt.fingerprint!==fingerprint){
+            status.textContent="자동 정리가 꺼져 있어도 기간 단축 또는 자동 정리 켜기 전에는 미리보기가 필요합니다.";
+            return;
+          }
+          if(performance.now()>receipt.expires){
+            receipt=null;status.textContent="미리보기 유효 시간이 지났습니다. 다시 미리보세요.";return;
+          }
+        }
+        if(!onlyPreview&&!reason.value.trim()){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
+        form.disabled=true;
+        const outcome=onlyPreview?null:retentionReceipt?.("ap","pending");
+        let needsReload=false;
+        try{
+          const reply=await submit({action:onlyPreview?"preview":"settings",version:options.version,
+            request_id:crypto.randomUUID(),reason:reason.value,changes,preview_token:receipt?.token||""});
+          if(onlyPreview){
+            if(!valid(box))return;
+            if(!/^[a-f0-9]{64}$/.test(reply.token||""))throw Error("invalid preview");
+            review(reply);
+            receipt={fingerprint,token:reply.token,expires:performance.now()+90000};
+            status.textContent="미리보기 완료 · 90초 이내에 후보와 보호 건수를 확인하고 저장하세요.";
+          }else{
+            receipt=null;
+            const check=await query({view:"settings"});
+            if(check.settings?.version!==reply.version||
+               !Object.entries(changes).every(([key,value])=>check.settings[key]===value))throw Error("readback");
+            outcome?.("saved");
+            if(!valid(box))return;
+            options=check.settings;
+            history.value=options.history_days;evidence.value=options.evidence_days;auto.checked=options.retention;
+            compare();if(check.preview)review(check.preview);
+            status.textContent="AP 보관 정책 저장 확인 · 삭제를 실행하지 않았습니다.";
+          }
+        }catch(e){
+          receipt=null;
+          if(!onlyPreview&&outcome){
+            // Refuse a blind repeat when the previous write may actually have committed.
+            try{needsReload=(await query({view:"settings"})).settings?.version!==options.version;}
+            catch{needsReload=true;}
+            outcome(needsReload?"recheck":"retry");
+          }
+          if(valid(box))status.textContent=onlyPreview?"미리보기를 확인하지 못했습니다.":
+            needsReload?"저장을 확인하지 못했습니다. 새로고침하여 저장된 AP 정책을 확인하세요.":
+            "저장을 확인하지 못했습니다. 저장 정책과 후보가 바뀌었는지 확인하고 다시 미리보세요.";
+        }finally{if(valid(box))form.disabled=needsReload;}
+      }
+    }).catch(e=>{if(valid(box))status.textContent=error(e);});
+    return box;
+  }
+  return {board,list,settings,retentionSettings,observations,diagnostics,showDetail};
 };

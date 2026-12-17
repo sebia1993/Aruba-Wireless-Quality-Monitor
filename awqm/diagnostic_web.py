@@ -6,6 +6,13 @@ operation is coordinated, temporary personal-credential verification.
 """
 import hashlib,html,hmac,ipaddress,json,ssl,sqlite3,threading,time,re
 from pathlib import Path
+from contextlib import ExitStack
+from .control_ledger import ControlLockBusy, ControlRestoreBlocked
+from .restore_preview_receipts import RestorePreviewError
+from .policy_restore_transport import (
+    POLICY_PREVIEW, POLICY_UPLOAD_ROUTES, POLICY_UPLOAD_MEDIA, POLICY_UPLOAD_CSRF,
+    UPLOAD_SLOTS, PolicyBodyTooLarge, read_upload, upload_size,
+)
 from email.message import Message
 from http import HTTPStatus
 from io import BytesIO
@@ -329,7 +336,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         rf_context={"excluded_managers":excluded_managers, "display_groups": display_groups or {},
                                     "display_group_error": bool(display_group_error),
                                     "registered_controllers":tuple(t.id for t in service_targets) if service_targets else None},
-                        controllers=tuple(t.id for t in service_targets or ())))
+                        controllers=tuple(t.id for t in service_targets or ()),
+                        watch_registry={t.id:t.ip for t in (service_targets or ())},
+                        watch_workers=lambda: workers))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):
                         self._json(401,{"error":"authentication_required"});return
@@ -615,6 +624,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
                                               rf_context=rf_ctx,
                                               command_periods=command_periods,
+                                              ap_rf_list_reference=(lambda: _v15().ap_rf_list_reference())
+                                              if path.path == "/api/observations/aps" else None,
                                               ap_client_surge=ap_client_surge if path.path in (
                                                   "/api/observations/aps", "/api/observations/ap",
                                               ) else None,
@@ -745,11 +756,17 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         else:
                             self._json(200, svc.read_rf(path, view, rf_ctx))
                     elif route == "/api/v15/rf-policy":
-                        self._json(200, {"ok": True, "policy": svc.rf_policy().to_dict()})
+                        self._json(200, svc.rf_policy_snapshot())
                     elif route == "/api/v15/collection-policy":
-                        from .collection_policy import policy_summary
-                        pol = svc.collection_policy()
-                        self._json(200, {"ok": True, "policy": pol.to_dict(), "cadence": policy_summary(int(time.time()), pol)})
+                        from .collection_policy import policy_summary, read_saved_collection_policy, service_cadence_receipt
+                        saved=read_saved_collection_policy(svc.root)
+                        pol=saved or svc.collection_policy()
+                        now=int(time.time())
+                        worker_receipt=service_cadence_receipt(workers,{t.id:t.ip for t in (service_targets or ())},saved,now)
+                        self._json(200, {"ok":True,"policy":pol.to_dict(),"cadence":policy_summary(now,pol),
+                                         "worker_receipt":worker_receipt,
+                                         "readback":{"file_version":saved.policy_version if saved else None,
+                                                     "file_updated_at":saved.updated_at if saved else None}})
                     elif route == "/api/v15/areas":
                         self._json(200, {"ok": True, "assignments": svc.area_store.list_assignments()})
                     elif route == "/api/v15/areas/export.csv":
@@ -777,6 +794,14 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     elif route == "/api/v15/self-diagnostics":
                         self._json(200, svc.self_diag.snapshot())
                     elif route == "/api/v15/hang/incidents":
+                        if "anchor" in q or "owner_wlc_id" in q:
+                            if not expected:
+                                self._json(403, {"error": "access_denied"}); return
+                            self._json(*hang_web.read_physical_incidents(
+                                path, view, svc.hang_investigations,
+                                allowed_owners={target.id for target in service_targets or ()},
+                            ))
+                            return
                         self._json(200, {"ok": True, "incidents": svc.hang_investigations.list_incidents(
                             physical_ap_id=q.get("physical_ap_id") or None,
                             state=q.get("state") or None,
@@ -813,11 +838,66 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             except ExportDenied:self._json(403,{"error":"access_denied"})
             except (ValueError,TypeError,OverflowError):self._json(400,{"error":"invalid_request"})
             except (RuntimeError,sqlite3.Error,OSError):self._json(503,{"error":"data_or_audit_unavailable"})
+        def _raw_policy_file(self):
+            return self.path in POLICY_UPLOAD_ROUTES and self.headers.get_all("Content-Type", []) == [POLICY_UPLOAD_MEDIA]
+
+        def _policy_file_session(self):
+            expected, token = self._view_id(), self._token()
+            csrf = self.headers.get_all(POLICY_UPLOAD_CSRF, [])
+            if not expected or len(csrf) != 1 or not csrf[0].isascii():
+                raise AuthDenied("restore session required")
+            who = auth.session(token, role="admin", view_id=expected, touch=False)
+            if not hmac.compare_digest(csrf[0], who.csrf):
+                raise AuthDenied("invalid csrf")
+            return who, token, expected
+
+        def _apply_policy_request(self, body, s, token, expected):
+            svc = _v15()
+            def check_ready():
+                if auth.session(token, role="admin", view_id=expected, touch=False).username != s.username:
+                    raise ExportDenied("service session changed")
+            preview = self.path == POLICY_PREVIEW
+            with ExitStack() as acquired:
+                selected = body.get("selected_sections")
+                attached_workers = sorted((workers or {}).items())
+                if not preview and type(selected) is list and "collection_policy" in selected:
+                    if service_targets and {t.id for t in service_targets} - set(workers or {}):
+                        raise RestorePreviewError("settings_restore_collection_runtime_unavailable")
+                    for _, worker in attached_workers:
+                        if not worker.lock.acquire(blocking=False):
+                            raise RestorePreviewError("settings_restore_collection_busy")
+                        acquired.callback(worker.lock.release)
+                prior = []
+                def sync_collection(policy):
+                    for _, worker in attached_workers:
+                        scheduler = worker.schedule
+                        prior.append((scheduler, scheduler.policy, scheduler.mode, dict(scheduler.due)))
+                    for _, worker in attached_workers:
+                        worker.schedule.update_policy(policy, worker.clock())
+                def verify_collection(policy):
+                    return all(worker.schedule.policy == policy and worker.schedule.mode == policy.cadence_profile
+                               for _, worker in attached_workers)
+                def rollback_collection():
+                    for scheduler,policy,mode,due in prior:
+                        scheduler.policy, scheduler.mode, scheduler.due = policy, mode, dict(due)
+                    return all((scheduler.policy,scheduler.mode,scheduler.due) == (policy,mode,due)
+                               for scheduler,policy,mode,due in prior)
+                result = svc.policy_restore_request(
+                    body, preview=preview, scope=("service",s.username,expected),
+                    actor=s.username, check_ready=check_ready, sync_collection=sync_collection,
+                    verify_collection=verify_collection, rollback_collection=rollback_collection,
+                    on_applied=lambda result:audit.record(s.username,"service_backup_restored","device_policy"),
+                )
+            self._json(200, result)
+
         def _diagnostic_post(self):
             if not self._local() or self.headers.get_all("Origin")!=["https://"+cfg.authority]:
                 self._send(403);return
             try:
-                if self.path=="/auth/login":
+                if self._raw_policy_file():
+                    s, token, expected = self._policy_file_session()
+                    self._apply_policy_request(read_upload(self.headers, self.rfile), s, token, expected)
+                elif self.path=="/auth/login":
                     d=self._form({"username","password"})
                     try:token=auth.login(d["username"],d["password"])
                     finally:d.clear()
@@ -1076,7 +1156,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if self.path=="/api/v15/rf-policy":
                         if s.role!="admin":self._json(403,{"error":"access_denied"});return
                         res=svc.update_rf_policy(body,actor=s.username)
-                        audit.record(s.username,"rf_policy_changed",res["policy"]["policy_version"])
+                        if res["ok"]: audit.record(s.username,"rf_policy_changed",res["policy"]["policy_version"])
                         self._json(200,res)
                     elif self.path=="/api/v15/collection-policy":
                         if s.role!="admin":self._json(403,{"error":"access_denied"});return
@@ -1084,7 +1164,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         audit.record(s.username,"collection_policy_changed")
                         self._json(200,res)
                     elif self.path=="/api/v15/areas/assign":
-                        saved=svc.area_store.set_assignment(
+                        saved=svc.assign_area(
                             physical_ap_id=str(body.get("physical_ap_id") or ""),
                             site=str(body.get("site") or "default"),
                             building=str(body.get("building") or ""),
@@ -1098,7 +1178,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         audit.record(s.username,"area_updated")
                         self._json(200,{"ok":True,"assignment":saved})
                     elif self.path=="/api/v15/areas/remove":
-                        removed=svc.area_store.remove_assignment(str(body.get("physical_ap_id") or ""))
+                        removed=svc.remove_area(str(body.get("physical_ap_id") or ""))
                         audit.record(s.username,"area_updated")
                         self._json(200,{"ok":True,"removed":removed})
                     elif self.path in ("/api/v15/areas/import-preview","/api/v15/areas/import-apply"):
@@ -1118,17 +1198,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             audit.record(s.username,"area_updated")
                             self._json(200,res)
                     elif self.path in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply"):
-                        if s.role != "admin":
+                        expected, token = self._view_id(), self._token()
+                        if s.role != "admin" or not expected:
                             self._json(403, {"error": "access_denied"}); return
-                        raw_json = str(body.get("raw") or "").encode("utf-8")
-                        mode = str(body.get("mode") or "merge")
-                        sel = body.get("selected_sections")
-                        if self.path.endswith("preview"):
-                            self._json(200, svc.preview_policy_bundle(raw_json, mode=mode, selected_sections=sel))
-                        else:
-                            res = svc.apply_policy_bundle(raw_json, mode=mode, selected_sections=sel, actor=s.username)
-                            audit.record(s.username, "desktop_backup_restored", "device_policy")
-                            self._json(200, res)
+                        self._apply_policy_request(body, s, token, expected)
                     elif self.path == "/api/v15/hang/manual-report":
                         inc = svc.register_manual_hang_report(body, actor=s.username)
                         audit.record(s.username, "hang_operator_action", inc["incident_id"])
@@ -1199,6 +1272,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 if self.path=="/api/admin/collection/reauth":self._json(429,{"error":"personal_verification_unavailable"})
                 else:self._login(429,"인증 처리 중 또는 보호 정책에 따라 잠시 대기합니다.")
             except AuthDenied:self._login(401,"인증 실패 또는 세션 만료")
+            except PolicyBodyTooLarge:self._json(413,{"error":"policy_file_too_large"})
+            except (ControlRestoreBlocked,ControlLockBusy):self._json(409,{"error":"settings_restore_control_busy"})
+            except RestorePreviewError as exc:self._json(409,{"error":str(exc)})
             except (ValueError,TypeError,UnicodeError,TimeoutError):self._send(400)
             except (RuntimeError,sqlite3.Error,OSError):self._send(503)
         def _open_events(self, ingress_stop=None):
@@ -1251,9 +1327,30 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self.headers.get_all("Origin") != ["https://" + cfg.authority]):
                 self._send(403)
                 return
+            if self.command == "POST" and self._raw_policy_file():
+                if not UPLOAD_SLOTS.acquire(blocking=False):
+                    self._json(503, {"error":"policy_file_upload_busy"})
+                    return
+                try:
+                    self._policy_file_session()
+                    self._via_wsgi_read(upload_size(self.headers))
+                except PolicyBodyTooLarge:
+                    self._json(413, {"error":"policy_file_too_large"})
+                except AuthDenied:
+                    self._json(403, {"error":"access_denied"})
+                except (ValueError, OSError):
+                    self._json(400, {"error":"invalid_policy_file"})
+                finally:
+                    UPLOAD_SLOTS.release()
+                return
+            self._via_wsgi_read()
+
+        def _via_wsgi_read(self, policy_size=None):
             lengths = self.headers.get_all("Content-Length", [])
             body = b""
-            if self.command == "POST" and not self.headers.get_all("Transfer-Encoding") and len(lengths) == 1:
+            if policy_size is not None:
+                count = policy_size
+            elif self.command == "POST" and not self.headers.get_all("Transfer-Encoding") and len(lengths) == 1:
                 if not re.fullmatch(r"[0-9]{1,5}", lengths[0]):
                     self._send(400)
                     return
@@ -1261,6 +1358,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 if not 0 <= count <= 8192:
                     self._send(400)
                     return
+            else:
+                count = 0
+            if count:
                 body = self.rfile.read(count)
                 if len(body) != count:
                     self._send(400)

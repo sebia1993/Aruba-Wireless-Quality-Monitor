@@ -444,6 +444,217 @@ window.AwqmDiagnosticDom = (() => {
     return wrap;
   }
 
+  function apClientTotal(reading, {current=false, maintained=false}={}) {
+    const meta=reading?.client_total;
+    const count=value=>Number.isSafeInteger(value)&&value>=0;
+    let text="미측정", hint="AP 전체 대역 단말 수";
+    if(maintained)text="점검 중";
+    else if(!current)text="현재 미확인";
+    else if(!meta&&count(reading?.concurrent_clients)){
+      text="이전 응답 · Radio 최대 "+reading.concurrent_clients+"대";
+      hint="표시 범위 내 Radio 최대값이며 AP 전체 합계가 아닙니다.";
+    }else if(["confirmed","radio_sum"].includes(meta?.state)&&count(reading.total_clients)){
+      text=reading.total_clients+"대"+(meta.state==="radio_sum"?" · Radio 합산":"");
+      hint=meta.state==="radio_sum"?"같은 수집 회차의 전체 대역 Radio를 합산했습니다. 단말 목록 대조는 미확인입니다.":"전체 대역 Radio 합계와 단말 목록 수가 일치합니다.";
+    }else if(meta?.state==="partial"){
+      const knownScope=count(meta.valid_radios)&&count(meta.expected_radios)&&
+        meta.valid_radios>0&&meta.valid_radios<meta.expected_radios;
+      text="부분 관측"+(knownScope?" "+meta.valid_radios+"/"+meta.expected_radios:"")+
+        (count(reading.partial_clients)?" · 확인분 "+reading.partial_clients+"대":"");
+      hint="일부 Radio만 확인되어 AP 전체 단말 수는 알 수 없습니다.";
+    }else if(meta?.state==="delayed")text="갱신 지연";
+    else if(meta?.state==="withheld")text="합계 보류";
+    const node=el("span",text);
+    node.title=hint;
+    return node;
+  }
+
+  function apRadioColumns(readings, {
+    maintained = false,
+    labelNode = label => label,
+    metricNode = value => value + "%",
+  } = {}) {
+    if (!Array.isArray(readings)) return null;
+    const columns = [0, 1, 2].map(() => el("div", null, "ap-radio-stack"));
+    const labels = {
+      maintenance: "점검 중", delayed: "갱신 지연", failed: "수집 실패",
+      publication_delayed: "게시 지연", storage_failed: "저장 실패",
+      permission_denied: "권한 부족", protection_withheld: "보호 보류",
+      not_run: "미수집", unidentified: "식별 불가",
+    };
+    const seen = new Set();
+    for (const reading of readings) {
+      if (!reading || typeof reading.id !== "string" || !reading.id || seen.has(reading.id)) continue;
+      seen.add(reading.id);
+      const label = typeof reading.label === "string" && reading.label ? reading.label : "대역 미확인";
+      for (const [column, kind] of [null, "utilization", "interference"].entries()) {
+        const line = el("div"), content = el("div", null, "ap-radio-line-content");
+        line.dataset.apRadioLine = reading.id;
+        line.awqmRowKey = "ap-radio:" + reading.id;
+        const status = maintained ? "maintenance" : kind ? reading[kind + "_status"] : reading.status;
+        const note = Object.hasOwn(labels, status) ? labels[status] : "미측정";
+        if (!kind) {
+          content.append(labelNode(label));
+          if (status !== "observed") content.append(el("small", " · " + note));
+        } else {
+          content.dataset.bandLabel = label;
+          const value = reading[kind];
+          content.append(status === "observed" && Number.isFinite(value) && value >= 0 && value <= 100
+            ? metricNode(value, kind) : note);
+          content.title = label + " · " + content.textContent;
+        }
+        line.append(content);
+        columns[column].append(line);
+      }
+    }
+    return seen.size ? columns : columns.map(() => "미측정");
+  }
+
+  function alignApRadioRows(root, {immediate=false}={}) {
+    const rows = new Map(), owner = new WeakMap(), pending = new Set();
+    for (const line of root.querySelectorAll(".ap-radio-stack > [data-ap-radio-line]")) {
+      const row = line.closest("tr"), content = line.firstElementChild;
+      if (!row || !content) continue;
+      if (!rows.has(row)) rows.set(row, new Map());
+      const groups = rows.get(row), key = line.dataset.apRadioLine;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push([line, content]);
+      owner.set(content, row);
+      pending.add(row);
+    }
+    let frame = 0;
+    const desktop = window.matchMedia("(min-width: 821px)");
+    function close() {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      desktop.removeEventListener("change", all);
+      pending.clear();
+    }
+    function queue() {
+      if (!frame && pending.size) frame = window.requestAnimationFrame(reflow);
+    }
+    function all() {
+      for (const row of rows.keys()) pending.add(row);
+      queue();
+    }
+    function reflow() {
+      frame = 0;
+      if (!root.isConnected) { close(); return; }
+      const changes = [];
+      for (const row of pending) {
+        for (const cells of rows.get(row).values()) {
+          let maximum = 0;
+          if (desktop.matches) for (const [, content] of cells)
+            maximum = Math.max(maximum, content.getBoundingClientRect().height);
+          const height = maximum ? maximum + "px" : "";
+          for (const [line] of cells) if (line.style.minBlockSize !== height) changes.push([line, height]);
+        }
+      }
+      pending.clear();
+      for (const [line, height] of changes) line.style.minBlockSize = height;
+    }
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) pending.add(owner.get(entry.target));
+      queue();
+    });
+    if (!rows.size) return close;
+    for (const groups of rows.values()) for (const cells of groups.values())
+      for (const [, content] of cells) observer.observe(content);
+    desktop.addEventListener("change", all);
+    if(immediate)reflow();
+    else queue();
+    return close;
+  }
+
+  function captureApScrollAnchor(root, active) {
+    const table = root.querySelector('table[data-column-schema="obs-ap"]');
+    const wrap = table?.closest(".table-wrap");
+    if (!wrap || !wrap.scrollTop) return null;
+    const bounds = wrap.getBoundingClientRect();
+    const top = Math.max(bounds.top, table.tHead?.getBoundingClientRect().bottom || bounds.top);
+    const bottom = bounds.top + wrap.clientHeight;
+    const visible = row => {
+      if (!row || !table.contains(row)) return false;
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > top && rect.top < bottom;
+    };
+    const focused = active?.closest("tbody tr");
+    const row = visible(focused) ? focused : Array.from(table.tBodies[0]?.rows || []).find(visible);
+    const key = row?.querySelector("[data-physical-ap]")?.dataset.physicalAp;
+    return key ? {key, offset:row.getBoundingClientRect().top-bounds.top} : null;
+  }
+
+  function restoreApScrollAnchor(root, anchor) {
+    if (!anchor) return;
+    const table = root.querySelector('table[data-column-schema="obs-ap"]');
+    const button = Array.from(table?.querySelectorAll("[data-physical-ap]") || [])
+      .find(node => node.dataset.physicalAp === anchor.key);
+    const row = button?.closest("tr"), wrap = table?.closest(".table-wrap");
+    if (row && wrap) wrap.scrollTop += row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-anchor.offset;
+  }
+
+  function manualDetailTabs(entries, active=()=>true) {
+    const root=el("div",null,"ap-detail-tabset");
+    const list=el("div",null,"ap-detail-tablist");
+    list.setAttribute("role","tablist");
+    list.setAttribute("aria-label","AP 상세");
+    root.append(list);
+    const tabs=[], panels=[], opened=new Set();
+    let selected=0;
+    function moveFocus(index) {
+      tabs.forEach((button,i)=>{button.tabIndex=i===index?0:-1;});
+      tabs[index].focus({preventScroll:true});
+    }
+    function activate(index) {
+      if(!active())return;
+      selected=index;
+      tabs.forEach((button,i)=>{
+        button.setAttribute("aria-selected",String(i===index));
+        button.tabIndex=i===index?0:-1;
+        panels[i].hidden=i!==index;
+      });
+      if(!opened.has(index)){
+        opened.add(index);
+        entries[index].onOpen?.(panels[index]);
+      }
+    }
+    entries.forEach((entry,index)=>{
+      const button=el("button",entry.label);
+      button.type="button";
+      button.id="ap-detail-tab-"+entry.id;
+      button.tabIndex=index? -1 : 0;
+      button.setAttribute("role","tab");
+      button.setAttribute("aria-selected",String(index===0));
+      const panel=el("div",null,"ap-detail-tabpanel");
+      panel.id="ap-detail-panel-"+entry.id;
+      panel.hidden=index!==0;
+      panel.tabIndex=0;
+      panel.setAttribute("role","tabpanel");
+      panel.setAttribute("aria-labelledby",button.id);
+      button.setAttribute("aria-controls",panel.id);
+      panel.append(...entry.nodes);
+      button.onclick=()=>activate(index);
+      button.onkeydown=event=>{
+        if(event.altKey||event.ctrlKey||event.metaKey||!active())return;
+        let next;
+        if(event.key==="ArrowRight")next=(index+1)%entries.length;
+        else if(event.key==="ArrowLeft")next=(index+entries.length-1)%entries.length;
+        else if(event.key==="Home")next=0;
+        else if(event.key==="End")next=entries.length-1;
+        else return; // A native button supplies Enter and Space activation.
+        event.preventDefault();
+        moveFocus(next);
+      };
+      tabs.push(button);panels.push(panel);
+      list.append(button);root.append(panel);
+    });
+    list.addEventListener("focusout",event=>{
+      if(!list.contains(event.relatedTarget))tabs.forEach((button,i)=>{button.tabIndex=i===selected?0:-1;});
+    });
+    opened.add(0);
+    return root;
+  }
+
   // Match live rows and controls by identity before updating their presentation.
   // The source tree is temporary. Scroll containers and keyboard focus stay mounted.
   function refreshKey(node) {
@@ -596,7 +807,7 @@ window.AwqmDiagnosticDom = (() => {
     kst,
     setTabTitle,
     scopeParams,
-    patchChildren, retainedSlot,
+    patchChildren, retainedSlot, apClientTotal, apRadioColumns, alignApRadioRows, captureApScrollAnchor, restoreApScrollAnchor, manualDetailTabs,
     el,
     table,
     configureTable, setColumnStore, resetColumns, clearColumnSession, portableColumnSettings, portableColumnsSnapshot, serviceColumnBackup,

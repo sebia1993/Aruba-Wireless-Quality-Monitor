@@ -1,6 +1,6 @@
 """Exercise the dashboard on real browser engines with isolated display profiles."""
 from tools.ui3_routes import open_ap_mode
-from tools.ui3_routes import expand_advanced_settings, open_secondary
+from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
 import json
 import math
 from pathlib import Path
@@ -157,7 +157,7 @@ def display_matrix(playwright, channels, root, url, spki, cookies):
                 expect(toggle).to_have_text("테마: 다크")
                 toggle.click()
                 expect(toggle).to_have_text("테마: 라이트")
-                toggle.click()
+                open_display_options(page).locator("#v15-display-theme").select_option("system")
                 expect(toggle).to_have_text("테마: 시스템")
                 session = context.new_cdp_session(page)
                 results[channel]["browser_version"] = session.send("Browser.getVersion")["product"]

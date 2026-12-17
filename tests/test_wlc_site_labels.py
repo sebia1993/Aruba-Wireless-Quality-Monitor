@@ -47,6 +47,20 @@ class WlcSiteLabelsTests(TestCase):
         self.profiles.save(self.a, "", False)
         self.assertEqual(self.profiles.wlc_sites()["group_names"], {})
 
+    def test_same_address_new_profile_revision_invalidates_old_site_edit(self):
+        peers={"WLC-1":"같은 구역","WLC-2":"같은 구역"}
+        self.profiles.set_wlc_sites(peers,self.profiles.wlc_sites()["revision"])
+        prior=self.profiles.wlc_sites()
+        self.profiles.save(self.a,"",False)  # Exact same ID/IP/trust; fresh stored registration revision.
+        current=self.profiles.wlc_sites()
+        self.assertEqual(current["group_names"],peers)
+        self.assertNotEqual(current["revision"],prior["revision"])
+        with self.assertRaisesRegex(ValueError,"새로 불러오세요"):
+            self.profiles.set_wlc_site_row(self.a.id,self.a.host,"오래된 입력",prior["revision"])
+        self.assertEqual(self.profiles.wlc_sites(),current)
+        updated=self.profiles.set_wlc_site_row(self.a.id,self.a.host,"다른 구역",current["revision"])
+        self.assertEqual(updated["group_names"],{**peers,self.a.id:"다른 구역"})
+
     def test_old_app_profile_change_cannot_reassign_label(self):
         self.profiles.set_wlc_sites({"WLC-1": "본관"}, self.profiles.wlc_sites()["revision"])
         with self.profiles._database() as db:

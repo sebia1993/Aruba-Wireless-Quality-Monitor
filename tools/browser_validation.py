@@ -4,7 +4,7 @@ Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
 from tools.ui3_routes import open_ap_mode, open_interest
-from tools.ui3_routes import expand_advanced_settings, open_secondary
+from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
 import argparse
 import base64
 import csv
@@ -792,21 +792,23 @@ def browser_test(output, display_channels=()):
                             if theme=="dark":
                                 toggle.click()
                             expect(toggle).to_have_text("테마: 라이트")
-                            toggle.click()
+                            open_display_options(page).locator("#v15-display-theme").select_option("system")
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),
                                     "explicit system mode did not clear the override")
+                            page.emulate_media(color_scheme="light")
                             toggle.click()
                             expect(toggle).to_have_text("테마: 다크")
                             require(page.evaluate("document.documentElement.dataset.theme")=="dark","dark theme not applied")
                             toggle.click()
                             expect(toggle).to_have_text("테마: 라이트")
                             require(page.evaluate("document.documentElement.dataset.theme")=="light","light theme not applied")
-                            toggle.click()
+                            open_display_options(page).locator("#v15-display-theme").select_option("system")
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
                             # The AP list and Radio comparison retain separate search state.
                             # Verify the Radio fallback against its own published table.
+                            page.locator('#nav [data-view="observations"]').click()
                             open_ap_mode(page,"radios")
                             expect(page.locator("table[data-column-schema=obs-radios] tbody tr").first).to_be_visible()
                             # Closing the live EventSource must not break HTTP fallback queries.

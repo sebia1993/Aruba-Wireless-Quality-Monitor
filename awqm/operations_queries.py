@@ -241,7 +241,7 @@ def read_query(path, view, record, **options):
 
 
 def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None, incident_context=None,
-               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, ap_locations=None, ap_location_search=None, service_ap_alias_search=None, wlc_note_ids=None, ap_note_ref=None):
+               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, ap_locations=None, ap_location_search=None, service_ap_alias_search=None, wlc_note_ids=None, ap_note_ref=None, ap_rf_list_reference=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
@@ -289,7 +289,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, data
     if route == "/api/observations/aps":
         q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "down", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order"))
+                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis"))
         if "down" in q:
             if set(q) - {"q", "controller", "page", "size", "down"}:
                 raise ValueError("invalid Down inventory filter")
@@ -316,6 +316,10 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         if "chip" in q:
             target_id(q["chip"])
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        rf_basis = q.get("rf_basis", "")
+        if rf_basis and ("observed_order" not in q or not re.fullmatch(r"rfp-v1-[0-9a-f]{12}|unverified", rf_basis)):
+            raise ValueError("invalid AP RF basis")
+        evidence = {"rf_list_reference": ap_rf_list_reference()} if callable(ap_rf_list_reference) else {}
         return 200, summarize_aps(
             view, source=source,
             query=q.get("q", ""), controller=q.get("controller", ""),
@@ -336,7 +340,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             ap_locations=ap_locations if source=="desktop" else None,
             ap_location_search=ap_location_search if source=="desktop" else None,
             service_ap_alias_search=service_ap_alias_search if source=="service" else None,
-            ap_note_ref=ap_note_ref,
+            ap_note_ref=ap_note_ref, observed_rf_basis=rf_basis, **evidence,
         )
     if route == "/api/observations/ap":
         q = query_fields(path, {"id"}, ("controller", "area_reference", "maintenance"))

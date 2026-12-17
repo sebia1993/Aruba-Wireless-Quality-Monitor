@@ -635,6 +635,7 @@ def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
                                         s.observed_at,r["utilization"],r["interference"],r["noise"],
                                         r.get("clients") if r.get("clients_reported") else radios[0]["clients"],
                                         source="aos8-cli-unvalidated",
+                                        client_count_basis="radio_summary" if r.get("clients_reported") else "active_fallback",
                                         epoch=f'{s.controller}:{r["band"]}:{r["mode"]}'))
             if why:
                 unresolved.append(dict(controller=s.controller,name=r["name"],reason=why,

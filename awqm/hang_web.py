@@ -1,5 +1,6 @@
 """AP incident queries and operator writes shared by the two authenticated hosts."""
 import sqlite3
+import time
 
 from .operations_queries import query_fields, target_id
 from .hang_store import HangConflict, HangStore
@@ -59,11 +60,34 @@ def _header(row, view):
     return result
 
 
+def read_physical_incidents(path, view, manager, *, allowed_owners=None):
+    q = query_fields(path, {"physical_ap_id", "owner_wlc_id", "anchor"}, {"offset"})
+    ap_token, anchor = target_id(q["physical_ap_id"]), target_id(q["anchor"])
+    owner = q["owner_wlc_id"]
+    offset = int(q.get("offset", "0"))
+    def matches():
+        with view.lock:
+            physical = view.current_physical_alias_target(anchor)
+            if not physical or view.token("obs-ap\0" + physical) != ap_token:
+                return False
+            rows = [r for r in view.rows if r.get("freshness") == "observed"
+                    and view.ap_index.get(r["id"]) == physical]
+            return (bool(owner) and (allowed_owners is None or owner in allowed_owners)
+                    and {r.get("controller") for r in rows} == {owner}
+                    and any(r["id"] == anchor for r in rows))
+    if not matches():
+        return 409, {"error": "hang_ap_scope_unverified"}
+    page = manager.ap_history_page(ap_token, owner, offset)
+    if not matches():
+        return 409, {"error": "hang_ap_scope_unverified"}
+    return 200, page
+
+
 def read(path, view, audit, *, owners=None):
     ledger = HangStore(view.store, readonly=True)
     if path.path == "/api/hang/summary":
         query_fields(path, ())
-        result = {"groups":ledger.summary()}
+        result = {"groups":ledger.summary(now=int(time.time()))}
         counts = ledger.lead_counts()
         if counts:
             result["lead_counts"] = counts
@@ -134,17 +158,32 @@ def mark_rows(view, route, data, root, base=None):
     from .service_config import load_hang_policy
     try:
         if not load_hang_policy(root, base).enabled:
+            data["hang_observation"] = {"state": "disabled"}
+            return
+        if getattr(view, "hang_storage_problem", lambda: False)():
+            data["hang_observation"] = {"state": "storage_unavailable"}
             return
         rows = data.get("rows", ())
         with view.lock:
             keys = [view.ap_index.get(row.get(ROW_ROUTES[route])) for row in rows]
-        statuses = HangStore(view.store, readonly=True).page_status(key for key in keys if key)
+        statuses = HangStore(view.store, readonly=True).page_status((key for key in keys if key), now=int(time.time()))
+        observed = 0
         for row, key in zip(rows, keys):
+            status = dict(statuses.get(key, {"quality": "UNKNOWN", "stage": None, "badge": None}))
+            if row.get("maintenance_active") or data.get("paused") or data.get("available") is False:
+                status["badge"] = None
+            elif status["quality"] == "OBSERVED" and status.get("coverage") != "stale":
+                observed += 1
             if key:
-                row["hang_status"] = statuses.get(key, {"quality": "UNKNOWN", "stage": None})
+                row["hang_status"] = status
+        data["hang_observation"] = {
+            "state": ("paused" if data.get("paused") else "limited"
+                      if data.get("available") is False or observed < len(keys) or not keys else "observed"),
+            "observed_on_page": observed, "rows_on_page": len(keys),
+        }
     except (sqlite3.Error, OSError, ValueError):
         # Keep the regular observation list available when optional state cannot be read.
-        return
+        data["hang_observation"] = {"state": "read_unavailable"}
 
 
 def overview(view, root, base=None):
@@ -154,7 +193,7 @@ def overview(view, root, base=None):
             return {}
         if getattr(view, "hang_storage_problem", lambda: False)():
             return {"hang_write_unavailable": True}
-        return {"hang_groups": HangStore(view.store, readonly=True).summary()}
+        return {"hang_groups": HangStore(view.store, readonly=True).summary(now=int(time.time()))}
     except (sqlite3.Error, OSError, ValueError):
         # An unreadable optional ledger must not hide the regular NOC overview.
         return {"hang_summary_unavailable": True}

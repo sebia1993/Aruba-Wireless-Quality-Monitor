@@ -370,12 +370,26 @@ class BackgroundMaintenance:
         else:
             retention_days = {"raw": 7, "five_minute": 30, "hourly": 365,
                               "association": 30, "closed_incident": 365, "audit": 365}
+        if not core_only:
+            protection = "unsupported"
+        elif "raw_history_days" not in state:
+            protection = "unknown"
+        elif raw_days is None:
+            protection = "disabled"
+        elif raw_days not in (7, 14, 30):
+            protection = "unknown"
+        elif state.get("retention") == "disk_protection" or current == "disk_protection" or level("backup_disk_level") in ("limited", "critical"):
+            protection = "disk_hold"
+        else:
+            protection = "conditional"
         return {
             "available": True,
             "status": "running" if self.pending is not None else current if current in allowed else "unknown",
             "last_attempt": timestamp("last_attempt"),
             "last_core_backup": timestamp("last_core_backup"),
             "last_aggregate_backup": timestamp("last_aggregate_backup"),
+            "last_protection_backup": timestamp("raw_history_backup_at"),
+            "protection_backup_status": protection,
             "disk_level": level("disk_level"), "backup_disk_level": level("backup_disk_level"),
             "database_bytes": byte_count("database_bytes"), "data_free_bytes": byte_count("data_free_bytes"),
             "backup_free_bytes": byte_count("backup_free_bytes"),

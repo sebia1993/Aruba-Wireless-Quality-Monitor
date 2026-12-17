@@ -8,6 +8,7 @@ import threading
 import time
 import webbrowser
 
+from . import __version__
 from .desktop_endpoint import approved_endpoint
 from .desktop_browser import DesktopBrowser
 from .desktop_panels import DesktopPanels
@@ -53,6 +54,7 @@ class Dashboard:
         self._listener_watch = None
         self.local_web_error = None
         self._closed = False
+        self._lifecycle = "running"
         self._close_lock = threading.Lock()
 
     def __enter__(self):
@@ -64,6 +66,16 @@ class Dashboard:
             from . import device_web
             self._profiles = device_web.Profiles()
         return self._profiles
+
+    def request_shutdown(self):
+        """Publish only native, explicit exit, never an OS shutdown query."""
+        with self._close_lock:
+            if not self._closed:
+                self._lifecycle = "shutdown_requested"
+
+    def lifecycle(self):
+        with self._close_lock:
+            return self._lifecycle
 
     def close(self):
         with self._close_lock:
@@ -81,8 +93,17 @@ class Dashboard:
         self.close()
 
     def _close_devices(self):
-        if self.devices.close() is False:
-            raise RuntimeError("수집 또는 저장소 종료 확인 실패")
+        try:
+            if self.devices.close() is False:
+                raise RuntimeError("수집 또는 저장소 종료 확인 실패")
+        except Exception:
+            with self._close_lock:
+                if self._lifecycle == "shutdown_requested":
+                    self._lifecycle = "shutdown_failed"
+            raise
+        with self._close_lock:
+            if self._lifecycle == "shutdown_requested":
+                self._lifecycle = "shutdown_complete"
 
     def local_web_alive(self):
         if self._closed or self.local_web_error == "local_web_start_failed":
@@ -112,18 +133,39 @@ class Dashboard:
                 port = profiles.dashboard_port()
                 with ExitStack() as startup:
                     server = startup.enter_context(desktop_server(
-                        port, fixed=bool(port), settings_token=self.settings_token, devices=None))
+                        port, fixed=bool(port), settings_token=self.settings_token, devices=None,
+                        lifecycle=self.lifecycle))
                     devices = DeviceWeb(profiles=profiles, service_status=service_state)
-                    startup.callback(devices.close)
+                    self.devices = devices
                     server.devices = devices
                     self._listener_watch = ThreadWatchdog()
                     server.service_actions = self._listener_watch.heartbeat
                     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
-                    thread.start()
-                    startup.callback(thread.join)
-                    startup.callback(server.shutdown)
+                    try:
+                        thread.start()
+                    except BaseException:
+                        self._close_devices()
+                        raise
+                    def stop_listener():
+                        server.shutdown()
+                        thread.join()
+
+                    def close_local_runtime():
+                        if self.lifecycle() == "shutdown_requested":
+                            # Keep the authenticated listener usable during explicit drain.
+                            try:
+                                self._close_devices()
+                            finally:
+                                stop_listener()
+                        else:
+                            # OS shutdown and ordinary context exit retain listener-first cleanup.
+                            try:
+                                stop_listener()
+                            finally:
+                                self._close_devices()
+
+                    startup.callback(close_local_runtime)
                     self.resources.enter_context(startup.pop_all())
-                    self.devices = devices
                     self.server_thread = thread
                     self.local_port = server.server_port
                 self.local_web_error = None
@@ -523,6 +565,7 @@ class DesktopWindow:
     STATUS, MODE, ADDRESS, NOTICE = range(110, 114)
     TRAY_HELP, TRAY_SUMMARY, SERVICE_GUIDANCE = 114, 115, 116
     PAUSE, LOG, WIDGET, AUTOSTART, PORT, PORT_LABEL, SAVE_PORT = range(117, 124)
+    COPY_ADDRESS, VERSION, FALLBACK, AUTOSTART_ON, AUTOSTART_OFF = range(124, 129)
     states = {"missing": "미등록", "stopped": "중지됨", "running": "실행 중", "starting": "시작 중",
               "stopping": "중지 중", "other": "전환 중", "unknown": "확인할 수 없음"}
 
@@ -546,6 +589,7 @@ class DesktopWindow:
         self._loop_running = False
         self._shutdown = _ShutdownCoordinator(dashboard)
         self._shutdown_delay_shown = False
+        self._notice_priority = 0
         self.controls = {}
         self.instance = win32api.GetModuleHandle(None)
         self.class_name = WINDOW_CLASS + (".Smoke" if smoke else "")
@@ -563,7 +607,7 @@ class DesktopWindow:
         try:
             self.hwnd = g.CreateWindowEx(c.WS_EX_CONTROLPARENT, self.class_name, TITLE,
                 c.WS_CAPTION | c.WS_SYSMENU | c.WS_MINIMIZEBOX, c.CW_USEDEFAULT, c.CW_USEDEFAULT,
-                560, 366, 0, 0, self.instance, None)
+                580, 240, 0, 0, self.instance, None)
             self._apply_window_app_icons()
             self.tray_icon = TrayIcon(
                 self.hwnd,
@@ -583,36 +627,23 @@ class DesktopWindow:
                 g.SendMessage(handle, c.WM_SETFONT, g.GetStockObject(17), True)
                 self.controls[control] = handle
 
-            child("STATIC", self.MODE, "", 18, 14, 515, 23)
-            child("EDIT", self.ADDRESS, "", 18, 42, 510, 24, c.ES_READONLY | c.ES_AUTOHSCROLL | c.WS_BORDER | c.WS_TABSTOP)
-            child("BUTTON", self.OPEN, "대시보드 열기", 18, 76, 122, 30, c.WS_TABSTOP)
-            child("BUTTON", self.SETTINGS, "로컬 웹 설정", 150, 76, 112, 30, c.WS_TABSTOP)
-            child("BUTTON", self.UPDATE, "업데이트 확인", 272, 76, 120, 30, c.WS_TABSTOP)
-            child("BUTTON", self.HIDE, "트레이로 숨기기", 402, 76, 126, 30, c.WS_TABSTOP)
-            child("STATIC", self.STATUS, "", 18, 124, 184, 23)
-            for index, (action, caption) in enumerate(((self.REFRESH, "새로 고침"), (self.START, "시작"),
-                                                       (self.STOP, "중지"), (self.INSTALL, "등록 안내"))):
-                child("BUTTON", action, caption, 206 + index * 81, 118, 78, 28, c.WS_TABSTOP)
-            child("STATIC", self.NOTICE, "", 18, 161, 505, 36)
-            child("STATIC", self.SERVICE_GUIDANCE, "일반 로컬 점검에는 Windows 서비스가 필요하지 않습니다. "
-                  "앱과 독립적인 운영 수집이 필요한 경우 관리자가 설정합니다.", 18, 197, 410, 47)
-            child("BUTTON", self.CLOSE, "종료", 444, 194, 84, 27, c.WS_TABSTOP)
-            child("BUTTON", self.AUTOSTART, "Windows 로그인 시 트레이로 실행", 18, 244, 270, 23,
-                  c.BS_AUTOCHECKBOX | c.WS_TABSTOP)
-            try:
-                enabled = desktop_preferences.startup_enabled()
-            except OSError:
-                enabled = False
-            g.SendMessage(self.controls[self.AUTOSTART], c.BM_SETCHECK, int(enabled), 0)
-            g.EnableWindow(self.controls[self.AUTOSTART], bool(desktop_preferences.startup_command()))
-            child("STATIC", self.PORT_LABEL, "로컬 포트 (0 = 자동)", 18, 282, 155, 23)
+            child("STATIC", self.MODE, "접속 주소", 18, 8, 515, 22)
+            child("EDIT", self.ADDRESS, "", 18, 32, 443, 24, c.ES_READONLY | c.ES_AUTOHSCROLL | c.WS_BORDER | c.WS_TABSTOP)
+            child("BUTTON", self.COPY_ADDRESS, "복사", 468, 30, 83, 27, c.WS_TABSTOP)
+            child("STATIC", self.PORT_LABEL, "로컬 포트 (0 = 자동)", 18, 66, 180, 23)
             profiles = getattr(dashboard, "profiles", None)
             try:
                 port = profiles.dashboard_port() if profiles else 0
             except (OSError, RuntimeError):
                 port = 0
-            child("EDIT", self.PORT, str(port), 177, 278, 76, 25, c.ES_NUMBER | c.WS_BORDER | c.WS_TABSTOP)
-            child("BUTTON", self.SAVE_PORT, "포트 저장", 266, 277, 95, 27, c.WS_TABSTOP)
+            child("EDIT", self.PORT, str(port), 204, 62, 90, 25, c.ES_NUMBER | c.WS_BORDER | c.WS_TABSTOP)
+            child("BUTTON", self.SAVE_PORT, "저장", 302, 60, 83, 27, c.WS_TABSTOP)
+            child("STATIC", self.VERSION, f"현재 실행 버전  {__version__}", 18, 99, 240, 23)
+            child("BUTTON", self.UPDATE, "최신 릴리스 보기", 265, 93, 154, 27, c.WS_TABSTOP)
+            child("STATIC", self.NOTICE, "", 18, 129, 533, 40)
+            child("BUTTON", self.FALLBACK, "실행·관리 메뉴", 18, 173, 150, 27, c.WS_TABSTOP)
+            child("BUTTON", self.HIDE, "닫기", 468, 173, 83, 27, c.WS_TABSTOP)
+            g.EnableWindow(self.controls[self.COPY_ADDRESS], False)
             self.panels = DesktopPanels(self.hwnd, self.instance, self.open)
         except Exception:
             self.close()
@@ -709,12 +740,15 @@ class DesktopWindow:
             is_window_visible=self._is_window_visible,
             ensure_window_accessible=self._ensure_window_accessible,
         )
+        self._sync_fallback_menu()
 
     def add_tray(self):
         if not self.hwnd or self.smoke or self._tray_sync is None:
             return False
         pres = self._evaluate_tray()
-        return self._tray_sync.initial_register(pres)
+        registered = self._tray_sync.initial_register(pres)
+        self._sync_fallback_menu()
+        return registered
 
     def remove_tray(self):
         if self.tray_icon is not None:
@@ -743,13 +777,49 @@ class DesktopWindow:
         import win32gui as g
         g.MessageBox(self.hwnd, TRAY_HELP_TEXT, "AWQM 트레이 표시 안내", c.MB_ICONINFORMATION)
 
-    def tray_menu(self):
+    def _sync_fallback_menu(self):
+        import win32con as c
+        import win32gui as g
+        handle = self.controls.get(self.FALLBACK)
+        if handle:
+            g.ShowWindow(handle, c.SW_HIDE if self.tray else c.SW_SHOW)
+
+    def management_menu_items(self):
+        """The tray and the visible no-tray fallback expose the same controls."""
+        status = self.states.get(self.state, self.states["unknown"])
+        service = (
+            (self.TRAY_SUMMARY, f"이 PC의 서비스: {status}", False),
+            (self.REFRESH, "새로 고침", True),
+            (self.INSTALL, "서비스 등록" if self.installed and self.state == "missing"
+             and prepared_service() else "등록 안내", self.state == "missing" and self.manager is None),
+            (self.START, "시작", bool(self.installed) and self.state == "stopped" and self.manager is None),
+            (self.STOP, "중지", bool(self.installed) and self.state == "running" and self.manager is None),
+        )
+        startup_available = bool(desktop_preferences.startup_command())
+        try:
+            startup_enabled = desktop_preferences.startup_enabled() if startup_available else False
+        except OSError:
+            startup_enabled, startup_available = None, False
+        startup = (
+            (self.TRAY_SUMMARY, "현재 사용자: " + {True: "켜짐", False: "꺼짐", None: "확인 불가"}[startup_enabled], False),
+            (self.AUTOSTART_ON, "로그인 시 트레이 실행 켜기", startup_available and not startup_enabled),
+            (self.AUTOSTART_OFF, "로그인 시 트레이 실행 끄기", startup_available and startup_enabled),
+        )
+        return service, startup
+
+    def tray_menu(self, *, from_window=False):
         import win32con as c
         import win32gui as g
         pres = self._evaluate_tray()
         menu = g.CreatePopupMenu()
         try:
             g.AppendMenu(menu, c.MF_STRING, self.OPEN, "대시보드 열기")
+            g.AppendMenu(menu, c.MF_STRING, self.SETTINGS, "로컬 웹 설정")
+            for label, items in zip(("서비스 관리", "시작 옵션"), self.management_menu_items()):
+                submenu = g.CreatePopupMenu()
+                g.AppendMenu(menu, c.MF_POPUP, submenu, label)
+                for ident, caption, enabled in items:
+                    g.AppendMenu(submenu, c.MF_STRING | (0 if enabled else c.MF_GRAYED), ident, caption)
             local = self._tray_sync.last_local_snapshot
             paused = bool(local and local.paused)
             can_pause = bool(local and not local.handoff_pending and
@@ -761,7 +831,11 @@ class DesktopWindow:
             g.AppendMenu(menu, c.MF_STRING, self.SHOW, "실행 설정")
             g.AppendMenu(menu, c.MF_STRING | c.MF_GRAYED, self.TRAY_SUMMARY, pres.summary)
             g.AppendMenu(menu, c.MF_STRING, self.CLOSE, "AWQM 종료")
-            x, y = g.GetCursorPos()
+            if from_window:
+                left, _, _, bottom = g.GetWindowRect(self.controls[self.FALLBACK])
+                x, y = left, bottom
+            else:
+                x, y = g.GetCursorPos()
             try:
                 g.SetForegroundWindow(self.hwnd)
             except Exception as exc:
@@ -776,8 +850,13 @@ class DesktopWindow:
     def show_settings(self):
         import win32gui as g
         try:
+            if self._shutting_down:
+                return
+            if self.live or self.state in ("running", "starting", "stopping") or getattr(self.dashboard.devices, "handoff_pending", False):
+                g.SetWindowText(self.controls[self.NOTICE], "승인된 대시보드에서 설정을 여세요. 별도 로컬 서버를 열지 않습니다.")
+                return
             url = self.dashboard.local_devices()
-            if url is None:
+            if url is None or not self.dashboard.local_web_alive():
                 g.SetWindowText(self.controls[self.NOTICE], "대시보드에서 설정을 여세요. 별도 로컬 서버를 열지 않습니다.")
                 return
             self._local_web_failed = False
@@ -787,6 +866,12 @@ class DesktopWindow:
             self._local_web_failed = not self.dashboard.local_web_alive()
             g.SetWindowText(self.controls[self.NOTICE], "로컬 웹 설정을 열 수 없습니다.")
         self._sync_tray()
+
+    def _set_notice(self, text, *, priority=0):
+        import win32gui as g
+        if priority >= self._notice_priority:
+            self._notice_priority = priority
+            g.SetWindowText(self.controls[self.NOTICE], text)
 
     def refresh(self):
         import win32gui as g
@@ -819,16 +904,12 @@ class DesktopWindow:
             self.url = None
             self._local_web_failed = True
             mode = "로컬 웹 서버를 열 수 없습니다. 고정 포트를 사용 중이면 다른 포트나 자동(0)을 저장하세요."
-        g.EnableWindow(self.controls[self.SETTINGS], bool(self.dashboard.local_port))
-        g.SetWindowText(self.controls[self.MODE], mode)
-        g.SetWindowText(self.controls[self.ADDRESS], self.url or "")
-        g.SetWindowText(self.controls[self.OPEN], "대시보드 열기")
-        g.SetWindowText(self.controls[self.STATUS], "이 PC의 서비스  ·  " + self.states[self.state])
-        g.EnableWindow(self.controls[self.START], bool(self.installed) and self.state == "stopped" and self.manager is None)
-        g.EnableWindow(self.controls[self.STOP], bool(self.installed) and self.state == "running" and self.manager is None)
-        g.EnableWindow(self.controls[self.INSTALL], self.state == "missing" and self.manager is None)
-        g.SetWindowText(self.controls[self.INSTALL], "서비스 등록" if self.installed and self.state == "missing"
-                        and prepared_service() else "등록 안내")
+        g.SetWindowText(self.controls[self.MODE], "접속 주소 · " + (
+            "승인된 HTTPS 주소" if self.live else "이 PC 전용" if self.url else "사용할 수 없음"))
+        g.SetWindowText(self.controls[self.ADDRESS], desktop_preferences.base_display_address(self.url))
+        g.EnableWindow(self.controls[self.COPY_ADDRESS], bool(self.url))
+        if not self.url:
+            self._set_notice(mode)
         self._sync_tray()
 
     def open(self):
@@ -838,7 +919,6 @@ class DesktopWindow:
             return
         self.refresh()
         if not self.url:
-            g.SetWindowText(self.controls[self.NOTICE], "웹 서버를 사용할 수 없습니다. 새로 고침 후 다시 시도하세요.")
             self.show_window()
             return
         url = self.dashboard.browser_url(self.url, first_controller=self._first_controller)
@@ -855,41 +935,54 @@ class DesktopWindow:
     def browser_result(self, opened):
         import win32gui as g
         self._browser_pending = False
+        if self._shutting_down:
+            return
         note = ("브라우저에서 운영 화면을 확인하세요." if self.live else "브라우저를 닫아도 수집은 유지됩니다. AWQM 종료 시 로컬 수집이 중단됩니다.")
         if not opened:
             note = "브라우저를 열 수 없습니다. 기본 브라우저를 확인한 뒤 다시 시도하세요."
-        g.SetWindowText(self.controls[self.NOTICE], note)
+        self._set_notice(note)
 
     def quick_action(self, control):
         import win32con as c
         import win32gui as g
+        if control in (self.SAVE_PORT, self.AUTOSTART_ON, self.AUTOSTART_OFF, self.COPY_ADDRESS):
+            self._notice_priority = 0
         try:
             if control == self.PAUSE:
                 if self.dashboard.devices is not None:
                     self.dashboard.devices.toggle_collection_pause()
             elif control in (self.WIDGET, self.LOG):
                 self.panels.show("widget" if control == self.WIDGET else "log")
-            elif control == self.AUTOSTART:
-                enabled = g.SendMessage(self.controls[control], c.BM_GETCHECK, 0, 0) == c.BST_CHECKED
+            elif control in (self.AUTOSTART_ON, self.AUTOSTART_OFF):
+                enabled = control == self.AUTOSTART_ON
                 desktop_preferences.set_startup(enabled)
+                if desktop_preferences.startup_enabled() != enabled:
+                    raise OSError("자동 실행 값 확인 실패")
+                g.SetWindowText(self.controls[self.NOTICE], "현재 사용자의 자동 실행 설정을 저장했습니다.")
+            elif control == self.COPY_ADDRESS:
+                address = desktop_preferences.base_display_address(self.url)
+                if not address:
+                    return
+                desktop_preferences.copy_text(self.hwnd, address)
+                hint = "" if self.live else " 같은 PC에서 이용하려면 대시보드 열기를 선택하세요."
+                g.SetWindowText(self.controls[self.NOTICE], "접속 주소를 복사했습니다." + hint)
             elif control == self.SAVE_PORT:
-                raw = g.GetWindowText(self.controls[self.PORT]).strip()
-                if not raw.isascii() or not raw.isdecimal() or len(raw) > 5 or int(raw) > 65535:
-                    raise ValueError("0에서 65535 사이의 포트를 입력하세요.")
-                self.dashboard.profiles.set_dashboard_port(int(raw))
-                g.SetWindowText(self.controls[self.NOTICE], "다음 AWQM 실행부터 저장한 포트를 사용합니다.")
+                raw = g.GetWindowText(self.controls[self.PORT])
+                self.dashboard.profiles.set_dashboard_port(desktop_preferences.parse_dashboard_port(raw))
                 if not self.url:
                     self.refresh()
+                if self.url:
+                    g.SetWindowText(self.controls[self.NOTICE], "다음 AWQM 실행에 적용할 포트 설정을 저장했습니다.")
             self._sync_tray()
         except (RuntimeError, ValueError, OSError):
-            if control == self.AUTOSTART:
-                g.SendMessage(self.controls[control], c.BM_SETCHECK, int(not enabled), 0)
             message = {
                 self.SAVE_PORT: "0에서 65535 사이의 포트와 설정 저장 권한을 확인하세요.",
                 self.PAUSE: "기존 연결 정리, 등록 장비와 계정 상태를 대시보드에서 확인하세요.",
-                self.AUTOSTART: "자동 실행 설정을 저장할 수 없습니다. 현재 사용자 권한을 확인하세요.",
+                self.AUTOSTART_ON: "자동 실행을 저장하지 못했습니다. 메뉴에서 현재 설정을 확인하세요.",
+                self.AUTOSTART_OFF: "자동 실행을 저장하지 못했습니다. 메뉴에서 현재 설정을 확인하세요.",
+                self.COPY_ADDRESS: "접속 주소를 복사할 수 없습니다. 다시 시도하세요.",
             }.get(control, "작업을 마치지 못했습니다. 설정과 수집 상태를 확인하세요.")
-            g.MessageBox(self.hwnd, message, TITLE, c.MB_ICONWARNING)
+            self._set_notice(message, priority=1)
 
     def manage(self, action):
         import pywintypes
@@ -960,6 +1053,11 @@ class DesktopWindow:
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.browser.closed.set()
+        self._set_notice("AWQM 종료 요청을 받았습니다. 로컬 수집과 DB를 정리합니다.", priority=2)
+        request_shutdown = getattr(self.dashboard, "request_shutdown", None)
+        if request_shutdown:
+            request_shutdown()
         if self._tray_sync is not None:
             self._tray_sync.next_retry_at = None
             stopping = self._evaluate_tray()
@@ -986,7 +1084,7 @@ class DesktopWindow:
         if self._shutting_down:
             if not self._shutdown_delay_shown and self._shutdown.timed_out:
                 self._shutdown_delay_shown = True
-                g.SetWindowText(self.controls[self.NOTICE], "SSH 종료·DB 저장 확인이 지연되고 있습니다. 완료를 기다립니다.")
+                self._set_notice("SSH 종료·DB 저장 확인이 지연되고 있습니다. 완료를 기다립니다.", priority=2)
                 self.show_window()
             return
         if self.dashboard.devices is not None:
@@ -1027,8 +1125,11 @@ class DesktopWindow:
                 return 0
             if control == self.OPEN:
                 self.open()
-            elif control in (self.PAUSE, self.LOG, self.WIDGET, self.AUTOSTART, self.SAVE_PORT):
+            elif control in (self.PAUSE, self.LOG, self.WIDGET, self.AUTOSTART_ON, self.AUTOSTART_OFF,
+                             self.COPY_ADDRESS, self.SAVE_PORT):
                 self.quick_action(control)
+            elif control == self.FALLBACK:
+                self.tray_menu(from_window=True)
             elif control == self.SETTINGS:
                 self.show_settings()
             elif control == self.HIDE:
@@ -1055,7 +1156,7 @@ class DesktopWindow:
                 if self._shutdown.completed:
                     g.DestroyWindow(hwnd)
                 elif self._shutdown.failed:
-                    g.SetWindowText(self.controls[self.NOTICE], "SSH 종료 또는 DB 저장을 확인하지 못했습니다. 자동 재시작하지 않습니다.")
+                    self._set_notice("SSH 종료 또는 DB 저장을 확인하지 못했습니다. 자동 재시작하지 않습니다.", priority=3)
                     self.show_window()
             return 0
         if msg == self.BROWSER_DONE_MESSAGE:
@@ -1082,6 +1183,7 @@ class DesktopWindow:
                     is_window_visible=self._is_window_visible,
                     ensure_window_accessible=self._ensure_window_accessible,
                 )
+            self._sync_fallback_menu()
             return 0
         if msg == c.WM_CLOSE:
             # An unavailable notification area uses the existing minimize fallback.
@@ -1133,6 +1235,11 @@ class DesktopWindow:
         self._loop_running = True
         try:
             while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if (message.message == c.WM_KEYDOWN and message.wParam == c.VK_ESCAPE
+                        and (message.hWnd == self.hwnd or
+                             (message.hWnd and g.IsChild(self.hwnd, message.hWnd)))):
+                    self.hide_to_tray()
+                    continue
                 if not user32.IsDialogMessageW(hwnd, ctypes.byref(message)):
                     user32.TranslateMessage(ctypes.byref(message))
                     user32.DispatchMessageW(ctypes.byref(message))
@@ -1192,7 +1299,16 @@ def desktop_smoke():
         window = DesktopWindow(dashboard, installed=False, smoke=True)
         try:
             window.refresh()
-            if win32gui.IsWindowVisible(window.hwnd) or not win32gui.IsWindow(window.controls[window.OPEN]):
+            # OPEN is a menu command, not a child HWND in the compact settings
+            # window. Exercise the actual hidden management layout and ensure
+            # the controls still belong to this window.
+            required = (window.ADDRESS, window.COPY_ADDRESS, window.PORT, window.SAVE_PORT,
+                        window.VERSION, window.UPDATE, window.NOTICE, window.HIDE, window.FALLBACK)
+            if (not win32gui.IsWindow(window.hwnd) or win32gui.IsWindowVisible(window.hwnd)
+                    or any(not (child := window.controls.get(control))
+                           or not win32gui.IsChild(window.hwnd, child) for control in required)
+                    or any(not win32gui.IsWindowEnabled(window.controls[control])
+                           for control in (window.PORT, window.SAVE_PORT, window.HIDE, window.FALLBACK))):
                 raise RuntimeError("Hidden desktop controls failed to initialize")
             opener = build_opener(ProxyHandler({}))
             with opener.open(window.url, timeout=5) as response:

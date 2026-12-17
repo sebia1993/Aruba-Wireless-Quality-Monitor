@@ -521,6 +521,20 @@ class HangInvestigationManager:
             ).fetchall()
             return [self._row_to_incident(r) for r in rows]
 
+    def ap_history_page(self, physical_ap_id: str, owner_wlc_id: str, offset: int) -> dict:
+        """A display-only page. Private notes, evidence and owner IP never leave this path."""
+        if type(offset) is not int or not 0 <= offset <= 10000:
+            raise ValueError("invalid incident offset")
+        with self._lock, closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT incident_id, symptom_type, state, recorded_at, channel
+                   FROM hang_incidents_v15 WHERE physical_ap_id=? AND owner_wlc_id=?
+                   ORDER BY updated_at DESC, incident_id DESC LIMIT 9 OFFSET ?""",
+                (physical_ap_id, owner_wlc_id, offset),
+            ).fetchall()
+        return {"source": "physical_ap_incidents", "rows": [dict(row) for row in rows[:8]],
+                "offset": offset, "has_next": len(rows) > 8 and offset + 8 <= 10000}
+
     # ── §15.5: User-Approved Single-AP Investigation Queue & Execution Gate ──
 
     def approve_and_queue(

@@ -207,7 +207,10 @@ def _site_names(db, identities):
 def read_wlc_sites(db):
     identities = _site_identities(db)
     names = _site_names(db, identities)
-    revision = hashlib.sha256(json.dumps([identities, names], sort_keys=True).encode()).hexdigest()
+    # Site labels follow their stable host/trust identity. An edit receipt
+    # also binds the stored profile incarnation, even after same-address reuse.
+    registered = dict(db.execute("SELECT id,hex(revision) FROM profiles"))
+    revision = hashlib.sha256(json.dumps([identities, registered, names], sort_keys=True).encode()).hexdigest()
     return {"group_names": names, "revision": revision}
 
 
@@ -222,6 +225,22 @@ def replace_wlc_sites(db, names, revision):
     db.execute("DELETE FROM wlc_site_display")
     db.executemany("INSERT INTO wlc_site_display(controller, identity, group_name) VALUES (?,?,?)",
                    [(slot, identities[slot], name) for slot, name in sorted(names.items())])
+
+
+def change_wlc_site_row(db, slot, host, name, revision):
+    """Seal a single display-only edit to its exact current stored identity."""
+    if any(type(value) is not str for value in (slot,host,name,revision)):
+        raise ValueError("표시명을 변경할 등록 장비를 확인하세요.")
+    db.execute("BEGIN IMMEDIATE")
+    if read_wlc_sites(db)["revision"] != revision:
+        raise ValueError("다른 창에서 장비 또는 표시명이 변경되었습니다. 새로 불러오세요.")
+    if db.execute("SELECT host FROM profiles WHERE id=?",(slot,)).fetchone()!=(host,):
+        raise ValueError("현재 등록 장비의 주소와 일치하지 않습니다. 새로 불러오세요.")
+    if name:
+        write_wlc_site_patch(db,{slot:name})
+    elif _sites_exist(db):
+        db.execute("DELETE FROM wlc_site_display WHERE controller=?",(slot,))
+    return read_wlc_sites(db)
 
 
 def write_wlc_site_patch(db, names):

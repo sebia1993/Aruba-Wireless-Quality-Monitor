@@ -1,9 +1,11 @@
 """Deterministic round-start cadence and bounded quiet time after wire replies."""
+from datetime import datetime
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from awqm import device_monitor
+from awqm.collection_policy import CollectionPolicy, KST
 from awqm.device_monitor import CPU, MEMORY, DeviceMonitor
 from awqm.device_profiles import DeviceProfile
 from awqm.diagnostic import collect_readings
@@ -12,24 +14,26 @@ from tools.fixtures.fixture_session import FixtureSession
 
 
 class Clock:
-    def __init__(self):
+    def __init__(self, wall_at_start=1100):
         self.now = 100.0
+        self.wall_offset = wall_at_start - self.now
     def monotonic(self):
         return self.now
     def time(self):
-        return self.now+1000
+        return self.now+self.wall_offset
 
 
 class DesktopCadenceTests(unittest.TestCase):
-    def trial(self, rounds, *, interval=60, update_on_publish=False, cancelled=False):
-        clock = Clock()
+    def trial(self, rounds, *, interval=60, update_on_publish=False, cancelled=False,
+              policy=None, wall_at_start=1100):
+        clock = Clock(wall_at_start)
         class Stop:
             done = False
             def is_set(self):
                 return self.done
             def wait(self, seconds):
                 waits.append(seconds)
-                if cancelled or len(waits) == len(rounds):
+                if cancelled or (len(timeline) if policy is not None else len(waits)) == len(rounds):
                     self.done = True
                 else:
                     clock.now += seconds
@@ -40,6 +44,7 @@ class DesktopCadenceTests(unittest.TestCase):
             def run(self, name, **kwargs):
                 reading = timeline[-1]
                 reading.setdefault("commands", []).append(name)
+                reading.setdefault("wire", []).append((name, clock.time()))
                 clock.now += 1 if name in device_monitor.PERIODS or name==MEMORY else reading["optional_duration"]
                 reading["last_reply"] = clock.now
                 return self.responses.get(name,"fixture")
@@ -48,7 +53,7 @@ class DesktopCadenceTests(unittest.TestCase):
             def check_ready(self):
                 pass
             def accept(self, *args, **kwargs):
-                block = rounds[len(published)]
+                block = rounds[min(len(published), len(rounds)-1)]
                 clock.now += block.get("before",0)
                 if "set_interval" in block:
                     monitor.configure_interval(block["set_interval"])
@@ -63,6 +68,8 @@ class DesktopCadenceTests(unittest.TestCase):
                 clock.now += block.get("after",0)
                 return False,ended
         monitor = DeviceMonitor(lambda *a,**kw:shell,interval=interval,diagnostics=Diagnostic())
+        if policy is not None:
+            monitor.configure_collection_policy(policy)
         def record(_, __, **fields):
             if "sources" not in fields:
                 return
@@ -70,7 +77,7 @@ class DesktopCadenceTests(unittest.TestCase):
             if update_on_publish and len(published)==1:
                 monitor.configure_interval(60)
         def read(*args, **kwargs):
-            timeline.append(dict(start=clock.now,optional_duration=rounds[len(published)].get("duration",1)))
+            timeline.append(dict(start=clock.now,optional_duration=rounds[min(len(published), len(rounds)-1)].get("duration",1)))
             return collect_readings(*args,clock=clock.monotonic,wall=lambda:int(clock.time()),**kwargs)
         def table(*args, **kwargs):
             # Existing compatibility projection completes before durable persistence.
@@ -126,3 +133,31 @@ class DesktopCadenceTests(unittest.TestCase):
         self.assertEqual(len(rounds), 2)
         self.assertAlmostEqual(waits[0], .25)
         self.assertAlmostEqual(published[0]["next"], 1000 + rounds[1]["start"])
+
+
+    def test_saved_custom_kst_policy_due_times_match_fixture_wire_dispatch(self):
+        # Distinguish the next announced due time (including a quiet-hours
+        # revision) from actual invocation recorded at the mock shell boundary.
+        policy = CollectionPolicy(business_interval=300, offhours_interval=600,
+                                  holidays=("2026-12-17",))
+        for day, hour, gaps in (
+            (16, 7, (600, 300)),  # Pending off-hours round, then business.
+            (16, 16, (600, 600)), # Quiet-hours boundary delays projected 300 s.
+            (17, 7, (600, 600)),  # Registered Thursday holiday.
+            (19, 7, (600, 600)),  # Saturday.
+        ):
+            with self.subTest(day=day, hour=hour):
+                stamp = int(datetime(2026,12,day,hour,59,tzinfo=KST).timestamp())
+                rounds, _, displayed = self.trial([{}, {}, {}], policy=policy, wall_at_start=stamp)
+                actual = [next(at for cmd, at in r["wire"] if cmd == CPU) for r in rounds]
+                self.assertEqual(actual, [stamp, stamp+gaps[0], stamp+sum(gaps)])
+                projections = [state["next"] for state in displayed if state["next"] is not None]
+                for previous, following in zip(actual, actual[1:]):
+                    candidates = [state for state in displayed if previous <= state["at"] < following
+                                  and state["next"] is not None]
+                    self.assertEqual(candidates[-1]["next"], following)
+                    self.assertEqual(next(src for src in candidates[-1]["sources"]
+                                          if src["command"] == CPU)["next_due_at"], following)
+                self.assertEqual(len(rounds), 3)
+                if hour == 16:
+                    self.assertEqual(projections[:2], [stamp+300, stamp+600])
