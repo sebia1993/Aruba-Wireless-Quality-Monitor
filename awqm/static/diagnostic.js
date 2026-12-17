@@ -4287,24 +4287,48 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       }
 
     }
-    if(d.anchor_radio_id)historyElements.push(physicalApHangHistory(d,apToken,current));
+    const ownerActions=[goManual,goDiag,goHistory,goClients,goCompare];
+    let ownerStale=false;
+    const ownerCurrent=()=>current()&&!ownerStale;
+    if(d.anchor_radio_id)historyElements.push(physicalApHangHistory(d,apToken,ownerCurrent));
     if(window.AwqmV15Panels?.manualHangReportPanel){
-      historyElements.push(window.AwqmV15Panels.manualHangReportPanel({
+      const report=window.AwqmV15Panels.manualHangReportPanel({
         physical_ap_id:d.ap_id||d.anchor_radio_id||apToken,
         ap_name:d.ap_name||apToken,
-        owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
-      }));
+        owner_wlc_id:d.controller||"",
+      });
+      historyElements.push(report);
+      ownerActions.push(report);
     }
     if(window.AwqmV15Panels?.manualApRebootPanel){
-      historyElements.push(window.AwqmV15Panels.manualApRebootPanel({
+      const readiness=window.AwqmV15Panels.manualApRebootPanel({
         physical_ap_id:d.ap_id||d.anchor_radio_id||apToken,
         ap_name:d.ap_name||apToken,
         owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
         clients_count:typeof d.clients_total==="number"?d.clients_total:null,
         canControl:false,
         readinessOnly:true,
-      }));
+      });
+      historyElements.push(readiness);
+      ownerActions.push(readiness);
     }
+    ticket.observeOwnerRows=data=>{
+      if(!ownerCurrent()||!d.controller||data.available!==true||data.paused||!Array.isArray(data.rows))return;
+      const matches=data.rows.filter(row=>row.id===apToken);
+      if(matches.length!==1)return;
+      const row=matches[0];
+      if(row.identity_verified!==true||row.freshness!=="observed"||
+         !Array.isArray(row.controllers)||row.controllers.length!==1||
+         row.controller!==row.controllers[0]||!row.controller||row.controller===d.controller)return;
+      ownerStale=true;
+      for(const control of ownerActions){
+        if(control.tagName==="BUTTON")control.disabled=true;
+        else control.inert=true;
+      }
+      const warning=el("p","담당 WLC 변경이 확인됐습니다. 조치 전에 상세를 다시 조회하세요.","obs-note");
+      warning.setAttribute("role","status");
+      heading.append(warning);
+    };
     if(unified){
       rememberOperatorAp(d);
       const areaNeighbors=operatorAreaNeighbors(d.area_neighbors,()=>selected===ticket);
@@ -6105,6 +6129,7 @@ async function renderObservationsHub(parent){
       updateEmptyResult(data,total,updateAppliedFilters(params,data));
       noteRenderedEvidence(data);
       showChangedObservationRows(data,endpoint,source,background);
+      if(endpoint==="/api/observations/aps"&&!collectionRetained)selected?.observeOwnerRows?.(data);
       syncPhysicalApSelection();
       body.querySelectorAll(".table-wrap").forEach((n,i)=>{
         if(oldScroll[i]){n.scrollLeft=oldScroll[i][0];n.scrollTop=oldScroll[i][1];}
