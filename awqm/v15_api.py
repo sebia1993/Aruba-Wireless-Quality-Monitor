@@ -24,6 +24,7 @@ import threading
 import time
 
 from .ap_area_store import (
+    APAreaRollbackError,
     APAreaStore,
     _clean_text as clean_area_text,
     parse_csv_rows,
@@ -105,11 +106,21 @@ def read_raw_samples_from_store(
                 if radio_id:
                     where.append("radio_id=?")
                     params.append(radio_id)
+                # Invalid legacy rows are not samples. Guard JSON evaluation explicitly
+                # rather than relying on the order in which SQLite evaluates WHERE terms.
+                payload = "CASE WHEN json_valid(payload) THEN payload ELSE NULL END"
+                where.append(f"json_type({payload}) = 'object'")
+                if band and band != "all":
+                    where.append(f"json_extract({payload},'$.band')=?")
+                    params.append(band)
+                if physical_ap_id:
+                    where.append(f"""COALESCE(
+                        NULLIF(CAST(json_extract({payload},'$.ap_id') AS TEXT),''),
+                        CAST(json_extract({payload},'$.physical_ap_id') AS TEXT),'')=?""")
+                    params.append(physical_ap_id)
                 if history_windows is not None:
-                    # Restrict the population before the SQL limit or a busier
-                    # outside group can crowd out the selected sample.
-                    where.append("""json_valid(payload) AND EXISTS (SELECT 1 FROM json_each(?) w
-                        WHERE json_extract(payload,'$.controller') = json_extract(w.value, '$[0]')
+                    where.append(f"""EXISTS (SELECT 1 FROM json_each(?) w
+                        WHERE json_extract({payload},'$.controller') = json_extract(w.value, '$[0]')
                           AND observed_at >= json_extract(w.value, '$[1]')
                           AND observed_at < json_extract(w.value, '$[2]'))""")
                     params.append(json.dumps(history_windows))
@@ -789,7 +800,7 @@ class V15Services:
                    or (mode == "merge" and x["action"] == "conflict" and x["section"] != "areas")}
         sections = {n:v for n,v in requested.items() if n not in ignored}
         runtime_attempted = False
-        attempted, applied, touched = [], [], {}
+        attempted, applied = [], []
         previous_areas = {a["physical_ap_id"]: a for a in self.area_store.list_assignments()} if "areas" in sections else {}
         prev_cpol = self.collection_policy() if "collection_policy" in sections else None
         paths = {name:safe_path(self.root, relative) for name,relative in
@@ -814,6 +825,17 @@ class V15Services:
                 continue
             values["wired_mac"] = (before or {}).get("wired_mac", "")
             planned_areas.append((pid, values))
+
+        def finish():
+            nonlocal processing
+            for name in applied:
+                states[name] = {"status":"applied"}
+            result = {"ok": True, "outcome":"verified", "applied": applied,
+                      "counts": preview["counts"], "sections": states}
+            if on_applied is not None and applied:
+                processing = None
+                on_applied(result)
+            return result
 
         try:
             if expected_cpol is not None:
@@ -846,21 +868,20 @@ class V15Services:
                 if callable(fail_hook):
                     fail_hook(processing)
                 attempted.append(processing)
-                for pid, values in planned_areas:
-                    touched[pid] = previous_areas.get(pid)
-                    self.area_store.set_assignment(physical_ap_id=pid, actor=actor, **values)
-                stored = {a["physical_ap_id"]:a for a in self.area_store.list_assignments() if a["physical_ap_id"] in touched}
-                if any(pid not in stored or any(stored[pid][k] != v for k,v in values.items()) for pid,values in planned_areas):
-                    raise RuntimeError("area readback mismatch")
-                applied.append(processing)
-            for name in applied:
-                states[name] = {"status":"applied"}
-            result = {"ok": True, "outcome":"verified", "applied": applied,
-                      "counts": preview["counts"], "sections": states}
-            if on_applied is not None and applied:
-                processing = None
-                on_applied(result)
-            return result
+                with self.area_store.assignment_transaction() as db:
+                    current = {row["physical_ap_id"]: row for row in self.area_store.list_assignments(_db=db)}
+                    if any(current.get(pid) != previous_areas.get(pid) for pid,_ in planned_areas):
+                        raise RuntimeError("area assignment changed during restore")
+                    for pid, values in planned_areas:
+                        self.area_store.set_assignment(physical_ap_id=pid, actor=actor, _db=db, **values)
+                    stored = {row["physical_ap_id"]: row for row in self.area_store.list_assignments(_db=db)}
+                    if any(pid not in stored or any(stored[pid][k] != v for k,v in values.items())
+                           for pid,values in planned_areas):
+                        raise RuntimeError("area readback mismatch")
+                    applied.append(processing)
+                    result = finish()
+                return result
+            return finish()
         except BaseException as error:
             # Always try all compensations, even if one write or readback fails.
             recovered = {}
@@ -875,24 +896,8 @@ class V15Services:
                                 atomic_write_bytes(path, image)
                         recovered[name] = self._policy_file_image(path) == image
                     else:
-                        current = {r["physical_ap_id"]:r for r in self.area_store.list_assignments()}
-                        for pid,before in reversed(tuple(touched.items())):
-                            if current.get(pid) == before:
-                                continue
-                            try:
-                                if before is None:
-                                    self.area_store.remove_assignment(pid)
-                                else:
-                                    self.area_store.set_assignment(physical_ap_id=pid, actor="rollback",
-                                        **values_for(before), wired_mac=before["wired_mac"])
-                            except Exception as rollback_error:
-                                record_suppressed_exception("settings_area_restore_compensation", rollback_error)
-                        current = {r["physical_ap_id"]:r for r in self.area_store.list_assignments()}
-                        recovered[name] = all(
-                            pid not in current if before is None else pid in current and all(
-                                current[pid][k] == before[k] for k in (*values_for(before), "wired_mac"))
-                            for pid,before in touched.items()
-                        )
+                        # Current rows and history share the same transaction.
+                        recovered[name] = not isinstance(error, APAreaRollbackError)
                 except Exception as rollback_error:
                     recovered[name] = False
                     record_suppressed_exception("settings_restore_compensation", rollback_error)

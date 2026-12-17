@@ -43,6 +43,26 @@ def _badge_freshness(now):
     return " AND s.last_valid_utc BETWEEN ? AND ?", (now - _BADGE_MAX_AGE, now)
 
 
+# H02 is emitted by Radio and BSS independently. AP-wide heartbeat time
+# cannot stand in for the source that provided the missing-member evidence.
+_RADIO_EVENTS = """FROM hang_events e WHERE e.incident_id=s.active_incident_id
+    AND e.event_type IN ('H02_RADIO_BSSID_MISSING', 'SOURCE_SUSTAINED')
+    AND e.source_cmd IN ('radio', 'show ap radio-summary', 'bss', 'show ap bss-table')"""
+_RADIO_EVENT_PATH = """CASE WHEN e.source_cmd IN ('radio', 'show ap radio-summary')
+    THEN '$.source_evidence.radio.' ELSE '$.source_evidence.bss.' END"""
+
+
+def _badge_eligibility(now):
+    fresh, params = _badge_freshness(now)
+    stamp = (f" AND json_extract(s.snapshot_json, ({_RADIO_EVENT_PATH}) || 'observed_utc') BETWEEN ? AND ?"
+             if params else "")
+    return (f"""{_BADGE_ELIGIBLE}{fresh} AND (
+        NOT EXISTS (SELECT 1 {_RADIO_EVENTS}) OR EXISTS (
+            SELECT 1 {_RADIO_EVENTS}
+            AND json_extract(s.snapshot_json, ({_RADIO_EVENT_PATH}) || 'observation_quality')='OBSERVED'{stamp}
+        ))""", (*params, *params))
+
+
 STAGES = {"WATCH", "INVESTIGATING", "SUSPECTED", "SUSTAINED", "RECOVERING", "RECOVERED"}
 QUALITIES = {"OBSERVED", "UNKNOWN", "UNSUPPORTED", "SUPPRESSED"}
 REASONS = {"H01_AP_MISSING", "H02_RADIO_BSSID_MISSING", "H03_CLIENT_ANOMALY",
@@ -245,7 +265,7 @@ _SAMPLE_SOURCES = {"show ap active details":"active", "show ap radio-summary":"r
                    "show ap bss-table":"bss", "show ap association":"association"}
 
 
-def _snapshot(state, incoming, *, source, quality, observed, same_scope):
+def _snapshot(state, incoming, *, source, quality, observed, same_scope, retain_snapshot=False):
     """Keep the latest valid source-local evidence across unrelated heartbeats."""
     from .hang_support import public_measurements
 
@@ -254,7 +274,7 @@ def _snapshot(state, incoming, *, source, quality, observed, same_scope):
     old = json.loads(state["snapshot_json"]) if same_scope else {}
     # Passive rules emit a full current set of signals. Only explicitly shared
     # metadata and the four separate source histories cross a partial update.
-    merged = {k:old[k] for k in ("ap_name", "passive_signals", "investigation_wait_reason",
+    merged = dict(old) if retain_snapshot else {k:old[k] for k in ("ap_name", "passive_signals", "investigation_wait_reason",
                                  "detection_path", "packet_stall_quality", "packet_stall_reason",
                                  "new_join_quality", "new_join_reason") if k in old}
     merged.update((k,v) for k,v in incoming.items() if k not in {"source_evidence","source_sample_counts"})
@@ -524,6 +544,9 @@ class HangStore:
         if "snapshot" in p:
             state["snapshot_json"] = _snapshot(state, p["snapshot"], source=source, quality=quality,
                                                observed=observed, same_scope=same_scope)
+        elif _SAMPLE_SOURCES.get(source, source) in {"radio", "bss"}:
+            state["snapshot_json"] = _snapshot(state, {}, source=source, quality=quality,
+                                               observed=observed, same_scope=same_scope, retain_snapshot=True)
         elif not same_scope:
             state["snapshot_json"] = "{}"
         if not same_scope:
@@ -719,10 +742,10 @@ class HangStore:
             if db is None:
                 return {}
             placeholders = ",".join("?" for _ in keys)
-            fresh, params = _badge_freshness(now)
+            eligible, params = _badge_eligibility(now)
             rows = _rows(db, f"""SELECT s.ap_key,s.observation_quality AS quality,s.stage,
                 s.service_impact,s.last_valid_utc,
-                CASE WHEN {_BADGE_ELIGIBLE}{fresh} THEN s.stage ELSE NULL END AS badge
+                CASE WHEN {eligible} THEN s.stage ELSE NULL END AS badge
                 FROM hang_ap_state s WHERE s.ap_key IN ({placeholders})""", (*params, *keys))
             if now is not None:
                 for row in rows:
@@ -756,11 +779,12 @@ class HangStore:
             # Preserve the sustained count drop in its timeline while excluding
             # a normal mass departure from the count of suspected AP hangs.
             fresh, params = _badge_freshness(now)
+            eligible, badge_params = _badge_eligibility(now)
             return _rows(db, f"""SELECT s.cluster_group,
                 SUM(CASE WHEN observation_quality='OBSERVED'{fresh} THEN 1 ELSE 0 END) AS observed,
-                SUM(CASE WHEN {_BADGE_ELIGIBLE}{fresh} THEN 1 ELSE 0 END) AS suspected,
+                SUM(CASE WHEN {eligible} THEN 1 ELSE 0 END) AS suspected,
                 MAX(last_valid_utc) AS last_valid_utc
-                FROM hang_ap_state s GROUP BY s.cluster_group ORDER BY s.cluster_group""", (*params, *params))
+                FROM hang_ap_state s GROUP BY s.cluster_group ORDER BY s.cluster_group""", (*params, *badge_params))
 
     def lead_counts(self):
         """Count qualifying and excluded incident headers in one read-only pass."""
