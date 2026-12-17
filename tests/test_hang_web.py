@@ -82,7 +82,11 @@ class HangWebTests(unittest.TestCase):
         for route, field in hang_web.ROW_ROUTES.items():
             page = {"rows": [{field:self.view.anchor}, {field:"unknown"}]}
             hang_web.mark_rows(self.view, route, page, self.root)
-            self.assertEqual({"quality":"UNKNOWN", "stage":"WATCH"}, page["rows"][0]["hang_status"])
+            self.assertEqual({"quality":"UNKNOWN", "stage":"WATCH", "badge": None,
+                              "service_impact": "UNVERIFIED", "last_valid_utc": None},
+                             page["rows"][0]["hang_status"])
+            self.assertEqual({"state": "limited", "observed_on_page": 0, "rows_on_page": 2},
+                             page["hang_observation"])
             self.assertNotIn("hang_status", page["rows"][1])
             self.assertNotIn(self.view.physical, json.dumps(page))
 

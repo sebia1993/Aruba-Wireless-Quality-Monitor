@@ -28,7 +28,49 @@ def _scroll_check(page):
     assert not overlaps, overlaps
 
 
+def _verify_startup_handoff(browser, server):
+    # Force the classic Desktop device script to apply its first real, valid
+    # read before the diagnostic module can subscribe. Holding follow-up reads
+    # proves the header uses that exact receipt rather than waiting for polling.
+    with TemporaryDirectory() as tmp, server(Path(tmp)) as (base, token, devices):
+        page = browser.new_page()
+        delayed_module = []
+        first = []
+        followups = []
+
+        def read_once(route):
+            if not first:
+                first.append(True)
+                route.continue_()
+            else:
+                followups.append(route)
+
+        page.route("**/diagnostic.js", lambda route: delayed_module.append(route))
+        page.route("**/api/desktop/devices", read_once)
+        try:
+            with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices")) as receipt:
+                page.goto(base + "#settings=" + token, wait_until="commit")
+            response = receipt.value
+            assert response.status == 200 and response.json()["header_control"]["state"] == "no_devices"
+            expect(page.locator("#notice")).to_contain_text("WLC 관리 IP를 입력하세요")
+            assert page.evaluate("typeof window.awqmOperatorLocalCollection") == "undefined"
+            assert len(delayed_module) == 1
+            delayed_module.pop().continue_()
+            button = page.locator("#header-collection-action")
+            expect(button).to_have_text("장비 등록")
+            button.click()
+            expect(page.locator("#settings")).to_be_visible()
+            assert not devices.monitor.requests
+        finally:
+            # End held interceptions explicitly before closing Playwright.
+            page.unroute("**/api/desktop/devices", read_once)
+            for route in delayed_module + followups:
+                route.abort()
+            page.close()
+
+
 def verify(browser, server):
+    _verify_startup_handoff(browser, server)
     profile = dict(action="configure", username="fixture", password="fixture-only-password",
                    remember=False, hosts=[f"192.0.2.{n}" for n in range(1, 8)])
     with TemporaryDirectory() as tmp, server(Path(tmp)) as (base, token, devices):

@@ -26,16 +26,19 @@ class SharedScopes(unittest.TestCase):
                 store.hang.record_observations(rules.evaluate(frame,POLICY))
             self.assertEqual(store.hang.ap_summary(AP)["stage"],"SUSTAINED")
             self.assertEqual(store.hang.summary()[0]["suspected"],0)
+            self.assertIsNone(store.hang.page_status([AP])[AP]["badge"])
             item=dict(ap_key=AP,owner_wlc_ip=OWNER,session_gen="g",run_id="packet",
                       observed_utc=frame.utc+1,observation_quality="OBSERVED",radio_id="0",
                       source_cmd="verified-client-table",entry_reason="H03_CLIENT_ANOMALY",stage="SUSPECTED",
                       evidence={"reason":"RECENT_ACTIVE_BIDIRECTIONAL_STALL","independent_radio_error":True})
             store.hang.record_observation(item)
             self.assertEqual(store.hang.summary()[0]["suspected"],1)
+            self.assertIn(store.hang.page_status([AP])[AP]["badge"], {"SUSPECTED", "SUSTAINED"})
             next_frame=replace(frame,run="later",utc=frame.utc+120,mono=frame.mono+120)
             store.hang.record_observations(rules.evaluate(next_frame,POLICY))
             self.assertEqual(store.hang.ap_summary(AP)["stage"],"SUSTAINED")
             self.assertEqual(store.hang.summary()[0]["suspected"],1)
+            self.assertIn(store.hang.page_status([AP])[AP]["badge"], {"SUSPECTED", "SUSTAINED"})
 
     def test_common_event_is_stable_after_anchor_replacement_and_separate_from_physical_reports(self):
         with TemporaryDirectory() as folder,Store(Path(folder),recover=False) as store:

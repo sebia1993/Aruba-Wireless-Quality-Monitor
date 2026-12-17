@@ -6,6 +6,8 @@ synthetic in-memory collector snapshot, recording every real Shell_NotifyIcon,
 LoadImage, and DestroyIcon call.
 """
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 from pathlib import Path
 import subprocess
@@ -120,9 +122,23 @@ class _SyntheticDevices:
         self.closed = True
 
 
+class _SyntheticDashboardPreferences:
+    def __init__(self):
+        self.port = 0
+        self.writes = []
+
+    def dashboard_port(self):
+        return self.port
+
+    def set_dashboard_port(self, port):
+        self.writes.append(port)
+        self.port = port
+
+
 class _SyntheticDashboard:
     def __init__(self):
         self.devices = _SyntheticDevices()
+        self.profiles = _SyntheticDashboardPreferences()
         self.local_port = 18080
         self.local_web_error = None
         self.service_origin = None
@@ -131,7 +147,7 @@ class _SyntheticDashboard:
     def select(self, approved_url, *, service_owned=False):
         if approved_url is not None or service_owned:
             raise AssertionError("native tray fixture must use the synthetic local dashboard only")
-        return f"http://127.0.0.1:{self.local_port}/"
+        return f"http://127.0.0.1:{self.local_port}/?awqm_window=fixture#settings=fixture"
 
     def browser_url(self, url, *, first_controller=False):
         return url
@@ -196,7 +212,26 @@ def _git_sha() -> str:
         return "unknown"
 
 
-def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
+def verify_measured_dpi(actual, expected):
+    if type(actual) is not int or actual <= 0:
+        raise RuntimeError("Win32 could not measure the management window DPI")
+    if expected is not None and actual != expected:
+        raise RuntimeError(f"Management window DPI {actual}; expected {expected}")
+    return actual
+
+
+def verify_tab_order(expected, next_child):
+    """Verify the native tab ring in both directions; not physical key injection."""
+    for index, child in enumerate(expected):
+        for reverse, step in ((False, 1), (True, -1)):
+            actual = next_child(child, reverse)
+            target = expected[(index + step) % len(expected)]
+            if actual != target:
+                direction = "reverse" if reverse else "forward"
+                raise RuntimeError(f"Unexpected {direction} tab stop at position {index + 1}")
+
+
+def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | None = None) -> dict:
     if sys.platform != "win32":
         raise RuntimeError("tools.tray_validation requires Windows with pywin32")
     import win32con as c
@@ -212,6 +247,7 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
     dashboard = _SyntheticDashboard()
     errors = []
     checks = {}
+    layout = {}
 
     with patch("webbrowser.open", return_value=True), \
             patch("awqm.desktop_app.approved_endpoint", return_value=None):
@@ -315,9 +351,64 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
                 g.SendMessage(hwnd, c.WM_COMMAND, DesktopWindow.SHOW, 0)
                 if not g.IsWindowVisible(hwnd):
                     raise RuntimeError("SHOW did not display the management window")
-                guidance = g.GetWindowText(window.controls[DesktopWindow.SERVICE_GUIDANCE])
-                if "일반 로컬 점검에는 Windows 서비스가 필요하지 않습니다." not in guidance:
-                    raise RuntimeError("missing service guidance in management window")
+                service, startup = window.management_menu_items()
+                if (DesktopWindow.INSTALL, "등록 안내", True) not in service:
+                    raise RuntimeError("Service registration guidance is unavailable from management menu")
+                if not any(ident == DesktopWindow.AUTOSTART_ON for ident, _, _ in startup):
+                    raise RuntimeError("Current-user startup controls are missing")
+                if g.IsWindowVisible(window.controls[DesktopWindow.FALLBACK]):
+                    raise RuntimeError("Fallback menu is visible while tray icon is registered")
+                checks["compact_settings_and_management_menu"] = True
+                _, _, width, height = g.GetClientRect(hwnd)
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                dpi = verify_measured_dpi(user32.GetDpiForWindow(wintypes.HWND(hwnd)), expected_dpi)
+                layout.update(window_dpi=dpi, client_px=[width, height], controls={})
+                for control in (window.MODE, window.ADDRESS, window.COPY_ADDRESS, window.PORT_LABEL,
+                                window.PORT, window.SAVE_PORT, window.VERSION, window.UPDATE, window.NOTICE, window.HIDE):
+                    left, top, right, bottom = g.GetWindowRect(window.controls[control])
+                    x0, y0 = g.ScreenToClient(hwnd, (left, top))
+                    x1, y1 = g.ScreenToClient(hwnd, (right, bottom))
+                    layout["controls"][str(control)] = [x0, y0, x1, y1]
+                    if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+                        raise RuntimeError(f"Execution settings control {control} outside client area (DPI={dpi})")
+                checks["native_control_bounds_at_recorded_dpi"] = True
+                tab_ids = (window.ADDRESS, window.COPY_ADDRESS, window.PORT, window.SAVE_PORT, window.UPDATE, window.HIDE)
+                next_control = user32.GetNextDlgTabItem
+                next_control.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.BOOL)
+                next_control.restype = wintypes.HWND
+                verify_tab_order(tuple(window.controls[key] for key in tab_ids),
+                                 lambda child, reverse: next_control(hwnd, child, reverse))
+                checks["native_tab_order_forward_reverse"] = True
+                layout["tab_control_ids"] = list(tab_ids)
+                address = f"http://127.0.0.1:{dashboard.local_port}/"
+                if g.GetWindowText(window.controls[window.ADDRESS]) != address:
+                    raise RuntimeError("Displayed URL contains launch parameters or an incorrect address")
+                with patch("awqm.desktop_preferences.copy_text", side_effect=OSError("fixture clipboard busy")) as copy:
+                    g.SendMessage(hwnd, c.WM_COMMAND, window.COPY_ADDRESS, 0)
+                    copy.assert_called_once_with(hwnd, address)
+                if "복사할 수 없습니다" not in g.GetWindowText(window.controls[window.NOTICE]):
+                    raise RuntimeError("Clipboard failure did not leave an actionable notice")
+                checks["copy_without_secret_and_clipboard_failure"] = True
+                for raw, expected in (("65535", 65535), ("65536", None), ("0", 0)):
+                    g.SetWindowText(window.controls[window.PORT], raw)
+                    before = list(dashboard.profiles.writes)
+                    g.SendMessage(hwnd, c.WM_COMMAND, window.SAVE_PORT, 0)
+                    target = before if expected is None else [*before, expected]
+                    if dashboard.profiles.writes != target:
+                        raise RuntimeError("Unexpected write from native port control")
+                    notice = g.GetWindowText(window.controls[window.NOTICE])
+                    if ("저장 권한" if expected is None else "다음 AWQM 실행") not in notice:
+                        raise RuntimeError("Missing native port outcome notice")
+                checks["port_bounds_and_write_result"] = True
+
+                g.PostMessage(window.controls[window.PORT], c.WM_KEYDOWN, c.VK_ESCAPE, 0x00010001)
+                deadline = time.monotonic() + 3
+                while g.IsWindowVisible(hwnd) and time.monotonic() < deadline:
+                    time.sleep(.02)
+                if g.IsWindowVisible(hwnd) or not g.IsWindow(hwnd) or not window.tray or dashboard.closed:
+                    raise RuntimeError("Esc did not hide settings while retaining the running dashboard")
+                checks["real_queued_escape_hides_only"] = True
+                g.SendMessage(hwnd, c.WM_COMMAND, window.SHOW, 0)
                 g.SendMessage(hwnd, c.WM_CLOSE, 0, 0)
                 if g.IsWindowVisible(hwnd) or not g.IsWindow(hwnd) or not window.tray:
                     raise RuntimeError("WM_CLOSE did not hide window while retaining tray icon")
@@ -399,6 +490,10 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
         "shell_tray_hwnd": shell_tray_hwnd,
         "native_shell_notify_verified": True,
         "checks": checks,
+        "layout": layout,
+        "dpi_scope": "one native runner setting; no OS display setting modified",
+        "expected_window_dpi": expected_dpi,
+        "physical_tab_shift_tab_enter": "NOT_RUN",
         "notify_sequence": [item["op"] for item in notify_calls],
         "notify_call_count": len(notify_calls),
         "loaded_icons": sorted(set(recorder.loaded_files)),
@@ -414,8 +509,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--asset-dir", type=Path, default=None, help="Optional directory containing the 5 tray .ico files")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON file path for structured evidence")
+    parser.add_argument("--expected-dpi", type=int, choices=(96, 120, 144),
+                        help="Fail unless the window is actually at 100%%, 125%% or 150%% DPI")
     args = parser.parse_args()
-    report = validate_native_tray(asset_dir=args.asset_dir)
+    report = validate_native_tray(asset_dir=args.asset_dir, expected_dpi=args.expected_dpi)
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

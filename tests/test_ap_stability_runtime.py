@@ -84,6 +84,10 @@ class RuntimeTests(unittest.TestCase):
             return tx.get("watermarks", UID)
 
     def test_a06_continuous_verified_down_outlasts_radio_cache(self):
+        # The seven-day continuity replay models healthy storage. Host temp
+        # free space can cross the real 5 GB protection while replaying it;
+        # disk suspension/recovery is exercised independently by B06.
+        self.enterContext(patch.object(self.store, "observation_writes_allowed", return_value=True))
         self.enable(self.store)
         self.tick(0)
         for when in range(600, 7 * 86400 + 601, 600):

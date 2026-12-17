@@ -23,6 +23,7 @@ class Radio:
     source: str = "unknown"
     epoch: str = "1"
     complete: bool = True
+    client_count_basis: str | None = None
 
     @property
     def valid(self):

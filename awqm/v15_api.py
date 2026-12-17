@@ -13,6 +13,8 @@ Strict guarantees:
 """
 import base64
 from contextlib import closing
+from dataclasses import replace
+from hashlib import sha256
 import json
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -23,11 +25,17 @@ import time
 
 from .ap_area_store import (
     APAreaStore,
+    _clean_text as clean_area_text,
     parse_csv_rows,
     parse_xlsx_rows,
 )
-from .collection_policy import CollectionPolicy, active_base_interval, load_collection_policy, save_collection_policy
-from .control_ledger import ControlLedger
+from .collection_policy import (
+    CollectionPolicy, POLICY_FILE as COLLECTION_POLICY_FILE, active_base_interval,
+    load_collection_policy, save_collection_policy,
+)
+from .fs_safe import atomic_write_bytes
+from .service_config import safe_path
+from .control_ledger import ControlLedger, settings_restore_guard
 from .hourly_rf_store import HourlyRFStore, kst_day_start
 from .observation_scope import SCOPE_KEYS, _history_windows, resolve_scope
 from .incident_comparison import (
@@ -39,11 +47,16 @@ from .incident_comparison import (
     export_comparison_xlsx,
 )
 from .rf_quality_policy import (
+    DEFAULT_RF_POLICY,
+    MAX_POLICY_BYTES as MAX_RF_POLICY_BYTES,
     RFQualityPolicy,
+    RF_POLICY_FILE,
     load_rf_quality_policy,
     save_rf_quality_policy,
 )
+from .restore_preview_receipts import RestorePreviewError, RestorePreviewReceipts
 from .self_diagnostics import SelfDiagnosticsStore
+from .internal_diagnostics import record_suppressed_exception
 from .storage import day_for
 
 
@@ -148,6 +161,8 @@ class V15Services:
         self.owner = owner
         self.clock = clock
         self._lock = threading.RLock()
+        self._policy_restore_lock = threading.RLock()
+        self._policy_restore_receipts = RestorePreviewReceipts()
         self._hourly_rf: HourlyRFStore | None = None
         self._area_store: APAreaStore | None = None
         self._self_diag: SelfDiagnosticsStore | None = None
@@ -226,9 +241,81 @@ class V15Services:
     def rf_policy(self) -> RFQualityPolicy:
         return load_rf_quality_policy(self.root)
 
+    _RF_ORDINARY_FIELDS = frozenset({
+        "util_watch", "util_danger", "interf_watch", "interf_danger", "noise_watch", "noise_danger",
+    })
+
+    _RF_ADVANCED_FIELDS = frozenset({
+        "zone_watch_pct", "zone_danger_pct", "zone_combined_watch_pct", "ap_min_valid_pct", "zone_min_valid_pct",
+    })
+
+    @classmethod
+    def _rf_snapshot(cls, policy: RFQualityPolicy) -> dict:
+        values = policy.to_dict()
+        revision = sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {"ok": True, "policy": values, "revision": revision,
+                "standard_thresholds": {key: getattr(DEFAULT_RF_POLICY, key)
+                                        for key in sorted(cls._RF_ORDINARY_FIELDS)}}
+
+    def ap_rf_list_reference(self) -> tuple[RFQualityPolicy | None, str]:
+        """One bounded snapshot for an AP list read; invalid data never means standard."""
+        def unique(pairs):
+            doc = dict(pairs)
+            if len(doc) != len(pairs):
+                raise ValueError("duplicate RF policy field")
+            return doc
+
+        with self._policy_restore_lock:
+            try:
+                path = safe_path(self.root, RF_POLICY_FILE)
+                with path.open("rb") as source:
+                    raw = source.read(MAX_RF_POLICY_BYTES + 1)
+                if len(raw) > MAX_RF_POLICY_BYTES:
+                    return None, "unverified"
+                data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                if not isinstance(data, dict) or not (self._RF_ORDINARY_FIELDS | {"version"}) <= data.keys():
+                    return None, "unverified"
+                saved = RFQualityPolicy.from_dict(data)
+                if data.get("policy_version") != saved.policy_version:
+                    return None, "unverified"
+                return saved, "saved"
+            except FileNotFoundError:
+                return DEFAULT_RF_POLICY, "standard"
+            except (OSError, ValueError, RecursionError):
+                return None, "unverified"
+
+    def rf_policy_snapshot(self) -> dict:
+        with self._policy_restore_lock:
+            return self._rf_snapshot(self.rf_policy())
+
     def update_rf_policy(self, payload: dict, *, actor: str = "operator") -> dict:
+        if {"threshold_changes", "expected_revision"} & payload.keys():
+            changes = payload.get("threshold_changes")
+            revision = payload.get("expected_revision")
+            if (set(payload) != {"expected_revision", "threshold_changes"}
+                    or not isinstance(changes, dict) or not changes
+                    or changes.keys() - (self._RF_ORDINARY_FIELDS | self._RF_ADVANCED_FIELDS)
+                    or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)):
+                raise ValueError("invalid ordinary RF policy edit")
+            with self._policy_restore_lock:
+                current = self.rf_policy()
+                snapshot = self._rf_snapshot(current)
+                if revision != snapshot["revision"]:
+                    return {"ok": False, "error": "stale_rf_policy"}
+                candidate = replace(current, **changes)
+                if candidate == current:
+                    return snapshot
+                saved = save_rf_quality_policy(self.root, candidate, actor=actor, now=int(self.clock()))
+                try:
+                    confirmed = self.rf_policy()
+                except (OSError, ValueError):
+                    return {"ok": False, "error": "rf_policy_readback_unconfirmed"}
+                if confirmed != saved or any(getattr(confirmed, key) != value for key, value in changes.items()):
+                    return {"ok": False, "error": "rf_policy_readback_unconfirmed"}
+                return self._rf_snapshot(confirmed)
         pol = RFQualityPolicy.from_dict(payload)
-        saved = save_rf_quality_policy(self.root, pol, actor=actor, now=int(self.clock()))
+        with self._policy_restore_lock:
+            saved = save_rf_quality_policy(self.root, pol, actor=actor, now=int(self.clock()))
         return {"ok": True, "policy": saved.to_dict()}
 
     def collection_policy(self) -> CollectionPolicy:
@@ -238,7 +325,8 @@ class V15Services:
         data = dict(payload)
         data["updated_at"] = int(self.clock())
         pol = CollectionPolicy.from_dict(data)
-        save_collection_policy(self.root, pol)
+        with self._policy_restore_lock:
+            save_collection_policy(self.root, pol)
         return {"ok": True, "policy": pol.to_dict()}
 
     def ingest_radios(
@@ -559,10 +647,19 @@ class V15Services:
             raise ValueError("import payload requires rows, csv, or xlsx_base64")
         return self.area_store.preview_bulk_import(rows, known_aps=known_aps, mode=mode)
 
+    def assign_area(self, **assignment):
+        with self._policy_restore_lock:
+            return self.area_store.set_assignment(**assignment)
+
+    def remove_area(self, physical_ap_id):
+        with self._policy_restore_lock:
+            return self.area_store.remove_assignment(physical_ap_id)
+
     def apply_area_import(self, payload: dict, *, known_aps: dict, actor: str = "operator") -> dict:
-        preview = self.preview_area_import(payload, known_aps=known_aps)
-        result = self.area_store.apply_bulk_import(preview, actor=actor)
-        return {"ok": True, "preview": preview["counts"], **result}
+        with self._policy_restore_lock:
+            preview = self.preview_area_import(payload, known_aps=known_aps)
+            result = self.area_store.apply_bulk_import(preview, actor=actor)
+            return {"ok": True, "preview": preview["counts"], **result}
 
     def _current_policy_state(self, wlc_metadata: dict | None = None) -> dict:
         return {
@@ -600,62 +697,225 @@ class V15Services:
         cur = self._current_policy_state(wlc_metadata=wlc_metadata)
         return preview_device_policy_restore(cur, raw_bytes, mode=mode, selected_sections=selected_sections)
 
-    def apply_policy_bundle(self, raw_bytes: bytes, *, mode: str = "merge", selected_sections=None, actor: str = "operator", fail_hook=None) -> dict:
-        """Staged multi-store apply with compensating rollback on partial failure (UI-012)."""
-        preview = self.preview_policy_bundle(raw_bytes, mode=mode, selected_sections=selected_sections)
-        sections = preview["sections"]
-        # Snapshot rollback states before writing any store
-        prev_cpol = self.collection_policy()
-        prev_rpol = self.rf_policy()
-        prev_areas = self.area_store.list_assignments()
-        applied = []
+    @staticmethod
+    def _policy_restore_revision(current: dict) -> str:
+        state = {**current, "areas": sorted(current["areas"], key=lambda a: a["physical_ap_id"])}
+        raw = json.dumps(state, separators=(",", ":"), sort_keys=True, ensure_ascii=False,
+                         allow_nan=False).encode("utf-8")
+        return sha256(raw).hexdigest()
+
+    def confirmable_policy_preview(self, raw_bytes: bytes, *, mode: str, selected_sections, scope: tuple) -> dict:
+        """Build the checklist and confirmation from the same current-state snapshot."""
+        from .portable_settings_backup import preview_device_policy_restore
+        with self._policy_restore_lock:
+            current = self._current_policy_state()
+            result = preview_device_policy_restore(current, raw_bytes, mode=mode, selected_sections=selected_sections)
+            # The legacy WLC metadata must be restored via the existing WLC path.
+            result["sections"].pop("wlc_metadata", None)
+            for entry in result["checklist"]:
+                if entry["section"] == "wlc_metadata" and entry["selected"]:
+                    result["counts"][entry["action"]] -= 1
+                    result["counts"]["excluded"] += 1
+                    entry.update(action="unsupported", selected=False, requires_overwrite_confirm=False)
+            confirmed = list(result["sections"])
+            token = (self._policy_restore_receipts.issue(
+                scope, raw_bytes, mode, confirmed, self._policy_restore_revision(current)
+            ) if confirmed else None)
+            return {**result, "confirmed_sections": confirmed, "preview_token": token}
+
+    def policy_restore_request(self, body, *, preview, scope, actor, check_ready,
+                               on_applied=None, sync_collection=None, verify_collection=None, rollback_collection=None):
+        expected = {"raw", "mode", "selected_sections"}
+        if not preview:
+            expected.add("preview_token")
+        if type(body) is not dict or set(body) != expected:
+            raise RestorePreviewError("restore_preview_invalid_input")
+        raw, mode, selected = body["raw"], body["mode"], body["selected_sections"]
+        if (type(raw) is not str or type(mode) is not str or mode not in ("merge", "replace")
+                or selected is not None and (type(selected) is not list or len(selected) > 4
+                    or any(type(section) is not str for section in selected)
+                    or len(set(selected)) != len(selected))):
+            raise RestorePreviewError("restore_preview_invalid_input")
+        raw = raw.encode("utf-8")
+        if preview:
+            check_ready()
+            reply = self.confirmable_policy_preview(raw, mode=mode, selected_sections=selected, scope=scope)
+            return {key: value for key, value in reply.items() if key != "sections"}
+        with settings_restore_guard(self.root):
+            return self.apply_confirmed_policy(raw, mode=mode, selected_sections=selected, scope=scope,
+                                               token=body["preview_token"], actor=actor, check_ready=check_ready,
+                                               on_applied=on_applied, sync_collection=sync_collection,
+                                               verify_collection=verify_collection, rollback_collection=rollback_collection, report_failures=True)
+
+    def apply_confirmed_policy(self, raw_bytes: bytes, *, mode: str, selected_sections, scope: tuple,
+                               token: str, actor: str, check_ready, on_applied=None, sync_collection=None,
+                               verify_collection=None, rollback_collection=None, report_failures=False) -> dict:
+        """Require confirmation even for merge; caller supplies live access and control checks."""
+        def perform():
+            return self.apply_policy_bundle(raw_bytes, mode=mode, selected_sections=selected_sections,
+                                            actor=actor, sync_collection=sync_collection, on_applied=on_applied,
+                                            verify_collection=verify_collection, rollback_collection=rollback_collection,
+                                            report_failures=report_failures)
+
+        with self._policy_restore_lock:
+            check_ready()
+            return self._policy_restore_receipts.apply(
+                token, scope=scope, raw=raw_bytes, mode=mode, sections=selected_sections,
+                current_revision=lambda: self._policy_restore_revision(self._current_policy_state()),
+                perform=perform,
+            )
+
+    @staticmethod
+    def _policy_file_image(path):
         try:
-            if "collection_policy" in sections:
-                self.update_collection_policy(sections["collection_policy"])
-                applied.append("collection_policy")
-            if "rf_policy" in sections:
+            with path.open("rb") as stream:
+                raw = stream.read(131073)
+        except FileNotFoundError:
+            return None
+        if len(raw) > 131072:
+            raise ValueError("policy snapshot exceeds safe limit")
+        return raw
+
+    def apply_policy_bundle(self, raw_bytes: bytes, *, mode: str = "merge", selected_sections=None,
+                            actor: str = "operator", fail_hook=None, sync_collection=None, on_applied=None,
+                            verify_collection=None, rollback_collection=None, report_failures=False) -> dict:
+        """Write only selected changes, verify readbacks and isolate rollback failures."""
+        preview = self.preview_policy_bundle(raw_bytes, mode=mode, selected_sections=selected_sections)
+        allowed = {"collection_policy", "rf_policy", "areas"}
+        states = {x["section"]:{"status":"kept" if x["selected"] else "not_selected"}
+                  for x in preview["checklist"] if x["section"] in allowed}
+        requested = {n:v for n,v in preview["sections"].items() if n in allowed}
+        ignored = {x["section"] for x in preview["checklist"] if x["action"] == "unchanged"
+                   or (mode == "merge" and x["action"] == "conflict" and x["section"] != "areas")}
+        sections = {n:v for n,v in requested.items() if n not in ignored}
+        runtime_attempted = False
+        attempted, applied, touched = [], [], {}
+        previous_areas = {a["physical_ap_id"]: a for a in self.area_store.list_assignments()} if "areas" in sections else {}
+        prev_cpol = self.collection_policy() if "collection_policy" in sections else None
+        paths = {name:safe_path(self.root, relative) for name,relative in
+                 (("collection_policy", COLLECTION_POLICY_FILE), ("rf_policy", RF_POLICY_FILE))
+                 if name in sections}
+        images = {name:self._policy_file_image(path) for name,path in paths.items()}
+        expected_cpol = CollectionPolicy.from_dict(sections["collection_policy"]) if "collection_policy" in sections else None
+        expected_rf = RFQualityPolicy.from_dict(sections["rf_policy"]) if "rf_policy" in sections else None
+        processing = None
+
+        def values_for(area):
+            return dict(site=clean_area_text(area.get("site")) or "default", building=clean_area_text(area.get("building")),
+                        floor=clean_area_text(area.get("floor")), zone=clean_area_text(area.get("zone")),
+                        source=str(area.get("source") or "manual"), ap_name=clean_area_text(area.get("ap_name"),128))
+
+        planned_areas = []
+        for area in sections.get("areas", ()):
+            pid = str(area["physical_ap_id"]).strip()
+            before = previous_areas.get(pid)
+            values = values_for(area)
+            if before is not None and (mode == "merge" or all(before[k] == v for k,v in values.items())):
+                continue
+            values["wired_mac"] = (before or {}).get("wired_mac", "")
+            planned_areas.append((pid, values))
+
+        try:
+            if expected_cpol is not None:
+                processing = "collection_policy"
+                attempted.append(processing)
+                self.update_collection_policy(sections[processing])
+                persisted = self.collection_policy()
+                if any(persisted.to_dict()[key] != value for key,value in expected_cpol.to_dict().items()
+                       if key not in ("updated_at","policy_version")):
+                    raise RuntimeError("collection policy readback mismatch")
+                if sync_collection is not None:
+                    runtime_attempted = True
+                    sync_collection(persisted)
+                if verify_collection is not None and not verify_collection(persisted):
+                    raise RuntimeError("collection runtime readback mismatch")
+                applied.append(processing)
+            if expected_rf is not None:
+                processing = "rf_policy"
                 if callable(fail_hook):
-                    fail_hook("rf_policy")
-                self.update_rf_policy(sections["rf_policy"], actor=actor)
-                applied.append("rf_policy")
-            if "areas" in sections:
+                    fail_hook(processing)
+                attempted.append(processing)
+                self.update_rf_policy(sections[processing], actor=actor)
+                persisted_rf = self.rf_policy().to_dict()
+                if any(persisted_rf[key] != value for key,value in expected_rf.to_dict().items()
+                       if key not in ("updated_at","policy_version","history")):
+                    raise RuntimeError("RF policy readback mismatch")
+                applied.append(processing)
+            if planned_areas:
+                processing = "areas"
                 if callable(fail_hook):
-                    fail_hook("areas")
-                existing_ids = {a["physical_ap_id"] for a in prev_areas}
-                for a in sections["areas"]:
-                    pid = str(a["physical_ap_id"])
-                    if mode == "merge" and pid in existing_ids:
-                        continue
-                    self.area_store.set_assignment(
-                        physical_ap_id=pid,
-                        site=str(a.get("site") or "default"),
-                        building=str(a.get("building") or ""),
-                        floor=str(a.get("floor") or ""),
-                        zone=str(a.get("zone") or ""),
-                        source=str(a.get("source") or "manual"),
-                        actor=actor,
-                        ap_name=str(a.get("ap_name") or ""),
-                    )
-                applied.append("areas")
-            return {"ok": True, "applied": applied, "counts": preview["counts"]}
-        except BaseException:
-            # Compensating rollback across stores so partial failure never leaves split state
-            if "collection_policy" in applied:
-                save_collection_policy(self.root, prev_cpol)
-            if "rf_policy" in applied:
-                save_rf_quality_policy(self.root, prev_rpol, actor=actor, now=int(self.clock()))
-            if "areas" in applied:
-                cur_ids = {a["physical_ap_id"] for a in self.area_store.list_assignments()}
-                prev_map = {a["physical_ap_id"]: a for a in prev_areas}
-                for pid in cur_ids - set(prev_map):
-                    self.area_store.remove_assignment(pid)
-                for pid, a in prev_map.items():
-                    self.area_store.set_assignment(
-                        physical_ap_id=pid, site=a["site"], building=a["building"],
-                        floor=a["floor"], zone=a["zone"], source=a["source"],
-                        actor="rollback", ap_name=a.get("ap_name", ""),
-                    )
-            raise
+                    fail_hook(processing)
+                attempted.append(processing)
+                for pid, values in planned_areas:
+                    touched[pid] = previous_areas.get(pid)
+                    self.area_store.set_assignment(physical_ap_id=pid, actor=actor, **values)
+                stored = {a["physical_ap_id"]:a for a in self.area_store.list_assignments() if a["physical_ap_id"] in touched}
+                if any(pid not in stored or any(stored[pid][k] != v for k,v in values.items()) for pid,values in planned_areas):
+                    raise RuntimeError("area readback mismatch")
+                applied.append(processing)
+            for name in applied:
+                states[name] = {"status":"applied"}
+            result = {"ok": True, "outcome":"verified", "applied": applied,
+                      "counts": preview["counts"], "sections": states}
+            if on_applied is not None and applied:
+                processing = None
+                on_applied(result)
+            return result
+        except BaseException as error:
+            # Always try all compensations, even if one write or readback fails.
+            recovered = {}
+            for name in reversed(attempted):
+                try:
+                    if name in paths:
+                        path, image = paths[name], images[name]
+                        if self._policy_file_image(path) != image:
+                            if image is None:
+                                path.unlink(missing_ok=True)
+                            else:
+                                atomic_write_bytes(path, image)
+                        recovered[name] = self._policy_file_image(path) == image
+                    else:
+                        current = {r["physical_ap_id"]:r for r in self.area_store.list_assignments()}
+                        for pid,before in reversed(tuple(touched.items())):
+                            if current.get(pid) == before:
+                                continue
+                            try:
+                                if before is None:
+                                    self.area_store.remove_assignment(pid)
+                                else:
+                                    self.area_store.set_assignment(physical_ap_id=pid, actor="rollback",
+                                        **values_for(before), wired_mac=before["wired_mac"])
+                            except Exception as rollback_error:
+                                record_suppressed_exception("settings_area_restore_compensation", rollback_error)
+                        current = {r["physical_ap_id"]:r for r in self.area_store.list_assignments()}
+                        recovered[name] = all(
+                            pid not in current if before is None else pid in current and all(
+                                current[pid][k] == before[k] for k in (*values_for(before), "wired_mac"))
+                            for pid,before in touched.items()
+                        )
+                except Exception as rollback_error:
+                    recovered[name] = False
+                    record_suppressed_exception("settings_restore_compensation", rollback_error)
+            if runtime_attempted:
+                try:
+                    if rollback_collection is not None:
+                        if not rollback_collection():
+                            recovered["collection_policy"] = False
+                    else:
+                        sync_collection(prev_cpol)
+                        if verify_collection is not None and not verify_collection(prev_cpol):
+                            recovered["collection_policy"] = False
+                except Exception as rollback_error:
+                    recovered["collection_policy"] = False
+                    record_suppressed_exception("settings_runtime_restore_compensation", rollback_error)
+            if not report_failures or not isinstance(error, Exception):
+                raise
+            record_suppressed_exception("confirmed_policy_restore", error)
+            for name in sections:
+                states[name] = {"status":("rolled_back" if recovered[name] else "rollback_unverified")
+                                if name in recovered else ("failed" if name == processing else "not_attempted")}
+            outcome = ("rollback_verified" if all(recovered.values()) else "rollback_unverified") if recovered else "failed"
+            return {"ok":False,"outcome":outcome,"applied":[],"counts":preview["counts"],"sections":states}
 
     # ── Stage 5: UI-014 Manual Hang Reports, Approved Investigations & UI-020 Common Cause ──
 

@@ -20,10 +20,10 @@ DESKTOP_SETTINGS_EVENTS = frozenset({
     "desktop_device_role_changed",
 })
 BACKUP_EVENT = "verified_backup_completed"
-EVENTS |= DESKTOP_SETTINGS_EVENTS | {BACKUP_EVENT, UNDO_AUDIT_EVENT}
+EVENTS |= DESKTOP_SETTINGS_EVENTS | {BACKUP_EVENT, UNDO_AUDIT_EVENT, "service_backup_restored"}
 
 SETTINGS_EVENTS = tuple(sorted(set(AUDIT_EVENTS.values()) | DESKTOP_SETTINGS_EVENTS | {
-    "wlc_pause_requested", "wlc_resume_requested", BACKUP_EVENT, UNDO_AUDIT_EVENT,
+    "wlc_pause_requested", "wlc_resume_requested", BACKUP_EVENT, UNDO_AUDIT_EVENT, "service_backup_restored",
 }))
 SETTINGS_AUDIT_LIMIT = 50
 

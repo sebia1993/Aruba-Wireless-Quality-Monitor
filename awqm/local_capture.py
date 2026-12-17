@@ -974,6 +974,34 @@ class CaptureStore:
         _invoke_callbacks(callbacks)
         return {} if aborted else published
 
+    def matches_routine_receipt(self, run, installed, commands):
+        """Attest that the actual routine publish handles are still current.
+
+        Metadata lookup cannot certify a controller login or durable samples;
+        callers must establish both separately. This returns no capture data.
+        """
+        if (not isinstance(run, RecentCaptureRun) or run._store is not self or run.mode != "routine"
+                or type(installed) is not dict or type(commands) is not tuple
+                or not 1 <= len(commands) <= 3
+                or any(not isinstance(command,str) for command in commands)
+                or len(set(commands)) != len(commands)):
+            return False
+        with self._lock:
+            self._prune_expired_grants_locked()
+            current_epoch=max(self._min_epoch,self._owner_epochs.get(run.owner,0))
+            if (self._closed or run._cancelled or run.identity_epoch != current_epoch
+                    or run.request_token in self._cancelled_tokens):
+                return False
+            for command in commands:
+                meta=installed.get(command)
+                if (not isinstance(meta,CaptureMetadata) or self._latest_meta.get((run.owner,command)) is not meta
+                        or meta.command != command or meta.run_id != run.run_id or meta.mode != "routine"
+                        or meta.availability != "available" or meta.relation != "same_attempt"
+                        or meta.transport_status != "complete" or meta.parse_status != "parsed"
+                        or meta.truncated or meta.snapshot_id is None):
+                    return False
+            return True
+
     def recent_metadata(self, owner, command):
         with self._lock:
             self._prune_expired_grants_locked()

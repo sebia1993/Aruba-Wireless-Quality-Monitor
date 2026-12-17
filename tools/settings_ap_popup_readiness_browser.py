@@ -1,0 +1,96 @@
+"""Display saved AP popup gates without mutating consent or emitting a notification."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.diagnostic_view import DiagnosticView
+from awqm.storage import Store
+from tools.browser_device_validation import server
+from tools.browser_validation import fixture_spki, login
+from tools.settings_policy_readback_browser import panel
+from tools.ui3_incident_rf_filters import service_fixture
+
+
+def check(page, text):
+    panel(page)
+    expect(page.locator("#ap-popup-readiness")).to_contain_text(text)
+
+
+def main():
+    executable = os.environ.get("AWQM_TEST_CHROMIUM")
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        root=Path(tmp)
+        with server(root/"desktop") as (url,key,devices), pw.chromium.launch(executable_path=executable) as browser:
+            devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
+            profile=devices.profiles.list()[0]
+            diagnostics=devices.operations.diagnostics
+            responses=diagnostics.status
+            with Store(root/"fixture-store", mode="diagnostic") as store:
+                view=DiagnosticView(store,lambda:1797422400)
+                stability=store.stability
+                opts=dict(now=1797422400,actor="synthetic",reason="fixture only")
+                scope={"site":"synthetic","scope":"one","controllers":[profile.id],"skew":60,"uptime_verified":True}
+                initial=stability.configure({"enabled":True,"shadow":True,"tray":False,"scopes":[scope]},version=0,**opts)
+                devices.dispatch({"action":"alerts","enabled":False})
+                page=browser.new_page()
+                with patch.object(diagnostics,"view",return_value=view), patch.object(
+                        diagnostics,"status",side_effect=lambda:{**responses(),"writer_active":True}):
+                    page.goto(url+"#settings="+key)
+                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    page.locator("#alerts-enabled").check()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
+                    page.locator("#save-alerts").click()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("무알림 관찰 켜짐")
+                    with stability.read() as tx:
+                        assert tx.settings()==initial
+                        assert not tx.rows("notifications")
+                    previous=stability.configure({"shadow":False},version=initial["version"],**opts)
+                    page.reload()
+                    check(page,"AP 트레이 수신 동의 없음")
+                    expected=stability.configure({"tray":True},version=previous["version"],**opts)
+                    page.reload()
+                    check(page,"수신 설정 조건 충족 · 실제 Windows 팝업 표시는 미확인")
+                    with stability.read() as tx:
+                        assert tx.settings()==expected and not tx.rows("notifications")
+                    assert devices._accept_stability_notice("synthetic before global off")
+                    assert len(devices._stability_notices)==1
+                    page.locator("#alerts-enabled").uncheck()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
+                    page.locator("#save-alerts").click()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
+                    assert devices.profiles.alerts_enabled() is False
+                    assert not devices._stability_notices and not devices.poll_alerts()
+                    assert not devices._accept_stability_notice("synthetic during global off")
+                    page.reload()
+                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    expect(page.locator("#alerts-enabled")).not_to_be_checked()
+                    with stability.read() as tx:
+                        assert tx.settings()==expected and not tx.rows("notifications")
+                    page.locator("#alerts-enabled").check()
+                    page.locator("#save-alerts").click()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
+                    assert not devices.poll_alerts()
+                    assert devices._accept_stability_notice("synthetic after global on")
+                    assert [item["status"] for item in devices.poll_alerts()]==["synthetic after global on"]
+                    with stability.read() as tx:
+                        assert tx.settings()==expected and not tx.rows("notifications")
+                    assert not devices.monitor.requests
+        with Store(root/"svcstate"/"data",mode="diagnostic") as store:
+            with service_fixture(root/"https",DiagnosticView(store,lambda:1797422400)) as (url,cert), pw.chromium.launch(
+                    executable_path=executable,args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
+                page=browser.new_page()
+                login(page,url,"admin")
+                panel(page)
+                expect(page.locator("#ap-popup-readiness")).to_have_count(0)
+                expect(page.locator("#alerts-enabled")).to_have_count(0)
+                result=page.evaluate("""async () => (await (await fetch("/api/ap-availability?view=popup_readiness",
+                    {headers:{"X-AWQM-View":document.body.dataset.sessionView}})).json())""")
+                assert result=={"popup_readiness":"service_unsupported"}, result
+    print("AP popup saved Windows/AP consent and silent mode wording verified without runtime or native notification claims")
+
+
+if __name__=="__main__":
+    main()

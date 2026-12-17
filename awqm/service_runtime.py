@@ -162,7 +162,7 @@ class DashboardPublication:
         self.previous = None
         self.last_publish = float("-inf")
 
-    def publish_if_due(self, engine, result, level, now, wall):
+    def publish_if_due(self, engine, result, level, now, wall, *, desktop_ap_clients=None):
         available = level != "critical" and not result.get("storage_error") and not result.get("paused")
         current = getattr(engine, "published_radios", ())
         radio_obs = result.get("radio_observation")
@@ -227,10 +227,12 @@ class DashboardPublication:
         owner_site = getattr(engine, "site", "") if available else ""
         owner_refs = getattr(engine, "_ap_owner_references", ()) if available else ()
         area_refs = getattr(engine, "_ap_area_loss_references", ()) if available else ()
+        desktop_ap_clients = desktop_ap_clients if available else None
         signature = (available, current if available else (), obs_sig, client_sig,
-                     cluster_sig, fb_sig, rf_sig, owner_site, owner_refs, area_refs)
+                     cluster_sig, fb_sig, rf_sig, owner_site, owner_refs, area_refs, desktop_ap_clients)
         if signature == self.previous and now - self.last_publish < 5:
             return False
+        proof_args = {"desktop_ap_clients":desktop_ap_clients} if desktop_ap_clients else {}
         self.view.publish(result, current, available=available,
                           quality=getattr(engine,"field_quality",{}),
                           client_views=getattr(engine,"live_client_views",()),
@@ -243,7 +245,7 @@ class DashboardPublication:
                           ap_area_loss_references=area_refs,
                           overview_inventory_workers=getattr(engine,"workers",{}),
                           inventory_claims=inventory_search_claims(getattr(engine,"snapshots",{}),
-                              getattr(engine,"workers",{}),int(wall())) if available else {})
+                              getattr(engine,"workers",{}),int(wall())) if available else {}, **proof_args)
         self.previous = signature
         self.last_publish = now
         return True

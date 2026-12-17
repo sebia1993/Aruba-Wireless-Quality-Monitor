@@ -842,10 +842,13 @@ class DeviceWeb:
         paused_hosts=self._paused_hosts()
         if single and saved[id].host in paused_hosts:
             raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
+        paused_count=sum(p.host in paused_hosts for p in targets)
         targets=[p for p in targets if p.host not in paused_hosts]
         preflight = action in ("preflight_all","preflight_one")
         probe = preflight or action in ("test_all", "test_one")
-        targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
+        eligible = [p for p in targets if not self.monitor.state(p.id).get("running")]
+        running_count=len(targets)-len(eligible)
+        targets=eligible
         if not targets:
             if saved and action == "start_all":
                 return {"ok": True}
@@ -872,6 +875,8 @@ class DeviceWeb:
         except RuntimeError:
             self._cancel_batch()
             raise
+        if action in ("test_all","preflight_all"):
+            return {"ok":True,"check_scope":{"scheduled":len(targets),"paused":paused_count,"running":running_count}}
         return {"ok": True}
 
     def _cancel_exception_probe(self):
@@ -1236,6 +1241,11 @@ class DeviceWeb:
                     raise CollectionBusy(reason="handoff_pending")
                 self.profiles.set_wlc_sites(data["group_names"], data["revision"])
                 return {"ok": True}
+            if action == "set_wlc_site_row" and set(data) == {"action", "id", "host", "group_name", "revision"}:
+                if self.handoff_pending:
+                    raise CollectionBusy(reason="handoff_pending")
+                return {"ok":True,**self.profiles.set_wlc_site_row(
+                    data["id"],data["host"],data["group_name"],data["revision"])}
             if action == "backup_observation_columns" and set(data) == {"action"}:
                 return self.profiles.backup_observation_columns()
             if action == "restore_observation_columns" and set(data) == {"action", "columns", "revision"}:
@@ -1249,12 +1259,17 @@ class DeviceWeb:
             if action == "set_display_preferences" and set(data) == {"action", "preferences"}:
                 self.profiles.set_display_preferences(data["preferences"])
                 return {"ok": True}
+            if action == "read_raw_history_days":
+                if set(data) != {"action"} or self.handoff_pending:
+                    raise ValueError("로컬 수집 설정과 보관 기간을 확인하세요.")
+                return {"days": self.raw_history_choice.get()}
             if action == "raw_history_days":
                 if set(data) != {"action", "days"} or self.handoff_pending:
                     raise ValueError("로컬 수집 설정과 보관 기간을 확인하세요.")
-                self.raw_history_choice.set(data["days"])
-                self.raw_history_days = data["days"]
-                return {"ok": True}
+                with self.raw_history_choice.lock:
+                    self.raw_history_choice.set(data["days"])
+                    self.raw_history_days = self.raw_history_choice.get()
+                return {"ok": True, "days": self.raw_history_days}
             if action == "interval":
                 if set(data) != {"action", "seconds"}:
                     raise ValueError("수집 주기를 확인하세요.")
@@ -1371,7 +1386,14 @@ class DeviceWeb:
                 self.operations.record("desktop_collection_stopped", "all")
                 return {"ok": True, "stopped": True}
             if action in ("stop", "remove"):
-                if not isinstance(id, str) or id not in self._saved() or set(data) != {"action", "id"}:
+                profile = self._saved().get(id) if type(id) is str else None
+                if profile is None:
+                    raise ValueError("장비 요청을 확인하세요.")
+                if action == "remove" and set(data) == {"action", "id", "host", "revision"}:
+                    if (type(data["revision"]) is not int or data["revision"] != self.observation_scope_revision
+                            or data["host"] != profile.host or self.handoff_pending):
+                        raise ValueError("등록 장비가 바뀌었습니다. 최신 목록에서 삭제할 장비를 다시 선택하세요.")
+                elif set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
                 if self._exception_probe is not None and self._exception_probe[0]==id:
                     self._cancel_exception_probe()
@@ -1567,6 +1589,28 @@ class DeviceWeb:
                     raise ValueError("현재 등록된 WLC를 확인하세요.")
                 self.profiles.set_memory_enabled(profile,data["enabled"])
                 return {"ok":True}
+            if action == "preview_roster_replacement":
+                if (set(data) != {"action", "hosts", "username", "revision"}
+                        or type(data["revision"]) is not int
+                        or data["revision"] != self.observation_scope_revision or self.handoff_pending):
+                    raise ValueError("등록 장비가 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
+                result = self.profiles.replacement_impact(data["hosts"], data["username"])
+                counts = result["counts"]
+                changed = counts["added"] > 0 or counts["removed"] > 0
+                return {"counts": counts,
+                        "removed_running": sum(bool((self.monitor.state(slot) or {}).get("running"))
+                                               for slot in result["removed_slots"]),
+                        "batch_cancelled_if_applied": changed and self.batch is not None,
+                        "probe_cancelled_if_applied": changed and self._exception_probe is not None,
+                        "ap_watch_impact": "unverified"}
+            if action == "append_devices":
+                if (set(data)!={"action","hosts","revision"} or type(data["revision"]) is not int
+                        or data["revision"]!=self.observation_scope_revision):
+                    raise ValueError("등록 장비가 바뀌었습니다. 최신 목록을 확인한 뒤 다시 추가하세요.")
+                added=self.profiles.append_shared_devices(data["hosts"])
+                self._saved()
+                self.observation_scope_revision += 1
+                return {"ok":True,"added":added}
             if action in ("configure", "configure_start"):
                 self._configure(data)
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}

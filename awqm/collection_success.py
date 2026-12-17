@@ -381,6 +381,24 @@ class ScheduledCollectionTracker:
             if planned_maintenance:
                 ev["planned_maintenance"] = True
 
+    def latest_routine_policy_run(self, *, owner, generation, command, version, since, now):
+        """Bounded, read-only completion receipt; never expose raw schedule IDs."""
+        if not self._lock.acquire(blocking=False):
+            return False, None
+        latest = None
+        try:
+            for ev in self._events.values():
+                start, done = ev["started_at"], ev["finished_at"]
+                if (ev["kind"] != "routine" or ev["command"] != command or ev["policy_version"] != version
+                        or ev["status"] != "success" or not ev["attempted"] or ev["planned_maintenance"]
+                        or start is None or done is None or not max(since, now-WINDOW_SECONDS) < start <= done <= now
+                        or ev["schedule_id"] != f"{owner}:{command}:{int(start)}:{generation}"):
+                    continue
+                latest = max(latest or int(done), int(done))
+            return True, latest
+        finally:
+            self._lock.release()
+
     def _effective_status(self, ev: dict, now: float) -> tuple[str, bool]:
         """Return (effective_status, eligible_for_denominator) per FIX-05."""
         st = ev["status"]

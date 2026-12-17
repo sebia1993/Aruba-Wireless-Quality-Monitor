@@ -100,6 +100,8 @@ class DesktopBrowser:
         import win32gui
         label = "[AWQM-" + self.marker + "]"
         for _ in range(60):
+            if self.closed.is_set():
+                return
             for hwnd, pid in _browser_windows().items():
                 try:
                     if label in win32gui.GetWindowText(hwnd):
@@ -111,15 +113,19 @@ class DesktopBrowser:
                 return
 
     def open(self, url):
+        if self.closed.is_set():
+            return False
         if not self.lock.acquire(blocking=False):
             return True
         try:
+            if self.closed.is_set():
+                return False
             if self.opened_at is not None:
                 # Repeated clicks during shell launch can arrive before the tab exists.
                 if time.monotonic() - self.opened_at < 1.5:
                     return True
                 try:
-                    if activate_tab("[AWQM-" + self.marker + "]", self.owner):
+                    if not self.closed.is_set() and activate_tab("[AWQM-" + self.marker + "]", self.owner):
                         return True
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     pass

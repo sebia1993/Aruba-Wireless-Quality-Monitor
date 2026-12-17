@@ -126,6 +126,7 @@ class DiagnosticView:
         self.overview_inventory = OverviewInventory()
         self._ap_area_loss_refs=()
         self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
+        self._desktop_ap_clients={}
         self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
         self.last_cluster_links={}
         self.last_cluster_timing={}
@@ -149,14 +150,17 @@ class DiagnosticView:
         with self.lock:
             return self.token(radio_id) in self.index
     def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None,station_controllers=None,*,ap_owner_site="",ap_owner_references=(),
-                ap_area_loss_references=(), overview_inventory_workers=None):
+                ap_area_loss_references=(), overview_inventory_workers=None, desktop_ap_clients=None):
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
             self._radio_scores.clear()
             self.pending_writes_blocked=False
+            self._desktop_ap_clients={}
             if available:
-                snapshot=self.store.snapshot()
+                candidate_hashes = (frozenset(rid for _, _, proof in desktop_ap_clients.values() for rid, _ in proof)
+                                    if desktop_ap_clients else frozenset())
+                snapshot=self.store.snapshot(radio_hashes_for=candidate_hashes) if candidate_hashes else self.store.snapshot()
                 if snapshot["pending_writes"]:
                     # A multi-file write has not completed. Do not publish a new
                     # coherent view or treat prior observations as current.
@@ -189,6 +193,8 @@ class DiagnosticView:
                     rows.append(dict(id=token,ap_name=r["ap_name"],controller=r["controller"],band=r["band"],
                         channel=r["channel"],utilization=r["utilization"],interference=r["interference"],
                         clients=r["clients"] if type(r["clients"]) is int and r["clients"]>=0 else None,
+                        **({"client_count_basis": r["client_count_basis"]} if
+                           r.get("client_count_basis") in ("radio_summary", "active_fallback", "provenance_unavailable") else {}),
                         noise=r["noise"],observed_at=r["observed_at"],
                         freshness="observed" if live else "stale_or_unconfirmed",
                         quality="aos8_observed" if observed else "local_operator_attested" if approved else "unvalidated",
@@ -212,6 +218,17 @@ class DiagnosticView:
                     self._capture_operator_hourly(result, now, rows, ap_index)
                     self._capture_operator_episodes(result, rows)
                     self.rows=rows;self.index=index;self.ap_index=ap_index
+                    if candidate_hashes:
+                        expected = {}
+                        for token, ap in ap_index.items():
+                            expected.setdefault(ap,set()).add(index[token])
+                        hashes = snapshot.get("radio_hashes",{})
+                        for ap, (controller, summary, proof) in desktop_ap_clients.items():
+                            stamp = summary[3]
+                            if (0 <= now-stamp <= 150 and expected.get(ap) == {rid for rid,_ in proof}
+                                    and all((rid,stamp) in current and hashes.get(rid) == digest
+                                            for rid,digest in proof)):
+                                self._desktop_ap_clients[ap] = (controller, summary)
             else:
                 self.rows=[dict(r,freshness="stale_or_unconfirmed") for r in self.rows]
             if not available:
@@ -801,6 +818,8 @@ class DiagnosticView:
                     x.update(quality="unvalidated",quality_score=None,risk_status="UNKNOWN",approval=None,approval_until=None,incident_id=None)
                 x.update(row_cls)
                 x["maintenance_id"] = maintenance_id(self, self.ap_index.get(r["id"]))
+                if x["maintenance_id"] in paused_aps:
+                    x["maintenance_active"] = True
                 x["ap_token"] = (self.token("obs-ap\0"+physical)
                                  if (physical:=self.ap_index.get(r["id"])) is not None else None)
                 if location_lookup is not None:

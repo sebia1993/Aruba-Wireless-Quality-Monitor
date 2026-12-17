@@ -184,8 +184,7 @@ def states_and_exports(browser, url):
         expect(drawer).to_be_hidden()
         page.locator('#nav [data-view="overview"]').click()
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
-        current = page.locator("#theme-toggle").inner_text()
-        expected = {"테마: 라이트": "테마: 시스템", "테마: 다크": "테마: 라이트", "테마: 시스템": "테마: 다크"}[current]
+        expected = "테마: 라이트" if page.locator("#theme-toggle").get_attribute("aria-checked") == "true" else "테마: 다크"
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and
                                   r.request.post_data_json.get("action") == "set_display_preferences"):
             page.locator("#theme-toggle").click()

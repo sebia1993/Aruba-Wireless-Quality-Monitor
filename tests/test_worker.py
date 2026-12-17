@@ -311,6 +311,53 @@ class WorkerTests(unittest.TestCase):
         session.responses["show cpuload"]="Permission denied"
         self.assertEqual(w.tick().status,"permission_denied")
         self.assertEqual(w.schedule.protection.level,"unknown")
+    def test_custom_policy_service_radio_due_matches_fixture_wire_invocations(self):
+        from datetime import datetime
+        from awqm.collection_policy import CollectionPolicy, KST
+
+        radio = "show ap radio-summary"
+        cpu = "show cpuload"
+        policy = CollectionPolicy(business_interval=300, offhours_interval=600,
+                                  holidays=("2026-12-17",))
+        for day, hour, gaps in (
+            (16, 7, (600, 300)),
+            (16, 16, (600, 600)),  # The pending business interval is extended once.
+            (17, 7, (600, 600)),
+            (19, 7, (600, 600)),
+        ):
+            with self.subTest(day=day, hour=hour):
+                clock, session, worker = setup()
+                stamp = int(datetime(2026,12,day,hour,59,tzinfo=KST).timestamp())
+                clock.t = stamp
+                worker.schedule.update_policy(policy, stamp)
+                worker.disabled.update(set(worker.schedule.due) - {cpu,radio})
+                wire, receipts = [], []
+                run = session.run
+                def record_wire(name, timeout=30):
+                    wire.append((name, clock.t))
+                    return run(name, timeout)
+                session.run = record_wire
+                record = worker._scheduled_collection.record_outcome
+                def capture_receipt(key, **args):
+                    if args["command"] == radio:
+                        receipts.append((args["started_at"], args["next_due_at"],
+                                         args["status"], args["policy_version"]))
+                    return record(key, **args)
+                with patch.object(worker._scheduled_collection, "record_outcome", side_effect=capture_receipt):
+                    for second in range(stamp, stamp+sum(gaps)+1):
+                        clock.t = second
+                        worker.tick()
+                        worker.tick()
+                radio_wire = [at for name, at in wire if name == radio]
+                self.assertEqual(radio_wire, [stamp, stamp+gaps[0], stamp+sum(gaps)])
+                self.assertEqual([at for at, *_ in receipts], radio_wire)
+                self.assertEqual([due for _, due, *_ in receipts[:-1]], radio_wire[1:])
+                self.assertTrue(all(status == "success" and version == policy.policy_version
+                                    for _, _, status, version in receipts))
+                cpu_wire = [at for name, at in wire if name == cpu]
+                self.assertGreater(len(cpu_wire), 1)
+                self.assertEqual({b-a for a,b in zip(cpu_wire,cpu_wire[1:])}, {worker.schedule.polls[cpu].interval})
+
     def test_staggered_radio_slots_do_not_follow_one_workers_backoff(self):
         from awqm.scheduler import stagger_offsets
         self.assertEqual(stagger_offsets(0, 60), ())

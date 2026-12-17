@@ -1,8 +1,11 @@
 """User-owned diagnostic runtime fed by the existing desktop collection slots."""
 
+from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 import os
 from pathlib import Path
+from types import MappingProxyType
 import secrets
 import shutil
 import sqlite3
@@ -21,6 +24,8 @@ from .cluster import (
 from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
 from .desktop_client_table import ClientTables
+from .desktop_client_cohort import (ACTIVE, ASSOCIATION, DesktopScope, INVENTORY, desktop_inventory_identity,
+                                    desktop_round_attempts, verify_corroborated_batch)
 from .field_validation import fingerprint
 from .fs_safe import cleanup_stale_temp_files
 from .health_metrics import CollectionGapHistory, HealthSampler, awake_monotonic
@@ -54,10 +59,138 @@ def _safe_user_root(root):
 
 class _LocalStore(Store):
     def _save_observations(self, rows, max_items):
-        return super()._save_observations(rows,max_items,on_commit=self._commit_keys)
+        active = getattr(self, "_active_round_stage", None)
+        sink = self._round_payload_sink if active and active[2] == threading.get_ident() else None
+        return super()._save_observations(rows,max_items,on_commit=self._commit_keys,
+                                          on_committed_payload=sink)
+
+    @contextmanager
+    def capture_radio_stage(self, observed_at):
+        """Hash canonical staged values admitted to this writer pulse only."""
+        hashes = {}
+        if type(observed_at) is not int or not 0 <= observed_at <= 253402300799:
+            raise ValueError("invalid Radio observation timestamp")
+        overflow = False
+        def record(staged):
+            nonlocal overflow
+            if overflow:
+                return
+            for rid, stamp, raw, _ in staged:
+                if stamp == observed_at:
+                    if rid in hashes or len(hashes) >= 6000:
+                        hashes.clear()
+                        overflow = True
+                        break
+                    hashes[rid] = sha256(raw.encode("utf-8")).digest()
+        with self.lock:
+            if getattr(self, "_round_payload_sink", None) is not None:
+                raise RuntimeError("nested Radio receipt scope")
+            self._round_payload_sink = record
+            receipt = MappingProxyType(hashes)
+            self._active_round_stage = (observed_at, receipt, threading.get_ident())
+            try:
+                yield receipt
+            finally:
+                self._round_payload_sink = None
+                self._active_round_stage = None
+                hashes.clear()
+
+    def corroborated_ap_round(self, ap_id, observed_at, staged_hashes):
+        """Use the entire current AP set only if every value was staged here."""
+        active = getattr(self, "_active_round_stage", None)
+        if (not isinstance(ap_id, str) or active is None
+                or active[0] != observed_at or active[1] is not staged_hashes
+                or active[2] != threading.get_ident()):
+            return None
+        current = self.committed_ap_round(ap_id, observed_at)
+        if current is None:
+            return None
+        prefix = ap_id + ":"
+        staged = Counter(digest for rid, digest in staged_hashes.items() if rid.startswith(prefix))
+        if len(staged_hashes) > 6000 or Counter(sha256(raw.encode("utf-8")).digest() for raw in current) != staged:
+            return None
+        return current
+
+    def corroborated_site_round(self, site, observed_at, staged_hashes, *, payloads=None):
+        """Check every available AP cohort in one bounded SQLite read snapshot."""
+        active = getattr(self, "_active_round_stage", None)
+        if (not isinstance(site, str) or not site or ":" in site or "\x00" in site or len(site) > 200
+                or active is None or active[0] != observed_at or active[1] is not staged_hashes
+                or active[2] != threading.get_ident() or not staged_hashes):
+            return {}
+        prefix = site + ":"
+        stage = defaultdict(dict)
+        for rid, digest in staged_hashes.items():
+            if rid.startswith(prefix):
+                stage[rid.rpartition(":")[0]][rid] = digest
+        if not stage:
+            return {}
+        try:
+            core = safe_path(self.root, "core.db")
+            for suffix in ("-wal", "-shm", "-journal"):
+                safe_path(self.root, core.name + suffix)
+            with self.lock, self._read_db(core) as db:
+                db.execute("BEGIN")
+                if db.execute("SELECT 1 FROM pending LIMIT 1").fetchone():
+                    return {}
+                rows = db.execute(
+                    "SELECT radio_id,observed_at,"
+                    "CASE WHEN length(payload)<=8192 THEN payload END FROM latest "
+                    "WHERE radio_id>=? AND radio_id<? ORDER BY radio_id LIMIT 6001",
+                    (prefix, site+";"),
+                ).fetchall()
+        except (sqlite3.Error, OSError, ValueError):
+            return {}
+        if len(rows) > 6000:
+            return {}
+        actual = defaultdict(dict)
+        disqualified = set()
+        for rid, at, raw in rows:
+            ap = rid.rpartition(":")[0]
+            if ap not in stage or ap in disqualified:
+                continue
+            if rid not in stage[ap] or at != observed_at or raw is None or len(actual[ap]) >= 32:
+                disqualified.add(ap)
+                continue
+            actual[ap][rid] = (sha256(raw.encode("utf-8")).digest(), raw)
+        verified = {}
+        for ap, expected in stage.items():
+            rows = actual.get(ap)
+            if (ap in disqualified or rows is None or rows.keys() != expected.keys()
+                    or any(digest != rows[rid][0] for rid, digest in expected.items())):
+                continue
+            verified[ap] = tuple(sorted(expected.items()))
+            if payloads is not None:
+                payloads[ap] = tuple(raw for _, raw in rows.values())
+        return verified
 
     def _commit_keys(self, keys):
         self.new_sample_keys = frozenset(keys)
+
+    def committed_ap_round(self, ap_id, observed_at):
+        """Return the entire committed AP Radio set, not proof of its owner or round."""
+        if (not isinstance(ap_id, str) or not 0 < len(ap_id) <= 240 or "\x00" in ap_id
+                or type(observed_at) is not int or not 0 <= observed_at <= 253402300799):
+            return None
+        try:
+            core = safe_path(self.root, "core.db")
+            for suffix in ("-wal", "-shm", "-journal"):
+                safe_path(self.root, core.name + suffix)
+            with self.lock, self._read_db(core) as db:
+                db.execute("BEGIN")
+                rows = db.execute(
+                    "SELECT radio_id,observed_at,payload FROM latest "
+                    "WHERE radio_id>=? AND radio_id<? ORDER BY radio_id LIMIT 33",
+                    (ap_id+":", ap_id+";"),
+                ).fetchall()
+                pending = db.execute("SELECT 1 FROM pending LIMIT 1").fetchone()
+        except (sqlite3.Error, OSError, ValueError):
+            return None
+        if (pending or not 0 < len(rows) <= 32
+                or any(not isinstance(rid, str) or not rid.startswith(ap_id+":") or at != observed_at
+                       or not isinstance(raw, str) or len(raw) > 8192 for rid, at, raw in rows)):
+            return None
+        return tuple(raw for _, _, raw in rows)
 
     @contextmanager
     def _db(self, path, **kwargs):
@@ -106,10 +239,10 @@ class _ReadStore(Store):
                 raise ValueError("diagnostic database required")
             return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rf_incidents'").fetchone())
 
-    def snapshot(self):
+    def snapshot(self, *, radio_hashes_for=None):
         if not safe_path(self.root, "core.db").is_file():
             return {"mode":"diagnostic", "radios":[], "events":[], "pending_writes":0}
-        return super().snapshot()
+        return super().snapshot(radio_hashes_for=radio_hashes_for)
 
 
 class _BorrowedShell:
@@ -166,6 +299,8 @@ def restart_collection_gap(last_at, now, interval):
 
 
 class LocalDiagnostics:
+    _receives_routine_receipts = True
+
     def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None):
         self.root = _safe_user_root(root)
         self.core_only = core_only_enabled(self.root.parent) if core_only is None else bool(core_only)
@@ -189,6 +324,9 @@ class LocalDiagnostics:
         self._restart_gap = None
         self._poll_interval = lambda:60
         self._bindings = {}
+        self._desktop_inventory = {}
+        self._desktop_current_radio = {}
+        self._desktop_current_clients = {}
         self._captures = None
         self.focus_host = None
         self.focus_enabled = lambda: False
@@ -241,6 +379,15 @@ class LocalDiagnostics:
                  "controllers":[{"id":slot,**plan[p.name]} for slot,plan in sorted(plans.items()) if p.name in plan]}
                 for p in CLUSTER_PERIOD_POLLS]
 
+    def ap_watch_workers(self):
+        """Do not wait for a writer or create a worker to describe AP watch readiness."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return dict(self._runtime.engine.workers) if self._runtime is not None and not self._error else None
+        finally:
+            self._lock.release()
+
     def status(self):
         with self._lock:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
@@ -273,6 +420,9 @@ class LocalDiagnostics:
 
     def _fail(self, reason):
         self._error = reason
+        self._desktop_inventory.clear()
+        self._desktop_current_radio.clear()
+        self._desktop_current_clients.clear()
         self._client_tables.clear()
         self._view.publish({"paused":True, "storage_error":reason}, available=False)
 
@@ -311,6 +461,9 @@ class LocalDiagnostics:
             try:
                 self._check_disk()
                 # Rebuild grants for an actual registration change. Old identity frames are never reused.
+                self._desktop_inventory.clear()
+                self._desktop_current_radio.clear()
+                self._desktop_current_clients.clear()
                 self._client_tables.clear()
                 if self.focus_host is not None:
                     self.focus_host.close()
@@ -398,21 +551,46 @@ class LocalDiagnostics:
                 except Exception as exc:
                     self._fail(self._error or type(exc).__name__)
 
-    def _pulse(self, frames):
+    def _pulse(self, frames, *, current_radio=None):
         try:
-            return self._publish_frames(frames)
+            return self._publish_frames(frames, current_radio=current_radio) if current_radio else self._publish_frames(frames)
         except Exception as exc:
             self._fail(self._error or type(exc).__name__)
             raise RuntimeError("진단 이력을 저장하거나 읽을 수 없습니다.") from exc
 
-    def _publish_frames(self, frames):
+    def _publish_frames(self, frames, *, current_radio=None):
         engine = self._runtime.engine
         engine.store.new_sample_keys = frozenset()
-        result = engine.pulse(external_frames=frames)
+        if current_radio is None:
+            result = engine.pulse(external_frames=frames)
+        else:
+            scope, at, captures, run, installed, still_owned, identity, attempts = current_radio
+            with engine.store.capture_radio_stage(at) as stage:
+                result = engine.pulse(external_frames=frames)
+                if (not engine.error and still_owned()
+                        and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
+                    payloads = {}
+                    proven = engine.store.corroborated_site_round(engine.site, at, stage, payloads=payloads)
+                    published = set(engine.published_radios)
+                    proven = {ap: rows for ap, rows in proven.items()
+                              if all((rid, at) in published for rid, _ in rows)}
+                    if (proven and still_owned()
+                            and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
+                        now = int(time.time())
+                        inventory = identity.current_receipt(scope, now)
+                        verified = verify_corroborated_batch(scope, inventory, attempts,
+                            {ap: payloads[ap] for ap in proven}, site=engine.site, now=now)
+                        if still_owned() and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION)):
+                            self._desktop_current_radio[scope.owner[0]] = (scope, at, MappingProxyType(proven))
+                            if verified:
+                                self._desktop_current_clients[scope.owner[0]] = (
+                                    scope, at, MappingProxyType(verified))
+                                self._captures = captures
         if engine.error:
             self._fail(engine.error)
             raise RuntimeError("진단 이력 저장 실패")
-        self._publication.publish_if_due(engine,result,self._level,time.monotonic(),time.time)
+        self._publication.publish_if_due(engine,result,self._level,time.monotonic(),time.time,
+                                         desktop_ap_clients=self._desktop_client_publication(engine, int(time.time())))
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
@@ -420,18 +598,115 @@ class LocalDiagnostics:
         self._collection_gaps.observe(time.time(),awake_monotonic(),persist=self._level=="normal")
         return engine.store.new_sample_keys
 
+    def _desktop_client_publication(self, engine, now):
+        """Send sanitized private evidence only for the same live login and AP rows."""
+        evidence = {}
+        contested = set()
+        for slot, (scope, at, clients) in tuple(self._desktop_current_clients.items()):
+            radio = self._desktop_current_radio.get(slot)
+            inventory = self._desktop_inventory.get(slot)
+            worker = engine.workers.get(slot)
+            borrowed = worker.session if worker else None
+            session = borrowed.source if borrowed else None
+            key = getattr(session, "host_key_fingerprint", None)
+            if (worker is None or session is None or not key or fingerprint(session) != key
+                    or not self._captures or self._captures.identity_epoch(slot) != scope.identity_epoch
+                    or scope.owner != (slot, worker._ap_surge_host, worker.instance_id, worker.generation)
+                    or worker.maintenance_requested or inventory is None
+                    or inventory.current_receipt(scope, now) is None or not 0 <= now-at <= 150
+                    or radio is None or radio[:2] != (scope, at)):
+                self._desktop_current_clients.pop(slot, None)
+                self._desktop_current_radio.pop(slot, None)
+                continue
+            for ap, summary in clients.items():
+                rows = radio[2].get(ap)
+                if not rows:
+                    continue
+                if ap in evidence:
+                    contested.add(ap)
+                evidence[ap] = (slot, summary, rows)
+        return {ap: item for ap,item in evidence.items() if ap not in contested}
+
+    def _remember_routine_inventory(self, worker, session, readings, at, attempted, captures,
+                                    identity_epoch, routine_receipt):
+        """Remember identity only after the collector's own verified publish."""
+        slot = worker.controller
+        host = worker._ap_surge_host
+        current = self._desktop_inventory.get(slot)
+        items = [item for item in attempted if item["command"] == INVENTORY]
+        if current is None and not items:
+            return
+        key = getattr(session, "host_key_fingerprint", None)
+        authenticated = bool(host and key and fingerprint(session) == key and captures is not None
+                             and captures.identity_epoch(slot) == identity_epoch)
+        owner = (slot, host, worker.instance_id, worker.generation)
+        now = int(time.time())
+        if current is not None and (not authenticated or current.owner != owner
+                                    or current.identity_epoch != identity_epoch
+                                    or not 0 <= now-current.source.at <= 660):
+            self._desktop_inventory.pop(slot, None)
+        if not items:
+            return
+        self._desktop_inventory.pop(slot, None)
+        if not authenticated or routine_receipt is None or len(items) != 1:
+            return
+        source_host, run, installed = routine_receipt
+        if source_host != host or run.identity_epoch != identity_epoch or items[0]["status"] != "parsed":
+            return
+        identity = desktop_inventory_identity(owner, owner, captures, run, installed,
+                                              readings.get(INVENTORY), at.get(INVENTORY),
+                                              items[0].get("diagnostics"), now=now)
+        if identity is not None:
+            self._desktop_inventory[slot] = identity
+
+    def _current_radio_stage(self, worker, session, readings, at, attempted, captures,
+                             identity_epoch, routine_receipt, stopped):
+        """Attest source ownership without keeping any command rows beyond this pulse."""
+        slot = worker.controller
+        identity = self._desktop_inventory.get(slot)
+        if identity is None or routine_receipt is None or type(at.get(RADIO)) is not int:
+            return None
+        host, run, installed = routine_receipt
+        owner = (slot, host, worker.instance_id, worker.generation)
+        stamp = at[RADIO]
+        scope = DesktopScope(owner, identity_epoch, run.request_token, run.run_id, "")
+        pin = getattr(session, "host_key_fingerprint", None)
+        def still_owned():
+            return (not stopped.is_set() and bool(pin) and pin == fingerprint(session)
+                    and 0 <= int(time.time())-stamp <= 150
+                    and self._desktop_inventory.get(slot) is identity
+                    and self._runtime.engine.workers.get(slot) is worker
+                    and not worker.maintenance_requested
+                    and worker._ap_surge_host == host and worker.generation == owner[3]
+                    and worker.session is not None and worker.session.source is session
+                    and captures.identity_epoch(slot) == identity_epoch
+                    and identity.current_receipt(scope, int(time.time())) is not None)
+        if not 0 <= stamp <= 253402300799 or not still_owned():
+            return None
+        measurements = desktop_round_attempts(scope, scope, captures, run, installed, readings, at, attempted)
+        if not measurements:
+            return None
+        return scope, stamp, captures, run, installed, still_owned, identity, measurements
+
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
-               *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None):
+               *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None,
+               routine_receipt=None):
         """Return connection loss and the last supplemental SSH completion in this round."""
         with self._lock:
+            self._desktop_current_radio.pop(slot_id, None)
+            self._desktop_current_clients.pop(slot_id, None)
             self.check_ready()
             if stopped.is_set():
+                self._desktop_inventory.pop(slot_id, None)
                 return False, None
             engine = self._runtime.engine
             worker = engine.workers[slot_id]
             shell = worker.session
             focus = self.focus_host
             if shell is None or shell.source is not session:
+                self._desktop_inventory.pop(slot_id, None)
+                self._desktop_current_radio.pop(slot_id, None)
+                self._desktop_current_clients.pop(slot_id, None)
                 self._client_tables.clear(controller=slot_id)
                 if focus is not None:
                     focus.disconnect(slot_id)
@@ -461,6 +736,8 @@ class LocalDiagnostics:
                                       sample_interval=((schedule or {}).get(cmd) or {}).get("interval"))
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
+            self._remember_routine_inventory(worker, session, readings, at, attempted, captures,
+                                             identity_epoch, routine_receipt)
             worker.sync_desktop_observation(schedule=schedule, attempts=attempts, visible_outcomes=visible_outcomes)
             worker.schedule.protection.account(started,worker.clock())
             next_round_due = None
@@ -479,7 +756,11 @@ class LocalDiagnostics:
                 worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="cpu_protection", next_due_at=next_round_due)
             elif supplemental and (not budget_ok or not time_ok):
                 worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="budget_deferred", next_due_at=next_round_due)
-            committed = self._pulse({slot_id:engine.observation_frame(worker,last)})
+            current_radio = (self._current_radio_stage(worker, session, readings, at, attempted, captures,
+                                                      identity_epoch, routine_receipt, stopped)
+                             if supplemental and cpu_ok and prot_ok and budget_ok and time_ok else None)
+            frames = {slot_id:engine.observation_frame(worker,last)}
+            committed = self._pulse(frames, current_radio=current_radio) if current_radio else self._pulse(frames)
             radio = next((s for s in sources if s["command"] == RADIO),None)
             if radio and RADIO in at and radio["status"] == "parsed":
                 self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
@@ -684,6 +965,9 @@ class LocalDiagnostics:
     def forget_rf_slot(self, slot_id):
         """Retire a removed controller slot generation while the owned writer is active."""
         with self._lock:
+            self._desktop_inventory.pop(slot_id, None)
+            self._desktop_current_radio.pop(slot_id, None)
+            self._desktop_current_clients.pop(slot_id, None)
             runtime = self._runtime
             if runtime is None or self._error:
                 return None
@@ -706,6 +990,9 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers.get(slot_id)
             if worker and worker.session and worker.session.source is session:
+                self._desktop_inventory.pop(slot_id, None)
+                self._desktop_current_radio.pop(slot_id, None)
+                self._desktop_current_clients.pop(slot_id, None)
                 self._client_tables.clear(controller=slot_id)
                 if self.focus_host is not None:
                     self.focus_host.disconnect(slot_id)
@@ -733,6 +1020,9 @@ class LocalDiagnostics:
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""
         with self._lock:
+            self._desktop_inventory.clear()
+            self._desktop_current_radio.clear()
+            self._desktop_current_clients.clear()
             self._client_tables.clear()
             if self.focus_host is not None:
                 self.focus_host.close()

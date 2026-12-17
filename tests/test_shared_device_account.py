@@ -64,6 +64,30 @@ class SharedAccountTests(unittest.TestCase):
         self.store.forget_session()
         self.assertEqual(self.store.shared_credentials(), ("common","",False))
 
+    def test_confirmed_remove_is_bound_to_roster_and_host(self):
+        config = {"action":"configure", "hosts":HOSTS[:3], "username":"common",
+                  "password":"fixture", "remember":False}
+        web = DeviceWeb(self.store)
+        self.addCleanup(web.close)
+        web.dispatch(config)
+        first = web.dispatch(READ)["observation_scope_revision"]
+        saved = self.store.list()
+        target = saved[1]
+        request = {"action":"remove", "id":target.id, "host":target.host, "revision":first}
+        web.dispatch({**config, "hosts":[saved[0].host, "192.0.2.18", saved[2].host]})
+        before = self.store.list()
+        current = web.dispatch(READ)["observation_scope_revision"]
+        with patch.object(web.monitor,"forget",wraps=web.monitor.forget) as forget:
+            for invalid in (request, {**request,"revision":current}):
+                with self.assertRaises(ValueError):
+                    web.dispatch(invalid)
+                self.assertEqual(self.store.list(),before)
+            forget.assert_not_called()
+            live = next(row for row in before if row.id==target.id)
+            self.assertTrue(web.dispatch({**request,"host":live.host,"revision":current})["ok"])
+            forget.assert_called_once_with(target.id)
+        self.assertEqual(self.store.list(),[row for row in before if row.id!=target.id])
+
     def test_invalid_full_list_never_partially_changes_account_or_hosts(self):
         self.store.configure_shared("common", "first-test", False, HOSTS[:2])
         for hosts in ([HOSTS[3]] * 2, ["2001:db8:0::1","2001:db8::1"], [HOSTS[3], "not-an-ip"], HOSTS * 2,

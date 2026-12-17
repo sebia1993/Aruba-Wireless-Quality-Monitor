@@ -76,3 +76,6 @@
 
 /* In-chart range selection result, kept in flow for narrow drawers and zoom. */
 .operator-range-stats[data-range-active="true"]{border:1px solid var(--line);border-inline-start:3px solid var(--accent);padding:.55rem .7rem;border-radius:.4rem;background:var(--panel);color:var(--fg);overflow-wrap:anywhere}
+
+.hang-observation-watch { color: var(--warn, #b47300); }
+.hang-observation-danger { color: var(--bad, #d53d54); }

@@ -112,6 +112,39 @@ class DesktopStartupTests(unittest.TestCase):
             self.assertEqual(dash.select(url), url)
             self.assertIsNone(dash.local_port)
 
+    def test_hidden_desktop_smoke_accepts_compact_layout_not_removed_open_button(self):
+        from unittest.mock import MagicMock
+        from awqm.desktop_app import DesktopWindow
+
+        window = MagicMock(spec=DesktopWindow)
+        window.hwnd = 1000
+        window.url = "http://127.0.0.1:8180/"
+        ids = ("ADDRESS", "COPY_ADDRESS", "PORT", "SAVE_PORT", "VERSION",
+               "UPDATE", "NOTICE", "HIDE", "FALLBACK")
+        window.controls = {getattr(DesktopWindow, name): i for i, name in enumerate(ids, 1)}
+        for name in (*ids, "OPEN"):
+            setattr(window, name, getattr(DesktopWindow, name))
+        gui = MagicMock()
+        gui.IsWindow.side_effect = lambda handle: handle == window.hwnd or handle in window.controls.values()
+        gui.IsChild.side_effect = lambda parent, child: parent == window.hwnd and child in window.controls.values()
+        gui.IsWindowEnabled.return_value = True
+        gui.IsWindowVisible.return_value = False
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b'<main id="settings"></main>'
+        with patch.dict(sys.modules, {"win32gui": gui}), patch("awqm.desktop_app.Dashboard"), \
+                patch("awqm.desktop_app.DesktopWindow", return_value=window), \
+                patch("urllib.request.build_opener", return_value=opener):
+            self.assertEqual(desktop_smoke(), {"native_controls": True, "loopback_dashboard": True})
+            opener.open.assert_called_once_with(window.url, timeout=5)
+            window.close.assert_called_once()
+            gui.IsWindowVisible.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "Hidden desktop controls"):
+                desktop_smoke()
+            gui.IsWindowVisible.return_value = False
+            window.controls.pop(window.FALLBACK)
+            with self.assertRaisesRegex(RuntimeError, "Hidden desktop controls"):
+                desktop_smoke()
+
     @unittest.skipUnless(sys.platform == "win32", "Windows controls")
     def test_real_hidden_desktop_never_opens_a_browser_or_manages_services(self):
         with TemporaryDirectory() as root, patch.dict("os.environ", {"LOCALAPPDATA": root}), \

@@ -1,4 +1,5 @@
 """Exercise the real loopback shell with synthetic profiles, no live collection."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,7 +10,7 @@ from tools.ui3_routes import expand_advanced_settings
 
 def run():
     with TemporaryDirectory() as tmp, sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
         try:
             with server(Path(tmp).resolve()) as (base, token, devices):
                 devices.dispatch({"action": "configure", "username": "fixture", "password": "fixture-only-password",
@@ -41,11 +42,14 @@ def run():
                 # the unchanged account should not send a configure request.
                 page.locator("#password").fill("fixture-only-password")
                 expect(page.locator("#save")).to_be_enabled()
-                previews, writes = [], []
+                previews, writes, read_previews = [], [], []
                 def record_configure(request):
-                    if (request.method == "POST" and request.url.endswith("/api/desktop/devices")
-                            and request.post_data_json.get("action") == "configure"):
-                        writes.append(True)
+                    if request.method == "POST" and request.url.endswith("/api/desktop/devices"):
+                        payload = request.post_data_json
+                        if payload.get("action") in {"configure", "configure_start"}:
+                            writes.append(True)
+                        elif payload.get("action") == "preview_roster_replacement":
+                            read_previews.append(set(payload))
                 page.on("request",record_configure)
                 def decide(dialog, apply=False):
                     previews.append(dialog.message)
@@ -72,10 +76,14 @@ def run():
                 hosts = page.locator("#hosts")
                 original_hosts = hosts.input_value()
                 hosts.fill("192.0.2.1\n192.0.2.2\n192.0.2.99")
+                before = devices.profiles.root.joinpath("devices.sqlite3").read_bytes()
                 page.once("dialog",decide)
-                page.locator("#save").click()
+                with page.expect_event("dialog"):
+                    page.locator("#save").click()
+                assert devices.profiles.root.joinpath("devices.sqlite3").read_bytes() == before
+                assert read_previews == [{"action", "hosts", "username", "revision"}]
                 assert "WLC 4대 → 3대" in previews[-1] and "추가 1대" in previews[-1]
-                assert "등록 삭제 2대" in previews[-1] and "192.0.2." not in previews[-1]
+                assert "등록 삭제 2대" in previews[-1] and "유지 2대" in previews[-1] and "192.0.2." not in previews[-1]
                 assert len(writes)==1 and not devices.monitor.requests
                 hosts.fill(original_hosts)
                 expect(page.locator("#save")).to_be_disabled()
@@ -176,12 +184,36 @@ def run():
                     tab.locator("#global-wlc").select_option("WLC-1")
                 page.locator("#nav [data-view=settings]").click()
                 page.locator("#slot").select_option("WLC-1")
+                page.get_by_label("표 정렬 (표시만 변경)").select_option("name-desc")
+                # An independent, legitimate registration completes while the
+                # browser's confirmed row action is on its way to the same server.
+                sent=[]
+                def change_roster(route):
+                    if (route.request.method=="POST"
+                            and route.request.post_data_json.get("action")=="remove"
+                            and not sent):
+                        payload=route.request.post_data_json
+                        sent.append(payload)
+                        reopened.dispatch({"action":"append_devices","hosts":["192.0.2.100"],
+                            "revision":payload["revision"]})
+                    route.continue_()
+                page.route("**/api/desktop/devices",change_roster)
+                page.once("dialog",lambda dialog: dialog.accept())
+                with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
+                        and r.request.post_data_json.get("action")=="remove") as stale:
+                    page.locator("#remove").click()
+                assert stale.value.status==400 and sent[0]["host"]=="192.0.2.1"
+                expect(page.locator("#slot option")).to_have_count(5)
+                assert [row.host for row in reopened.profiles.list()]==[
+                    "192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.100"]
+                page.unroute("**/api/desktop/devices",change_roster)
+                page.locator("#slot").select_option("WLC-1")
                 page.once("dialog", lambda dialog: dialog.accept())
                 page.locator("#remove").click()
-                expect(page.locator("#slot option")).to_have_count(3)
+                expect(page.locator("#slot option")).to_have_count(4)
                 second.evaluate("window.awqmRefreshDevices()")
                 for tab in (page, second):
-                    expect(tab.locator("#global-wlc option")).to_have_count(4)
+                    expect(tab.locator("#global-wlc option")).to_have_count(5)
                     expect(tab.locator("#global-wlc option[value=WLC-1]")).to_have_count(0)
                     expect(tab.locator("#global-wlc")).to_have_value("")
                 second.close()

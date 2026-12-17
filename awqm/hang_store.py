@@ -17,6 +17,32 @@ from .service_config import safe_path
 from .storage import require_backup_space, require_supported_schema
 
 
+_BADGE_ELIGIBLE = """s.observation_quality='OBSERVED' AND EXISTS (SELECT 1 FROM hang_incidents i WHERE i.incident_id=s.active_incident_id
+                AND i.ap_key=s.ap_key AND i.closed_utc IS NULL)
+                    AND (s.stage='SUSPECTED' OR (s.stage='SUSTAINED' AND (
+                        s.service_impact='IMPACT_CONFIRMED' OR EXISTS (
+                            SELECT 1 FROM hang_events e WHERE e.incident_id=s.active_incident_id AND (
+                                e.event_type IN ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING',
+                                    'H04_RADIO_ERROR','H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE')
+                                OR (e.source_cmd='verified-client-table' AND e.event_type='H03_CLIENT_ANOMALY'
+                                    AND json_extract(e.evidence_json,'$.reason')='RECENT_ACTIVE_BIDIRECTIONAL_STALL'
+                                    AND (json_extract(e.evidence_json,'$.independent_radio_error')=1
+                                         OR json_extract(e.evidence_json,'$.confirmed_data_failure')=1))
+                            )
+                        )
+                    )))"""
+
+# An OBSERVED ledger row can survive a publisher restart. Use the existing
+# outer inventory identity freshness window as a conservative display ceiling.
+_BADGE_MAX_AGE = 660
+
+
+def _badge_freshness(now):
+    if now is None:
+        return "", ()
+    return " AND s.last_valid_utc BETWEEN ? AND ?", (now - _BADGE_MAX_AGE, now)
+
+
 STAGES = {"WATCH", "INVESTIGATING", "SUSPECTED", "SUSTAINED", "RECOVERING", "RECOVERED"}
 QUALITIES = {"OBSERVED", "UNKNOWN", "UNSUPPORTED", "SUPPRESSED"}
 REASONS = {"H01_AP_MISSING", "H02_RADIO_BSSID_MISSING", "H03_CLIENT_ANOMALY",
@@ -683,7 +709,7 @@ class HangStore:
         with self._read() as db:
             return _state(_one(db, _STATE_SQL + " WHERE s.ap_key=?", (_ap(ap_key),))) if db else None
 
-    def page_status(self, ap_keys):
+    def page_status(self, ap_keys, *, now=None):
         keys = tuple(dict.fromkeys(ap_keys))
         if not keys:
             return {}
@@ -693,9 +719,18 @@ class HangStore:
             if db is None:
                 return {}
             placeholders = ",".join("?" for _ in keys)
-            rows = _rows(db, "SELECT ap_key,observation_quality,stage FROM hang_ap_state "
-                         "WHERE ap_key IN (" + placeholders + ")", keys)
-            return {r["ap_key"]: {"quality": r["observation_quality"], "stage": r["stage"]} for r in rows}
+            fresh, params = _badge_freshness(now)
+            rows = _rows(db, f"""SELECT s.ap_key,s.observation_quality AS quality,s.stage,
+                s.service_impact,s.last_valid_utc,
+                CASE WHEN {_BADGE_ELIGIBLE}{fresh} THEN s.stage ELSE NULL END AS badge
+                FROM hang_ap_state s WHERE s.ap_key IN ({placeholders})""", (*params, *keys))
+            if now is not None:
+                for row in rows:
+                    at = row["last_valid_utc"]
+                    if row["quality"] == "OBSERVED" and (at is None or not 0 <= now - at <= _BADGE_MAX_AGE):
+                        row["coverage"] = "stale"
+            return {r.pop("ap_key"): r for r in rows}
+
 
     def open_states(self):
         with self._read() as db:
@@ -714,29 +749,18 @@ class HangStore:
                 AND s.owner_wlc_ip=? AND s.session_gen=? AND s.observation_quality='OBSERVED'
                 ORDER BY a.action_id LIMIT ?""",(after,now-900,now,owner,session,min(32,max(0,limit))))
 
-    def summary(self):
+    def summary(self, *, now=None):
         with self._read() as db:
             if db is None:
                 return []
             # Preserve the sustained count drop in its timeline while excluding
             # a normal mass departure from the count of suspected AP hangs.
-            return _rows(db, """SELECT s.cluster_group,
-                SUM(CASE WHEN observation_quality='OBSERVED' THEN 1 ELSE 0 END) AS observed,
-                SUM(CASE WHEN observation_quality='OBSERVED' AND active_incident_id IS NOT NULL
-                    AND (stage='SUSPECTED' OR (stage='SUSTAINED' AND (
-                        service_impact='IMPACT_CONFIRMED' OR EXISTS (
-                            SELECT 1 FROM hang_events e WHERE e.incident_id=s.active_incident_id AND (
-                                e.event_type IN ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING',
-                                    'H04_RADIO_ERROR','H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE')
-                                OR (e.source_cmd='verified-client-table' AND e.event_type='H03_CLIENT_ANOMALY'
-                                    AND json_extract(e.evidence_json,'$.reason')='RECENT_ACTIVE_BIDIRECTIONAL_STALL'
-                                    AND (json_extract(e.evidence_json,'$.independent_radio_error')=1
-                                         OR json_extract(e.evidence_json,'$.confirmed_data_failure')=1))
-                            )
-                        )
-                    ))) THEN 1 ELSE 0 END) AS suspected,
+            fresh, params = _badge_freshness(now)
+            return _rows(db, f"""SELECT s.cluster_group,
+                SUM(CASE WHEN observation_quality='OBSERVED'{fresh} THEN 1 ELSE 0 END) AS observed,
+                SUM(CASE WHEN {_BADGE_ELIGIBLE}{fresh} THEN 1 ELSE 0 END) AS suspected,
                 MAX(last_valid_utc) AS last_valid_utc
-                FROM hang_ap_state s GROUP BY s.cluster_group ORDER BY s.cluster_group""")
+                FROM hang_ap_state s GROUP BY s.cluster_group ORDER BY s.cluster_group""", (*params, *params))
 
     def lead_counts(self):
         """Count qualifying and excluded incident headers in one read-only pass."""
