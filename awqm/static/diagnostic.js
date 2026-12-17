@@ -9683,12 +9683,12 @@ function unifiedSettingsBundlePanel(canPolicy){
         status.textContent="수집 데이터 분석 파일입니다. 데이터 관리의 ‘수집 데이터 불러오기’를 사용하세요. 설정은 바뀌지 않았습니다.";
         return;
       }
-      let doc, legacyDisplay=false;
+      let doc, legacyKind="";
       try{doc=await api.readBundle(file);}
       catch{
         if(!active()||mark!==revision)return;
-        doc=await api.readLegacyDisplay(file);
-        legacyDisplay=true;
+        doc=await api.readLegacyRestore(file);
+        legacyKind=Object.hasOwn(doc.sections,"aliases")?"aliases":"display";
       }
       if(!active()||mark!==revision)return;
       parsed=doc;
@@ -9730,7 +9730,9 @@ function unifiedSettingsBundlePanel(canPolicy){
           if(Object.hasOwn(metadata,kind))metadataChoice.append(new Option(metadataNames[kind],kind));
         metadataLabel.hidden=metadataChoice.options.length<2;
       }
-      revoke();status.textContent=legacyDisplay?"구버전 화면 설정입니다. 이 브라우저에 적용할 변경을 먼저 미리보세요.":
+      revoke();status.textContent=legacyKind==="display"?"구버전 화면 설정입니다. 이 브라우저에 적용할 변경을 먼저 미리보세요.":
+        legacyKind==="aliases"?(canPin?"구버전 AP 위치 별칭입니다. 적용할 AP를 선택해 미리보세요.":
+          "구버전 AP 위치 별칭입니다. 이 계정에는 별칭을 복원할 권한이 없습니다."):
         "복원할 항목을 선택해 미리보세요. 관측 표는 선택한 한 개만 바뀝니다.";
     }catch{if(active()&&mark===revision)status.textContent="지원되는 통합 설정 파일이 아닙니다.";}
   };

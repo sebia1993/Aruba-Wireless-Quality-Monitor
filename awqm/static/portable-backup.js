@@ -457,13 +457,18 @@ window.AwqmPortableBackup = (() => {
       return JSON.parse(encodeBundle(payloads,{createdAt:doc.createdAt,appVersion:doc.appVersion,exclusions:doc.excluded}));
     }catch{throw invalid();}
   }
-  async function readLegacyDisplay(file){
+  async function readLegacyRestore(file){
     const legacy=await readFile(file);
-    if(!exact(legacy,["version","settings"])||legacy.version!==1||!exact(legacy.settings,["display"]))throw invalid();
+    if(legacy?.version!==1)throw invalid();
+    if(exact(legacy,["version","aliases"])){
+      const section=typeBundleSection("aliases",legacy);
+      if(!section.count)throw invalid();
+      return {sections:{aliases:section},excluded:{}};
+    }
+    if(!exact(legacy,["version","settings"])||!exact(legacy.settings,["display"]))throw invalid();
     const section=typeBundleSection("display",{settings:legacy.settings});
     if(!Object.keys(section.payload.settings.display).length)throw invalid();
-    // Only an in-memory restore projection, not an exported bundle. Legacy
-    // files have no producer metadata, and other kinds keep their own parser.
+    // In-memory restore projection only; these legacy files have no producer metadata.
     return {sections:{display:section},excluded:{}};
   }
   function policyUpload(doc,selected){
@@ -474,5 +479,5 @@ window.AwqmPortableBackup = (() => {
     return out;
   }
 
-  return Object.freeze({readFile, readWlcMetadataFile, readAliasFile, readApPinBackup, readWlcPinBackup, exportWlcPins, previewWlcPins, readNoteBackup, exportNoteBackup, previewNoteBackup, preview, encode, encodeBundle, readBundle, readLegacyDisplay, fileCategoryHint, policyUpload, policyBundleFromLegacy});
+  return Object.freeze({readFile, readWlcMetadataFile, readAliasFile, readApPinBackup, readWlcPinBackup, exportWlcPins, previewWlcPins, readNoteBackup, exportNoteBackup, previewNoteBackup, preview, encode, encodeBundle, readBundle, readLegacyRestore, fileCategoryHint, policyUpload, policyBundleFromLegacy});
 })();
