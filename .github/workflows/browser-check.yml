@@ -50,6 +50,29 @@ jobs:
         run: python -m playwright install chromium
       - name: Actual synthetic diagnostic browser validation
         run: python -m tools.browser_validation --output browser-validation
+      - name: Install Firefox for isolated shutdown compatibility
+        if: github.event_name == 'workflow_dispatch'
+        run: python -m playwright install firefox
+      - name: Check protected tabs during Desktop shutdown in Chrome, Edge, and Firefox
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          PYTHONPATH: tests;.
+        run: |
+          New-Item -ItemType Directory shutdown-evidence -Force | Out-Null
+          $failed = $false
+          foreach ($channel in 'chrome','msedge','firefox') {
+            python -m tools.shutdown_browser_matrix --channel $channel | Tee-Object -FilePath "shutdown-evidence/$channel.log"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch'
+        with:
+          name: AWQM-shutdown-browser-evidence
+          path: shutdown-evidence
+          if-no-files-found: warn
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
