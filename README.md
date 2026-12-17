@@ -10,7 +10,7 @@
   <a href="https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest"><img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows_11-x64-1769aa"></a>
   <a href="requirements.txt"><img alt="Python · Paramiko" src="https://img.shields.io/badge/Python-Paramiko-326b94"></a>
   <a href="docs/STORAGE.md"><img alt="SQLite WAL" src="https://img.shields.io/badge/SQLite-WAL-087f78"></a>
-  <a href="https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49198111793"><img alt="v1.0.41 Windows CI 6/6" src="https://img.shields.io/badge/v1.0.41_CI-6%2F6-218659"></a>
+  <a href="https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/50024442705"><img alt="v1.0.46 Windows CI 6/6" src="https://img.shields.io/badge/v1.0.46_CI-6%2F6-218659"></a>
 </p>
 
 <p align="center"><a href="#case">탐지 사례</a> · <a href="#design">설계와 코드</a> · <a href="#checks">검증 결과</a> · <a href="https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest">Windows 다운로드</a> · <a href="OPERATIONS_GUIDE.md">운영 매뉴얼</a></p>
@@ -29,7 +29,7 @@
 
 ### 접속 단말 수가 급감한 경우
 
-아래는 [자동화 테스트](tests/test_hang_detection.py)의 입력과 기대 결과입니다. AP 서비스 이상 관찰 기능은 기본적으로 꺼져 있으며, 초기 관찰에서는 기존 수집 데이터를 재사용합니다.
+아래는 [자동화 테스트](tests/test_hang_detection.py)의 입력과 기대 결과입니다. AP 서비스 이상 관찰(경로 C)은 기본 활성화입니다. 신뢰한 호스트 키와 MD 역할이 확인된 WLC의 기존 수집 데이터를 사용하며, 별도 상세 조회는 기본 꺼짐입니다.
 
 | 순서 | 접속 단말 수 | AWQM의 판단 |
 | --- | --- | --- |
@@ -74,10 +74,13 @@ flowchart TD
 
 | 구분 | 범위 |
 | --- | --- |
-| [v1.0.41 정식 배포](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.41) | WLC·AP·Radio 관측, RF 비교, 이력 내보내기, 온라인 AP 서비스 이상 후보 탐지 |
-| [Windows CI 6개 작업 통과](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49198111793) | Windows 빌드, 브라우저 UI, 일반 사용자 실행, 설치 앱, 서비스 수명 주기, 의존성 검사 |
+| [v1.0.46 정식 배포](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.46) | 설정 개편과 트레이 개선 · [병합본 Windows CI 6/6](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/50024442705) |
+| [v1.0.41 정식 배포 (이전 기록)](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.41) | WLC·AP·Radio 관측, RF 비교, 이력 내보내기, 온라인 AP 서비스 이상 후보 탐지 |
+| [v1.0.41 Windows CI 6개 작업 통과](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49198111793) | Windows 빌드, 브라우저 UI, 일반 사용자 실행, 설치 앱, 서비스 수명 주기, 의존성 검사 |
 | 현장 검증 예정 | 실제 WLC·AAA 호환성, 72시간 연속 구동, 최초 자동 발견과 사용자 신고 시각 비교 |
-| 후속 개발 범위 | AP 반복 단절 탐지 v2.1은 위 릴리스에 포함되지 않습니다. |
+| 후속 개발 범위 | AP 반복 단절 탐지 v2.1은 v1.0.41 당시 배포 범위에 포함되지 않았습니다. |
+
+[v1.0.46에서 확인한 운영 제약 및 재현 시험](docs/STABILITY_V1046.md)
 
 ## Windows에서 시작하기
 
