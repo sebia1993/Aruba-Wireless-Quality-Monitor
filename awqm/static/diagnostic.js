@@ -9683,7 +9683,13 @@ function unifiedSettingsBundlePanel(canPolicy){
         status.textContent="수집 데이터 분석 파일입니다. 데이터 관리의 ‘수집 데이터 불러오기’를 사용하세요. 설정은 바뀌지 않았습니다.";
         return;
       }
-      const doc=await api.readBundle(file);
+      let doc, legacyDisplay=false;
+      try{doc=await api.readBundle(file);}
+      catch{
+        if(!active()||mark!==revision)return;
+        doc=await api.readLegacyDisplay(file);
+        legacyDisplay=true;
+      }
       if(!active()||mark!==revision)return;
       parsed=doc;
       for(const [key,title] of Object.entries(categories)){
@@ -9724,7 +9730,8 @@ function unifiedSettingsBundlePanel(canPolicy){
           if(Object.hasOwn(metadata,kind))metadataChoice.append(new Option(metadataNames[kind],kind));
         metadataLabel.hidden=metadataChoice.options.length<2;
       }
-      revoke();status.textContent="복원할 항목을 선택해 미리보세요. 관측 표는 선택한 한 개만 바뀝니다.";
+      revoke();status.textContent=legacyDisplay?"구버전 화면 설정입니다. 이 브라우저에 적용할 변경을 먼저 미리보세요.":
+        "복원할 항목을 선택해 미리보세요. 관측 표는 선택한 한 개만 바뀝니다.";
     }catch{if(active()&&mark===revision)status.textContent="지원되는 통합 설정 파일이 아닙니다.";}
   };
   const current=(mark)=>active()&&revision===mark;
