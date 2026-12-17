@@ -1,6 +1,7 @@
 """Collection preset preview is no-write and persisted values retain hidden/custom settings."""
 import os
 from datetime import datetime
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -15,7 +16,7 @@ from tools.settings_policy_readback_browser import panel
 from tools.ui3_incident_rf_filters import service_fixture
 
 
-def run(page, root):
+def run(page, root, enable_differentiated):
     section = panel(page)
     persisted = section.locator("[data-cadence-persisted]")
     saved = read_saved_collection_policy(root)
@@ -70,7 +71,32 @@ def run(page, root):
                for stamp in ("2026-12-14T08:59:00+09:00","2026-12-14T09:00:00+09:00",
                              "2026-12-14T18:00:00+09:00","2026-12-25T12:00:00+09:00"))
     page.reload()
-    expect(panel(page).locator("[data-cadence-persisted]")).to_contain_text("가볍게")
+    section = panel(page)
+    expect(section.locator("[data-cadence-persisted]")).to_contain_text("가볍게")
+
+    # Enable the existing schedule policy in the fixture, then edit the normal screen.
+    enable_differentiated()
+    page.reload()
+    section=panel(page)
+    section.get_by_label("업무 시작",exact=True).select_option("8")
+    section.get_by_label("업무 종료",exact=True).select_option("17")
+    section.get_by_label("업무 주기",exact=True).select_option("300")
+    section.get_by_label("비업무 주기",exact=True).select_option("600")
+    section.get_by_role("button",name="수집 정책 저장").click()
+    expect(section.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+    saved = read_saved_collection_policy(root)
+    assert saved.holidays==("2026-12-25","2026-12-28")
+    assert saved.cadence_profile=="safe" and saved.differentiated is True
+    times={"2026-12-14T07:59:00+09:00":600,"2026-12-14T08:00:00+09:00":300,
+           "2026-12-14T16:59:00+09:00":300,"2026-12-14T17:00:00+09:00":600,
+           "2026-12-19T13:00:00+09:00":600,"2026-12-25T13:00:00+09:00":600}
+    for stamp,expected in times.items():
+        assert active_base_interval(int(datetime.fromisoformat(stamp).timestamp()),saved)==expected
+    page.reload()
+    section=panel(page)
+    expect(section.locator("[data-cadence-persisted]")).to_contain_text("사용자 지정")
+    expect(section.get_by_label("업무 주기",exact=True)).to_have_value("300")
+    expect(section.get_by_label("비업무 주기",exact=True)).to_have_value("600")
 
 
 def main():
@@ -83,8 +109,11 @@ def main():
             devices.dispatch({"action":"collection_policy","policy":custom.to_dict()})
             page=browser.new_page()
             page.goto(url+"#settings="+key)
-            run(page,devices.profiles.root)
-            assert devices.profiles.collection_preference_rows()==(180,0)
+            def enable_differentiated():
+                current=read_saved_collection_policy(devices.profiles.root)
+                devices.dispatch({"action":"collection_policy","policy":replace(current,differentiated=True).to_dict()})
+            run(page,devices.profiles.root,enable_differentiated)
+            assert devices.profiles.collection_preference_rows()==(300,1)
             assert not devices.monitor.requests
         service=root/"svcstate"
         save_collection_policy(service,custom)
@@ -93,11 +122,11 @@ def main():
                     executable_path=exe,args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
                 page=browser.new_page()
                 login(page,url,"admin")
-                run(page,service)
+                run(page,service,lambda:save_collection_policy(service,replace(read_saved_collection_policy(service),differentiated=True)))
                 viewer=browser.new_page()
                 login(viewer,url,"operator")
                 readonly=panel(viewer)
-                expect(readonly.locator("[data-cadence-persisted]")).to_contain_text("가볍게")
+                expect(readonly.locator("[data-cadence-persisted]")).to_contain_text("사용자 지정")
                 expect(readonly.get_by_role("button",name="가볍게",exact=True)).to_be_disabled()
     print("Desktop and HTTPS collection presets: no-write preview/cancel, explicit readback, preserved KST/holiday/custom data and read-only Service operator")
 

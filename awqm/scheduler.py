@@ -149,11 +149,24 @@ class Scheduler:
                     base = float(scale_command_interval(scaled_base, ts, self.policy, command=p.name))
         return base
 
-    def interval(self,p,now):
-        base=self.nominal_interval(p.name)
+    def interval(self,p,now,*,wall_ts=None):
+        base=self.nominal_interval(p.name,wall_ts)
         if self.protection.effective(now) in ("limited","unknown"):
             base*=2 if p.name!="show cpuload" else 1
         return base
+    def _following_due(self, p, now, start):
+        interval = self.interval(p, now)
+        # Do not replay missed slots after a slow command.
+        anchor = start if start + interval > now else now
+        due = anchor + interval
+        if self.policy is None or not self.policy.differentiated or self.wall is None:
+            return due
+        # If a pending daytime dispatch falls in a quieter window, use the
+        # longer interval before promising or issuing that dispatch. Do not
+        # pull an existing nighttime dispatch forward at the morning boundary.
+        wall_at_due = self.wall() + (due - now)
+        return max(due, anchor + self.interval(p, now, wall_ts=wall_at_due))
+
     def next(self,now):
         if self.running or self.paused:
             return None
@@ -162,7 +175,7 @@ class Scheduler:
             if not self.protection.allowed(p,now):
                 skip_reason="cpu_protection" if self.protection.level=="critical" else "budget_deferred"
                 self.last_skipped[p.name]=(now,skip_reason)
-                self.due[p.name]=now+self.interval(p,now)
+                self.due[p.name]=self._following_due(p,now,now)
                 self.skipped+=1
                 continue
             self.running=(p,now)
@@ -173,10 +186,7 @@ class Scheduler:
             raise ValueError("no running poll")
         p,start=self.running
         self.protection.account(start,now,p.detail)
-        # Do not replay missed slots.
-        self.due[p.name]=max(now,start+self.interval(p,now))
-        if self.due[p.name]<=now:
-            self.due[p.name]=now+self.interval(p,now)
+        self.due[p.name]=self._following_due(p,now,start)
         self.running=None
     def reconnect(self,now):
         self.running=None

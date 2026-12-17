@@ -55,6 +55,28 @@ def main():
                     check(page,"수신 설정 조건 충족 · 실제 Windows 팝업 표시는 미확인")
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")
+                    assert devices._accept_stability_notice("synthetic before global off")
+                    assert len(devices._stability_notices)==1
+                    page.locator("#alerts-enabled").uncheck()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
+                    page.locator("#save-alerts").click()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
+                    assert devices.profiles.alerts_enabled() is False
+                    assert not devices._stability_notices and not devices.poll_alerts()
+                    assert not devices._accept_stability_notice("synthetic during global off")
+                    page.reload()
+                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    expect(page.locator("#alerts-enabled")).not_to_be_checked()
+                    with stability.read() as tx:
+                        assert tx.settings()==expected and not tx.rows("notifications")
+                    page.locator("#alerts-enabled").check()
+                    page.locator("#save-alerts").click()
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
+                    assert not devices.poll_alerts()
+                    assert devices._accept_stability_notice("synthetic after global on")
+                    assert [item["status"] for item in devices.poll_alerts()]==["synthetic after global on"]
+                    with stability.read() as tx:
+                        assert tx.settings()==expected and not tx.rows("notifications")
                     assert not devices.monitor.requests
         with Store(root/"svcstate"/"data",mode="diagnostic") as store:
             with service_fixture(root/"https",DiagnosticView(store,lambda:1797422400)) as (url,cert), pw.chromium.launch(
