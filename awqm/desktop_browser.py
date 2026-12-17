@@ -16,22 +16,44 @@ _SELECT_TAB = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $ui = [System.Windows.Automation.AutomationElement]
-$scope = [System.Windows.Automation.TreeScope]
-$tabs = [System.Windows.Automation.PropertyCondition]::new(
-    $ui::ControlTypeProperty, [System.Windows.Automation.ControlType]::Tab)
-$items = [System.Windows.Automation.PropertyCondition]::new(
-    $ui::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
+$document = [System.Windows.Automation.ControlType]::Document
+$selectionPattern = [System.Windows.Automation.SelectionItemPattern]::Pattern
 foreach ($handle in $env:AWQM_BROWSER_WINDOWS.Split(',')) {
     try {
         $win = $ui::FromHandle([intptr][int64]$handle)
-        foreach ($strip in $win.FindAll($scope::Descendants, $tabs)) {
-            foreach ($tab in $strip.FindAll($scope::Descendants, $items)) {
-                if (!$tab.Current.Name.Contains($env:AWQM_TAB_LABEL)) { continue }
-                $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-                $selection.Select()
-                [Console]::WriteLine($win.Current.NativeWindowHandle)
-                exit 0
-            }
+        # Search toolbar controls broadly before diving into nested controls.
+        # A Chromium document subtree can be arbitrarily large or unresponsive.
+        $pending = [System.Collections.Queue]::new()
+        $pending.Enqueue(@($win, 0))
+        $seen = 0
+        while ($pending.Count -gt 0 -and $seen -lt 256) {
+            $pair = $pending.Dequeue()
+            $element = $pair[0]
+            $depth = $pair[1]
+            $seen++
+            try {
+                $type = $element.Current.ControlType
+                if ($type -eq $document) { continue }
+                if ($type -eq $tabItem) {
+                    $name = $element.Current.Name
+                    if ($name -and $name.Contains($env:AWQM_TAB_LABEL)) {
+                        $selection = $element.GetCurrentPattern($selectionPattern)
+                        $selection.Select()
+                        [Console]::WriteLine($handle)
+                        exit 0
+                    }
+                    continue
+                }
+                if ($depth -ge 10) { continue }
+                $child = $walker.GetFirstChild($element)
+                while ($child -and ($seen + $pending.Count) -lt 256) {
+                    $pending.Enqueue(@($child, ($depth + 1)))
+                    if (($seen + $pending.Count) -ge 256) { break }
+                    $child = $walker.GetNextSibling($child)
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { continue }
         }
     } catch [System.Windows.Automation.ElementNotAvailableException] { continue }
 }
@@ -76,6 +98,8 @@ def activate_tab(label, owner):
         if result.returncode != 0:
             return False
         hwnd = int(result.stdout.strip())
+        if hwnd not in candidates:
+            return False
     if not hwnd or not win32gui.IsWindow(hwnd):
         return False
     if win32gui.IsIconic(hwnd):
