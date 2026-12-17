@@ -460,6 +460,12 @@ window.AwqmPortableBackup = (() => {
   async function readLegacyRestore(file){
     const legacy=await readFile(file);
     if(legacy?.version!==1)throw invalid();
+    if(exact(legacy,["version","apPins"])){
+      if(file.size>4096)throw invalid();
+      const section=typeBundleSection("apPins",legacy);
+      if(!section.count)throw invalid();
+      return {sections:{apPins:section},excluded:{}};
+    }
     if(exact(legacy,["version","aliases"])){
       const section=typeBundleSection("aliases",legacy);
       if(!section.count)throw invalid();
