@@ -214,6 +214,43 @@ class HangStorageTests(unittest.TestCase):
         self.assertEqual(snap["source_sample_counts"], {"association":1})
         self.assertNotIn("radio",snap["source_evidence"])
 
+    def test_radio_badge_does_not_revive_on_an_active_heartbeat(self):
+        radio = "show ap radio-summary"
+        active = "show ap active details"
+
+        def observe(run, at, source, quality="OBSERVED", reason=None, ap=AP, session="1"):
+            return self.ledger.record_observation(sample(
+                run, at, ap_key=ap, source_cmd=source, session_gen=session,
+                observation_quality=quality, entry_reason=reason,
+                stage="SUSTAINED" if reason else None,
+            ))
+
+        def badge(ap, now=None):
+            return self.ledger.page_status([ap], now=now)[ap]["badge"]
+
+        def suspected(now=None):
+            return self.ledger.summary(now=now)[0]["suspected"]
+
+        incident = observe("radio-first", 100, radio, reason="H02_RADIO_BSSID_MISSING")
+        observe("other-first", 100, active, reason="H01_AP_MISSING", ap=OTHER)
+        self.assertEqual((badge(AP, 100), suspected(100)), ("SUSTAINED", 2))
+        observe("unknown", 160, radio, "UNKNOWN")
+        observe("active", 220, active)
+        with self.subTest("Unknown Radio does not erase other AP badges or incident history"):
+            self.assertEqual((badge(AP), badge(OTHER), suspected()), (None, "SUSTAINED", 1))
+            self.assertIsNone(self.ledger.detail(incident)["closed_utc"])
+
+        observe("radio-confirm", 280, radio, reason="H02_RADIO_BSSID_MISSING")
+        self.assertEqual((badge(AP, 280), suspected(280)), ("SUSTAINED", 2))
+        observe("active-newer", 941, active)
+        with self.subTest("An older Radio result is not kept fresh by Active"):
+            self.assertEqual((badge(AP, 941), suspected(941)), (None, 0))
+
+        observe("radio-confirm-newer", 1000, radio, reason="H02_RADIO_BSSID_MISSING")
+        observe("new-session", 1060, active, session="2")
+        with self.subTest("The previous session's Radio result cannot qualify"):
+            self.assertEqual((badge(AP, 1060), suspected(1060)), (None, 0))
+
     def test_masked_exports_drop_site_fields_and_salt_each_batch(self):
         private = dict(client_mac="02:00:02:ab:cd:ef", username="secret-user",
                        raw="secret-user 192.0.2.22", client_ip="192.0.2.22", before=44)

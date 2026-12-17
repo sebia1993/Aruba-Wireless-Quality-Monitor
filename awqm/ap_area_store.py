@@ -15,7 +15,7 @@ Guarantees:
   previews valid/duplicate/conflict/unregistered/error rows, and neutralizes formula injection
   on export. Never alters device or collection settings.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import csv
 import hashlib
 import io
@@ -188,6 +188,10 @@ def _rows_to_dicts(raw_rows: list[list[str]]) -> list[dict]:
     return out
 
 
+class APAreaRollbackError(RuntimeError):
+    """An area transaction could not confirm rollback."""
+
+
 class APAreaStore:
     """Persistent versioned AP area assignment store (config/ap-areas.sqlite3)."""
 
@@ -257,6 +261,23 @@ class APAreaStore:
                     db.execute("ROLLBACK")
                 raise
 
+    @contextmanager
+    def assignment_transaction(self):
+        """Apply current rows and their history atomically on one connection."""
+        self._ensure_schema()
+        with self._lock, closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    try:
+                        db.execute("ROLLBACK")
+                    except Exception as error:
+                        raise APAreaRollbackError("area rollback unverified") from error
+                raise
+
     def set_assignment(
         self,
         *,
@@ -270,6 +291,7 @@ class APAreaStore:
         wired_mac: str = "",
         ap_name: str = "",
         effective_at: int | None = None,
+        _db: sqlite3.Connection | None = None,
     ) -> dict:
         if source not in ("manual", "excel_import"):
             raise ValueError("source must be manual or excel_import")
@@ -288,33 +310,25 @@ class APAreaStore:
         aid = stable_area_id(site_c, bldg_c, flr_c, zone_c)
         label = format_area_label(bldg_c, flr_c, zone_c)
 
-        self._ensure_schema()
-        with self._lock, closing(self._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                prev = db.execute(
-                    "SELECT version FROM ap_area_current WHERE physical_ap_id=?", (phys,)
-                ).fetchone()
-                ver = (int(prev["version"]) + 1) if prev else 1
-                db.execute(
-                    """INSERT OR REPLACE INTO ap_area_current(
-                        physical_ap_id, wired_mac, ap_name, site, building, floor, zone,
-                        area_id, area_label, source, actor, effective_at, version
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (phys, mac_c, name_c, site_c, bldg_c, flr_c, zone_c, aid, label, source, actor, ts, ver),
-                )
-                db.execute(
-                    """INSERT INTO ap_area_history(
-                        physical_ap_id, wired_mac, ap_name, site, building, floor, zone,
-                        area_id, area_label, source, actor, effective_at, version
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (phys, mac_c, name_c, site_c, bldg_c, flr_c, zone_c, aid, label, source, actor, ts, ver),
-                )
-                db.execute("COMMIT")
-            except BaseException:
-                if db.in_transaction:
-                    db.execute("ROLLBACK")
-                raise
+        with (self.assignment_transaction() if _db is None else nullcontext(_db)) as db:
+            prev = db.execute(
+                "SELECT version FROM ap_area_current WHERE physical_ap_id=?", (phys,)
+            ).fetchone()
+            ver = (int(prev["version"]) + 1) if prev else 1
+            db.execute(
+                """INSERT OR REPLACE INTO ap_area_current(
+                    physical_ap_id, wired_mac, ap_name, site, building, floor, zone,
+                    area_id, area_label, source, actor, effective_at, version
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (phys, mac_c, name_c, site_c, bldg_c, flr_c, zone_c, aid, label, source, actor, ts, ver),
+            )
+            db.execute(
+                """INSERT INTO ap_area_history(
+                    physical_ap_id, wired_mac, ap_name, site, building, floor, zone,
+                    area_id, area_label, source, actor, effective_at, version
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (phys, mac_c, name_c, site_c, bldg_c, flr_c, zone_c, aid, label, source, actor, ts, ver),
+            )
         return {
             "physical_ap_id": phys, "site": site_c, "building": bldg_c, "floor": flr_c,
             "zone": zone_c, "area_id": aid, "label": label, "source": source,
@@ -336,12 +350,14 @@ class APAreaStore:
                     db.execute("ROLLBACK")
                 raise
 
-    def list_assignments(self) -> list[dict]:
+    def list_assignments(self, *, _db: sqlite3.Connection | None = None) -> list[dict]:
+        if _db is not None:
+            return [dict(r) for r in _db.execute("SELECT * FROM ap_area_current ORDER BY area_label, ap_name")]
         if not self.db_path.is_file():
             return []
         self._ensure_schema()
         with self._lock, closing(self._connect()) as db:
-            return [dict(r) for r in db.execute("SELECT * FROM ap_area_current ORDER BY area_label, ap_name").fetchall()]
+            return self.list_assignments(_db=db)
 
     def resolve(
         self,
