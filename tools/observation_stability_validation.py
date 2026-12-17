@@ -189,7 +189,7 @@ def exercise(pw, root, desktop):
             board_publication(tick)
             actual=page.evaluate("""() => [fixtureBoard.map(n=>n.isConnected),
               fixtureBoard[1].open,document.activeElement===fixtureBoard[2],scrollY]""")
-            assert actual==[[True,True,True],True,True,overview_scroll],(tick,actual,hourly_reads,page.evaluate("""()=>{
+            assert actual==[[True,True,True],True,True,overview_scroll],(tick,actual,overview_scroll,hourly_reads,page.evaluate("""()=>{
               const newest=document.querySelector('.operator-hourly-strip button:not(:disabled)');
               return [fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];

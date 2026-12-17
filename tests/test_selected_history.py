@@ -1417,6 +1417,18 @@ class SelectedHistoryTests(unittest.TestCase):
         outcome = Engine._step(w)
         receipt = outcome[0].selected_receipt
         self.assertIsNotNone(receipt)
+        spans = []
+        def timed(name, delegate):
+            def record(*args, **kwargs):
+                spans.append((name + ":begin", _time.monotonic()))
+                try:
+                    return delegate(*args, **kwargs)
+                finally:
+                    spans.append((name + ":end", _time.monotonic()))
+            return record
+        engine.wait_for_work = timed("wait", engine.wait_for_work)
+        engine._take_selected_handoff = timed("take", engine._take_selected_handoff)
+        engine.selected_history.save = timed("save", engine.selected_history.save)
         stop = threading.Event()
         runner = threading.Thread(target=engine.run, args=(stop, 10.0), daemon=True)
         runner.start()
@@ -1429,7 +1441,8 @@ class SelectedHistoryTests(unittest.TestCase):
                 _time.sleep(0.01)
             elapsed = _time.monotonic() - started
             self.assertEqual(len(self.rows(engine.store)), 1)
-            self.assertLess(elapsed, 1.5)
+            evidence = [(name, round(stamp-started, 6)) for name,stamp in spans]
+            self.assertLess(elapsed, 1.5, f"handoff-relative timestamps: {evidence}")
         finally:
             stop.set()
             runner.join(timeout=3.0)
