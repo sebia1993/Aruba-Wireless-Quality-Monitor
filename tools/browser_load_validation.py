@@ -333,6 +333,31 @@ async def active_collection(pages, signals, url, view, report):
     publication = DashboardPublication(view)
     finished = asyncio.Event()
     operator_actions = asyncio.Lock()
+    browser_per_page=[[] for _ in pages]
+    slots={id(page):i for i,page in enumerate(pages)}
+    network_open=[{} for _ in pages]
+    browser_dom={}
+    boundary_start=time.perf_counter()
+    def trace_request(i, request):
+        if urlsplit(request.url).path!="/api/radios":
+            return
+        item={"request":time.perf_counter()-boundary_start}
+        network_open[i][request]=item
+        browser_per_page[i].append(item)
+    def trace_response(i, response):
+        item=network_open[i].get(response.request)
+        if item is not None:
+            item["response"]=time.perf_counter()-boundary_start
+            item["status"]=response.status
+    def trace_end(i, request):
+        item=network_open[i].pop(request,None)
+        if item is not None:
+            item["end"]=time.perf_counter()-boundary_start
+    for i,page in enumerate(pages):
+        page.on("request",lambda request,i=i:trace_request(i,request))
+        page.on("response",lambda response,i=i:trace_response(i,response))
+        page.on("requestfinished",lambda request,i=i:trace_end(i,request))
+        page.on("requestfailed",lambda request,i=i:trace_end(i,request))
     samples, notifications, visible, committed_to_visible = [], [], [], []
     started = time.perf_counter()
 
@@ -372,7 +397,10 @@ async def active_collection(pages, signals, url, view, report):
               && row.cells[status]?.textContent.includes('최근 관측');
           });
         }""", arg=stamps, timeout=8000)
+        dom=time.perf_counter()
         await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        paint=time.perf_counter()
+        browser_dom[slots[id(page)]]=(dom,paint)
         metrics["cycle_visible"] += 1
         return time.perf_counter()-start
 
@@ -446,6 +474,19 @@ async def active_collection(pages, signals, url, view, report):
                     # Match SSE and paint durations for the same fixture session.
                     # Store durations only, not authenticators, addresses or query data.
                     socket_times = [s.received_at-start for s in signals]
+                    start_offset=start-boundary_start
+                    stage_details=[]
+                    for i,(dom,paint) in sorted(browser_dom.items()):
+                        end_offset=paint-boundary_start
+                        requests=[{k: (round(v-start_offset,6) if k!="status" else v)
+                                   for k,v in item.items()}
+                                  for item in browser_per_page[i]
+                                  if start_offset<=item["request"]<=end_offset]
+                        stage_details.append({"session":i,"sse":round(socket_times[i],6),
+                                              "dom":round(dom-start,6),"paint":round(paint-start,6),
+                                              "radio_requests":requests})
+                    timing["diagnostic_browser_stages"]=stage_details
+                    browser_dom.clear()
                     timing["samples"] = [
                         {"publication_start_to_sse_seconds": round(socket_time, 6),
                          "publication_start_to_visible_seconds": round(dom_time, 6),
