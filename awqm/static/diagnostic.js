@@ -9737,6 +9737,8 @@ function unifiedSettingsBundlePanel(canPolicy){
           "구버전 AP 핀입니다. 이 계정에는 AP 핀을 복원할 권한이 없습니다."):
         legacyKind==="wlcPins"?(canPin?"구버전 WLC 핀입니다. 지금 화면에만 추가할 항목을 미리보세요.":
           "구버전 WLC 핀입니다. 이 계정에는 WLC 핀을 복원할 권한이 없습니다."):
+        legacyKind==="notes"?(canNote?"구버전 장비 메모입니다. 이 브라우저에만 저장할 변경을 미리보세요.":
+          "구버전 장비 메모입니다. 이 계정에는 메모를 복원할 권한이 없습니다."):
         "복원할 항목을 선택해 미리보세요. 관측 표는 선택한 한 개만 바뀝니다.";
     }catch{if(active()&&mark===revision)status.textContent="지원되는 통합 설정 파일이 아닙니다.";}
   };

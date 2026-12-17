@@ -467,6 +467,11 @@ window.AwqmPortableBackup = (() => {
       if(!section.count)throw invalid();
       return {sections:{[key]:section},excluded:{}};
     }
+    if(exact(legacy,["version","kind","notes"])&&noteKinds.has(legacy.kind)){
+      const section=typeBundleSection("notes",{[legacy.kind]:legacy});
+      if(!section.count)throw invalid();
+      return {sections:{notes:section},excluded:{}};
+    }
     if(exact(legacy,["version","aliases"])){
       const section=typeBundleSection("aliases",legacy);
       if(!section.count)throw invalid();
