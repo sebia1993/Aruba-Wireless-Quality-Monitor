@@ -102,8 +102,78 @@ def main():
             assert devices.monitor.state(first.id)==old_collector
             assert profiles.wlc_sites()["group_names"]==labels
             assert profiles.display_groups()["groups"]==groups
+            # In the same seven-row session, replace one of the original four
+            # east-cluster members in the draft, then cancel the impact dialog.
+            after_add=profiles.list()
+            post=[]
+            page.on("request",lambda req: post.append(req.post_data_json.get("action"))
+                    if req.url.endswith("/api/desktop/devices") and req.method=="POST" else None)
+            page.locator("#hosts").fill("\n".join([*hosts[:3],"192.0.2.20",*hosts[4:],"192.0.2.7"]))
+            def cancel_replacement(dialog):
+                assert "추가 1대" in dialog.message and "등록 삭제 1대" in dialog.message
+                assert "해제될 표시 그룹 1개" in dialog.message
+                dialog.dismiss()
+            page.once("dialog",cancel_replacement)
+            with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and
+                                      r.request.post_data_json.get("action")=="preview_roster_replacement") as preview:
+                page.locator("#save").click()
+            assert preview.value.status==200
+            assert preview.value.json()["counts"]["lost_groups"]==1
+            assert profiles.list()==after_add and retained_rows()==retained
+            assert profiles.display_groups()["groups"]==groups
+            assert not any(a in ("configure","configure_start") for a in post)
             assert not devices.monitor.requests
-    print("Desktop six-to-seven additive save; per-line validation; stale scope rejected; MM cancel/commit; original rows, groups, account and exception unchanged")
+
+            # Hold the exact remove request as sent by the sorted first tab,
+            # let a second tab change the roster, then forward the stale action.
+            second=browser.new_page()
+            enter(second,url,key)
+            page.reload()
+            enter(page,url,key)
+            expect(rows).to_have_count(7)
+            page.get_by_label("표 정렬 (표시만 변경)").select_option("name-desc")
+            page.locator("#slot").select_option(added.id)
+            remove=page.locator("#remove")
+            expect(remove).to_be_enabled()
+            revision=page.evaluate("snapshot.observation_scope_revision")
+            stale_requests=[]
+            def interleave(route):
+                body=route.request.post_data_json
+                if body.get("action")!="remove":
+                    route.continue_()
+                    return
+                assert body=={"action":"remove","id":added.id,"host":added.host,"revision":revision}
+                stale_requests.append(body)
+                changed=second.request.post(url.rstrip("/")+"/api/desktop/devices",
+                     data=json.dumps({"action":"append_devices","hosts":["192.0.2.8"],"revision":revision}),
+                     headers={"Origin":url.rstrip("/"),"X-AWQM-Settings":key,"Content-Type":"application/json"})
+                assert changed.status==200, changed.text()
+                route.continue_()
+            def remove_response(reply):
+                return (reply.url.endswith("/api/desktop/devices") and reply.request.method=="POST"
+                        and reply.request.post_data_json.get("action")=="remove")
+            page.route("**/api/desktop/devices",interleave)
+            page.once("dialog",lambda dialog: dialog.accept())
+            with page.expect_response(remove_response) as stale_response:
+                remove.click()
+            assert stale_response.value.status==400 and len(stale_requests)==1
+            page.unroute("**/api/desktop/devices",interleave)
+            assert added in profiles.list() and len(profiles.list())==8
+            assert retained_rows()==retained and profiles.display_groups()["groups"]==groups
+            expect(rows).to_have_count(8)
+            page.get_by_label("표 정렬 (표시만 변경)").select_option("name-asc")
+            page.locator("#slot").select_option(added.id)
+            expect(remove).to_be_enabled()
+            page.once("dialog",lambda dialog: dialog.accept())
+            with page.expect_response(remove_response) as fresh_response:
+                remove.click()
+            assert fresh_response.value.status==200
+            expect(rows).to_have_count(7)
+            assert profiles.list()[:6]==original and profiles.list()[-1].host=="192.0.2.8"
+            assert retained_rows()==retained
+            assert profiles.display_groups()["groups"]==groups
+            assert not devices.monitor.requests
+    print("Desktop six-to-seven additive save; per-line validation; stale scope rejected; MM cancel/commit; canceled 4+2 roster replacement; stale sorted deletion rejected and fresh exact deletion; other rows/groups/account unchanged")
 
 
 if __name__=="__main__":

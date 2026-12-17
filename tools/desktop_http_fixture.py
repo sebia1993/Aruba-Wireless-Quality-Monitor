@@ -121,9 +121,9 @@ class Monitor:
 
 
 @contextmanager
-def server(root, *, core_only=True):
+def server(root, *, core_only=True, monitor_factory=Monitor):
     profiles = Profiles(root)
-    devices = DeviceWeb(profiles, Monitor(profiles), core_only=core_only)
+    devices = DeviceWeb(profiles, monitor_factory(profiles), core_only=core_only)
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
         # A closed browser can leave the last audit read in flight. Have the

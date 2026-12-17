@@ -336,10 +336,17 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           controllers:g.controllers.value.split(",").map(id=>id.trim()),uptime_verified:g.verified.checked}));
         if(JSON.stringify(scopes)!==JSON.stringify(options.scopes.map(normalizeScope)))changes.scopes=scopes;
         if(!Object.keys(changes).length){status.textContent="저장할 변경 사항이 없습니다.";return;}
-        if(!reason.value.trim()){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
+        // Auto-label a switch-only change within an existing registered,
+        // saved scope. Scope/privilege/notification changes still require a reason.
+        const savedScope=options.scopes.some(scope=>scope.uptime_verified===true&&scope.controllers.length>0
+          &&scope.controllers.every(id=>d.controllers.includes(id)));
+        const onlyWatch=Object.keys(changes).length===1&&Object.hasOwn(changes,"enabled");
+        const reasonText=reason.value.trim()||(onlyWatch&&savedScope?
+          "가용성 감시 "+(changes.enabled?"켜기":"끄기")+" (기존 승인 범위 유지)":"");
+        if(!reasonText){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
         form.disabled=true;
         try{
-          const reply=await submit({action:"settings",version:options.version,reason:reason.value,
+          const reply=await submit({action:"settings",version:options.version,reason:reasonText,
             request_id:crypto.randomUUID(),changes});
           if(!valid(box))return;
           const next=settings();
