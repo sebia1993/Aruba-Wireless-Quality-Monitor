@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -155,7 +155,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
                                 self.diag.close_writer()
                             self.assertTrue(self.diag.status()["storage_error"])
                     self.assertLess(time.monotonic() - start, 2)
-                    with sqlite3.connect(store.root / "core.db") as read:
+                    with closing(sqlite3.connect(store.root / "core.db")) as read:
                         self.assertEqual(read.execute("SELECT COUNT(*) FROM pending").fetchone()[0],
                                          int(not release_during_close))
                 finally:
@@ -189,7 +189,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertFalse(held)
         self.assertFalse(monitor.owner_failed)
         self.assertFalse(self.diag.status()["writer_active"])
-        with sqlite3.connect(store.root / "core.db") as db:
+        with closing(sqlite3.connect(store.root / "core.db")) as db:
             self.assertEqual(db.execute("SELECT payload FROM pending").fetchone(), ("{",))
 
     def test_close_rechecks_free_space_before_opening_recovery_writer(self):
