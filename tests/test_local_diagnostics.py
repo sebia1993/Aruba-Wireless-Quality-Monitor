@@ -129,6 +129,69 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.diag.status()["writer_active"])
         self.assertTrue(self.diag.status()["storage_error"])
 
+    def test_real_sqlite_shutdown_lock_then_recovery_is_idempotent(self):
+        from awqm.storage import Store
+        from tests.test_storage_lifecycle import row
+        for release_during_close in (True, False):
+            with self.subTest(release_during_close=release_during_close):
+                self.diag.open_writer(profile())
+                store = self.diag._runtime.engine.store
+                sample = row(u=13 if release_during_close else 23,
+                             t=row().observed_at + int(not release_during_close) * 60)
+                with store._db(store.root / "core.db") as db:
+                    db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
+                lock = sqlite3.connect(store.root / "core.db", check_same_thread=False)
+                lock.execute("BEGIN IMMEDIATE")
+                timer = threading.Timer(0.10, lock.rollback)
+                if release_during_close:
+                    timer.start()
+                try:
+                    start = time.monotonic()
+                    with patch("awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5):
+                        if release_during_close:
+                            self.diag.close_writer()
+                        else:
+                            with self.assertRaises((sqlite3.OperationalError, TimeoutError)):
+                                self.diag.close_writer()
+                            self.assertTrue(self.diag.status()["storage_error"])
+                    self.assertLess(time.monotonic() - start, 2)
+                    with sqlite3.connect(store.root / "core.db") as read:
+                        self.assertEqual(read.execute("SELECT COUNT(*) FROM pending").fetchone()[0],
+                                         int(not release_during_close))
+                finally:
+                    if release_during_close:
+                        timer.join()
+                    lock.close()
+                with Store(store.root) as recovered:
+                    self.assertEqual(recovered.pending_count(), 0)
+                    self.assertEqual(recovered.recover(), 0)
+                    self.assertEqual(recovered.snapshot()["radios"][0]["observed_at"], sample.observed_at)
+                    self.assertFalse(recovered.save(sample))
+
+    def test_corrupt_pending_preserves_record_and_reports_storage_failure_separately(self):
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        with store._db(store.root / "core.db") as db:
+            db.execute("INSERT INTO pending VALUES(?,?,?,?)", ("fixture", 1, "{", "19700101"))
+        held = []
+        @contextmanager
+        def lease():
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+        monitor = DeviceMonitor(owner_factory=lease, diagnostics=self.diag)
+        monitor._owner = lease()
+        monitor._owner.__enter__()
+        with self.assertRaisesRegex(RuntimeError, "진단 저장 완료"):
+            monitor.close()
+        self.assertFalse(held)
+        self.assertFalse(monitor.owner_failed)
+        self.assertFalse(self.diag.status()["writer_active"])
+        with sqlite3.connect(store.root / "core.db") as db:
+            self.assertEqual(db.execute("SELECT payload FROM pending").fetchone(), ("{",))
+
     def test_close_rechecks_free_space_before_opening_recovery_writer(self):
         available = [50*10**9]
         self.diag = LocalDiagnostics(self.root, profiles=lambda: [profile()],

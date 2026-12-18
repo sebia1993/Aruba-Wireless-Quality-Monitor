@@ -5,6 +5,7 @@ import re
 import math
 from itertools import combinations
 from pathlib import Path
+from time import time
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -204,6 +205,29 @@ def verify_mm_scope(page):
     dialog.get_by_role("button", name="닫기").click()
 
 
+def verify_mm_role_badge(page):
+    data = fixture((1,))
+    row = data["controllers"][0]
+    row.update(device_role="mm", running=True, group_name="테스트 지점",
+               display_group={"type":"ha", "id":"mm", "name":"관리 구성", "role":"Standby"})
+    now = time()
+    for role, valid_until, stopped, stale, expected in (
+            ("conductor", now + 120, False, False, "Conductor"),
+            ("standby", now + 120, False, False, "Standby"),
+            ("standby", now - 120, False, False, "MM"),
+            ("standby", now + 120, True, False, "MM"),
+            ("standby", now + 120, False, True, "MM"),
+            (None, now + 120, False, False, "MM")):
+        row.update(running=not stopped, stale=stale,
+                   mm_details={"show switches":{"self_status":{"role":role, "valid_until":valid_until}}})
+        page.evaluate("""data => document.getElementById('content').replaceChildren(
+            AwqmUnified.controllers(data,()=>{}))""", data)
+        card = page.locator(".is-mm-card")
+        expect(card.locator(".wlc-role")).to_have_text(expected)
+        expect(card.locator(".mm-group-badge")).to_have_text("구성 그룹: 관리 구성")
+        expect(card.locator(".mm-site-badge")).to_have_text("지점·건물: 테스트 지점")
+
+
 def verify_mm_cpu(page):
     data = fixture((1,))
     mm = data["controllers"][0]
@@ -294,6 +318,7 @@ def verify(output):
                     verify_refresh(page)
                     verify_peer_evidence(page)
                     verify_mm_scope(page)
+                    verify_mm_role_badge(page)
                     verify_mm_cpu(page)
                     verify_cluster_rename(page)
                     page.close()

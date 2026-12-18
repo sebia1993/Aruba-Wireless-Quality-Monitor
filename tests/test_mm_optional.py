@@ -117,7 +117,9 @@ class OptionalMM(unittest.TestCase):
                 self.assertEqual(mm.configure(self.root, self.session, int(time.time())), "enabled")
                 self.assertFalse(mm.run(grant, self.session))
                 detail = mm.details[SWITCHES]
-                self.assertEqual(detail["self_status"], {"role": role})
+                self.assertEqual(detail["self_status"]["role"], role)
+                self.assertEqual(detail["self_status"]["valid_until"],
+                                 min(grant.expires, detail["observed_at"] + grant.seconds))
                 self.assertEqual(tuple(row["member"] for row in detail["rows"]), tuple(MANAGED))
 
     def test_one_per_spare_round_availability_and_vrid_states(self):

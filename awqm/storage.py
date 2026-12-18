@@ -222,7 +222,7 @@ class Store:
                 self._hang_store = HangStore(self)
             return self._hang_store
 
-    def _open_conn(self, resolved, *, read_only=False, read_timeout_ms=_READ_TIMEOUT_MS):
+    def _open_conn(self, resolved, *, read_only=False, read_timeout_ms=_READ_TIMEOUT_MS, write_timeout_ms=_BUSY_TIMEOUT_MS):
         if read_only:
             c = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True,
                                 timeout=read_timeout_ms / 1000.0, check_same_thread=False)
@@ -234,9 +234,9 @@ class Store:
                 c.close()
                 raise
             return c
-        c = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0, check_same_thread=False)
+        c = sqlite3.connect(resolved, timeout=write_timeout_ms / 1000.0, check_same_thread=False)
         try:
-            c.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            c.execute(f"PRAGMA busy_timeout={write_timeout_ms}")
             require_supported_schema(c)
             with self._pool_lock:
                 needs_wal = resolved not in self._wal_initialized
@@ -455,10 +455,10 @@ class Store:
             return lease
 
     @contextmanager
-    def _db(self, path, *, full_sync=False, pooled=True):
+    def _db(self, path, *, full_sync=False, pooled=True, deadline=None):
         resolved = Path(path).resolve()
         with self._writer_lease(resolved):
-            with self._connection(resolved, full_sync=full_sync, pooled=pooled) as connection:
+            with self._connection(resolved, full_sync=full_sync, pooled=pooled, deadline=deadline) as connection:
                 yield connection
 
     @contextmanager
@@ -468,16 +468,31 @@ class Store:
             yield connection
 
     @contextmanager
-    def _connection(self, resolved, *, full_sync=False, pooled=True, read_only=False):
+    def _connection(self, resolved, *, full_sync=False, pooled=True, read_only=False, deadline=None):
+        def remaining():
+            left = deadline - monotonic()
+            if left <= 0:
+                raise TimeoutError("SQLite shutdown recovery deadline exceeded")
+            return min(_BUSY_TIMEOUT_MS, int(left * 1000))
+
         key = resolved, read_only
+        if deadline is not None:
+            pooled = False  # Never leave a short timeout in a pooled connection.
         use_pool = pooled and (self._persistent_pool or self._scope_depth > 0)
-        conn = self._checkout_conn(key) if use_pool else self._open_conn(resolved, read_only=read_only)
+        conn = self._checkout_conn(key) if use_pool else self._open_conn(resolved, read_only=read_only,
+                read_timeout_ms=min(_READ_TIMEOUT_MS, remaining()) if deadline is not None and read_only else _READ_TIMEOUT_MS,
+                write_timeout_ms=remaining() if deadline is not None and not read_only else _BUSY_TIMEOUT_MS)
         keep = use_pool
         try:
             if full_sync:
                 conn.execute("PRAGMA synchronous=FULL")
             with conn:
+                if deadline is not None:
+                    conn.execute(f"PRAGMA busy_timeout={remaining()}")
+                    conn.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
                 yield conn
+                if deadline is not None:
+                    conn.execute(f"PRAGMA busy_timeout={remaining()}")
         except BaseException:
             if conn.in_transaction:
                 try:
@@ -621,12 +636,12 @@ class Store:
                 on_committed_payload(iter(staged))
             return advanced
 
-    def recover(self):
+    def recover(self, *, deadline=None):
         """Replay uncommitted stages. Raw insertion and latest update are idempotent."""
         advanced=0
         with self.lock, self._connection_scope():
             while True:
-                with self._db(self.root/"core.db") as c:
+                with self._db(self.root/"core.db", deadline=deadline) as c:
                     items=c.execute("SELECT radio_id,observed_at,payload,day FROM pending ORDER BY observed_at,radio_id LIMIT 1000").fetchall()
                 if not items:return advanced
                 by_day={}
@@ -638,7 +653,7 @@ class Store:
                     samples.append(row)
                     by_day.setdefault(day,[]).append((rid,t,p))
                 for day,rows in by_day.items():
-                    with self._db(self._raw_path(day)) as c:
+                    with self._db(self._raw_path(day), deadline=deadline) as c:
                         c.execute(RAW_SCHEMA)
                         c.executemany("INSERT OR IGNORE INTO radio_raw VALUES(?,?,?)",rows)
                         for rid,t,p in rows:
@@ -646,7 +661,7 @@ class Store:
                             if not self._same(actual,p):
                                 # Fail closed; staged work is retained for explicit recovery.
                                 raise ValueError("conflicting staged sample")
-                with self._db(self.root/"core.db") as c:
+                with self._db(self.root/"core.db", deadline=deadline) as c:
                     for (rid,t,p,day),row in zip(items,samples):
                         old=c.execute("SELECT observed_at FROM latest WHERE radio_id=?",(rid,)).fetchone()
                         if not old or old[0]<t:
@@ -697,8 +712,9 @@ class Store:
                     return None
             return stamp if type(stamp) is int and 0 <= stamp <= 253402300799 else None
 
-    def pending_count(self):
-        with self.lock,self._read_db(self.root/"core.db") as c:
+    def pending_count(self, *, deadline=None):
+        core = self.root / "core.db"
+        with self.lock, self._connection(core.resolve(), read_only=True, deadline=deadline) as c:
             return c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
 
     def snapshot(self, *, radio_hashes_for=None):

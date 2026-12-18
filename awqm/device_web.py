@@ -828,10 +828,24 @@ class DeviceWeb:
         except (ValueError, RuntimeError, OSError):
             self.unsaved_names.add(id)
 
-    def _begin_sequence(self, action, id, *, targets=None):
+    def _start_all_disposition(self, targets):
+        """Return only no-op results; do not start or save credentials here."""
         if self.batch is not None:
-            if action == "start_all" and not self.batch.probe:
-                return {"ok": True}
+            if self.batch.probe:
+                raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
+            return {"ok": True, "start_state": "already_starting"}
+        paused_hosts = self._paused_hosts()
+        available = [p for p in targets if p.host not in paused_hosts]
+        if targets and not available:
+            return {"ok": True, "start_state": "all_paused"}
+        if available and all(self.monitor.state(p.id).get("running") for p in available):
+            return {"ok": True, "start_state": "already_running"}
+        if self._ownership() in ("draining", "close_unconfirmed"):
+            raise ValueError("기존 수집 연결 정리를 확인한 뒤 다시 시도하세요.")
+        return None
+
+    def _begin_sequence(self, action, id, *, targets=None):
+        if self.batch is not None and action != "start_all":
             raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
         saved = self._saved()
         single = action in ("test_one","start_one","preflight_one")
@@ -839,6 +853,10 @@ class DeviceWeb:
             raise ValueError("등록된 WLC를 선택하세요.")
         if targets is None:
             targets = [saved[id]] if single else list(saved.values())
+        if action == "start_all":
+            disposition = self._start_all_disposition(targets)
+            if disposition is not None:
+                return disposition
         paused_hosts=self._paused_hosts()
         if single and saved[id].host in paused_hosts:
             raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
@@ -877,7 +895,7 @@ class DeviceWeb:
             raise
         if action in ("test_all","preflight_all"):
             return {"ok":True,"check_scope":{"scheduled":len(targets),"paused":paused_count,"running":running_count}}
-        return {"ok": True}
+        return {"ok": True, "start_state": "starting"} if action == "start_all" else {"ok": True}
 
     def _cancel_exception_probe(self):
         if self._exception_probe is not None:
@@ -1444,6 +1462,9 @@ class DeviceWeb:
                 saved = self._saved()
                 if not saved:
                     raise ValueError("등록된 WLC가 없습니다. 장비 및 계정에서 WLC를 먼저 등록하세요.")
+                disposition = self._start_all_disposition(list(saved.values()))
+                if disposition is not None:
+                    return disposition
                 username, _, _ = self.profiles.shared_credentials()
                 if not username:
                     raise ValueError("공통 조회 계정명이 등록되어 있지 않습니다.")

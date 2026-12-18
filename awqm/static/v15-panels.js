@@ -915,7 +915,18 @@ window.AwqmV15Panels = (() => {
       return await window.awqmDeviceApi({...data, header_revision:hc.revision});
     } finally {
       try { await window.awqmRefreshDevices(); }
+      catch { /* keep the original action result; refresh never repeats the command */ }
       finally { headerPending = false; }
+    }
+  }
+
+  function startFeedback(result) {
+    if (result?.resumed) return "기존 WLC 점검을 재개했습니다.";
+    switch (result?.start_state) {
+      case "already_starting": return "WLC 연결을 이미 시작하는 중입니다.";
+      case "already_running": return "대상 WLC가 이미 수집 중입니다.";
+      case "all_paused": return "모든 대상이 일시정지 상태입니다. 일시정지를 해제해 주세요.";
+      default: return "WLC 순차 연결을 요청했습니다.";
     }
   }
 
@@ -984,8 +995,8 @@ window.AwqmV15Panels = (() => {
       if (hc?.has_password || hc?.tray_paused) {
         startBtn.disabled = true;
         try {
-          await sendHeaderAction(hc, { action: "header_start" });
-          opts.onNotify?.("WLC 순차 점검을 시작했습니다.");
+          const result = await sendHeaderAction(hc, { action: "header_start" });
+          opts.onNotify?.(startFeedback(result));
         } catch (err) {
           opts.onNotify?.(err?.message || "점검 시작에 실패했습니다.");
         } finally {
@@ -1043,16 +1054,18 @@ window.AwqmV15Panels = (() => {
       submit.disabled = true;
       status.textContent = "순차 점검을 시작하는 중…";
       try {
-        await sendHeaderAction(hc, {
+        const result = await sendHeaderAction(hc, {
           action: "start_with_session_password",
           password: pw,
           remember: remInput.checked,
         });
         pwInput.value = "";
         closeHeaderPopover(anchorBtn);
-        opts.onNotify?.("세션 비밀번호로 WLC 점검을 시작했습니다.");
+        opts.onNotify?.(startFeedback(result));
       } catch (err) {
+        pwInput.value = "";
         status.textContent = err?.message || "점검을 시작하지 못했습니다.";
+        opts.onNotify?.(status.textContent);
         submit.disabled = false;
       }
     });

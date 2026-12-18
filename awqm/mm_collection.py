@@ -290,6 +290,8 @@ class MMCollection:
             record.update(last_success_at=end, success_in_run=True, scheduled_at=start + grant.seconds)
         if rows:
             self.details[name] = {"observed_at": end, "rows": rows}
-            if self_status:
-                self.details[name]["self_status"] = self_status
+            if self_status and end < grant.expires:
+                self.details[name]["self_status"] = {
+                    **self_status, "valid_until": min(grant.expires, end + grant.seconds),
+                }
         return status in ("timeout", "transport_error")
