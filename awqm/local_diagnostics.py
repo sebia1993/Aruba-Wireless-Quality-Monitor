@@ -1044,7 +1044,11 @@ class LocalDiagnostics:
                         # new writer just to replay or checkpoint while critical.
                         return
                     store = self._runtime.engine.store
+                    # One recovery attempt: do not multiply the store's lock wait.
+                    # A recorded receipt remains pending unless recovery completed.
                     store.recover()
+                    if store.pending_count():
+                        raise RuntimeError("shutdown_pending_writes")
                     with store._db(self.root / "core.db", full_sync=True) as db:
                         db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except Exception as exc:
@@ -1052,7 +1056,7 @@ class LocalDiagnostics:
                 raise
             finally:
                 if self._runtime is not None:
-                    self._runtime.engine.store.close()
+                    self._runtime.engine.store.close(optimize=not self._error)
                 self._runtime = self._resources = self._stop = self._heartbeat = None
                 self._collection_gaps.reset_anchor()
                 self._config = self._manual = None

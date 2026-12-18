@@ -120,6 +120,15 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(self.diag.status()["storage_error"])
         self.assertIs(self.diag._runtime, active_runtime)
 
+    def test_close_does_not_confirm_when_recovery_left_pending_writes(self):
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        with patch.object(store, "recover"), patch.object(store, "pending_count", return_value=1):
+            with self.assertRaisesRegex(RuntimeError, "shutdown_pending_writes"):
+                self.diag.close_writer()
+        self.assertFalse(self.diag.status()["writer_active"])
+        self.assertTrue(self.diag.status()["storage_error"])
+
     def test_close_rechecks_free_space_before_opening_recovery_writer(self):
         available = [50*10**9]
         self.diag = LocalDiagnostics(self.root, profiles=lambda: [profile()],

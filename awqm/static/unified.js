@@ -1707,7 +1707,10 @@ window.AwqmUnified = (() => {
       const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
       let role;
       if (isMm) {
-        role = row.display_group?.role || "MM";
+        const currentRole = row.running && !row.stale
+          ? row.mm_details?.["show switches"]?.self_status?.role : null;
+        role = (currentRole === "conductor" ? "Conductor" : currentRole === "standby" ? "Standby" : null)
+          || row.display_group?.role || "MM";
       } else if (g.type === "ha") {
         role = row.display_group?.role || "Standalone";
       } else if (g.multipleLeaders && roleOf(row) === "Leader") {
@@ -1726,6 +1729,13 @@ window.AwqmUnified = (() => {
       const roleBadge = node("span", role, "wlc-role");
       roleBadge.dataset.roleBadge = roleBadgeTone(role, isMm);
       metaLine.append(roleBadge, mark);
+      if (isMm) {
+        const groupName = String(row.group_name || row.display_group?.name || "").trim();
+        if (groupName) {
+          const groupBadge = node("span", groupName, "card-scope-badge mm-group-badge");
+          metaLine.append(groupBadge);
+        }
+      }
       if(window.AwqmV15Panels?.maintenanceStatusBadge){
         metaLine.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
       }

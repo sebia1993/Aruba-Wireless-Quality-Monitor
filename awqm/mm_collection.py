@@ -33,6 +33,7 @@ class Grant:
     seconds: int
     members: tuple
     expires: int
+    self_ip: str | None = None
 
 
 def _member(command, value):
@@ -72,7 +73,8 @@ def _grants(root, context, now):
             members = tuple(_member(name, value) for value in spec["members"])
             if len(set(members)) != len(members) or scope[0] in members:
                 raise ValueError("invalid members")
-            grants.append(Grant(name, spec["seconds"], members, row["expires_at"]))
+            grants.append(Grant(name, spec["seconds"], members, row["expires_at"],
+                                scope[0] if name == SWITCHES else None))
     selected = found.get(context)
     if selected and now >= selected[0].expires:
         return "expired", ()
@@ -95,7 +97,86 @@ def approved(root, session, now):
         return "invalid", ()
 
 
-def parse_status(grant, reply):
+def _parse_switches_multicolumn(raw_lines, grant, *, self_status=None):
+    """Parse ArubaOS multi-column `show switches` output including Type (conductor/standby/MD)."""
+    lines = [line.rstrip() for line in raw_lines if line.strip()]
+    if not lines:
+        return "parse_error", ()
+    # Skip optional title banner (e.g. "All Switches" followed by "------------").
+    idx = 0
+    if lines[idx].strip().lower() == "all switches":
+        idx += 1
+        if idx < len(lines) and re.fullmatch(r"-+", lines[idx].strip()):
+            idx += 1
+    if idx >= len(lines):
+        return "parse_error", ()
+    header_line = lines[idx]
+    header_lower = header_line.lower()
+    if "ip address" not in header_lower or "status" not in header_lower:
+        return "parse_error", ()
+    idx += 1
+    spans = None
+    if idx < len(lines) and re.fullmatch(r"[\s-]+", lines[idx]) and "-" in lines[idx]:
+        dash_spans = [m.span() for m in re.finditer(r"-+", lines[idx])]
+        # Extend each column span to the start of the next column (or end of line)
+        # so values slightly wider than the dash header still slice cleanly.
+        spans = [
+            (start, dash_spans[i + 1][0] if i + 1 < len(dash_spans) else None)
+            for i, (start, _) in enumerate(dash_spans)
+        ]
+        idx += 1
+    if spans is None:
+        return "parse_error", ()
+    col_names = [header_line[s:e].strip().lower() for s, e in spans]
+    ip_col = next((i for i, c in enumerate(col_names) if c == "ip address"), None)
+    status_col = next((i for i, c in enumerate(col_names) if c == "status"), None)
+    type_col = next((i for i, c in enumerate(col_names) if c == "type"), None)
+    if len(col_names) != len(set(col_names)) or ip_col is None or status_col is None:
+        return "parse_error", ()
+    data_lines = lines[idx:]
+    if not 1 <= len(data_lines) <= LIMIT + int(grant.self_ip is not None) + 1:
+        return "parse_error", ()
+    if data_lines[-1].strip().startswith("Total "):
+        footer = " ".join(data_lines.pop().split()).replace(": ", ":")
+        if footer != "Total Switches:" + str(len(data_lines)):
+            return "parse_error", ()
+    if not 1 <= len(data_lines) <= LIMIT + int(grant.self_ip is not None):
+        return "parse_error", ()
+    result = {}
+    self_seen = False
+    self_role = None
+    for line in data_lines:
+        s_ip, e_ip = spans[ip_col]
+        s_st, e_st = spans[status_col]
+        ip_val = line[s_ip:e_ip].strip()
+        st_val = line[s_st:e_st].strip().upper()
+        if not ip_val or st_val not in ("UP", "DOWN"):
+            return "parse_error", ()
+        member = _member(SWITCHES, ip_val)
+        if member == grant.self_ip:
+            if self_seen:
+                return "parse_error", ()
+            self_seen = True
+            if type_col is not None and st_val == "UP":
+                s_ty, e_ty = spans[type_col]
+                role = line[s_ty:e_ty].strip().lower()
+                if role in {"conductor", "standby"}:
+                    self_role = role
+            continue
+        if member not in grant.members or member in result:
+            return "parse_error", ()
+        result[member] = {"member": member, "state": st_val}
+
+    if not result and self_role is None:
+        return "parse_error", ()
+    rows = tuple(result.get(key, {"member": key, "state": "UNKNOWN"}) for key in grant.members)
+    status = "parsed" if len(result) == len(rows) else "partial"
+    if self_role is not None and self_status is not None:
+        self_status.update(role=self_role)
+    return status, rows
+
+
+def parse_status(grant, reply, *, self_status=None):
     """Bounded, literal table contract. Never infer a missing or ambiguous state."""
     name, ev = grant.command, reply.evidence
     text = reply.text
@@ -108,9 +189,12 @@ def parse_status(grant, reply):
         return "permission_denied", ()
     if UNSUPPORTED.search(text):
         return "unsupported", ()
-    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    raw_lines = text.splitlines()
+    lines = [" ".join(line.split()) for line in raw_lines if line.strip()]
     switches = name == SWITCHES
     header = "IP Address Status" if switches else "VRID State Admin State"
+    if switches and (not lines or lines[0] != header):
+        return _parse_switches_multicolumn(raw_lines, grant, self_status=self_status)
     if not 2 <= len(lines) <= LIMIT + 3 or lines[0] != header:
         return "parse_error", ()
     if re.fullmatch(r"-+(?: -+){1,2}", lines[1]):
@@ -181,6 +265,7 @@ class MMCollection:
         start = wall()
         self.next_mono[name] = clock() + grant.seconds
         rows = ()
+        self_status = {}
         try:
             reply = session.run_response(name, target=MM_QUERY, timeout=TIMEOUT, idle_timeout=TIMEOUT)
         except RoleHeld:
@@ -191,7 +276,7 @@ class MMCollection:
             status = "timeout" if isinstance(exc, TimeoutError) or reason == "timeout" else "transport_error"
         else:
             try:
-                status, rows = parse_status(grant, reply)
+                status, rows = parse_status(grant, reply, self_status=self_status)
             except (ValueError, TypeError, AttributeError):
                 status = "parse_error"
         end = wall()
@@ -205,4 +290,6 @@ class MMCollection:
             record.update(last_success_at=end, success_in_run=True, scheduled_at=start + grant.seconds)
         if rows:
             self.details[name] = {"observed_at": end, "rows": rows}
+            if self_status:
+                self.details[name]["self_status"] = self_status
         return status in ("timeout", "transport_error")
