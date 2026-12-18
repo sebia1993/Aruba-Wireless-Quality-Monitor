@@ -621,6 +621,7 @@ class DeviceMonitor:
             local_collection_lease if session_factory is open_session else nullcontext)
         self._owner = None
         self._owner_failed = False
+        self._storage_close_failed = False
         self._collection_policy = collection_policy
         if collection_policy is not None:
             self._interval = collection_policy.business_interval
@@ -765,6 +766,7 @@ class DeviceMonitor:
             if self.diagnostics is not None and not probe:
                 try:
                     self.diagnostics.open_writer(profile)
+                    self._storage_close_failed = False
                 except Exception:
                     self._release_idle_owner()
                     raise
@@ -863,11 +865,15 @@ class DeviceMonitor:
                         self.diagnostics.close_writer()
                     except Exception as exc:
                         record_suppressed_exception("device_monitor.close_writer_isolated", exc)
-                        self._owner_failed = True
+                        self._storage_close_failed = True
                 return
-            try:
-                if self.diagnostics is not None:
+            if self.diagnostics is not None:
+                try:
                     self.diagnostics.close_writer()
+                except Exception as exc:
+                    record_suppressed_exception("device_monitor.close_diagnostics_writer", exc)
+                    self._storage_close_failed = True
+            try:
                 self._owner.__exit__(None, None, None)
                 self._owner = None
             except Exception as exc:
@@ -1707,6 +1713,8 @@ class DeviceMonitor:
                 self._release_idle_owner()
                 if self._owner_failed and self.diagnostics is not None:
                     raise RuntimeError("수집 또는 저장소 종료 확인 실패")
+                if self._storage_close_failed and not self._isolated_slots and self._owner is None:
+                    raise RuntimeError("수집 연결은 정리했지만 진단 저장 완료를 확인하지 못했습니다.")
                 return not self._owner_failed and not self._isolated_slots and self._owner is None
 
     def client_indexes(self, profiles, slots, now, pins=None):

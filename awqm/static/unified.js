@@ -1707,7 +1707,12 @@ window.AwqmUnified = (() => {
       const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
       let role;
       if (isMm) {
-        role = row.display_group?.role || "MM";
+        const mmStatus = row.mm_details?.["show switches"]?.self_status;
+        const currentRole = data.available && !data.paused && row.running && !row.stale
+          && Number.isFinite(mmStatus?.valid_until) && Date.now() / 1000 < mmStatus.valid_until
+          ? mmStatus.role : null;
+        role = (currentRole === "conductor" ? "Conductor" : currentRole === "standby" ? "Standby" : null)
+          || "MM";
       } else if (g.type === "ha") {
         role = row.display_group?.role || "Standalone";
       } else if (g.multipleLeaders && roleOf(row) === "Leader") {
@@ -1726,6 +1731,17 @@ window.AwqmUnified = (() => {
       const roleBadge = node("span", role, "wlc-role");
       roleBadge.dataset.roleBadge = roleBadgeTone(role, isMm);
       metaLine.append(roleBadge, mark);
+      if (isMm) {
+        const groupName = String(row.display_group?.name || "").trim();
+        const siteName = String(row.group_name || "").trim();
+        if (groupName) {
+          const groupBadge = node("span", "구성 그룹: " + groupName, "card-scope-badge mm-group-badge");
+          metaLine.append(groupBadge);
+        }
+        if (siteName && siteName !== groupName) {
+          metaLine.append(node("span", "지점·건물: " + siteName, "card-scope-badge mm-site-badge"));
+        }
+      }
       if(window.AwqmV15Panels?.maintenanceStatusBadge){
         metaLine.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
       }

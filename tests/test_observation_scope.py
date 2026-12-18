@@ -162,6 +162,17 @@ class ObservationScopeTests(unittest.TestCase):
         self.assertEqual(overview["kpis"]["aps"], 4)
         self.assertEqual(len(self.view.rows), len(self.slots))
 
+    def test_alternating_registered_groups_keeps_each_requested_slice(self):
+        """Read legitimate equal-sized groups without sharing a response cache."""
+        # Restrict the visible registration to two members from each cluster.
+        # Cluster proof remains the same; only the selectable cohort is reduced.
+        self.ctx["registered_controllers"] = A[:2] + B
+        for turn in range(200):
+            group, expected = ("A", A[:2]) if turn % 2 == 0 else ("B", B)
+            data = self.read(f"/api/observations/aps?cluster_group={group}&size=2")
+            self.assertEqual(data["total"], 2)
+            self.assertEqual({row["controller"] for row in data["rows"]}, set(expected))
+
     def test_interests_keep_management_list_and_restrict_both_kinds_by_owner(self):
         all_rows = [{"kind": "aps", "id": slot, "controller": slot} for slot in self.slots]
         all_rows.append({"kind": "aps", "id": "past", "controller": None})

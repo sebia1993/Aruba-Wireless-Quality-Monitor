@@ -96,6 +96,32 @@ class OptionalMM(unittest.TestCase):
             command("show roleinfo", MM_QUERY)
         self.assertEqual(command(SWITCHES, ROLE_PROBE), SWITCHES)
 
+    def test_attested_local_mm_role_is_separate_from_approved_members(self):
+        self.save()
+        status, grants = approved(self.root, self.session, int(time.time()))
+        self.assertEqual(status, "enabled")
+        grant = next(g for g in grants if g.command == SWITCHES)
+        self.assertEqual(grant.members, tuple(MANAGED))
+        for role in ("conductor", "standby"):
+            with self.subTest(role=role):
+                rows = [(IP, role, "up"), (MANAGED[0], "md", "up"),
+                        (MANAGED[1], "md", "down")]
+                self.wire.bodies[SWITCHES] = "\n".join([
+                    "All Switches", "------------",
+                    "IP Address          Type          Status",
+                    "----------          ----          ------",
+                    *(f"{address:20}{kind:14}{status}" for address, kind, status in rows),
+                    "Total Switches: 3",
+                ])
+                mm = MMCollection()
+                self.assertEqual(mm.configure(self.root, self.session, int(time.time())), "enabled")
+                self.assertFalse(mm.run(grant, self.session))
+                detail = mm.details[SWITCHES]
+                self.assertEqual(detail["self_status"]["role"], role)
+                self.assertEqual(detail["self_status"]["valid_until"],
+                                 min(grant.expires, detail["observed_at"] + grant.seconds))
+                self.assertEqual(tuple(row["member"] for row in detail["rows"]), tuple(MANAGED))
+
     def test_one_per_spare_round_availability_and_vrid_states(self):
         self.save()
         self.monitor._poll(self.profile, self.session, _OneRound(), False, self.history)

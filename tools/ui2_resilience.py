@@ -208,14 +208,14 @@ def interrupt_child(directory,mutex):
     original = _LocalStore._db
 
     @contextmanager
-    def pause_at_raw_write(store,path):
+    def pause_at_raw_write(store,path,**kwargs):
         if DAY.fullmatch(path.name):
             pending = query(store.root/"core.db","SELECT COUNT(*) FROM pending")[0][0]
             if pending:
                 (directory/"pending-count").write_text(str(pending),encoding="ascii")
                 threading.Event().wait(60)
                 raise TimeoutError("parent did not terminate fixture child")
-        with original(store,path) as db:
+        with original(store,path,**kwargs) as db:
             yield db
 
     with patch.object(_LocalStore,"_db",pause_at_raw_write):

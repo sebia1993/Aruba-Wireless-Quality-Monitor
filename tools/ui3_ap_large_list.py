@@ -118,6 +118,29 @@ def check(page, *, service=False):
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0001")
     expect(heading).not_to_have_attribute("aria-sort", "ascending")
 
+    # An AP sort still asks for the canonical server order. A failed refresh
+    # must never repaint old rows as fresh while either sort order is pending.
+    route_pattern = re.compile(r"/api/(?:observations/aps\?|desktop/analysis$)")
+    failed_sorts = []
+    def fail_ap_sort(route):
+        query = ap_source(route.request)
+        if query is None:
+            route.continue_()
+            return
+        failed_sorts.append(query.get("sort"))
+        route.fulfill(status=503, json={"error": "synthetic unavailable"})
+    page.route(route_pattern, fail_ap_sort)
+    try:
+        for order in ("utilization", "utilization_asc"):
+            sort.select_option(order)
+            expect(body.get_by_text("현재 관측 조회 실패", exact=True)).to_be_visible()
+            expect(body).to_have_attribute("aria-busy", "false")
+            expect(page.locator("[data-observation-sort-status]")).to_be_hidden()
+            expect(rows).to_have_count(0)
+        assert failed_sorts == [["utilization"], ["utilization_asc"]], failed_sorts
+    finally:
+        page.unroute(route_pattern, fail_ap_sort)
+
     measure(lambda: sort.select_option("recent_change"), 50, "1 / 13 · 624건")
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0624")
     assert calls[-1]["sort"] == ["recent_change"]
@@ -159,7 +182,8 @@ def check(page, *, service=False):
     }""")
     page.clock.run_for(100)
     assert len(calls)==before, calls[before:]
-    page.clock.run_for(100)
+    with page.expect_response(lambda response: ap_source(response.request) is not None) as filtered:
+        page.clock.run_for(100)
     expect(rows).to_have_count(1)
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0624")
     expect(pager).to_contain_text("1 / 1 · 1건")
@@ -179,7 +203,11 @@ def check(page, *, service=False):
         assert refreshed.value.ok
         expect(rows).to_have_count(1)
         page.clock.run_for(250)
-        assert calls[before_refresh:] == [dict(calls[before_refresh-1], observed_order=[observed_order])], calls[before_refresh:]
+        expected = dict(calls[before_refresh-1], observed_order=[observed_order])
+        rf_basis = filtered.value.json().get("rf_reference", {}).get("basis")
+        if rf_basis:
+            expected["rf_basis"] = [rf_basis]
+        assert calls[before_refresh:] == [expected], calls[before_refresh:]
     assert not errors, errors
     return {"APs":COUNT,"slots":2,"max_page_rows":50,"last_page_rows":24,
             "page_and_scope_samples_ms":latencies,"debounced_search_requests":1,

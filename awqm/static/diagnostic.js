@@ -5092,6 +5092,10 @@ async function renderObservationsHub(parent){
 
   const statusLine=el("p","관측 자료를 불러오는 중…","obs-hub-status");
   statusLine.setAttribute("role","status");
+  const sortStatus=el("div",null,"obs-hub-status");
+  sortStatus.setAttribute("role","status");
+  sortStatus.dataset.observationSortStatus="";
+  sortStatus.hidden=true;
 
   const activeKey=observationKey();
   const apOnlyQuick=["factory_name","long_down","intermittent"];
@@ -5469,7 +5473,7 @@ async function renderObservationsHub(parent){
       if(obsHubState.debounceTimer){clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;}
       readHubControls();
       if(sel===radioSort)saveViewPreference({sort:obsHubState.radioSort});
-      loadObsTab();
+      loadObsTab(true,false,sel===radioSort&&activeKey==="ap");
     });
   }
 
@@ -5755,7 +5759,7 @@ async function renderObservationsHub(parent){
   hub.append(top,modeBar);
   const menuHost=isClientView?hub:modeBar;
   if(desktopHost)menuHost.append(clientFinder());
-  hub.append(statusLine);
+  hub.append(statusLine,sortStatus);
   const presets=operatorObservationPresets(activeKey,()=>renderObservationsHub(parent));
   if(presets)menuHost.append(presets);
   if(availability&&!isClientView&&activeKey==="ap"&&!primaryScopeSelected())menuHost.append(availability.observations(obsHubState.controller||boardFilters.controller||""));
@@ -5887,7 +5891,7 @@ async function renderObservationsHub(parent){
     return wrap;
   }
 
-  async function loadObsTab(recoverPage=true,background=false){
+  async function loadObsTab(recoverPage=true,background=false,sorting=false){
     if(expired||!hub.isConnected||obsHubState.debounceTimer)return;
     if(background&&body.querySelector("[data-ap-selection] dialog[open]"))return;
     const radioGroup=activeKey==="radios"?obsHubState.rfGroup||"":"";
@@ -5905,6 +5909,8 @@ async function renderObservationsHub(parent){
     loadObsTab.closeQuickPreview?.();
     if(activeKey==="ap")syncLastViewedAp();
     const reqId=++obsHubState.serial;
+    sortStatus.textContent=sorting?"정렬 중…":"";
+    sortStatus.hidden=!sorting;
     const requestedDisplayEpoch=displayEpoch, requestedSession=sessionGeneration;
     const stillCurrent=()=>!expired&&view==="observations"&&hub.isConnected&&
       reqId===obsHubState.serial&&requestedSession===sessionGeneration&&requestedDisplayEpoch===displayEpoch;
@@ -6229,6 +6235,8 @@ async function renderObservationsHub(parent){
     }finally{
       stopSkeleton();
       if(reqId===obsHubState.serial){
+        sortStatus.textContent="";
+        sortStatus.hidden=true;
         body.setAttribute("aria-busy","false");
         body.removeAttribute("data-operator-refreshing");
         showOperatorCollection();
@@ -11633,12 +11641,15 @@ function closeUpdates(){
 function schedulePublicationRefresh(){
   publicationPending=true;
   if(expired||document.hidden||busy||publicationTimer!==null)return;
+  // A committed Radio revision is already deduplicated. Queue one task
+  // without adding a second delay before fetching the published data.
+  const delay=view==="observations"&&observationKey()==="radios"?0:120;
   publicationTimer=setTimeout(()=>{
     publicationTimer=null;
     if(busy)return;
     publicationPending=false;
     automaticRefresh(true);
-  },120);
+  },delay);
 }
 function operatorDisplaySupported(){
   return Boolean(unified&&!expired&&!detailRoute&&(boardView(view)||

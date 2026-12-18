@@ -15,6 +15,9 @@ def check(browser,path,kind):
         page=browser.new_context().new_page()
         unrelated=page.context.new_page()
         unrelated.goto("about:blank")
+        sibling=page.context.new_page()
+        sibling.goto(url+"#settings="+token)
+        expect(sibling.locator('#nav [data-view="settings"]')).to_be_visible()
         page.goto(url+"#settings="+token)
         page.set_default_timeout(6000)
         pending=[]
@@ -40,9 +43,14 @@ def check(browser,path,kind):
             if kind=="unconfirmed":
                 pending.pop().fulfill(status=409,json={"error":"fixture write uncertain"})
                 expect(page.locator("#notice")).to_contain_text("저장을 확인하지 못했습니다")
+        banner=page.locator("#desktop-shutdown-status")
+        # A sibling tab that has not observed shutdown must not be closed
+        # merely because it shares the AWQM origin and authenticated session.
+        expect(banner).to_be_hidden()
+        expect(sibling.locator("#desktop-shutdown-status")).to_be_hidden()
+        assert not page.is_closed() and not sibling.is_closed()
         lifecycle[0]="shutdown_requested"
         page.evaluate("void window.awqmRefreshDevices()")
-        banner=page.locator("#desktop-shutdown-status")
         expect(banner).to_be_visible()
         if kind=="clean":
             expect(banner).to_contain_text("이 탭을 닫아도 됩니다")
@@ -62,7 +70,7 @@ def check(browser,path,kind):
         expect(banner).to_contain_text("이 탭을 닫아도 됩니다" if kind=="clean" else "저장되지 않은 내용이 있을 수 있습니다")
         page.wait_for_timeout(200)
         assert len(actions)==mark
-        assert not page.is_closed() and not unrelated.is_closed()
+        assert not page.is_closed() and not sibling.is_closed() and not unrelated.is_closed()
         assert not devices.monitor.requests
         page.context.close()
 
@@ -72,7 +80,7 @@ def main():
         executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
         for state in ("clean","draft","pending","unconfirmed"):
             check(browser,Path(tmp)/state,state)
-    print("Shutdown keeps clean, draft, pending and unconfirmed tabs; no polling restart and no unrelated tab closes")
+    print("Shutdown keeps clean, draft, pending and unconfirmed tabs; no polling restart and no sibling or unrelated tab closes")
 
 
 if __name__=="__main__":

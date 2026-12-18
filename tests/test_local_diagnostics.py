@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -119,6 +119,112 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.diag.check_ready()
         self.assertIsNone(self.diag.status()["storage_error"])
         self.assertIs(self.diag._runtime, active_runtime)
+
+    def test_close_does_not_confirm_when_recovery_left_pending_writes(self):
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        with patch.object(store, "recover"), patch.object(store, "pending_count", return_value=1):
+            with self.assertRaisesRegex(RuntimeError, "shutdown_pending_writes"):
+                self.diag.close_writer()
+        self.assertFalse(self.diag.status()["writer_active"])
+        self.assertTrue(self.diag.status()["storage_error"])
+
+    def test_real_sqlite_shutdown_lock_then_recovery_is_idempotent(self):
+        from awqm.storage import Store
+        from tests.test_storage_lifecycle import row
+        for release_during_close in (True, False):
+            with self.subTest(release_during_close=release_during_close):
+                self.diag.open_writer(profile())
+                store = self.diag._runtime.engine.store
+                sample = row(u=13 if release_during_close else 23,
+                             t=row().observed_at + int(not release_during_close) * 60)
+                with store._db(store.root / "core.db") as db:
+                    db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
+                lock = sqlite3.connect(store.root / "core.db", check_same_thread=False)
+                lock.execute("BEGIN IMMEDIATE")
+                timer = threading.Timer(0.10, lock.rollback)
+                if release_during_close:
+                    timer.start()
+                try:
+                    start = time.monotonic()
+                    with patch("awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5):
+                        if release_during_close:
+                            self.diag.close_writer()
+                        else:
+                            with self.assertRaises((sqlite3.OperationalError, TimeoutError)):
+                                self.diag.close_writer()
+                            self.assertTrue(self.diag.status()["storage_error"])
+                    self.assertLess(time.monotonic() - start, 2)
+                    with closing(sqlite3.connect(store.root / "core.db")) as read:
+                        self.assertEqual(read.execute("SELECT COUNT(*) FROM pending").fetchone()[0],
+                                         int(not release_during_close))
+                finally:
+                    if release_during_close:
+                        timer.join()
+                    lock.close()
+                with Store(store.root) as recovered:
+                    self.assertEqual(recovered.pending_count(), 0)
+                    self.assertEqual(recovered.recover(), 0)
+                    self.assertEqual(recovered.snapshot()["radios"][0]["observed_at"], sample.observed_at)
+                    self.assertFalse(recovered.save(sample))
+
+    def test_shutdown_replay_persists_hourly_rf_and_closes_its_database(self):
+        from awqm.hourly_rf_store import HourlyRFStore
+        from tests.test_storage_lifecycle import row
+
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        sample = row(t=int(time.time()), u=13)
+        with store._db(store.root / "core.db") as db:
+            db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
+
+        connections = set()
+        connect = HourlyRFStore._connect
+
+        def track(hourly):
+            connection = connect(hourly)
+            if connection not in connections:
+                # Keep a reference so GC cannot hide a missing explicit close.
+                self.addCleanup(connection.close)
+                connections.add(connection)
+            return connection
+
+        with patch.object(HourlyRFStore, "_connect", track):
+            self.diag.close_writer()
+
+        self.assertTrue(connections, "shutdown replay did not reach the hourly database")
+        for connection in connections:
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                connection.execute("SELECT 1")
+        with closing(sqlite3.connect(store.root / "hourly-rf-v2.db")) as db:
+            self.assertEqual(db.execute(
+                "SELECT util_count, util_sum FROM rf_hourly_v2 WHERE radio_id=?",
+                (sample.radio_id,),
+            ).fetchall(), [(1, 13.0)])
+
+    def test_corrupt_pending_preserves_record_and_reports_storage_failure_separately(self):
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        with store._db(store.root / "core.db") as db:
+            db.execute("INSERT INTO pending VALUES(?,?,?,?)", ("fixture", 1, "{", "19700101"))
+        held = []
+        @contextmanager
+        def lease():
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+        monitor = DeviceMonitor(owner_factory=lease, diagnostics=self.diag)
+        monitor._owner = lease()
+        monitor._owner.__enter__()
+        with self.assertRaisesRegex(RuntimeError, "진단 저장 완료"):
+            monitor.close()
+        self.assertFalse(held)
+        self.assertFalse(monitor.owner_failed)
+        self.assertFalse(self.diag.status()["writer_active"])
+        with closing(sqlite3.connect(store.root / "core.db")) as db:
+            self.assertEqual(db.execute("SELECT payload FROM pending").fetchone(), ("{",))
 
     def test_close_rechecks_free_space_before_opening_recovery_writer(self):
         available = [50*10**9]

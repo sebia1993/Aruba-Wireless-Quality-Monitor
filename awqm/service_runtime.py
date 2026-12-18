@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from threading import Lock
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
+from typing import TYPE_CHECKING
 import hashlib,ipaddress,json,time,shutil,threading,sqlite3
 from .web_config import load_web_config
 from . import observed_defaults as defaults
@@ -339,6 +340,10 @@ def configure_detail_jobs(cfg,workers,store,now,stop=None):
     for queue in queues:queue.peers=tuple(queues)
 
 
+if TYPE_CHECKING:
+    from .v15_api import V15Services
+
+
 @dataclass(frozen=True)
 class DiagnosticRuntime:
     engine: Engine
@@ -349,6 +354,7 @@ class DiagnosticRuntime:
     manual_enabled: bool
     retention_enabled: bool
     archive_days: object
+    v15_services: "V15Services"
 
 
 def load_cluster_aliases(cfg):
@@ -536,7 +542,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         raw_history_choice=RawHistoryChoice(cfg.root)))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
-                             manual_enabled, retention_enabled, archive_days)
+                             manual_enabled, retention_enabled, archive_days, v15_services)
 
 
 def run_service(root,stop,on_ready=None):
