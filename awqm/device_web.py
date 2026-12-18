@@ -1043,14 +1043,19 @@ class DeviceWeb:
                 raise ValueError("로컬 진단 요청을 확인하세요.")
             raise ValueError("로컬 진단 요청을 확인하세요.")
 
+    def _record_desktop_audit(self, event, target=None):
+        try:
+            self.operations.record(event, target)
+            return True
+        except (OSError, sqlite3.Error) as exc:
+            record_suppressed_exception("device_web.desktop_audit", exc)
+            return False
+
     def _saved_settings_result(self, event, changed):
-        if changed:
-            try:
-                self.operations.record(event)
-            except (OSError, sqlite3.Error):
-                # The settings commit already succeeded. Never suggest retrying
-                # a mutation just because its separate audit store failed.
-                return {"ok": True, "audit_recorded": False}
+        if changed and not self._record_desktop_audit(event):
+            # The settings commit already succeeded. Never suggest retrying
+            # a mutation just because its separate audit store failed.
+            return {"ok": True, "audit_recorded": False}
         return {"ok": True}
 
     def _wlc_metadata_receipt(self, context, kind, raw, mode, revision, issued):
@@ -1401,8 +1406,8 @@ class DeviceWeb:
                         interrupted_commands=interrupted,
                         detail="사용자 전체 점검 중지",
                     )
-                self.operations.record("desktop_collection_stopped", "all")
-                return {"ok": True, "stopped": True}
+                recorded = self._record_desktop_audit("desktop_collection_stopped", "all")
+                return {"ok": True, "stopped": True} if recorded else {"ok": True, "stopped": True, "audit_recorded": False}
             if action in ("stop", "remove"):
                 profile = self._saved().get(id) if type(id) is str else None
                 if profile is None:
@@ -1471,17 +1476,22 @@ class DeviceWeb:
                 hosts = [p.host for p in saved.values()]
                 self.profiles.configure_shared(username, pw, remember, hosts)
                 self._paused_targets = ()
-                self.operations.record("desktop_collection_started", "session_password")
-                return self._begin_sequence("start_all", None)
+                result = self._begin_sequence("start_all", None)
+                recorded = self._record_desktop_audit("desktop_collection_started", "session_password")
+                return result if recorded else {**result, "audit_recorded": False}
             if action == "header_start":
                 if set(data) != {"action"}:
                     raise ValueError("점검 시작 요청을 확인하세요.")
                 if self._paused_targets:
                     self.toggle_collection_pause()
-                    self.operations.record("desktop_collection_started", "resume_tray")
-                    return {"ok": True, "resumed": True}
-                self.operations.record("desktop_collection_started", "header")
-                return self._begin_sequence("start_all", None)
+                    recorded = self._record_desktop_audit("desktop_collection_started", "resume_tray")
+                    return {"ok": True, "resumed": True} if recorded else {"ok": True, "resumed": True, "audit_recorded": False}
+                result = self._begin_sequence("start_all", None)
+                if result.get("start_state") in (None, "starting"):
+                    recorded = self._record_desktop_audit("desktop_collection_started", "header")
+                    if not recorded:
+                        return {**result, "audit_recorded": False}
+                return result
             if action == "collection_focus":
                 profile = self._saved().get(id) if type(id) is str else None
                 if (profile is None or set(data) != {"action","id","enabled"}
@@ -1516,9 +1526,10 @@ class DeviceWeb:
                             "warning": "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 이 WLC의 수집을 중지하면 자동 복구 확인이 결과 미확인(전역 재부팅 잠금 유지)으로 남을 수 있습니다.",
                         }
                     interrupted = self._running_commands_for((id,))
+                    recorded = True
                     if not paused:
-                        self.operations.record("wlc_pause_requested",id)
                         self.profiles.set_collection_paused(profile,True)
+                        recorded = self._record_desktop_audit("wlc_pause_requested",id)
                         self._record_intervention(
                             "pause_wlc",
                             target=id,
@@ -1528,20 +1539,22 @@ class DeviceWeb:
                         )
                     self._suppress_stop_intervention = True
                     try:
-                        return self.dispatch({"action":"stop","id":id})
+                        result = self.dispatch({"action":"stop","id":id})
+                        return result if recorded else {**result, "audit_recorded": False}
                     finally:
                         self._suppress_stop_intervention = False
                 if not paused:
                     return {"ok":True}
                 if self.batch is not None:
                     raise ValueError("진행 중인 연결 확인이 끝난 뒤 재개하세요.")
-                self.operations.record("wlc_resume_requested",id)
                 self.profiles.set_collection_paused(profile,False)
                 try:
-                    return self._begin_sequence("start_one",id)
+                    result = self._begin_sequence("start_one",id)
                 except (ValueError,RuntimeError,OSError,CollectionBusy):
                     self.profiles.set_collection_paused(profile,True)
                     raise
+                recorded = self._record_desktop_audit("wlc_resume_requested",id)
+                return result if recorded else {**result, "audit_recorded": False}
             if action in ("test_wlc_exception","revert_wlc_exception"):
                 profile=self._saved().get(id) if type(id) is str else None
                 if profile is None:

@@ -30,7 +30,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      ${{ (github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'AWQM stable release request: ')) || (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/awqm-tray-status' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/routine-raw-viewer' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/ui-3.0-simplification' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/awqm-integrated-field-preview' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/fix/menu-audit-v1.0.37' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/refactor/p5-service-rf' && github.event_name == 'workflow_dispatch') }}
+      ${{ (github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'AWQM stable release request: ')) || (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/awqm-tray-status' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/routine-raw-viewer' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/ui-3.0-simplification' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/awqm-integrated-field-preview' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/fix/menu-audit-v1.0.37' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/refactor/p5-service-rf' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/fix/desktop-start-503-hardening' && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -54,7 +54,7 @@ jobs:
           from pathlib import Path
 
           REPOSITORY = "sebia1993/Aruba-Wireless-Quality-Monitor"
-          PREVIEW_BRANCHES = {"feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer", "feature/ui-3.0-simplification", "feature/awqm-integrated-field-preview", "fix/menu-audit-v1.0.37", "refactor/p5-service-rf"}
+          PREVIEW_BRANCHES = {"feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer", "feature/ui-3.0-simplification", "feature/awqm-integrated-field-preview", "fix/menu-audit-v1.0.37", "refactor/p5-service-rf", "fix/desktop-start-503-hardening"}
           STABLE_CI_BRANCHES = {"main", "release/awqm-1.0.16"}
           REQUIRED_JOBS = {"windows", "browser-ui", "dependency-audit", "service-lifecycle", "installed-app", "standard-user-launch"}
 
@@ -86,6 +86,8 @@ jobs:
                   require(re.fullmatch(r"v1\.0\.37-rc\.[1-9][0-9]*", tag) is not None, "Menu audit branch requires a v1.0.37 RC")
               if branch == "refactor/p5-service-rf":
                   require(re.fullmatch(r"v1\.0\.37-rc\.[1-9][0-9]*", tag) is not None, "Refactor branch requires a v1.0.37 RC")
+              if branch == "fix/desktop-start-503-hardening":
+                  require(re.fullmatch(r"v1\.0\.49-rc\.[1-9][0-9]*", tag) is not None, "Desktop 503 hardening branch requires a v1.0.49 RC")
               return {"mode": mode, "tag": tag, "version": version, "run_id": int(run_id), "sha": sha,
                       "repository": repo, "branch": branch, "request_sha": request_sha}
 
@@ -275,6 +277,8 @@ jobs:
                 printf '\n일반 점검의 최근 CLI 원문을 유한한 프로세스 메모리에 보관하며 추가 SSH 없이 다시 열 수 있습니다.\n' >> release-notes.md ;;
               feature/awqm-integrated-field-preview)
                 printf '\nAP별 단말 트래픽·외부 AP 후보 분석과 WLC 메모리·서비스 AP 집계를 한 빌드에 포함합니다. AP 상세 실장비 수집은 기본 비활성입니다. AM 모드·AP-505는 수집 인벤토리에 남고 서비스 품질 집계에서 제외됩니다.\n' >> release-notes.md ;;
+              fix/desktop-start-503-hardening)
+                printf '\n데스크톱 점검 시작·중지·일시정지·재개 경로에서 로컬 감사 DB(web-audit.db) 일시 잠금·오류가 HTTP 503으로 동작을 차단하지 않도록 격리하고, 진단 저장소·DPAPI·프로필 DB 오류를 경로·원문 비노출 고정 코드와 안내 문구로 구분합니다.\n' >> release-notes.md ;;
             esac
             title="AWQM $TAG - Windows x64 (Pre-release)"
           fi

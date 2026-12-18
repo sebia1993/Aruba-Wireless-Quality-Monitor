@@ -38,6 +38,7 @@ EVENTS = EVENTS | {
 class AuditLog:
     def __init__(self,path,clock=time.time):
         self.path=Path(path);self.clock=clock;self.lock=RLock()
+        self._wal_initialized=False
         with self._db() as c:
             c.execute("""CREATE TABLE IF NOT EXISTS audit(
                 id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
@@ -47,9 +48,13 @@ class AuditLog:
     @contextmanager
     def _db(self):
         with self.lock:
-            c=sqlite3.connect(self.path,timeout=2)
+            needs_wal = (not self._wal_initialized) or (not self.path.exists())
+            c=sqlite3.connect(self.path,timeout=5)
             try:
-                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA busy_timeout=5000")
+                if needs_wal:
+                    c.execute("PRAGMA journal_mode=WAL")
+                    self._wal_initialized=True
                 c.execute("PRAGMA synchronous=FULL")
                 with c:yield c
             finally:c.close()
