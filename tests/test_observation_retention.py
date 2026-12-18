@@ -29,7 +29,8 @@ const ctx=vm.createContext({
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
   hub:{isConnected:true}, details:null, groupSel:null, countBar:null,
   retainedObservationFrame:null, document:{activeElement:null,hidden:false},
-  statusLine:{textContent:""}, rowIds:new WeakMap(), lastFocus:null, Date, URLSearchParams,
+  statusLine:{textContent:""}, sortStatus:{textContent:"",hidden:true},
+  rowIds:new WeakMap(), lastFocus:null, Date, URLSearchParams,
   unified:{tickObservationTimes(){}},
   dom:{patchChildren(target,fresh){
     a.notEqual(target,fresh,"background response stages a separate rendering tree");

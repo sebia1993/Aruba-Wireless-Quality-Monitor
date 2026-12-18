@@ -714,7 +714,11 @@ class Store:
 
     def pending_count(self, *, deadline=None):
         core = self.root / "core.db"
-        with self.lock, self._connection(core.resolve(), read_only=True, deadline=deadline) as c:
+        # Preserve the read-only subclass's pool-free connection override for
+        # ordinary reads. Only shutdown recovery needs a deadline-scoped handle.
+        connection = self._read_db(core) if deadline is None else self._connection(
+            core.resolve(), read_only=True, deadline=deadline)
+        with self.lock, connection as c:
             return c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
 
     def snapshot(self, *, radio_hashes_for=None):
