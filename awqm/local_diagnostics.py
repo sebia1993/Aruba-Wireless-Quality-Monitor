@@ -1,7 +1,7 @@
 """User-owned diagnostic runtime fed by the existing desktop collection slots."""
 
 from collections import Counter, defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -1039,21 +1039,23 @@ class LocalDiagnostics:
                     self._resources.close()
                 if self._runtime:
                     store = self._runtime.engine.store
-                    deadline = time.monotonic() + _SHUTDOWN_DB_BUDGET_SECONDS
-                    if not self._error:
-                        try:
-                            self._check_disk()
-                        except ObservationDiskProtection:
-                            # A read-only pending check is still safe below.
-                            pass
-                    if not self._error:
-                        # One attempt, with a deadline shared by every recovery transaction.
-                        store.recover(deadline=deadline)
-                    if store.pending_count(deadline=deadline):
-                        raise RuntimeError("shutdown_pending_writes")
-                    if not self._error:
-                        with store._db(self.root / "core.db", full_sync=True, deadline=deadline) as db:
-                            db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    # Recovery may reopen the hourly RF store after the writer resources close.
+                    with closing(self._runtime.v15_services):
+                        deadline = time.monotonic() + _SHUTDOWN_DB_BUDGET_SECONDS
+                        if not self._error:
+                            try:
+                                self._check_disk()
+                            except ObservationDiskProtection:
+                                # A read-only pending check is still safe below.
+                                pass
+                        if not self._error:
+                            # One attempt, with a deadline shared by every recovery transaction.
+                            store.recover(deadline=deadline)
+                        if store.pending_count(deadline=deadline):
+                            raise RuntimeError("shutdown_pending_writes")
+                        if not self._error:
+                            with store._db(self.root / "core.db", full_sync=True, deadline=deadline) as db:
+                                db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except Exception as exc:
                 self._fail(exc.code if isinstance(exc, ObservationDiskProtection) else type(exc).__name__)
                 raise

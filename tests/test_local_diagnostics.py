@@ -168,6 +168,40 @@ class LocalDiagnosticsTests(unittest.TestCase):
                     self.assertEqual(recovered.snapshot()["radios"][0]["observed_at"], sample.observed_at)
                     self.assertFalse(recovered.save(sample))
 
+    def test_shutdown_replay_persists_hourly_rf_and_closes_its_database(self):
+        from awqm.hourly_rf_store import HourlyRFStore
+        from tests.test_storage_lifecycle import row
+
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        sample = row(t=int(time.time()), u=13)
+        with store._db(store.root / "core.db") as db:
+            db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
+
+        connections = set()
+        connect = HourlyRFStore._connect
+
+        def track(hourly):
+            connection = connect(hourly)
+            if connection not in connections:
+                # Keep a reference so GC cannot hide a missing explicit close.
+                self.addCleanup(connection.close)
+                connections.add(connection)
+            return connection
+
+        with patch.object(HourlyRFStore, "_connect", track):
+            self.diag.close_writer()
+
+        self.assertTrue(connections, "shutdown replay did not reach the hourly database")
+        for connection in connections:
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                connection.execute("SELECT 1")
+        with closing(sqlite3.connect(store.root / "hourly-rf-v2.db")) as db:
+            self.assertEqual(db.execute(
+                "SELECT util_count, util_sum FROM rf_hourly_v2 WHERE radio_id=?",
+                (sample.radio_id,),
+            ).fetchall(), [(1, 13.0)])
+
     def test_corrupt_pending_preserves_record_and_reports_storage_failure_separately(self):
         self.diag.open_writer(profile())
         store = self.diag._runtime.engine.store
