@@ -132,6 +132,26 @@ class QualifiedReleasePolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.policy["parse_request"](changed)
 
+    def test_desktop_start_503_preview_is_exact_branch_rc_only_and_still_requires_full_run(self):
+        branch = "fix/desktop-start-503-hardening"
+        tag = "v1.0.49-rc.1"
+        env = self.environment(branch, "workflow_dispatch",
+                               f"AWQM release request: {tag} 123456 {SOURCE}")
+        request = self.policy["parse_request"](env)
+        self.assertEqual((request["mode"], request["tag"], request["version"]), ("preview", tag, "1.0.49"))
+        run = self.run_evidence() | {"head_branch": branch, "event": "workflow_dispatch"}
+        self.policy["validate_completed"](request, run, self.jobs_evidence())
+        with self.assertRaises(ValueError):
+            self.policy["validate_completed"](request, run | {"head_branch": "main"}, self.jobs_evidence())
+        with self.assertRaises(ValueError):
+            self.policy["validate_completed"](request, run, {"jobs": [], "total_count": 0})
+        for changed in (env | {"GITHUB_EVENT_NAME": "push"},
+                        env | {"GITHUB_REF_NAME": branch + "-other", "GITHUB_REF": "refs/heads/" + branch + "-other"},
+                        env | {"RELEASE_REQUEST": env["RELEASE_REQUEST"].replace(tag, "v1.0.49")},
+                        env | {"RELEASE_REQUEST": env["RELEASE_REQUEST"].replace(tag, "v1.0.50-rc.1")}):
+            with self.assertRaises(ValueError):
+                self.policy["parse_request"](changed)
+
     def test_run_must_bind_exact_source_repository_workflow_and_branch(self):
         request, run = self.stable(), self.run_evidence()
         self.policy["validate_run"](request, run)
