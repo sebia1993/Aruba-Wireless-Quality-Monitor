@@ -11641,12 +11641,15 @@ function closeUpdates(){
 function schedulePublicationRefresh(){
   publicationPending=true;
   if(expired||document.hidden||busy||publicationTimer!==null)return;
+  // A committed Radio revision is already deduplicated. Queue one task
+  // without adding a second delay before fetching the published data.
+  const delay=view==="observations"&&observationKey()==="radios"?0:120;
   publicationTimer=setTimeout(()=>{
     publicationTimer=null;
     if(busy)return;
     publicationPending=false;
     automaticRefresh(true);
-  },120);
+  },delay);
 }
 function operatorDisplaySupported(){
   return Boolean(unified&&!expired&&!detailRoute&&(boardView(view)||
