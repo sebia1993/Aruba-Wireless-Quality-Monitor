@@ -18,11 +18,16 @@ from .http_bounds import (
     DEFAULT_LOCAL_MAX_CONNECTIONS,
     DEFAULT_LOCAL_SOCKET_TIMEOUT,
 )
+from .device_profiles import ProfileStorageUnavailable
+from .dpapi import DPAPIError
+from .internal_diagnostics import record_suppressed_exception
+from .local_diagnostics import DesktopStorageUnavailable
 from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
 from .incidents import ReviewConflict
 from .manual_jobs import ReservationRejected
+from .storage import ObservationDiskProtection
 from .user_interests import InterestRejected
 from .portable_settings_backup import MAX_BACKUP_BYTES
 from .policy_restore_transport import POLICY_PREVIEW, POLICY_UPLOAD_ROUTES, UPLOAD_SLOTS, PolicyBodyTooLarge, read_upload
@@ -361,11 +366,32 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except (TypeError, KeyError):
             return self._json(400, {"error": "장비 설정 요청을 확인하세요."})
         except ObservationIntegrityError as error:
-            return self._json(503, {"error": str(error)})
-        except (RuntimeError, OSError, sqlite3.Error):
+            return self._json(503, {"reason": "observation_integrity_failed", "error": str(error)})
+        except ObservationDiskProtection as error:
+            record_suppressed_exception("desktop_web.disk_protection", error)
             if getattr(self.server.devices, "closed", False):
                 return self._json(503, {"reason": "session_closed", "error": "로컬 세션이 종료되었습니다. Windows AWQM에서 다시 여세요."})
-            return self._json(503, {"error": "장비 설정 또는 조회를 처리할 수 없습니다."})
+            return self._json(503, {
+                "reason": "disk_protection",
+                "error": "진단 저장 공간이 부족하여 수집을 시작할 수 없습니다. 디스크 여유 공간을 확보한 뒤 다시 시도하세요.",
+            })
+        except DPAPIError as error:
+            record_suppressed_exception("desktop_web.dpapi", error)
+            if getattr(self.server.devices, "closed", False):
+                return self._json(503, {"reason": "session_closed", "error": "로컬 세션이 종료되었습니다. Windows AWQM에서 다시 여세요."})
+            return self._json(503, {
+                "reason": "dpapi_unavailable",
+                "error": "Windows DPAPI 자격 증명 저장에 실패했습니다. 비밀번호 저장 옵션을 해제하고 세션 비밀번호로 다시 시도하세요.",
+            })
+        except (DesktopStorageUnavailable, ProfileStorageUnavailable) as error:
+            if getattr(self.server.devices, "closed", False):
+                return self._json(503, {"reason": "session_closed", "error": "로컬 세션이 종료되었습니다. Windows AWQM에서 다시 여세요."})
+            return self._json(503, {"reason": error.reason, "error": str(error)})
+        except (RuntimeError, OSError, sqlite3.Error) as error:
+            record_suppressed_exception("desktop_web.devices_post", error)
+            if getattr(self.server.devices, "closed", False):
+                return self._json(503, {"reason": "session_closed", "error": "로컬 세션이 종료되었습니다. Windows AWQM에서 다시 여세요."})
+            return self._json(503, {"reason": "desktop_operation_unavailable", "error": "장비 설정 또는 조회를 처리할 수 없습니다."})
         self._json(200, value)
 
     def log_message(self, *args):

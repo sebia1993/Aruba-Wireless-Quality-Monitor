@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from contextlib import ExitStack, closing, contextmanager
+import errno
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ from .diagnostic_view import DiagnosticView
 from .desktop_client_table import ClientTables
 from .desktop_client_cohort import (ACTIVE, ASSOCIATION, DesktopScope, INVENTORY, desktop_inventory_identity,
                                     desktop_round_attempts, verify_corroborated_batch)
+from .dpapi import DPAPIError
 from .field_validation import fingerprint
 from .fs_safe import cleanup_stale_temp_files
 from .health_metrics import CollectionGapHistory, HealthSampler, awake_monotonic
@@ -44,6 +46,87 @@ RADIO = "show ap radio-summary"
 CPU = "show cpuload"
 SUPPLEMENTAL_ROUND_BUDGET = 60
 _SHUTDOWN_DB_BUDGET_SECONDS = 15
+
+
+class DesktopStorageUnavailable(RuntimeError):
+    """Fixed, path-free desktop storage failure category for local HTTP responses."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _classify_open_writer_error(exc):
+    """Map internal storage startup exceptions to fixed categorical codes without leaking paths."""
+    if isinstance(exc, (FutureDatabaseSchema, DatabaseIntegrityFailure)):
+        return exc.code, str(exc)
+    if isinstance(exc, DPAPIError):
+        return (
+            "dpapi_unavailable",
+            "Windows DPAPI 보호 저장소 접근에 실패했습니다. Windows 사용자 세션 상태를 확인하세요.",
+        )
+    if isinstance(exc, PermissionError):
+        return (
+            "storage_permission_denied",
+            "진단 저장소 접근 권한이 없습니다. 데이터 폴더 권한과 읽기 전용 속성을 확인하세요.",
+        )
+    if isinstance(exc, sqlite3.Error):
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        detail = str(exc).lower()
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or "locked" in detail or "busy" in detail:
+            return (
+                "storage_locked",
+                "진단 데이터베이스가 다른 작업에 의해 잠겨 있습니다. 잠시 후 다시 시도하거나 AWQM을 재시작하세요.",
+            )
+        if code == sqlite3.SQLITE_READONLY or "readonly" in detail:
+            return (
+                "storage_permission_denied",
+                "진단 데이터베이스가 읽기 전용 상태입니다. 데이터 폴더 권한과 읽기 전용 속성을 확인하세요.",
+            )
+        if code == sqlite3.SQLITE_FULL or "disk is full" in detail:
+            return (
+                "disk_protection",
+                "진단 저장 공간이 부족하여 데이터베이스를 열 수 없습니다. 디스크 여유 공간을 확보하세요.",
+            )
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return (
+                "database_integrity_failed",
+                "진단 DB 무결성 검사에 실패했습니다. 기존 DB를 보존하고 복구 절차를 확인하세요.",
+            )
+        return (
+            "storage_sqlite_error",
+            "진단 데이터베이스를 열 수 없습니다. 저장 공간과 접근 권한을 확인하세요.",
+        )
+    if isinstance(exc, ValueError):
+        detail = str(exc).lower()
+        if any(token in detail for token in ("reparse", "unsafe", "escapes", "fixed local", "unc", "separate from service")):
+            return (
+                "storage_path_rejected",
+                "진단 저장소 경로 검사에 실패했습니다. 데이터 폴더에 바로가기·심볼릭 링크·정션 또는 허용되지 않는 파일이 있는지 확인하세요.",
+            )
+        return (
+            "storage_config_invalid",
+            "진단 저장소 설정 또는 정책 파일 형식을 확인하세요.",
+        )
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC:
+            return (
+                "disk_protection",
+                "진단 저장 공간이 부족하여 저장소를 열 수 없습니다. 디스크 여유 공간을 확보하세요.",
+            )
+        if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return (
+                "storage_permission_denied",
+                "진단 저장소 접근 권한이 없습니다. 데이터 폴더 권한과 읽기 전용 속성을 확인하세요.",
+            )
+        return (
+            "storage_io_error",
+            "진단 저장소 입출력 오류가 발생했습니다. 저장 공간과 접근 권한을 확인하세요.",
+        )
+    return (
+        "storage_open_failed",
+        "진단 저장소를 열 수 없습니다. 저장 공간과 접근 권한을 확인하세요.",
+    )
 
 
 def _safe_user_root(root):
@@ -440,12 +523,13 @@ class LocalDiagnostics:
     def check_ready(self):
         with self._lock:
             if self._runtime is None or self._error not in (None, "disk_protection"):
-                raise RuntimeError("진단 저장소 확인 필요")
+                raise DesktopStorageUnavailable("storage_open_failed", "진단 저장소 확인 필요")
             try:
                 self._check_disk()
             except OSError as exc:
                 self._fail(type(exc).__name__)
-                raise RuntimeError("진단 저장소 접근 실패") from None
+                record_suppressed_exception("local_diagnostics.check_ready", exc)
+                raise DesktopStorageUnavailable("storage_io_error", "진단 저장소 접근 실패") from None
 
     def open_writer(self, profile):
         """DeviceMonitor calls this only after entering its machine-wide collection lease."""
@@ -533,12 +617,18 @@ class LocalDiagnostics:
                     self._heartbeat = threading.Thread(target=self._refresh, args=(self._stop,), daemon=True,
                                                        name="AWQM-diagnostic-publication")
                     self._heartbeat.start()
+            except ObservationDiskProtection as exc:
+                record_suppressed_exception("local_diagnostics.open_writer", exc)
+                raise
             except (FutureDatabaseSchema, DatabaseIntegrityFailure) as exc:
                 self._fail(exc.code)
-                raise RuntimeError(str(exc)) from None
+                record_suppressed_exception("local_diagnostics.open_writer", exc)
+                raise DesktopStorageUnavailable(exc.code, str(exc)) from None
             except Exception as exc:
                 self._fail(self._error or type(exc).__name__)
-                raise RuntimeError("진단 저장소를 열 수 없습니다. 저장 공간과 접근 권한을 확인하세요.") from exc
+                record_suppressed_exception("local_diagnostics.open_writer", exc)
+                reason, message = _classify_open_writer_error(exc)
+                raise DesktopStorageUnavailable(reason, message) from exc
 
     def _refresh(self, stop):
         while not stop.wait(5):

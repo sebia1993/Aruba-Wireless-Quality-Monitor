@@ -29,6 +29,7 @@ from .collector import (
     SSH_CONNECT_TIMEOUT, SSH_TCP_DEADLINE,
 )
 from .controller_identity import valid_hostname
+from .internal_diagnostics import record_suppressed_exception
 from .service_config import ID, USER
 from .ssh_shell import (
     SSHAlgorithmIncompatible,
@@ -37,6 +38,12 @@ from .ssh_shell import (
     is_ssh_algorithm_incompatible,
     is_ssh_disconnect,
 )
+
+
+class ProfileStorageUnavailable(RuntimeError):
+    """Fixed, path-free profile SQLite failure category for local HTTP responses."""
+
+    reason = "profile_db_unavailable"
 
 
 def _validate_username(username):
@@ -156,8 +163,9 @@ class Profiles:
                 yield db
         except sqlite3.IntegrityError:
             raise ValueError("같은 관리 IP의 장비가 이미 등록되어 있습니다.") from None
-        except sqlite3.Error:
-            raise RuntimeError("현재 사용자의 장비 설정을 읽거나 저장할 수 없습니다.") from None
+        except sqlite3.Error as exc:
+            record_suppressed_exception("device_profiles.database", exc)
+            raise ProfileStorageUnavailable("현재 사용자의 장비 설정을 읽거나 저장할 수 없습니다.") from None
 
     def list(self):
         try:
