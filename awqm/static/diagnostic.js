@@ -7942,7 +7942,7 @@ async function renderIncidentsHub(parent){
   }
   bindTablistKeys(tabBar);
   const links=section==="current"?[
-    ["current","RF 확인 후보"],...(desktopHost?[["focus","집중 관측"]]:[]),
+    ["current","이상 의심 AP"],...(desktopHost?[["focus","집중 관측"]]:[]),
     ["common-cause","공통 원인 분석"]
   ]:[
     ["history","RF 사건 기록"],["manual","수동 조사"],["hourly","시간대별 RF 이력"],
@@ -8127,7 +8127,7 @@ async function renderIncidentsHub(parent){
         const candSec=el("section",null,"inc-section");
         candSec.id="inc-current-candidates";
         candSec.append(
-          el("h4","1. 현재 Radio 확인 (현장 미검증 기준선 참고)"),
+          el("h4","1. 이상 의심 AP"),
           diagnosticNote("current-radio","현장 미검증 · 장애 판정 아님","Radio 기준선과 확인 범위",
             "기준선(사용률 50/75% · 간섭률 10/30% · NF >-90/>-80 dBm) 초과 관측 참고입니다. 이 기준선만으로 장애(Incident)를 생성하지 않습니다.",
             openNotes.has("current-radio"))
@@ -8139,13 +8139,38 @@ async function renderIncidentsHub(parent){
           summaryParts.push("주의 참고 "+(att.watch_count??0)+"건");
           summaryParts.push("평가 "+(att.evaluated_rows??0)+" / "+(att.scope_rows??0)+" Radio");
           summaryParts.push("미측정 "+(att.unmeasured_rows??0)+"건");
-          summaryParts.push("후보 "+(att.candidate_total??"미측정")+"건");
+          summaryParts.push("이상 의심 AP "+(att.suspected_aps?.total==null?"미측정":att.suspected_aps.total+"대"));
         }else{
           summaryParts.push("현재 관측 확인 불가 (실제 정상 상태 확정 아님)");
         }
         if(att.review_matches!=null)summaryParts.push("조건 일치 "+att.review_matches+"건");
         if(att.maintenance_excluded>0)summaryParts.push("점검 중 "+att.maintenance_excluded+"대 제외");
         candSec.append(el("p",summaryParts.join(" · "),"attention-summary"));
+        const byAP=att.suspected_aps;
+        const apMode=state.candidateMode==="all"||state.candidateMode==="attention";
+        if(apMode && byAP?.items?.length){
+          const aps=el("ul",null,"obs-suspected-ap-list");
+          aps.setAttribute("aria-label","이상 의심 AP 상세 목록");
+          for(const ap of byAP.items){
+            const card=el("li");
+            card.append(markOperatorMatch(null,ap.ap_name,state.candidateQuery,false,true),
+              el("p",ap.controllers.join(", ")+" · "+
+                [...new Set(ap.radios.map(r=>r.band))].join(", ")+" · "+kst(ap.observed_at)+
+                " KST · "+(ap.partial?"부분 관측":"유효 관측")));
+            const explanations=el("ul",null,"obs-ap-reasons");
+            for(const radio of ap.radios){
+              const item=el("li");
+              const drilldown=el("button","Radio 상세");
+              drilldown.type="button";
+              drilldown.addEventListener("click",()=>openRadio(radio.id));
+              item.append(document.createTextNode(radio.band+" · "+radio.controller+" · "+
+                (radio.triggers||[]).map(trigger=>trigger.summary||trigger.metric).join(" · ")+" "),drilldown);
+              explanations.append(item);
+            }
+            card.append(explanations);aps.append(card);
+          }
+          candSec.append(aps,el("h5","Radio별 관측"));
+        }
         const cands=Array.isArray(att.items)?att.items:[];
         if(cands.length){
           candSec.append(table(
@@ -8179,11 +8204,12 @@ async function renderIncidentsHub(parent){
         }else{
           candSec.append(el("p",att.review_matches===0?"조건에 맞는 현재 관측이 없습니다. 실제 서비스가 정상이라는 뜻은 아닙니다.":"최근 게시 관측이 유효하지 않아 결과를 표시할 수 없습니다."));
         }
-        if(att.page>1||att.has_next){
-          const pages=el("nav",null,"panel-tools");pages.setAttribute("aria-label","RF 확인 후보 페이지");
+        const hasNext=apMode&&byAP?byAP.has_next:att.has_next;
+        if(att.page>1||hasNext){
+          const pages=el("nav",null,"panel-tools");pages.setAttribute("aria-label","이상 의심 AP 페이지");
           const prev=el("button","이전 페이지"), next=el("button","다음 페이지");
           for(const b of [prev,next])b.type="button";
-          prev.disabled=att.page<=1;next.disabled=!att.has_next;
+          prev.disabled=att.page<=1;next.disabled=!hasNext;
           prev.addEventListener("click",()=>{incidentsHubState.candidatePage=att.page-1;loadCurrent();});
           next.addEventListener("click",()=>{incidentsHubState.candidatePage=att.page+1;loadCurrent();});
           pages.append(prev,el("span",att.page+"페이지"),next);candSec.append(pages);
@@ -8192,7 +8218,7 @@ async function renderIncidentsHub(parent){
           const retry=el("button","다시 조회");retry.type="button";retry.onclick=loadCurrent;
           section.replaceChildren(el("p",title+" 조회 불가 · 전체 건수 미확인","notice"),retry);
         };
-        if(observation.status!=="fulfilled"||!ov.rf_candidates)unavailable(candSec,"RF 확인 후보");
+        if(observation.status!=="fulfilled"||!ov.rf_candidates)unavailable(candSec,"이상 의심 AP");
         out.push(candSec);
 
         const openSec=el("section",null,"inc-section");
@@ -10547,7 +10573,10 @@ function rememberRoute(replace=false){
   else history[replace?"replaceState":"pushState"](state,"",url);
 }
 function openBoardKpi(kind){
-  if(kind==="incidents"){
+  if(kind==="incidents"||kind==="suspected-ap"){
+    if(kind==="suspected-ap")Object.assign(incidentsHubState,{
+      candidateQuery:boardFilters.q||"",candidateBand:boardFilters.band||"",candidateMode:"all",
+    });
     incidentsHubState.tab="current";
     Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:""});
     incidentsHubState.candidatePage=1;

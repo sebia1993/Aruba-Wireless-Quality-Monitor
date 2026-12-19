@@ -299,6 +299,38 @@ def _candidate_sort_key(item):
     )
 
 
+def suspected_ap_summary(entries, *, total, page, limit):
+    """Project the same ordered, eligible Radio observations into verified APs."""
+    groups = {}
+    unknown = 0
+    for physical, radio in entries:
+        if not physical:
+            unknown += 1
+            continue
+        if physical not in groups:
+            groups[physical] = {
+                "ap_name": radio.get("ap_name"), "observed_at": radio.get("observed_at"),
+                "radios": [], "controllers": [], "partial": False,
+            }
+        ap = groups[physical]
+        ap["radios"].append(radio)
+        stamp = radio.get("observed_at")
+        if stamp is not None and (ap["observed_at"] is None or stamp > ap["observed_at"]):
+            ap["observed_at"] = stamp
+            ap["ap_name"] = radio.get("ap_name")
+        controller = radio.get("controller")
+        if controller and controller not in ap["controllers"]:
+            ap["controllers"].append(controller)
+        ap["partial"] |= bool(radio.get("partial_metrics"))
+    offset = (page - 1) * limit
+    return {
+        "total": len(groups) if total is not None else None,
+        "items": list(groups.values())[offset:offset + limit] if total is not None else [],
+        "has_next": total is not None and offset + limit < len(groups),
+        "unidentified_radios": unknown if total is not None else None,
+    }
+
+
 def summarize_radio_attention(
     scoped_records,
     *,
@@ -310,6 +342,7 @@ def summarize_radio_attention(
     display_limit=OBSERVATION_ATTENTION_LIMIT,
     page=1,
     review_mode=None,
+    include_suspected_aps=False,
 ):
     """Build separated observation-candidate and attested-policy summaries with explicit coverage."""
     scope_rows = len(scoped_records)
@@ -327,6 +360,7 @@ def summarize_radio_attention(
     observed_rows = 0
     first_unavailable_reason = None
     candidates = []
+    physical_by_radio = {}
     review_items = []
 
     for row, row_cls, obs_eval in scoped_records:
@@ -387,6 +421,8 @@ def summarize_radio_attention(
             }
             if obs_eval["candidate"]:
                 candidates.append(item)
+                if include_suspected_aps:
+                    physical_by_radio[item["id"]] = row.get("_candidate_physical_ap")
             if review_mode is not None:
                 utilization = number(row.get("utilization"), *UTILIZATION_RANGE)
                 if review_mode == "attention" and not obs_eval["candidate"]:
@@ -397,7 +433,7 @@ def summarize_radio_attention(
                 clients = clients if row_cls.get("display_fresh") and type(clients) is int and clients >= 0 else None
                 review_items.append({**item, "clients": clients})
 
-    if review_mode is None:
+    if review_mode is None or include_suspected_aps:
         candidates.sort(key=_candidate_sort_key)
     evaluated_rows = complete_metric_rows + partial_metric_rows
     has_gaps = unavailable_rows > 0 or unmeasured_rows > 0 or partial_metric_rows > 0
@@ -495,6 +531,10 @@ def summarize_radio_attention(
             "page": page,
             "has_next": offset + display_limit < len(listed),
             "items": displayed_candidates,
+            **({"suspected_aps": suspected_ap_summary(
+                ((physical_by_radio[item["id"]], item) for item in candidates),
+                total=obs_total, page=page, limit=display_limit,
+            )} if include_suspected_aps else {}),
             **({"review_mode": review_mode, "review_matches": len(listed) if available else None}
                if review_mode is not None else {}),
         },
