@@ -83,7 +83,8 @@ def check_live_dashboard(opener, base, token, expected_profile):
 
 
 def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
-             legacy_baseline=False, progress=lambda phase: None, check_dashboard=check_live_dashboard):
+             legacy_baseline=False, progress=lambda phase: None, check_dashboard=check_live_dashboard,
+             while_running=None, replacing=None):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -98,6 +99,7 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
     kernel.QueryFullProcessImageNameW.argtypes = [
         wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 
     def window():
@@ -107,7 +109,13 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
         return tuple((p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
                      for p in (application, application.with_name("VERSION.txt")))
     before = installed_snapshot() if repeat else None
-    if window():
+    if replacing:
+        old_pid, old_process = replacing
+        owner = wintypes.DWORD()
+        if (not installer or not user32.GetWindowThreadProcessId(window(), ctypes.byref(owner))
+                or owner.value != old_pid or kernel.WaitForSingleObject(old_process, 0) != 0x102):
+            raise RuntimeError("Previous desktop was not running before the update")
+    elif window():
         raise RuntimeError("An existing dashboard window is open")
     with tempfile.TemporaryDirectory(prefix="awqm-first-launch-") as directory:
         captured = Path(directory) / "browser-url.txt"
@@ -119,6 +127,14 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
             setup = subprocess.Popen([entry])
             progress(f"installer process started, PID {setup.pid}")
             try:
+                if replacing:
+                    # Only the downloaded EXE may request shutdown. Do not mistake
+                    # the previous window (or a hidden tray window) for a relaunch.
+                    progress("waiting for the installer to close the previous desktop")
+                    code = wintypes.DWORD()
+                    if (kernel.WaitForSingleObject(old_process, 90000) != 0
+                            or not kernel.GetExitCodeProcess(old_process, ctypes.byref(code)) or code.value != 0):
+                        raise RuntimeError("The installer did not close the previous desktop cleanly")
                 hwnd = wait_for("Default setup did not automatically open the dashboard", window, timeout=100)
                 progress("application window observed")
                 if setup.wait(timeout=15) != 0:
@@ -132,6 +148,8 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
         pid = wintypes.DWORD()
         if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
             raise ctypes.WinError(ctypes.get_last_error())
+        if replacing and pid.value == old_pid:
+            raise RuntimeError("The installed dashboard did not start in a new process")
         process = kernel.OpenProcess(0x00100000 | 0x1000, False, pid.value)
         if not process:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -202,15 +220,21 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                             duplicate.terminate()
                     progress("Existing window restored without reinstalling")
                 print("Installed application opened its dashboard")
+                if while_running:
+                    # Keep the original process handle open throughout the upgrade.
+                    return while_running((pid.value, process))
             finally:
-                if not user32.PostMessageW(hwnd, 0x0111, 105, 0):  # WM_COMMAND: explicit AWQM exit
-                    raise ctypes.WinError(ctypes.get_last_error())
-                if kernel.WaitForSingleObject(process, 20000) != 0:
-                    raise RuntimeError("Installed application did not exit when its window closed")
+                # A successful live upgrade has already closed the old process.
+                if not while_running or kernel.WaitForSingleObject(process, 0) == 0x102:
+                    if not user32.PostMessageW(hwnd, 0x0111, 105, 0):  # WM_COMMAND: explicit AWQM exit
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    if kernel.WaitForSingleObject(process, 20000) != 0:
+                        raise RuntimeError("Installed application did not exit when its window closed")
         finally:
             kernel.CloseHandle(process)
     if repeat and installed_snapshot() != before:
         raise RuntimeError("Reopening the download modified the installed program")
+    return pid.value
 
 
 def current_profile():
@@ -394,6 +418,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6": "1.0.50",
         "c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb": "1.0.29",
         "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1": "1.0.12",
         "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c": "1.0.13",
@@ -435,34 +460,59 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
                 or any(slot["running"] for slot in state["slots"])):
             raise RuntimeError("Installed release identity or saved user settings differ")
 
+    def upgrade(replacing=None):
+        if prior_version == "1.0.20" and not (desktop / "Aruba Wireless Quality Monitor.lnk").is_file():
+            raise RuntimeError("Previous candidate did not create the expected desktop shortcut before upgrade")
+        # Only seed the simulated peer pin. The public prior release creates its own schema,
+        # device row, preferences, and current-user encrypted shared credentials.
+        with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)) as db, db:
+            db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                       (profile["host"], "SHA256:" + "A" * 43))
+        identity = legacy_rows(db_path)
+
+        def saved_account():
+            with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT revision, credential FROM shared_account WHERE id=1").fetchone()
+                if row is None or not all(row):
+                    raise RuntimeError("Previous release did not save a protected account")
+                return row
+
+        original_account = saved_account()
+        if replacing:
+            # Seed one historical partition in the disposable user's data directory.
+            # No collection or external equipment is needed for this preservation check.
+            history = db_path.parent / "data" / "radio_20261101.db"
+            history.parent.mkdir(exist_ok=True)
+            radio = dict(radio_id="fixture:0", ap_id="fixture", ap_name="fixture", controller=profile["id"],
+                         band="5GHz", channel=44, observed_at=1793491200, utilization=55, interference=2,
+                         noise=-94, clients=3, source="aos8-cli-unvalidated")
+            with closing(sqlite3.connect(history)) as db, db:
+                db.execute("CREATE TABLE radio_raw(radio_id TEXT NOT NULL, observed_at INTEGER NOT NULL, "
+                           "payload TEXT NOT NULL, PRIMARY KEY(radio_id,observed_at))")
+                db.execute("INSERT INTO radio_raw VALUES(?,?,?)",
+                           (radio["radio_id"], radio["observed_at"], json.dumps(radio)))
+            history_digest = hashlib.sha256(history.read_bytes()).digest()
+        progress(f"updating prior release {prior_version} from the downloaded candidate")
+        new_pid = validate(installer, application, installer=True, expected_profile=profile, progress=progress,
+                           check_dashboard=check_settings, replacing=replacing)
+        if (legacy_rows(db_path) != identity or saved_account() != original_account
+                or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
+            raise RuntimeError("Prior release upgrade changed device trust or installed an unexpected version")
+        result = {"from_version": prior_version, "to_version": candidate_version, "baseline_sha256": prior_digest,
+                  "settings_preserved": True, "host_keys_preserved": True, "ui3_ha_and_display_checked": ui3}
+        if replacing:
+            if hashlib.sha256(history.read_bytes()).digest() != history_digest:
+                raise RuntimeError("Historical radio data changed during the live upgrade")
+            result.update(previous_pid=replacing[0], new_pid=new_pid, automatic_clean_exit=True,
+                          history_preserved=True)
+        return result
+
     progress(f"opening prior release {prior_version} and saving settings")
-    validate(previous, application, installer=True, expected_profile=profile, progress=progress,
-             check_dashboard=lambda *args: check_settings(*args, seed=True))
-    if prior_version == "1.0.20" and not (desktop / "Aruba Wireless Quality Monitor.lnk").is_file():
-        raise RuntimeError("Previous candidate did not create the expected desktop shortcut before upgrade")
-    # Only seed the simulated peer pin. The public prior release creates its own schema,
-    # device row, preferences, and current-user encrypted shared credentials.
-    with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)) as db, db:
-        db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
-                   (profile["host"], "SHA256:" + "A" * 43))
-    identity = legacy_rows(db_path)
-
-    def saved_account():
-        with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
-            row = db.execute("SELECT revision, credential FROM shared_account WHERE id=1").fetchone()
-            if row is None or not all(row):
-                raise RuntimeError("Previous release did not save a protected account")
-            return row
-
-    original_account = saved_account()
-    progress(f"updating prior release {prior_version} from the downloaded candidate")
-    validate(installer, application, installer=True, expected_profile=profile, progress=progress,
-             check_dashboard=check_settings)
-    if (legacy_rows(db_path) != identity or saved_account() != original_account
-            or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
-        raise RuntimeError("Prior release upgrade changed device trust or installed an unexpected version")
-    return {"from_version": prior_version, "to_version": candidate_version, "baseline_sha256": prior_digest,
-            "settings_preserved": True, "host_keys_preserved": True, "ui3_ha_and_display_checked": ui3}
+    live = prior_version == "1.0.50"
+    proof = validate(previous, application, installer=True, expected_profile=profile, progress=progress,
+                     check_dashboard=lambda *args: check_settings(*args, seed=True),
+                     while_running=upgrade if live else None)
+    return proof if live else upgrade()
 
 
 def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,

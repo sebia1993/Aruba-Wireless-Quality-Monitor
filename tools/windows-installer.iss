@@ -107,7 +107,11 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if IsAdminInstallMode and (CompareText(ExpandConstant('{app}'), ProgramDirectory('')) <> 0) then
-    Result := 'Service installation requires the designated Program Files directory.';
+    Result := 'Service installation requires the designated Program Files directory.'
+  { The launcher already requested a clean exit. Catch a restart during setup startup. }
+  else if (not IsAdminInstallMode) and (CompareText(ExpandConstant('{app}'), ProgramDirectory('')) = 0)
+          and (FindWindowByClassName('AWQM.Desktop') <> 0) then
+    Result := 'AWQM이 실행 중입니다. 트레이에서 AWQM 종료를 선택한 뒤 업데이트를 다시 실행하세요.';
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

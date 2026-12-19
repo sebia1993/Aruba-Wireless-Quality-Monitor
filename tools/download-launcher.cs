@@ -13,6 +13,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 internal enum InstallStatus
 {
@@ -67,6 +68,117 @@ internal static class DownloadLauncher
     private const string ServiceRegistryKey = @"SYSTEM\CurrentControlSet\Services\AWQM";
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string className, string title);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")]
+    private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(SafeWaitHandle process, uint flags, StringBuilder path, ref int size);
+    [DllImport("advapi32.dll")]
+    private static extern bool OpenProcessToken(SafeWaitHandle process, uint access, out IntPtr token);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeWaitHandle handle, int milliseconds);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetExitCodeProcess(SafeWaitHandle process, out uint code);
+
+    // Only the standard per-user target can be matched to this desktop.
+    // Machine/service staging and custom destinations have separate owners.
+    internal static bool IsDefaultUserSetup(string[] args, bool elevated)
+    {
+        if (elevated) return false;
+        foreach (string arg in args)
+        {
+            switch (arg.Split('=')[0].ToUpperInvariant())
+            {
+                case "/ALLUSERS": case "/DIR": case "/LOADINF": case "/HELP": case "/?":
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    internal static void RequestDesktopExit(string target, string image, bool sameUser,
+                                             Func<bool> post, Func<int, bool> waitForCleanExit)
+    {
+        if (!sameUser || !String.Equals(target, image, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("실행 중인 AWQM이 현재 사용자의 설치본과 다릅니다. 실행 위치와 Windows 계정을 확인하세요.");
+        if (!post())
+            throw new InvalidOperationException("실행 중인 AWQM에 종료를 요청하지 못했습니다. 트레이에서 AWQM 종료를 선택한 뒤 다시 시도하세요.");
+        if (!waitForCleanExit(60000))
+            throw new InvalidOperationException("AWQM의 정상 종료를 확인하지 못해 업데이트를 중단했습니다. 수집과 이력 저장 상태를 확인한 뒤 다시 시도하세요.");
+    }
+
+    private static bool DesktopMutexExists(string sid)
+    {
+        Mutex instance;
+        if (!Mutex.TryOpenExisting(@"Local\AWQM.Desktop." + sid, out instance)) return false;
+        instance.Dispose();
+        return true;
+    }
+
+    private static void PrepareUserDesktop()
+    {
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AWQM");
+        if (IsRunningFromDirectory(directory))
+            throw new InvalidOperationException("다운로드 EXE를 설치 폴더 밖으로 옮겨서 실행하세요.");
+        string target = Path.Combine(directory, "AWQM.exe");
+        SecurityIdentifier user;
+        using (WindowsIdentity current = WindowsIdentity.GetCurrent()) user = current.User;
+
+        // The single-instance mutex is created before the tray window and
+        // released after shutdown. Don't install through either transition.
+        IntPtr hwnd = FindWindow("AWQM.Desktop", Title);
+        for (int i = 0; hwnd == IntPtr.Zero && DesktopMutexExists(user.Value); ++i)
+        {
+            if (i >= 100)
+                throw new InvalidOperationException("AWQM이 시작 또는 종료 중입니다. 잠시 후 업데이트를 다시 실행하세요.");
+            Thread.Sleep(100);
+            hwnd = FindWindow("AWQM.Desktop", Title);
+        }
+        if (hwnd == IntPtr.Zero) return;
+
+        const string unverified = "실행 중인 AWQM의 설치 경로나 계정을 확인할 수 없습니다. 트레이에서 AWQM 종료를 선택한 뒤 다시 시도하세요.";
+        uint pid;
+        if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0)
+            throw new InvalidOperationException(unverified);
+        // Keep one process handle through verification and exit. No terminate
+        // rights, no process-name search, no service control.
+        using (SafeWaitHandle process = OpenProcess(0x00100000 | 0x1000, false, pid))
+        {
+            int size = 32768;
+            var image = new StringBuilder(size);
+            IntPtr token;
+            if (process.IsInvalid || !QueryFullProcessImageName(process, 0, image, ref size)
+                || !OpenProcessToken(process, 0x0008, out token))
+                throw new InvalidOperationException(unverified);
+            bool sameUser;
+            try
+            {
+                using (WindowsIdentity owner = new WindowsIdentity(token))
+                    sameUser = user.Equals(owner.User);
+            }
+            finally { CloseHandle(token); }
+
+            RequestDesktopExit(target, image.ToString(), sameUser, () => {
+                uint ownerPid;
+                // WM_COMMAND / DesktopWindow.CLOSE is the tray's explicit exit.
+                // WM_CLOSE only hides the dashboard and leaves collection running.
+                return FindWindow("AWQM.Desktop", Title) == hwnd
+                    && GetWindowThreadProcessId(hwnd, out ownerPid) != 0 && ownerPid == pid
+                    && PostMessage(hwnd, 0x0111, new IntPtr(105), IntPtr.Zero);
+            }, timeout => {
+                uint code;
+                return WaitForSingleObject(process, timeout) == 0
+                    && GetExitCodeProcess(process, out code) && code == 0
+                    && FindWindow("AWQM.Desktop", Title) == IntPtr.Zero && !DesktopMutexExists(user.Value);
+            });
+        }
+    }
 
     internal static Version ParseVersion(string value)
     {
@@ -232,6 +344,8 @@ internal static class DownloadLauncher
                 using (var sha = SHA256.Create())
                     if (!expected.SequenceEqual(sha.ComputeHash(locked)))
                         throw new InvalidDataException("내장 설치 파일 검증에 실패했습니다.");
+                // Close only after the embedded setup is verified and locked.
+                if (IsDefaultUserSetup(args, elevated)) PrepareUserDesktop();
                 using (Process process = Process.Start(new ProcessStartInfo(setup) {
                     Arguments = String.Join(" ", args.Select(Quote)),
                     WorkingDirectory = directory, UseShellExecute = true }))
@@ -292,9 +406,6 @@ internal static class DownloadLauncher
                             MessageBoxIcon.Warning);
                         if (answer != DialogResult.Yes) return 1;
                     }
-                    // Do not terminate the user's running collector or overwrite its executable.
-                    if (FindWindow("AWQM.Desktop", Title) != IntPtr.Zero)
-                        throw new InvalidOperationException("업데이트하려면 트레이에서 AWQM 종료를 선택한 뒤 다시 실행하세요.");
                     return RunSetup(new string[0], false);
                 }
                 finally { if (acquired) gate.ReleaseMutex(); }
@@ -302,7 +413,12 @@ internal static class DownloadLauncher
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (args.Any(arg => String.Equals(arg, "/SILENT", StringComparison.OrdinalIgnoreCase)
+                             || String.Equals(arg, "/VERYSILENT", StringComparison.OrdinalIgnoreCase)
+                             || String.Equals(arg, "/SUPPRESSMSGBOXES", StringComparison.OrdinalIgnoreCase)))
+                Console.Error.WriteLine(ex.Message);
+            else
+                MessageBox.Show(ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
     }

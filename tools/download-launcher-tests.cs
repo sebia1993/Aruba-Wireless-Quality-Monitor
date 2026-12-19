@@ -100,6 +100,38 @@ internal static class LauncherPolicyTests
         Assert(machineMsg.Contains(brokenMachine.Directory) && machineMsg.Contains(brokenMachine.Reason), "Machine error missing details");
     }
 
+    private static void TestUpdateShutdown()
+    {
+        Assert(DownloadLauncher.IsDefaultUserSetup(new string[0], false), "Normal update skipped desktop exit");
+        Assert(DownloadLauncher.IsDefaultUserSetup(new[] { "/CURRENTUSER", "/VERYSILENT" }, false),
+               "Default current-user silent setup skipped desktop exit");
+        foreach (var option in new[] { "/allusers", "/DIR=other", "/LOADINF=settings", "/?", "/HELP" })
+            Assert(!DownloadLauncher.IsDefaultUserSetup(new[] { option }, false), "Unexpected exit for " + option);
+        Assert(!DownloadLauncher.IsDefaultUserSetup(new string[0], true), "Elevated setup must not close a desktop");
+
+        const string installed = @"C:\profile\Programs\AWQM\AWQM.exe";
+        int posts = 0, waits = 0;
+        Func<bool> post = () => { ++posts; return true; };
+        Func<int, bool> wait = ms => {
+            Assert(ms > 0 && ms <= 90000, "Desktop exit must be bounded");
+            ++waits;
+            return true;
+        };
+        DownloadLauncher.RequestDesktopExit(installed, installed.ToLowerInvariant(), true, post, wait);
+        Assert(posts == 1 && waits == 1, "Update must request exit once, then wait");
+        Action<Action> blocked = action => {
+            try { action(); }
+            catch (InvalidOperationException) { return; }
+            throw new Exception("Installer proceeded without a confirmed exit");
+        };
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, @"C:\other\AWQM.exe", true, post, wait));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, false, post, wait));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, () => false, wait));
+        Assert(posts == 1 && waits == 1, "Unexpected request or wait for the wrong process");
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => false));
+        Assert(posts == 2, "An unconfirmed exit must not be retried or forced");
+    }
+
     private static int Main()
     {
         Equal(0, DownloadLauncher.SelectExisting(V("0.48.0"), null, null));
@@ -119,6 +151,7 @@ internal static class LauncherPolicyTests
             throw new Exception("Incorrect Windows argument quoting");
         TestInspectDirectory();
         TestDecideAction();
+        TestUpdateShutdown();
         Console.WriteLine("Launcher policy tests passed.");
         return 0;
     }

@@ -129,6 +129,10 @@ try {
         $proof = $result.previous_rc_upgrade
         $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
+        if ($PreviousVersion -eq '1.0.50') {
+            $qualified = $qualified -and $proof.automatic_clean_exit -and $proof.history_preserved -and
+                $proof.previous_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.previous_pid -ne $proof.new_pid
+        }
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and
             $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings
