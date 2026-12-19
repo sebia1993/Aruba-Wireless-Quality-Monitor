@@ -592,6 +592,7 @@ class DeviceMonitor:
         role_policy=None,
         role_gate=None,
         mm_root=None,
+        mm_roster_sink=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
@@ -612,6 +613,7 @@ class DeviceMonitor:
         self.role_gate = role_gate
         self.registration_gate = None
         self._mm_root = mm_root
+        self._mm_roster_sink = mm_roster_sink
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
         self._continuous_requests = set()
@@ -2333,6 +2335,7 @@ class DeviceMonitor:
         now = time.monotonic()
         due = mm.due(now)
         lost = False
+        previous_roster = mm.area_roster
         if due is not None:
             reason = None
             if cpu is None or not 0 <= cpu < 70:
@@ -2362,6 +2365,13 @@ class DeviceMonitor:
         # A changed approval or closed capability cannot expose an in-flight reply.
         config = mm.configure(self._mm_root, session, time.time()) if due and not lost else config
         publish()
+        roster = mm.area_roster
+        if (config == "enabled" and roster is not None and roster is not previous_roster
+                and self._mm_roster_sink is not None and not stopped.is_set()):
+            try:
+                self._mm_roster_sink(profile, roster, stopped)
+            except (OSError, RuntimeError, SqliteError, ValueError) as exc:
+                record_suppressed_exception("device_monitor.management_area", exc)
         return lost
 
     def _collection_role(self, profile):

@@ -19,7 +19,7 @@ import sqlite3
 import sys
 import time
 
-from . import dpapi, display_settings, portable_wlc_backup, portable_wlc_groups
+from . import dpapi, display_settings, management_areas, portable_wlc_backup, portable_wlc_groups
 from .collector import (
     HostKeyUnapproved,
     PinnedSSH,
@@ -600,6 +600,78 @@ class Profiles:
     def set_display_groups(self, groups, revision):
         with self._lock, self._database() as db:
             display_settings.replace_groups(db, groups, revision)
+
+    def management_areas(self):
+        """Local read-only mapping; manual sites and RF cluster IDs stay separate."""
+        with self._lock, self._database() as db:
+            registered = dict(db.execute("""SELECT p.id,p.host FROM profiles p
+                LEFT JOIN device_roles d ON p.host=d.host WHERE COALESCE(d.role,'wlc')='wlc'"""))
+            return {slot: area for area, slots in management_areas.read_assignments(db, registered).items()
+                    for slot in slots}
+
+    def management_area_windows(self, area, slots, now):
+        """No historical reassignment from current mappings or recycled slots."""
+        with self._lock, self._database() as db:
+            registered = dict(db.execute("SELECT id,host FROM profiles"))
+            return management_areas.read_windows(db, area, slots, registered, now)
+
+    def record_management_roster(self, profile, capture, stopped, *, now=None):
+        """Record authenticated MM evidence from the approved collector only."""
+        now = time.time() if now is None else now
+        if stopped.is_set() or not capture["observed_at"] <= now < capture["valid_until"]:
+            return False
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            roles = {i: (host, role) for i, host, role in db.execute("""SELECT p.id,p.host,
+                COALESCE(d.role,'wlc') FROM profiles p LEFT JOIN device_roles d ON p.host=d.host""")}
+            if stopped.is_set() or roles.get(profile.id) != (profile.host, "mm"):
+                return False
+            registered = {i: host for i, (host, role) in roles.items() if role == "wlc"}
+            prior = management_areas.read_assignments(db, registered)
+            roster_cache = getattr(self, "_management_rosters", {})
+            roster_cache = {i: (host, data, flag, old_area)
+                            for i, (host, data, flag, old_area) in roster_cache.items()
+                            if roles.get(i) == (host, "mm") and not flag.is_set()
+                            and now < data["valid_until"]}
+            previous_capture = roster_cache.get(profile.id)
+            if previous_capture and previous_capture[1]["observed_at"] >= capture["observed_at"]:
+                return False
+            roster_cache[profile.id] = (profile.host, dict(capture), stopped, None)
+            by_source = {source: frozenset(i for i, host in registered.items()
+                                          if host in data["members"])
+                         for source, (_, data, _, _) in roster_cache.items()}
+            observations = [management_areas.Roster("mm", "ma-" + source, members)
+                            for source, members in by_source.items()]
+            resolved = management_areas.resolve(prior, observations, registered.keys())
+            if stopped.is_set():
+                return False
+            if resolved != prior:
+                management_areas.write_assignments(db, resolved, registered)
+            members = by_source[profile.id]
+            # A conflicting active receipt invalidates both historical continuity
+            # anchors without deleting any already established intervals.
+            for source, group in by_source.items():
+                if any(group & other and group != other for other in by_source.values()):
+                    host, data, flag, _ = roster_cache[source]
+                    roster_cache[source] = (host, data, flag, None)
+            conflict = any(members & peer and members != peer for peer in by_source.values())
+            area = next((key for key, slots in resolved.items() if slots == members), None)
+            if area and not conflict:
+                if previous_capture:
+                    _, old, previous_flag, previous_area = previous_capture
+                    marker = capture.get("continuity")
+                    if (marker is not None and marker is old.get("continuity")
+                            and previous_flag is stopped and previous_area == area
+                            and set(old["members"]) == set(capture["members"])):
+                        from math import ceil, floor
+                        management_areas.add_windows(db, area, members, registered,
+                                                     ceil(old["observed_at"]), floor(capture["observed_at"]))
+                roster_cache[profile.id] = (profile.host, dict(capture), stopped, area)
+            if stopped.is_set():
+                db.rollback()
+                return False
+            self._management_rosters = roster_cache
+            return True
 
     def wlc_sites(self):
         with self._lock, self._database() as db:

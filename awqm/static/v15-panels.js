@@ -278,6 +278,7 @@ window.AwqmV15Panels = (() => {
     qs.set("service_scope", scope.service_scope || "all");
     if (scope.cluster_group) qs.set("cluster_group", scope.cluster_group);
     if (scope.rf_group) qs.set("rf_group", scope.rf_group);
+    if (scope.management_area) qs.set("management_area", scope.management_area);
   }
 
   function membershipNotice(data) {

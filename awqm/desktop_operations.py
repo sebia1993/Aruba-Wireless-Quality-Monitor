@@ -346,6 +346,12 @@ class DesktopOperations:
                     sites = self.devices.profiles.wlc_sites()["group_names"]
                 except (RuntimeError, ValueError):
                     site_error = True  # Optional metadata cannot block the operational overview.
+            management = {}
+            if profiles_list and hasattr(self.devices.profiles, "management_areas"):
+                try:
+                    management = self.devices.profiles.management_areas()
+                except (OSError, RuntimeError, SqliteError, ValueError):
+                    management = {}  # Optional projection cannot interrupt monitoring.
             scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
         if profiles_list:
             ordered_ids = tuple(p.id for p in profiles_list)
@@ -430,6 +436,7 @@ class DesktopOperations:
                 "hostname_status": item.get("hostname_status"),
                 "display_group": groups.get(slot),
                 "group_name": sites.get(slot),
+                "management_area": management.get(slot) if device_role == "wlc" else None,
                 "group_name_error": site_error,
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
@@ -465,12 +472,18 @@ class DesktopOperations:
         if captures is not None and hasattr(captures, "source_sidecar"):
             def capture_lookup(owner, command, status, run_id):
                 return captures.source_sidecar(owner, command, source_status=status, source_run_id=run_id)
+        management_scope = getattr(view, "observation_scope", None)
+        if management_scope is not None and management_scope.management_area:
+            registered = tuple(slot for slot in registered if slot in management_scope.slots)
+            status = [row for row in status if row["id"] in management_scope.slots]
         result = summarize(
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
             capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref,
         )
+        if management_scope is not None and management_scope.management_area and filters.get("controller"):
+            result.pop("management_area_summaries", None)  # A member is not an area total.
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
@@ -675,10 +688,18 @@ class DesktopOperations:
                 except Exception:
                     group_error = True
             roles = self.devices.profiles.device_roles() if profiles_list and hasattr(self.devices.profiles, "device_roles") else {}
+            management = {}
+            if profiles_list and hasattr(self.devices.profiles, "management_areas"):
+                try:
+                    management = self.devices.profiles.management_areas()
+                except (OSError, RuntimeError, SqliteError, ValueError):
+                    management = {}
         registered = tuple(p.id for p in profiles_list) if profiles_list else slots
         return {
             "device_roles": {p.id: roles.get(p.host, "wlc") for p in profiles_list},
             "display_groups": groups,
+            "management_areas": management,
+            "management_area_windows": getattr(self.devices.profiles, "management_area_windows", None),
             "display_group_error": group_error,
             "registered_controllers": registered or None,
         }

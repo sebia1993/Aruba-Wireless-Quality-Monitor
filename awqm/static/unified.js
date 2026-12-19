@@ -1475,6 +1475,17 @@ window.AwqmUnified = (() => {
     if (topo.unknown_member_observations > 0) box.append(node("p","미등록 Peer 관측 " + measure(topo.unknown_member_observations) + "건 · 자동 등록 안 함","warn"));
     if (Array.from(index.rows.values()).some(r=>r.group_name_error))
       box.append(node("p","지점·건물 표시 설정을 읽지 못했습니다. 기존 WLC 구성을 표시합니다.","warn"));
+    if (Array.isArray(data.management_area_summaries) && data.management_area_summaries.length) {
+      const details = node("details", null, "wlc-management-areas");
+      details.append(node("summary", "MM 관리 영역별 현황"));
+      details.append(node("p", "마지막 확인 소속 기준입니다. 지점·건물이나 LC 클러스터와는 별개입니다.", "obs-note"));
+      for (const area of data.management_area_summaries) {
+        const ap = area.ap == null ? "미측정" : measure(area.ap) + "대";
+        const clients = area.clients == null ? "미측정" : measure(area.clients) + "대";
+        details.append(node("p", area.name + " · WLC " + measure(area.wlc) + "대 · AP " + ap + " · 단말 " + clients));
+      }
+      box.append(details);
+    }
     const sites = new Map(), collapsed = loadOptions?.collapsedGroups;
     const siteTotals = new Map((data.wlc_site_summaries || []).map(t=>[t.name,t]));
     function siteGrid(label) {
@@ -1749,6 +1760,11 @@ window.AwqmUnified = (() => {
       const roleBadge = node("span", role, "wlc-role");
       roleBadge.dataset.roleBadge = roleBadgeTone(role, isMm);
       metaLine.append(roleBadge, mark);
+      if (!isMm && row.management_area) {
+        const managed = node("span", "MM 관리 영역: " + row.management_area, "card-scope-badge");
+        managed.title = "마지막으로 확인한 관리 소속입니다. 지점·건물이나 LC 클러스터와는 별개입니다.";
+        metaLine.append(managed);
+      }
       if (isMm) {
         const groupName = String(row.display_group?.name || "").trim();
         const siteName = String(row.group_name || "").trim();
