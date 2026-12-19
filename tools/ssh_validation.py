@@ -74,7 +74,12 @@ def server(key):
         except Exception as exc:
             state["error"]=type(exc).__name__
         finally:
-            if channel is not None:channel.close()
+            if channel is not None:
+                try:
+                    channel.close()
+                except EOFError:
+                    # The loopback client may have already closed its transport.
+                    pass
             if transport is not None:transport.close()
             if conn is not None:conn.close()
     thread=threading.Thread(target=run,name="awqm-ssh-fixture",daemon=True);thread.start()

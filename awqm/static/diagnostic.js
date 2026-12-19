@@ -11777,15 +11777,7 @@ function showCollectorHealth(){
   if(!panel)return;
   const value=!expired&&desktopHost&&view==="overview"?overviewData?.collector_health:null;
   panel.hidden=!value;
-  const storageWarning=$("operator-history-storage-warning");
-  const historyStorage=value?.history_storage;
-  if(storageWarning){
-    const storageText=historyStorage?.suspended===true ? "이력 저장 일시 중단 · "+
-      (historyStorage.reason==="disk_low"?"디스크 여유 공간 부족":"저장소 쓰기·접근 확인 필요")+
-      " · 마지막 관측은 현재 상태나 장비 장애를 뜻하지 않습니다." : "";
-    if(storageWarning.textContent!==storageText)storageWarning.textContent=storageText;
-    storageWarning.hidden=!storageText;
-  }
+  if (desktopHost) window.awqmRenderStorageWarning?.(value?.history_storage);
   const restart=$("operator-restart-gap");
   const gap=value?.restart_gap;
   const duration=gap?.seconds;

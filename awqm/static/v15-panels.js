@@ -994,12 +994,14 @@ window.AwqmV15Panels = (() => {
       }
       if (hc?.has_password || hc?.tray_paused) {
         startBtn.disabled = true;
+        startBtn.textContent = "점검 준비 중…";
         try {
           const result = await sendHeaderAction(hc, { action: "header_start" });
           opts.onNotify?.(startFeedback(result));
         } catch (err) {
-          opts.onNotify?.(err?.message || "점검 시작에 실패했습니다.");
+          if (!err?.startReported) opts.onNotify?.(err?.message || "점검 시작에 실패했습니다.");
         } finally {
+          startBtn.textContent = "▶ 점검 시작";
           startBtn.disabled = false;
         }
       } else {
@@ -1065,7 +1067,7 @@ window.AwqmV15Panels = (() => {
       } catch (err) {
         pwInput.value = "";
         status.textContent = err?.message || "점검을 시작하지 못했습니다.";
-        opts.onNotify?.(status.textContent);
+        if (!err?.startReported) opts.onNotify?.(status.textContent);
         submit.disabled = false;
       }
     });

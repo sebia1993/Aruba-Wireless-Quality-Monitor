@@ -1,8 +1,11 @@
 """T-01 / T-05. Exercise both Desktop entry points without a device connection."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from playwright.sync_api import expect
+
+from awqm.local_diagnostics import DesktopStorageUnavailable
 
 
 def _scroll_check(page):
@@ -69,8 +72,129 @@ def _verify_startup_handoff(browser, server):
             page.close()
 
 
+def _verify_start_failure(browser, server):
+    """A start error survives successful status refreshes without retrying the action."""
+    with TemporaryDirectory() as tmp, server(Path(tmp)) as (base, token, devices):
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        warning = page.locator("#operator-history-storage-warning")
+        start = page.locator("#header-collection-action")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(error.name))
+        locked = "진단 데이터베이스가 잠겨 있습니다. 잠시 후 다시 시도하세요."
+        storage = {"suspended": False, "reason": None}
+        try:
+            devices._history_storage = lambda: dict(storage)
+            page.goto(base + "#settings=" + token)
+            expect(start).to_contain_text("점검 시작")
+            with patch.object(devices.monitor, "start", side_effect=DesktopStorageUnavailable(
+                    "storage_locked", locked)) as attempts:
+                held = []
+                def delay_start(route):
+                    if route.request.post_data_json.get("action") == "header_start":
+                        held.append(route)
+                    else:
+                        route.continue_()
+                page.route("**/api/desktop/devices", delay_start)
+                with page.expect_request(lambda r: r.url.endswith("/api/desktop/devices")
+                                         and r.post_data_json.get("action") == "header_start"):
+                    start.click()
+                try:
+                    expect(start).to_be_disabled()
+                    expect(start).to_contain_text("점검 준비 중", timeout=1500)
+                finally:
+                    for route in held:
+                        route.continue_()
+                    page.unroute("**/api/desktop/devices", delay_start)
+                expect(warning).to_contain_text("storage_locked")
+                expect(warning).to_contain_text(locked)
+                expect(start).to_be_enabled()
+                expect(page.locator("#notice")).not_to_contain_text("storage_locked")
+                page.evaluate("awqmRefreshDevices()")
+                page.evaluate("awqmRefreshOverview()")
+                expect(warning).to_be_visible()
+                expect(warning).to_contain_text("storage_locked")
+                assert attempts.call_count == 1
+
+                # A different cause from the latest read must supersede stale text.
+                storage.update(suspended=True, reason="write_unavailable", failure={
+                    "reason": "database_integrity_failed",
+                    "error": "진단 DB 무결성 검사에 실패했습니다. 기존 DB를 보존하세요."})
+                page.evaluate("awqmRefreshDevices()")
+                expect(warning).to_contain_text("database_integrity_failed")
+                expect(warning).not_to_contain_text("storage_locked")
+                page.reload()
+                expect(warning).to_contain_text("기존 DB를 보존")
+                page.locator("#nav [data-view=observations]").click()
+                expect(page.locator("#observation-storage-warning")).to_contain_text("database_integrity_failed")
+                expect(page.locator("#observation-storage-warning")).to_be_in_viewport()
+                storage.clear()
+                storage.update(suspended=False, reason=None)
+                page.evaluate("awqmRefreshDevices()")
+                expect(page.locator("#observation-storage-warning")).to_be_hidden()
+
+                storage["warning"] = {"reason": "maintenance_state_invalid",
+                                      "error": "자동 정리를 보류했습니다. 점검은 계속됩니다."}
+                page.locator("#nav [data-view=settings]").click()
+                page.evaluate("awqmRefreshDevices()")
+                expect(warning).to_contain_text("maintenance_state_invalid")
+                expect(warning).not_to_contain_text("이력 저장 일시 중단")
+                storage["warning"] = {"reason": "maintenance_state_unwritable",
+                                      "error": "쓰기 권한과 여유 공간을 확인하세요."}
+                page.evaluate("awqmRefreshDevices()")
+                expect(warning).to_contain_text("maintenance_state_unwritable")
+                expect(warning).not_to_contain_text("이력 저장 일시 중단")
+                page.locator("#start").click()
+                expect(warning).to_contain_text("storage_locked")
+                expect(page.locator("#start")).to_be_enabled()
+                page.locator("#password").fill("fixture-only-password")
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.locator("#start").click()
+                expect(page.locator("#password")).to_have_value("")
+                expect(warning).to_contain_text("storage_locked")
+                assert attempts.call_count == 3
+
+                storage.pop("warning")
+                devices.profiles.forget_session()
+                page.reload()
+                expect(start).to_contain_text("점검 시작")
+                start.click()
+                page.locator("#header-session-password").fill("fixture-only-password")
+                page.locator("#header-session-password-popover button[type=submit]").click()
+                expect(warning).to_contain_text("storage_locked")
+                expect(warning).not_to_contain_text("fixture-only-password")
+                expect(page.locator("#header-session-password-popover")).to_be_hidden()
+                assert attempts.call_count == 4
+                assert not devices.monitor.requests
+            start.click()
+            expect(start).to_contain_text("점검 중지")
+            expect(warning).to_be_hidden()
+            assert devices.monitor.requests == [("WLC-1", False)]
+
+            def fail_read(route):
+                if route.request.post_data_json.get("action") == "read":
+                    route.fulfill(status=503, json={"reason": "profile_db_unavailable", "error": "PRIVATE_DETAILS"})
+                else:
+                    route.continue_()
+
+            page.route("**/api/desktop/devices", fail_read)
+            page.evaluate("awqmRefreshDevices()")
+            expect(warning).to_contain_text("장비 상태 조회 실패")
+            expect(warning).to_contain_text("profile_db_unavailable")
+            expect(page.locator("body")).not_to_contain_text("PRIVATE_DETAILS")
+            page.unroute("**/api/desktop/devices", fail_read)
+            page.evaluate("awqmRefreshDevices()")
+            expect(warning).to_be_hidden()
+            expect(start).to_contain_text("점검 중지")
+            assert not errors, errors
+        finally:
+            page.close()
+
+
 def verify(browser, server):
     _verify_startup_handoff(browser, server)
+    _verify_start_failure(browser, server)
     profile = dict(action="configure", username="fixture", password="fixture-only-password",
                    remember=False, hosts=[f"192.0.2.{n}" for n in range(1, 8)])
     with TemporaryDirectory() as tmp, server(Path(tmp)) as (base, token, devices):

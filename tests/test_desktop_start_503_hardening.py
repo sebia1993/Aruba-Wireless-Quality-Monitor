@@ -1,5 +1,5 @@
 """Regression tests for Desktop collection start/stop audit resilience and safe 503 classification."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 from concurrent.futures import Future
 import http.client
 import json
@@ -57,7 +57,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
                 thread.join(timeout=3)
 
     def test_header_start_and_lifecycle_actions_succeed_when_audit_db_fails(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup:
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
@@ -68,7 +68,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             done.set_result("success")
             monitor.start.return_value = done
             web = DeviceWeb(profiles, monitor)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             # Corrupt logs/web-audit.db to force sqlite3.DatabaseError on DesktopOperations.record()
             (root / "logs").mkdir(parents=True, exist_ok=True)
@@ -111,7 +111,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             self.assertIn("device_web.desktop_audit", locations)
 
     def test_healthy_audit_records_header_start_but_skips_noop(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup:
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
@@ -119,7 +119,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             monitor.state.return_value = {"running": True}
             monitor.ownership_state.return_value = "active"
             web = DeviceWeb(profiles, monitor)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             # No-op already_running must not write desktop_collection_started
             res_noop = web.dispatch({"action": "header_start"})
@@ -141,14 +141,14 @@ class DesktopStart503HardeningTests(unittest.TestCase):
         healthy_disk = lambda _: SimpleNamespace(total=500 * 10**9, used=100 * 10**9, free=400 * 10**9)
 
         # 1. Corrupt core.db -> database_integrity_failed
-        with TemporaryDirectory() as tmp, patch("shutil.disk_usage", side_effect=healthy_disk):
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup, patch("shutil.disk_usage", side_effect=healthy_disk):
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
             (root / "data").mkdir(parents=True, exist_ok=True)
             (root / "data" / "core.db").write_bytes(b"not-a-sqlite-db")
             web = DeviceWeb(profiles)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             def check(port, token):
                 status, body = _post_devices(port, token, {"action": "header_start"})
@@ -157,12 +157,14 @@ class DesktopStart503HardeningTests(unittest.TestCase):
                 self.assertNotIn(str(root), json.dumps(body))
                 s2, snap = _post_devices(port, token, {"action": "read", "id": None, "table": "장비", "page": 0})
                 self.assertEqual(s2, 200)
-                self.assertEqual(snap["history_storage"], {"suspended": True, "reason": "write_unavailable"})
+                self.assertEqual(snap["history_storage"], {
+                    "suspended": True, "reason": "write_unavailable", "failure": body,
+                })
 
             self._run_server(web, check)
 
         # 2. Future user_version -> future_database_schema
-        with TemporaryDirectory() as tmp, patch("shutil.disk_usage", side_effect=healthy_disk):
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup, patch("shutil.disk_usage", side_effect=healthy_disk):
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
@@ -171,7 +173,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
                 c.execute("PRAGMA user_version=99")
                 c.commit()
             web = DeviceWeb(profiles)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             def check(port, token):
                 status, body = _post_devices(port, token, {"action": "header_start"})
@@ -183,7 +185,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             self._run_server(web, check)
 
         # 3. Symlink inside data/ -> storage_path_rejected
-        with TemporaryDirectory() as tmp, patch("shutil.disk_usage", side_effect=healthy_disk):
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup, patch("shutil.disk_usage", side_effect=healthy_disk):
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
@@ -193,7 +195,7 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             except OSError:
                 self.skipTest("symlink creation not permitted in this environment")
             web = DeviceWeb(profiles)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             def check(port, token):
                 status, body = _post_devices(port, token, {"action": "header_start"})
@@ -205,13 +207,13 @@ class DesktopStart503HardeningTests(unittest.TestCase):
 
         # 4. Critical disk space -> disk_protection
         low_disk = lambda _: SimpleNamespace(total=100 * 10**9, used=98 * 10**9, free=2 * 10**9)
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup:
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
             web = DeviceWeb(profiles)
             web.operations.diagnostics._usage = low_disk
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             def check(port, token):
                 status, body = _post_devices(port, token, {"action": "header_start"})
@@ -225,12 +227,12 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             self._run_server(web, check)
 
         # 5. DPAPI failure on start_with_session_password(remember=True) -> dpapi_unavailable
-        with TemporaryDirectory() as tmp, patch("shutil.disk_usage", side_effect=healthy_disk):
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup, patch("shutil.disk_usage", side_effect=healthy_disk):
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
             web = DeviceWeb(profiles)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             with patch("awqm.device_profiles.dpapi.protect", side_effect=DPAPIError("SECRET_NATIVE_DETAIL")):
                 def check(port, token):
@@ -246,12 +248,12 @@ class DesktopStart503HardeningTests(unittest.TestCase):
                 self._run_server(web, check)
 
         # 6. SQLite lock during open_writer -> storage_locked while keeping storage_error == OperationalError
-        with TemporaryDirectory() as tmp, patch("shutil.disk_usage", side_effect=healthy_disk):
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup, patch("shutil.disk_usage", side_effect=healthy_disk):
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
             web = DeviceWeb(profiles)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             with patch(
                 "awqm.local_diagnostics.build_diagnostic_runtime",
@@ -267,12 +269,12 @@ class DesktopStart503HardeningTests(unittest.TestCase):
                 self._run_server(web, check)
 
         # 7. Profile DB failure -> profile_db_unavailable
-        with TemporaryDirectory() as tmp, patch("shutil.disk_usage", side_effect=healthy_disk):
+        with TemporaryDirectory() as tmp, ExitStack() as cleanup, patch("shutil.disk_usage", side_effect=healthy_disk):
             root = Path(tmp)
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
             web = DeviceWeb(profiles)
-            self.addCleanup(web.close)
+            cleanup.callback(web.close)
 
             with patch("awqm.device_profiles.sqlite3.connect", side_effect=sqlite3.OperationalError("PRIVATE_DB_PATH")):
                 def check(port, token):

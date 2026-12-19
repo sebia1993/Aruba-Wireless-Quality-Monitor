@@ -357,11 +357,22 @@ class DiagnosticRuntime:
     v15_services: "V15Services"
 
 
+class ClusterAliasError(ValueError):
+    """Optional alias configuration is present but cannot be applied."""
+
+
 def load_cluster_aliases(cfg):
     """Load optional non-secret WLC cluster self-IP aliases (fail-closed on malformed config)."""
     p = safe_path(cfg.root, "config/cluster-aliases.json")
     if not p.exists():
         return {}
+    try:
+        return _read_cluster_aliases(cfg, p)
+    except (ValueError, RecursionError) as exc:
+        raise ClusterAliasError("invalid cluster alias configuration") from exc
+
+
+def _read_cluster_aliases(cfg, p):
     if p.stat().st_size > 16384:
         raise ValueError("cluster alias configuration too large")
     data = json.loads(p.read_text(encoding="utf-8"))
@@ -410,7 +421,7 @@ def _service_proof_provider(cfg):
 
 
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
-                             rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None):
+                             rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
     if core_only is None:
         core_only=core_only_enabled(cfg.root)
@@ -539,7 +550,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
         audit_path=audit_path,archive_days=archive_days,
         retire_cl02=bool(retention_enabled and cl02_retention_enabled), core_only=True,
-        raw_history_choice=RawHistoryChoice(cfg.root)))
+        raw_history_choice=RawHistoryChoice(cfg.root), desktop=desktop))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
                              manual_enabled, retention_enabled, archive_days, v15_services)

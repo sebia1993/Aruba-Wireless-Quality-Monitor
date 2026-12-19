@@ -1473,8 +1473,8 @@ class DeviceWeb:
                 username, _, _ = self.profiles.shared_credentials()
                 if not username:
                     raise ValueError("공통 조회 계정명이 등록되어 있지 않습니다.")
-                hosts = [p.host for p in saved.values()]
-                self.profiles.configure_shared(username, pw, remember, hosts)
+                if remember or not self.profiles.bind_session_password(username, pw, saved):
+                    self.profiles.configure_shared(username, pw, remember, [p.host for p in saved.values()])
                 self._paused_targets = ()
                 result = self._begin_sequence("start_all", None)
                 recorded = self._record_desktop_audit("desktop_collection_started", "session_password")

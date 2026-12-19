@@ -38,8 +38,11 @@ from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
 from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path, core_only_enabled
-from .service_runtime import DashboardPublication, build_diagnostic_runtime
-from .storage import DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection, Store, disk_level_with_recovery, require_supported_schema
+from .service_runtime import ClusterAliasError, DashboardPublication, build_diagnostic_runtime
+from .storage import (
+    DatabaseCheckTimeout, DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection,
+    PendingRecoveryError, Store, disk_level_with_recovery, require_supported_schema,
+)
 from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
 RADIO = "show ap radio-summary"
@@ -56,10 +59,43 @@ class DesktopStorageUnavailable(RuntimeError):
         self.reason = reason
 
 
+def _storage_busy(exc):
+    # Windows sharing violations are transient. Never retry access denied,
+    # an invalid path, an integrity failure or a rejected schema.
+    if isinstance(exc, OSError):
+        return getattr(exc, "winerror", None) in (32, 33)
+    if not isinstance(exc, sqlite3.Error):
+        return False
+    code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+    if code:
+        return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return str(exc).lower().startswith(("database is locked", "database table is locked", "database is busy"))
+
+
 def _classify_open_writer_error(exc):
     """Map internal storage startup exceptions to fixed categorical codes without leaking paths."""
     if isinstance(exc, (FutureDatabaseSchema, DatabaseIntegrityFailure)):
         return exc.code, str(exc)
+    if isinstance(exc, ClusterAliasError):
+        return (
+            "storage_cluster_aliases_invalid",
+            "클러스터 별칭 설정을 적용할 수 없습니다. cluster-aliases.json의 장비 목록과 주소가 현재 등록 정보와 일치하는지 확인하세요.",
+        )
+    if isinstance(exc, DatabaseCheckTimeout):
+        return (
+            "storage_check_timeout",
+            "기존 이력 DB 무결성 검사 시간이 초과되었습니다. 손상 여부는 확인되지 않았습니다. 디스크 작업이 끝난 후 다시 시도하세요.",
+        )
+    if isinstance(exc, PendingRecoveryError):
+        return (
+            "storage_recovery_conflict",
+            "이전 수집에서 저장 대기 중인 관측을 복구하지 못했습니다. 이력 파일을 삭제하지 말고 원본을 보존한 뒤 복구를 요청하세요.",
+        )
+    if _storage_busy(exc):
+        return (
+            "storage_locked",
+            "진단 DB가 잠겨 있습니다. 다른 작업이 끝난 뒤 점검을 다시 시작하세요. 계속되면 트레이에서 AWQM을 종료한 뒤 다시 여세요.",
+        )
     if isinstance(exc, DPAPIError):
         return (
             "dpapi_unavailable",
@@ -73,10 +109,15 @@ def _classify_open_writer_error(exc):
     if isinstance(exc, sqlite3.Error):
         code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
         detail = str(exc).lower()
-        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or "locked" in detail or "busy" in detail:
+        if code == sqlite3.SQLITE_IOERR:
             return (
-                "storage_locked",
-                "진단 데이터베이스가 다른 작업에 의해 잠겨 있습니다. 잠시 후 다시 시도하거나 AWQM을 재시작하세요.",
+                "storage_io_error",
+                "이력 DB를 읽거나 쓰는 중 입출력 오류가 발생했습니다. 저장 장치 상태를 확인하고 기존 파일을 보존하세요.",
+            )
+        if code == sqlite3.SQLITE_CANTOPEN:
+            return (
+                "storage_open_failed",
+                "이력 DB 파일을 열 수 없습니다. 데이터 폴더와 파일에 현재 Windows 계정으로 접근할 수 있는지 확인하세요.",
             )
         if code == sqlite3.SQLITE_READONLY or "readonly" in detail:
             return (
@@ -99,7 +140,7 @@ def _classify_open_writer_error(exc):
         )
     if isinstance(exc, ValueError):
         detail = str(exc).lower()
-        if any(token in detail for token in ("reparse", "unsafe", "escapes", "fixed local", "unc", "separate from service")):
+        if any(token in detail for token in ("reparse", "unsafe", "escapes", "fixed local", "local fixed", "unc paths", "separate from service")):
             return (
                 "storage_path_rejected",
                 "진단 저장소 경로 검사에 실패했습니다. 데이터 폴더에 바로가기·심볼릭 링크·정션 또는 허용되지 않는 파일이 있는지 확인하세요.",
@@ -142,6 +183,10 @@ def _safe_user_root(root):
 
 
 class _LocalStore(Store):
+    # A returning desktop may have years of RF rows in core.db. Keep the
+    # read-only check mandatory, but give slower Windows disks time to scan.
+    _integrity_timeout = 30.0
+
     def _save_observations(self, rows, max_items):
         active = getattr(self, "_active_round_stage", None)
         sink = self._round_payload_sink if active and active[2] == threading.get_ident() else None
@@ -401,6 +446,7 @@ class LocalDiagnostics:
         self._view.hang_storage_problem = lambda: bool(getattr(getattr(self._runtime, "engine", None), "hang_errors", ()))
         self._publication = DashboardPublication(self._view)
         self._error = None
+        self._storage_failure = None
         self._level = "unknown"
         self._last_status = {}
         self._health = HealthSampler("desktop")
@@ -416,10 +462,8 @@ class LocalDiagnostics:
         self.focus_enabled = lambda: False
         try:
             self._restore_view()
-        except (FutureDatabaseSchema, DatabaseIntegrityFailure) as exc:
-            self._fail(exc.code)
         except (ValueError, OSError, sqlite3.Error) as exc:
-            self._fail(type(exc).__name__)
+            self._fail(getattr(exc, "code", type(exc).__name__), failure=_classify_open_writer_error(exc))
 
     def _restore_view(self):
         self._view.incidents = Incidents(self._reader, initialize=False) if self._reader.has_ledger() else None
@@ -479,10 +523,22 @@ class LocalDiagnostics:
 
     def history_storage(self):
         """Public, path-free storage state for read-only operator surfaces."""
-        error = self._error
-        return {"suspended": error is not None,
-                "reason": ("disk_low" if error == "disk_protection" else
-                           "write_unavailable" if error is not None else None)}
+        # DeviceWeb reads this while holding its own lock. Never wait on
+        # writer setup or on a publication that may need the monitor lock.
+        error, failure, runtime = self._error, self._storage_failure, self._runtime
+        disk_low = error == "disk_protection" or (failure and failure[0] == "disk_protection")
+        state = {"suspended": error is not None,
+                 "reason": "disk_low" if disk_low else "write_unavailable" if error is not None else None}
+        if error and failure:
+            state["failure"] = {"reason": failure[0], "error": failure[1]}
+        elif not error and runtime:
+            hold = runtime.maintenance.maintenance.hold_reason
+            if hold:
+                message = ("이력 관리 상태 파일(maintenance.json)을 저장할 수 없습니다. 쓰기 권한과 여유 공간을 확인하세요."
+                           if hold == "maintenance_state_unwritable" else
+                           "이력 관리 상태 파일(maintenance.json)의 형식이 잘못됐습니다. 원본을 보존한 채 파일 형식을 확인하세요.")
+                state["warning"] = {"reason": hold, "error": message + " 자동 정리와 백업을 보류하고 점검은 계속합니다."}
+        return state
 
     def collector_health(self):
         """Small cached DTO for the local status bar, without paths/DB reads."""
@@ -502,7 +558,9 @@ class LocalDiagnostics:
         # Atomic reference read; do not block the Windows UI on storage locks.
         return self._error == "disk_protection"
 
-    def _fail(self, reason):
+    def _fail(self, reason, *, failure=None):
+        if failure is not None or reason != self._error:
+            self._storage_failure = failure
         self._error = reason
         self._desktop_inventory.clear()
         self._desktop_current_radio.clear()
@@ -518,11 +576,13 @@ class LocalDiagnostics:
             self._fail("disk_protection")
             raise ObservationDiskProtection("진단 저장 공간 부족 · 수집 중지")
         if self._error == "disk_protection":
-            self._error = None
+            self._error = self._storage_failure = None
 
     def check_ready(self):
         with self._lock:
             if self._runtime is None or self._error not in (None, "disk_protection"):
+                if self._storage_failure:
+                    raise DesktopStorageUnavailable(*self._storage_failure)
                 raise DesktopStorageUnavailable("storage_open_failed", "진단 저장소 확인 필요")
             try:
                 self._check_disk()
@@ -530,6 +590,30 @@ class LocalDiagnostics:
                 self._fail(type(exc).__name__)
                 record_suppressed_exception("local_diagnostics.check_ready", exc)
                 raise DesktopStorageUnavailable("storage_io_error", "진단 저장소 접근 실패") from None
+
+    def _build_runtime(self, cfg, setup, proof):
+        # Keep the collection lease while retrying only the storage setup.
+        # The failed stack drains before the retry. No password is rewritten
+        # and no SSH worker exists yet.
+        for attempt in range(2):
+            try:
+                with ExitStack() as resources:
+                    runtime = build_diagnostic_runtime(
+                        cfg, resources, _no_connection, self._stop, store_factory=_LocalStore,
+                        rf_proof_provider=proof, core_only=self.core_only, desktop=True,
+                    )
+                    setup.enter_context(resources.pop_all())
+                    return runtime
+            except (sqlite3.Error, OSError) as exc:
+                if attempt or not _storage_busy(exc) or self._stop.wait(0.25):
+                    raise
+            self._check_disk()
+            self._validate_data_paths()
+
+    def _validate_data_paths(self):
+        if self.root.exists():
+            for entry in self.root.iterdir():
+                safe_path(self.root, entry.name)
 
     def open_writer(self, profile):
         """DeviceMonitor calls this only after entering its machine-wide collection lease."""
@@ -556,7 +640,7 @@ class LocalDiagnostics:
                 if self._resources:
                     self._resources.close()
                     self._resources = self._runtime = None
-                self._error = None
+                self._error = self._storage_failure = None
                 self._targets = wanted
                 self._manual = None
                 root = self.root.parent
@@ -566,12 +650,9 @@ class LocalDiagnostics:
                 if self._stop is None:
                     self._stop = threading.Event()
                 # Reject existing reparse points in every database and local maintenance state file.
-                if self.root.exists():
-                    for entry in self.root.iterdir():
-                        safe_path(self.root, entry.name)
-                    # DeviceMonitor owns the collection lease here. Never
-                    # scan user-chosen report destinations or settings roots.
-                    cleanup_stale_temp_files((self.root,))
+                self._validate_data_paths()
+                # Only scan the owned data directory under the collection lease.
+                cleanup_stale_temp_files((self.root,))
                 def _desktop_proof(slot, ip):
                     owner = getattr(self._profiles, "__self__", None)
                     if owner is not None and hasattr(owner, "host_key_fingerprints"):
@@ -583,8 +664,7 @@ class LocalDiagnostics:
                             return item.fingerprint
                     return ""
                 with ExitStack() as setup:
-                    runtime = build_diagnostic_runtime(cfg,setup,_no_connection,self._stop,store_factory=_LocalStore,
-                                                       rf_proof_provider=_desktop_proof,core_only=self.core_only)
+                    runtime = self._build_runtime(cfg, setup, _desktop_proof)
                     runtime.engine.stability_runtime.publish = getattr(self, "stability_publish", None)
                     for worker in runtime.engine.workers.values():
                         # DeviceMonitor owns the base polls and the per-WLC memory opt-out.
@@ -596,8 +676,6 @@ class LocalDiagnostics:
                     h = runtime.history
                     self._view.association_history = AssociationHistory(self._reader,h.site,h.key,h.approvals,initialize=False) if h else None
                     self._publication = DashboardPublication(self._view)
-                    self._runtime = runtime
-                    self._config = cfg
                     if starting:
                         self._restart_gap = None
                         try:
@@ -613,6 +691,8 @@ class LocalDiagnostics:
                             cfg, policy, runtime.engine, self._view, self._profiles, _desktop_proof,
                             lambda: self._runtime is runtime and not self._error and self.focus_enabled())
                     self._resources = setup.pop_all()
+                    self._runtime = runtime
+                    self._config = cfg
                 if self._heartbeat is None:
                     self._heartbeat = threading.Thread(target=self._refresh, args=(self._stop,), daemon=True,
                                                        name="AWQM-diagnostic-publication")
@@ -620,15 +700,12 @@ class LocalDiagnostics:
             except ObservationDiskProtection as exc:
                 record_suppressed_exception("local_diagnostics.open_writer", exc)
                 raise
-            except (FutureDatabaseSchema, DatabaseIntegrityFailure) as exc:
-                self._fail(exc.code)
-                record_suppressed_exception("local_diagnostics.open_writer", exc)
-                raise DesktopStorageUnavailable(exc.code, str(exc)) from None
             except Exception as exc:
-                self._fail(self._error or type(exc).__name__)
+                failure = _classify_open_writer_error(exc)
+                code = exc.code if isinstance(exc, (FutureDatabaseSchema, DatabaseIntegrityFailure)) else type(exc).__name__
+                self._fail(code, failure=failure)
                 record_suppressed_exception("local_diagnostics.open_writer", exc)
-                reason, message = _classify_open_writer_error(exc)
-                raise DesktopStorageUnavailable(reason, message) from exc
+                raise DesktopStorageUnavailable(*failure) from exc
 
     def _refresh(self, stop):
         while not stop.wait(5):

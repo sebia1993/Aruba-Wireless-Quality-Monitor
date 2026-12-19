@@ -107,13 +107,25 @@ class DatabaseIntegrityFailure(ValueError):
         super().__init__("진단 DB 무결성 검사에 실패했습니다. 기존 DB를 보존하고 복구 절차를 확인하세요.")
 
 
-def _quick_check(connection):
+class DatabaseCheckTimeout(sqlite3.OperationalError):
+    """The read-only scan was inconclusive. Do not start or repair the DB."""
+
+
+class PendingRecoveryError(ValueError):
+    """An existing staged observation could not be safely replayed."""
+
+
+def _quick_check(connection, timeout=5.0):
     # Bound work even if the core DB is unexpectedly large. An interrupted
     # check is inconclusive, not corruption; SQLite preserves its error code.
-    deadline = monotonic() + 5.0
+    deadline = monotonic() + timeout
     connection.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
     try:
         return connection.execute("PRAGMA quick_check(1)").fetchall()
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT and monotonic() >= deadline:
+            raise DatabaseCheckTimeout("core database quick check timed out") from exc
+        raise
     finally:
         connection.set_progress_handler(None, 0)
 
@@ -139,6 +151,8 @@ def _check_cancelled(cancel):
 
 
 class Store:
+    _integrity_timeout = 5.0
+
     def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False):
         if mode!="diagnostic":
             raise ValueError("unsupported storage mode")
@@ -156,7 +170,10 @@ class Store:
         self._writer_leases = WeakValueDictionary()
         self._pool_order = []
         self._wal_initialized = set()
-        self._persistent_pool = bool(pooled)
+        # Keep startup handles scoped until the constructor completes. An
+        # interrupted startup must not leave a reader in a failed store's
+        # pool while the owner retries or another process opens the file.
+        self._persistent_pool = False
         self._scope_depth = 0
         self.mode=mode
         self.pending_limit=pending_limit
@@ -175,7 +192,7 @@ class Store:
         else:
             try:
                 with self._read_db(core) as existing_core:
-                    if _quick_check(existing_core) != [("ok",)]:
+                    if _quick_check(existing_core, timeout=self._integrity_timeout) != [("ok",)]:
                         raise DatabaseIntegrityFailure()
             except sqlite3.DatabaseError as exc:
                 code = getattr(exc, "sqlite_errorcode", 0)
@@ -204,6 +221,7 @@ class Store:
                 c.execute(f"PRAGMA user_version={APP_SCHEMA_VERSION}")
             if recover:
                 self.recover()
+            self._persistent_pool = bool(pooled)
 
     @property
     def stability(self):
@@ -647,9 +665,12 @@ class Store:
                 by_day={}
                 samples=[]
                 for rid,t,p,day in items:
-                    row=Radio(**json.loads(p))
+                    try:
+                        row=Radio(**json.loads(p))
+                    except (TypeError, ValueError, RecursionError) as exc:
+                        raise PendingRecoveryError("invalid staged observation") from exc
                     if row.source!="aos8-cli-unvalidated":
-                        raise ValueError("invalid staged Radio provenance")
+                        raise PendingRecoveryError("invalid staged Radio provenance")
                     samples.append(row)
                     by_day.setdefault(day,[]).append((rid,t,p))
                 for day,rows in by_day.items():
@@ -660,7 +681,7 @@ class Store:
                             actual=c.execute("SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at=?",(rid,t)).fetchone()[0]
                             if not self._same(actual,p):
                                 # Fail closed; staged work is retained for explicit recovery.
-                                raise ValueError("conflicting staged sample")
+                                raise PendingRecoveryError("conflicting staged sample")
                 with self._db(self.root/"core.db", deadline=deadline) as c:
                     for (rid,t,p,day),row in zip(items,samples):
                         old=c.execute("SELECT observed_at FROM latest WHERE radio_id=?",(rid,)).fetchone()

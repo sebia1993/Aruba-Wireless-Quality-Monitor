@@ -361,8 +361,8 @@ class BackgroundMaintenance:
             value = state.get(key)
             return value if type(value) is int and 0 <= value < 2**53 else None
         allowed = ("ok", "failed", "pending_writes", "disk_protection", "backup_deferred_disk",
-                   "revision_changed", "cancelled")
-        current = state.get("status")
+                   "revision_changed", "cancelled", "maintenance_state_invalid", "maintenance_state_unwritable")
+        current = getattr(self.maintenance, "hold_reason", None) or state.get("status")
         core_only = bool(getattr(self.maintenance, "core_only", False))
         raw_days = state.get("raw_history_days")
         if core_only:
@@ -412,20 +412,41 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None):
+                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False):
         self.store=store;self.backup_root=Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
-        self.backup_root.mkdir(parents=True,exist_ok=True)
+        self.path = safe_path(store.root, "maintenance.json") if desktop else store.root / "maintenance.json"
+        self.desktop = desktop
+        self.hold_reason = None
+        if desktop:
+            # A damaged summary cannot authorize cleanup, retention or a new backup.
+            # Preserve its bytes and leave the diagnostic writer available.
+            try:
+                raw = self.path.read_bytes()
+            except FileNotFoundError:
+                raw = b"{}"
+            try:
+                self.state = json.loads(raw.decode("utf-8-sig"))
+                # Require the exact encoding accepted by write_json before
+                # allowing future maintenance passes to persist this state.
+                json.dumps(self.state, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (ValueError, RecursionError):
+                self.state = None
+            if not isinstance(self.state, dict):
+                self.hold_reason = "maintenance_state_invalid"
+                self.state = {"status": self.hold_reason}
+        if not self.hold_reason:
+            self.backup_root.mkdir(parents=True,exist_ok=True)
         self.core_only=bool(core_only)
         self.raw_history_choice=raw_history_choice
         self._raw_backup_receipt = None
         self._raw_backup_check = None
         self.archive_retention = ArchiveRetention(store, backup_root, archive_days) if archive_days is not None and not self.core_only else None
-        self.path=store.root/"maintenance.json"
         self.clock=clock;self.usage=usage;self.retention=retention;self.audit_path=audit_path
         self.retire_cl02=bool(retire_cl02)
-        self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+        if not desktop:
+            self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.next_at=0
         self.stop_requested = Event()
 
@@ -528,10 +549,17 @@ class Maintenance:
         if not force and now<self.next_at:return dict(self.state)
         self.next_at=now+300
         self.state.update(last_attempt=now,error=None)
-        persist = True
+        persist = not self.hold_reason
         try:
-            data_usage=self.usage(self.store.root);backup_usage=self.usage(self.backup_root)
+            data_usage=self.usage(self.store.root)
             level=disk_level(data_usage.free,data_usage.total)
+            if self.hold_reason:
+                # SQLite auto-checkpoints are disabled. Keep the WAL reusable
+                # even while retention and backup decisions are on hold.
+                if level != "critical" and not self.stop_requested.is_set():
+                    self.state["wal_checkpoint"] = self.store.checkpoint_wal(allow_truncate=False)
+                return dict(self.state)
+            backup_usage=self.usage(self.backup_root)
             backup_level=disk_level(backup_usage.free,backup_usage.total)
             self.state.update(disk_level=level,backup_disk_level=backup_level)
             self.state.update(data_free_bytes=data_usage.free,backup_free_bytes=backup_usage.free,database_bytes=None)
@@ -623,5 +651,13 @@ class Maintenance:
             self.state.update(status="failed",error=type(exc).__name__)
         finally:
             if persist:
-                write_json(self.path,self.state)
+                try:
+                    write_json(self.path,self.state)
+                except OSError:
+                    if not self.desktop:
+                        raise
+                    # Only the optional summary failed. Never advance its
+                    # watermarks or run another retention pass this session.
+                    self.hold_reason = "maintenance_state_unwritable"
+                    self.state = {"status": self.hold_reason}
         return dict(self.state)

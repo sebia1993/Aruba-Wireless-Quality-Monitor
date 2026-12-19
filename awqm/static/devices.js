@@ -118,6 +118,48 @@ function syncDeviceMenus() {
     select.disabled = busy || !devices.length;
   }
 }
+// Start and polling share a URL, but an ordinary successful read does not
+// mean the failed start succeeded. Keep only the server's safe display fields.
+const collectionStarts = new Set(["header_start", "start_with_session_password", "start_all", "configure_start"]);
+const desktopFailureCodes = new Set([
+  "storage_locked", "storage_permission_denied", "storage_sqlite_error", "storage_io_error",
+  "storage_path_rejected", "storage_config_invalid", "storage_open_failed", "storage_check_timeout",
+  "storage_recovery_conflict", "storage_cluster_aliases_invalid", "maintenance_state_invalid", "maintenance_state_unwritable",
+  "database_integrity_failed", "future_database_schema", "disk_protection",
+  "profile_db_unavailable", "dpapi_unavailable", "observation_integrity_failed", "desktop_operation_unavailable"
+]);
+let startFailure = "", readFailure = "";
+function desktopFailureText(value) {
+  if (value?.error === "too_many_connections")
+    return "로컬 연결이 많습니다. 사용하지 않는 AWQM 탭을 닫고 다시 시도하세요. (too_many_connections)";
+  if (value?.reason === "session_closed") return "로컬 세션이 종료되었습니다. Windows AWQM에서 다시 여세요.";
+  if (!desktopFailureCodes.has(value?.reason)) return "로컬 AWQM에서 요청을 처리할 수 없습니다. (HTTP 503)";
+  const message = typeof value.error === "string" && value.error.length <= 240 && /[가-힣]/.test(value.error)
+    ? value.error : "로컬 AWQM 상태를 확인하세요.";
+  return message + " (" + value.reason + ")";
+}
+function renderStorageWarning(overviewStorage) {
+  const storage = snapshot?.history_storage ?? overviewStorage;
+  const suspended = storage?.suspended === true;
+  let text = "";
+  if (suspended) {
+    const cause = storage.failure ? desktopFailureText(storage.failure) : startFailure ||
+      (storage.reason === "disk_low" ? "디스크 여유 공간 부족" : "저장소 쓰기·접근 확인 필요");
+    text = (startFailure ? "점검 시작 실패 · " : "") + "이력 저장 일시 중단 · " + cause + " · 마지막 관측은 참고용입니다.";
+  } else if (startFailure) text = "점검 시작 실패 · " + startFailure;
+  else if (readFailure) text = "장비 상태 조회 실패 · " + readFailure;
+  else if (["maintenance_state_invalid", "maintenance_state_unwritable"].includes(storage?.warning?.reason))
+    text = "이력 자동 정리 보류 · " + desktopFailureText(storage.warning);
+  if (desktopStopping || view === "expired" || view === "noc" || snapshot?.handoff_pending) text = "";
+  const observation = view === "observations";
+  for (const [id, visible] of [["operator-history-storage-warning", !observation], ["observation-storage-warning", observation]]) {
+    const warning = $(id);
+    if (!warning) continue;
+    const message = visible ? text : "";
+    if (warning.textContent !== message) warning.textContent = message;
+    warning.hidden = !message;
+  }
+}
 async function api(data, client=false) {
   window.AwqmUnified.assertDesktopRunning();
   if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
@@ -131,8 +173,29 @@ async function api(data, client=false) {
     const response=await fetch(client?"/api/desktop/clients":"/api/desktop/devices",{method:"POST",cache:"no-store",signal,
       headers:{"Content-Type":type,"X-AWQM-Settings":token},body}).then(window.AwqmUnified.inspectDesktopResponse);
     const value=await response.json();
-    if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
-      {sessionClosed: response.status === 401 || response.status === 403 || value.reason === "session_closed"});
+    const starting = !client && collectionStarts.has(data.action);
+    if(!response.ok) {
+      const sessionClosed = response.status === 401 || response.status === 403 || value.reason === "session_closed";
+      // A table integrity warning belongs to the selected filter, not the collector.
+      const statusRead = !client && ["read", "search"].includes(data.action) && value.reason !== "observation_integrity_failed";
+      const unavailable = response.status === 503 && (starting || statusRead);
+      let message = unavailable ? desktopFailureText(value) : value.error || "조회 실패";
+      const startRejected = starting && unavailable && !sessionClosed;
+      if (startRejected) {
+        startFailure = message;
+        status("");
+        renderStorageWarning();
+        const banner = $(view === "observations" ? "observation-storage-warning" : "operator-history-storage-warning");
+        if (banner && !banner.hidden) banner.scrollIntoView({block:"nearest"});
+        if (data.action === "configure_start") {
+          $("password").value = "";
+          message = "저장된 장비와 계정을 확인한 후 다시 시도하세요. 입력한 비밀번호는 지웠습니다.";
+        }
+      }
+      throw Object.assign(Error(message), {sessionClosed, unavailable,
+        startReported: startRejected && data.action !== "configure_start"});
+    }
+    if (starting && value.ok && value.start_state !== "all_paused") startFailure = "";
     if(value.audit_recorded===false)auditIncomplete=true;
     return value;
   };
@@ -215,7 +278,7 @@ function showDevicePanel(name, tab = "devices") {
     if(name!=="observations")setCommandBrowser(false);
     else $("observations").hidden=$("command-browser").getAttribute("aria-expanded")!=="true";
   }
-  $("observation-storage-warning").hidden=name!=="observations"||!$("observation-storage-warning").textContent;
+  renderStorageWarning();
   const settings = name === "settings";
   const legacy = name === "operations";
   $("settings").hidden = !settings || !["devices", "account"].includes(tab);
@@ -954,12 +1017,7 @@ function render() {
     history.append(list);
   }
   const s=active();
-  const storageWarning=$("observation-storage-warning"), historyStorage=snapshot.history_storage;
-  const storageText=historyStorage?.suspended===true ? "이력 저장 일시 중단 · "+
-    (historyStorage.reason==="disk_low"?"디스크 여유 공간 부족":"저장소 쓰기·접근 확인 필요")+
-    " · 마지막 관측이 있으면 참고용으로만 표시됩니다." : "";
-  if(storageWarning.textContent!==storageText)storageWarning.textContent=storageText;
-  storageWarning.hidden=view!=="observations"||!storageText;
+  renderStorageWarning();
   // Keep monitor, credentials, raw-view leases and storage status live even with no legacy rows.
   if(unifiedShell && $("observations").hidden)return;
 
@@ -1024,8 +1082,8 @@ function discardSession() {
   scopeKey = null;
   bssOwner = null;
   snapshot = null;
-  $("observation-storage-warning").hidden = true;
-  $("observation-storage-warning").textContent = "";
+  startFailure = readFailure = "";
+  renderStorageWarning();
   firstSetup = wizardProbed = false;
   wizardStep = 1;
   renderConnectionChecks(null);
@@ -1095,6 +1153,11 @@ async function refresh() {
     scopeKey = nextScope;
     observationMessage = "";
     const initial = snapshot === null;
+    readFailure = "";
+    if (data.handoff_pending || (snapshot?.slots.length && !data.slots.length) ||
+        (snapshot?.history_storage?.suspended === true && data.history_storage?.suspended === false) ||
+        (!snapshot?.slots.some(slot => slot.running) && data.slots.some(slot => slot.running && slot.test_status === "success")))
+      startFailure = "";
     snapshot = data;
     if (initial) firstSetup = !data.slots.length;
     publishOperatorLocal({
@@ -1133,12 +1196,14 @@ async function refresh() {
     loading=false;
   } catch(error) {
     if(order===sequence) {
+      readFailure = error.unavailable && !error.sessionClosed ? error.message : "";
       publishOperatorLocal(null);
+      renderStorageWarning();
       loading=true;
       if (error.sessionClosed) {errorStateClosed = true; discardSession();}
       displayedRequest = null;
       observationPending("관측 결과를 조회할 수 없습니다.");
-      status(error.message);
+      status(readFailure && !startFailure ? "" : error.message);
     }
   }
   finally {
@@ -1213,7 +1278,7 @@ async function act(data, message, after) {
     status(message+(auditIncomplete?" 변경 기록은 저장하지 못했습니다.":""));
   } catch(error) {
     if (error.sessionClosed) discardSession();
-    if (!desktopStopping) status(error.message);
+    if (!desktopStopping && !error.startReported) status(error.message);
   }
   finally {
     // Keep input locked until the saved snapshot replaces the pre-save state.
@@ -1625,6 +1690,9 @@ if (!unifiedShell) $("device-nav").addEventListener("click", e => {
   if (next && next !== view && confirmDiscardSettings()) show(next);
 });
 if (unifiedShell) {
+  // The observation workspace follows a long dashboard. Keep its warning next to the header.
+  $("operator-history-storage-warning").after($("observation-storage-warning"));
+  window.awqmRenderStorageWarning = renderStorageWarning;
   window.awqmConfirmDiscardDeviceEdits = confirmDiscardSettings;
   window.awqmHasUnsavedDeviceDraft = () => Boolean(edited);
   window.awqmDeviceApi = async data => {
@@ -1904,6 +1972,8 @@ window.awqmDesktopDeviceDraft=()=>edited||intervalEdited||alertsEdited||quietEdi
 window.addEventListener("awqm:desktop-shutdown",()=>{
   const unsaved=window.awqmDesktopDeviceDraft()||window.AwqmUnified.desktopSaveUncertain();
   desktopStopping=true;
+  startFailure = readFailure = "";
+  renderStorageWarning();
   initialOperatorLocal=null;
   ++sequence;clearTimeout(pollTimer);
   document.querySelectorAll('input[type="password"]').forEach(field=>{field.value="";});

@@ -760,7 +760,7 @@ class Profiles:
         username, revision, encrypted = row
         if encrypted is None:
             cached = self._shared_session
-            return (username, cached[1] if cached and cached[0] == revision else "", False)
+            return (username, cached[2] if cached and cached[:2] == (username, revision) else "", False)
         try:
             data = json.loads(dpapi.unprotect(encrypted))
             if (isinstance(data, dict) and data.get("scope") == "shared-controller-account"
@@ -778,6 +778,27 @@ class Profiles:
             return "", "", False
         with self._lock, self._database() as db:
             return self._read_shared(db)
+
+    def bind_session_password(self, username, password, profiles):
+        """Reuse the current account revision only when no credential needs to be removed."""
+        _validate_username(username)
+        _validate_password(password, required=True)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN")
+            account = db.execute(
+                "SELECT username, revision, credential IS NULL FROM shared_account WHERE id=1"
+            ).fetchone()
+            current = {row[0]: DeviceProfile(*row) for row in db.execute(f"SELECT {_COLUMNS} FROM profiles")}
+            if not current or current != profiles or (account and account[0] != username):
+                raise ValueError("장비 구성이 변경되었습니다. 새 목록에서 다시 선택하세요.")
+            if (account is None or not account[2]
+                    or db.execute("SELECT 1 FROM profiles WHERE credential IS NOT NULL LIMIT 1").fetchone()):
+                # Legacy account migration and opting out of DPAPI require a durable update.
+                return False
+            if any(profile.username != username for profile in current.values()):
+                raise ValueError("등록된 장비의 공통 조회 계정을 확인하세요.")
+            self._shared_session = (username, account[1], password)
+            return True
 
     def forget_session(self):
         with self._lock:
@@ -911,7 +932,7 @@ class Profiles:
                            (username, revision, encrypted))
                 valid={r[0] for r in db.execute("SELECT id FROM wlc_account_exceptions")}
             self._exception_session={k:v for k,v in self._exception_session.items() if k in valid}
-            self._shared_session = None if remember else (revision, password)
+            self._shared_session = None if remember else (username, revision, password)
             self._transient.clear()
             return old_user != username or old_password != password
 
@@ -1101,30 +1122,48 @@ def _initialize_host_pins(db):
 def _remember_host_key(profile, port, fingerprint, stopped):
     # Keep endpoint pins independent of profile edits, deletion and password storage.
     endpoint = (profile.host, port)
+
+    def verified_pin(db):
+        if stopped is not None and stopped.is_set():
+            raise ConnectionAbortedError("장비 연결을 중지했습니다.")
+        saved = db.execute("SELECT fingerprint, known_hosts FROM profiles WHERE host=?",
+                           (profile.host,)).fetchone()
+        if port == 22 and saved and any(saved) and saved != (profile.fingerprint, profile.known_hosts):
+            # An unsaved draft for the same endpoint must honor the stored
+            # profile's trust settings, including a legacy selected file.
+            keys, revoked = _configured_keys(profile.host, port, *saved)
+            if (fingerprint in revoked or (saved[0] and saved[0] != fingerprint)
+                    or (keys and all(key.fingerprint != fingerprint for key in keys))):
+                raise HostKeyMismatch("저장된 장비 설정의 SSH 키와 일치하지 않습니다.")
+        existing = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=?",
+                              endpoint).fetchone()
+        if existing is None:
+            return False
+        if existing[0] != fingerprint:
+            raise HostKeyMismatch("이전에 저장한 SSH 키와 달라 인증을 중단했습니다.")
+        return True
+
     try:
-        with Profiles()._database() as db:
+        store = Profiles()
+        path = store.root / "devices.sqlite3"
+        if path.is_file():
+            # Profiles._database also initializes the version receipt, which needs a
+            # write lock. Verify saved profile restrictions and the pin in one snapshot.
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as reader:
+                reader.execute("BEGIN")
+                pins = reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_host_keys'")
+                if pins.fetchone() and verified_pin(reader):
+                    return
+        # A first contact or legacy migration must recheck under the writer lock.
+        # Never release the password before the new pin has committed.
+        with store._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            if stopped is not None and stopped.is_set():
-                raise ConnectionAbortedError("장비 연결을 중지했습니다.")
-            saved = db.execute("SELECT fingerprint, known_hosts FROM profiles WHERE host=?",
-                               (profile.host,)).fetchone()
-            if port == 22 and saved and any(saved) and saved != (profile.fingerprint, profile.known_hosts):
-                # An unsaved draft for the same endpoint must honor the stored
-                # profile's trust settings, including a legacy selected file.
-                keys, revoked = _configured_keys(profile.host, port, *saved)
-                if (fingerprint in revoked or (saved[0] and saved[0] != fingerprint)
-                        or (keys and all(key.fingerprint != fingerprint for key in keys))):
-                    raise HostKeyMismatch("저장된 장비 설정의 SSH 키와 일치하지 않습니다.")
-            existing = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=?",
-                                  endpoint).fetchone()
-            if existing is None:
+            if not verified_pin(db):
                 db.execute("INSERT INTO ssh_host_keys(host, port, fingerprint) VALUES(?, ?, ?)",
                            (*endpoint, fingerprint))
-            elif existing[0] != fingerprint:
-                raise HostKeyMismatch("이전에 저장한 SSH 키와 달라 인증을 중단했습니다.")
     except (HostKeyUnapproved, ConnectionAbortedError):
         raise
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
         raise HostKeyUnapproved("현재 사용자의 SSH 키 기록을 읽거나 저장할 수 없습니다.") from None
 
 
