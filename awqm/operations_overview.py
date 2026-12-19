@@ -637,6 +637,22 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             clients=meta.get("client_count") or {}, controller=controller,
             states=ctrl_map, risk_rows=risk_by_site_slot,
         )
+        # Last verified MM management areas are distinct from operator sites and LC groups.
+        management_roster = {}
+        if source == "desktop" and 0 < len(registered_site_slots) <= 100:
+            for item in controller_status:
+                slot, area = item.get("id"), item.get("management_area")
+                if slot in registered_site_slots and isinstance(area, str) and area.startswith("ma-"):
+                    management_roster.setdefault(area, set()).add(slot)
+        management_summaries = _wlc_site_summaries(
+            {area: slots for area, slots in management_roster.items() if slots <= slot_population},
+            registered_site_slots, slot_population, inventory=view.overview_inventory,
+            now=now, eligible=(available and pub_state.get("status") == "ok" and not (
+                query or band or freshness or risk or maintenance or candidate_page is not None or meta.get("paused"))),
+            muted={item["id"] for item in controller_status if item.get("planned_maintenance_seconds")},
+            clients=meta.get("client_count") or {}, controller=controller,
+            states=ctrl_map, risk_rows=risk_by_site_slot,
+        )
         rf_episodes = None
         if available and pub_state.get("status") == "ok" and not (
                 query or band or freshness or risk or candidate_page is not None or meta.get("paused")):
@@ -787,6 +803,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "device_role": raw_timing.get("device_role") or "wlc",
             "registered": True,
             **({"group_name": raw_timing["group_name"]} if raw_timing.get("group_name") else {}),
+            **({"management_area": raw_timing["management_area"]}
+               if source == "desktop" and raw_timing.get("device_role") != "mm" and raw_timing.get("management_area") else {}),
             **({"group_name_error": True} if raw_timing.get("group_name_error") else {}),
             "display_group": raw_timing.get("display_group"),
             "display_group_error": bool(raw_timing.get("display_group_error")),
@@ -1051,6 +1069,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 "clients": verified_clients,
             },
             **({"wlc_site_summaries": site_summaries} if site_summaries else {}),
+            **({"management_area_summaries": management_summaries} if management_summaries else {}),
             "scope": "confirmed_physical_aps_and_current_radio_observations",
             "ap_preview": ap_preview,
             "service_ap_monitoring": {

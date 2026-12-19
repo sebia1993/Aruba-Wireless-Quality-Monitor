@@ -121,6 +121,31 @@ class OptionalMM(unittest.TestCase):
                 self.assertEqual(detail["self_status"]["valid_until"],
                                  min(grant.expires, detail["observed_at"] + grant.seconds))
                 self.assertEqual(tuple(row["member"] for row in detail["rows"]), tuple(MANAGED))
+                self.assertEqual(mm.area_roster["members"], tuple(MANAGED))
+                self.assertEqual(mm.area_roster["valid_until"], detail["self_status"]["valid_until"])
+
+    def test_only_fresh_approved_mm_roster_reaches_runtime_sink(self):
+        calls = []
+        self.monitor._mm_roster_sink = lambda profile, roster, stopped: calls.append((profile, roster))
+        self.save()
+        self.wire.bodies[SWITCHES] = "\n".join([
+            "IP Address          Type          Status",
+            "----------          ----          ------",
+            f"{IP:20}{'conductor':14}up",
+            f"{MANAGED[0]:20}{'MD':14}up",
+            f"{MANAGED[1]:20}{'MD':14}down",
+            "Total Switches: 3",
+        ])
+        self.tick()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["members"], tuple(MANAGED))
+        self.tick()
+        self.assertEqual(len(calls), 1)
+        self.history.mm.next_mono[SWITCHES] = 0
+        self.wire.bodies[SWITCHES] += "\ninvalid"
+        self.tick()
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(self.history.mm.area_roster)
 
     def test_one_per_spare_round_availability_and_vrid_states(self):
         self.save()

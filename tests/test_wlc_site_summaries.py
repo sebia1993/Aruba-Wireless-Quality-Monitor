@@ -78,3 +78,30 @@ class SiteSummaryTests(TestCase):
             self.assertIsNone(out["본관"]["warnings"])  # No attested Radio coverage.
             self.assertIsNone(summaries({"controller":"WLC-1"})["본관"]["ap"])
             self.assertIsNone(summaries({"q":"fixture"})["별관"]["ap"])
+
+    def test_management_areas_do_not_replace_manual_sites_or_leak_partial_scope(self):
+        from tempfile import TemporaryDirectory
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.operations_overview import summarize
+        from awqm.storage import Store
+        from test_overview_inventory import OverviewInventoryTests as F
+        with TemporaryDirectory() as root:
+            view = DiagnosticView(Store(root, mode="diagnostic"), lambda: 111, key=b"area-test")
+            view.publish({"expected_controllers":3,"coherent_controllers":3,"mapped_radios":0}, ())
+            view.overview_inventory.refresh({
+                "WLC-1":F.worker([F.row(1,"Up"),F.row(2,"Up")]),
+                "WLC-2":F.worker([F.row(1,"Up"),F.row(3,"Up")]),
+                "WLC-3":F.worker([]),
+            }, 111)
+            statuses = [{"id": slot, "group_name": "manual-one", "management_area": area}
+                        for slot, area in zip(sorted(self.all), ("ma-a", "ma-a", "ma-b"))]
+            kwargs = dict(source="desktop", controller_status=statuses,
+                          registered_controllers=sorted(self.all))
+            out = summarize(view, {}, **kwargs)
+            self.assertEqual(out["wlc_site_summaries"][0]["name"], "manual-one")
+            self.assertEqual([(r["name"], r["ap"]) for r in out["management_area_summaries"]],
+                             [("ma-a", 3), ("ma-b", 0)])
+            self.assertNotIn("management_area_summaries",
+                             summarize(view, {"controller": "WLC-1"}, **kwargs))
+            self.assertTrue(all(r["ap"] is None for r in
+                                summarize(view, {"q":"fixture"}, **kwargs)["management_area_summaries"]))

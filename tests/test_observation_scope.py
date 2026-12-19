@@ -278,6 +278,16 @@ class ObservationScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read("/api/incident?cluster_group=A&id="+ids[owner])
         self.assertEqual(self.read("/api/incident?cluster_group=A&id="+ids["A1"])["controller"], "A1")
+        self.ctx["management_areas"] = {"A1": "ma-one", "A2": "ma-one", "B1": "ma-two"}
+        url = "/api/incidents?start=4000&end=5001&management_area=ma-one&size=1&page=1&status=all"
+        self.assertEqual(self.read(url)["total"], 0)
+        self.ctx["management_area_windows"] = lambda *_: (("A1", 4990, 5001), ("A2", 4990, 5001))
+        data = self.read(url)
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["rows"][0]["incident_id"], ids["A1"])
+        with self.assertRaises(ValueError):
+            self.read("/api/incident?management_area=ma-one&id="+ids["B1"])
+
 
     def test_physical_down_counts_before_pagination_and_unavailability(self):
         rows = [{"mac":"02:00:00:00:00:%02d"%i, "name":"item-%02d"%i, "status":"Down", "model":"AP-535"}
@@ -313,3 +323,25 @@ class ObservationScopeTests(unittest.TestCase):
         monitor.accept([dict(rows[0],status="Up")],evidence(1),3601)
         self.assertEqual(monitor.identified_publication(3601,self.now)[0], ())
         self.assertIsNone(monitor.identified_publication(5402,self.now))
+
+    def test_management_area_uses_own_namespace_and_never_converts_present_into_history(self):
+        self.ctx["management_areas"] = {"A1": "ma-one", "A2": "ma-one", "B1": "ma-two"}
+        path = lambda route, query: urlsplit(route + "?" + query)
+        for route in ("/api/observations/aps", "/api/radios", "/api/observations/ssids",
+                      "/api/observations/clients", "/api/operations/overview"):
+            with self.subTest(route=route):
+                stripped, view, scope = bind_scope(path(route, "management_area=ma-one"), self.view, self.ctx)
+                self.assertEqual(stripped.query, "")
+                self.assertEqual(scope.slots, {"A1", "A2"})
+                self.assertEqual(scope.public()["management_area"], "ma-one")
+        for query in ("management_area=ma-missing", "management_area=ma-one&controller=B1"):
+            _, _, scope = bind_scope(path("/api/radios", query), self.view, self.ctx)
+            self.assertFalse(scope.slots)
+        _, view, scope = bind_scope(path("/api/incidents", "management_area=ma-one"), self.view, self.ctx)
+        self.assertEqual(view.history_windows, ())
+        self.assertEqual(view.history_basis, "membership_unconfirmed")
+        self.ctx["management_area_windows"] = lambda *_: (
+            ("A1", 4990, 5001), ("B1", 4990, 5001), ("A2", 4000, 5100))
+        _, view, _ = bind_scope(path("/api/incidents", "management_area=ma-one"), self.view, self.ctx)
+        self.assertEqual(view.history_windows, (("A1", 4990, 5001),))
+        self.assertEqual(view.history_basis, "confirmed_intervals")

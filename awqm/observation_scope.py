@@ -26,13 +26,17 @@ class Scope:
     configured: str = ""
     observed: str = ""
     mode: str = "all"
+    management_area: str = ""
+    management_areas: tuple = ()
+    management_windows: tuple = ()
 
     def public(self):
         return {
             "controllers": [slot for slot in self.primary if slot in self.slots],
             "choices": list(self.primary),
             "service_scope": self.mode, "cluster_group": self.configured, "rf_group": self.observed,
-            "groups": list(self.groups), "standalone_count": len(self.standalone),
+            "groups": list(self.groups),
+            "management_area": self.management_area, "management_areas": list(self.management_areas), "standalone_count": len(self.standalone),
             "unconfirmed_count": len(self.unconfirmed),
             "unconfirmed_reasons": dict(Counter(reason for _, reason in self.unconfirmed)),
             "problem": self.problem, "as_of": self.at,
@@ -47,8 +51,9 @@ def resolve_scope(view, params, context):
     mode = params.get("service_scope", "all")
     configured = params.get("cluster_group", "")
     observed = params.get("rf_group", "")
+    management = params.get("management_area", "")
     if mode not in ("all", "standalone") or any(
-        not isinstance(value, str) or len(value) > 128 for value in (configured, observed)
+        not isinstance(value, str) or len(value) > 128 for value in (configured, observed, management)
     ):
         raise ValueError("invalid observation scope")
     with view.lock:
@@ -128,14 +133,34 @@ def resolve_scope(view, params, context):
             problem = "membership_conflict"
         else:
             primary.intersection_update(rf["member_slots"])
+    management_roster = {}
+    configured_areas = ctx.get("management_areas") or {}
+    for slot in usable:
+        area = configured_areas.get(slot)
+        if isinstance(area, str) and area.startswith("ma-") and len(area) <= 128:
+            management_roster.setdefault(area, []).append(slot)
+    if "management_area" in params:
+        if management not in management_roster:
+            problem = "management_area_unavailable"
+        primary.intersection_update(management_roster.get(management, ()))
     if not primary and not problem:
         problem = "empty_scope"
     choices = tuple(s for s in usable if s in primary)
     if controller and controller not in primary:
         problem = "controller_outside_scope"
     slots = frozenset() if problem else frozenset([controller] if controller else primary)
+    management_windows = ()
+    if management and slots and callable(read_windows := ctx.get("management_area_windows")):
+        try:
+            management_windows = tuple((slot, lo, hi)
+                for slot, lo, hi in read_windows(management, slots, now)
+                if slot in slots and type(lo) is int and type(hi) is int and 0 <= lo < hi <= now + 1)
+        except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError):
+            management_windows = ()
     return Scope(slots, choices, tuple(groups.values()), tuple(standalone), tuple(unknown), problem,
-                 now, configured, observed, mode)
+                 now, configured, observed, mode, management,
+                 tuple({"id": area, "controllers": slots} for area, slots in sorted(management_roster.items())),
+                 management_windows)
 
 
 def scoped_cache(cache, slots):
@@ -209,7 +234,7 @@ def scoped_view(view, scope):
         return selected
 
 
-SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group"})
+SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group", "management_area"})
 SCOPED_PATHS = frozenset({
     "/api/ap-availability", "/api/ap-focus", "/api/ap-focus/detail",
     "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
@@ -234,9 +259,9 @@ def bind_scope(path, view, context):
     # service set must still exclude MM and retired registrations.
     if not SCOPE_KEYS.intersection(fields) and route not in ("/api/incidents/targets", "/api/incidents/cases"):
         return path, view, None
-    if route == "/api/radios" and not {"service_scope", "cluster_group"}.intersection(fields):
+    if route == "/api/radios" and not {"service_scope", "cluster_group", "management_area"}.intersection(fields):
         return path, view, None  # Preserve legacy full registration choices alongside a Radio-only RF filter.
-    if route in ("/api/operations/overview", "/api/rf/hourly") and not {"service_scope", "rf_group"}.intersection(fields):
+    if route in ("/api/operations/overview", "/api/rf/hourly") and not {"service_scope", "rf_group", "management_area"}.intersection(fields):
         return path, view, None  # Original toolbar / hourly API already validates cluster_group.
     scope = resolve_scope(view, fields, context)
     removable = SCOPE_KEYS
@@ -262,6 +287,8 @@ HISTORY_ROUTES = {
 
 def _history_windows(view, scope):
     """Do not apply the latest display-group label retroactively to a former owner."""
+    if scope.management_area:
+        return scope.management_windows, ("confirmed_intervals" if scope.management_windows else "membership_unconfirmed")
     if scope.mode == "standalone":
         # A self-only membership snapshot proves no earlier standalone history.
         return (), "membership_unconfirmed"
