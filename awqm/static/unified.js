@@ -2159,7 +2159,11 @@ window.AwqmUnified = (() => {
     if (current) {
       const caption = current.candidate_total == null ? radioReasonLabel(current.reason)
         : "5 GHz·2.4 GHz 서비스 Radio · 현장 미검증" + (current.coverage_status === "partial" ? " · 부분 범위" : "");
-      return kpi("RF 확인 후보",current.candidate_total,caption,current.candidate_total > 0 ? "warn" : "");
+      const count = current.suspected_aps?.total;
+      const tile = kpi("이상 의심 AP",count == null ? "미측정" : measure(count)+"대",caption,count > 0 ? "warn" : "",true);
+      tile.title = "무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.";
+      tile.setAttribute("aria-label","이상 의심 AP "+(count == null ? "미측정" : measure(count)+"대")+" 상세 조회");
+      return tile;
     }
     const obs = ra?.observation_candidates;
     const att = ra?.attested_policy;
@@ -2251,7 +2255,7 @@ window.AwqmUnified = (() => {
       } else {
         obsSec.append(node("p", "현재 범위에서 기준선 참고 확인 후보를 산출할 수 없습니다 (" + radioReasonLabel(obs.reason) + ")."));
       }
-      if (current) obsSec.append(button("RF 확인 후보 전체", () => actions.kpi("incidents"), "open-rf-candidates"));
+      if (current) obsSec.append(button("이상 의심 AP 전체", () => actions.kpi("suspected-ap"), "open-rf-candidates"));
       box.append(obsSec);
     }
 
@@ -3405,7 +3409,7 @@ window.AwqmUnified = (() => {
     const routes = ["wlc","ap","radios","client","incidents"];
     Array.from(kpis.children).forEach((item,i) => {
       item.dataset.focusKey = "kpi-" + routes[i];
-      item.addEventListener("click",()=>actions.kpi(routes[i]));
+      item.addEventListener("click",()=>actions.kpi(routes[i]==="incidents"&&data.rf_candidates?"suspected-ap":routes[i]));
     });
     summary.append(kpis);
     if(!data.available) {

@@ -82,7 +82,10 @@ def check(browser, url, *, service=False):
         login(page, url, "operator")
     else:
         page.goto(url)
-    open_secondary(page, "incidents")
+    tile = page.get_by_role("button", name="이상 의심 AP 3대 상세 조회")
+    expect(tile).to_be_visible()
+    expect(tile).to_have_attribute("title", "무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.")
+    tile.click()
     current = page.locator("[data-inc-tab=current]")
     if current.get_attribute("aria-selected") != "true":
         current.click()
@@ -90,6 +93,10 @@ def check(browser, url, *, service=False):
     formal = page.locator("#inc-current-formal")
     filters = page.locator("#incident-rf-filters")
     rows = panel.locator("tbody tr")
+    grouped = panel.get_by_role("list", name="이상 의심 AP 상세 목록")
+    expect(grouped.locator(":scope > li")).to_have_count(3)
+    expect(grouped.get_by_role("button", name="Radio 상세")).to_have_count(3)
+    expect(panel.locator(".attention-summary")).to_contain_text("이상 의심 AP 3대")
     expect(filters).to_be_visible()
     expect(page.locator("#global-query")).to_be_hidden()
     expect(rows).to_have_count(4)

@@ -125,6 +125,66 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertEqual(len({r["id"] for r in all1["items"] + all2["items"]}), 53)
         self.assertTrue(all(r["observed_at"] == 2000 for r in all1["items"] + all2["items"]))
 
+    def test_suspected_ap_projection_from_published_radios_preserves_physical_scope(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"suspected-physical-scope",
+                              incidents=self.ledger.incidents)
+        first = _radio(1, util=80, intf=35)
+        other_band = _radio(1, controller="WLC-2", band="2.4GHz", noise=-72)
+        same_name = replace(_radio(2, controller="WLC-2", util=82), ap_name=first.ap_name)
+        old = _radio(3, controller="WLC-2", observed_at=1999, util=99)
+        self.store.save_batch([first, other_band, same_name, old])
+        pipeline = {"mode": "standard", "generation": 1, "connected": True,
+                    "commands": {"show ap radio-summary": {"status": "success",
+                    "last_success_at": 2000, "last_success_generation": 1,
+                    "sample_interval": 60, "scheduled_interval": 60}}}
+        view.publish({"radio_observation": {"controllers": {
+            slot: dict(pipeline=pipeline, strict_fresh=True, identified_count=n,
+                       last_db_commit_at=2000) for slot, n in [("WLC-1", 1), ("WLC-2", 3)]}},
+            "coherent_controllers": 2, "expected_controllers": 2}, current=[])
+        def overview(**filters):
+            return summarize(view, filters, source="service")["rf_candidates"]
+        full = overview()
+        self.assertEqual(full["candidate_total"], 3)
+        self.assertEqual(full["suspected_aps"]["total"], 2)
+        items = full["suspected_aps"]["items"]
+        both = next(ap for ap in items if len(ap["radios"]) == 2)
+        self.assertEqual(set(both["controllers"]), {"WLC-1", "WLC-2"})
+        self.assertEqual({r["band"] for r in both["radios"]}, {"5GHz", "2.4GHz"})
+        self.assertEqual({t["metric"] for r in both["radios"] for t in r["triggers"]},
+                         {"utilization", "interference", "noise"})
+        self.assertEqual({ap["ap_name"] for ap in items}, {first.ap_name})
+        self.assertEqual(overview(controller="WLC-1")["suspected_aps"]["total"], 1)
+        hidden = view.token("maintenance-ap\0" + first.ap_id)
+        self.assertEqual(overview(maintenance=hidden)["suspected_aps"]["total"], 1)
+        self.assertEqual(overview(candidate_page="1", candidate_mode="attention",
+                                  band="2.4GHz")["suspected_aps"]["total"], 1)
+        clock.t += 181
+        self.assertIsNone(overview()["suspected_aps"]["total"])
+
+        # Source ownership moves to WLC-2 at a new publication epoch. The
+        # same physical AP retains one row and an older observation is not
+        # inherited from WLC-1 or from the different AP with the same name.
+        stamp = clock.t
+        self.store.save_batch([
+            replace(first, controller="WLC-2", observed_at=stamp),
+            replace(other_band, observed_at=stamp),
+        ])
+        moved_pipeline = {"mode": "standard", "generation": 2, "connected": True,
+                          "commands": {"show ap radio-summary": {"status": "success",
+                          "last_success_at": stamp, "last_success_generation": 2,
+                          "sample_interval": 60, "scheduled_interval": 60}}}
+        view.publish({"radio_observation": {"controllers": {"WLC-2": dict(
+            pipeline=moved_pipeline, strict_fresh=True, identified_count=2,
+            last_db_commit_at=stamp)}}, "coherent_controllers": 1,
+            "expected_controllers": 2}, current=[])
+        moved = overview()["suspected_aps"]
+        self.assertEqual(moved["total"], 1)
+        self.assertEqual(moved["items"][0]["controllers"], ["WLC-2"])
+        self.assertEqual(moved["items"][0]["observed_at"], stamp)
+        self.assertEqual(len(moved["items"][0]["radios"]), 2)
+        self.assertIsNone(overview(controller="WLC-1")["suspected_aps"]["total"])
+
     def test_maintenance_is_display_only_and_moves_rows_before_pagination(self):
         clock = Clock(2000)
         view = DiagnosticView(self.store, clock.now, key=b"ui-maintenance-scope", incidents=self.ledger.incidents)
@@ -178,6 +238,8 @@ class RadioAttentionTests(unittest.TestCase):
         all_rows = overview(candidate_mode="all", band="5GHz")
         self.assertEqual(all_rows["review_matches"], 3)
         self.assertEqual(all_rows["candidate_total"], 2)
+        self.assertEqual(summarize(view, {"q":"AP-005"}, source="service")["rf_candidates"]["suspected_aps"]["total"], 1)
+        self.assertEqual(default["suspected_aps"]["total"], 2)
         self.assertEqual([row["status"] for row in all_rows["items"]],
                          ["danger", "watch", "normal_reference"])
         high = overview(candidate_mode="high_utilization", band="5GHz")

@@ -480,7 +480,9 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                     excluded.add(ap_display_id)
                 else:
                     candidate_records.append((
-                        {**row, "effective_risk_status": row["risk_status"] if cand_attested else "UNKNOWN",
+                        {**row, "_candidate_physical_ap": physical,
+                         "_suspected_ap_in_scope": matches(row, controller, band) and matches_query(row),
+                         "effective_risk_status": row["risk_status"] if cand_attested else "UNKNOWN",
                          "effective_incident_id": row.get("incident_id") if cand_attested else None},
                         cand_class, cand
                     ))
@@ -966,11 +968,23 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         attested_assessed_rows=assessed_count,
         display_limit=ATTENTION_LIMIT,
     )
+    candidate_limit = 50 if candidate_page is not None else 5
+    ap_scope = candidate_records
+    if candidate_mode is None and (band or query):
+        ap_scope = [record for record in candidate_records if record[0]["_suspected_ap_in_scope"]]
     rf_candidates = summarize_radio_attention(
         candidate_records, available=available, publication_reason=pub_state.get("reason", "ok"),
-        display_limit=50 if candidate_page is not None else 5,
-        page=candidate_page or 1, review_mode=candidate_mode,
+        display_limit=candidate_limit, page=candidate_page or 1, review_mode=candidate_mode,
+        include_suspected_aps=ap_scope is candidate_records,
     )["observation_candidates"]
+    if ap_scope is not candidate_records:
+        # Radio KPIs deliberately retain their historic two-band-only review contract.
+        # The AP tile follows the visible filter, just like its AP details endpoint.
+        scoped_ap = summarize_radio_attention(
+            ap_scope, available=available, publication_reason=pub_state.get("reason", "ok"),
+            display_limit=candidate_limit, page=candidate_page or 1, include_suspected_aps=True,
+        )["observation_candidates"]
+        rf_candidates["suspected_aps"] = scoped_ap["suspected_aps"]
     if available and not paused_view and pub_state.get("status") == "ok" and rf_candidates["items"]:
         with view.lock:
             if source_revision == view.publication_revision:
