@@ -13,6 +13,7 @@ from .radio_observation_status import evaluate_publication_status
 ASSOCIATION_COMMAND = "show ap association"
 ASSOCIATION_DISPLAY_GRACE_SECONDS = 30
 STRICT_RF_ASSOCIATION_TTL_SECONDS = 150
+CLUSTER_CLIENT_MAX_SKEW_SECONDS = 45
 
 CLIENT_COUNT_MODES = (
     "full",
@@ -53,6 +54,24 @@ CLIENT_COUNT_REASON_LABELS = {
     "filter_not_supported_for_unique_clients": "대역·검색·Radio 상태 필터에서는 WLC 고유 단말 합계를 분리 집계할 수 없음",
     **PARSE_REASON_LABELS,
 }
+
+
+def cluster_association_cohorts(groups, samples, *, max_skew=CLUSTER_CLIENT_MAX_SKEW_SECONDS):
+    """Independently deduplicate already-fresh snapshots in mutually proven groups."""
+    from .aos8 import merge_association_tables
+    scopes = []
+    for members in groups:
+        slots = tuple(sorted(members))
+        observed = tuple(slot for slot in slots if slot in samples)
+        if not observed:
+            continue
+        times = [samples[slot].observed_at for slot in observed]
+        if max(times) - min(times) > max_skew:
+            continue
+        active, conflicts = merge_association_tables(samples[slot].data for slot in observed)
+        scopes.append({"members": slots, "observed_members": observed, "active": len(active),
+                       "conflicts": len(conflicts), "observed_at": min(times), "newest_at": max(times)})
+    return tuple(scopes)
 
 
 def scheduled_association_window(scheduled_interval, mode="safe", *, grace=ASSOCIATION_DISPLAY_GRACE_SECONDS):

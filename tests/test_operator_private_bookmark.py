@@ -42,6 +42,13 @@ vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ct
   const decoded=ui.operatorReadPrivateBookmark(encoded);
   assert.equal(decoded.screen.tab,"ap");assert.equal(decoded.wlc,wlc);assert.equal(decoded.area,zone);
   assert.equal(ui.operatorReadShare(encoded),null);
+  const observed="rf:cluster-a", unknown="unconfirmed";
+  for(const id of [observed,unknown]){
+    const tag=await ui.operatorPrivateBookmarkRef(account,"primary",id);
+    assert.match(tag,/^[a-f0-9]{32}$/);
+    assert.equal(await ui.operatorResolvePrivateBookmark(account,"primary",tag,[{id,proof:id}]),id);
+    assert.equal(await ui.operatorResolvePrivateBookmark(account,"primary",tag,[]),null);
+  }
   const selected="group:east";
   const primary=await ui.operatorPrivateBookmarkRef(account,"primary",selected);
   const classified=ui.operatorPrivateBookmarkFragment(state,{wlc,primary,area:zone});

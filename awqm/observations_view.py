@@ -177,6 +177,11 @@ def summarize_wlcs(view, overview_fn, *, source="service", role="operator", quer
         raise ValueError("duplicate WLC pins")
     pin_rank = {pin: index for index, pin in enumerate(pins)}
     overview = overview_fn(view, {})
+    scope = getattr(view, "observation_scope", None)
+    if scope is not None:
+        overview = {**overview, "controllers": [
+            row for row in overview.get("controllers", ()) if row.get("id") in scope.slots
+        ]}
     effective_cache = desktop_cache if source == "desktop" else None
     allow_mgmt_ip = source == "desktop" or role == "admin"
 
@@ -2369,9 +2374,10 @@ def summarize_diagnostics(view, overview_fn, *, controller="", desktop_cache=Non
             for slot in group.get("member_slots") or ():
                 confirmed[slot] = {"id":group["group"], "name":group["label"]}
     controllers = []
+    scope = getattr(view, "observation_scope", None)
     for node in overview.get("controllers") or ():
         cid = node.get("id")
-        if not cid or (controller and cid != controller):
+        if not cid or (scope is not None and cid not in scope.slots) or (controller and cid != controller):
             continue
         slot_cache = cache_slots.get(cid) or {}
         config = node.get("display_group")

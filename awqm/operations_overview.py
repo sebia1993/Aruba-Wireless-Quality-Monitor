@@ -364,6 +364,29 @@ def _service_coverage(slots, states, now, available):
                       "next_due_at": min(upcoming, default=None)}
 
 
+def cluster_resource_summary(nodes, members, now):
+    """Summarize current measured values, using registered scopes as denominator."""
+    member_ids = frozenset(members)
+    selected = {node["id"]: node for node in nodes if node.get("id") in member_ids}
+    counters = Counter((node.get("ssh_connection") or {}).get("status") for node in selected.values())
+    result = {"members": len(member_ids), "connection": {
+        "connected": counters["connected"], "disconnected": counters["disconnected"],
+        "unconfirmed": len(member_ids) - counters["connected"] - counters["disconnected"],
+    }}
+    for key in ("cpu", "memory"):
+        observed = []
+        for node in selected.values():
+            resource = node.get("resource_collection") or {}
+            value = resource.get(key)
+            if resource.get(key+"_status") == "observed" and type(value) in (int, float) and 0 <= value <= 100:
+                observed.append(value)
+        result[key] = {"mean": round(sum(observed)/len(observed), 2) if observed else None,
+                       "max": max(observed, default=None), "samples": len(observed)}
+    result["last_success_at"] = max((stamp for row in selected.values()
+        if type(stamp := row.get("last_success_at")) in (int, float) and 0 < stamp <= now), default=None)
+    return result
+
+
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
               registered_controllers=None, capture_lookup=None, ap_note_ref=None):
     scope = getattr(view, "observation_scope", None)

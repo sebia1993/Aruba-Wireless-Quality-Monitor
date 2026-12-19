@@ -191,6 +191,11 @@ class DashboardPublication:
                 client_obs.get("cohort_conflicting_clients"),
                 client_obs.get("cohort_observed_at"),
                 (client_obs.get("last_full_success") or {}).get("observed_at"),
+                tuple(
+                    (tuple(cohort["members"]), tuple(cohort["observed_members"]),
+                     cohort["active"], cohort["conflicts"], cohort["observed_at"], cohort["newest_at"])
+                    for cohort in client_obs.get("cluster_cohorts", ())
+                ),
             )
         cluster_obs = result.get("cluster")
         cluster_sig = None

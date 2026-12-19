@@ -649,7 +649,12 @@ class Engine:
                     try:self.association_history.ingest(radios,active,self.association_frames,clients,now_wall)
                     except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:self.error=type(exc).__name__
                     self.association_refresh_at=now_wall
+            cluster_cohorts = ()
             if self.cluster_monitor:
+                if not self.error and not self.paused and fresh_assoc_by_ctrl:
+                    from .client_count_aggregation import cluster_association_cohorts
+                    groups = self.cluster_monitor.verified_ap_owner_groups(self.cluster_frames, wall)
+                    cluster_cohorts = cluster_association_cohorts(groups, fresh_assoc_by_ctrl)
                 self.cluster_monitor.choose(self.cluster_frames,int(self.wall()),self.inflight)
                 self.cluster_view=self.cluster_monitor.report(self.cluster_frames,int(self.wall()))
                 if self.rf_collector is not None and not self.error and not self.paused:
@@ -658,6 +663,7 @@ class Engine:
                             cluster_frames=self.cluster_frames,
                             active_snapshots=active,
                             identity_snapshots=identity_snapshots,
+                            cluster_client_cohorts=cluster_cohorts,
                             workers=self.workers,
                             now=int(self.wall()),
                         )
@@ -706,7 +712,7 @@ class Engine:
             radio_observation=self._build_radio_observation_state(
                 wall,coherent,radios,unresolved,maintenance_blocked,wips_names=wips_names)
             client_count=self._build_client_count_state(
-                wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked)
+                wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked,cluster_cohorts)
             if not self.error and not self.paused:
                 fallback_sources=list(active)+[
                     s for s in identity_snapshots
@@ -923,7 +929,8 @@ class Engine:
             "unidentified_reference":build_unidentified_references(all_unidentified),
         }
 
-    def _build_client_count_state(self,wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked):
+    def _build_client_count_state(self,wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked,
+                                  cluster_cohorts=()):
         """Build privacy-safe (no MAC/SSID/BSSID) association client count state for display."""
         controllers={}
         for name,w in self.workers.items():
@@ -989,6 +996,7 @@ class Engine:
             "captured_at":wall,
             "expected_controllers":len(self.workers),
             "cohort_controllers":cohort_controllers,
+            "cluster_cohorts":cluster_cohorts,
             "cohort_active_clients":len(inventory_clients) if cohort_controllers else None,
             "cohort_conflicting_clients":len(conflicts) if cohort_controllers else None,
             "cohort_observed_at":cohort_oldest,
