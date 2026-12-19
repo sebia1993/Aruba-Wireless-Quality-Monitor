@@ -8,7 +8,9 @@ from .cluster_load import build_overview_load
 from .daily_cpu_peak import project_daily_cpu
 from .diagnostic_view import _quality_visible
 from .radio_attention import evaluate_current_candidate, evaluate_radio_observation_attention, summarize_radio_attention
-from .radio_observation_status import OBSERVATION_STATUSES, classify_radio_row
+from .radio_observation_status import (
+    ACTIVE_COMMAND, DISPLAY_GRACE_SECONDS, INVENTORY_COMMAND, OBSERVATION_STATUSES, classify_radio_row,
+)
 from .search_filters import ap_name_matcher, maintenance_id, maintenance_ids, matches
 
 
@@ -316,6 +318,52 @@ def _wlc_site_summaries(roster, registered, scope, *, inventory, now, eligible,
     return out
 
 
+def _service_coverage(slots, states, now, available):
+    """Count only the selected WLCs. Never borrow an observation from another scope."""
+    observed, upcoming = {}, []
+    failed = delayed = False
+    for slot in slots:
+        state = states.get(slot, {})
+        status = state.get("observation_status")
+        due = state.get("next_radio_due_at")
+        if available and due is not None and due >= now:
+            upcoming.append(due)
+        if status in ("failed", "permission_denied", "storage_failed"):
+            failed = True
+            continue
+        if status != "observed":
+            delayed |= status in ("delayed", "protection_withheld", "unidentified", "publication_delayed")
+            continue
+        stamp = state.get("last_radio_success_at")
+        if not available or stamp is None or not state.get("connected"):
+            continue
+        dependencies = [state["commands"][key] for key in (ACTIVE_COMMAND, INVENTORY_COMMAND)]
+        if any(cmd["status"] in ("parse_error", "partial", "transport_error", "permission_denied",
+                                  "unsupported", "worker_error") for cmd in dependencies):
+            failed = True
+            continue
+        if not state.get("strict_fresh"):
+            # The display can outlive strict RF correlation, but never the
+            # successful identity assignment or the exact committed Radio read.
+            if (stamp != state.get("last_db_commit_at") or any(
+                    cmd["status"] != "success" or cmd["generation"] != state["generation"]
+                    or cmd["last_success_at"] is None or cmd["last_success_at"] > now
+                    or cmd["next_due_at"] is None or now > cmd["next_due_at"] + DISPLAY_GRACE_SECONDS
+                    for cmd in dependencies)):
+                delayed = True
+                continue
+        observed[slot] = stamp
+    if not available or not slots:
+        status = "unavailable"
+    elif observed:
+        status = "current" if len(observed) == len(slots) else "partial"
+    else:
+        status = "failed" if failed else "delayed" if delayed else "waiting"
+    return observed, {"expected": len(slots), "observed": len(observed), "status": status,
+                      "last_observed_at": max(observed.values(), default=None),
+                      "next_due_at": min(upcoming, default=None)}
+
+
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
               registered_controllers=None, capture_lookup=None, ap_note_ref=None):
     scope = getattr(view, "observation_scope", None)
@@ -387,6 +435,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         risk_by_site_slot = {}
         current_count = assessed_count = 0
         aps, controllers_with_rows = set(), set()
+        # Compact display counts only. Keep distribution, risks, notifications,
+        # thresholds and the strict coherent-controller denominator independent.
+        display_rows = {}
+        desktop_summary = source == "desktop" and not (freshness or risk)
         service_rf_rows = []
         bands, channels, last = Counter(), Counter(), {}
         distribution = {}
@@ -457,6 +509,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 controller_state=ctrl_map.get(row["controller"]),
                 attested=attested,
             )
+            if desktop_summary and physical and row_cls["display_fresh"]:
+                state_info = ctrl_map.get(row["controller"], {})
+                if row["observed_at"] == state_info.get("last_db_commit_at") == state_info.get("last_radio_success_at"):
+                    display_rows.setdefault(row["controller"], []).append(physical)
             obs_eval = evaluate_radio_observation_attention(
                 row,
                 eligible=available and bool(row_cls.get("display_fresh")),
@@ -869,6 +925,17 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         selected_slots = group_members if not controller else {controller}
         counted = counted and any(bool(ctrl_map.get(slot, {}).get("strict_fresh"))
                                   for slot in selected_slots)
+    summary_counts = {}
+    summary_aps, summary_radios = (len(aps), current_count) if counted else (None, None)
+    if desktop_summary and (ctrl_map or not available):
+        observed, coverage = _service_coverage(
+            radio_ctrl_scope_ids, ctrl_map, now, available and not paused_view and pub_state["status"] == "ok")
+        summary_counts["service_coverage"] = coverage
+        if observed:
+            summary_aps = len({ap for slot in observed for ap in display_rows.get(slot, ())})
+            summary_radios = sum(len(display_rows.get(slot, ())) for slot in observed)
+        elif not counted or current_count or limited:
+            summary_aps = summary_radios = None
     association_coverage = meta.get("association_coverage") if available else None
     client_count = meta.get("client_count") or {}
     full_clients = (client_count.get("full") or {}).get("active_clients")
@@ -959,10 +1026,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
             "storage": storage or {}, "field_validated": False, "total": total, "paused": paused_view,
             "kpis": {"wlcs": len(radio_ctrl_scope_ids) if limited or registered_controllers is not None or (expected is None and ids) else expected,
-                     "aps": len(aps) if counted else None, "radios": current_count if counted else None,
+                     "aps": summary_aps, "radios": summary_radios,
                      "clients": kpi_clients,
                      "attention": len(attention) if assessed_count else None,
                      "observation_candidates": radio_attention["observation_candidates"]["candidate_total"]},
+            **summary_counts,
             "operator_integrated_summary": {
                 "wlc": len(slot_population) if slot_population else None,
                 "ap": inventory_summary,

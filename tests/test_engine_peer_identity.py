@@ -90,3 +90,16 @@ class IncompletePeerTests(unittest.TestCase):
         self.assert_result(0)
         self.peer.close()
         self.assert_result(2)
+
+    def test_desktop_assigned_slots_never_shorten_peer_identity_veto(self):
+        self.peer._record(ACTIVE, "parse_error")
+        for age, seconds in ((640, 600), (810, 1200)):
+            with self.subTest(age=age):
+                self.peer_time = self.now - age
+                self.peer._record(INVENTORY, "success", [dict(self.first.inventory[0], name="OTHER")])
+                self.peer.sync_desktop_observation(schedule={
+                    INVENTORY: {"interval": seconds, "scheduled_at": self.peer_time + seconds}
+                })
+                result = self.engine.pulse(external_frames={})
+                self.assertEqual(result["mapped_radios"], 0)
+                self.assertEqual(self.store.snapshot()["radios"], [])

@@ -2425,7 +2425,11 @@ class DeviceMonitor:
             slots = {CPU: first_poll}
             for name in (*PERIODS, MEMORY):
                 if name != CPU:
-                    gap = max(0, command_due(name) - first_poll)
+                    due_at = command_due(name)
+                    # Suppress only floating-point noise when the same due time
+                    # is calculated from different monotonic clock origins.
+                    tolerance = math.ulp(max(due_at, first_poll))
+                    gap = max(0, due_at - first_poll - tolerance)
                     slots[name] = first_poll + math.ceil(gap / interval) * interval
             reserved = Counter()
             for name in sorted(_HEAVY_ORDER, key=history.heavy_due.__getitem__):
@@ -2856,15 +2860,24 @@ class DeviceMonitor:
             interval = factor * self._interval
             round_baseline = regular_due if extra_focus else now + interval
             pre_deadline = max(quiet_from + min(MIN_ROUND_COOLDOWN, interval), round_baseline)
+            # Pin the actual poll slot to each successful sample. In quiet hours
+            # a minimum gap ending after the CPU probe costs a whole extra round.
+            # Recomputing this on every heartbeat would keep old data alive.
+            projected_slots = display_slots(pre_deadline) if wireless and not once else {}
             command_schedule = {}
             for cmd in (PERIODS if wireless else (CPU,)):
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
-                    cmd_due = max(pre_deadline, command_due(cmd))
+                    cmd_due = projected_slots.get(cmd, max(pre_deadline, command_due(cmd)))
                     next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
                 else:
                     next_at = None
                 command_schedule[cmd] = {"interval": reported_period(cmd),
                                          "next_due_at": next_at}
+                if (cmd in projected_slots and next_at is not None and cmd not in history.display_clock_errors
+                        and outcomes.get(cmd, {}).get("status") == "parsed"):
+                    assigned = next_at if cmd in started_mono else history.display_due.get(cmd)
+                    if assigned is not None:
+                        command_schedule[cmd]["scheduled_at"] = int(assigned)
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
@@ -2921,6 +2934,9 @@ class DeviceMonitor:
                     if name in started_mono and source["status"] == "parsed":
                         history.display_due[name] = source["next_due_at"]
                     source["scheduled_at"] = history.display_due.get(name)
+                if (wireless and not terminal and deadline > pre_deadline
+                        and hasattr(self.diagnostics, "reschedule_desktop")):
+                    self.diagnostics.reschedule_desktop(profile.id, session, sources)
                 finish_wall = time.time()
                 source_next = {s["command"]: s.get("next_due_at") for s in sources if isinstance(s, dict)}
                 pol_ver = self._collection_policy.policy_version if self._collection_policy is not None else ""
@@ -3150,6 +3166,8 @@ class DeviceMonitor:
                             history.mm.records[name].update(next_due_at=next_at, scheduled_at=scheduled)
                         elif name in history.display_due:
                             history.display_due[name] = scheduled
+                    if wireless and hasattr(self.diagnostics, "reschedule_desktop"):
+                        self.diagnostics.reschedule_desktop(profile.id, session, projected)
                     self._publish(profile.id, stopped, next_poll_at=quiet_poll, sources=projected)
                     stopped.wait(delay)
         return {}

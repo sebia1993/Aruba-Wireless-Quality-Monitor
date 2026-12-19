@@ -884,6 +884,18 @@ window.AwqmUnified = (() => {
     }
     return box;
   }
+  function serviceKpi(label, value, basis, coverage) {
+    if (coverage?.status === "partial") {
+      const scope = measure(coverage.observed) + "/" + measure(coverage.expected);
+      return kpi(label, value, "부분 집계 " + scope + " WLC · 전체 합계 아님", "warn");
+    }
+    if (value == null && coverage) {
+      if (coverage.status === "waiting") return kpi(label, "첫 수집 대기", "수집 완료 후 표시", "", true);
+      if (coverage.status === "failed") return kpi(label, "수집 실패", "WLC 수집 상태 확인", "warn", true);
+      if (coverage.status === "delayed") return kpi(label, "수집 지연", "최신 관측 미확인", "warn", true);
+    }
+    return kpi(label, value, basis);
+  }
   function clientCountKpi(k, cc) {
     if (!cc || typeof cc !== "object" || !cc.mode) {
       return kpi("활성 단말", k.clients, "확인한 수집 범위");
@@ -911,7 +923,13 @@ window.AwqmUnified = (() => {
     if (cc.mode === "scope_unsupported") {
       return kpi("활성 단말", null, "선택 필터에서는 고유 단말 합계를 분리 집계할 수 없음");
     }
-    return kpi("활성 단말", null, radioReasonLabel(cc.reason));
+    const clientReasons = {
+      awaiting_first_collection: "첫 단말 수집 대기",
+      session_reconnected: "재접속 후 새 단말 관측 대기",
+      permission_denied: "단말 명령 권한 부족",
+      unsupported: "단말 명령 미지원",
+    };
+    return kpi("활성 단말", null, Object.hasOwn(clientReasons, cc.reason) ? clientReasons[cc.reason] : radioReasonLabel(cc.reason));
   }
   function clientCountPanel(cc) {
     if (!cc || typeof cc !== "object" || (!cc.controllers?.length && !cc.last_full_success && cc.mode === "unavailable")) {
@@ -3357,6 +3375,14 @@ window.AwqmUnified = (() => {
     const k=data.kpis || {};
     const header = node("div",null,"panel-heading"), right=node("div",null,"panel-tools");
     header.append(node("h3",v==="noc"?"수집 및 무선 관측":"관측 요약"),right);
+    const coverage=overview?data.service_coverage:null;
+    if(coverage){
+      // Radio samples and dashboard publications have independent clocks.
+      const observed=operatorAbsoluteKst(coverage.last_observed_at);
+      const due=operatorAbsoluteKst(coverage.next_due_at);
+      if(observed)right.append(node("small","AP·Radio 최근 수집 "+observed));
+      if(due)right.append(node("small",(observed?"":"AP·Radio ")+"다음 수집 예정 "+due));
+    }
     if(v==="noc") {
       const b=button(document.fullscreenElement?"전체 화면 종료":"전체 화면", async()=>{
         try {
@@ -3368,10 +3394,13 @@ window.AwqmUnified = (() => {
     }
     summary.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
-    const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
+    const wlcCaption=actions.limited?"선택 범위의 출처":
+      coverage?.expected>0?"Radio 관측 "+measure(coverage.observed)+"/"+measure(coverage.expected)+" WLC":
+      "동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
     const pubStatus=data.radio_observation?.publication?.status;
     const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
-    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("서비스 AP",k.aps,"확인된 서비스 물리 AP"),kpi("서비스 Radio",k.radios,radioCaption),
+    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),
+      serviceKpi("서비스 AP",k.aps,"확인된 서비스 물리 AP",coverage),serviceKpi("서비스 Radio",k.radios,radioCaption,coverage),
       clientCountKpi(k, data.client_count),attentionKpi(k, data.radio_attention, data.rf_candidates));
     const routes = ["wlc","ap","radios","client","incidents"];
     Array.from(kpis.children).forEach((item,i) => {

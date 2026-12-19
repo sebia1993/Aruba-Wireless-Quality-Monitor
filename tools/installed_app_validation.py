@@ -457,6 +457,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "49d3f00085406e3bc1f23ffc3e731e3ed41c07c82e539deb4ad46a26a4e07bec": "1.0.52",
         "2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6": "1.0.50",
         "c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb": "1.0.29",
         "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1": "1.0.12",
@@ -548,7 +549,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         return result
 
     progress(f"opening prior release {prior_version} and saving settings")
-    live = prior_version == "1.0.50"
+    live = prior_version in ("1.0.50", "1.0.52")
     proof = validate(previous, application, installer=True, expected_profile=profile, progress=progress,
                      check_dashboard=lambda *args: check_settings(*args, seed=True),
                      while_running=upgrade if live else None)

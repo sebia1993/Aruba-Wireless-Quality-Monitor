@@ -719,22 +719,40 @@ class LocalDiagnostics:
                 except Exception as exc:
                     self._fail(self._error or type(exc).__name__)
 
-    def _pulse(self, frames, *, current_radio=None):
+    def reschedule_desktop(self, slot_id, session, sources):
+        """Apply a changed poll slot after slow supplemental work or a KST policy boundary."""
+        with self._lock:
+            if not self._runtime or self._error or self._stop.is_set():
+                return
+            worker = self._runtime.engine.workers.get(slot_id)
+            if not worker or getattr(worker.session, "source", None) is not session:
+                return
+            schedule = dict(worker.desktop_schedule)
+            for source in sources:
+                cmd, deadline = source["command"], source.get("scheduled_at")
+                last = worker.latest.get(cmd)
+                if (cmd in schedule and source.get("status") == "parsed" and last is not None
+                        and last.generation == worker.generation and last.observed_at == source.get("last_success_at")
+                        and deadline is not None and schedule[cmd].get("scheduled_at") is not None):
+                    schedule[cmd] = dict(schedule[cmd], scheduled_at=int(deadline))
+            worker.sync_desktop_observation(schedule=schedule)
+
+    def _pulse(self, frames, *, current_radio=None, history_sample=None):
         try:
-            return self._publish_frames(frames, current_radio=current_radio) if current_radio else self._publish_frames(frames)
+            return self._publish_frames(frames, current_radio=current_radio, history_sample=history_sample)
         except Exception as exc:
             self._fail(self._error or type(exc).__name__)
             raise RuntimeError("진단 이력을 저장하거나 읽을 수 없습니다.") from exc
 
-    def _publish_frames(self, frames, *, current_radio=None):
+    def _publish_frames(self, frames, *, current_radio=None, history_sample=None):
         engine = self._runtime.engine
         engine.store.new_sample_keys = frozenset()
         if current_radio is None:
-            result = engine.pulse(external_frames=frames)
+            result = engine.pulse(external_frames=frames, desktop_history=history_sample)
         else:
             scope, at, captures, run, installed, still_owned, identity, attempts = current_radio
             with engine.store.capture_radio_stage(at) as stage:
-                result = engine.pulse(external_frames=frames)
+                result = engine.pulse(external_frames=frames, desktop_history=history_sample)
                 if (not engine.error and still_owned()
                         and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
                     payloads = {}
@@ -928,7 +946,11 @@ class LocalDiagnostics:
                                                       identity_epoch, routine_receipt, stopped)
                              if supplemental and cpu_ok and prot_ok and budget_ok and time_ok else None)
             frames = {slot_id:engine.observation_frame(worker,last)}
-            committed = self._pulse(frames, current_radio=current_radio) if current_radio else self._pulse(frames)
+            history_sample = None
+            if frames[slot_id][1] is None and RADIO in at and any(
+                    item["command"] == RADIO and item["status"] == "parsed" for item in attempted):
+                history_sample = worker.desktop_history_snapshot(at[RADIO])
+            committed = self._pulse(frames, current_radio=current_radio, history_sample=history_sample)
             radio = next((s for s in sources if s["command"] == RADIO),None)
             if radio and RADIO in at and radio["status"] == "parsed":
                 self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)

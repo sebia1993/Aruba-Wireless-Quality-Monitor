@@ -134,7 +134,7 @@ try {
         $proof = $result.previous_rc_upgrade
         $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
-        if ($PreviousVersion -eq '1.0.50') {
+        if ($PreviousVersion -in @('1.0.50', '1.0.52')) {
             $qualified = $qualified -and $proof.history_preserved -and
                 $proof.previous_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.previous_pid -ne $proof.new_pid
             if ($UnresponsiveDesktop) {

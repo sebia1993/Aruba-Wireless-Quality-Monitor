@@ -405,7 +405,7 @@ class Engine:
                 self.hang_errors.add(name)
                 record_suppressed_exception("engine.passive_hang_evaluation", exc)
 
-    def pulse(self, *, external_frames=None):
+    def pulse(self, *, external_frames=None, desktop_history=None):
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
 
         Failed storage freezes new collection dispatch rather than accumulating
@@ -546,7 +546,27 @@ class Engine:
                 if name not in coherent and name not in maintenance_blocked
                 and (s:=w.identity_only_snapshot(wall)) is not None
             ]
-            radios,unresolved=merge_radios(active,self.site,max_skew=None,identity_only=identity_snapshots)
+            # A desktop Radio sample can still have a verified AP identity when
+            # its AP commands run more slowly than the strict RF analysis window.
+            # Merge all owners together (including peer claims), commit once, and
+            # keep the extra sample out of strict publication and field scoring.
+            archive_sources = active
+            if (desktop_history is not None and external_frames and not self.paused
+                    and desktop_history.controller in external_frames
+                    and desktop_history.controller not in maintenance_blocked
+                    and desktop_history.controller not in coherent):
+                archive_sources = [*active, desktop_history]
+            peer_claims = identity_snapshots
+            if external_frames is not None and any(getattr(w, "desktop_schedule", None) for w in self.workers.values()):
+                peer_claims = [
+                    s for name, w in self.workers.items()
+                    if name not in coherent and name not in maintenance_blocked
+                    and (s := w.identity_only_snapshot(wall, desktop=True)) is not None
+                ]
+            archive_radios, unresolved = merge_radios(
+                archive_sources, self.site, max_skew=None, identity_only=peer_claims)
+            radios = (archive_radios if archive_sources is active else
+                      [r for r in archive_radios if r.controller in coherent])
             ap_identity_sources=active+identity_snapshots
             wips_macs=wips_inventory_macs(ap_identity_sources)
             wips_names=wips_inventory_names(ap_identity_sources,wips_macs)
@@ -556,7 +576,7 @@ class Engine:
                 clients,_=merge_association_tables(aligned_tables)
                 for client in conflicts:
                     clients.pop(client,None)
-            fresh=[r for r in radios if r.observed_at>self.accepted.get(r.radio_id,-1)]
+            fresh=[r for r in archive_radios if r.observed_at>self.accepted.get(r.radio_id,-1)]
             if not self.error:
                 try:
                     if fresh:

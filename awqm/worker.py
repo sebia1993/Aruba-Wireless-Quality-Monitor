@@ -66,7 +66,9 @@ from .cli_response import (
 )
 from .ssh_shell import ShellSession
 from .selected_history import capture as capture_selected_history, Receipt
-from .radio_observation_status import RADIO_COMMAND, RADIO_PIPELINE_COMMANDS
+from .radio_observation_status import (
+    ACTIVE_COMMAND, DISPLAY_GRACE_SECONDS, INVENTORY_COMMAND, RADIO_COMMAND, RADIO_PIPELINE_COMMANDS,
+)
 from .client_count_aggregation import ASSOCIATION_COMMAND
 
 TRACKED_PIPELINE_COMMANDS = RADIO_PIPELINE_COMMANDS + (ASSOCIATION_COMMAND, "show ap bss-table", MEMORY) + CLUSTER_COMMANDS
@@ -225,6 +227,7 @@ class ControllerWorker:
         self.command_attempts={}
         self.protection_skips={}
         self.desktop_schedule={}
+        self._desktop_history_only = None
         self._first_command_due = {}
         self._command_time_errors = set()
         self.radio_sample_interval=None
@@ -357,6 +360,21 @@ class ControllerWorker:
                    "next_due_at": due, "scheduled_at": deadline, "period_seconds": period,
                    "blocked_by_transport": not connected and bool(self.failures)}
 
+    def _desktop_assignment(self, command, reading):
+        """Only a fixed assignment for this session, never a rolling retry time."""
+        assigned = self.desktop_schedule.get(command, {}).get("scheduled_at")
+        if (reading is not None and reading.generation == self.generation
+                and type(assigned) is int and 0 < assigned - reading.observed_at <= 24 * 3600):
+            return assigned
+        return None
+
+    def _desktop_timing(self, command, latest):
+        assigned = self._desktop_assignment(command, latest)
+        if assigned is not None:
+            return assigned - latest.observed_at, assigned
+        schedule = self.desktop_schedule[command]
+        return schedule.get("interval"), schedule.get("next_due_at")
+
     def _build_radio_pipeline_locked(self):
         """Build an immutable snapshot of Radio pipeline tracking for lock-free engine reads."""
         now_mono=self.clock()
@@ -372,8 +390,7 @@ class ControllerWorker:
             d_sched=self.desktop_schedule.get(cmd)
             poll=self.schedule.polls.get(cmd)
             if d_sched is not None:
-                sched_interval=d_sched.get("interval")
-                next_due_at=d_sched.get("next_due_at")
+                sched_interval, next_due_at = self._desktop_timing(cmd, latest)
             elif poll is not None:
                 sched_interval=self.schedule.interval(poll,now_mono)
                 due_mono=self.schedule.due.get(cmd)
@@ -463,8 +480,7 @@ class ControllerWorker:
         d_sched=self.desktop_schedule.get(cmd)
         poll=self.schedule.polls.get(cmd)
         if d_sched is not None:
-            sched_interval=d_sched.get("interval")
-            next_due_at=d_sched.get("next_due_at")
+            sched_interval, next_due_at = self._desktop_timing(cmd, latest)
         elif poll is not None:
             sched_interval=self.schedule.interval(poll,now_mono)
             due_mono=self.schedule.due.get(cmd)
@@ -1766,13 +1782,51 @@ class ControllerWorker:
         finally:
             self.lock.release()
 
-    def identity_only_snapshot(self, now):
+    def _history_identity_limits(self, now, *, peer=False):
+        # Only signed-in desktop collection can assign a sample-specific slot.
+        # Keep detail, attestation, alarm and RF correlation windows independent.
+        limits = self._freshness_limits(int(now))
+        for command, key in ((INVENTORY_COMMAND, "inventory"), (ACTIVE_COMMAND, "active")):
+            reading = self.latest.get(command)
+            deadline = self._desktop_assignment(command, reading)
+            if deadline is not None:
+                assigned = deadline - reading.observed_at + DISPLAY_GRACE_SECONDS
+                # Never discard a peer's conflicting claim earlier than before.
+                limits[key] = max(limits[key], assigned) if peer else assigned
+        return limits
+
+    def desktop_history_snapshot(self, radio_at):
+        """A just-received Radio may use scheduled AP identity for raw storage only."""
+        now = int(self.wall())
+        if (self.session is None or self.blocked or self.maintenance_requested or self.schedule.paused
+                or self._desktop_history_only == (self.generation, radio_at)
+                or not 0 <= now - radio_at <= self._freshness_limits(now)["radio"]):
+            return None
+        limits = self._history_identity_limits(now)
+        for cmd in (RADIO_COMMAND, ACTIVE_COMMAND, INVENTORY_COMMAND):
+            value = self.latest.get(cmd)
+            if (self._desktop_assignment(cmd, value) is None or self.outcomes.get(cmd) is not value
+                    or value.status != "success" or cmd in self._command_time_errors):
+                return None
+        radio = self.latest[RADIO_COMMAND]
+        inventory, active = self.latest[INVENTORY_COMMAND], self.latest[ACTIVE_COMMAND]
+        if (radio.observed_at != radio_at
+                or not 0 <= now - inventory.observed_at <= limits["inventory"]
+                or not 0 <= now - active.observed_at <= limits["active"]):
+            return None
+        # Keep this sample history-only. A subsequent inventory/active refresh
+        # cannot retroactively attach it to a different physical AP or score it.
+        self._desktop_history_only = (self.generation, radio_at)
+        return ControllerSnapshot(self.controller, radio_at, inventory.data, active.data, radio.data, None,
+                                  inventory_at=inventory.observed_at, anchor_at=active.observed_at)
+
+    def identity_only_snapshot(self, now, *, desktop=False):
         """Read atomically published claims without waiting on an in-flight poll."""
         inv, active = self.identity_frame
         generation = self.generation
         if self.session is None or self.blocked or self.maintenance_requested or self.schedule.paused:
             return None
-        lims = self._freshness_limits(int(now))
+        lims = self._history_identity_limits(now, peer=True) if desktop else self._freshness_limits(int(now))
         if inv and (inv.generation != generation or not 0 <= now - inv.observed_at <= lims["inventory"]):
             inv = None
         if active and (active.generation != generation or not 0 <= now - active.observed_at <= lims["active"]):
@@ -1804,6 +1858,8 @@ class ControllerWorker:
             times=[r.observed_at for r in readings]
             now=int(self.wall())
             radio_t=times[2]
+            if self._desktop_history_only == (self.generation, radio_t):
+                return None
             # Inventory and physical anchor metadata have slower approved poll periods.
             # Never use future data or a failed refresh as authoritative current data.
             ages=[now-t for t in times]
