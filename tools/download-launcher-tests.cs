@@ -110,26 +110,40 @@ internal static class LauncherPolicyTests
         Assert(!DownloadLauncher.IsDefaultUserSetup(new string[0], true), "Elevated setup must not close a desktop");
 
         const string installed = @"C:\profile\Programs\AWQM\AWQM.exe";
-        int posts = 0, waits = 0;
+        const uint timeout = 0x102;
+        int posts = 0, forced = 0;
         Func<bool> post = () => { ++posts; return true; };
-        Func<int, bool> wait = ms => {
-            Assert(ms > 0 && ms <= 90000, "Desktop exit must be bounded");
-            ++waits;
-            return true;
-        };
-        DownloadLauncher.RequestDesktopExit(installed, installed.ToLowerInvariant(), true, post, wait);
-        Assert(posts == 1 && waits == 1, "Update must request exit once, then wait");
+        Func<bool> force = () => { ++forced; return true; };
+        Func<int, uint> exited = ms => 0;
+        Func<int, uint> running = ms => timeout;
         Action<Action> blocked = action => {
             try { action(); }
             catch (InvalidOperationException) { return; }
             throw new Exception("Installer proceeded without a confirmed exit");
         };
-        blocked(() => DownloadLauncher.RequestDesktopExit(installed, @"C:\other\AWQM.exe", true, post, wait));
-        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, false, post, wait));
-        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, () => false, wait));
-        Assert(posts == 1 && waits == 1, "Unexpected request or wait for the wrong process");
-        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => false));
-        Assert(posts == 2, "An unconfirmed exit must not be retried or forced");
+
+        DownloadLauncher.RequestDesktopExit(installed, installed.ToLowerInvariant(), true, post, exited, force, () => 0);
+        Assert(posts == 1 && forced == 0, "A clean exit must not be forced");
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, @"C:\other\AWQM.exe", true, post, running, force, () => 0));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, false, post, running, force, () => 0));
+        Assert(posts == 1 && forced == 0, "A different user or installation received an exit request");
+
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => 0xffffffff, force, () => 0));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, exited, force, () => 105));
+        DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => ms == 0 ? 0 : timeout, force, () => 0);
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, () => false, running, force, () => 105));
+        Assert(forced == 0, "An unconfirmed target, wait failure or raced exit must not trigger termination");
+
+        var waits = new System.Collections.Generic.List<int>();
+        DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => {
+            waits.Add(ms);
+            return forced == 0 ? timeout : 0;
+        }, force, () => 105);
+        Assert(forced == 1 && waits.Count == 3 && waits[0] == 5000 && waits[1] == 0 && waits[2] == 10000,
+               "Wait for cleanup, recheck the same process, force once, and confirm exit");
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, force, () => 105));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, () => false, () => 0));
+        Assert(forced == 2, "An unconfirmed exit cannot be retried or ignored");
     }
 
     private static int Main()

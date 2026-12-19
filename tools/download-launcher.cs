@@ -86,6 +86,11 @@ internal static class DownloadLauncher
     [DllImport("kernel32.dll")]
     private static extern bool GetExitCodeProcess(SafeWaitHandle process, out uint code);
 
+    [DllImport("kernel32.dll")]
+    private static extern bool TerminateProcess(SafeWaitHandle process, uint exitCode);
+
+    private const uint ForcedUpdateExit = 105;
+
     // Only the standard per-user target can be matched to this desktop.
     // Machine/service staging and custom destinations have separate owners.
     internal static bool IsDefaultUserSetup(string[] args, bool elevated)
@@ -102,15 +107,34 @@ internal static class DownloadLauncher
         return true;
     }
 
-    internal static void RequestDesktopExit(string target, string image, bool sameUser,
-                                             Func<bool> post, Func<int, bool> waitForCleanExit)
+    internal static void RequestDesktopExit(string target, string image, bool sameUser, Func<bool> post,
+                                             Func<int, uint> wait, Func<bool> force, Func<uint> exitCode)
     {
         if (!sameUser || !String.Equals(target, image, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("실행 중인 AWQM이 현재 사용자의 설치본과 다릅니다. 실행 위치와 Windows 계정을 확인하세요.");
         if (!post())
-            throw new InvalidOperationException("실행 중인 AWQM에 종료를 요청하지 못했습니다. 트레이에서 AWQM 종료를 선택한 뒤 다시 시도하세요.");
-        if (!waitForCleanExit(60000))
-            throw new InvalidOperationException("AWQM의 정상 종료를 확인하지 못해 업데이트를 중단했습니다. 수집과 이력 저장 상태를 확인한 뒤 다시 시도하세요.");
+            throw new InvalidOperationException("기존 AWQM의 종료 요청을 보낼 수 없습니다. 실행 중인 앱과 권한을 확인하세요.");
+
+        const uint WaitTimeout = 0x102;
+        uint status = wait(5000);
+        bool forced = false;
+        if (status == WaitTimeout)
+        {
+            // An exit can race the timeout. Never terminate on a wait error.
+            status = wait(0);
+            if (status == WaitTimeout)
+            {
+                forced = force();
+                // Termination is asynchronous. Do not start copying while any
+                // pending I/O or application handles are still being released.
+                status = wait(forced ? 10000 : 0);
+            }
+        }
+        if (status != 0)
+            throw new InvalidOperationException("실행 중인 AWQM을 종료할 수 없어 설치를 중단했습니다. 앱과 권한을 확인하세요.");
+        uint code = exitCode();
+        if (code != 0 && !(forced && code == ForcedUpdateExit))
+            throw new InvalidOperationException("기존 AWQM이 예기치 않게 종료되었습니다. 이력 저장 상태를 확인한 뒤 다시 시도하세요.");
     }
 
     private static bool DesktopMutexExists(string sid)
@@ -146,9 +170,10 @@ internal static class DownloadLauncher
         uint pid;
         if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0)
             throw new InvalidOperationException(unverified);
-        // Keep one process handle through verification and exit. No terminate
-        // rights, no process-name search, no service control.
-        using (SafeWaitHandle process = OpenProcess(0x00100000 | 0x1000, false, pid))
+        // Hold the same handle from identity checks to final exit. Never
+        // reopen by PID, target all processes by name or control a service.
+        const uint access = 0x00100000 | 0x1000 | 0x0001; // synchronize, query limited information, terminate
+        using (SafeWaitHandle process = OpenProcess(access, false, pid))
         {
             int size = 32768;
             var image = new StringBuilder(size);
@@ -171,12 +196,15 @@ internal static class DownloadLauncher
                 return FindWindow("AWQM.Desktop", Title) == hwnd
                     && GetWindowThreadProcessId(hwnd, out ownerPid) != 0 && ownerPid == pid
                     && PostMessage(hwnd, 0x0111, new IntPtr(105), IntPtr.Zero);
-            }, timeout => {
+            }, timeout => WaitForSingleObject(process, timeout),
+               () => TerminateProcess(process, ForcedUpdateExit), () => {
                 uint code;
-                return WaitForSingleObject(process, timeout) == 0
-                    && GetExitCodeProcess(process, out code) && code == 0
-                    && FindWindow("AWQM.Desktop", Title) == IntPtr.Zero && !DesktopMutexExists(user.Value);
+                if (!GetExitCodeProcess(process, out code))
+                    throw new InvalidOperationException("기존 AWQM의 종료 결과를 확인할 수 없어 설치를 중단했습니다.");
+                return code;
             });
+            if (FindWindow("AWQM.Desktop", Title) != IntPtr.Zero || DesktopMutexExists(user.Value))
+                throw new InvalidOperationException("다른 AWQM이 실행 중이어서 설치를 중단했습니다. 앱을 닫고 다시 시도하세요.");
         }
     }
 

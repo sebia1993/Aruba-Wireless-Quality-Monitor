@@ -1,7 +1,7 @@
 """Exercise installed Windows shortcuts and the download on a disposable profile."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 import ctypes
 import hashlib
 import json
@@ -82,9 +82,36 @@ def check_live_dashboard(opener, base, token, expected_profile):
         raise RuntimeError("Applying the common account changed device identity or started collection")
 
 
+def pause_fixture_gui(kernel, stack, thread_id, pid, process):
+    """Only the idle, pinned desktop launched in the disposable standard-user trial."""
+    kernel.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenThread.restype = wintypes.HANDLE
+    kernel.GetProcessIdOfThread.argtypes = [wintypes.HANDLE]
+    kernel.GetProcessIdOfThread.restype = wintypes.DWORD
+    kernel.SuspendThread.argtypes = kernel.ResumeThread.argtypes = [wintypes.HANDLE]
+    thread = kernel.OpenThread(0x0800 | 0x0002, False, thread_id)  # query limited, suspend/resume
+    if not thread:
+        raise ctypes.WinError(ctypes.get_last_error())
+    stack.callback(kernel.CloseHandle, thread)
+    if kernel.GetProcessIdOfThread(thread) != pid or kernel.WaitForSingleObject(process, 0) != 0x102:
+        raise RuntimeError("Refusing to pause an unrelated GUI thread")
+
+    def resume_on_failure():
+        # If the installer fails, let the outer trial close its own app normally.
+        if kernel.WaitForSingleObject(process, 0) == 0x102 and kernel.ResumeThread(thread) == -1:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    prior = kernel.SuspendThread(thread)
+    if prior == -1:
+        raise ctypes.WinError(ctypes.get_last_error())
+    stack.callback(resume_on_failure)
+    if prior:
+        raise RuntimeError("Fixture GUI thread was already suspended")
+
+
 def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
              legacy_baseline=False, progress=lambda phase: None, check_dashboard=check_live_dashboard,
-             while_running=None, replacing=None):
+             while_running=None, replacing=None, unresponsive=False):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -112,18 +139,22 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
     if replacing:
         old_pid, old_process = replacing
         owner = wintypes.DWORD()
-        if (not installer or not user32.GetWindowThreadProcessId(window(), ctypes.byref(owner))
-                or owner.value != old_pid or kernel.WaitForSingleObject(old_process, 0) != 0x102):
+        thread_id = user32.GetWindowThreadProcessId(window(), ctypes.byref(owner))
+        if (not installer or not thread_id or owner.value != old_pid
+                or kernel.WaitForSingleObject(old_process, 0) != 0x102):
             raise RuntimeError("Previous desktop was not running before the update")
     elif window():
         raise RuntimeError("An existing dashboard window is open")
-    with tempfile.TemporaryDirectory(prefix="awqm-first-launch-") as directory:
+    with tempfile.TemporaryDirectory(prefix="awqm-first-launch-") as directory, ExitStack() as paused:
         captured = Path(directory) / "browser-url.txt"
         # webbrowser opens this harmless test handler instead of a real browser.
         os.environ["AWQM_CAPTURE_FILE"] = str(captured)
         os.environ["BROWSER"] = f'"{Path(sys.executable).as_posix()}" "{Path(__file__).resolve().as_posix()}" --capture %s'
         if installer:
+            if replacing and unresponsive:
+                pause_fixture_gui(kernel, paused, thread_id, old_pid, old_process)
             # Ordinary double-click semantics: no silent flags, arguments or UI input.
+            started = time.monotonic()
             setup = subprocess.Popen([entry])
             progress(f"installer process started, PID {setup.pid}")
             try:
@@ -133,8 +164,12 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     progress("waiting for the installer to close the previous desktop")
                     code = wintypes.DWORD()
                     if (kernel.WaitForSingleObject(old_process, 90000) != 0
-                            or not kernel.GetExitCodeProcess(old_process, ctypes.byref(code)) or code.value != 0):
-                        raise RuntimeError("The installer did not close the previous desktop cleanly")
+                            or not kernel.GetExitCodeProcess(old_process, ctypes.byref(code))):
+                        raise RuntimeError("Could not verify the previous desktop exit")
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    if code.value != (105 if unresponsive else 0) or (unresponsive and elapsed_ms < 4500):
+                        raise RuntimeError(f"Unexpected previous desktop exit {code.value} after {elapsed_ms} ms")
+                    paused.close()
                 hwnd = wait_for("Default setup did not automatically open the dashboard", window, timeout=100)
                 progress("application window observed")
                 if setup.wait(timeout=15) != 0:
@@ -234,6 +269,9 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
             kernel.CloseHandle(process)
     if repeat and installed_snapshot() != before:
         raise RuntimeError("Reopening the download modified the installed program")
+    if replacing:
+        return {"previous_pid": old_pid, "new_pid": pid.value, "previous_exit_code": code.value,
+                "exit_wait_ms": elapsed_ms, "automatic_clean_exit": code.value == 0}
     return pid.value
 
 
@@ -412,7 +450,8 @@ def verify_migrated_storage(db_path, identity):
             raise RuntimeError("A superseded per-device credential remains after configuring the common account")
 
 
-def verify_previous_rc_upgrade(previous, installer, application, db_path, candidate_version, progress, desktop):
+def verify_previous_rc_upgrade(previous, installer, application, db_path, candidate_version, progress, desktop,
+                               *, unresponsive=False):
     """Use normal user launches on both releases, with settings written by the prior RC."""
     if db_path.exists():
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
@@ -427,6 +466,8 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     }
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     prior_version = pinned_releases.get(prior_digest)
+    if unresponsive and prior_version != "1.0.50":
+        raise RuntimeError("Only the pinned v1.0.50 disposable desktop may exercise an unresponsive GUI")
     if prior_version is None:
         raise RuntimeError("Previous release installer digest differs from pinned baselines")
     if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
@@ -493,8 +534,8 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
                            (radio["radio_id"], radio["observed_at"], json.dumps(radio)))
             history_digest = hashlib.sha256(history.read_bytes()).digest()
         progress(f"updating prior release {prior_version} from the downloaded candidate")
-        new_pid = validate(installer, application, installer=True, expected_profile=profile, progress=progress,
-                           check_dashboard=check_settings, replacing=replacing)
+        exit_proof = validate(installer, application, installer=True, expected_profile=profile, progress=progress,
+                              check_dashboard=check_settings, replacing=replacing, unresponsive=unresponsive)
         if (legacy_rows(db_path) != identity or saved_account() != original_account
                 or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
             raise RuntimeError("Prior release upgrade changed device trust or installed an unexpected version")
@@ -503,8 +544,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         if replacing:
             if hashlib.sha256(history.read_bytes()).digest() != history_digest:
                 raise RuntimeError("Historical radio data changed during the live upgrade")
-            result.update(previous_pid=replacing[0], new_pid=new_pid, automatic_clean_exit=True,
-                          history_preserved=True)
+            result.update(exit_proof, history_preserved=True, unresponsive_fixture=unresponsive)
         return result
 
     progress(f"opening prior release {prior_version} and saving settings")
@@ -516,7 +556,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
 
 
 def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,
-                        operations_manifest=None):
+                        operations_manifest=None, unresponsive=False):
     record = {"passed": False}
     def progress(phase):
         temporary = receipt.with_suffix(".phase.tmp")
@@ -560,7 +600,8 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             source_icon = Path(__file__).with_name("expected-app.ico")
         if prior_rc is not None:
             record["previous_rc_upgrade"] = verify_previous_rc_upgrade(
-                prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress, desktop)
+                prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress, desktop,
+                unresponsive=unresponsive)
             record["desktop_shortcut_icon"] = verify_desktop_shortcut(desktop, app, source_icon)
             if operations_manifest:
                 from unified_installed_trial import verify
@@ -638,6 +679,9 @@ if __name__ == "__main__":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], legacy_baseline=True)
     elif len(sys.argv) == 6 and sys.argv[1] == "--hosted-standard-user":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]))
+    elif len(sys.argv) == 7 and sys.argv[1] == "--hosted-unresponsive-upgrade":
+        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4],
+                            prior_rc=Path(sys.argv[5]), candidate_version=sys.argv[6], unresponsive=True)
     elif len(sys.argv) in (7, 8) and sys.argv[1] == "--hosted-rc-upgrade":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4],
                             prior_rc=Path(sys.argv[5]), candidate_version=sys.argv[6],

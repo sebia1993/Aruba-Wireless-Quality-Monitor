@@ -3,11 +3,15 @@ param([Parameter(Mandatory)][string]$Installer,
       [Parameter(Mandatory)][string]$Output,
       [Parameter(Mandatory)][string]$Previous,
       [switch]$FieldRC,
+      [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This fixture is restricted to disposable GitHub-hosted runners.'
+}
+if ($UnresponsiveDesktop -and (!$FieldRC -or $PreviousVersion -ne '1.0.50' -or $OperationsManifest)) {
+    throw 'Unresponsive GUI validation requires the pinned idle desktop.'
 }
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $previousPath = (Resolve-Path -LiteralPath $Previous).Path
@@ -112,6 +116,7 @@ try {
     $sourceIcon = Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm/assets/app.ico'
     Copy-Item -LiteralPath $sourceIcon -Destination (Join-Path $root 'expected-app.ico')
     $mode = if ($FieldRC) { '--hosted-rc-upgrade' } else { '--hosted-standard-user' }
+    if ($UnresponsiveDesktop) { $mode = '--hosted-unresponsive-upgrade' }
     $args = '"{0}" {1} "{2}" "{3}" "{4}" "{5}"' -f (Join-Path $root 'installed_app_validation.py'),$mode,(Join-Path $root 'AWQM.exe'),$receipt,$name,(Join-Path $root 'AWQM-Setup.exe')
     $version = (Get-Content (Join-Path $PSScriptRoot '../VERSION.txt') -Raw).Trim()
     if ($FieldRC) { $args += " $version" }
@@ -130,8 +135,14 @@ try {
         $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
         if ($PreviousVersion -eq '1.0.50') {
-            $qualified = $qualified -and $proof.automatic_clean_exit -and $proof.history_preserved -and
+            $qualified = $qualified -and $proof.history_preserved -and
                 $proof.previous_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.previous_pid -ne $proof.new_pid
+            if ($UnresponsiveDesktop) {
+                $qualified = $qualified -and $proof.unresponsive_fixture -and !$proof.automatic_clean_exit -and
+                    $proof.previous_exit_code -eq 105 -and $proof.exit_wait_ms -ge 4500
+            } else {
+                $qualified = $qualified -and $proof.automatic_clean_exit -and $proof.previous_exit_code -eq 0
+            }
         }
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and

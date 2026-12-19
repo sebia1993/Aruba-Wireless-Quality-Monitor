@@ -1140,7 +1140,7 @@ class DesktopWindow:
             elif control == self.TRAY_HELP:
                 self.show_tray_help()
             elif control == self.UPDATE:
-                g.SetWindowText(self.controls[self.NOTICE], "편집 중인 내용을 저장하고 새 AWQM.exe를 실행하세요. 업데이트 시 앱이 자동으로 종료됩니다.")
+                g.SetWindowText(self.controls[self.NOTICE], "편집한 내용을 저장한 뒤 새 AWQM.exe를 실행하세요. 5초 안에 종료되지 않으면 강제 종료됩니다.")
                 webbrowser.open("https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest")
             elif control == self.REFRESH:
                 self.refresh()
