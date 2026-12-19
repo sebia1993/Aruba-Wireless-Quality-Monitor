@@ -1690,9 +1690,6 @@ if (!unifiedShell) $("device-nav").addEventListener("click", e => {
   if (next && next !== view && confirmDiscardSettings()) show(next);
 });
 if (unifiedShell) {
-  // The observation workspace follows a long dashboard. Keep its warning next to the header.
-  $("operator-history-storage-warning").after($("observation-storage-warning"));
-  window.awqmRenderStorageWarning = renderStorageWarning;
   window.awqmConfirmDiscardDeviceEdits = confirmDiscardSettings;
   window.awqmHasUnsavedDeviceDraft = () => Boolean(edited);
   window.awqmDeviceApi = async data => {
@@ -1712,6 +1709,9 @@ if (unifiedShell) {
     getSnapshot: () => snapshot,
     retryCollection: id => api({action:"retry_collection",id}),
   };
+  // The observation workspace follows a long dashboard. Keep its warning next to the header.
+  $("operator-history-storage-warning").after($("observation-storage-warning"));
+  window.awqmRenderStorageWarning = renderStorageWarning;
   window.awqmDevicePanel = showDevicePanel;
   window.awqmClientAction = data=>api(data,true);
   window.awqmDisplayPreferences = {
