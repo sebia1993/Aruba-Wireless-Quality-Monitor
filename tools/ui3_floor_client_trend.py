@@ -49,7 +49,7 @@ def exercise(page, *, desktop):
     page.on("request",record)
     page.locator('#nav [data-view="observations"]').click()
     open_ap_mode(page, "ap")
-    page.get_by_role("button",name="구역별 묶기",exact=True).click()
+    page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
     group=page.locator(".operator-area-group").filter(has_text="LAB-3F")
     button=group.get_by_role("button",name="구역 전체 단말 추이 보기")
     expect(button).to_be_visible()

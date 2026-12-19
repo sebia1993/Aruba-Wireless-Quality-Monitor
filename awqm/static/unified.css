@@ -719,8 +719,7 @@ body[data-screen="incidents"]:has(#incident-rf-filters)
 .operator-hourly-labels span:last-child{justify-self:end}
 .operator-hourly-labels span:nth-child(6n+1):not(:first-child){justify-self:center}
 
-.operator-ap-area-tools{display:flex;gap:.35rem;flex-wrap:wrap;align-items:center}
-.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
+.obs-hub-filters .operator-ap-area-tools select{width:auto;min-width:7rem;max-width:100%}
 .operator-ap-areas{display:grid;gap:.35rem;min-width:0}
 .operator-area-group{min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .operator-area-group>summary{padding:.55rem .75rem;cursor:pointer;overflow-wrap:anywhere}
@@ -1178,6 +1177,8 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 .client-diagnostic {margin-top:.9rem;padding-top:.7rem;border-top:1px solid var(--line);}
 /* Keep the two primary incident sections stable as the case work surface changes. */
 .incident-index form, .incident-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+.incident-index-advanced { flex:1 0 100%; min-inline-size:0; }
+.incident-index-advanced[open] > .panel-tools { margin-block-start:.4rem; }
 .incident-index label { display:flex; gap:.35rem; align-items:center; flex-wrap:wrap; max-width:100%; }
 .incident-index [role="status"] { line-height:1.6; }
 .incident-index strong { color:var(--text); }
@@ -1195,3 +1196,21 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 .ap-detail-tablist [role="tab"]:focus-visible,.ap-detail-tabpanel:focus-visible { outline:2px solid var(--accent); }
 .ap-detail-tabpanel[hidden] { display:none!important; }
 .ap-detail-tabpanel td small { display:block; white-space:normal; }
+
+/* D-2: keep optional AP actions in a native keyboard-operable disclosure. */
+.ap-secondary-tools { min-width:0; max-width:100%; }
+.ap-secondary-tools > summary { cursor:pointer; padding:.35rem .5rem; }
+.ap-secondary-tools[open] { flex-basis:100%; }
+.ap-secondary-tools > .panel-tools { justify-content:flex-start; margin-block:.35rem; }
+.ap-list-options { display:flex; justify-content:flex-end; margin-block:.5rem; }
+
+.ap-status-actions { display:flex; flex-wrap:wrap; gap:.4rem; margin-block:.45rem; }
+.ap-status-actions > button { display:inline-flex; align-items:center; gap:.5rem; min-height:32px; }
+.ap-status-actions button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+
+.obs-radio-filter-fields > :is(.obs-radio-quick,.obs-radio-bands) { flex-basis:100%; }
+
+div.operator-ap-area-tools{display:flex;gap:.35rem;flex-wrap:wrap;align-items:center}
+div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
+.ap-metadata-filters{border:1px solid var(--line);border-radius:7px;padding:.4rem .6rem;margin-block:.45rem}
+.ap-metadata-filters > summary{cursor:pointer}

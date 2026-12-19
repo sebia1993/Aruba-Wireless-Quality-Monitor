@@ -3415,6 +3415,11 @@ window.AwqmUnified = (() => {
       },"fullscreen");
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
     }
+    if(overview && actions.openCurrentIncidents){
+      const cases=button("현재 장애 기록",actions.openCurrentIncidents,"overview-open-current-incidents");
+      cases.title="RF 확인 후보와 구분된 실제 영향 확인 기록을 볼 수 있습니다.";
+      right.append(cases);
+    }
     summary.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":

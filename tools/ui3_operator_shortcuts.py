@@ -1,5 +1,5 @@
 """Real Chromium contract for display-only keyboard shortcuts."""
-from tools.ui3_routes import open_ap_mode, open_display_options
+from tools.ui3_routes import open_ap_mode, open_display_options, expand_ap_filters
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -47,6 +47,7 @@ def exercise(page):
     nav = page.locator("#nav")
     nav.locator("[data-view=observations]").click()
     open_ap_mode(page, "ap")
+    expand_ap_filters(page)
     attention = page.locator('button[data-radio-quick="attention"]')
     expect(attention).to_have_attribute("aria-pressed","false")
     workspace.focus()

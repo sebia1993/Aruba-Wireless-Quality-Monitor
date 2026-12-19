@@ -34,7 +34,7 @@ def sample_view(root):
 def check(page):
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
-    page.get_by_role("button", name="구역별 묶기").click()
+    page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
     groups = page.locator(".operator-area-group")
     expect(groups).to_have_count(2)
     a = groups.filter(has=page.locator(".operator-area-title").get_by_text("AP-3F", exact=False))

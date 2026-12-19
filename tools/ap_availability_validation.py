@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture, login
 from tools.ui3_hang_validation import service_server
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_ap_secondary
 
 
 def populate(root, site="fixture"):
@@ -113,6 +113,7 @@ def exercise(page, role):
         expect(details).to_contain_text("확인 완료")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     page.locator("#nav [data-view=observations]").click()
+    expand_ap_secondary(page)
     expect(page.locator("#availability-observations")).to_be_visible()
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()

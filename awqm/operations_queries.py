@@ -483,13 +483,15 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
                                     controller=q.get("controller",""), aliases=context.get("aliases"),
                                     registered=context.get("registered", ()))
         q = query_fields(path, {"section", "start", "end", "page"},
-                         ("size", "kind", "q", "controller", "notes", "focus"))
+                         ("size", "kind", "q", "controller", "notes", "focus", "impact"))
         if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
             raise ValueError("invalid incident filters")
+        if "impact" in q and (q["impact"] != "confirmed" or q["section"] != "current"):
+            raise ValueError("invalid incident impact scope")
         return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
                           kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
                           page=int(q["page"]), size=int(q.get("size", 25)),
-                          notes="notes" in q, focus="focus" in q)
+                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q)
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":

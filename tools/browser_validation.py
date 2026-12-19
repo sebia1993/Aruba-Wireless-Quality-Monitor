@@ -3,7 +3,7 @@
 Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
-from tools.ui3_routes import open_ap_mode, open_interest
+from tools.ui3_routes import open_ap_mode, open_interest, expand_ap_secondary
 from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
 import argparse
 import base64
@@ -693,6 +693,7 @@ def browser_test(output, display_channels=()):
                             require(actual_csv==expected_csv,"native CSV bytes differ from HTTPS response")
                             result["scenarios"][f"{width}x{height}-{theme}-csv"]="pass"
                             page.locator("#close").click()
+                            expand_ap_secondary(page)
                             page.locator('#ap-client-mode').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
@@ -814,7 +815,7 @@ def browser_test(output, display_channels=()):
                             # Closing the live EventSource must not break HTTP fallback queries.
                             page.evaluate("if(updateSocket)updateSocket.close()")
                             with page.expect_response(lambda reply: "/api/radios?" in reply.url and reply.status == 200):
-                                page.get_by_role("button", name="관측 갱신", exact=True).click()
+                                page.get_by_role("button", name="새로고침", exact=True).click()
                             expect(page.locator("#content table tbody tr").first).to_be_visible()
                             if theme=="light":
                                 # Server-side session revocation while UI is open.

@@ -228,7 +228,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
                     if phase == "noc":
                         page.evaluate("window.awqmRefreshOverview()")
                     else:
-                        page.get_by_role("button", name="관측 갱신", exact=True).click()
+                        page.get_by_role("button", name="새로고침", exact=True).click()
                     clicked=True
             except Exception:
                 print("Synthetic refresh timeout context: " + json.dumps({

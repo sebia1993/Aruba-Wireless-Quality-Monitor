@@ -103,7 +103,7 @@ def check_desktop(browser, root, view):
             ready()
 
         def refresh():
-            page.get_by_role("button", name="관측 갱신", exact=True).click()
+            page.get_by_role("button", name="새로고침", exact=True).click()
             ready()
 
         page.locator('#nav [data-view="observations"]').click()

@@ -251,7 +251,7 @@ def _actions(view, context, start, end):
 
 
 def cases(view, context, *, section, start, end, page, size=25, kind="all", controller="",
-          query="", notes=False, focus=False, _all_rows=False):
+          query="", notes=False, focus=False, confirmed_only=False, _all_rows=False):
     """Resolve identities once, then count, sort and page across the selected sources."""
     _page(query, page, size)
     validate_filters(controller, "")
@@ -371,6 +371,12 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
                 continue
             matches[signature] = row
             records.append(row)
+    if confirmed_only:
+        # Filter after joining corroborating sources, and before pagination.
+        records = [r for r in records if r["impact"] and r["source"] != "reboot"]
+        counts = Counter({source: 0 for source in counts})
+        for row in records:
+            counts.update(source["source"] for source in row["sources"])
     records.sort(key=lambda r: (-r["updated"], r["source"], r["id"]))
     incidents = [r for r in records if r["source"] != "reboot"]
     missing_proof = (section == "history" and scope and

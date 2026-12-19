@@ -1,5 +1,5 @@
 """Verify AP and Radio reference ordering and scoped preference across reload."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, expand_ap_filters
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -22,7 +22,9 @@ def check(page):
     sort.select_option("utilization")
     expect(ap.first).to_contain_text("DEMO-RF-4")
     # Resetting a filter is not an instruction to discard the chosen sort.
+    expand_ap_filters(page)
     page.locator('#obs-hub [data-radio-quick="attention"]').click()
+    expand_ap_filters(page)
     page.locator('#obs-hub [data-radio-quick=""]').click()
     expect(sort).to_have_value("utilization")
     page.reload()

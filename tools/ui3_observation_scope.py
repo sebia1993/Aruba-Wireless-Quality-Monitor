@@ -1,4 +1,5 @@
 """REQ-11/15. Drive Desktop and authenticated Service with synthetic local publications only."""
+from tools.ui3_routes import expand_ap_secondary
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -96,6 +97,7 @@ def verify(page, *, service):
     query.fill("same")
     expect(table).to_have_count(1)
     down = page.locator("#obs-open-down")
+    expand_ap_secondary(page)
     down.click()
     dialog = page.locator("#obs-down-dialog")
     status = dialog.locator("#obs-down-status")
@@ -152,6 +154,7 @@ def verify_private_scope(page, service):
         }""").json_value()
         assert value.split(":")[-1] not in page.url
         menu=page.locator("#ap-interest-menu")
+        expand_ap_secondary(page)
         menu.locator(":scope > summary").click()
         pins=menu.locator("#operator-ap-pins")
         expect(pins.locator("li")).to_have_count(1)
@@ -168,6 +171,7 @@ def verify_private_scope(page, service):
         expect(primary).to_have_value(value)
         expect(rows).to_have_count(count)
         expect(rows.filter(has_text="west-only")).to_have_count(0)
+        expand_ap_secondary(page)
         page.locator("#ap-interest-menu > summary").click()
         menu.get_by_role("button", name="관심 대상", exact=True).click()
         panel=page.get_by_role("region", name="관심 대상 목록")

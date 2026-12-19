@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
-from tools.ui3_routes import expand_advanced_settings
+from tools.ui3_routes import expand_advanced_settings, expand_ap_secondary
 
 
 def verify(browser):
@@ -175,6 +175,7 @@ def verify(browser):
             expect(save_days).to_be_disabled()
         assert not devices.monitor.requests
         page.locator("#nav [data-view=observations]").click()
+        expand_ap_secondary(page)
         page.locator('#ap-client-mode').click()
         expect(page.locator("#obs-hub")).to_contain_text("단말 로밍 이력 미측정")
         expect(page.locator("#obs-hub")).to_contain_text("관리자 인증")

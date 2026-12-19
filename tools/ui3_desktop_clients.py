@@ -1,4 +1,5 @@
 """Synthetic cache, verified AP token and Desktop-only POST, with no live SSH."""
+from tools.ui3_routes import expand_ap_secondary
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -50,6 +51,7 @@ def exercise():
             page.goto(url + "#settings=" + token)
             page.locator("#nav [data-view=observations]").click()
             expect(page.locator("#quality-client")).to_have_count(0)
+            expand_ap_secondary(page)
             page.locator("#obs-client-find > summary").click()
             address = page.locator("#client-mac")
             go = page.get_by_role("button", name="마지막 관측 찾기")
@@ -90,6 +92,7 @@ def exercise():
             page.locator("#obs-client-find").evaluate("box => {box.open=false;}")
             expect(page.locator(".client-match,.client-selected")).to_have_count(0)
             page.keyboard.press("Escape")
+            expand_ap_secondary(page)
             page.locator("#obs-client-find > summary").click()
             # Isolate button behavior from the separate scheduled collector tests.
             # Use the real scoped POST and publication token, fake the dispatch result only.
@@ -118,6 +121,7 @@ def exercise():
             page.keyboard.press("Escape")
             page.locator("#obs-client-find").evaluate("box => {box.open=false;}")
             expect(page.locator(".client-match,.client-selected")).to_have_count(0)
+            expand_ap_secondary(page)
             page.locator("#obs-client-find > summary").click()
             # Do not repopulate a changed session from a delayed response.
             def delay(route):
