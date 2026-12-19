@@ -189,6 +189,10 @@ class ObservationScopeTests(unittest.TestCase):
         self.assertEqual({row["kind"] for row in rows}, {"aps","radios"})
         self.assertEqual(read("?service_scope=all&cluster_group=A&controller=B1")["rows"], [])
         self.assertEqual(read("?service_scope=standalone")["total"], 2)
+        self.ctx["management_areas"] = {"A1": "ma-one", "B1": "ma-one"}
+        q = "?service_scope=all&management_area=ma-one&rf_group=" + self.observed["A"]
+        self.assertEqual({r["controller"] for r in read(q)["rows"]}, {"A1"})
+        self.assertEqual(read(q + "&controller=B1")["rows"], [])
         catalog = read("?service_scope=standalone&scope_only=1", lambda: self.fail("unexpected account read"))
         self.assertNotIn("rows", catalog)
         self.assertEqual(catalog["observation_scope"]["controllers"], ["Solo"])
@@ -198,6 +202,88 @@ class ObservationScopeTests(unittest.TestCase):
                 read(query)
         self.now += 121
         self.assertEqual(read("?service_scope=standalone")["rows"], [])
+
+    def test_observed_cluster_catalog_is_independent_of_manual_groups(self):
+        self.ctx["display_groups"] = {}
+        result = self.read("/api/observations/aps?service_scope=all")["observation_scope"]
+        self.assertEqual(result["groups"], [])
+        groups = result["observed_groups"]
+        self.assertEqual({frozenset(g["controllers"]) for g in groups},
+                         {frozenset(A), frozenset(B)})
+        self.assertEqual(result["standalone_controllers"], ["Solo"])
+        self.assertEqual(result["unconfirmed_controllers"], ["Unknown"])
+        unknown = self.read("/api/observations/aps?service_scope=unconfirmed")
+        self.assertEqual(unknown["registered_controllers"], ["Unknown"])
+        self.assertEqual(self.read("/api/observations/aps?service_scope=unconfirmed&controller=A1")["rows"], [])
+        self.now += 3600
+        stale = self.read("/api/observations/aps?service_scope=all")["observation_scope"]
+        self.assertEqual(stale["observed_groups"], [])
+        self.assertEqual({g["id"] for g in stale["retained_groups"]}, set(self.observed.values()))
+        expired = self.read("/api/observations/aps?rf_group="+self.observed["A"])
+        self.assertFalse(expired["available"])
+        self.assertEqual(expired["observation_scope"]["choices"], list(A))
+
+    def test_observed_scope_uses_only_exact_cluster_client_aggregate(self):
+        self.view.client_count_state = {
+            "expected_controllers": len(A+B),
+            "controllers": {slot: {"active_clients": 4, "snapshot": {
+                "connected": True, "status": "success", "generation": 1,
+                "last_success_generation": 1, "last_success_at": self.now,
+            }} for slot in A+B},
+            "cohort_controllers": A+B, "cohort_active_clients": 21,
+            "cohort_observed_at": self.now, "cohort_newest_observed_at": self.now,
+            "cluster_cohorts": ({"members": B, "observed_members": B, "active": 5, "conflicts": 1,
+                                 "observed_at": self.now, "newest_at": self.now},),
+        }
+        path = "/api/radios?q=&page=1&service_scope=all&rf_group="
+        west = self.read(path+self.observed["B"])["client_count"]
+        self.assertEqual((west["mode"], west["full"]["active_clients"]), ("full", 5))
+        self.assertEqual(west["full"]["conflicting_clients"], 1)
+        self.assertNotIn("cluster_cohorts", west)
+        east = self.read(path+self.observed["A"])["client_count"]
+        self.assertIsNone(east["full"]["active_clients"])
+        self.assertIsNone(east["full"]["conflicting_clients"])
+        single = self.read(path+self.observed["B"]+"&controller=B1")["client_count"]
+        self.assertEqual(single["scope"]["active_clients"], 4)
+
+    def test_cluster_hang_routes_exclude_other_owners_and_pre_membership_incidents(self):
+        from awqm.hang_web import read
+        from awqm.hang_store import HangStore
+        from test_hang_store import sample
+        ledger = HangStore(self.view.store)
+        owners = {"192.0.2.1": "A1", "192.0.2.5": "B1"}
+        inside = ledger.record_observation(sample(at=self.now-5, owner_wlc_ip="192.0.2.5"))
+        outside = ledger.record_observation(sample(run="a", at=self.now-4, owner_wlc_ip="192.0.2.1",
+                                               ap_key="lab:02:00:00:00:00:12"))
+        before = ledger.record_observation(sample(run="older", at=self.now-20, owner_wlc_ip="192.0.2.5",
+                                              ap_key="lab:02:00:00:00:00:13"))
+        query = "scope_rf_group="+self.observed["B"]
+        def call(endpoint, extra=""):
+            return read(urlsplit("/api/hang/"+endpoint+"?"+query+extra), self.view,
+                        lambda _: None, owners=owners, scope_context=self.ctx)
+        self.assertEqual(call("incidents")[0], 409)  # B2 owner mapping is required.
+        owners["192.0.2.6"] = "B2"
+        self.assertEqual([r["incident_id"] for r in call("incidents")[1]["rows"]], [inside])
+        self.assertEqual(call("detail","&id="+inside)[1]["owner_label"],"B1")
+        self.assertTrue(call("export","&id="+inside)[1]["masked"])
+        for other in (outside,before):
+            self.assertEqual(call("detail","&id="+other)[0],404)
+            self.assertEqual(call("export","&id="+other)[0],404)
+        self.assertEqual(call("incidents","&scope_controller=A1")[0],409)
+
+    def test_observed_scope_limits_collection_diagnostics(self):
+        path = "/api/observations/diagnostics?rf_group="+self.observed["B"]
+        result = self.read(path)
+        self.assertEqual({row["controller"] for row in result["controllers"]}, set(B))
+        unavailable = self.read(path+"&controller=A1")
+        self.assertEqual(unavailable["observation_scope"]["problem"], "controller_outside_scope")
+
+    def test_observed_scope_filters_wlc_table_before_paging(self):
+        path = "/api/observations/wlcs?rf_group="+self.observed["B"]
+        result = self.read(path)
+        self.assertEqual({r["id"] for r in result["rows"]}, set(B))
+        self.assertEqual(self.read(path+"&controller=A1")["rows"], [])
+        self.assertEqual([r["id"] for r in self.read(path+"&controller=B1")["rows"]], ["B1"])
 
     def test_standalone_mm_unknown_expired_and_wrong_group_never_widen(self):
         path = "/api/observations/aps?"
@@ -345,3 +431,36 @@ class ObservationScopeTests(unittest.TestCase):
         _, view, _ = bind_scope(path("/api/incidents", "management_area=ma-one"), self.view, self.ctx)
         self.assertEqual(view.history_windows, (("A1", 4990, 5001),))
         self.assertEqual(view.history_basis, "confirmed_intervals")
+
+    def test_management_and_observed_cluster_have_independent_current_and_history_proof(self):
+        self.ctx["management_areas"] = {"A1": "ma-one", "A2": "ma-one",
+                                         "B1": "ma-one", "Manager": "ma-one"}
+        self.ctx["management_area_windows"] = lambda *_: (
+            ("A1", 4900, 4995), ("A2", 4997, 5001), ("B1", 4900, 5001))
+        group = self.observed["A"]
+        query = f"management_area=ma-one&rf_group={group}"
+        _, scoped, scope = bind_scope(urlsplit("/api/incidents?" + query), self.view, self.ctx)
+        self.assertEqual(scope.slots, {"A1", "A2"})
+        self.assertEqual(scope.public()["management_area"], "ma-one")
+        self.assertEqual(scope.public()["rf_group"], group)
+        self.assertEqual(scoped.history_windows, (("A1", 4990, 4995), ("A2", 4997, 5001)))
+        self.assertEqual(scoped.history_basis, "confirmed_intervals")
+        from awqm.hang_web import history_scope
+        hosts = {slot: f"192.0.2.{n}" for n, slot in enumerate(A+B, 1)}
+        q = f"/api/hang/incidents?scope_management_area=ma-one&scope_rf_group={group}"
+        owners = {host: slot for slot, host in hosts.items()}
+        _, _, allowed = history_scope(urlsplit(q), self.view, self.ctx, owners)
+        self.assertEqual(allowed, ((hosts["A1"], 4990, 4995), (hosts["A2"], 4997, 5001)))
+        _, _, no_local_evidence = history_scope(urlsplit(q), self.view,
+                                                {"registered_controllers": A+B}, owners)
+        self.assertEqual(no_local_evidence, ())
+        _, configured, _ = bind_scope(urlsplit("/api/incidents?management_area=ma-one&cluster_group=A"),
+                                       self.view, self.ctx)
+        self.assertEqual(configured.history_windows, scoped.history_windows)
+        _, _, outside = bind_scope(urlsplit("/api/observations/wlcs?" + query + "&controller=B1"),
+                                   self.view, self.ctx)
+        self.assertFalse(outside.slots)
+        self.assertEqual(outside.problem, "controller_outside_scope")
+        _, unknown, _ = bind_scope(urlsplit("/api/incidents?management_area=ma-one&service_scope=unconfirmed"),
+                                   self.view, self.ctx)
+        self.assertEqual(unknown.history_windows, ())

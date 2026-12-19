@@ -1,6 +1,7 @@
 """AP incident queries and operator writes shared by the two authenticated hosts."""
 import sqlite3
 import time
+from urllib.parse import parse_qsl, urlencode
 
 from .operations_queries import query_fields, target_id
 from .hang_store import HangConflict, HangStore
@@ -83,7 +84,47 @@ def read_physical_incidents(path, view, manager, *, allowed_owners=None):
     return 200, page
 
 
-def read(path, view, audit, *, owners=None):
+_SCOPE_FIELDS = {"scope_management_area": "management_area", "scope_rf_group": "rf_group", "scope_display_group": "cluster_group",
+                 "scope_controller": "controller", "scope_service": "service_scope"}
+_SCOPED_HISTORY_ROUTES = {"/api/hang/incidents", "/api/hang/detail", "/api/hang/export"}
+
+
+def history_scope(path, view, context, owners):
+    """Resolve an independent request filter; never change the existing Hang-group key."""
+    pairs = parse_qsl(path.query, strict_parsing=True, keep_blank_values=True, max_num_fields=12)
+    scoped = {key: value for key, value in pairs if key in _SCOPE_FIELDS}
+    if not scoped:
+        return path, view, None
+    if len(dict(pairs)) != len(pairs) or path.path not in _SCOPED_HISTORY_ROUTES:
+        raise ValueError("invalid Hang history scope")
+    if not context or not owners:
+        return path, view, ()
+    from .observation_scope import resolve_scope, scoped_view, _history_windows
+    scope = resolve_scope(view, {_SCOPE_FIELDS[key]: value for key, value in scoped.items()}, context)
+    stripped = path._replace(query=urlencode([(key, value) for key, value in pairs if key not in scoped]))
+    if scope.problem:
+        return stripped, view, ()
+    by_slot = {}
+    for host, slot in owners.items():
+        if host and slot in scope.slots:
+            by_slot.setdefault(slot, []).append(host)
+    if set(by_slot) != scope.slots or any(len(hosts) != 1 for hosts in by_slot.values()):
+        return stripped, view, ()
+    windows, basis = _history_windows(view, scope)
+    if scope.configured or scope.observed or scope.management_area:
+        if basis != "confirmed_intervals":
+            return stripped, view, ()
+    # Current controller-specific views can retain proven recorded-owner scope.
+    # Standalone/unconfirmed modes have no historical proof and return empty.
+    bounded = tuple((by_slot[slot][0], lo, hi) for slot, lo, hi in windows if slot in by_slot)
+    return stripped, scoped_view(view, scope), bounded if len(bounded) <= 256 else ()
+
+
+def read(path, view, audit, *, owners=None, scope_context=None):
+    path, view, owner_windows = history_scope(path, view, scope_context, owners)
+    if owner_windows == ():
+        return 409, {"error": "hang_scope_unverified"}
+
     ledger = HangStore(view.store, readonly=True)
     if path.path == "/api/hang/summary":
         query_fields(path, ())
@@ -97,8 +138,9 @@ def read(path, view, audit, *, owners=None):
         audit("hang_detail" if path.path.endswith("/detail") else "hang_export")
         try:
             if path.path.endswith("/export"):
-                return 200, ledger.export(q["id"])
-            item = ledger.detail(q["id"], revision=int(q["revision"]) if "revision" in q else None)
+                return 200, ledger.export(q["id"], owner_windows=owner_windows)
+            item = ledger.detail(q["id"], revision=int(q["revision"]) if "revision" in q else None,
+                                 owner_windows=owner_windows)
         except KeyError:
             return 404, {"error": "hang_incident_unknown"}
         if not item:
@@ -110,7 +152,8 @@ def read(path, view, audit, *, owners=None):
         result["ap_name"] = result["ap_name"] or snapshot.get("ap_name")
         result["observation_quality"] = state.get("observation_quality", "UNKNOWN")
         result["last_valid_utc"] = state.get("last_valid_utc")
-        result["owner_label"] = (owners or {}).get(state.get("owner_wlc_ip"))
+        result["owner_label"] = (owners or {}).get(item.get("owner_wlc_ip") if owner_windows is not None
+                                                     else state.get("owner_wlc_ip"))
         result["new_join_quality"] = snapshot.get("new_join_quality", "UNKNOWN")
         result["wait_reason"] = snapshot.get("investigation_wait_reason")
         result["sample_counts"] = {k: v for k, v in (snapshot.get("source_sample_counts") or {}).items()
@@ -141,7 +184,7 @@ def read(path, view, audit, *, owners=None):
     if not 0 <= offset <= 1000000:
         raise ValueError("invalid hang history offset")
     rows = ledger.list_incidents(limit=26, offset=offset, ap_key=ap_key,
-                                 cluster_group=q.get("cluster_group"))
+                                 cluster_group=q.get("cluster_group"), owner_windows=owner_windows)
     result = {"rows": [_header(row, view) for row in rows[:25]], "offset": offset,
               "has_next": len(rows) > 25}
     if ap_key:
@@ -186,14 +229,31 @@ def mark_rows(view, route, data, root, base=None):
         data["hang_observation"] = {"state": "read_unavailable"}
 
 
-def overview(view, root, base=None):
+def overview(view, root, base=None, *, scope_owners=None):
     from .service_config import load_hang_policy
     try:
         if not load_hang_policy(root, base).enabled:
             return {}
         if getattr(view, "hang_storage_problem", lambda: False)():
             return {"hang_write_unavailable": True}
-        return {"hang_groups": HangStore(view.store, readonly=True).summary(now=int(time.time()))}
+        scope = getattr(view, "observation_scope", None)
+        owner_windows = None
+        if scope is not None:
+            # Current owner must still belong to a proven interval, and older
+            # samples preceding that interval must not inflate current counts.
+            from .observation_scope import _history_windows
+            if not (scope.configured or scope.observed or scope.management_area):
+                return {}
+            windows, basis = _history_windows(view, scope)
+            owners = scope_owners or {}
+            owner_windows = [(owners[slot], start, end) for slot, start, end in windows
+                             if owners.get(slot) and start <= scope.at < end]
+            if (basis != "confirmed_intervals"
+                    or len(owner_windows) != len({ip for ip, _, _ in owner_windows})
+                    or len(owner_windows) != len(scope.slots)):
+                return {"hang_summary_unavailable": True}
+        return {"hang_groups": HangStore(view.store, readonly=True).summary(
+            now=scope.at if scope is not None else int(time.time()), owner_windows=owner_windows)}
     except (sqlite3.Error, OSError, ValueError):
         # An unreadable optional ledger must not hide the regular NOC overview.
         return {"hang_summary_unavailable": True}

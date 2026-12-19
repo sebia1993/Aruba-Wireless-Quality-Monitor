@@ -40,6 +40,33 @@ class HangStorageTests(unittest.TestCase):
             p.update(incident_id=incident["incident_id"], base_revision=incident["current_revision"])
         return self.ledger.operator_action(p, actor="test_operator")
 
+    def test_historical_cluster_membership_filters_list_detail_and_export(self):
+        left = self.ledger.record_observation(sample(at=100, cluster_group="left"))
+        right = self.ledger.record_observation(sample(run="r2", at=110, ap_key=OTHER,
+                                                       owner_wlc_ip="192.0.2.5", cluster_group="right"))
+        left_id, right_id = left, right
+        windows = [("192.0.2.4", 100, 101)]
+        self.assertEqual([row["incident_id"] for row in self.ledger.list_incidents(
+            limit=1, owner_windows=windows)], [left_id])
+        self.assertEqual(self.ledger.detail(left_id, owner_windows=windows)["incident_id"], left_id)
+        self.assertIsNone(self.ledger.detail(left_id, owner_windows=windows)["ap_state"])
+        self.assertTrue(self.ledger.export(left_id, owner_windows=windows)["masked"])
+        for read in (self.ledger.detail, self.ledger.export):
+            with self.assertRaises(KeyError):
+                read(right_id, owner_windows=windows)
+            with self.assertRaises(KeyError):
+                read(left_id, owner_windows=[("192.0.2.4", 101, 150)])
+
+    def test_cluster_summary_limits_owners_and_valid_membership_interval(self):
+        self.ledger.record_observation(sample(at=100, cluster_group="left"))
+        self.ledger.record_observation(sample(run="r2", at=110, ap_key=OTHER,
+                                              owner_wlc_ip="192.0.2.5", cluster_group="right"))
+        self.assertEqual(len(self.ledger.summary()), 2)
+        self.assertEqual(self.ledger.summary(owner_windows=[]), [])
+        self.assertEqual(self.ledger.summary(owner_windows=[("192.0.2.4", 101, 150)]), [])
+        selected = self.ledger.summary(owner_windows=[("192.0.2.4", 100, 150)])
+        self.assertEqual([r["cluster_group"] for r in selected], ["left"])
+
     def test_migration_backup_rollback_and_legacy_data(self):
         # Both snapshots survive and still open with the previous Store schema.
         backup = self.base.root / "core.db.pre-v1.5.bak"

@@ -62,7 +62,7 @@ def scoped_interests(path, view, context, read_account):
     """Preserve the account list for management, restrict scoped views to confirmed owners."""
     if not path.query:
         return read_account()
-    fields = query_fields(path, ("service_scope",), ("cluster_group", "controller", "rf_group", "scope_only"))
+    fields = query_fields(path, ("service_scope",), ("cluster_group", "controller", "rf_group", "management_area", "scope_only"))
     only = fields.pop("scope_only", None)
     if only not in (None, "1"):
         raise ValueError("invalid scope request")
@@ -235,6 +235,16 @@ def read_query(path, view, record, **options):
             data["observation_scope"]["history_basis"] = data.get("history_basis", view.history_basis)
         if path.path == "/api/operations/overview":
             data["service_ap_monitoring"].update(cluster_groups=list(scope.groups), selected_group=scope.configured or None)
+            if scope.observed:
+                from .operations_overview import cluster_resource_summary
+                data["cluster_resource_summary"] = cluster_resource_summary(
+                    data.get("controllers", ()), scope.slots, scope.at)
+                from .rf_store import RFStore
+                try:
+                    data["cluster_client_peak"] = RFStore(view.store).cluster_client_peak(
+                        scope.observed, scope.slots, now=scope.at)
+                except (OSError, sqlite3.Error, ValueError):
+                    data["cluster_client_peak"] = None
         if "rf_groups" in data:
             data["rf_groups"] = [g for g in data["rf_groups"] if set(g["slots"]) <= set(scope.primary)]
     return status, data

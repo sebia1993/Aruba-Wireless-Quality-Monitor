@@ -229,6 +229,7 @@ function invalidate(){
   resetOperatorNotifications(true);
   syncOperatorNotificationButton();
   clearObservationContext();resetRfViewState();expandedLoadGroups.clear();collapsedWlcGroups.clear();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
+  clusterScopeCatalog=null;clusterScopeCatalogAt=0;clusterScopeCatalogRequest=null;
   knownServerUnloaded=0;boardFilters={};diagScope="";diagCache=null;diagStatusFilter="all";registeredWlcCatalog=[];deviceWlcCatalog=[];overviewWlcCatalog=[];
   resetOperatorDisplay();
   overviewSparklines.clear();
@@ -286,10 +287,11 @@ function showBrowserLink() {
   banner.hidden=!text;
 }
 function primaryScopeSelected(){
-  return Boolean(boardFilters.cluster_group||boardFilters.management_area||boardFilters.service_scope==="standalone");
+  return Boolean(boardFilters.cluster_group||boardFilters.rf_group||boardFilters.management_area||boardFilters.service_scope);
 }
 function applyObservationScope(params){
-  params.set("service_scope",boardFilters.service_scope==="standalone"?"standalone":"all");
+  params.set("service_scope",boardFilters.service_scope||"all");
+  if(boardFilters.rf_group)params.set("rf_group",boardFilters.rf_group);
   if(boardFilters.cluster_group)params.set("cluster_group",boardFilters.cluster_group);
   if(boardFilters.management_area)params.set("management_area",boardFilters.management_area);
   const controller=boardFilters.controller||obsHubState.controller;
@@ -297,11 +299,11 @@ function applyObservationScope(params){
   return params;
 }
 const observationReads=new Set([
-  "/api/observations/aps","/api/observations/ap","/api/observations/ssids","/api/observations/clients",
+  "/api/observations/wlcs","/api/observations/aps","/api/observations/ap","/api/observations/ssids","/api/observations/clients",
   "/api/radios","/api/radio","/api/ap-radios","/api/neighbors","/api/client","/api/clients"
 ]);
 const linkedReads=new Set([
-  "/api/operations/overview","/api/history","/api/incidents","/api/incidents/as-of",
+  "/api/operations/overview","/api/observations/diagnostics","/api/history","/api/incidents","/api/incidents/as-of",
   "/api/incidents/targets","/api/incidents/cases",
   "/api/incidents/manual-investigation","/api/incident","/api/incident/summary","/api/incident/evidence",
   "/api/incident/report","/api/rf/groups","/api/rf/rankings","/api/rf/radio","/api/rf/hourly","/api/rf/export"
@@ -309,6 +311,16 @@ const linkedReads=new Set([
 function scopeRequestPath(path){
   const [route,query]=path.split("?",2), base=route.replace(/\.(csv|html|xlsx)$/,"");
   const current=observationReads.has(base);
+  if(["/api/hang/incidents","/api/hang/detail","/api/hang/export"].includes(base)&&
+     (primaryScopeSelected()||boardFilters.controller)){
+    const params=new URLSearchParams(query);
+    params.set("scope_service",boardFilters.service_scope||"all");
+    if(boardFilters.management_area)params.set("scope_management_area",boardFilters.management_area);
+    if(boardFilters.rf_group)params.set("scope_rf_group",boardFilters.rf_group);
+    if(boardFilters.cluster_group)params.set("scope_display_group",boardFilters.cluster_group);
+    if(boardFilters.controller)params.set("scope_controller",boardFilters.controller);
+    return route+"?"+params;
+  }
   if(view==="incidents"&&(primaryScopeSelected()||boardFilters.controller)&&
       ["/api/ap-focus","/api/ap-focus/detail","/api/ap-availability"].includes(base)){
     const params=new URLSearchParams(query);
@@ -320,7 +332,7 @@ function scopeRequestPath(path){
      !(primaryScopeSelected()&&(current||linkedReads.has(base))))return path;
   const params=applyObservationScope(new URLSearchParams(query));
   if(["/api/radio","/api/neighbors","/api/ap-radios"].includes(base)&&
-     view==="observations"&&observationKey()==="radios"&&obsHubState.rfGroup)params.set("rf_group",obsHubState.rfGroup);
+     view==="observations"&&observationKey()==="radios"&&obsHubState.rfGroup&&!boardFilters.rf_group)params.set("rf_group",obsHubState.rfGroup);
   return route+"?"+params;
 }
 const request = path => readScoped(scopeRequestPath(path));
@@ -1099,8 +1111,7 @@ function openV15Comparison(opts={}){
     ...opts,
     controller:boardFilters.controller||opts.controller||"",
     observationScope:primaryScopeSelected()?{
-      service_scope:boardFilters.service_scope,cluster_group:boardFilters.cluster_group,
-          management_area:boardFilters.management_area
+      service_scope:boardFilters.service_scope,cluster_group:boardFilters.cluster_group,rf_group:boardFilters.rf_group,management_area:boardFilters.management_area
     }:null,
     onBack:()=>restoreV15ReturnState(),
   }));
@@ -2297,13 +2308,49 @@ function updateWlcQuickScope(visible){
     button.setAttribute("aria-pressed",String(!primaryScopeSelected()&&button.dataset.scopeController===selected));
   }
 }
+let clusterScopeCatalog=null;
+let clusterScopeCatalogAt=0;
+let clusterScopeCatalogRequest=null;
+function paintGlobalClusterScope(){
+  const select=$("global-cluster-scope");
+  if(!select)return;
+  const current=primaryBookmarkId()||"all", scope=clusterScopeCatalog;
+  const choices=[["all","전체 서비스 WLC"],
+    ...observedClusterChoices(scope).map(g=>[g.id,g.name+" ("+g.controllers.length+"대)"]),
+    ...(scope?.groups||[]).map(g=>["group:"+g.id,"수동 · "+g.name]),
+    ...(scope?.management_areas||[]).map(a=>["management:"+a.id,"MM 관리 영역 "+a.id+" ("+a.controllers.length+"대)"]),
+    ["standalone","단독 WLC"],["unconfirmed","미확인 WLC"]];
+  if(!choices.some(([id])=>id===current))choices.push([current,"현재 선택 범위 확인 대기"]);
+  const signature=JSON.stringify(choices);
+  if(select.dataset.catalog!==signature){
+    select.replaceChildren(...choices.map(([id,label])=>new Option(label,id)));
+    select.dataset.catalog=signature;
+  }
+  select.value=current;
+}
+function loadGlobalClusterScope(){
+  if(expired||clusterScopeCatalogRequest||Date.now()-clusterScopeCatalogAt<10000)return;
+  const generation=sessionGeneration;
+  const pending=readScoped("/api/interests?service_scope=all&scope_only=1");
+  clusterScopeCatalogRequest=pending;
+  void pending.then(data=>{
+    if(expired||sessionGeneration!==generation||!data?.observation_scope)return;
+    clusterScopeCatalog=data.observation_scope;
+    clusterScopeCatalogAt=Date.now();
+    paintGlobalClusterScope();
+  }).catch(()=>{}).finally(()=>{
+    if(clusterScopeCatalogRequest===pending)clusterScopeCatalogRequest=null;
+  });
+}
 function updateScopeBar(){
   const bar=$("scope-bar"), summary=$("scope-summary"), clearBtn=$("clear-global-wlc"), note=$("scope-note");
   if(!bar||!summary)return;
-  const showBar=Boolean(unified&&!expired&&(boardView(view)||listView(view)||view==="observations"));
+  const showBar=Boolean(unified&&!expired&&(boardView(view)||listView(view)||["observations","diagnostics"].includes(view)));
   bar.hidden=!showBar;
   updateWlcQuickScope(showBar);
   if(!showBar)return;
+  paintGlobalClusterScope();
+  loadGlobalClusterScope();
   const selectedWlc=boardFilters.controller||"";
   const totalCount=overviewData?.controller_count??registeredWlcCatalog.length;
   const totalText=totalCount?totalCount+"대":"등록 WLC";
@@ -2321,10 +2368,11 @@ function updateScopeBar(){
       ? "적용 범위: 선택 WLC "+selectedWlc+" (장애 관리 내부 필터와 함께 적용)"
       : "적용 범위: 전체 WLC (장애 관리 내부 필터와 함께 적용)";
   }
-  const primary=boardFilters.management_area? "MM 관리 영역 "+boardFilters.management_area : boardFilters.cluster_group
+  const primary=boardFilters.management_area?"MM 관리 영역 "+boardFilters.management_area:boardFilters.rf_group?
+    $("obs-hub-scope")?.selectedOptions[0]?.textContent||"관측 클러스터":boardFilters.cluster_group
     ? $("obs-hub-scope")?.selectedOptions[0]?.textContent||
       overviewData?.service_ap_monitoring?.cluster_groups?.find(g=>g.id===boardFilters.cluster_group)?.name||"선택 클러스터"
-    : boardFilters.service_scope==="standalone"?"단독 WLC":"전체 서비스 WLC";
+    : boardFilters.service_scope==="standalone"?"단독 WLC":boardFilters.service_scope==="unconfirmed"?"미확인 WLC":"전체 서비스 WLC";
   if(primaryScopeSelected()||view==="observations"){
     summary.textContent=primary+(selectedWlc?" · WLC 한정 "+selectedWlc:"");
   }
@@ -2359,7 +2407,8 @@ function syncControllerScope(controller, updateRecent=true, keepPrimary=true) {
   const filters=controller?{controller}:{};
   if(keepPrimary&&boardFilters.cluster_group)filters.cluster_group=boardFilters.cluster_group;
   if(keepPrimary&&boardFilters.management_area)filters.management_area=boardFilters.management_area;
-  if(keepPrimary&&boardFilters.service_scope==="standalone")filters.service_scope="standalone";
+  if(keepPrimary&&boardFilters.rf_group)filters.rf_group=boardFilters.rf_group;
+  if(keepPrimary&&boardFilters.service_scope)filters.service_scope=boardFilters.service_scope;
   boardFilters=filters;
   if(obsHubState.controller!==controller){
     obsHubState.controller=controller;
@@ -4420,9 +4469,9 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
   const reqSeq=++diagRequestSeq, generation=sessionGeneration;
   const out=$("content");
   const stillCurrent=()=>!expired&&reqSeq===diagRequestSeq&&view==="diagnostics"&&generation===sessionGeneration;
-  const frame=diagCache;
+  const frame=diagCache, primary=primaryBookmarkId();
   const frameAge=()=>Date.now()/1000-(frame?.published??0);
-  const sameFrame=()=>frame&&frame.controllerFilter===controllerFilter&&frame.generation===generation&&
+  const sameFrame=()=>frame&&frame.controllerFilter===controllerFilter&&frame.primary===primary&&frame.generation===generation&&
     out.contains(frame.badge);
   const sameDatedFrame=()=>sameFrame()&&frameAge()>=0&&frameAge()<=120;
   const failed=(error,fromRequest=false)=>{
@@ -4457,6 +4506,10 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
     }
   }
   try{
+    if(d.observation_scope?.problem){
+      out.replaceChildren(el("p",scopeIssue(d.observation_scope.problem),"obs-note"));
+      return;
+    }
     const pub=d.publication||{};
     const headerNote="게시 상태: "+(pub.status==="ok"?"정상":(unified?.radioObsLabels?.[pub.status]||pub.status||"미확인"))+
       " · 마지막 게시 "+kst(d.published_at)+" · 추가 SSH 실행 없음";
@@ -4481,7 +4534,7 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
     wlcPick.id="diag-wlc-filter";
     wlcPick.append(new Option("전체 등록 WLC",""));
     const wlcIds=Array.from(new Set([
-      ...registeredWlcCatalog.map(item=>item.id),
+      ...(d.observation_scope?.choices??registeredWlcCatalog.map(item=>item.id)),
       ...original.map(c=>c.controller),
       ...(controllerFilter?[controllerFilter]:[]),
     ].filter(Boolean)));
@@ -4797,7 +4850,7 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
       children.push(unified?.operatorHelp?.("서비스 화면의 수집 원문 안내",helpText)||el("p",helpText));
     }
     out.replaceChildren(...children);
-    diagCache={controllerFilter,generation,badge,data:d,published:d.published_at,verifiedAt,retained:false};
+    diagCache={controllerFilter,primary,generation,badge,data:d,published:d.published_at,verifiedAt,retained:false};
   }catch(e){
     failed(e);
   }
@@ -4918,9 +4971,7 @@ function changePrimaryScope(value){
   incidentCutoff=null;v15ReturnStack=[];viewContext.clear();
   if($("restore-target"))$("restore-target").hidden=true;
   syncControllerScope("",false,false);
-  if(value.startsWith("group:"))boardFilters.cluster_group=value.slice(6);
-  if(value.startsWith("management:"))boardFilters.management_area=value.slice(11);
-  if(value==="standalone")boardFilters.service_scope=value;
+  setPrimaryFilter(value);
   syncPrivateWlcBookmark("");
   overviewData=null;overviewRfDetail=null;trendCache=null;
   rfViewState.groupId="";rfViewState.controller="";rfViewState.groupsData=null;
@@ -4938,7 +4989,7 @@ const scopeReasons={
 function scopeIssue(key){return scopeReasons[key]||"소속 근거 부족";}
 function observationScope(){
   const s=obsHubState;
-  return JSON.stringify([boardFilters.cluster_group,boardFilters.management_area,boardFilters.service_scope,s.controller,s.band,s.freshness,s.risk_status,s.ssidKind,s.ssidValue,s.rfGroup,s.radioSort,s.quickRadio,
+  return JSON.stringify([boardFilters.cluster_group,boardFilters.rf_group,boardFilters.management_area,boardFilters.service_scope,s.controller,s.band,s.freshness,s.risk_status,s.ssidKind,s.ssidValue,s.rfGroup,s.radioSort,s.quickRadio,
     s.areaGrouped,s.areaId,s.areaChannel,s.areaChipId,s.apModelId,s.pinsOnly]);
 }
 function clearObservationContext(){
@@ -5196,12 +5247,13 @@ async function renderObservationsHub(parent){
   primary.id="obs-hub-scope";primaryWrap.append(primary);
   scopeNote.id="obs-scope-note";scopeNote.setAttribute("role","status");scopeNote.hidden=true;
   function showPrimaryScope(scope){
-    const value=boardFilters.management_area?"management:"+boardFilters.management_area:
-      boardFilters.cluster_group?"group:"+boardFilters.cluster_group:boardFilters.service_scope||"all";
+    const value=primaryBookmarkId()||"all";
     const choices=[new Option("전체 서비스 WLC","all"),
-      ...(scope?.groups||[]).map(g=>new Option(g.name+" ("+g.controllers.length+"대)","group:"+g.id)),
+      ...observedClusterChoices(scope).map(g=>new Option(g.name+" ("+g.controllers.length+"대)",g.id)),
+      ...(scope?.groups||[]).map(g=>new Option("수동 · "+g.name+" ("+g.controllers.length+"대)","group:"+g.id)),
       ...(scope?.management_areas||[]).map(a=>new Option("MM 관리 영역 "+a.id+" ("+a.controllers.length+"대)","management:"+a.id)),
-      new Option(scope?"단독 WLC ("+scope.standalone_count+"대)":"단독 WLC","standalone")];
+      new Option(scope?"단독 WLC ("+scope.standalone_count+"대)":"단독 WLC","standalone"),
+      new Option(scope?"미확인 WLC ("+scope.unconfirmed_count+"대)":"미확인 WLC","unconfirmed")];
     if(!choices.some(o=>o.value===value))choices.push(new Option(scope?"선택 그룹 확인 불가":"선택 클러스터",value));
     const signature=JSON.stringify(choices.map(o=>[o.value,o.text]));
     if(showPrimaryScope.signature!==signature){
@@ -5218,7 +5270,7 @@ async function renderObservationsHub(parent){
     syncWlcOptions(scope.choices);
     updateScopeBar();
   }
-  if(!["wlc","rf-cluster"].includes(activeKey)){
+  if(activeKey!=="rf-cluster"){
     showPrimaryScope(null);
     primary.onchange=()=>{
       if(expired||!hub.isConnected)return;
@@ -7875,7 +7927,7 @@ function incidentIndex(section,openPanel){
             if(r.review)details.append(el("p","검토 근거 #"+r.review.revision+" · "+kst(r.review.at)+" KST"));
             details.append(button(history&&state.end?"현재 원본 열기":"정책 근거 열기",()=>openIncident(r.id)));
           }
-          if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id)));
+          if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id,{readOnly:primaryScopeSelected()||Boolean(boardFilters.controller)})));
           if(r.source==="availability"&&r.ref&&r.controller&&!(history&&state.end))
             details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d",r.controller)));
           if(r.source==="hang_v15"&&r.target&&r.can_open)details.append(button("AP 상세·조사",()=>openApDetail(r.target,0,r.controller)));
@@ -7952,7 +8004,7 @@ async function renderIncidentsHub(parent){
   bindTablistKeys(tabBar);
   const links=section==="current"?[
     ["current","이상 의심 AP"],...(desktopHost?[["focus","집중 관측"]]:[]),
-    ["common-cause","공통 원인 분석"]
+    ["common-cause","공통 원인 분석"],["hang","AP Hang 사건"]
   ]:[
     ["history","RF 사건 기록"],["manual","수동 조사"],["hourly","시간대별 RF 이력"],
     ...(desktopHost?[["ended","종료된 집중 관측·메모"]]:[])
@@ -8005,12 +8057,10 @@ async function renderIncidentsHub(parent){
     return;
   }
   if(incidentsHubState.tab==="hang"){
-    if(primaryScopeSelected()||boardFilters.controller){
-      // The original Hang ledger takes an observed Hang group ID. A display
-      // group or a WLC selection must not fall back to its all-owner list.
-      body.append(el("p","선택한 WLC의 사건별 신고·조치와 내보내기는 위 표의 출처·근거에서 열 수 있습니다.","obs-note"));
-      incidentsHubState.reload=null;
-    }else incidentsHubState.reload=hangPanel.list(body,{group:incidentsHubState.hangGroup});
+    const scoped=primaryScopeSelected()||Boolean(boardFilters.controller);
+    if(scoped)body.append(el("p","발생 당시의 확인된 WLC 소속을 기준으로 사건을 표시합니다.","obs-note"));
+    incidentsHubState.reload=hangPanel.list(body,scoped?{scopeFiltered:true,readOnly:true}:
+      {group:incidentsHubState.hangGroup});
     return;
   }
   if(incidentsHubState.tab==="common-cause"){
@@ -8018,8 +8068,7 @@ async function renderIncidentsHub(parent){
       if(window.AwqmV15Panels?.commonCausePanel){
         body.replaceChildren(window.AwqmV15Panels.commonCausePanel({
           controller:boardFilters.controller||"",
-          observationScope:{service_scope:boardFilters.service_scope,cluster_group:boardFilters.cluster_group,
-          management_area:boardFilters.management_area},
+          observationScope:{service_scope:boardFilters.service_scope,cluster_group:boardFilters.cluster_group,rf_group:boardFilters.rf_group,management_area:boardFilters.management_area},
           onOpenComparison:openV15Comparison,
           onOpenIncident:id=>{
             if(expired||!hub.isConnected||typeof id!=="string")return;
@@ -10403,16 +10452,37 @@ async function privateBookmarkWlcChoices(){
   if(data?.kind!=="wlc-pins"||!Array.isArray(data.bindings)||data.bindings.length>200)return [];
   return data.bindings.map(row=>({id:row?.slot,proof:row?.ref}));
 }
+function setPrimaryFilter(value){
+  if(value?.startsWith("management:"))boardFilters.management_area=value.slice(11);
+  if(value?.startsWith("group:"))boardFilters.cluster_group=value.slice(6);
+  if(value?.startsWith("rf:"))boardFilters.rf_group=value.slice(3);
+  if(["standalone","unconfirmed"].includes(value))boardFilters.service_scope=value;
+}
+function observedClusterChoices(scope){
+  const held=new Set((scope?.retained_groups||[]).map(group=>group.id));
+  return [...(scope?.observed_groups||[]),...(scope?.retained_groups||[])].map((group,index)=>{
+    const alias=(scope.groups||[]).filter(g=>g.controllers.length===group.controllers.length&&
+      g.controllers.every(id=>group.controllers.includes(id)));
+    const name=alias.length===1?alias[0].name:"관측 클러스터 "+(index+1);
+    return {id:"rf:"+group.id,controllers:group.controllers,name:name+(held.has(group.id)?" · 갱신 대기":"")};
+  });
+}
 function primaryBookmarkId(){
+  if(boardFilters.management_area)return "management:"+boardFilters.management_area;
+  if(boardFilters.rf_group)return "rf:"+boardFilters.rf_group;
   if(boardFilters.cluster_group)return "group:"+boardFilters.cluster_group;
-  return boardFilters.service_scope==="standalone"?"standalone":"";
+  return boardFilters.service_scope||"";
 }
 async function primaryBookmarkChoices(){
   // This read only resolves current membership, not any saved device rows.
-  const data=await request("/api/interests?service_scope=standalone&scope_only=1");
+  const data=await request("/api/interests?service_scope=all&scope_only=1");
   const scope=data.observation_scope;
   const choices=(scope?.groups||[]).map(group=>({id:"group:"+group.id,controllers:group.controllers}));
-  if(scope?.standalone_count)choices.push({id:"standalone",controllers:scope.controllers});
+  choices.push(...observedClusterChoices(scope));
+  choices.push(...(scope?.management_areas||[]).map(a=>({id:"management:"+a.id,controllers:a.controllers})));
+  choices.push(...(scope?.retired_groups||[]).map(id=>({id:"rf:"+id,controllers:[],retired:true})));
+  if(scope?.standalone_count)choices.push({id:"standalone",controllers:scope.standalone_controllers});
+  if(scope?.unconfirmed_count)choices.push({id:"unconfirmed",controllers:scope.unconfirmed_controllers});
   return choices.map(item=>({...item,proof:item.id}));
 }
 function syncPrivateWlcBookmark(controller){
@@ -10465,7 +10535,9 @@ async function privateBookmarkAreaChoices(controller,screen,primary){
   if(screen.band)params.set("band",screen.band);
   if(screen.quick)params.set("quick",screen.quick);
   if(screen.sort)params.set("sort",screen.sort);
-  params.set("service_scope",primary==="standalone"?"standalone":"all");
+  params.set("service_scope",["standalone","unconfirmed"].includes(primary)?primary:"all");
+  if(primary?.startsWith("management:"))params.set("management_area",primary.slice(11));
+  if(primary?.startsWith("rf:"))params.set("rf_group",primary.slice(3));
   if(primary?.startsWith("group:"))params.set("cluster_group",primary.slice(6));
   const data=await readScoped("/api/observations/aps?"+params);
   const groups=data?.areas?.groups;
@@ -10482,7 +10554,7 @@ async function restorePrivateWlcBookmark(bookmark){
   awaitBookmarkScope();
   const active=()=>number===privateBookmarkEpoch&&epoch===sessionGeneration&&privateBookmarkAvailable()&&
     location.hash===hash&&view===bookmark.screen.view;
-  let controller=null,area=null,primary=null;
+  let controller=null,area=null,primary=null,retired=false;
   try{
     const key=privateBookmarkKey();
     if(key&&bookmark.wlc)
@@ -10490,9 +10562,11 @@ async function restorePrivateWlcBookmark(bookmark){
     if(key&&bookmark.primary&&active()){
       const choices=await primaryBookmarkChoices();
       primary=await unified.operatorResolvePrivateBookmark(key,"primary",bookmark.primary,choices);
-      if(controller&&!choices.find(row=>row.id===primary)?.controllers?.includes(controller))controller=null;
+      const choice=choices.find(row=>row.id===primary);
+      retired=choice?.retired===true;
+      if(controller&&!choice?.controllers?.includes(controller))controller=null;
     }
-    if(key&&bookmark.area&&active()&&(!bookmark.wlc||controller)&&(!bookmark.primary||primary))
+    if(key&&!retired&&bookmark.area&&active()&&(!bookmark.wlc||controller)&&(!bookmark.primary||primary))
       area=await unified.operatorResolvePrivateBookmark(key,"area",bookmark.area,
         await privateBookmarkAreaChoices(controller,bookmark.screen,primary));
   }catch{}
@@ -10500,6 +10574,17 @@ async function restorePrivateWlcBookmark(bookmark){
   pendingPrivateBookmark=null;
   if(!active())return;
   $("content").setAttribute("aria-busy","false");
+  if(retired){
+    syncControllerScope("",false,false);
+    clearObservationContext();
+    syncPrivateWlcBookmark("");
+    if(view==="observations")renderObservationsHub($("content"));
+    else applyScope({controller:""});
+    const reason="저장된 클러스터의 소속이 종료되어 전체 서비스 WLC로 전환했습니다.";
+    if($("scope-note"))$("scope-note").textContent=reason;
+    notice(reason);
+    return;
+  }
   if((bookmark.primary&&!primary)||(bookmark.wlc&&!controller)||(bookmark.area&&!area)){
     bookmarkFailure=bookmark.primary&&!primary?"저장된 조회 범위를 복원할 수 없습니다. 클러스터 소속과 접근 권한을 확인하세요.":
       bookmark.wlc&&!controller?"저장된 WLC를 복원할 수 없습니다. 장비 등록과 접근 권한을 확인하세요.":
@@ -10509,8 +10594,7 @@ async function restorePrivateWlcBookmark(bookmark){
     return;
   }
   syncControllerScope(controller||"",false,false);
-  if(primary==="standalone")boardFilters.service_scope="standalone";
-  else if(primary)boardFilters.cluster_group=primary.slice(6);
+  setPrimaryFilter(primary);
   privatePrimaryBookmark=primary?{id:primary,tag:bookmark.primary}:null;
   privateWlcBookmark=controller?{controller,tag:bookmark.wlc}:null;
   privateAreaBookmark=area?{controller:controller||"",id:area,tag:bookmark.area}:null;
@@ -10707,6 +10791,25 @@ function renderServiceApMonitoring(c, data) {
   }
   c.prepend(box);
 }
+function renderClusterResourceSummary(host,data,peak){
+  if(!data?.members)return;
+  const box=el("section",null,"panel");
+  box.id="cluster-resource-summary";
+  box.append(el("h3","선택 클러스터 수집 요약"),
+    el("p","WLC "+data.members+"대 · SSH 연결 "+data.connection.connected+
+       " · 끊김 "+data.connection.disconnected+" · 미확인 "+data.connection.unconfirmed),
+    el("p",["cpu","memory"].map(key=>{
+      const row=data[key], label=key==="cpu"?"CPU":"메모리";
+      return row?.samples?label+" 평균 "+row.mean+"% · 최대 "+row.max+
+        "% (측정 "+row.samples+"/"+data.members+"대)":label+" 미측정";
+    }).join(" / ")),
+    el("p","마지막 수집 성공: "+kst(data.last_success_at)));
+  if(data.members>=2)box.append(el("p",peak?.basis==="aligned_unique_associations"
+    ?"최근 24시간 확인된 고유 단말 최대 "+peak.clients+"대 · "+kst(peak.at)+
+      " · 전체 구성원이 시간 정렬된 관측 "+peak.samples+"회 중 최대"
+    :"최근 24시간 고유 단말 최대 미확인 · 전체 구성원의 시간 정렬 관측 필요"));
+  host.prepend(box);
+}
 function overviewRfKey(){
   return JSON.stringify([overviewHistoryEpoch,sessionGeneration,boardFilters,boardRfBand]);
 }
@@ -10877,6 +10980,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
     (c.querySelector('[data-overview-region="summary"]')||c).prepend(availability.board(overviewData.ap_availability));
   }
   renderServiceApMonitoring(c.querySelector('[data-overview-region="summary"]')||c, overviewData.service_ap_monitoring);
+  if(view==="overview")renderClusterResourceSummary(c.querySelector('[data-overview-region="summary"]')||c, overviewData.cluster_resource_summary,overviewData.cluster_client_peak);
   if(overviewData.hang_summary_unavailable || overviewData.hang_write_unavailable){
     const section=el("section",null,"panel");
     section.append(el("h3","AP 행 의심·지속"),el("p",overviewData.hang_write_unavailable
@@ -10889,7 +10993,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
     const groups=overviewData.hang_groups;
     section.append(groups.length?table(["클러스터","의심·지속 AP","관측 AP","마지막 유효 관측 (KST)","사건"],groups.map(g=>[
       g.cluster_group||"그룹 미확인",g.suspected,g.observed,hangPanel.time(g.last_valid_utc),
-      unified.button("사건 보기",()=>{incidentsHubState.tab="hang";incidentsHubState.hangGroup=g.cluster_group;navigate("incidents");})
+      primaryScopeSelected()?"해당 범위 집계":unified.button("사건 보기",()=>{incidentsHubState.tab="hang";incidentsHubState.hangGroup=g.cluster_group;navigate("incidents");})
     ])):el("p","확인된 MD에서 유효한 AP 관측을 기다립니다."));
     (c.querySelector('[data-overview-region="summary"]')||c).append(section);
   }
@@ -11495,6 +11599,15 @@ if(unified){
     applyScope({controller});
     syncPrivateWlcBookmark(controller);
   });
+  if($("global-cluster-scope")){
+    $("global-cluster-scope").addEventListener("focus",loadGlobalClusterScope);
+    $("global-cluster-scope").addEventListener("change",event=>{
+      if(expired)return;
+      changePrimaryScope(event.target.value);
+      if(view==="observations")renderObservationsHub($("content"));
+      else applyScope({controller:""});
+    });
+  }
   if($("clear-global-wlc"))$("clear-global-wlc").addEventListener("click",()=>{
     if(expired)return;
     if(!boardFilters.controller&&primaryScopeSelected())changePrimaryScope("all");
@@ -12807,14 +12920,16 @@ function resetOperatorReturnScope(){
 function operatorReturnMatches(frame){
   return !expired&&!detailRoute&&!document.hidden&&!document.body.dataset.sessionPending&&
     frame.epoch===operatorReturnEpoch&&frame.generation===sessionGeneration&&
-    !boardFilters.cluster_group&&frame.controller===(boardFilters.controller||"");
+    frame.primary===primaryBookmarkId()&&frame.controller===(boardFilters.controller||"");
 }
 function recordOperatorAway(){
   if(detailRoute||operatorAway)return;
   hideOperatorReturnSummary();
   const epoch=++operatorReturnEpoch;
-  if(boardFilters.cluster_group)return; // Existing formal history has no cluster-group restriction.
-  operatorAway={start:Math.ceil(Date.now()/1000),epoch,generation:sessionGeneration,controller:boardFilters.controller||""};
+  const primary=primaryBookmarkId();
+  if(primary==="standalone"||primary==="unconfirmed")return; // No historical membership windows.
+  operatorAway={start:Math.ceil(Date.now()/1000),epoch,generation:sessionGeneration,
+    primary,controller:boardFilters.controller||""};
 }
 function claimOperatorReturn(){
   const away=operatorAway;
@@ -12825,12 +12940,15 @@ function claimOperatorReturn(){
 }
 async function showOperatorReturnSummary(frame){
   if(!frame||!operatorReturnMatches(frame))return;
-  const {start,end,controller}=frame;
+  const {start,end,controller,primary}=frame;
   const query=new URLSearchParams({page:"1",size:"1",status:"all",new_only:"1",start:String(start),end:String(end)});
   if(controller)query.set("controller",controller);
+  if(primary?.startsWith("group:"))query.set("cluster_group",primary.slice(6));
+  if(primary?.startsWith("rf:"))query.set("rf_group",primary.slice(3));
   try{
-    const result=await request("/api/incidents?"+query);
+    const result=await readScoped("/api/incidents?"+query);
     if(!operatorReturnMatches(frame)||result.scope!=="radio_quality_observations"||
+       (primary&&result.observation_scope?.history_basis!=="confirmed_intervals")||
        !Number.isSafeInteger(result.total)||result.total<=0)return;
     const box=$("operator-return-summary"), open=$("operator-return-history"), dismiss=$("operator-return-dismiss");
     box.hidden=false;

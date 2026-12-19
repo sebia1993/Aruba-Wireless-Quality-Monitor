@@ -46,8 +46,20 @@ def dispatch(cfg, view, workers, audit, principal, method, target, data, stop):
         if route.path == "/api/hang/overview" and not route.query:
             return 200, hang_web.overview(view, cfg.root, cfg.hang_detection)
         if route.path in hang_web.READS:
-            owners = {t.ip:t.id for t in cfg.targets} if route.path == "/api/hang/detail" else None
-            return hang_web.read(route,view,event,owners=owners)
+            from .display_settings import service_groups
+            from .hang_roles import MM
+            owners = {target.ip: target.id for target in cfg.targets}
+            def scope_context():
+                labels, errors = service_groups(cfg)
+                excluded = set()
+                for target in cfg.targets:
+                    gate = getattr(workers.get(target.id), "role_gate", None)
+                    if gate is not None and gate.status(target.id, target.ip).get("role") == MM:
+                        excluded.add(target.id)
+                return {"registered_controllers": tuple(owners.values()),
+                        "excluded_managers": lambda: excluded,
+                        "display_groups": labels, "display_group_error": errors}
+            return hang_web.read(route, view, event, owners=owners, scope_context=scope_context)
         if route.path == "/api/hang/policy" and not route.query:
             policy = load_hang_policy(cfg.root,cfg.hang_detection)
             roles = []

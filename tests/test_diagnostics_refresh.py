@@ -28,7 +28,7 @@ const out = {
 };
 const document = {hidden:false, activeElement:outside};
 const page = vm.createContext({
-  awaitBookmarkScope:()=>false,
+  awaitBookmarkScope:()=>false,boardFilters:{},
   expired:false,busy:false,view:"diagnostics",desktopHost:false,diagRequestSeq:0,
   sessionGeneration:1,diagCache:null,diagScope:"fixture",lastAutomatic:0,selected:null,detailRoute:null,
   document,Date,URLSearchParams,
@@ -45,6 +45,7 @@ function load(from,to){
   assert(start >= 0 && end > start);
   vm.runInContext(source.slice(start,end),page);
 }
+load("function primaryBookmarkId(", "\nasync function primaryBookmarkChoices(");
 load("function browserTransportError(", "\nfunction showBrowserLink(");
 load("function collectionFailureSummary(", "\nfunction apInventoryDeltaLabel(");
 load("async function renderDiagnostics(", "\nfunction renderObsPager(");
@@ -98,6 +99,11 @@ load("function diagnosticsInteracting(", "\nfunction setWsStatus(");
     const pending=page.refresh();
     requests.at(-1).reject(new TypeError("wrong scope"));await pending;
     assert(!badge(),"a transport error cannot retain another controller's frame");
+    await seed(healthy("other"));
+    page.boardFilters.rf_group="new-scope";
+    const changedPrimary=page.refresh();
+    requests.at(-1).reject(new TypeError("wrong primary"));await changedPrimary;
+    assert(!badge(),"a transport error cannot retain another cluster's frame");
     await seed({...healthy("other"),paused:true});
     const paused=page.refresh();
     requests.at(-1).reject(new TypeError("offline"));await paused;

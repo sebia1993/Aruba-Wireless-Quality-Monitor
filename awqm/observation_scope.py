@@ -5,7 +5,7 @@ with their own identity and expiry. Never infer one from the other's name.
 """
 from collections import Counter
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import sqlite3
 from urllib.parse import parse_qsl, urlencode
 
@@ -29,14 +29,22 @@ class Scope:
     management_area: str = ""
     management_areas: tuple = ()
     management_windows: tuple = ()
+    observed_groups: tuple = ()
+    retained_groups: tuple = ()
+    retired_groups: tuple = ()
 
     def public(self):
         return {
             "controllers": [slot for slot in self.primary if slot in self.slots],
             "choices": list(self.primary),
             "service_scope": self.mode, "cluster_group": self.configured, "rf_group": self.observed,
-            "groups": list(self.groups),
-            "management_area": self.management_area, "management_areas": list(self.management_areas), "standalone_count": len(self.standalone),
+            "groups": list(self.groups), "observed_groups": list(self.observed_groups),
+            "retained_groups": list(self.retained_groups),
+            "retired_groups": list(self.retired_groups),
+            "standalone_controllers": list(self.standalone),
+            "unconfirmed_controllers": list(dict.fromkeys(slot for slot, _ in self.unconfirmed)),
+            "management_area": self.management_area, "management_areas": list(self.management_areas),
+            "standalone_count": len(self.standalone),
             "unconfirmed_count": len(self.unconfirmed),
             "unconfirmed_reasons": dict(Counter(reason for _, reason in self.unconfirmed)),
             "problem": self.problem, "as_of": self.at,
@@ -52,7 +60,7 @@ def resolve_scope(view, params, context):
     configured = params.get("cluster_group", "")
     observed = params.get("rf_group", "")
     management = params.get("management_area", "")
-    if mode not in ("all", "standalone") or any(
+    if mode not in ("all", "standalone", "unconfirmed") or any(
         not isinstance(value, str) or len(value) > 128 for value in (configured, observed, management)
     ):
         raise ValueError("invalid observation scope")
@@ -110,7 +118,35 @@ def resolve_scope(view, params, context):
         if len(group["controllers"]) < 2:
             unknown.extend((slot, "incomplete_group") for slot in group["controllers"])
             del groups[key]
-    primary = set(standalone if mode == "standalone" else usable)
+    try:
+        details = RFStore(view.store).current_rosters()
+    except (OSError, sqlite3.Error, ValueError):
+        details = []
+    eligible = set(usable) - set(standalone)
+    # Empty authoritative groups are positively closed. An unreadable store,
+    # stale current rows, ambiguous claims, and role errors are not a removal.
+    retired_groups = tuple(row["group"] for row in details if row["members"] == 0)[:64]
+    candidates = [
+        (row, set(row["member_slots"])) for row in details
+        if row["members"] >= 2 and 0 <= now - row["last_at"]
+    ]
+    occurrences = Counter(slot for _, members in candidates for slot in members)
+    current_rosters = tuple(
+        {"id": row["group"], "controllers": [slot for slot in usable if slot in members],
+         "as_of": row["last_at"]}
+        for row, members in candidates
+        if len(members) == row["members"] and members <= eligible
+        and all(occurrences[slot] == 1 for slot in members)
+    )
+    observed_groups = tuple(g for g in current_rosters if now - g["as_of"] <= MEMBERSHIP_MAX_AGE)
+    retained_groups = tuple(g for g in current_rosters if now - g["as_of"] > MEMBERSHIP_MAX_AGE)
+    proven_slots = {slot for group in observed_groups for slot in group["controllers"]}
+    annotated = {slot for slot, _ in unknown}
+    grouped = {slot for group in groups.values() for slot in group["controllers"]}
+    unknown.extend((slot, "membership_unconfirmed") for slot in usable
+                   if slot not in proven_slots | annotated | grouped | set(standalone))
+    primary = set(standalone if mode == "standalone" else
+                  (slot for slot, _ in unknown if slot in eligible) if mode == "unconfirmed" else usable)
     problem = None
     if ("cluster_group" in params and not configured) or ("rf_group" in params and not observed):
         problem = "invalid_group"
@@ -120,16 +156,14 @@ def resolve_scope(view, params, context):
         else:
             primary.intersection_update(groups[configured]["controllers"])
     if observed:
-        try:
-            details = RFStore(view.store).group_details(allowed_groups={observed})
-        except (OSError, sqlite3.Error, ValueError):
-            details = []
         rf = next((r for r in details if r["group"] == observed and r["members"] >= 2), None)
         if not rf or not 0 <= now - rf["last_at"] <= MEMBERSHIP_MAX_AGE:
             problem = "rf_membership_stale"
+            held = next((g for g in retained_groups if g["id"] == observed), None)
+            primary.intersection_update(held["controllers"] if held else ())
         elif configured and set(rf["member_slots"]).intersection(usable) != primary:
             problem = "membership_conflict"
-        elif any(slot in standalone for slot in rf["member_slots"]):
+        elif all(group["id"] != observed for group in observed_groups):
             problem = "membership_conflict"
         else:
             primary.intersection_update(rf["member_slots"])
@@ -146,7 +180,7 @@ def resolve_scope(view, params, context):
     if not primary and not problem:
         problem = "empty_scope"
     choices = tuple(s for s in usable if s in primary)
-    if controller and controller not in primary:
+    if controller and controller not in primary and not problem:
         problem = "controller_outside_scope"
     slots = frozenset() if problem else frozenset([controller] if controller else primary)
     management_windows = ()
@@ -158,9 +192,11 @@ def resolve_scope(view, params, context):
         except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError):
             management_windows = ()
     return Scope(slots, choices, tuple(groups.values()), tuple(standalone), tuple(unknown), problem,
-                 now, configured, observed, mode, management,
-                 tuple({"id": area, "controllers": slots} for area, slots in sorted(management_roster.items())),
-                 management_windows)
+                 now, configured=configured, observed=observed, mode=mode, management_area=management,
+                 management_areas=tuple({"id": area, "controllers": members}
+                                        for area, members in sorted(management_roster.items())),
+                 management_windows=management_windows, observed_groups=observed_groups,
+                 retained_groups=retained_groups, retired_groups=retired_groups)
 
 
 def scoped_cache(cache, slots):
@@ -210,7 +246,21 @@ def scoped_view(view, scope):
             selected.client_count_state = {**raw, "expected_controllers": len(slots), "controllers": by_slot}
             if set(raw.get("controllers", ())) != slots:
                 # Unique clients are not additive. Never reuse global totals under a narrower scope.
+                # A full-fleet count is never narrowed arithmetically. Choose
+                # the Engine-produced independently merged exact member set.
                 selected.client_count_state.update(cohort_controllers=[], last_full_success=None)
+                matches = [c for c in raw.get("cluster_cohorts", ())
+                           if set(c["members"]) == slots] if scope.observed or scope.configured else ()
+                if len(matches) == 1:
+                    cohort = matches[0]
+                    selected.client_count_state.update(
+                        cohort_controllers=cohort["observed_members"],
+                        cohort_active_clients=cohort["active"],
+                        cohort_conflicting_clients=cohort["conflicts"],
+                        cohort_observed_at=cohort["observed_at"],
+                        cohort_newest_observed_at=cohort["newest_at"],
+                    )
+            selected.client_count_state.pop("cluster_cohorts", None)
         selected.meta = dict(view.meta)
         if set(view.registered_controllers) != slots or len(selected.rows) != len(view.rows):
             cluster = view.meta.get("cluster") or {}
@@ -237,7 +287,7 @@ def scoped_view(view, scope):
 SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group", "management_area"})
 SCOPED_PATHS = frozenset({
     "/api/ap-availability", "/api/ap-focus", "/api/ap-focus/detail",
-    "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
+    "/api/observations/wlcs", "/api/observations/diagnostics", "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
     "/api/operations/overview", "/api/neighbors", "/api/radios", "/api/radio", "/api/ap-radios", "/api/client", "/api/clients",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
     "/api/incidents/targets", "/api/incidents/cases",
@@ -288,8 +338,19 @@ HISTORY_ROUTES = {
 def _history_windows(view, scope):
     """Do not apply the latest display-group label retroactively to a former owner."""
     if scope.management_area:
-        return scope.management_windows, ("confirmed_intervals" if scope.management_windows else "membership_unconfirmed")
-    if scope.mode == "standalone":
+        if not scope.configured and not scope.observed and scope.mode == "all":
+            return scope.management_windows, ("confirmed_intervals" if scope.management_windows else "membership_unconfirmed")
+        peer, _ = _history_windows(view, replace(scope, management_area="", management_windows=()))
+        by_slot = {}
+        for slot, lo, hi in peer:
+            by_slot.setdefault(slot, []).append((lo, hi))
+        windows = tuple(
+            (slot, max(lo, a), min(hi, b))
+            for slot, lo, hi in scope.management_windows for a, b in by_slot.get(slot, ())
+            if max(lo, a) < min(hi, b)
+        )
+        return windows, ("confirmed_intervals" if windows else "membership_unconfirmed")
+    if scope.mode in ("standalone", "unconfirmed"):
         # A self-only membership snapshot proves no earlier standalone history.
         return (), "membership_unconfirmed"
     if not scope.configured and not scope.observed:
@@ -299,8 +360,10 @@ def _history_windows(view, scope):
         group = scope.observed
         if not group:
             # Require one matching full member set, independent of the two groups' names/IDs.
-            matches = [row["group"] for row in store.group_details()
-                       if set(row["member_slots"]) == set(scope.primary)
+            configured_members = set(next((g["controllers"] for g in scope.groups
+                                           if g["id"] == scope.configured), ()))
+            matches = [row["group"] for row in store.current_rosters()
+                       if configured_members and set(row["member_slots"]) == configured_members
                        and 0 <= scope.at - row["last_at"] <= MEMBERSHIP_MAX_AGE]
             if len(matches) != 1:
                 return (), "membership_unconfirmed"

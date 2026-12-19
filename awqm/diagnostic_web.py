@@ -490,8 +490,14 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif path.path in hang_web.READS:
                     if s.role not in ("admin", "operator"):
                         self._json(403, {"error": "access_denied"});return
-                    owners = {t.ip: t.id for t in service_config.targets} if service_config and path.path == "/api/hang/detail" else None
-                    code, data = hang_web.read(path, view, lambda event: audit.record(s.username, event), owners=owners)
+                    hosts = service_config.targets if service_config else service_targets or ()
+                    owners = {t.ip: t.id for t in hosts}
+                    scope_context = {"registered_controllers": tuple(owners.values()),
+                                     "excluded_managers": excluded_managers,
+                                     "display_groups": display_groups or {},
+                                     "display_group_error": bool(display_group_error)} if owners else None
+                    code, data = hang_web.read(path, view, lambda event: audit.record(s.username, event),
+                                               owners=owners, scope_context=scope_context)
                     self._json(code, data)
                 elif path.path == "/api/hang/policy" and not path.query:
                     if s.role not in ("admin", "operator"):
@@ -566,6 +572,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
                                          ap_note_ref=ap_note_ref)
                         if getattr(active_view, "observation_scope", None) is not None:
+                            if service_config is not None and s.role in ("operator", "admin"):
+                                result.update(hang_web.overview(active_view, service_config.root,
+                                    service_config.hang_detection,
+                                    scope_owners={target.id: target.ip for target in service_targets or ()}))
                             return result
                         if expected and s.role in ("operator", "admin"):
                             result.update(ap_stability_api.overview(active_view, filters, admin=s.role=="admin"))

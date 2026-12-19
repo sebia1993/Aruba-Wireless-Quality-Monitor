@@ -686,13 +686,29 @@ class HangStore:
             incident.update(service_impact="IMPACT_CONFIRMED" if confirmed else "UNVERIFIED",
                             service_recovered_utc=None)
 
-    def list_incidents(self, *, limit=50, offset=0, ap_key=None, stage=None, cluster_group=None):
+    @staticmethod
+    def _history_scope(owner_windows):
+        if owner_windows is None:
+            return "", ()
+        windows = tuple(owner_windows)
+        if not windows or len(windows) > 256:
+            return "0", ()
+        at = "COALESCE(first_observed_utc, first_report_utc, first_registered_utc)"
+        term = f"(owner_wlc_ip=? AND {at}>=? AND {at}<?)"
+        return "(" + " OR ".join([term] * len(windows)) + ")", tuple(
+            value for row in windows for value in row)
+
+    def list_incidents(self, *, limit=50, offset=0, ap_key=None, stage=None, cluster_group=None, owner_windows=None):
         _page(limit, offset)
         terms, args = [], []
         for field, value in (("ap_key", ap_key), ("stage", stage), ("cluster_group", cluster_group)):
             if value is not None:
                 terms.append(field + "=?")
                 args.append(value)
+        scoped, binds = self._history_scope(owner_windows)
+        if scoped:
+            terms.append(scoped)
+            args.extend(binds)
         where = " WHERE " + " AND ".join(terms) if terms else ""
         with self._read() as db:
             if db is None:
@@ -701,12 +717,14 @@ class HangStore:
                          " ORDER BY updated_utc DESC,incident_id LIMIT ? OFFSET ?", (*args, limit, offset))
             return [_header(db,row) for row in rows]
 
-    def detail(self, incident_id, *, revision=None, limit=100, offset=0):
+    def detail(self, incident_id, *, revision=None, limit=100, offset=0, owner_windows=None):
         _page(limit, offset)
         if revision is not None and (type(revision) is not int or revision < 1):
             raise ValueError("HANG_REVISION_INVALID")
         with self._read() as db:
-            row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (incident_id,)) if db else None
+            scoped, binds = self._history_scope(owner_windows)
+            row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?" +
+                       (" AND " + scoped if scoped else ""), (incident_id, *binds)) if db else None
             if not row:
                 raise KeyError("HANG_INCIDENT_NOT_FOUND")
             if revision is not None and revision > row["current_revision"]:
@@ -725,7 +743,8 @@ class HangStore:
                 symptom_type,bssid,last_ok_step,first_fail_step,neighbor_check,actor,note,action_utc,
                 created_utc,revision,retest_result,original_ap FROM hang_operator_actions""" +
                 where + " ORDER BY revision DESC LIMIT ? OFFSET ?", (*args, limit, offset))
-            row["ap_state"] = _state(_one(db, _STATE_SQL + " WHERE s.ap_key=?", (row["ap_key"],)))
+            row["ap_state"] = (_state(_one(db, _STATE_SQL + " WHERE s.ap_key=?", (row["ap_key"],)))
+                               if owner_windows is None else None)
             return row
 
     def ap_summary(self, ap_key):
@@ -772,7 +791,15 @@ class HangStore:
                 AND s.owner_wlc_ip=? AND s.session_gen=? AND s.observation_quality='OBSERVED'
                 ORDER BY a.action_id LIMIT ?""",(after,now-900,now,owner,session,min(32,max(0,limit))))
 
-    def summary(self, *, now=None):
+    def summary(self, *, now=None, owner_windows=None):
+        where, owner_params = "", ()
+        if owner_windows is not None:
+            windows = tuple(owner_windows)
+            if not windows or len(windows) > 128:
+                return []
+            predicate = "(s.owner_wlc_ip=? AND s.last_valid_utc>=? AND s.last_valid_utc<?)"
+            where = "WHERE " + " OR ".join([predicate] * len(windows))
+            owner_params = tuple(value for window in windows for value in window)
         with self._read() as db:
             if db is None:
                 return []
@@ -784,7 +811,8 @@ class HangStore:
                 SUM(CASE WHEN observation_quality='OBSERVED'{fresh} THEN 1 ELSE 0 END) AS observed,
                 SUM(CASE WHEN {eligible} THEN 1 ELSE 0 END) AS suspected,
                 MAX(last_valid_utc) AS last_valid_utc
-                FROM hang_ap_state s GROUP BY s.cluster_group ORDER BY s.cluster_group""", (*params, *badge_params))
+                FROM hang_ap_state s {where} GROUP BY s.cluster_group ORDER BY s.cluster_group""",
+                (*params, *badge_params, *owner_params))
 
     def lead_counts(self):
         """Count qualifying and excluded incident headers in one read-only pass."""
@@ -841,11 +869,13 @@ class HangStore:
             total += db.execute("SELECT COALESCE(SUM(" + fields + "+384),0) FROM " + table).fetchone()[0]
         return total
 
-    def export(self, incident_id):
+    def export(self, incident_id, *, owner_windows=None):
         """Create one masked TAC dossier. No raw text, device addresses or free text leave it."""
         salt = secrets.token_bytes(32)
         with self._read() as db:
-            row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (incident_id,)) if db else None
+            scoped, binds = self._history_scope(owner_windows)
+            row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?" +
+                       (" AND " + scoped if scoped else ""), (incident_id, *binds)) if db else None
             if row is None:
                 raise KeyError("HANG_INCIDENT_NOT_FOUND")
             header = _header(db,row)

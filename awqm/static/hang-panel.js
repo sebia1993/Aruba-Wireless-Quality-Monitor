@@ -162,10 +162,10 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
       if (!readOnly && !item.closed_utc) panel.append(form(null,item,saved=>detail(parent,saved)));
     }).catch(()=>{if(usable(panel))panel.replaceChildren(el("p","사건 근거를 조회할 수 없습니다."));});
   }
-  function list(parent, {anchor=null, group=null, readOnly=false}={}) {
+  function list(parent, {anchor=null, group=null, readOnly=false, scopeFiltered=false}={}) {
     const rows=el("div"), selected=el("div"), status=el("p");
     status.setAttribute("role","status"); parent.append(status,rows,selected);
-    if (!anchor && !group) {
+    if (!anchor && !group && !scopeFiltered) {
       const counts=el("div");
       parent.append(button("전체 사건의 신고 대비 발견 집계", async()=>{
         try {

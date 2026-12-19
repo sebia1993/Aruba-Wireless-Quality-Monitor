@@ -2,12 +2,15 @@
 from contextlib import closing, contextmanager
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import sqlite3
 from collections import defaultdict
 
 from .cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT
+from .client_count_aggregation import CLUSTER_CLIENT_MAX_SKEW_SECONDS
+from .internal_diagnostics import record_suppressed_exception
 from .model import number
 from .rf_history import RawHistory
 from .rf_identity import Generations
@@ -112,6 +115,22 @@ class RFStore:
         if db.execute("SELECT 1 FROM metadata WHERE key='rf_proof_salt'").fetchone() is None:
             db.execute("INSERT INTO metadata VALUES(?,?)", ("rf_proof_salt", secrets.token_hex(32)))
 
+    @staticmethod
+    def _ensure_client_cohorts(db):
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS rf_client_cohort_v1 (
+                group_id TEXT NOT NULL, roster TEXT NOT NULL, observed_at INTEGER NOT NULL,
+                newest_at INTEGER NOT NULL, clients INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(group_id, roster, observed_at, newest_at)
+            ) WITHOUT ROWID
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS rf_client_cohort_expiry_v1 ON rf_client_cohort_v1(observed_at)")
+
+    @staticmethod
+    def _roster_digest(generations):
+        text = json.dumps(sorted(generations), ensure_ascii=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode("ascii")).hexdigest()
+
     def initialize(self):
         """Idempotent additive migration; don't attribute existing samples retroactively."""
         with self.store.lock, self.store._db(self.path) as db:
@@ -128,6 +147,8 @@ class RFStore:
                     Rollups(RawHistory(db))
                     self._ensure_extensions(db)
                     db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", ("rf_cluster_ext", str(RF_EXT_SCHEMA)))
+                if not self._has_table(db, "rf_client_cohort_v1"):
+                    self._ensure_client_cohorts(db)
             except BaseException:
                 db.execute("ROLLBACK TO rf_migrate")
                 raise
@@ -232,7 +253,7 @@ class RFStore:
         return old[0] if old else None
 
     def ingest(self, *, targets, instances, frames, snapshots, now, aliases=None, labels=None,
-               retired=(), identity_only=(), site="default"):
+               retired=(), identity_only=(), site="default", cluster_client_cohorts=()):
         """The existing collection coordinator supplies verified instance IDs."""
         if set(targets) != set(instances) or len(set(instances.values())) != len(instances):
             raise ValueError("missing or duplicate controller generation")
@@ -283,6 +304,18 @@ class RFStore:
                     if v["last_at"] <= now <= v["last_at"] + MEMBERSHIP_MAX_AGE
                 }
                 # Current unconfirmed/expired groups never lend history to new samples.
+                cohort_unavailable = False
+                db.execute("SAVEPOINT rf_optional_client_cohorts")
+                try:
+                    self._save_client_cohorts(db, groups, trusted, instances, now_int,
+                                              cluster_client_cohorts)
+                except sqlite3.Error as exc:
+                    # An optional client-history write must not lose normal RF evidence.
+                    db.execute("ROLLBACK TO rf_optional_client_cohorts")
+                    cohort_unavailable = True
+                    record_suppressed_exception("rf_cluster.association_cohort", exc)
+                finally:
+                    db.execute("RELEASE rf_optional_client_cohorts")
                 interference = []
                 samples, withheld, catalog = observations_with_catalog(
                     trusted, snapshots, instances, ledger.at, site=site, identity_only=identity_only,
@@ -315,6 +348,7 @@ class RFStore:
                     "withheld_observations": len(withheld),
                     "ambiguous_groups": len(ambiguous),
                     "unknown_members": len(evidence.unconfirmed),
+                    **({"cluster_clients_store_unavailable": True} if cohort_unavailable else {}),
                     **saved,
                 }
             except BaseException:
@@ -323,6 +357,71 @@ class RFStore:
             finally:
                 db.execute("RELEASE rf_ingest")
         return result
+
+    def _save_client_cohorts(self, db, groups, trusted, instances, now, cohorts):
+        rows = []
+        for cohort in cohorts:
+            slots = tuple(cohort["members"])
+            if (not 2 <= len(slots) <= 64 or len(set(slots)) != len(slots)
+                    or slots != tuple(cohort["observed_members"]) or not set(slots) <= instances.keys()):
+                continue
+            gens = tuple(sorted(instances[slot] for slot in slots))
+            group = groups.get(gens)
+            at, newest, count = (cohort[key] for key in ("observed_at", "newest_at", "active"))
+            if (not group or set(gens) != trusted.get(group)
+                    or any(type(value) is not int for value in (at, newest, count))
+                    or not 0 <= count <= 2**53-1 or not now-600 <= at <= newest <= now
+                    or newest-at > CLUSTER_CLIENT_MAX_SKEW_SECONDS):
+                continue
+            # A generation must remain in the same recorded membership interval
+            # through the *entire* cohort window, not just the two endpoints.
+            placeholders = ",".join("?" for _ in gens)
+            continuous = db.execute(
+                "SELECT COUNT(*) FROM rf_membership_v1 WHERE group_id=? "
+                f"AND controller IN ({placeholders}) AND start_at<=? AND (end_at IS NULL OR end_at>?)",
+                (group, *gens, at, newest),
+            ).fetchone()[0]
+            if continuous != len(gens):
+                continue
+            rows.append((group, self._roster_digest(gens), at, newest, count))
+        db.executemany("""
+            INSERT INTO rf_client_cohort_v1(group_id, roster, observed_at, newest_at, clients)
+            VALUES(?,?,?,?,?) ON CONFLICT(group_id,roster,observed_at,newest_at)
+            DO UPDATE SET conflict=1 WHERE rf_client_cohort_v1.clients!=excluded.clients
+        """, rows)
+        db.execute("DELETE FROM rf_client_cohort_v1 WHERE observed_at<?", (now-172800,))
+
+    def cluster_client_peak(self, group, slots, *, now):
+        """Exact rolling 24h peak among aligned, full deduplicated cohorts, not a coverage claim."""
+        required = frozenset(slots)
+        if len(required) < 2 or not self._exists():
+            return None
+        with self._read_db() as db:
+            if not self._available(db) or not self._has_table(db, "rf_client_cohort_v1"):
+                return None
+            item = self._current(db).get(group)
+            if not item or not 0 <= now-item["last_at"] <= MEMBERSHIP_MAX_AGE:
+                return None
+            generations = item["members"]
+            slot_map = self._controller_slot_map(db)
+            active = dict(db.execute("SELECT slot,generation FROM rf_generations_v1"))
+            retired = {row[0] for row in db.execute("SELECT generation FROM rf_retired_generations_v1")}
+            mapped = {slot_map.get(gen, gen): gen for gen in generations}
+            if (set(mapped) != required or len(generations) != len(required)
+                    or any(gen in retired or active.get(slot,gen) != gen for slot, gen in mapped.items())):
+                return None
+            predicate = ("FROM rf_client_cohort_v1 WHERE group_id=? AND roster=? AND conflict=0 "
+                         "AND observed_at>=? AND newest_at<=?")
+            args = (group, self._roster_digest(generations), now-86400, now)
+            result = db.execute("SELECT clients,observed_at,newest_at "+predicate+
+                                " ORDER BY clients DESC,observed_at,newest_at LIMIT 1", args).fetchone()
+            if not result:
+                return None
+            samples, first, latest = db.execute(
+                "SELECT COUNT(*),MIN(observed_at),MAX(newest_at) "+predicate, args).fetchone()
+            return {"clients":result[0], "at":result[1], "newest_at":result[2], "controllers":len(required),
+                    "samples":samples, "first_observed_at":first, "last_observed_at":latest,
+                    "start":now-86400, "end":now, "basis":"aligned_unique_associations"}
 
     @staticmethod
     def _current(db):
@@ -445,6 +544,29 @@ class RFStore:
                 "retired_before": retired_map,
             })
         return out
+
+    def current_rosters(self):
+        """Read only membership identities for UI scopes; do not scan telemetry."""
+        if not self._exists():
+            return []
+        with self._read_db() as db:
+            if not self._available(db):
+                return []
+            by_slot = (dict(db.execute("SELECT slot,generation FROM rf_generations_v1"))
+                       if self._has_table(db, "rf_generations_v1") else {})
+            retired = ({r[0] for r in db.execute("SELECT generation FROM rf_retired_generations_v1")}
+                       if self._has_table(db, "rf_retired_generations_v1") else set())
+            slot_map = self._controller_slot_map(db)
+            out = []
+            for gid, item in self._current(db).items():
+                members = tuple(item["members"])
+                slots = tuple(slot_map.get(gen, gen) for gen in members)
+                if any(gen in retired or by_slot.get(slot, gen) != gen
+                       for slot, gen in zip(slots, members)):
+                    continue
+                out.append({"group": gid, "last_at": item["last_at"],
+                            "members": len(members), "member_slots": slots})
+            return out
 
     def group_details(self, *, allowed_groups=None):
         """Return confirmed RF group metadata with member slot mapping and sample bounds."""
@@ -1265,7 +1387,8 @@ class RFCollector:
         self._active_initialized = True
         return instances, retired
 
-    def observe(self, *, cluster_frames, active_snapshots, identity_snapshots, workers, now):
+    def observe(self, *, cluster_frames, active_snapshots, identity_snapshots, workers, now,
+                cluster_client_cohorts=()):
         any_mem = False
         mem_sig = []
         for slot in sorted(self.targets):
@@ -1288,7 +1411,9 @@ class RFCollector:
             (s.controller, s.observed_at, s.anchor_at)
             for s in identity_snapshots
         ))
-        sig = (reg_sig, tuple(mem_sig), snap_sig, id_sig)
+        cohort_sig = tuple((c["members"], c["observed_members"], c["observed_at"], c["newest_at"],
+                            c["active"]) for c in cluster_client_cohorts)
+        sig = (reg_sig, tuple(mem_sig), snap_sig, id_sig, cohort_sig)
         if sig == self._last_sig:
             return self._last_result
         instances, retired = self.rf.sync_registrations(regs, active_slots=set(self.targets), now=now)
@@ -1301,7 +1426,7 @@ class RFCollector:
             aliases=self.aliases,
             retired=retired,
             identity_only=identity_snapshots,
-            site=self.site,
+            site=self.site, cluster_client_cohorts=cluster_client_cohorts,
         )
         self._active_initialized = True
         self._last_sig = sig

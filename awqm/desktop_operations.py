@@ -487,10 +487,13 @@ class DesktopOperations:
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
-        if getattr(view, "observation_scope", None) is not None:
-            # The legacy Hang/availability summaries have no multi-controller scope.
-            return result
         state = self._service_state()
+        if getattr(view, "observation_scope", None) is not None:
+            # Do not substitute the unscoped delegated ledger in Service mode.
+            if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
+                result.update(hang_web.overview(view, self.root,
+                    scope_owners={profile.id: profile.host for profile in self.devices.profiles.list()}))
+            return result
         if state == "running":
             from .hang_local_client import LocalServiceUnavailable, service_request
             try:
@@ -737,8 +740,9 @@ class DesktopOperations:
         if service_state not in ("missing", "stopped"):
             return 503, {"error": "service_owner_required"}
         if "fields" not in request and route in hang_web.READS:
-            owners = {p.host: p.id for p in self.devices.profiles.list()} if route == "/api/hang/detail" else None
-            return hang_web.read(path, self.diagnostics.view(), self.record, owners=owners)
+            owners = {p.host: p.id for p in self.devices.profiles.list()}
+            return hang_web.read(path, self.diagnostics.view(), self.record,
+                                 owners=owners, scope_context=self.rf_context)
         if path.query or not isinstance(fields, dict) and "fields" in request:
             raise ValueError("invalid hang request")
         with self.devices.lock:

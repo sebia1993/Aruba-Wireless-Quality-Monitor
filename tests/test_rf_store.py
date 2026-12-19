@@ -1,6 +1,7 @@
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from threading import Event
@@ -22,6 +23,70 @@ class StoreRFTests(unittest.TestCase):
         return rf.ingest(targets=TARGETS,instances={x:x+"-g1" for x in TARGETS},
                          frames={x:frame(x,m,ts) for m in (A,B) for x in m},
                          snapshots=[a,b],now=ts,site="synthetic")
+
+    def test_durable_aligned_cluster_client_peak_excludes_partial_and_other_groups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "data"
+            with Store(root) as store:
+                rf = RFStore(store)
+                self._session(rf, 100)
+                group = next(row["group"] for row in rf.current_rosters() if set(row["member_slots"]) == set(A))
+                cohorts = (
+                    {"members": A, "observed_members": A, "active": 9, "conflicts": 0,
+                     "observed_at": 100, "newest_at": 105},
+                    {"members": A, "observed_members": A[:-1], "active": 99, "conflicts": 0,
+                     "observed_at": 106, "newest_at": 107},
+                    {"members": B, "observed_members": B, "active": 77, "conflicts": 0,
+                     "observed_at": 102, "newest_at": 107},
+                )
+                rf.ingest(targets=TARGETS, instances={x:x+"-g1" for x in TARGETS}, now=110, snapshots=[],
+                          frames={x:frame(x,m,110) for m in (A,B) for x in m}, cluster_client_cohorts=cohorts)
+            with Store(root) as store:
+                rf = RFStore(store)
+                peak = rf.cluster_client_peak(group, A, now=111)
+                self.assertEqual((peak["clients"], peak["at"], peak["newest_at"]), (9, 100, 105))
+                self.assertIsNone(rf.cluster_client_peak(group, A[:-1], now=111))
+                future = 86506
+                rf.ingest(targets=TARGETS, instances={x:x+"-g1" for x in TARGETS}, now=future, snapshots=[],
+                          frames={x:frame(x,m,future) for m in (A,B) for x in m})
+                self.assertEqual(next(r for r in rf.current_rosters() if r["group"] == group)["last_at"], future)
+                self.assertIsNone(rf.cluster_client_peak(group, A, now=future))
+                rf.sync_registrations({"A1": ("192.0.2.1", "synthetic-replaced")}, now=future)
+                self.assertIsNone(rf.cluster_client_peak(group, A, now=future))
+
+    def test_conflicting_cluster_cohort_replay_is_not_a_peak(self):
+        with tempfile.TemporaryDirectory() as directory, Store(Path(directory) / "data") as store:
+            rf = RFStore(store)
+            self._session(rf, 100)
+            group = next(row["group"] for row in rf.current_rosters() if set(row["member_slots"]) == set(B))
+            cohort = {"members": B, "observed_members": B, "active": 9, "conflicts": 0,
+                      "observed_at": 100, "newest_at": 105}
+            def save(item):
+                rf.ingest(targets=TARGETS, instances={x:x+"-g1" for x in TARGETS}, now=110, snapshots=[],
+                          frames={x:frame(x,m,110) for m in (A,B) for x in m}, cluster_client_cohorts=(item,))
+            save(cohort); save(cohort)
+            self.assertEqual(rf.cluster_client_peak(group, B, now=111)["samples"],1)
+            save({**cohort,"active":98})
+            self.assertIsNone(rf.cluster_client_peak(group, B, now=111))
+
+    def test_optional_cluster_cohort_storage_failure_preserves_rf_membership(self):
+        with tempfile.TemporaryDirectory() as directory, Store(Path(directory) / "data") as store:
+            rf = RFStore(store)
+            with patch.object(rf, "_save_client_cohorts", side_effect=sqlite3.OperationalError("synthetic")):
+                result = self._session(rf, 100)
+            self.assertTrue(result["cluster_clients_store_unavailable"])
+            self.assertEqual(result["groups_confirmed"], 2)
+            self.assertEqual(len(rf.current_rosters()), 2)
+
+    def test_current_roster_does_not_need_telemetry_and_rejects_retired_identity(self):
+        with tempfile.TemporaryDirectory() as directory, Store(Path(directory) / "data") as store:
+            rf = RFStore(store)
+            self._session(rf)
+            with patch.object(rf, "_group_details_rows", side_effect=AssertionError("telemetry projection")):
+                self.assertEqual({frozenset(r["member_slots"]) for r in rf.current_rosters()},
+                                 {frozenset(A), frozenset(B)})
+            rf.sync_registrations({"A1": ("192.0.2.1", "synthetic-new-proof")}, now=101)
+            self.assertEqual([tuple(r["member_slots"]) for r in rf.current_rosters()], [B])
 
     def test_rollup_discards_changed_or_cancelled_snapshot_before_publish(self):
         with tempfile.TemporaryDirectory() as folder, Store(Path(folder) / "data") as store:

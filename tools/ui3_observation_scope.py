@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from awqm.cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE, group_membership
+from awqm.rf_store import RFStore
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import handler_for
 from awqm.display_settings import index_groups
@@ -234,6 +236,112 @@ def verify_private_scope(page, service):
     expect(rows).to_have_count(8)
 
 
+def verify_observed_primary(page, view, store, now, targets):
+    """Use real synthetic mutual membership, not a mock HTTP catalog."""
+    prefix = (
+        "Cluster Info Table", "------------------",
+        "Type IPv4 Address Priority Connection-Type STATUS",
+        "---- --------------- -------- --------------- ------",
+    )
+    frames = {}
+    slots = tuple(targets)
+    for group in (slots[:4], slots[4:6]):
+        for source in group:
+            entries = [f"self {targets[source]} 128 N/A CONNECTED (Member)"]
+            entries.extend(f"peer {targets[peer]} 128 L2-Connected CONNECTED (Member)"
+                           for peer in group if peer != source)
+            parsed = group_membership("\n".join((*prefix, *entries)))
+            frames[source] = {"readings": {MEMBERSHIP: SimpleNamespace(
+                observed_at=now, status="success", data=parsed)}}
+    rf = RFStore(store)
+    west = tuple(slots[4:6])
+    cohorts = ({"members": west, "observed_members": west, "active": 5, "conflicts": 0,
+                "observed_at": now, "newest_at": now},)
+    rf.ingest(targets=targets, instances={slot: slot+"-test" for slot in targets},
+              frames=frames, snapshots=[], now=now, site="synthetic", cluster_client_cohorts=cohorts)
+    group = next(row for row in rf.group_details() if set(row["member_slots"]) == set(slots[4:6]))
+    chosen = "rf:"+group["group"]
+    base = page.url.split("#", 1)[0]
+    page.goto(base)
+    expect(page.locator("#global-cluster-scope option", has_text="west (2대)")).to_have_count(1)
+    page.locator("#nav [data-view=overview]").click()
+    expect(page.locator("body")).to_have_attribute("data-screen", "overview")
+    page.locator("#global-cluster-scope").select_option(chosen)
+    expect(page.locator(".controller-card")).to_have_count(2)
+    expect(page.locator("#cluster-resource-summary")).to_contain_text("WLC 2대")
+    expect(page.locator("#cluster-resource-summary")).to_contain_text("CPU 미측정")
+    expect(page.locator("#cluster-resource-summary")).to_contain_text("고유 단말 최대 5대")
+    diagnostics = page.evaluate(
+        """async id => {
+          const response=await fetch("/api/observations/diagnostics?rf_group="+encodeURIComponent(id));
+          if(!response.ok)throw Error("diagnostics "+response.status);
+          return (await response.json()).controllers.map(row=>row.controller);
+        }""", group["group"])
+    assert set(diagnostics) == set(slots[4:6])
+    from awqm.hang_store import HangStore
+    hang = HangStore(store)
+    def hang_row(slot, ident):
+        return hang.record_observation(dict(
+            ap_key=f"synthetic:02:00:00:00:01:{ident:02x}", owner_wlc_ip=targets[slot],
+            cluster_group="synthetic", session_gen="1", run_id=f"synthetic-{ident}",
+            source_cmd="association", radio_id="fixture-radio", observed_utc=now,
+            observation_quality="OBSERVED", entry_reason="H03_CLIENT_ANOMALY", stage="WATCH",
+            evidence={"before": 25, "after": 3},
+        ))
+    inside, outside = hang_row(slots[4], 1), hang_row(slots[0], 2)
+    hang_results = page.evaluate("""async ({group,inside,outside})=>{
+      const scope="scope_rf_group="+encodeURIComponent(group);
+      const request=async (path,extra="")=>{
+        const response=await fetch("/api/hang/"+path+"?"+scope+extra);
+        return [response.status,await response.json()];
+      };
+      const [stat,list]=await request("incidents");
+      const [ok,detail]=await request("detail","&id="+inside);
+      const [masked,exported]=await request("export","&id="+inside);
+      const [blocked]=await request("detail","&id="+outside);
+      return [stat,list.rows?.map(row=>row.incident_id),ok,detail.owner_label,masked,exported.masked,blocked];
+    }""", {"group":group["group"], "inside":inside, "outside":outside})
+    assert hang_results == [200,[inside],200,slots[4],200,True,404], hang_results
+    from tools.ui3_routes import open_secondary
+    open_secondary(page,"incidents")
+    page.locator('[data-inc-panel="hang"]').click()
+    expect(page.locator("#incident-page")).to_contain_text("AP 사건 "+inside[:8])
+    expect(page.locator("#incident-page")).not_to_contain_text(outside[:8])
+    page.locator("#incident-page").get_by_role("button",name="근거 보기").click()
+    expect(page.locator("#incident-page").get_by_role("button",name="마스킹한 근거 내려받기")).to_be_visible()
+    expect(page.locator("#incident-page").get_by_role("button",name="기록 저장")).to_have_count(0)
+
+
+    page.locator("#nav [data-view=observations]").click()
+    expect(page.locator("#obs-hub-scope")).to_have_value(chosen)
+    expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
+    expect(page.locator("#obs-panel")).to_contain_text("west-only")
+    page.reload()
+    expect(page.locator("#global-cluster-scope")).to_have_value(chosen)
+    expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
+    clock = view.clock
+    try:
+        view.clock = lambda: now + MEMBERSHIP_MAX_AGE + 1
+        page.reload()
+        expect(page.locator("#global-cluster-scope")).to_have_value(chosen)
+        expect(page.locator("#global-cluster-scope option:checked")).to_contain_text("갱신 대기")
+        expect(page.locator("#obs-panel")).not_to_contain_text("west-only")
+        expect(page.locator("#obs-panel")).not_to_contain_text("ap-WLC-2")
+    finally:
+        view.clock = clock
+    # A verified membership closure is different from a stale observation.
+    with store._db(rf.path) as db:
+        db.execute("UPDATE rf_membership_v1 SET end_at=? WHERE group_id=?",
+                   (now+1, group["group"]))
+    try:
+        view.clock = lambda: now+2
+        page.reload()
+        expect(page.locator("#global-cluster-scope")).to_have_value("all")
+        expect(page.locator("#notice")).to_contain_text("소속이 종료")
+    finally:
+        view.clock = clock
+
+
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
@@ -297,6 +405,7 @@ def main():
                 login(page, url, "operator")
                 verify(page, service=True)
                 verify_private_scope(page, True)
+                verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
         store.close()
         print("PASS Desktop and Service observation scope, strict intersection, history navigation, SSH=0")
 
