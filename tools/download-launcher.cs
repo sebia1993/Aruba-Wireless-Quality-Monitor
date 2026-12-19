@@ -1,19 +1,70 @@
 // Public download entry point; the installed AWQM.exe remains the application.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal enum InstallStatus
+{
+    Missing = 0,
+    Valid = 1,
+    Incomplete = 2
+}
+
+internal enum LaunchDecision
+{
+    RunSetup = 0,
+    LaunchUser = 1,
+    LaunchMachine = 2,
+    PromptRepairUser = 3,
+    ErrorMachineIncomplete = 4
+}
+
+internal sealed class InstallCheck
+{
+    internal readonly InstallStatus Status;
+    internal readonly Version Version;
+    internal readonly string Directory;
+    internal readonly string Reason;
+
+    private InstallCheck(InstallStatus status, Version version, string directory, string reason)
+    {
+        Status = status;
+        Version = version;
+        Directory = directory;
+        Reason = reason;
+    }
+
+    internal static InstallCheck Missing(string directory)
+    {
+        return new InstallCheck(InstallStatus.Missing, null, directory, null);
+    }
+
+    internal static InstallCheck Valid(string directory, Version version)
+    {
+        return new InstallCheck(InstallStatus.Valid, version, directory, null);
+    }
+
+    internal static InstallCheck Incomplete(string directory, string reason)
+    {
+        return new InstallCheck(InstallStatus.Incomplete, null, directory, reason);
+    }
+}
 
 internal static class DownloadLauncher
 {
     private const string Title = "Aruba Wireless Quality Monitor";
+    private const string ServiceRegistryKey = @"SYSTEM\CurrentControlSet\Services\AWQM";
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string className, string title);
 
@@ -34,15 +85,92 @@ internal static class DownloadLauncher
         return 0;
     }
 
-    private static Version InstalledVersion(string directory)
+    internal static InstallCheck InspectDirectory(string directory)
     {
         string exe = Path.Combine(directory, "AWQM.exe");
         string marker = Path.Combine(directory, "VERSION.txt");
-        if (!File.Exists(exe) && !File.Exists(marker)) return null;
-        if (!File.Exists(exe) || !File.Exists(marker) ||
-            !Directory.Exists(Path.Combine(directory, "_internal")) || new FileInfo(marker).Length > 64)
-            throw new InvalidDataException("기존 AWQM 설치가 불완전합니다. 설치 상태를 확인하세요.");
-        return ParseVersion(File.ReadAllText(marker));
+        string runtime = Path.Combine(directory, "_internal");
+        bool hasExe = File.Exists(exe);
+        bool hasMarker = File.Exists(marker);
+        bool hasRuntime = Directory.Exists(runtime);
+        if (!hasExe && !hasMarker) return InstallCheck.Missing(directory);
+
+        var issues = new List<string>();
+        if (!hasExe) issues.Add("AWQM.exe 누락");
+        if (!hasMarker) issues.Add("VERSION.txt 누락");
+        if (!hasRuntime) issues.Add("_internal 폴더 누락");
+        Version parsed = null;
+        if (hasMarker)
+        {
+            if (new FileInfo(marker).Length > 64)
+            {
+                issues.Add("VERSION.txt 크기 초과(64바이트 초과)");
+            }
+            else
+            {
+                try { parsed = ParseVersion(File.ReadAllText(marker)); }
+                catch (InvalidDataException) { issues.Add("VERSION.txt 버전 형식 오류"); }
+                catch (IOException) { issues.Add("VERSION.txt 읽기 실패"); }
+                catch (UnauthorizedAccessException) { issues.Add("VERSION.txt 접근 권한 없음"); }
+            }
+        }
+        if (issues.Count > 0)
+            return InstallCheck.Incomplete(directory, String.Join(", ", issues.ToArray()));
+        return InstallCheck.Valid(directory, parsed);
+    }
+
+    internal static LaunchDecision DecideAction(
+        Version bundled, InstallCheck user, InstallCheck machine, bool serviceRegistered)
+    {
+        Version userVersion = user.Status == InstallStatus.Valid ? user.Version : null;
+        Version machineVersion = machine.Status == InstallStatus.Valid ? machine.Version : null;
+        if (user.Status == InstallStatus.Valid && userVersion >= bundled)
+        {
+            if (machineVersion != null && machineVersion > userVersion) return LaunchDecision.LaunchMachine;
+            return LaunchDecision.LaunchUser;
+        }
+        if (user.Status == InstallStatus.Incomplete)
+            return LaunchDecision.PromptRepairUser;
+        if (machineVersion != null && machineVersion >= bundled)
+            return LaunchDecision.LaunchMachine;
+        if (machine.Status == InstallStatus.Incomplete && serviceRegistered)
+            return LaunchDecision.ErrorMachineIncomplete;
+        return LaunchDecision.RunSetup;
+    }
+
+    internal static string BuildRepairPrompt(InstallCheck check)
+    {
+        return "기존 AWQM 설치가 불완전합니다." + Environment.NewLine +
+            "경로: " + check.Directory + Environment.NewLine +
+            "원인: " + check.Reason + Environment.NewLine + Environment.NewLine +
+            "지금 복구 설치를 진행할까요?";
+    }
+
+    internal static string BuildMachineIncompleteMessage(InstallCheck check)
+    {
+        return "기존 AWQM 서비스 설치가 불완전합니다. 관리자에게 설치 상태를 확인하세요." + Environment.NewLine +
+            "경로: " + check.Directory + Environment.NewLine +
+            "원인: " + check.Reason;
+    }
+
+    private static bool IsServiceRegistered()
+    {
+        try
+        {
+            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(ServiceRegistryKey, false))
+                return key != null;
+        }
+        catch (UnauthorizedAccessException) { return true; }
+        catch (SecurityException) { return true; }
+    }
+
+    private static bool IsRunningFromDirectory(string directory)
+    {
+        string exe = Path.Combine(directory, "AWQM.exe");
+        return String.Equals(
+            Path.GetFullPath(exe),
+            Path.GetFullPath(Assembly.GetExecutingAssembly().Location),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool Elevated()
@@ -54,9 +182,8 @@ internal static class DownloadLauncher
     private static int LaunchInstalled(string directory)
     {
         string exe = Path.Combine(directory, "AWQM.exe");
-        if (String.Equals(Path.GetFullPath(exe), Path.GetFullPath(Assembly.GetExecutingAssembly().Location),
-                          StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("다운로드 EXE를 설치 폴더 안의 AWQM.exe에 덮어쓰지 마세요.");
+        if (IsRunningFromDirectory(directory))
+            throw new InvalidOperationException("다운로드 EXE를 설치 폴더 안의 AWQM.exe에 덮어쓰지 마세요. 다른 폴더로 옮긴 뒤 실행하세요.");
         using (Process process = Process.Start(new ProcessStartInfo(exe) {
             WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true }))
         {
@@ -147,9 +274,24 @@ internal static class DownloadLauncher
                     string user = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AWQM");
                     string machine = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AWQM");
                     Version bundled = ParseVersion(BuildInfo.Version);
-                    int action = SelectExisting(bundled, InstalledVersion(user), InstalledVersion(machine));
-                    if (action == 1) return LaunchInstalled(user);
-                    if (action == 2) return LaunchInstalled(machine);
+                    InstallCheck userCheck = InspectDirectory(user);
+                    InstallCheck machineCheck = InspectDirectory(machine);
+                    LaunchDecision decision = DecideAction(bundled, userCheck, machineCheck, IsServiceRegistered());
+                    if (decision == LaunchDecision.LaunchUser) return LaunchInstalled(user);
+                    if (decision == LaunchDecision.LaunchMachine) return LaunchInstalled(machine);
+                    if (decision == LaunchDecision.ErrorMachineIncomplete)
+                        throw new InvalidDataException(BuildMachineIncompleteMessage(machineCheck));
+                    if (IsRunningFromDirectory(user))
+                        throw new InvalidOperationException("다운로드 EXE를 설치 폴더 안의 AWQM.exe에 덮어쓰지 마세요. 다른 폴더로 옮긴 뒤 실행하세요.");
+                    if (decision == LaunchDecision.PromptRepairUser)
+                    {
+                        DialogResult answer = MessageBox.Show(
+                            BuildRepairPrompt(userCheck),
+                            Title,
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning);
+                        if (answer != DialogResult.Yes) return 1;
+                    }
                     // Do not terminate the user's running collector or overwrite its executable.
                     if (FindWindow("AWQM.Desktop", Title) != IntPtr.Zero)
                         throw new InvalidOperationException("업데이트하려면 트레이에서 AWQM 종료를 선택한 뒤 다시 실행하세요.");

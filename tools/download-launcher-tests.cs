@@ -7,6 +7,99 @@ internal static class LauncherPolicyTests
     {
         if (expected != actual) throw new Exception("Unexpected launch action: " + actual);
     }
+    private static void EqualDecision(LaunchDecision expected, LaunchDecision actual)
+    {
+        if (expected != actual) throw new Exception("Unexpected decision: " + actual + " (expected " + expected + ")");
+    }
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    private static void TestInspectDirectory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "awqm-launcher-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string missingDir = Path.Combine(root, "missing");
+            Assert(DownloadLauncher.InspectDirectory(missingDir).Status == InstallStatus.Missing, "Expected Missing for absent dir");
+
+            string validDir = Path.Combine(root, "valid");
+            Directory.CreateDirectory(Path.Combine(validDir, "_internal"));
+            File.WriteAllText(Path.Combine(validDir, "AWQM.exe"), "stub");
+            File.WriteAllText(Path.Combine(validDir, "VERSION.txt"), "1.0.49\n");
+            InstallCheck valid = DownloadLauncher.InspectDirectory(validDir);
+            Assert(valid.Status == InstallStatus.Valid && valid.Version.Equals(V("1.0.49")), "Expected Valid 1.0.49");
+
+            string noExeDir = Path.Combine(root, "no-exe");
+            Directory.CreateDirectory(Path.Combine(noExeDir, "_internal"));
+            File.WriteAllText(Path.Combine(noExeDir, "VERSION.txt"), "1.0.49");
+            InstallCheck noExe = DownloadLauncher.InspectDirectory(noExeDir);
+            Assert(noExe.Status == InstallStatus.Incomplete && noExe.Reason.Contains("AWQM.exe 누락"), "Expected AWQM.exe missing");
+
+            string noVersionDir = Path.Combine(root, "no-version");
+            Directory.CreateDirectory(Path.Combine(noVersionDir, "_internal"));
+            File.WriteAllText(Path.Combine(noVersionDir, "AWQM.exe"), "stub");
+            InstallCheck noVersion = DownloadLauncher.InspectDirectory(noVersionDir);
+            Assert(noVersion.Status == InstallStatus.Incomplete && noVersion.Reason.Contains("VERSION.txt 누락"), "Expected VERSION.txt missing");
+
+            string noInternalDir = Path.Combine(root, "no-internal");
+            Directory.CreateDirectory(noInternalDir);
+            File.WriteAllText(Path.Combine(noInternalDir, "AWQM.exe"), "stub");
+            File.WriteAllText(Path.Combine(noInternalDir, "VERSION.txt"), "1.0.49");
+            InstallCheck noInternal = DownloadLauncher.InspectDirectory(noInternalDir);
+            Assert(noInternal.Status == InstallStatus.Incomplete && noInternal.Reason.Contains("_internal 폴더 누락"), "Expected _internal missing");
+
+            string hugeVersionDir = Path.Combine(root, "huge-version");
+            Directory.CreateDirectory(Path.Combine(hugeVersionDir, "_internal"));
+            File.WriteAllText(Path.Combine(hugeVersionDir, "AWQM.exe"), "stub");
+            File.WriteAllText(Path.Combine(hugeVersionDir, "VERSION.txt"), new string('1', 65));
+            InstallCheck hugeVersion = DownloadLauncher.InspectDirectory(hugeVersionDir);
+            Assert(hugeVersion.Status == InstallStatus.Incomplete && hugeVersion.Reason.Contains("64바이트 초과"), "Expected oversized VERSION.txt");
+
+            string badVersionDir = Path.Combine(root, "bad-version");
+            Directory.CreateDirectory(Path.Combine(badVersionDir, "_internal"));
+            File.WriteAllText(Path.Combine(badVersionDir, "AWQM.exe"), "stub");
+            File.WriteAllText(Path.Combine(badVersionDir, "VERSION.txt"), "");
+            InstallCheck badVersion = DownloadLauncher.InspectDirectory(badVersionDir);
+            Assert(badVersion.Status == InstallStatus.Incomplete && badVersion.Reason.Contains("버전 형식 오류"), "Expected invalid version format");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static void TestDecideAction()
+    {
+        Version bundled = V("1.0.49");
+        InstallCheck missingUser = InstallCheck.Missing(@"C:\Users\u\AppData\Local\Programs\AWQM");
+        InstallCheck missingMachine = InstallCheck.Missing(@"C:\Program Files\AWQM");
+        InstallCheck oldUser = InstallCheck.Valid(missingUser.Directory, V("1.0.48"));
+        InstallCheck curUser = InstallCheck.Valid(missingUser.Directory, V("1.0.49"));
+        InstallCheck curMachine = InstallCheck.Valid(missingMachine.Directory, V("1.0.49"));
+        InstallCheck brokenUser = InstallCheck.Incomplete(missingUser.Directory, "AWQM.exe 누락");
+        InstallCheck brokenMachine = InstallCheck.Incomplete(missingMachine.Directory, "_internal 폴더 누락");
+
+        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, missingUser, missingMachine, false));
+        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, oldUser, missingMachine, false));
+        EqualDecision(LaunchDecision.LaunchUser, DownloadLauncher.DecideAction(bundled, curUser, missingMachine, false));
+        EqualDecision(LaunchDecision.LaunchUser, DownloadLauncher.DecideAction(bundled, curUser, brokenMachine, true));
+        EqualDecision(LaunchDecision.PromptRepairUser, DownloadLauncher.DecideAction(bundled, brokenUser, missingMachine, false));
+        EqualDecision(LaunchDecision.PromptRepairUser, DownloadLauncher.DecideAction(bundled, brokenUser, curMachine, false));
+        EqualDecision(LaunchDecision.LaunchMachine, DownloadLauncher.DecideAction(bundled, missingUser, curMachine, true));
+        EqualDecision(LaunchDecision.ErrorMachineIncomplete, DownloadLauncher.DecideAction(bundled, missingUser, brokenMachine, true));
+        EqualDecision(LaunchDecision.ErrorMachineIncomplete, DownloadLauncher.DecideAction(bundled, oldUser, brokenMachine, true));
+        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, missingUser, brokenMachine, false));
+        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, oldUser, brokenMachine, false));
+
+        string prompt = DownloadLauncher.BuildRepairPrompt(brokenUser);
+        Assert(prompt.Contains(brokenUser.Directory) && prompt.Contains(brokenUser.Reason), "Repair prompt missing details");
+        string machineMsg = DownloadLauncher.BuildMachineIncompleteMessage(brokenMachine);
+        Assert(machineMsg.Contains(brokenMachine.Directory) && machineMsg.Contains(brokenMachine.Reason), "Machine error missing details");
+    }
+
     private static int Main()
     {
         Equal(0, DownloadLauncher.SelectExisting(V("0.48.0"), null, null));
@@ -24,6 +117,8 @@ internal static class LauncherPolicyTests
         }
         if (DownloadLauncher.Quote(@"C:\Path With Spaces\") != "\"C:\\Path With Spaces\\\\\"")
             throw new Exception("Incorrect Windows argument quoting");
+        TestInspectDirectory();
+        TestDecideAction();
         Console.WriteLine("Launcher policy tests passed.");
         return 0;
     }
