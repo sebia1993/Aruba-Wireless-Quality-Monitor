@@ -1,4 +1,5 @@
 """Exercise AP selection, stored interests and scoped actions on synthetic data."""
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -66,7 +67,10 @@ def verify(page, service):
     only = page.locator("#ap-pins-only")
     only.click()
     expect(checks).to_have_count(9)
-    only.click()
+    expect(only).to_have_attribute("aria-pressed", "true")
+    # The status cards select a view; All AP clears the selected status.
+    page.get_by_role("group", name="AP 상태별 조회").get_by_role("button", name=re.compile(r"^전체 AP")).click()
+    expect(only).to_have_attribute("aria-pressed", "false")
     expect(checks).to_have_count(25)
     query = page.locator("#obs-hub-query")
     sort = page.locator("#obs-hub-radio-sort")
