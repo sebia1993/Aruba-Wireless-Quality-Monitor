@@ -285,6 +285,29 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
         evidence[phase]["growth"] = growth
         if (growth["live_dom"] > 100 or growth["nodes"] > 250 or growth["jsEventListeners"] > 20
                 or growth["intervals"] > 0 or growth["timeouts"] > 3 or growth["heap_bytes"] > 5 * 2**20):
+            if phase == "noc":
+                # Do not regrade the original sample or retain CDP nodes while
+                # collecting repeated counts. Inspect detached roots last.
+                t0 = time.perf_counter()
+                measurements = []
+                trace = {"warm_nodes": warm["nodes"], "failed_nodes": final["nodes"],
+                         "follow_up": measurements}
+                try:
+                    for elapsed_ms in (250, 1000, 3000, 8000):
+                        delay_ms = elapsed_ms - (time.perf_counter() - t0) * 1000
+                        if delay_ms > 0:
+                            page.wait_for_timeout(delay_ms)
+                        m = sample(phase, count)
+                        m["elapsed_ms"] = round((time.perf_counter() - t0) * 1000)
+                        measurements.append(m)
+                    detached = cdp.send("DOM.getDetachedDomNodes")["detachedNodes"]
+                    trace["detached_roots"] = len(detached)
+                    trace["retained_ids_per_root"] = sorted(
+                        (len(node.get("retainedNodeIds", [])) for node in detached),
+                        reverse=True)[:30]
+                except Exception as exc:
+                    trace["probe_error"] = type(exc).__name__
+                print("NOC NODE FOLLOW-UP: " + json.dumps(trace), file=sys.stderr, flush=True)
             raise RuntimeError(f"Inspect sustained growth in {phase}: {checks}")
 
     page.goto(url + "/#settings=" + token)
