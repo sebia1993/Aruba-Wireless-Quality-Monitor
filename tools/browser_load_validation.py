@@ -145,12 +145,92 @@ def serve_inventory(root, store, capacity, report):
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, roles, cert_expiry(cert, "127.0.0.1"))))
     stop = threading.Event()
 
+    stages = {}
+    def record_stage(name, duration):
+        values = stages.setdefault(name, [])
+        values.append(duration)
+
+    from awqm import diagnostic_web as perf_web, operations_queries as perf_query, observation_scope as perf_scope
+    from awqm.rf_store import RFStore as PerfRFStore
+    traces = threading.local()
+    route_samples = []
+    raw_wsgi = perf_web._diagnostic_wsgi
+    raw_query = perf_web.read_query
+    raw_groups = PerfRFStore.group_details
+    raw_bind = perf_query.bind_scope
+    raw_resolve = perf_scope.resolve_scope
+    raw_scoped = perf_scope.scoped_view
+    raw_inner = perf_query._read_query
+
+    def timed_call(key, fn, *args, **kwargs):
+        trace = getattr(traces, "radio", None)
+        if trace is None:
+            return fn(*args, **kwargs)
+        start = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            trace[key] = trace.get(key, 0) + time.perf_counter() - start
+
+    def wsgi_probe(*args, **kwargs):
+        run = raw_wsgi(*args, **kwargs)
+        def app(env, respond):
+            if urlsplit(env.get("awqm.request_target") or "").path != "/api/radios":
+                return run(env, respond)
+            trace = {}
+            traces.radio = trace
+            try:
+                return timed_call("wsgi", run, env, respond)
+            finally:
+                route_samples.append(trace)
+                traces.radio = None
+        return app
+
+    def query_probe(*args, **kwargs):
+        ctx = kwargs.get("rf_context")
+        if callable(ctx) and getattr(traces, "radio", None) is not None:
+            kwargs["rf_context"] = lambda: timed_call("rf_context", ctx)
+        return timed_call("read_query", raw_query, *args, **kwargs)
+
+    def group_probe(*args, **kwargs):
+        return timed_call("rf_groups", raw_groups, *args, **kwargs)
+
+    perf_query.bind_scope = lambda *a, **kw: timed_call("bind_scope", raw_bind, *a, **kw)
+    perf_scope.resolve_scope = lambda *a, **kw: timed_call("resolve_scope", raw_resolve, *a, **kw)
+    perf_scope.scoped_view = lambda *a, **kw: timed_call("scoped_view", raw_scoped, *a, **kw)
+    perf_query._read_query = lambda *a, **kw: timed_call("inner", raw_inner, *a, **kw)
+    perf_web._diagnostic_wsgi = wsgi_probe
+    perf_web.read_query = query_probe
+    PerfRFStore.group_details = group_probe
+    original_page = DiagnosticView.page
+    def timed_page(self, *args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return timed_call("page", original_page, self, *args, **kwargs)
+        finally:
+            record_stage("radio_page", time.perf_counter() - start)
+    DiagnosticView.page = timed_page
+
     class ObservedHandler(handler_for(view, auth, audit, cfg, stop=stop)):
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/api/radios":
+                self.radio_begin = time.perf_counter()
+            return super().do_GET()
+
         def _send(self, status, *args, **kwargs):
             if (status != 200 and report.get("phase") != "session_revocation"
                     and urlsplit(self.path).path == "/api/radios"):
                 report.setdefault("first_radio_error",radio_error(status,sys.exception()))
-            return super()._send(status,*args,**kwargs)
+            begin = getattr(self, "radio_begin", None)
+            self.radio_begin = None
+            before_send = time.perf_counter()
+            try:
+                return super()._send(status,*args,**kwargs)
+            finally:
+                if begin is not None:
+                    record_stage("radio_route_to_send", before_send - begin)
+                    record_stage("radio_socket_write", time.perf_counter() - before_send)
 
     server = RestrictedTLS(cfg, ObservedHandler, tls_context(cert, key))
     cfg.authority = f"127.0.0.1:{server.server_port}"
@@ -163,6 +243,21 @@ def serve_inventory(root, store, capacity, report):
         server.shutdown()
         server.server_close()
         thread.join()
+        DiagnosticView.page = original_page
+        perf_query.bind_scope = raw_bind
+        perf_scope.resolve_scope = raw_resolve
+        perf_scope.scoped_view = raw_scoped
+        perf_query._read_query = raw_inner
+        perf_web._diagnostic_wsgi = raw_wsgi
+        perf_web.read_query = raw_query
+        PerfRFStore.group_details = raw_groups
+        route_samples.sort(key=lambda s:s["wsgi"], reverse=True)
+        report["radio_route_substages"] = {
+            "slow":route_samples[:16], "count":len(route_samples),
+            "p95":{key:p95([x.get(key,0) for x in route_samples]) for key in ("wsgi","read_query","inner","rf_groups","rf_context","bind_scope","resolve_scope","scoped_view","page")} if route_samples else {},
+        }
+        report["server_stages"] = {name: {"n": len(values), "p95": p95(values),
+              "top": sorted(values, reverse=True)[:12]} for name, values in stages.items()}
 
 
 async def login(context, url, number, signal, report):
@@ -226,7 +321,7 @@ class RadioSearchError(RuntimeError):
         super().__init__("dashboard search failed")
 
 
-async def render_read(page, url, query):
+async def render_read(page, url, query, detail=None):
     def target(response):
         location = urlsplit(response.url)
         return (location.netloc == urlsplit(url).netloc and location.path == "/api/radios"
@@ -235,9 +330,12 @@ async def render_read(page, url, query):
                     "service_scope": ["all"]})
     start = time.perf_counter()
     await page.locator("#obs-hub-query").fill(query)
+    filled = time.perf_counter()
     async with page.expect_response(target) as pending:
         await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
-    status = (await pending.value).status
+    selected = await pending.value
+    headers = time.perf_counter()
+    status = selected.status
     if status != 200:
         raise RadioSearchError(status)
     try:
@@ -257,9 +355,21 @@ async def render_read(page, url, query):
         except (BrowserError, TimeoutError):
             pass
         raise
+    dom = time.perf_counter()
     # Include a rendering opportunity after the correct DOM was observed.
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    return start, time.perf_counter()
+    paint = time.perf_counter()
+    if detail is not None:
+        timing = selected.request.timing
+        detail.update(fill_seconds=round(filled-start, 6),
+                      submit_to_headers_seconds=round(headers-filled, 6),
+                      headers_to_dom_seconds=round(dom-headers, 6),
+                      dom_to_paint_seconds=round(paint-dom, 6),
+                      total_seconds=round(paint-start, 6),
+                      request_start_ms=timing.get("requestStart"),
+                      response_start_ms=timing.get("responseStart"),
+                      response_end_ms=timing.get("responseEnd"))
+    return start, paint
 
 
 async def publication_during_read(page, signal, url, view, publish):
@@ -359,6 +469,7 @@ async def active_collection(pages, signals, url, view, report):
         page.on("requestfinished",lambda request,i=i:trace_end(i,request))
         page.on("requestfailed",lambda request,i=i:trace_end(i,request))
     samples, notifications, visible, committed_to_visible = [], [], [], []
+    operator_slow = []
     started = time.perf_counter()
 
     async def read_continuously():
@@ -366,7 +477,13 @@ async def active_collection(pages, signals, url, view, report):
             cycle = metrics["read_rounds"]
             queries = ["" if (n + cycle) % 2 == 0 else f"DEMO-AP-{n*199+11+cycle%4:04d}" for n in range(USERS)]
             async with operator_actions:
-                intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+                details = [{"round": cycle, "session": i, "kind": "exact" if query else "all"}
+                           for i, query in enumerate(queries)]
+                intervals = await asyncio.gather(*(render_read(page, url, query, detail)
+                    for page, query, detail in zip(pages, queries, details)))
+            operator_slow.extend(details)
+            operator_slow.sort(key=lambda d: d["total_seconds"], reverse=True)
+            del operator_slow[12:]
             require(max(a for a, b in intervals) < min(b for a, b in intervals), "operator reads did not overlap")
             samples.extend(b-a for a, b in intervals)
             metrics["read_rounds"] += 1
@@ -519,6 +636,7 @@ async def active_collection(pages, signals, url, view, report):
             group.create_task(collect())
     finally:
         await asyncio.to_thread(engine.close)
+    metrics["operator_slow"] = operator_slow
     metrics.update(reads=len(samples), render_p95_seconds=p95(samples), notifications=len(notifications),
                    notification_p95_seconds=p95(notifications), notification_max_seconds=max(notifications),
                    visible_updates=len(visible), publication_to_visible_p95_seconds=p95(visible),
