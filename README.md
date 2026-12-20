@@ -7,6 +7,9 @@
     <img src="docs/demo/AWQM_AP_Hang_Demo_30s_Cover.png" width="880" alt="30초 데모 재생. AP는 Up인 상태에서 접속 단말 수가 10대에서 2대로 줄어드는 합성 사례">
   </a>
 </p>
+<p align="center">
+  <a href="https://raw.githubusercontent.com/sebia1993/Aruba-Wireless-Quality-Monitor/main/docs/demo/AWQM_AP_Hang_Demo_30s.mp4">MP4 다운로드</a>
+</p>
 
 무선망을 운영하다 보면 컨트롤러에 AP가 `Up`으로 표시돼도 새 단말이 접속하지 못하거나 연결된 단말의 통신이 멈추는 경우가 있습니다. 신고를 받고 장비를 조회할 때는 이미 증상이 사라지기도 합니다.
 
