@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AWQM 30초 데모</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b1319; color: #eff7f7; font: 1rem/1.6 system-ui, sans-serif; }
+  main { max-width: 68rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+  h1 { margin: 0 0 .25rem; font-size: clamp(1.5rem, 4vw, 2.25rem); }
+  p { margin: 0 0 1rem; color: #b7cbcf; }
+  video { display: block; width: 100%; aspect-ratio: 16/9; background: #132129; border-radius: .65rem; }
+  footer { display: flex; flex-wrap: wrap; gap: 1.2rem; margin-top: 1rem; }
+  a { color: #78ead8; text-underline-offset: .2em; }
+</style>
+<main>
+  <h1>AWQM 30초 데모</h1>
+  <p>AP가 Up으로 표시된 상태에서 접속 단말이 10대에서 2대로 감소하는 합성 데이터 시연입니다.</p>
+  <video controls playsinline autoplay muted preload="metadata" poster="AWQM_AP_Hang_Demo_30s_Cover.png" aria-label="AWQM 30초 데모 영상">
+    <source src="AWQM_AP_Hang_Demo_30s.mp4" type="video/mp4">
+    <a href="AWQM_AP_Hang_Demo_30s.mp4">MP4 다운로드</a>
+  </video>
+  <footer>
+    <a href="AWQM_AP_Hang_Demo_30s.mp4" download>MP4 다운로드</a>
+    <a href="https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor#readme">GitHub README</a>
+  </footer>
+</main>
+</html>

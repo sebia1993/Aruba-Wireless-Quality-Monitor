@@ -1,9 +1,0 @@
-AP Database
------------
-Name        IP Address   Status   Wired MAC Address   Flags
----------   ----------   ------   -----------------   --------------
-LAB-AP-14   192.0.2.14   Up 45s                       r,p,T,t,D,U,1+
-LAB-AP-15   -            Down     02:00:00:00:00:15
-Flags: r = Power Restricted; T = Thermal Shutdown
-       t = Temperature Restricted; U = Unprovisioned; 1+ = EST
-Total APs:2
