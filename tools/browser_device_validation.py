@@ -1,4 +1,5 @@
 """Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
+from contextlib import contextmanager
 from tools.command_browser import open_command_browser
 from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_routes import expand_advanced_settings
@@ -12,6 +13,52 @@ from playwright.sync_api import sync_playwright, expect
 from tools.browser_observation_filters import verify as verify_filters
 from awqm.cli_response import ParseContext, legacy_reply
 from awqm.aos8 import ParseError, radio_summary
+
+
+
+@contextmanager
+def trace_command_results(page):
+    """Time the synthetic save/read/display path without logging payloads."""
+    started = time.monotonic()
+    events, requests = [], {}
+
+    def record(stage, **fields):
+        events.append({"stage": stage, "ms": round((time.monotonic() - started) * 1000), **fields})
+
+    def on_request(request):
+        if request.method != "POST" or not request.url.endswith("/api/desktop/devices"):
+            return
+        body = request.post_data_json
+        action = body.get("action") if isinstance(body, dict) else None
+        if action not in ("configure_start", "read"):
+            return
+        request_id = len(requests) + 1
+        requests[request] = request_id
+        record("request", request=request_id, action=action)
+
+    def on_response(response):
+        request_id = requests.get(response.request)
+        if request_id is not None:
+            record("response", request=request_id, status=response.status)
+
+    def on_finished(request):
+        if request in requests:
+            record("response_body_complete", request=requests[request])
+
+    def on_failed(request):
+        if request in requests:
+            record("request_failed", request=requests[request])
+
+    handlers = {"request": on_request, "response": on_response,
+                "requestfinished": on_finished, "requestfailed": on_failed}
+    for name, handler in handlers.items():
+        page.on(name, handler)
+    try:
+        yield record
+    finally:
+        for name, handler in handlers.items():
+            page.remove_listener(name, handler)
+        print("Command results timings: " + json.dumps(events), flush=True)
 
 
 def verify_missing_structure(browser):
@@ -641,19 +688,26 @@ def verify(output):
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
             page.once("dialog",lambda dialog: dialog.accept())
-            with page.expect_response(lambda rsp: rsp.request.method == "POST"
-                                      and rsp.url.endswith("/api/desktop/devices")
-                                      and rsp.request.post_data_json.get("action") == "configure_start") as pending:
-                page.get_by_role("button", name="저장하고 점검 시작").click()
-            response = pending.value
-            if response.request.post_data_json["hosts"] != addresses.splitlines():
-                raise RuntimeError("Expected address strings only for device registration")
-            if response.status != 200:
-                raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
-            # Wait for the actual save-and-start response before checking its navigation.
-            expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
-            open_command_browser(page)
-            expect(page.locator("#source-results")).to_contain_text("2건 확인")
+            with trace_command_results(page) as trace:
+                with page.expect_response(lambda rsp: rsp.request.method == "POST"
+                                          and rsp.url.endswith("/api/desktop/devices")
+                                          and rsp.request.post_data_json.get("action") == "configure_start") as pending:
+                    page.get_by_role("button", name="저장하고 점검 시작").click()
+                response = pending.value
+                if response.request.post_data_json["hosts"] != addresses.splitlines():
+                    raise RuntimeError("Expected address strings only for device registration")
+                if response.status != 200:
+                    raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
+                # Wait for the actual save-and-start response before checking its navigation.
+                expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
+                open_command_browser(page)
+                trace("command_browser_visible")
+                try:
+                    expect(page.locator("#source-results")).to_contain_text("2건 확인")
+                except AssertionError:
+                    trace("render_assertion_timeout")
+                    raise
+                trace("source_rows_visible")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
             expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
