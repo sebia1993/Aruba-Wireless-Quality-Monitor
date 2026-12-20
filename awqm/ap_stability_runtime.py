@@ -5,7 +5,9 @@ command attempts only. Never run a command to resolve an uncertain identity.
 """
 
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from dataclasses import dataclass
+from threading import Event
 
 from .ap_detail_target import binding_from_physical_id
 from .ap_stability_detector import evaluate
@@ -347,6 +349,84 @@ def _assemble(tx, scope, sources, now, old_rows, conflicts):
     return samples
 
 
+def _record_active_edges(tx, scope, sources, now, conflicts):
+    """Record presence changes without interpreting a missing Active row as DOWN."""
+    frames = [frame[ACTIVE] for frame in sources.values()]
+    first, last = min(f.at for f in frames), max(f.at for f in frames)
+    if last - first > scope["skew"]:
+        return 0
+    new_missing = 0
+    positives = defaultdict(list)
+    by_ip = defaultdict(set)
+    for frame in frames:
+        for item in frame.rows:
+            if item.get("radios") or item.get("band_radios") or "A" in (item.get("roles") or ()):
+                positives[item.get("name")].append((frame, item.get("ip")))
+                by_ip[item.get("ip")].add(item.get("name"))
+    known = tx.rows("watermarks", scope=scope["scope"])
+    names = Counter(row.get("name") for row in known if row.get("trusted") and row.get("service") == "service")
+    addresses = Counter(row.get("ip") for row in known if row.get("trusted") and row.get("service") == "service")
+    for row in known:
+        uid, name, ip = row["uid"], row.get("name"), row.get("ip")
+        owner = sources.get(row["controller"])
+        pending = row.get("active_edge")
+        if (
+            uid in conflicts or not owner or not row.get("trusted")
+            or row.get("service") != "service" or row.get("excluded") or row.get("exclusion")
+            or not ip or names[name] != 1 or addresses[ip] != 1
+            or owner[DB].epoch != row.get("epoch") or owner[DB].generation != row.get("generation")
+            or first <= max(row["at"], (pending or {}).get("last", 0))
+            or now > row["deadline"]
+        ):
+            continue
+        matches = positives[name]
+        expected_ip = all(p == ip for _, p in matches)
+        if len(matches) > 1 or not expected_ip or by_ip[ip] - {name}:
+            continue
+        if matches and (matches[0][0].controller != row["controller"]
+                        or matches[0][0].generation != row["generation"]):
+            continue  # A peer claim is not a same-owner recovery.
+        if pending and pending.get("binding") != [row["controller"], row["generation"], row["epoch"]]:
+            pending = None
+        cadence = max(f.interval for f in frames)
+        if pending and pending.get("expired"):
+            if matches:
+                # The first verified new presence starts a clean baseline;
+                # it is not a recovery for an episode lost across a gap.
+                edge = dict(pending, closed=True, expired=False, last=last)
+                tx.put("watermarks", uid, dict(row, active_edge=edge))
+            continue
+        if pending and not pending["closed"]:
+            if last > min(pending["last"] + cadence + 60, pending["expires"]):
+                edge = dict(pending, expired=not matches, closed=bool(matches), last=last,
+                            reason="ACTIVE_CONFIRMATION_EXPIRED")
+                tx.put("watermarks", uid, dict(row, active_edge=edge))
+                continue  # Do not reinterpret a sample after a gap as a recovery.
+            if not matches:
+                tx.put("watermarks", uid, dict(row, active_edge=dict(pending, last=last)))
+                continue
+            incident = pending["incident"]
+            edge = {**pending, "closed": True, "last": last}
+            kind = "ACTIVE_RETURN"
+        else:
+            if row["state"] != "UP" or matches:
+                continue
+            incident = digest([uid, scope["scope"], owner[ACTIVE].key])
+            edge = dict(at=last, last=last, incident=incident, closed=False,
+                        expires=min(row["deadline"], last + 3 * cadence + 60),
+                        binding=[row["controller"], row["generation"], row["epoch"]])
+            kind = "ACTIVE_MISSING"
+        wrote = tx.add("events", digest([incident, kind]), dict(
+            kind=kind, uid=uid, scope=scope["scope"], site=scope["site"],
+            controller=row["controller"], at=last, incident=incident,
+            coverage_id=owner[ACTIVE].key,
+        ))
+        tx.put("watermarks", uid, dict(row, active_edge=edge))
+        if wrote and kind == "ACTIVE_MISSING":
+            new_missing += 1
+    return new_missing
+
+
 class StabilityRuntime:
     def __init__(self, store):
         self.store = store
@@ -357,6 +437,131 @@ class StabilityRuntime:
         self.inventory_signature = None
         self.conflicts = set()
         self.publish = None
+        self.inventory_rechecks = Counter()
+        self.desktop_inventory_requests = {}
+        self.desktop_inventory_last = {}
+        self.service_inventory_requests = {}
+        self.inventory_policy_version = None
+
+    def _cancel_inventory_requests(self, scope=None, slots=()):
+        keys = tuple(self.service_inventory_requests) if scope is None else (scope,)
+        for key in keys:
+            pending = self.service_inventory_requests.pop(key, None)
+            if pending:
+                pending[1].set()
+                self.inventory_rechecks["scope_cancelled"] += 1
+        if scope is None:
+            self.desktop_inventory_requests.clear()
+        else:
+            for slot in slots:
+                self.desktop_inventory_requests.pop(slot, None)
+
+    def suspend_inventory_rechecks(self):
+        """Discard optional hints while leaving regular collection untouched."""
+        self._cancel_inventory_requests()
+
+    def _advance_group(self, scope, sources, now):
+        """Stage ordinary scheduler slots only after all same-scope peers qualify."""
+        entries, desktop = [], []
+        if not 1 <= len(sources) <= 8:
+            return "scope_size"
+        with ExitStack() as locks:
+            for slot in sorted(sources):
+                worker = self.workers.get(slot)
+                if worker is None or not worker.lock.acquire(blocking=False):
+                    return "worker_busy"
+                locks.callback(worker.lock.release)
+                frame = sources[slot]
+                proof = confirmed_md_strict(worker.session)
+                if (not proof or tuple(proof)[0] != frame[DB].host or worker.maintenance_requested
+                        or worker.blocked or worker.schedule.paused
+                        or (not worker.desktop_schedule and DB in worker.disabled)
+                        or frame[DB].generation != f"{worker.instance_id}:{worker.generation}"
+                        or frame[ACTIVE].generation != frame[DB].generation
+                        or frame[ACTIVE].epoch != frame[DB].epoch
+                        or digest(list(proof)) != frame[DB].epoch
+                        or not worker.outcomes.get(DB)
+                        or worker.outcomes[DB].observed_at != frame[DB].at
+                        or worker.outcomes[DB].status != "success"
+                        or not worker.outcomes.get(ACTIVE)
+                        or worker.outcomes[ACTIVE].observed_at != frame[ACTIVE].at
+                        or worker.outcomes[ACTIVE].status != "success"):
+                    return "peer_unavailable"
+                mono = worker.clock()
+                last = mono - (now - frame[DB].at)
+                deadline = mono + 60
+                if worker.desktop_schedule:
+                    from .ap_inventory_advance import advance_status
+                    protection = worker.schedule.protection
+                    status = advance_status(now, frame[DB].at, frame[DB].due, frame[DB].interval,
+                        self.desktop_inventory_last.get(slot, float("-inf")),
+                        healthy=(protection.effective(mono) == "normal" and protection.last_cpu is not None
+                                 and protection.last_cpu < 70 and protection.budget(mono, 300) <= 90),
+                        deadline=now+60)
+                    if status != "accepted":
+                        return status
+                    desktop.append((slot, frame[DB], frame[ACTIVE]))
+                    continue
+                status = worker.schedule._inventory_advance_status(mono, last, deadline)
+                if status != "accepted":
+                    return status
+                entries.append((worker.schedule, mono, last, deadline))
+            if desktop:
+                if entries:
+                    return "mixed_scheduler"
+                for slot, inv, active in desktop:
+                    pending = self.desktop_inventory_requests.get(slot)
+                    if pending and pending[2] >= now:
+                        self.inventory_rechecks["peer_coalesced"] += 1
+                        continue
+                    self.desktop_inventory_requests[slot] = (inv, active, min(now+180, active.due+60))
+                    self.inventory_rechecks["peer_accepted"] += 1
+                return "staged"
+            pending = self.service_inventory_requests.get(scope)
+            if pending and pending[0] > now and not pending[1].is_set():
+                return "coalesced"
+            revoked = Event()
+            self.service_inventory_requests[scope] = (now + 60, revoked)
+            results = [s.request_inventory_advance(mono, last, deadline=deadline, revoked=revoked)
+                       for s, mono, last, deadline in entries]
+            if any(value != "accepted" for value in results):
+                self._cancel_inventory_requests(scope)
+                return "peer_unavailable"
+        for value in results:
+            self.inventory_rechecks[f"peer_{value}"] += 1
+        return "staged"
+
+    def take_desktop_inventory_advance(self, worker, session, now, due, last, interval):
+        """Consume a bound request inside an existing Desktop CPU-first routine round."""
+        from .ap_inventory_advance import advance_status
+        request = self.desktop_inventory_requests.pop(worker.controller, None)
+        if not request:
+            return False
+        inv, active, deadline = request
+        current = worker.outcomes.get(DB)
+        active_current = worker.outcomes.get(ACTIVE)
+        protection = worker.schedule.protection
+        mono = worker.clock()
+        proof = confirmed_md_strict(worker.session)
+        if (not proof or getattr(worker.session, "source", None) is not session
+                or not worker.desktop_schedule or worker.blocked or worker.maintenance_requested
+                or worker.schedule.paused or digest(list(proof)) != inv.epoch
+                or inv.generation != f"{worker.instance_id}:{worker.generation}"
+                or not current or current.observed_at != inv.at or current.status != "success"
+                or not active_current or active_current.observed_at != active.at or active_current.status != "success"):
+            self.inventory_rechecks["desktop_unavailable"] += 1
+            return False
+        status = advance_status(now, last, due, interval,
+            self.desktop_inventory_last.get(worker.controller, float("-inf")),
+            healthy=(protection.effective(mono) == "normal" and protection.last_cpu is not None and
+                     protection.last_cpu < 70 and protection.budget(mono, 300) <= 90),
+            deadline=min(deadline, now + 60))
+        if status != "accepted":
+            self.inventory_rechecks[f"desktop_{status}"] += 1
+            return False
+        self.desktop_inventory_last[worker.controller] = now
+        self.inventory_rechecks["desktop_admitted"] += 1
+        return True
 
     def _scope(self, tx, scope, sources, now, problem):
         name = scope["scope"]
@@ -374,6 +579,7 @@ class StabilityRuntime:
         stamps = [frame[DB].at for frame in sources.values()]
         snapshot = digest([frame[DB].key for frame in sources.values()])
         if old.get("snapshot") == snapshot:
+            newly_missing = _record_active_edges(tx, scope, sources, now, self.conflicts)
             # Active refreshes cannot confirm or extend DOWN. A new positive
             # claim can invalidate it without inventing a recovery.
             positives = [
@@ -399,7 +605,7 @@ class StabilityRuntime:
                     ),
                     now,
                 )
-            return
+            return newly_missing
         if max(stamps) - min(stamps) > scope["skew"]:
             # Allow the next peer its scheduled slot. A late peer cannot
             # silently extend its own original deadline.
@@ -446,17 +652,26 @@ class StabilityRuntime:
     def tick(self, workers, now):
         if not isinstance(self.store, Store) or not self.store.stability.enabled:
             self.last.clear()
+            self._cancel_inventory_requests()
             return
         self.workers = workers
         ledger = self.store.stability
         if not self.store.observation_writes_allowed():
             ledger.problem = "DISK_PROTECTION"
+            self._cancel_inventory_requests()
             self.last.clear()
             return
         if ledger.problem:
+            self._cancel_inventory_requests()
             self.last.clear()
         with ledger.read() as tx:
             policy = tx.settings()
+        if self.inventory_policy_version != policy["version"]:
+            self._cancel_inventory_requests()
+            self.inventory_policy_version = policy["version"]
+        for name, (expires, revoked) in tuple(self.service_inventory_requests.items()):
+            if expires <= now or revoked.is_set():
+                self.service_inventory_requests.pop(name, None)
         groups = []
         for scope in policy["scopes"]:
             sources = {}
@@ -531,6 +746,8 @@ class StabilityRuntime:
                 )
             self.membership = policy["scopes"]
         for scope, sources, issue, signature in groups:
+            if issue or signature[2]:
+                self._cancel_inventory_requests(scope["scope"], sources)
             if signature == self.last.get(scope["scope"]):
                 continue
             with ledger.write() as tx:
@@ -546,7 +763,11 @@ class StabilityRuntime:
                         for gap in _gap([mark], "STORAGE_GAP", now)
                     )
                     evaluate(tx, gaps, now)
-                self._scope(tx, scope, sources, now, issue)
+                new_missing = self._scope(tx, scope, sources, now, issue)
+            if new_missing:
+                self.inventory_rechecks["observed_ap_requests"] += new_missing
+                self.inventory_rechecks["scope_requests"] += 1
+                self.inventory_rechecks[self._advance_group(scope["scope"], sources, now)] += 1
             self.last[scope["scope"]] = signature
         if now >= self.next_dispatch:
             from .ap_stability_actions import dispatch

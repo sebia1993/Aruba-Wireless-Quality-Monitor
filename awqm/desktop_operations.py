@@ -504,7 +504,9 @@ class DesktopOperations:
                 result["hang_summary_unavailable"] = True
         elif state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
             result.update(hang_web.overview(view, self.root))
-            result.update(ap_stability_api.overview(view, filters, admin=True))
+            result.update(ap_stability_api.overview(view, filters, admin=True,
+                controllers=registered, writable=storage.get("writer_active") is True,
+                tray_consent=getattr(self.devices, "alerts_enabled", False)))
         return result
 
     def cluster_sources(self, slot):
@@ -831,7 +833,7 @@ class DesktopOperations:
                     return 409, {"error":"active_writer_required"}
                 self.diagnostics.check_ready()
                 return ap_stability_api.route(self.diagnostics._runtime.engine.store.stability, path,
-                                              fields["payload"], **options)
+                                              fields["payload"], tray_consent=self.devices.alerts_enabled, **options)
         if path.path.startswith("/api/hang/"):
             return self._hang(path, request)
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):

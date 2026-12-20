@@ -7,6 +7,7 @@ import argparse
 import json
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from tools.ui3_routes import open_settings_category
@@ -23,9 +24,12 @@ def populate(root, site="fixture"):
     # The synthetic RF view freezes time before creating its database.
     # A slow host must not put this observation in the view's future.
     now = int(view.clock())
-    stability.configure({"enabled": True}, version=0, actor="fixture", reason="synthetic", now=now)
+    stability.configure({"enabled": True, "scopes":[
+        dict(site=site, scope="east", controllers=["WLC-1"], skew=30, uptime_verified=False),
+    ]}, version=0, actor="fixture", reason="synthetic", now=now)
     uid = site + ":02:00:00:00:00:01"
     with stability.write() as tx:
+        tx.put("peers", "east", dict(at=now, state="success", scope="east"))
         tx.put(
             "watermarks",
             uid,
@@ -57,12 +61,66 @@ def populate(root, site="fixture"):
 
 def exercise(page, role):
     panel = page.locator("#availability-board")
+    expect(panel.get_by_role("heading", name="AP 연결 상태", exact=True)).to_be_visible()
+    watch = panel.get_by_role("button", name="AP 연결 감시", exact=True)
+    popup = panel.get_by_role("button", name="장애·복구 팝업 받기", exact=True)
+    expect(watch).to_have_attribute("aria-pressed", "true")
+    if role != "desktop":
+        expect(popup).to_have_count(0)
+    if role == "operator":
+        expect(watch).to_be_disabled()
+        expect(panel.get_by_text("관리자만 변경할 수 있습니다.", exact=True)).to_be_visible()
+    if role == "desktop":
+        expect(popup).to_be_disabled()
+        expect(watch).to_be_disabled()
+        expect(panel.get_by_text("기존 점검 시작 버튼", exact=False)).to_be_visible()
+    if role == "admin":
+        watch.click()
+        expect(watch).to_have_attribute("aria-pressed", "false")
+        expect(panel.get_by_text("AP 연결 감시가 꺼져 있습니다.", exact=True)).to_be_visible()
+        watch.click()
+        expect(watch).to_have_attribute("aria-pressed", "true")
+    expect(panel.get_by_text("반복 이력 확인", exact=False)).to_be_visible()
+    row = panel.locator(".ap-connection-row").first
+    expect(row.get_by_text("연결됨", exact=True)).to_be_visible()
+    assert not row.evaluate("node => node.open")
+    row.locator(":scope > summary").press("Enter")
+    expect(row.get_by_text("연결 확인", exact=True)).to_be_visible()
+    expect(page.locator("#availability-list")).to_have_count(0)
+    if role == "desktop":
+        summary = row.locator(":scope > summary")
+        expect(summary).to_be_focused()
+        first_row = row.element_handle()
+        page.wait_for_function("() => document.querySelector('#content')?.getAttribute('aria-busy') !== 'true'")
+        page.evaluate("() => refresh()")
+        page.wait_for_function("() => document.querySelector('#content')?.getAttribute('aria-busy') !== 'true'")
+        expect(row.get_by_text("연결 확인", exact=True)).to_be_visible()
+        expect(summary).to_be_focused()
+        assert first_row.evaluate("(node) => node.isConnected"), "passive refresh replaced the active row"
+        page.locator("#nav [data-view=observations]").click()
+        page.locator("#nav [data-view=overview]").click()
+        expect(row.get_by_text("연결 확인", exact=True)).to_be_visible(timeout=2500)
+        expect(summary).not_to_be_focused()
+        only_wlc = page.locator('#wlc-quick-scope [data-scope-controller="WLC-1"]')
+        only_wlc.click()
+        expect(only_wlc).to_have_attribute("aria-pressed", "true")
+        expect(row).to_be_visible()
+        assert not row.evaluate("node => node.open"), "a different scope reopened a former history"
+        all_wlcs = page.locator('#wlc-quick-scope [data-scope-controller=""]')
+        all_wlcs.click()
+        expect(all_wlcs).to_have_attribute("aria-pressed", "true")
+        expect(row).to_be_visible()
+        assert not row.evaluate("node => node.open"), "a cleared selection reappeared"
+    more = panel.locator("details").filter(has=page.locator("summary",has_text="기존 가용성 조회"))
+    more.locator(":scope > summary").click()
     expect(panel.locator('[data-availability="repeat"]')).to_contain_text("1")
     if role == "desktop":
         page.locator("#noc-mode").click()
         expect(page.locator(".operator-noc-signal")).to_be_visible()
-        expect(panel.locator('[data-availability="repeat"]')).to_be_visible()
+        expect(panel.get_by_role("heading", name="AP 연결 상태")).to_be_visible()
         page.locator("#noc-mode").click()
+    if not more.evaluate("node => node.open"):
+        more.locator(":scope > summary").click()
     panel.locator('[data-availability="repeat"]').click()
     area = page.locator("#availability-list")
     expect(area.locator("tbody tr")).to_have_count(1)
@@ -152,6 +210,105 @@ def exercise(page, role):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
 
 
+def exercise_simultaneous_down(page, base, token, view):
+    now = int(view.clock())
+    with view.store.stability.write() as tx:
+        prototype = tx.rows("watermarks")[0]
+        for index, offset in ((2, 60), (3, 60), (4, 120)):
+            uid = f"different-site:02:00:00:00:00:{index:02x}"
+            onset = now - offset
+            tx.put("watermarks", uid, dict(
+                prototype, uid=uid, name=f"AP-simultaneous-{index}", state="DOWN",
+                severity="warning", risk="R0", inspection="", incident="", metrics={},
+                at=now, deadline=now+660, started_at=now-360,
+                last_valid=now, first_down=onset, last_down=now,
+            ))
+            tx.add("events", f"onset-fixture-{index}", dict(
+                at=onset, uid=uid, kind="STATE_DOWN", controller="WLC-1",
+                segment=f"segment-fixture-{index}", previous_at=onset-60,
+            ))
+    page.goto(base + "#settings=" + token)
+    panel = page.locator("#availability-board")
+    heading = panel.get_by_role("heading", name="같은 시각에 확인된 끊김 2대", exact=False)
+    expect(heading).to_have_count(1)
+    expect(heading).to_contain_text("원인은 각각 확인")
+    expect(panel.get_by_role("heading", name="같은 시각에 확인된 끊김 3대", exact=False)).to_have_count(0)
+    first = panel.locator(".ap-connection-row").filter(has_text="AP-simultaneous-2")
+    second = panel.locator(".ap-connection-row").filter(has_text="AP-simultaneous-3")
+    different = panel.locator(".ap-connection-row").filter(has_text="AP-simultaneous-4")
+    expect(different).to_be_visible()
+    first.locator(":scope > summary").press("Enter")
+    expect(first.get_by_text("끊김 확인", exact=True)).to_be_visible()
+    assert not second.evaluate("node => node.open")
+    page.wait_for_function("() => document.querySelector('#content')?.getAttribute('aria-busy') !== 'true'")
+    page.evaluate("() => refresh()")
+    page.wait_for_function("() => document.querySelector('#content')?.getAttribute('aria-busy') !== 'true'")
+    expect(first.get_by_text("끊김 확인", exact=True)).to_be_visible()
+    expect(first.locator(":scope > summary")).to_be_focused()
+    assert not second.evaluate("node => node.open")
+
+
+def exercise_desktop_popup_consent(page, base, token, view, devices):
+    """Real local HTTP and ledger; synthetic active writer, no WLC transport."""
+    diagnostics = devices.operations.diagnostics
+    store = view.store
+    runtime = SimpleNamespace(
+        engine=SimpleNamespace(store=store, workers={}),
+        maintenance=SimpleNamespace(maintenance=SimpleNamespace(hold_reason=None)),
+    )
+    stability = store.stability
+    now = int(view.clock())
+    with stability.read() as tx:
+        version = tx.settings()["version"]
+    before = stability.configure({"shadow": False, "tray": False}, version=version,
+                                 actor="fixture", reason="synthetic consent setup", now=now)
+    devices.dispatch({"action": "alerts", "enabled": False})
+    with patch.object(diagnostics, "_runtime", runtime), patch.object(diagnostics, "check_ready"):
+        page.goto(base + "#settings=" + token)
+        panel = page.locator("#availability-board")
+        popup = panel.get_by_role("button", name="장애·복구 팝업 받기", exact=True)
+        expect(popup).to_be_disabled()
+        expect(panel.get_by_text("데스크톱 전체 알림을 먼저 켜세요", exact=False)).to_be_visible()
+        devices.dispatch({"action": "alerts", "enabled": True})
+        page.reload()
+        expect(popup).to_be_enabled()
+        expect(popup).to_have_attribute("aria-pressed", "false")
+
+        def quick_response(response):
+            request = response.request
+            if request.method != "POST" or not request.url.endswith("/api/desktop/analysis"):
+                return False
+            try:
+                envelope = request.post_data_json
+                return json.loads(envelope.get("fields", {}).get("payload", "{}")).get("action") == "quick_settings"
+            except (TypeError, ValueError):
+                return False
+
+        with page.expect_response(quick_response) as opted_in:
+            popup.press("Enter")
+        assert opted_in.value.ok
+        expect(popup).to_have_attribute("aria-pressed", "true")
+        with stability.read() as tx:
+            after = tx.settings()
+            assert after["tray"] is True and after["version"] == before["version"] + 1
+            assert all(after[key] == before[key] for key in before
+                       if key not in {"tray", "version", "updated_at"})
+            assert not tx.rows("notifications")
+
+        devices.dispatch({"action": "alerts", "enabled": False})
+        page.reload()
+        expect(popup).to_have_attribute("aria-pressed", "true")
+        expect(popup).to_be_enabled()  # Always allow withdrawing saved consent.
+        with page.expect_response(quick_response) as opted_out:
+            popup.click()
+        assert opted_out.value.ok
+        expect(popup).to_have_attribute("aria-pressed", "false")
+        expect(popup).to_be_disabled()
+        with stability.read() as tx:
+            assert tx.settings()["tray"] is False
+            assert not tx.rows("notifications")
+
+
 def run():
     with ExitStack() as resources:
         root = Path(resources.enter_context(tempfile.TemporaryDirectory()))
@@ -181,6 +338,14 @@ def run():
                 login(page, url, role)
             exercise(page, role)
             page.close()
+        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        exercise_simultaneous_down(page, base, token, desktop)
+        page.close()
+        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        exercise_desktop_popup_consent(page, base, token, desktop, devices)
+        page.close()
         assert not errors, errors
         assert not devices.monitor.requests
         return {

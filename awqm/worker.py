@@ -555,6 +555,8 @@ class ControllerWorker:
             self.association_snapshot=self._build_association_snapshot_locked()
     def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None,run_id=None):
         wall_now=int(self.wall()) if observed_at is None else observed_at
+        if name in (ACTIVE_COMMAND, INVENTORY_COMMAND) and status != "success":
+            self.schedule.cancel_inventory_advance()
         if self.service_collection_watch is not None and name in ("connection", "show cpuload", RADIO_COMMAND):
             poll = self.schedule.polls.get(name)
             period = self.schedule.interval(poll, self.clock()) if poll is not None else 0
@@ -895,6 +897,7 @@ class ControllerWorker:
         try:
             now=self.clock()
             if self.maintenance_requested or self.schedule.paused or self.blocked or now<self.next_connect:
+                self.schedule.cancel_inventory_advance()
                 return None
             if self.session is None:
                 if detail_only:
@@ -988,6 +991,11 @@ class ControllerWorker:
             priority = prefer_manual and self.manual_detail and any(
                 job.request_id.startswith("manual-") for job in self.jobs.pending(self.wall()))
             reading = self._detail_tick() if priority else None
+            if self.schedule.inventory_advance:
+                from .hang_roles import confirmed_md_strict
+                if (not confirmed_md_strict(self.session) or self.desktop_schedule
+                        or INVENTORY_COMMAND in self.disabled):
+                    self.schedule.cancel_inventory_advance()
             p = self.schedule.next(self.clock()) if reading is None and not detail_only else None
             if self.schedule.last_skipped:
                 now_wall=int(self.wall())
@@ -1050,6 +1058,7 @@ class ControllerWorker:
             planned=self._planned_maintenance.active_at(started_mono)
             pol_ver=self.schedule.policy.policy_version if self.schedule.policy is not None else ""
             sched_id=f"{self.controller}:{p.name}:{attempt_at}:{self.generation}"
+            self.schedule.record_inventory_read_start()
             try:
                 if self.service_collection_watch is None:
                     reply=receive_reply(self.session,p.name,timeout=p.timeout)

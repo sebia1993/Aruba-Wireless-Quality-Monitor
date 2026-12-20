@@ -2590,6 +2590,27 @@ class DeviceMonitor:
                 break
             started_mono.clear()
             planned_attempts.clear()
+            # Coalesced inventory checks may use only a free heavy slot in an
+            # already scheduled regular round, after the usual CPU poll.
+            take_advance = getattr(self.diagnostics, "take_desktop_inventory_advance", None)
+            advanced_inventory = False
+            last_inventory = history.last_heavy_attempt.get(INVENTORY)
+            with self._lock:
+                accepted_slot = self._slots.get(profile.id)
+                room_for_advance = (accepted_slot is not None and accepted_slot.stopped is stopped
+                                    and not self._planned_maintenance_remaining_locked(profile, time.monotonic()))
+            if (room_for_advance and wireless and not once and not extra_focus and not retry_pending and factor == 1
+                    and not paging_hint and not slow_link and not stopped.is_set()
+                    and callable(take_advance) and last_inventory is not None
+                    and all(c[0] not in _HEAVY_COMMANDS for c in commands)
+                    and outcomes.get(INVENTORY, {}).get("status") == "parsed"
+                    and time.monotonic() >= history.isolation.until(INVENTORY)
+                    and time.monotonic() >= (history.last_heavy_round or 0) + interval):
+                wall, mono = time.time(), time.monotonic()
+                if take_advance(profile.id, session, wall, wall + command_due(INVENTORY) - mono,
+                                wall + last_inventory - mono, period(INVENTORY)) is True:
+                    commands = (*commands, next(c for c in COMMANDS if c[0] == INVENTORY))
+                    advanced_inventory = True
             try:
                 readings, at, attempted = collect_readings(
                     session, commands=commands, continue_on_denied=True,
@@ -2603,6 +2624,9 @@ class DeviceMonitor:
                 raise
             finally:
                 self._release_poll_slot()
+                record_advance = getattr(self.diagnostics, "record_desktop_inventory_advance", None)
+                if advanced_inventory and callable(record_advance):
+                    record_advance(profile.id, session, started=INVENTORY in started_mono)
             if stopped.is_set():
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
