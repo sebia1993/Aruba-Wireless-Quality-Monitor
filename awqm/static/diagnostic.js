@@ -353,6 +353,7 @@ const readScoped = path => unified.guardRead("diagnostic:" + path, async signal=
   }
 });
 const hangPanel = window.AwqmHangPanel({el,button:unified.button,table,read:request,hostFetch,active:()=>!expired});
+let trayHangTarget=null;
 const retentionReceipts={};
 const retentionReceiptLabels={
   pending:"저장 확인 중",saved:"저장 확인 · 다시 저장할 필요 없음",
@@ -8156,6 +8157,14 @@ async function renderIncidentsHub(parent){
     return;
   }
   if(incidentsHubState.tab==="hang"){
+    if(trayHangTarget){
+      const id=trayHangTarget;
+      trayHangTarget=null;
+      const target=el("section",null,"inc-section");
+      body.append(target);
+      hangPanel.detail(target,id,{readOnly:true});
+      return;
+    }
     const scoped=primaryScopeSelected()||Boolean(boardFilters.controller);
     if(scoped)body.append(el("p","발생 당시의 확인된 WLC 소속을 기준으로 사건을 표시합니다.","obs-note"));
     incidentsHubState.reload=hangPanel.list(body,scoped?{scopeFiltered:true,readOnly:true}:
@@ -12995,7 +13004,16 @@ if(desktopHost&&window.awqmDisplayPreferences){
 }
 if(detailRoute)showDetailPage(detailRoute[1],detailRoute[2],detailRoute[3]);
 else{
-  const hash=location.hash.slice(1), sharedURL=new URLSearchParams(hash).has("share");
+  const hash=location.hash.slice(1), initialRoute=new URLSearchParams(hash), sharedURL=initialRoute.has("share");
+  if (desktopHost&&location.pathname==="/"&&["127.0.0.1","localhost"].includes(location.hostname)
+      && initialRoute.getAll("settings").length===1
+      && /^[-_A-Za-z0-9]{1,128}$/.test(initialRoute.get("settings"))
+      && initialRoute.getAll("hang_incident").length===1
+      && [...initialRoute].every(([key])=>key==="settings"||key==="hang_incident")
+      && /^[a-f0-9]{32}$/.test(initialRoute.get("hang_incident"))) {
+    trayHangTarget=initialRoute.get("hang_incident");
+    incidentsHubState.tab="hang";
+  }
   const own=readCurrentBookmark();
   const admitted=own&&(own.wlc||own.area||own.primary)?own:null;
   if(admitted)pendingPrivateBookmark=admitted;
@@ -13019,7 +13037,7 @@ else{
   kioskActive=!sharedURL&&location.pathname==="/"&&kioskValues.length===1&&kioskValues[0]==="1";
   if(invalidPrivateBookmark(own))bookmarkFailure="저장된 조회 범위를 복원할 수 없습니다. 개인 북마크 형식을 확인하세요.";
   if(admitted||bookmarkFailure)kioskActive=false;
-  const first=bookmarkFailure?"overview":kioskActive?"noc":initial;
+  const first=trayHangTarget?"incidents":bookmarkFailure?"overview":kioskActive?"noc":initial;
   if(first==="settings"&&desktopHost&&location.pathname==="/devices")selectSettings("devices",false);
   else if(first!=="overview")navigate(first,false);
   else{if(unified)setLocation(view);render();refresh();}

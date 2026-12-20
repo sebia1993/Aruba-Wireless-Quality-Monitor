@@ -188,6 +188,7 @@ class DeviceWeb:
         self._stability_notices = deque(maxlen=32)
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics.stability_publish = self._accept_stability_notice
+            diagnostics.hang_publish = self._accept_hang_notice
         self.batch = None
         self.checks = {}
         self._exception_probe = None
@@ -278,6 +279,18 @@ class DeviceWeb:
         finally:
             self.lock.release()
 
+    def _accept_hang_notice(self, event):
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if (self.closed or self.handoff_pending or self._paused_targets or not self.alerts_enabled
+                    or len(self._stability_notices) >= self._stability_notices.maxlen):
+                return False
+            self._stability_notices.append(event)
+            return True
+        finally:
+            self.lock.release()
+
     def poll_alerts(self):
         """Called by the desktop timer independently of browser activity.
         
@@ -289,7 +302,12 @@ class DeviceWeb:
                 return []
             events = []
             if self._stability_notices:
-                events.append(self._stability_notices.popleft())
+                candidate = self._stability_notices.popleft()
+                if candidate["kind"] != "hang_suspect" or (
+                    not self.handoff_pending and not self._paused_targets
+                    and int(time.time()) <= candidate.get("expires_at", 0)
+                ):
+                    events.append(candidate)
             for id in sorted(self.monitored):
                 state = self.monitor.state(id)
                 status = state.get("status")
@@ -391,6 +409,12 @@ class DeviceWeb:
                 raise ValueError("대시보드에서 연속 수집을 먼저 시작하세요.")
             interrupted = self._running_commands_for(p.id for p in targets)
             self._paused_targets = targets
+            # Do not replay queued Hang notices if collection resumes before
+            # the tray timer runs. Legacy AP stability notices are unchanged.
+            pending = [event for event in self._stability_notices
+                       if event["kind"] != "hang_suspect"]
+            self._stability_notices.clear()
+            self._stability_notices.extend(pending)
             self._cancel_batch()
             self._cancel_exception_probe()
             self.monitored.clear()

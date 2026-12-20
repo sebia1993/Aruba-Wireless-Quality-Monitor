@@ -17,11 +17,16 @@ from .service_config import safe_path
 from .storage import require_backup_space, require_supported_schema
 
 
-_BADGE_ELIGIBLE = """s.observation_quality='OBSERVED' AND EXISTS (SELECT 1 FROM hang_incidents i WHERE i.incident_id=s.active_incident_id
+# Evidence observed before a positive policy exclusion stays in history,
+# but cannot qualify or veto a current badge for a newly eligible AP.
+_POST_EXCLUSION = """e.observed_utc > COALESCE(json_extract(s.snapshot_json,'$.policy_excluded_utc'), -1)"""
+
+
+_BADGE_ELIGIBLE = f"""s.observation_quality='OBSERVED' AND EXISTS (SELECT 1 FROM hang_incidents i WHERE i.incident_id=s.active_incident_id
                 AND i.ap_key=s.ap_key AND i.closed_utc IS NULL)
                     AND (s.stage='SUSPECTED' OR (s.stage='SUSTAINED' AND (
                         s.service_impact='IMPACT_CONFIRMED' OR EXISTS (
-                            SELECT 1 FROM hang_events e WHERE e.incident_id=s.active_incident_id AND (
+                            SELECT 1 FROM hang_events e WHERE e.incident_id=s.active_incident_id AND {_POST_EXCLUSION} AND (
                                 e.event_type IN ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING',
                                     'H04_RADIO_ERROR','H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE')
                                 OR (e.source_cmd='verified-client-table' AND e.event_type='H03_CLIENT_ANOMALY'
@@ -45,22 +50,56 @@ def _badge_freshness(now):
 
 # H02 is emitted by Radio and BSS independently. AP-wide heartbeat time
 # cannot stand in for the source that provided the missing-member evidence.
-_RADIO_EVENTS = """FROM hang_events e WHERE e.incident_id=s.active_incident_id
+_RADIO_EVENTS = f"""FROM hang_events e WHERE e.incident_id=s.active_incident_id AND {_POST_EXCLUSION}
     AND e.event_type IN ('H02_RADIO_BSSID_MISSING', 'SOURCE_SUSTAINED')
     AND e.source_cmd IN ('radio', 'show ap radio-summary', 'bss', 'show ap bss-table')"""
 _RADIO_EVENT_PATH = """CASE WHEN e.source_cmd IN ('radio', 'show ap radio-summary')
     THEN '$.source_evidence.radio.' ELSE '$.source_evidence.bss.' END"""
 
 
+_PACKET_EVIDENCE_AGE = 150
+_JOIN_EVIDENCE_AGE = 660
+_PACKET_EVENTS = f"""FROM hang_events e
+    WHERE e.incident_id=s.active_incident_id AND {_POST_EXCLUSION} AND e.source_cmd='verified-client-table'
+    AND e.event_type='H03_CLIENT_ANOMALY'
+    AND json_extract(e.evidence_json,'$.reason')='RECENT_ACTIVE_BIDIRECTIONAL_STALL'
+    AND (json_extract(e.evidence_json,'$.independent_radio_error')=1
+        OR json_extract(e.evidence_json,'$.confirmed_data_failure')=1)"""
+_OTHER_EVIDENCE = f"""FROM hang_events e
+    WHERE e.incident_id=s.active_incident_id AND {_POST_EXCLUSION}
+    AND e.event_type IN ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING',
+                         'H04_RADIO_ERROR','H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE')"""
+_PACKET_PATH = "$.optional_evidence.packet_stall."
+
+
+def optional_evidence_max_age(field):
+    return _PACKET_EVIDENCE_AGE if field == "packet_stall" else _JOIN_EVIDENCE_AGE
+
 def _badge_eligibility(now):
     fresh, params = _badge_freshness(now)
     stamp = (f" AND json_extract(s.snapshot_json, ({_RADIO_EVENT_PATH}) || 'observed_utc') BETWEEN ? AND ?"
              if params else "")
+    packet_stamp = (
+        f" AND json_extract(s.snapshot_json, '{_PACKET_PATH}observed_utc') BETWEEN ? AND ?"
+        if params else "")
+    packet_params = (now - _PACKET_EVIDENCE_AGE, now) if params else ()
     return (f"""{_BADGE_ELIGIBLE}{fresh} AND (
         NOT EXISTS (SELECT 1 {_RADIO_EVENTS}) OR EXISTS (
             SELECT 1 {_RADIO_EVENTS}
             AND json_extract(s.snapshot_json, ({_RADIO_EVENT_PATH}) || 'observation_quality')='OBSERVED'{stamp}
-        ))""", (*params, *params))
+        )) AND (
+        NOT EXISTS (SELECT 1 {_PACKET_EVENTS})
+        OR EXISTS (SELECT 1 {_OTHER_EVIDENCE})
+        OR s.service_impact='IMPACT_CONFIRMED'
+        OR (json_extract(s.snapshot_json, '{_PACKET_PATH}incident_id')=s.active_incident_id
+            AND json_extract(s.snapshot_json, '{_PACKET_PATH}quality')='SUSPECTED'{packet_stamp})
+        ) AND (
+        json_extract(s.snapshot_json,'$.policy_excluded_utc') IS NULL OR EXISTS (
+            SELECT 1 FROM hang_events e WHERE e.incident_id=s.active_incident_id
+                AND {_POST_EXCLUSION}
+                AND e.event_type IN ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING','H03_CLIENT_ANOMALY',
+                    'H04_RADIO_ERROR','H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE','SOURCE_SUSTAINED')
+        ))""", (*params, *params, *packet_params))
 
 
 STAGES = {"WATCH", "INVESTIGATING", "SUSPECTED", "SUSTAINED", "RECOVERING", "RECOVERED"}
@@ -277,7 +316,12 @@ def _snapshot(state, incoming, *, source, quality, observed, same_scope, retain_
     merged = dict(old) if retain_snapshot else {k:old[k] for k in ("ap_name", "passive_signals", "investigation_wait_reason",
                                  "detection_path", "packet_stall_quality", "packet_stall_reason",
                                  "new_join_quality", "new_join_reason") if k in old}
-    merged.update((k,v) for k,v in incoming.items() if k not in {"source_evidence","source_sample_counts"})
+    if "optional_evidence" in old:
+        merged["optional_evidence"] = old["optional_evidence"]
+    if "policy_excluded_utc" in old:
+        merged["policy_excluded_utc"] = old["policy_excluded_utc"]
+    merged.update((k,v) for k,v in incoming.items() if k not in
+                  {"source_evidence", "source_sample_counts", "optional_evidence", "policy_excluded_utc"})
     counts = dict(old.get("source_sample_counts", {}))
     new_counts = incoming.get("source_sample_counts", {})
     if not isinstance(new_counts, dict):
@@ -303,7 +347,43 @@ def _snapshot(state, incoming, *, source, quality, observed, same_scope, retain_
         merged["source_sample_counts"] = counts
     if history:
         merged["source_evidence"] = history
+    if quality == "SUPPRESSED" and incoming.get("reason") == "EXCLUDED_POLICY":
+        merged["policy_excluded_utc"] = observed
+        merged.pop("optional_evidence", None)
+        merged.pop("source_evidence", None)
+        merged.pop("source_sample_counts", None)
     return _object(merged, 65536)
+
+
+def _optional_evidence(p, *, source, quality, reason, stage, observed, incident):
+    """Expose only attested outcome classes, not client identifiers or counters."""
+    evidence = p.get("evidence")
+    if quality != "OBSERVED" or not incident or not isinstance(evidence, dict):
+        return None
+    why, clients = evidence.get("reason"), evidence.get("distinct_clients")
+    if type(clients) is not int or not 1 <= clients <= 10000:
+        return None
+    if source == "verified-client-table" and reason == "H03_CLIENT_ANOMALY" and clients >= 3:
+        intervals = evidence.get("consecutive_intervals")
+        if (why == "RECENT_ACTIVE_BIDIRECTIONAL_STALL" and type(intervals) is int and intervals >= 3
+                and stage in {"WATCH", "SUSPECTED"}):
+            field = "packet_stall"
+            value = ("SUSPECTED" if stage == "SUSPECTED" and (
+                evidence.get("independent_radio_error") is True
+                or evidence.get("confirmed_data_failure") is True) else "WATCH")
+        elif why == "ORIGINAL_ATTACHMENTS_MOVING" and stage in {"RECOVERING", "RECOVERED"}:
+            field, value = "packet_stall", stage
+        else:
+            return None
+    elif (source in {"targeted-association-failure", "bulk-association-failure"}
+          and reason == "WLC_ASSOC_FAILURE" and stage == "WATCH"
+          and why in ("AP_TIMEOUT", "RESOURCE", "UNKNOWN_REJECTION")
+          and type(evidence.get("affected_count")) is int and evidence["affected_count"] == 1):
+        field, value = "new_join", "OBSERVED"
+    else:
+        return None
+    return field, dict(quality=value, reason=why, observed_utc=observed,
+                       incident_id=incident["incident_id"])
 
 
 _STATE_SQL = """SELECT s.*, i.entry_reason FROM hang_ap_state s LEFT JOIN hang_incidents i
@@ -384,8 +464,12 @@ class HangStore:
                     db.execute(statement)
             elif not {"hang_ap_state", "hang_incidents", "hang_events", "hang_operator_actions"} <= tables:
                 raise RuntimeError("HANG_SCHEMA_INCOMPLETE")
-            db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN'
-                          WHERE observation_quality='OBSERVED'""")
+            db.execute("""CREATE TABLE IF NOT EXISTS hang_alert_cooldown(
+                incident_id TEXT PRIMARY KEY, admitted_utc INTEGER NOT NULL)""")
+            db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN',
+                          snapshot_json=json_remove(snapshot_json, '$.optional_evidence')
+                          WHERE observation_quality='OBSERVED'
+                          OR json_type(snapshot_json, '$.optional_evidence') IS NOT NULL""")
 
     def prepare_rollback(self):
         if self.readonly:
@@ -402,8 +486,10 @@ class HangStore:
 
     def invalidate_owner(self, owner):
         with self._write() as db:
-            db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN'
-                WHERE owner_wlc_ip=? AND observation_quality='OBSERVED'""", (owner,))
+            db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN',
+                snapshot_json=json_remove(snapshot_json, '$.optional_evidence')
+                WHERE owner_wlc_ip=? AND (observation_quality='OBSERVED'
+                OR json_type(snapshot_json, '$.optional_evidence') IS NOT NULL)""", (owner,))
 
     def record_investigation_stops(self, stops):
         """Append an optional-query interruption without changing the last WLC sample."""
@@ -520,7 +606,12 @@ class HangStore:
             first_source = bool(reason) and not db.execute("""SELECT 1 FROM hang_events
                 WHERE incident_id=? AND source_cmd=? AND radio_id=? AND event_type=? LIMIT 1""",
                 (incident["incident_id"], source, radio, reason)).fetchone()
-            changed = bool(close or stage and stage != incident["stage"] or
+            exclusion = json.loads(state["snapshot_json"]).get("policy_excluded_utc") if reason and same_scope else None
+            renewed = bool(reason and exclusion is not None and observed > exclusion and not db.execute(
+                """SELECT 1 FROM hang_events WHERE incident_id=? AND event_type=? AND source_cmd=?
+                   AND radio_id=? AND observed_utc>? LIMIT 1""",
+                (incident["incident_id"], kind, source, radio, exclusion)).fetchone())
+            changed = bool(close or stage and stage != incident["stage"] or renewed or
                            reason and incident["first_auto_utc"] is None or p.get("event_type") or first_source)
             if changed or shared:
                 if reason and incident["first_auto_utc"] is None:
@@ -549,6 +640,16 @@ class HangStore:
                                                observed=observed, same_scope=same_scope, retain_snapshot=True)
         elif not same_scope:
             state["snapshot_json"] = "{}"
+        optional = _optional_evidence(p, source=source, quality=quality, reason=reason, stage=stage,
+                                      observed=observed, incident=incident)
+        if optional and not shared and owner and session:
+            field, summary = optional
+            snapshot = json.loads(state["snapshot_json"])
+            optional_states = snapshot.setdefault("optional_evidence", {})
+            prev = optional_states.get(field) or {}
+            if observed > prev.get("observed_utc", -1):
+                optional_states[field] = summary
+                state["snapshot_json"] = _object(snapshot, 65536)
         if not same_scope:
             state.update(last_valid_utc=None, last_valid_run_id=None)
         if shared:
@@ -774,6 +875,26 @@ class HangStore:
             return {r.pop("ap_key"): r for r in rows}
 
 
+    def reserve_alert(self, ap, incident, owner, session, now, cooldown):
+        """Atomically admit one fresh notice; a restart must not erase the cooldown."""
+        eligible, params = _badge_eligibility(now)
+        with self._write() as db:
+            cursor = db.execute(f"""INSERT INTO hang_alert_cooldown(incident_id,admitted_utc)
+                SELECT s.active_incident_id,? FROM hang_ap_state s WHERE s.ap_key=?
+                AND s.active_incident_id=? AND s.owner_wlc_ip=? AND s.session_gen=?
+                AND {eligible}
+                ON CONFLICT(incident_id) DO UPDATE SET admitted_utc=excluded.admitted_utc
+                WHERE hang_alert_cooldown.admitted_utc <= excluded.admitted_utc - ?""",
+                (now, ap, incident, owner, session, *params, cooldown))
+            return cursor.rowcount == 1
+
+    def release_alert(self, incident, admitted_at):
+        """Release only this publisher's reservation if its queue rejected it."""
+        with self._write() as db:
+            db.execute("DELETE FROM hang_alert_cooldown WHERE incident_id=? AND admitted_utc=?",
+                       (incident, admitted_at))
+
+
     def open_states(self):
         with self._read() as db:
             if db is None:
@@ -824,6 +945,8 @@ class HangStore:
             return counts
 
     def _prune(self, db, now):
+        db.execute("""DELETE FROM hang_alert_cooldown WHERE incident_id IN
+            (SELECT incident_id FROM hang_incidents WHERE closed_utc IS NOT NULL)""")
         cutoff = now - self.raw_retention_days * 86400
         # Only top-level raw is retained as event-local CLI text. All normalized
         # evidence, open incidents, timestamps and immutable revisions survive.
@@ -843,7 +966,7 @@ class HangStore:
             raise HangCapacityError("HANG_EVENT_LIMIT")
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
         if db.execute("PRAGMA page_count").fetchone()[0] * page_size > MAX_BYTES:
-            # dbstat counts only our four tables and their indexes in a shared core.
+            # Count only the Hang tables and indexes in the shared core.
             try:
                 size = db.execute("""SELECT COALESCE(SUM(pgsize),0) FROM dbstat WHERE name IN
                     (SELECT name FROM sqlite_schema WHERE tbl_name GLOB 'hang_*')""").fetchone()[0]
@@ -851,7 +974,7 @@ class HangStore:
                 if "no such table: dbstat" not in str(exc):
                     raise
                 # Some Windows builds lack dbstat. Use a conservative size estimate
-                # for the four side tables without counting unrelated RF history.
+                # for the Hang tables without counting unrelated RF history.
                 size = self._storage_size(db)
             if size > MAX_BYTES:
                 raise HangCapacityError("HANG_STORAGE_LIMIT")
@@ -863,7 +986,7 @@ class HangStore:
         # Conservative accounting on builds without dbstat. Lengths include text
         # and index keys, with per-record/page overhead for the bounded side tables.
         total = 0
-        for table in ("hang_events","hang_incidents","hang_ap_state","hang_operator_actions"):
+        for table in ("hang_events","hang_incidents","hang_ap_state","hang_operator_actions","hang_alert_cooldown"):
             cols = [c[1] for c in db.execute("PRAGMA table_info(" + table + ")")]
             fields = "+".join("COALESCE(length(CAST(" + c + " AS BLOB)),0)" for c in cols)
             total += db.execute("SELECT COALESCE(SUM(" + fields + "+384),0) FROM " + table).fetchone()[0]
