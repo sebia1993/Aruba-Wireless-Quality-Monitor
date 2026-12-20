@@ -68,6 +68,8 @@ def incidents(p, view):
     target = host.locator("tbody button").first
     for close in ("back", "escape", "button"):
         target.click()
+        loc("#detailBody").get_by_role("button", name="장애 이력 상세", exact=True).click()
+        expect(loc("#detailBody .kpis .kpi span")).to_have_text(["상태", "최초 관측", "마지막 관측", "서비스 영향"])
         loc("#expand-detail").click()
         expect(loc("#detail")).to_have_class("expanded")
         p.keyboard.press("Shift+Tab")
