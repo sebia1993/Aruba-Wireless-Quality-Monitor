@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tools.ui3_routes import open_settings_category
 from playwright.sync_api import expect
 
 from awqm.local_diagnostics import DesktopStorageUnavailable
@@ -136,7 +137,7 @@ def _verify_start_failure(browser, server):
 
                 storage["warning"] = {"reason": "maintenance_state_invalid",
                                       "error": "자동 정리를 보류했습니다. 점검은 계속됩니다."}
-                page.locator("#nav [data-view=settings]").click()
+                open_settings_category(page, "장비 관리")
                 page.evaluate("awqmRefreshDevices()")
                 expect(warning).to_contain_text("maintenance_state_invalid")
                 expect(warning).not_to_contain_text("이력 저장 일시 중단")
@@ -232,13 +233,28 @@ def verify(browser, server):
             expect(button).to_have_count(0)
             page.keyboard.press("Escape")
             expect(button).to_contain_text("점검 중지")
+            def stop_response(response, action, slot=None):
+                request = response.request
+                if request.method != "POST" or not request.url.endswith("/api/desktop/devices"):
+                    return False
+                fields = request.post_data_json
+                return fields.get("action") == action and (slot is None or fields.get("id") == slot)
+
             button.click()
-            pop.get_by_role("button", name="WLC-2 점검 중지", exact=True).click()
+            with page.expect_response(lambda r: stop_response(r, "header_stop_one", "WLC-2")) as individual:
+                pop.get_by_role("button", name="WLC-2 점검 중지", exact=True).click()
+            assert individual.value.ok and individual.value.json().get("ok") is True
+            # A passive refresh can close the popover before its action finishes.
+            # Wait for the real success notice emitted after the action's refresh.
+            expect(page.locator("#notice")).to_contain_text("WLC-2 점검을 중지했습니다.")
             expect(pop).to_have_count(0)
             assert not devices.monitor.state("WLC-2")["running"] and devices.monitor.state("WLC-1")["running"]
             button.click()
-            page.locator("#header-stop-all-confirm").click()
+            with page.expect_response(lambda r: stop_response(r, "stop_all")) as entire:
+                page.locator("#header-stop-all-confirm").click()
+            assert entire.value.ok and entire.value.json().get("stopped") is True
             expect(button).to_contain_text("점검 시작")
+            assert not any(devices.monitor.state(f"WLC-{n}")["running"] for n in range(1,8))
             old_revision = devices.observation_scope_revision
             devices.dispatch(profile | {"hosts": [f"192.0.2.{n}" for n in range(10, 17)]})
             try:

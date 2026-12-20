@@ -64,6 +64,7 @@ def verify(page):
     assert "192.0.2." not in str(proof) and "synthetic-key" not in str(proof)
     page.locator("#close").click()
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="data"]').click()
     panel=page.locator("#operator-memo-backup")
     panel.get_by_text("장비 메모 백업·복원",exact=True).click()
@@ -101,6 +102,7 @@ def verify(page):
     page.locator("#close").click()
     def pin_panel():
         page.locator('#nav [data-view="settings"]').click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
         page.locator('[data-settings-tab="data"]').click()
         panel=page.locator("#wlc-pin-backup")
         panel.get_by_text("고정 WLC 백업·복원",exact=True).click()

@@ -25,14 +25,14 @@ def exercise(page):
     columns=page.locator('.column-settings[data-schema="obs-ap"]')
     columns.click()
     picker=page.locator("dialog.column-editor")
-    picker.get_by_role("checkbox",name="간섭률 최대 (%)",exact=True).uncheck()
+    picker.get_by_role("checkbox",name="간섭률 (%)",exact=True).uncheck()
     picker.get_by_role("button",name="적용",exact=True).click()
-    hidden=page.locator('table[data-column-schema="obs-ap"] th',has_text="간섭률 최대 (%)")
+    hidden=page.locator('table[data-column-schema="obs-ap"] th',has_text="간섭률 (%)")
     expect(hidden).to_be_hidden()
     nav.locator("[data-view=settings]").click()
     open_display_options(page)
-    page.get_by_label("표 행 간격").select_option("roomy")
-    page.get_by_label("고대비 및 상태 기호").check()
+    page.locator("#v15-display-density").locator('[data-setting-value="roomy"]').click()
+    page.locator('#v15-display-contrast [data-setting-value="true"]').click()
     state=page.evaluate("""() => {
       const pref=Object.keys(localStorage).find(k=>k.startsWith("awqm_ui_prefs_v1-"));
       const note=pref.replace("awqm_ui_prefs_v1-","awqm_ap_notes_v1-");
@@ -75,7 +75,7 @@ def main():
         root=Path(tmp)
         view=synthetic_view(root/"records")
         with server(root/"desktop") as (url,token,devices), pw.chromium.launch() as br:
-            devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
+            devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1","192.0.2.2"])
             initial=devices.profiles.list()
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
                 page=br.new_page(viewport={"width":390,"height":850})

@@ -354,14 +354,15 @@ def open_advanced(page):
     settings=page.locator('#nav [data-view="settings"]')
     settings.click()
     expect(settings).to_have_attribute("aria-current","page")
+    page.get_by_role("navigation",name="설정 바로가기",exact=True).get_by_role("button",name="데이터 관리",exact=True).click()
     data_tab = page.locator('[data-settings-tab="data"]')
-    data_tab.click()
     expect(data_tab).to_have_attribute("aria-pressed","true")
     page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
 
 
 def cross_menu_search(page):
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     expect(page.locator("#global-search")).to_be_hidden()
     page.locator('#nav [data-view="observations"]').click()
     search = page.get_by_role("search", name="통합 검색")
@@ -760,6 +761,7 @@ def browser_test(output, display_channels=()):
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
                             page.locator('#nav [data-view="settings"]').click()
+                            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
                             expect(page.locator('[data-settings-tab="advanced"]')).to_have_count(0)
                             page.locator('[data-settings-tab="data"]').click()
                             expect(page.get_by_role("button",name="관리자 상태 화면 열기",exact=True)).to_have_count(0)
@@ -793,7 +795,7 @@ def browser_test(output, display_channels=()):
                             if theme=="dark":
                                 toggle.click()
                             expect(toggle).to_have_text("테마: 라이트")
-                            open_display_options(page).locator("#v15-display-theme").select_option("system")
+                            open_display_options(page).locator("#v15-display-theme").locator('[data-setting-value="system"]').click()
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),
                                     "explicit system mode did not clear the override")
@@ -804,7 +806,7 @@ def browser_test(output, display_channels=()):
                             toggle.click()
                             expect(toggle).to_have_text("테마: 라이트")
                             require(page.evaluate("document.documentElement.dataset.theme")=="light","light theme not applied")
-                            open_display_options(page).locator("#v15-display-theme").select_option("system")
+                            open_display_options(page).locator("#v15-display-theme").locator('[data-setting-value="system"]').click()
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
                             # The AP list and Radio comparison retain separate search state.

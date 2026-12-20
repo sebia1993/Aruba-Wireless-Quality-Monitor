@@ -1,4 +1,5 @@
 """Real ordinary RF editor: preview/cancel, narrow save, stale tabs and HTTPS roles."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,7 @@ from tools.ui3_incident_rf_filters import service_fixture
 def panel(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="quality"]').click()
     section = page.locator("#v15-quality-policy-panel")
     expect(section.get_by_role("status")).to_contain_text("저장된 공통 기준")
@@ -24,6 +26,20 @@ def panel(page):
 
 def save(section):
     section.get_by_role("button", name="품질 평가 정책 저장").click()
+
+
+def is_write(request):
+    if request.method != "POST":
+        return False
+    if request.url.endswith("/api/v15/rf-policy"):
+        return True
+    if request.url.endswith("/api/desktop/analysis"):
+        try:
+            body = json.loads(request.post_data or "{}")
+        except (TypeError, ValueError):
+            return False
+        return body.get("source") == "/api/v15/rf-policy" and "fields" in body
+    return False
 
 
 def main():
@@ -42,6 +58,17 @@ def main():
                 sections.append(panel(page))
             current, stale = sections
             util = current.locator('input[name="util_watch"]')
+            posts = []
+            current.page.on("request", lambda request: posts.append(request.url)
+                            if is_write(request) else None)
+            discard = current.get_by_role("button", name="편집 취소", exact=True)
+            expect(discard).to_be_disabled()
+            util.fill("54")
+            expect(discard).to_be_enabled()
+            discard.press("Enter")
+            expect(util).to_have_value("57")
+            expect(current.get_by_role("status")).to_contain_text("저장하지 않은 입력을 취소했습니다")
+            assert load_rf_quality_policy(state) == before and not posts
             util.fill("54")
             current.get_by_role("button", name="공통 기본값 미리보기").click()
             expect(current.get_by_text("54 → 50", exact=False)).to_be_visible()
@@ -75,7 +102,14 @@ def main():
                 page = browser.new_page()
                 login(page,url,"admin")
                 section = panel(page)
-                section.locator('input[name="noise_watch"]').fill("-130")
+                service_posts = []
+                page.on("request", lambda request: service_posts.append(request.url) if is_write(request) else None)
+                noise = section.locator('input[name="noise_watch"]')
+                noise.fill("-125")
+                section.get_by_role("button", name="편집 취소", exact=True).click()
+                expect(noise).to_have_value("-100")
+                assert not service_posts and load_rf_quality_policy(service_root).noise_watch == -100
+                noise.fill("-130")
                 save(section)
                 expect(section.get_by_role("status")).to_contain_text("품질 기준 저장 확인")
                 saved = load_rf_quality_policy(service_root)
@@ -86,6 +120,7 @@ def main():
                 other = panel(viewer)
                 expect(other.locator('input[name="noise_watch"]')).to_have_value("-130")
                 expect(other.get_by_role("button", name="품질 평가 정책 저장")).to_be_disabled()
+                expect(other.get_by_role("button", name="편집 취소", exact=True)).to_be_disabled()
                 code = viewer.evaluate("""async () => {
                     const headers = {"X-AWQM-View": document.body.dataset.sessionView};
                     const url = "/api/v15/rf-policy";

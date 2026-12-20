@@ -18,6 +18,7 @@ def main():
         page.set_default_timeout(5000)
         page.goto(url + "#settings=" + key)
         page.locator('#nav [data-view="settings"]').click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
         page.locator('[data-settings-tab="data"]').click()
         panel = page.locator("#operator-unified-settings-bundle")
         picker = panel.get_by_label("통합 설정 파일")

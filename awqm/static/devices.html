@@ -221,9 +221,16 @@
 <div id="data-settings">
 <h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl>
 <div id="storage-policy"></div>
-<div><label for="raw-history-days">로컬 Radio 원시 이력 보관 기간</label>
-<select id="raw-history-days"><option value="">기존 정책 유지</option><option value="7">7일</option><option value="14">14일</option><option value="30">30일</option></select>
-<button type="button" id="save-raw-history-days" disabled>보관 기간 저장</button></div>
+<div><fieldset id="raw-history-options" class="settings-choice-buttons">
+<legend>로컬 Radio 원시 이력 보관 기간</legend>
+<button type="button" data-raw-history-value="" disabled>기존 정책 유지</button>
+<button type="button" data-raw-history-value="7" disabled>7일</button>
+<button type="button" data-raw-history-value="14" disabled>14일</button>
+<button type="button" data-raw-history-value="30" disabled>30일</button>
+</fieldset>
+<select id="raw-history-days" hidden aria-hidden="true" tabindex="-1"><option value="">기존 정책 유지</option><option value="7">7일</option><option value="14">14일</option><option value="30">30일</option></select>
+<button type="button" id="save-raw-history-days" disabled>보관 기간 저장</button>
+<button type="button" id="cancel-raw-history-days" disabled>편집 취소</button></div>
 <p>기간을 저장하면 백그라운드에서 만료된 원시 이력을 하루치씩 정리합니다. 집계와 백업을 검증하고 진행 중인 장애의 근거는 보존합니다. 보관 기간을 늘려도 이미 정리한 원시 이력은 복원되지 않습니다.</p>
 <p>로컬 진단 저장소가 작동할 때 핵심 DB는 매일, 집계 DB는 매주 백업 대상입니다. 디스크 보호 등으로 보류될 수 있으니 마지막 성공 시각을 확인하세요. 자동 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.</p>
 <p>복구하려면 수집을 중지한 뒤 관리자가 무결성을 확인한 백업을 새 디렉터리에 복원합니다.</p></div></section>

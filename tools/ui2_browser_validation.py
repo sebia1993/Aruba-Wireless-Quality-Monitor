@@ -1,6 +1,6 @@
 """Exercise the unified desktop HTTP shell at physical Windows display sizes using synthetic stores."""
 from tools.ui3_routes import open_ap_mode, open_interest
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, open_settings_category
 import argparse
 import base64
 import math
@@ -75,7 +75,7 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "noc":
                 page.locator("#noc-mode").click()
             elif view == "operations":
-                page.locator('[data-settings-tab="collection"]').click()
+                open_settings_category(page, "모니터링")
                 expect(page.locator("#interval")).to_be_visible()
             elif view in ("incidents","diagnostics"):
                 open_secondary(page,view)
@@ -84,8 +84,8 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "diagnostics":
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
-                expect(page.locator("#settings-tabs button[data-settings-tab]")).to_have_text([
-                    "장비 및 계정", "수집 관리", "품질 판단 설정", "데이터 관리"])
+                expect(page.get_by_role("navigation", name="설정 바로가기", exact=True).get_by_role("button")).to_have_text([
+                    "장비 관리", "모니터링", "화면 설정", "장애 감시", "백업·복원", "데이터 관리", "프로그램", "고급 설정"])
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
             if view == "overview":
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)

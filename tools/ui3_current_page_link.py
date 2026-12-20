@@ -61,6 +61,7 @@ def verify(page, new_page, base):
     _, state = copy()
     assert state == {"share": ["1"], "view": ["incidents"], "tab": ["history"]}
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     expect(control).to_be_hidden()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
 

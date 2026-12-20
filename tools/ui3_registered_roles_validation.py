@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.hang_roles import MM
+from tools.ui3_routes import open_settings_category
 from tools.ui2_local_scale import local_server
 
 
@@ -27,8 +28,7 @@ def run():
                 errors = []
                 page.on("pageerror", lambda error: errors.append(error.message))
                 page.goto(base + "/#settings=" + token)
-                page.locator("#nav [data-view=settings]").click()
-                page.locator('[data-settings-tab="devices"]').click()
+                open_settings_category(page, "장비 관리")
                 page.locator("#slot").select_option("WLC-1")
                 page.locator("#retry").click()
                 proof = page.locator("#device-role-proof")

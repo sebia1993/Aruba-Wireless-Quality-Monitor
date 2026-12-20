@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from playwright.sync_api import expect,sync_playwright
 
 from awqm.controller_resources import MEMORY
+from tools.ui3_routes import open_settings_category
 from tools.ui2_local_scale import local_server
 
 
@@ -68,8 +69,7 @@ def run(*, extended=True):
                 on.click()
                 expect(page.locator("#detailBody .wlc-peer-detail")).to_contain_text("논리 멤버십")
                 page.keyboard.press("Escape")
-                page.locator("#nav [data-view=settings]").click()
-                page.locator('[data-settings-tab="collection"]').click()
+                open_settings_category(page, "모니터링")
                 page.locator("#v15-per-wlc-select").select_option("WLC-1")
                 panel=page.locator("#wlc-memory-detail")
                 expect(panel).to_contain_text("1000 Kb")
@@ -91,8 +91,7 @@ def run(*, extended=True):
                 assert not devices.profiles.wan_slow_link(second)
                 # Reopen from a fresh page and prove the setting was persisted.
                 page.reload()
-                page.locator("#nav [data-view=settings]").click()
-                page.locator('[data-settings-tab="collection"]').click()
+                open_settings_category(page, "모니터링")
                 page.locator("#v15-per-wlc-select").select_option("WLC-1")
                 expect(link).to_contain_text("저속망 켜짐")
                 link.get_by_role("button",name="저속망 끄기").click()

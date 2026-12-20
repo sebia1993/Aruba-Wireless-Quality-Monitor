@@ -1,7 +1,11 @@
 """Chromium checks for exact filters on local synthetic cached observations."""
+from collections import deque
+import json
 import tempfile
+from time import monotonic
 
 from tools.command_browser import open_command_browser
+from tools.ui3_routes import open_settings_category
 from playwright.sync_api import expect
 
 
@@ -20,6 +24,96 @@ def set_fixture(devices, slot, names):
                       rows=len(r), last_success_at=1700000000)])
 
 
+def expect_initial_ssid_ready(page, opener, select_bss):
+    """Record readiness evidence without delaying or loosening the existing check."""
+    started = monotonic()
+    events = deque(maxlen=8)
+    replies = deque(maxlen=4)
+
+    def elapsed():
+        return round((monotonic() - started) * 1000)
+
+    def matches(request):
+        if request.method != "POST" or not request.url.endswith("/api/desktop/devices"):
+            return False
+        try:
+            fields = request.post_data_json
+        except Exception:
+            return False
+        return isinstance(fields, dict) and fields.get("action") == "read" and fields.get("table") == BSS
+
+    def on_request(request):
+        if matches(request):
+            events.append({"request_ms": elapsed()})
+
+    def on_response(response):
+        if matches(response.request):
+            events.append({"response_ms": elapsed(), "http": response.status})
+
+    def on_finished(request):
+        if matches(request):
+            events.append({"body_received_ms": elapsed()})
+            replies.append(request)
+
+    def on_failure(request):
+        if matches(request):
+            events.append({"request_failed_ms": elapsed()})
+
+    handlers = (("request", on_request), ("response", on_response),
+                ("requestfinished", on_finished), ("requestfailed", on_failure))
+    for name, handler in handlers:
+        page.on(name, handler)
+    passed = False
+    try:
+        select_bss()
+        expect(opener).to_be_enabled(timeout=1800)
+        passed = True
+    finally:
+        measured = elapsed()
+        for name, handler in handlers:
+            page.remove_listener(name, handler)
+        try:
+            # DOM reason and pager are reduced to fixed labels, never row text.
+            dom = page.evaluate(r"""() => {
+                const text = id => document.getElementById(id)?.textContent || "";
+                const pager = text("page");
+                return {
+                    selected_bss: document.getElementById("table")?.value === "SSID / BSSID",
+                    disabled: document.getElementById("ssid-choice")?.getAttribute("aria-disabled") === "true",
+                    reason: text("ssid-reason") ? "not_applicable" : "none",
+                    availability: text("ssid-availability") === "현재 범위 0건" ? "no_match" : "none",
+                    pager: pager.includes("조회 중") ? "pending" :
+                        pager.includes("조회할 수 없습니다") ? "unavailable" :
+                        /\d+행/.test(pager) ? "rows" : "other"
+                };
+            }""")
+            payloads = []
+            for request in replies:
+                reply = request.response()
+                if reply is None:
+                    continue
+                try:
+                    data = reply.json()
+                    table = data.get("table") if isinstance(data, dict) else None
+                    table = table if isinstance(table, dict) else {}
+                    flags = table.get("filter_capabilities")
+                    payloads.append({"status": reply.status, "ssid_capable":
+                        flags.get("ssid") is True if isinstance(flags, dict) else None,
+                        "rows": len(table["rows"]) if isinstance(table.get("rows"), list) else None,
+                        "options": len(table["ssid_options"]) if isinstance(table.get("ssid_options"), list) else None})
+                except Exception:
+                    payloads.append({"status": reply.status, "body_unavailable": True})
+            print("SSID_INITIAL_READINESS " + json.dumps({
+                "passed": passed, "assertion_ms": measured, "events": list(events),
+                "replies": payloads, "dom": dom
+            }, sort_keys=True), flush=True)
+        except Exception:
+            print("SSID_INITIAL_READINESS " + json.dumps({
+                "passed": passed, "assertion_ms": measured, "events": list(events),
+                "dom_evidence_unavailable": True
+            }, sort_keys=True), flush=True)
+
+
 def verify(browser, server):
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices):
         config = dict(action="configure", username="fixture", password="fixture-only-password", remember=False,
@@ -36,7 +130,6 @@ def verify(browser, server):
             expect(page.locator("#notice")).to_contain_text("점검 시작")
             page.locator("[data-view=observations]").click()
             open_command_browser(page)
-            page.locator("#table").select_option(BSS)
             opener = page.locator("#ssid-choice")
             query = page.locator("#ssid-query")
             next_page = page.locator("#next")
@@ -45,7 +138,7 @@ def verify(browser, server):
             pager = page.locator("#page")
             five = page.locator('[data-band="5GHz"]')
             all_bands = page.locator('[data-band="all"]')
-            expect(opener).to_be_enabled(timeout=1800)
+            expect_initial_ssid_ready(page, opener, lambda: page.locator("#table").select_option(BSS))
             expect(rows).to_have_count(100)
             five.click()
             expect(five).to_have_attribute("aria-pressed", "true")
@@ -159,8 +252,7 @@ def verify(browser, server):
             # Same username and host list, changed password in another tab, with an unsaved local edit.
             opener.click()
             query.fill("old-query")
-            page.locator("[data-view=settings]").click()
-            page.locator('[data-settings-tab="devices"]').click()
+            open_settings_category(page, "장비 관리")
             page.locator("#username").fill("unsaved")
             devices.dispatch(dict(config, password="fixture-b"))
             set_fixture(devices, "WLC-1", ["Current scope"])

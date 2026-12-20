@@ -15,6 +15,7 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 def data_tab(page):
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     expand_advanced_settings(page)
     page.locator('[data-settings-tab="data"]').click()
 

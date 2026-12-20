@@ -33,6 +33,7 @@ def main():
         page.set_default_timeout(7000)
         page.goto(url+"#settings="+key)
         page.locator('#nav [data-view="settings"]').click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
         page.locator('[data-settings-tab="devices"]').click()
         login=page.get_by_role("button",name="전체 로그인 확인",exact=True)
         preflight=page.locator("#preflight")
@@ -53,6 +54,7 @@ def main():
         if login.is_disabled():
             page.reload()
             page.locator('#nav [data-view="settings"]').click()
+            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
             page.locator('[data-settings-tab="devices"]').click()
         for button,action in ((login,"test_all"),(preflight,"preflight_all")):
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and

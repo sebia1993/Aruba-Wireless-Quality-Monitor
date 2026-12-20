@@ -253,11 +253,37 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         const status=el("p",notice);status.setAttribute("role","status");
         section.replaceChildren(el("h3","AP Hang 관찰"),el("p",policy.enabled?"경로 C · 기존 수집으로 후보 기록":"관찰 꺼짐"),
           el("p","개별 관리 IP와 SSH 호스트 키가 확인된 MD만 관찰합니다. VRRP 가상 IP는 등록 대상에서 제외됩니다."),status);
-        if (editable) section.append(button(policy.enabled?"관찰 끄기":"경로 C 관찰 켜기",async()=>{
-          try { const value=await write("policy",{enabled:String(!policy.enabled)});
-            if(usable(section))await load(value.restart_required?"서비스를 다시 시작해 장비 역할 정책을 적용하세요.":"설정을 저장했습니다.");
-          } catch(error){if(usable(section))status.textContent=error.message;}
-        }));
+        const modes=el("div",null,"panel-tools settings-hang-choices");
+        modes.setAttribute("role","group");
+        modes.setAttribute("aria-label","AP Hang 관찰 설정");
+        if(editable){
+          let writing=false;
+          const choices=[true,false].map(enabled=>{
+            const control=button(enabled?"켜기":"끄기",async()=>{
+              if(writing||enabled===policy.enabled||!usable(section))return;
+              writing=true;
+              for(const item of choices)item.disabled=true;
+              status.textContent="관찰 설정을 저장 중입니다.";
+              try {
+                const value=await write("policy",{enabled:String(enabled)});
+                if(usable(section)){
+                  await load(value.restart_required?"서비스를 다시 시작해 장비 역할 정책을 적용하세요.":"설정을 저장했습니다.");
+                  if(usable(section))section.querySelector(".settings-hang-choices [aria-pressed=true]")?.focus();
+                }
+              } catch(error){
+                if(usable(section)){status.textContent=error.message;control.focus();}
+              } finally {
+                writing=false;
+                for(const item of choices)item.disabled=false;
+                if(control.isConnected&&usable(section))control.focus();
+              }
+            });
+            control.setAttribute("aria-pressed",String(enabled===policy.enabled));
+            return control;
+          });
+          modes.append(...choices);
+          section.append(modes);
+        }
         if(policy.roles?.length) section.append(table(["장비","역할","확인 시각 (KST)","사유","역할 확인","호스트 키","선택 경로"],policy.roles.map(r=>[
           r.id,label(r.role),time(r.checked_at),r.reason?label(r.reason):"—",editable?button("역할 다시 확인",async()=>{
             try {await write("role",{id:r.id});if(usable(section))await load("역할 확인을 요청했습니다.");}

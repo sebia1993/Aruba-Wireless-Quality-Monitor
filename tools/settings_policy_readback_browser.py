@@ -17,9 +17,13 @@ from tools.ui3_incident_rf_filters import service_fixture
 def panel(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="collection"]').click()
     value=page.locator("#v15-collection-policy-panel")
     expect(value).to_be_visible()
+    manual=value.locator("#settings-manual-cadence")
+    if not manual.evaluate("element => element.open"):
+        manual.locator(":scope > summary").click()
     return value
 
 

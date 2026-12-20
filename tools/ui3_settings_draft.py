@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
-from tools.ui3_routes import expand_advanced_settings, expand_ap_secondary
+from tools.ui3_routes import expand_ap_secondary, open_settings_category
 
 
 def verify(browser):
@@ -26,7 +26,7 @@ def verify(browser):
         notice.get_by_role("button", name="확인").click()
         expect(notice).to_have_count(0)
         page.reload()
-        page.locator("#device-nav [data-view=settings]").click()
+        open_settings_category(page, "장비 관리")
         page.locator("#wizard-manual").click()
         bar = page.locator("#settings-draft-actions")
         hosts = page.locator("#hosts")
@@ -145,24 +145,24 @@ def verify(browser):
         assert mutations == ["interval", "alerts"]
         assert not devices.monitor.requests
         page.reload()
-        page.locator("#device-nav [data-view=settings]").click()
-        page.locator("[data-settings-tab=collection]").click()
+        open_settings_category(page, "모니터링")
         expect(interval).to_have_value("62")
         expect(page.locator("#alerts-enabled")).to_be_checked()
         def open_retention():
-            expand_advanced_settings(page)
-            page.locator('[data-settings-tab="data"]').click()
+            open_settings_category(page, "데이터 관리")
 
         open_retention()
-        days = page.get_by_label("로컬 Radio 원시 이력 보관 기간")
+        days = page.get_by_role("group", name="로컬 Radio 원시 이력 보관 기간", exact=True)
         save_days = page.get_by_role("button", name="보관 기간 저장", exact=True)
-        expect(days).to_have_value("")
+        default_days = days.get_by_role("button", name="기존 정책 유지", exact=True)
+        expect(default_days).to_have_attribute("aria-pressed", "true")
         expect(save_days).to_be_disabled()
         assert devices.raw_history_choice.get() is None
         for choice in (7, 14, 30, None):
             previous = devices.raw_history_choice.get()
-            selected = str(choice) if choice is not None else ""
-            days.select_option(selected)
+            selected = days.get_by_role("button", name=f"{choice}일", exact=True) if choice else default_days
+            selected.click()
+            expect(selected).to_have_attribute("aria-pressed", "true")
             assert devices.raw_history_choice.get() == previous
             with page.expect_response(lambda response:
                     response.url.endswith("/api/desktop/devices") and response.request.method == "POST"
@@ -171,7 +171,7 @@ def verify(browser):
             assert saved.value.ok and devices.raw_history_choice.get() == choice
             page.reload()
             open_retention()
-            expect(days).to_have_value(selected)
+            expect(selected).to_have_attribute("aria-pressed", "true")
             expect(save_days).to_be_disabled()
         assert not devices.monitor.requests
         page.locator("#nav [data-view=observations]").click()

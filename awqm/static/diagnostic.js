@@ -245,7 +245,7 @@ function invalidate(){
   for(const id of ["noc-mode","restore-target"]){
     const btn=$(id);if(btn)btn.disabled=true;
   }
-  for(const id of ["scope-bar","clear-global-wlc","settings-tabs","quality-pages","detail"]){
+  for(const id of ["scope-bar","clear-global-wlc","settings-tabs","settings-home-back","quality-pages","detail"]){
     const node=$(id);if(node)node.hidden=true;
   }
   $("global-search-advanced").open=false;
@@ -8755,9 +8755,9 @@ async function renderIncidentsHub(parent){
 
 let displayReturnView=null;
 const settingsControls = () => document.querySelectorAll("#settings-tabs [data-settings-tab]");
-const settingsKeys = ["devices","collection","quality","data"];
+const settingsKeys = ["home","devices","collection","quality","data","program","advanced-menu"];
 const legacySettingsTabMap = {groups:"devices",account:"devices",hang:"collection",advanced:"collection"};
-let settingsTab="devices", diagScope="", restoring=false;
+let settingsTab="home", diagScope="", restoring=false;
 const isSettings=v=>["settings","admin","operations"].includes(v);
 function normalizeSettingsTab(tab){
   const mapped=legacySettingsTabMap[tab]||tab;
@@ -10373,10 +10373,75 @@ function buildUserSettingsLegacyHost(){
   return host;
 }
 
+function openSettingsShortcut(target,focus){
+  selectSettings(target);
+  if(settingsTab!==target)return;
+  const panel=focus?$(focus):null;
+  if(!panel){$("settings-home-back").focus();return;}
+  if(panel.tagName==="DETAILS"){panel.open=true;panel.querySelector("summary").focus();}
+  else {panel.tabIndex=-1;panel.focus();}
+}
+
 function showSettings(c){
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
   settingsTab=tab;
+
+  if(tab==="home"){
+    const menu=el("nav",null,"settings-shortcut-grid");
+    menu.setAttribute("aria-label","설정 바로가기");
+    const entries=[
+      ["장비 관리","devices"], ["모니터링","collection"],
+      ["화면 설정","devices","operator-display-settings"],
+      ["장애 감시","collection","v15-hang-advanced-details"],
+      ["백업·복원","data","operator-unified-settings-bundle"],
+      ["데이터 관리","data"], ["프로그램","program"], ["고급 설정","advanced-menu"],
+    ];
+    for(const [label,target,focus] of entries){
+      const b=el("button",label);b.type="button";
+      b.onclick=()=>openSettingsShortcut(target,focus);
+      menu.append(b);
+    }
+    c.append(menu);
+    return;
+  }
+  if(tab==="advanced-menu"){
+    const menu=el("nav",null,"settings-shortcut-grid");
+    menu.setAttribute("aria-label","고급 설정 바로가기");
+    const entries=[
+      ["제어 전용 계정","devices","v15-control-account-slot"],
+      ["수집 정책·명령","collection","v15-collection-policy-panel"],
+      ["장비별 보호·점검","collection","v15-wlc-collection-settings"],
+      ["RF·장애 판정 기준","quality","operator-reference-thresholds"],
+    ];
+    for(const [label,target,focus] of entries){
+      const button=el("button",label);button.type="button";
+      button.onclick=()=>openSettingsShortcut(target,focus);
+      menu.append(button);
+    }
+    const diagnostics=el("button","수집 진단 보기");diagnostics.type="button";
+    diagnostics.onclick=()=>{
+      openDiagnostics(boardFilters.controller||"");
+      if(view==="diagnostics"){
+        const location=$("current-location");
+        location.tabIndex=-1;location.focus();
+      }
+    };
+    menu.append(diagnostics);
+    c.append(el("h2","고급 설정"),menu);
+    return;
+  }
+
+  if(tab==="program"){
+    const heading=el("h2","프로그램");
+    const version=el("p",$("awqm-settings-version").textContent);
+    c.append(heading,version);
+    if(desktopHost)c.append(
+      el("p","자동 실행: Windows AWQM 관리 창에서 ‘로그인 시 트레이 실행’을 설정합니다."),
+      el("p","업데이트: 편집을 저장한 뒤 설치 폴더 밖에서 새 AWQM.exe를 실행합니다.")
+    );
+    return;
+  }
 
   if(tab==="devices"){
     if(window.AwqmV15Panels?.areaManagementPanel){
@@ -11337,12 +11402,13 @@ function setLocation(v){
     if($("scope-note"))$("scope-note").textContent="";
     updateScopeBar();
     $("restore-target").hidden=!viewContext.get(v)?.target;
-    $("settings-tabs").hidden=!isSettings(v);
+    $("settings-tabs").hidden=!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
+    $("settings-home-back").hidden=!isSettings(v)||settingsTab==="home";
     const displayOptions=$("operator-display-settings");
-    displayOptions.hidden=expired||!isSettings(v);
+    displayOptions.hidden=expired||!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
     if(displayOptions.hidden)displayOptions.open=false;
     $("display-return").hidden=!displayReturnView;
-    if($("awqm-settings-version"))$("awqm-settings-version").hidden=!isSettings(v);
+    if($("awqm-settings-version"))$("awqm-settings-version").hidden=!isSettings(v)||["home","program"].includes(settingsTab);
     $("quality-pages").hidden=!["observations","incidents"].includes(v);
     const isClient=v==="observations"&&obsHubState.tab==="client";
     for(const [key,active] of [["quality-ap",v==="observations"],["quality-incidents",v==="incidents"]]){
@@ -11367,7 +11433,7 @@ function setLocation(v){
 }
 function navigate(v,push=true,internal=false){
   if(expired||!Object.hasOwn(names,v))return;
-  if(!internal&&isSettings(v))return selectSettings(({settings:"devices",operations:"collection",admin:"data"})[v],push);
+  if(!internal&&isSettings(v))return selectSettings(({settings:"home",operations:"collection",admin:"data"})[v],push);
   if(view===v)return;
   if(view==="overview"){overviewHistoryEpoch++;overviewRfDetail=null;}
   if(desktopHost&&isSettings(view)&&!isSettings(v)&&window.awqmConfirmDiscardDeviceEdits&&!window.awqmConfirmDiscardDeviceEdits())return;
@@ -11722,6 +11788,10 @@ if(unified){
   document.addEventListener("focusin",e=>{if($("detail").hidden)lastFocus=e.target;});
   $("settings-tabs").addEventListener("click",e=>selectSettings(e.target.dataset.settingsTab));
   bindTablistKeys($("settings-tabs"));
+  $("settings-home-back").onclick=()=>{
+    selectSettings("home");
+    $("content").querySelector(".settings-shortcut-grid button")?.focus();
+  };
   $("expand-detail").onclick=()=>{
     if(!dismissExpanded(true))setExpanded(true);
   };
@@ -12804,7 +12874,12 @@ function syncThemeSwitch(){
   toggle.setAttribute("aria-checked",String(actual==="dark"));
   toggle.dataset.effectiveTheme=actual;
   $("theme-toggle-state").textContent="테마: "+themeLabels[themeMode];
-  if($("v15-display-theme"))$("v15-display-theme").value=themeMode;
+  const setting=$("v15-display-theme");
+  if(setting){
+    setting.value=themeMode;
+    for(const button of setting.querySelectorAll?.("[data-setting-value]")||[])
+      button.setAttribute("aria-pressed",String(button.dataset.settingValue===themeMode));
+  }
   if($("display-theme"))$("display-theme").value=themeMode;
 }
 function applyTheme(mode){
@@ -12872,12 +12947,14 @@ function mountDisplayOptions(){
   window.AwqmV15Panels.displaySettings($("display-options"),{
     getState:()=>({
       theme:themeMode,
+      apPageSize:uiViewPrefs.apPageSize||25,
       font:uiViewPrefs.font||"md",
       density:uiViewPrefs.density||"compact",
       highContrast:uiViewPrefs.highContrast===true,
       shortcuts:uiViewPrefs.shortcuts!==false,
     }),
     onTheme:val=>{if(!expired)chooseTheme(val);},
+    onApPageSize:val=>{if(!expired&&!document.body.dataset.sessionPending){obsHubState.page=1;void saveDisplay("apPageSize",val);}},
     onFont:val=>{if(!expired){applyFontScale(val);saveViewPreference({font:val});}},
     onDensity:val=>{if(!expired&&!document.body.dataset.sessionPending){applyRowDensity(val);saveViewPreference({density:val});}},
     onContrast:checked=>{if(!expired&&!document.body.dataset.sessionPending){applyOperatorContrast(checked);saveViewPreference({highContrast:checked});}},
@@ -12943,7 +13020,8 @@ else{
   if(invalidPrivateBookmark(own))bookmarkFailure="저장된 조회 범위를 복원할 수 없습니다. 개인 북마크 형식을 확인하세요.";
   if(admitted||bookmarkFailure)kioskActive=false;
   const first=bookmarkFailure?"overview":kioskActive?"noc":initial;
-  if(first!=="overview")navigate(first,false);
+  if(first==="settings"&&desktopHost&&location.pathname==="/devices")selectSettings("devices",false);
+  else if(first!=="overview")navigate(first,false);
   else{if(unified)setLocation(view);render();refresh();}
   rememberRoute(true);
   if(admitted)void restorePrivateWlcBookmark(admitted);

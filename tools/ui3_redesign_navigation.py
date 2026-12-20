@@ -80,7 +80,7 @@ def verify(page, service):
     expect(page.locator(".obs-hub-body")).not_to_have_attribute("aria-busy","true")
     checks.first.check()
     open_display_options(page)
-    page.locator("#v15-display-density").select_option("roomy")
+    page.locator("#v15-display-density").locator('[data-setting-value="roomy"]').click()
     page.locator("#display-return").press("Enter")
     expect(query).to_have_value("LAB-AP-0")
     expect(sort).to_have_value("name")

@@ -52,15 +52,15 @@ def main():
             assert devices.profiles.display_preferences()["theme"]=="dark"
             panel=open_display_options(page)
             mode=panel.locator("#v15-display-theme")
-            expect(mode).to_have_value("dark")
+            expect(mode.locator('[data-setting-value="dark"]')).to_have_attribute("aria-pressed","true")
             header.press("Enter")
-            expect(mode).to_have_value("light")
+            expect(mode.locator('[data-setting-value="light"]')).to_have_attribute("aria-pressed","true")
             header.focus()
             page.keyboard.press("d")
-            expect(mode).to_have_value("dark")
+            expect(mode.locator('[data-setting-value="dark"]')).to_have_attribute("aria-pressed","true")
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and
                                        r.request.post_data_json.get("preferences",{}).get("theme")=="system" and r.ok):
-                mode.select_option("system")
+                mode.locator('[data-setting-value="system"]').click()
             expect(header).to_have_attribute("aria-checked","true")
             assert page.locator("html").get_attribute("data-theme") is None
             page.emulate_media(color_scheme="light")
@@ -68,7 +68,7 @@ def main():
             assert devices.profiles.display_preferences()["theme"]=="system"
             page.reload()
             expect(header).to_have_attribute("aria-checked","false")
-            expect(open_display_options(page).locator("#v15-display-theme")).to_have_value("system")
+            expect(open_display_options(page).locator("#v15-display-theme").locator('[data-setting-value="system"]')).to_have_attribute("aria-pressed","true")
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and
                                        r.request.post_data_json.get("preferences",{}).get("theme")=="dark" and r.ok):
                 header.press("Space")

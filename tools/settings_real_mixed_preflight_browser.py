@@ -55,6 +55,7 @@ def main():
         page = browser.new_page()
         page.goto(url+"#settings="+key)
         page.locator('#nav [data-view="settings"]').click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
         page.locator('[data-settings-tab="devices"]').click()
         start = page.locator("#preflight")
         post = []

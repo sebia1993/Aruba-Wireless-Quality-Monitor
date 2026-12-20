@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace
 
 from playwright.sync_api import expect, sync_playwright
+from tools.ui3_routes import open_settings_category
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture, login
 from tools.ui3_hang_validation import service_server
@@ -117,8 +118,9 @@ def exercise(page, role):
     expect(page.locator("#availability-observations")).to_be_visible()
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()
-    page.locator("#nav [data-view=settings]").click()
-    page.locator("[data-settings-tab=quality]").click()
+    open_settings_category(page, "고급 설정")
+    page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
+        "button", name="RF·장애 판정 기준", exact=True).click()
     settings = page.locator("#availability-settings")
     expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
     if role == "admin":
@@ -130,7 +132,7 @@ def exercise(page, role):
         expect(settings.get_by_label("의심 AP 자동 상세 진단")).to_be_checked()
     elif role == "desktop":
         expect(settings).to_contain_text("데스크톱 전체 알림")
-    page.locator("[data-settings-tab=data]").click()
+    open_settings_category(page, "데이터 관리")
     retention = page.locator("#availability-retention")
     expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
     if role == "admin":
@@ -142,8 +144,7 @@ def exercise(page, role):
         retention.get_by_role("button", name="AP 보관 정책 저장").click()
         expect(retention).to_contain_text("AP 보관 정책 저장 확인")
         page.reload()
-        page.locator("#nav [data-view=settings]").click()
-        page.locator("[data-settings-tab=data]").click()
+        open_settings_category(page, "데이터 관리")
         expect(retention.get_by_label("장애 이력 보존일")).to_have_value("100")
         expect(retention.get_by_label("장애 데이터 자동 정리")).to_be_checked()
     else:
