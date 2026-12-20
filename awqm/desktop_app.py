@@ -3,6 +3,7 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import secrets
+import re
 import sys
 import threading
 import time
@@ -912,7 +913,7 @@ class DesktopWindow:
             self._set_notice(mode)
         self._sync_tray()
 
-    def open(self):
+    def open(self, *, hang_incident=None):
         import pywintypes
         import win32gui as g
         if self._browser_pending or self._shutting_down:
@@ -922,6 +923,9 @@ class DesktopWindow:
             self.show_window()
             return
         url = self.dashboard.browser_url(self.url, first_controller=self._first_controller)
+        if (hang_incident and not self.live and not self._first_controller and "#settings=" in url
+                and re.fullmatch(r"[a-f0-9]{32}", hang_incident)):
+            url += "&hang_incident=" + hang_incident
         self._browser_pending = True
         def launch():
             try:
@@ -1037,13 +1041,9 @@ class DesktopWindow:
         """Open read-only dashboard deep-link when the user clicks a Hang balloon (0 CLI/reboot)."""
         frag = getattr(self, "_last_balloon_fragment", None)
         self._last_balloon_fragment = None
-        if not frag:
-            self.open()
-            return
-        base = self.dashboard.address() if hasattr(self.dashboard, "address") else ""
-        if base and hasattr(self.dashboard, "open_url"):
-            sep = "&" if "#" in base else "#"
-            self.dashboard.open_url(f"{base}{sep}{frag}")
+        ident = re.match(r"hang_incident=([a-f0-9]{32})(?:&|$)", frag or "")
+        if ident:
+            self.open(hang_incident=ident[1])
         else:
             self.open()
 

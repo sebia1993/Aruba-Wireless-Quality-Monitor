@@ -10,7 +10,7 @@ from awqm.hang_observations import ACTIVE,INVENTORY,RADIO,source_frame
 from awqm.hang_optional import FailureEvidence,FailureTable
 from awqm.storage import Store
 from awqm.worker import ControllerWorker,PARSERS
-from test_aos8 import sample
+from test_aos8 import sample, table
 from test_hang_optional import AP,GREEN,OTHER,OWNER,POLICY,row
 
 
@@ -30,7 +30,8 @@ class SharedScopes(unittest.TestCase):
             item=dict(ap_key=AP,owner_wlc_ip=OWNER,session_gen="g",run_id="packet",
                       observed_utc=frame.utc+1,observation_quality="OBSERVED",radio_id="0",
                       source_cmd="verified-client-table",entry_reason="H03_CLIENT_ANOMALY",stage="SUSPECTED",
-                      evidence={"reason":"RECENT_ACTIVE_BIDIRECTIONAL_STALL","independent_radio_error":True})
+                      evidence={"reason":"RECENT_ACTIVE_BIDIRECTIONAL_STALL","independent_radio_error":True,
+                                "distinct_clients":3,"consecutive_intervals":3})
             store.hang.record_observation(item)
             self.assertEqual(store.hang.summary()[0]["suspected"],1)
             self.assertIn(store.hang.page_status([AP])[AP]["badge"], {"SUSPECTED", "SUSTAINED"})
@@ -64,6 +65,40 @@ class SharedScopes(unittest.TestCase):
                 *batch(240,(AP,third),reason="DNS"),*batch(300,(AP,third),ssid="second")])),4)
             self.assertEqual(store.hang.ap_summary(AP)["active_incident_id"],report["incident_id"])
             self.assertFalse(any(r["ap_key"].startswith("service-group:") for r in store.hang.open_states()))
+
+    def test_complete_nonservice_radio_reclassification_clears_old_signal(self):
+        for mode in ("AM", "Monitor", "Spectrum"):
+            with self.subTest(mode=mode):
+                now=[100]
+                worker=ControllerWorker("fixture",Mock(),clock=lambda:now[0],wall=lambda:now[0],mode="standard")
+                rules=PassiveRules()
+                inv,active,radio,_=sample()
+                def submit(raw):
+                    result=None
+                    for command, body in ((INVENTORY,inv),(ACTIVE,active),(RADIO,raw)):
+                        ctx=ParseContext.from_reply(CliReply(body,ReceiveEvidence(command,source="ssh",
+                            sequence=now[0],prompt_status="matched")))
+                        result=worker._record(command,"success",PARSERS[command](body,context=ctx),
+                                             diagnostics=ctx.diagnostics.to_dict(),run_id=str(now[0]))
+                    parsed=source_frame("test",OWNER,worker,result,POLICY,now[0],())
+                    self.assertTrue(parsed.complete)
+                    rows=rules.evaluate(parsed,POLICY)
+                    now[0]+=60
+                    return rows
+                submit(radio); submit(radio)
+                one="\n".join(radio.splitlines()[:-2]+["Total Radios:1"])
+                self.assertEqual(submit(one)[0]["entry_reason"],"H02_RADIO_BSSID_MISSING")
+                excluded=table("APs Radios information",
+                    ["Name","Group","AP Type","IP Address","Band","Mode","EIRP/MaxEIRP","NF/U/I","TD","TM","TC"],
+                    [["DEMO-AP","demo","535","192.0.2.10",band,mode+":"+channel,"18/24","-94/ 91/ 5",
+                      "1/2/3/4/5/6","0/0/0/0/0/0","0/0/0/0/0/0"]
+                     for band,channel in (("5","44+"),("2.4","6"))], "Total Radios:2")
+                suppressed,=submit(excluded)
+                self.assertEqual(suppressed["observation_quality"],"SUPPRESSED")
+                self.assertEqual(suppressed["snapshot"]["reason"],"EXCLUDED_POLICY")
+                self.assertEqual(suppressed["snapshot"]["passive_signals"],[])
+                self.assertFalse(any("entry_reason" in item for item in submit(one)))
+                worker.session_factory.assert_not_called()
 
     def test_am_does_not_mask_a_different_physical_radio(self):
         now=[100]

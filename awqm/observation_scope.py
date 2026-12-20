@@ -204,7 +204,7 @@ def scoped_cache(cache, slots):
     if not isinstance(cache, dict):
         return None
     result = dict(cache)
-    for name in ("slots", "ap_model_identity"):
+    for name in ("slots", "ap_model_identity", "ssid_counts"):
         if name in cache:
             result[name] = {k: v for k, v in cache[name].items() if k in slots}
     for name in ("ap_rows", "bss_rows"):
@@ -285,6 +285,8 @@ def scoped_view(view, scope):
 
 
 SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group", "management_area"})
+AP_CLIENT_USAGE = "/api/ap-client-usage"
+AP_CLIENT_USAGE_ROUTES = frozenset(AP_CLIENT_USAGE + suffix for suffix in ("", "/start", "/stop", "/discard"))
 SCOPED_PATHS = frozenset({
     "/api/ap-availability", "/api/ap-focus", "/api/ap-focus/detail",
     "/api/observations/wlcs", "/api/observations/diagnostics", "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
@@ -293,7 +295,7 @@ SCOPED_PATHS = frozenset({
     "/api/incidents/targets", "/api/incidents/cases",
     "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
     "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly", "/api/rf/export",
-})
+}) | AP_CLIENT_USAGE_ROUTES
 
 
 def bind_scope(path, view, context):
@@ -307,7 +309,9 @@ def bind_scope(path, view, context):
         raise ValueError("duplicate query field")
     # Incident search also accepts direct links with no filter. The default
     # service set must still exclude MM and retired registrations.
-    if not SCOPE_KEYS.intersection(fields) and route not in ("/api/incidents/targets", "/api/incidents/cases"):
+    if (not SCOPE_KEYS.intersection(fields)
+            and route not in ("/api/incidents/targets", "/api/incidents/cases")
+            and not (route in AP_CLIENT_USAGE_ROUTES and "controller" in fields)):
         return path, view, None
     if route == "/api/radios" and not {"service_scope", "cluster_group", "management_area"}.intersection(fields):
         return path, view, None  # Preserve legacy full registration choices alongside a Radio-only RF filter.
@@ -315,7 +319,7 @@ def bind_scope(path, view, context):
         return path, view, None  # Original toolbar / hourly API already validates cluster_group.
     scope = resolve_scope(view, fields, context)
     removable = SCOPE_KEYS
-    if route in ("/api/ap-focus/detail", "/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
+    if route in AP_CLIENT_USAGE_ROUTES or route in ("/api/ap-focus/detail", "/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
                  "/api/incident/evidence", "/api/incident/report", "/api/rf/groups", "/api/rf/radio"):
         removable = removable | {"controller"}
     stripped = path._replace(query=urlencode([(k, v) for k, v in pairs if k not in removable]))

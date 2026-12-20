@@ -2,9 +2,12 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from math import isfinite
 from hashlib import sha256
 
 from .cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE
+from .collection_policy import active_base_interval
+from .service_ap_scope import is_wips_model
 
 ACTIVE = "show ap active details"
 INVENTORY = "show ap database long"
@@ -81,6 +84,32 @@ def complete(reading, worker, now, max_age):
             and stage.get("parsed_record_count") == len(reading.data) and not diag.get("reason_code"))
 
 
+
+def _identity_window(worker, command, reading, now):
+    """Keep a complete identity anchor for one scheduled slot plus finite grace."""
+    grace = {INVENTORY: 60, ACTIVE: 30}[command]
+    desktop = worker.desktop_schedule.get(command) or {}
+    reported = desktop.get("interval")
+    policy = worker.schedule.policy
+    if type(reported) in (int, float) and isfinite(reported) and reported > 0:
+        interval = reported
+        # A fixed Desktop assignment can move a heavy poll to the following
+        # round. Never infer freshness from a rolling next retry.
+        assigned = worker._desktop_assignment(command, reading)
+        if assigned is not None:
+            round_interval = active_base_interval(reading.observed_at, policy) if policy else 60
+            interval = max(interval, min(assigned - reading.observed_at, interval + round_interval))
+    elif command in worker.schedule.polls:
+        # Use the anchor's period as well at a policy boundary: the first
+        # shorter-period read need not already have arrived. CPU/transport
+        # deferrals and next retry times are not fresh identity evidence.
+        interval = max(worker.schedule.nominal_interval(command, reading.observed_at),
+                       worker.schedule.nominal_interval(command, now))
+    else:
+        interval = INTERVAL[command]
+    return min(interval, 3600) + grace
+
+
 def source_frame(site, owner, worker, reading, policy, now, peers):
     """Only the collector calls this while it owns the completed worker frame."""
     cmd = reading.command
@@ -93,18 +122,19 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
         return Frame(owner, worker.instance_id + ":" + str(worker.generation), cmd, reading.run_id,
                      reading.observed_at, reading.received_mono, period, aps, valid, peers, reason)
 
-    def current(command, age):
-        item = worker.outcomes.get(command)
-        return item if complete(item, worker, now, age) else None
-
-    # The source and identity anchors must actually overlap, even when the
-    # coordinator is catching up on more than one command in a desktop round.
-    max_age = {ACTIVE: 150, RADIO: 360 if worker.schedule.mode == "safe" else 90,
-               BSS: 330, ASSOC: period + 30}
-    inv, active = current(INVENTORY, 660), current(ACTIVE, 150)
-    if not complete(reading, worker, now, max_age[cmd]) or not inv or not active:
+    # Only identity anchors change with cadence here. Keep independent
+    # Radio/BSS validation and capture evidence unchanged.
+    inv, active = (worker.outcomes.get(command) for command in (INVENTORY, ACTIVE))
+    if not inv or not active:
         return result({}, False, "TABLE_OR_IDENTITY_UNAVAILABLE")
-    if abs(reading.observed_at - inv.observed_at) > 660 or abs(reading.observed_at - active.observed_at) > 150:
+    inv_age = _identity_window(worker, INVENTORY, inv, now)
+    active_age = _identity_window(worker, ACTIVE, active, now)
+    max_age = {ACTIVE: active_age, RADIO: 360 if worker.schedule.mode == "safe" else 90,
+               BSS: 330, ASSOC: period + 30}
+    if (not complete(reading, worker, now, max_age[cmd]) or
+            not complete(inv, worker, now, inv_age) or not complete(active, worker, now, active_age)):
+        return result({}, False, "TABLE_OR_IDENTITY_UNAVAILABLE")
+    if abs(reading.observed_at - inv.observed_at) > inv_age or abs(reading.observed_at - active.observed_at) > active_age:
         return result({}, False, "IDENTITY_TIME_SKEW")
     by_identity = {(r["name"], r["ip"]): r for r in inv.data}
     inv_macs = Counter(r["mac"] for r in inv.data)
@@ -124,7 +154,8 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
         ap = site + ":" + item["mac"]
         by_name[name] = (ap, addr)
         group = row.get("group") or item.get("group") or ""
-        excluded = any(fnmatchcase(group.casefold(), pat.casefold()) for pat in inventory_groups)
+        excluded = is_wips_model(item.get("model")) or any(
+            fnmatchcase(group.casefold(), pat.casefold()) for pat in inventory_groups)
         slots = tuple(sorted((str(r["radio_id"]), r["band"], r["channel"]) for r in row["radios"]))
         if len({s[0] for s in slots}) != len(slots):
             return result({}, False, "RADIO_IDENTITY_AMBIGUOUS")
@@ -142,20 +173,23 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
             related[owner_row[0]].append(r)
         elif owner_row:
             return result({}, False, "IDENTITY_AMBIGUOUS")
+    excluded_modes = {mode.casefold() for mode in policy.exclude_ap_modes}
     for ap, current_ap in list(aps.items()):
         rows = related[ap]
         members, count = None, None
-        held_bands = set()
+        nonservice = [r for r in rows if not r["service"] and
+                      r["mode"].split(":")[0].rstrip("^?").casefold() in excluded_modes] if cmd == RADIO else []
+        held_bands = {r["band"] for r in nonservice}
+        # A complete, positively recognized non-service table covering every
+        # expected band is different from a missing or unknown Radio row.
+        all_excluded = bool(nonservice and len(nonservice) == len(rows) and
+                            {band for _, band, _ in current_ap.radios} <= held_bands)
         if cmd == ASSOC and current_ap.radios:
             count = len({r["client_mac"] for r in rows if r["active"]})
         if cmd in (BSS, RADIO) and current_ap.radios:
             observed = set()
             for r in rows:
                 if not r["service"]:
-                    # A positively observed non-service mode is not a missing service radio.
-                    if cmd == RADIO and any(r["mode"].split(":")[0].rstrip("^?").casefold() == m.casefold()
-                                            for m in policy.exclude_ap_modes):
-                        held_bands.add(r["band"])
                     continue
                 slots = [s[0] for s in current_ap.radios if s[1:] == (r["band"], r["channel"])]
                 if len(slots) != 1:
@@ -164,6 +198,6 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
                 observed.add((slots[0], r["bssid"] if cmd == BSS else ""))
             if observed is not None and len(observed) <= 256:
                 members = frozenset(observed)
-        aps[ap] = AP(current_ap.radios, members, count, current_ap.excluded,
+        aps[ap] = AP(current_ap.radios, members, count, current_ap.excluded or all_excluded,
                      current_ap.up, current_ap.config, current_ap.name, frozenset(held_bands))
     return result(aps)

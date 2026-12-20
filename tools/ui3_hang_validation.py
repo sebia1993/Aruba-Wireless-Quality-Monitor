@@ -63,9 +63,18 @@ def exercise(page, store):
     page.locator("[data-case-kind=hang]").click()
     page.get_by_role("button", name="근거 보기", exact=True).click()
     panel = page.locator("#incidents-hub .obs-detail-section")
-    expect(panel).to_contain_text("기준선 10")
-    expect(panel).to_contain_text("단말 동시 정체")
-    expect(panel).to_contain_text("관측 불가")
+    quick = panel.get_by_role("region", name="AP 상태 요약")
+    expect(quick).to_be_visible()
+    expect(quick).to_contain_text("서비스 영향 미확인")
+    expect(quick).to_contain_text("최근 관측")
+    expect(quick).to_contain_text("판단할 자료 부족")
+    expect(quick).to_contain_text("수집 상태")
+    evidence = panel.locator("details").filter(has=page.locator("summary", has_text="기술 근거"))
+    expect(evidence.locator(":scope > summary")).to_be_visible()
+    assert not evidence.evaluate("node => node.open")
+    evidence.locator(":scope > summary").press("Enter")
+    expect(evidence.get_by_text("단말 동시 정체", exact=True)).to_be_visible()
+    expect(evidence).to_contain_text("기준선 10")
     panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
     panel.get_by_label("실제 접수 시각", exact=False).fill("2025-01-02T12:34:00")
     panel.get_by_role("button", name="기록 저장", exact=True).click()
@@ -98,9 +107,14 @@ def exercise(page, store):
         else:
             label, impact = "서비스 영향 확인", "IMPACT_CONFIRMED"
         impact_row = panel.get_by_role("row").filter(has=page.get_by_role("cell",name="서비스 영향",exact=True))
+        expect(quick).to_contain_text(label)
+        if not evidence.evaluate("node => node.open"):
+            evidence.locator(":scope > summary").press("Enter")
         expect(impact_row.get_by_role("cell", name=label, exact=True)).to_be_visible()
         assert item["service_impact"] == impact
 
+    if not evidence.evaluate("node => node.open"):
+        evidence.locator(":scope > summary").press("Enter")
     with page.expect_download() as saved:
         panel.get_by_role("button", name="마스킹한 근거 내려받기", exact=True).click()
     download = saved.value
@@ -133,7 +147,9 @@ def run():
         service_view = populate(remote)
         resources.callback(service_view.store.close)
         url, key = resources.enter_context(service_server(remote, service_view))
-        browser = pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + key])
+        import os
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),
+                                     args=["--ignore-certificate-errors-spki-list=" + key])
         resources.callback(browser.close)
         page = browser.new_page()
         errors = []
@@ -142,6 +158,16 @@ def run():
         desktop_result = exercise(page, view.store)
         assert not devices.monitor.requests
         page.close()
+        # A new profile opened by the tray sees only the selected incident.
+        tray_page = browser.new_page(forced_colors="active")
+        tray_page.on("pageerror",lambda err:errors.append(type(err).__name__))
+        selected = view.store.hang.list_incidents()[0]["incident_id"]
+        tray_page.goto(base + "#settings=" + token + "&hang_incident=" + selected)
+        opened = tray_page.get_by_role("region", name="AP 상태 요약")
+        expect(opened).to_contain_text("서비스 복구 확인")
+        expect(tray_page.get_by_role("button", name="기록 저장", exact=True)).to_have_count(0)
+        assert not devices.monitor.requests
+        tray_page.close()
         page = browser.new_page()
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
         login(page,url,"operator")

@@ -737,8 +737,10 @@ def browser_test(output, display_channels=()):
                             expect(page.get_by_role("link",name="CSV 보고서")).to_have_count(0)
                             page.get_by_role("button",name="현재 이력 조회",exact=True).click()
                             page.locator("#content").get_by_role("button",name="DEMO-BROWSER-0102").click()
+                            detail = page.locator("#detailBody")
+                            detail.get_by_role("button", name="장애 이력 상세", exact=True).click()
                             with page.expect_popup() as popup:
-                                page.get_by_role("link",name="전체 페이지에서 열기").click()
+                                detail.get_by_role("link", name="전체 페이지에서 열기", exact=True).click()
                             incident_page=popup.value
                             try:
                                 expect(incident_page.get_by_role("heading",name="위험 이력 상세")).to_be_visible()

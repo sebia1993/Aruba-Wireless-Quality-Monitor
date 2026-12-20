@@ -353,7 +353,9 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             ap_note_ref=ap_note_ref, observed_rf_basis=rf_basis, **evidence,
         )
     if route == "/api/observations/ap":
-        q = query_fields(path, {"id"}, ("controller", "area_reference", "maintenance"))
+        q = query_fields(path, {"id"}, ("controller", "area_reference", "maintenance", "summary"))
+        if "summary" in q and q["summary"] != "1":
+            raise ValueError("invalid AP summary")
         if "area_reference" in q and q["area_reference"]!="1":
             raise ValueError("invalid area reference")
         ident = target_id(q["id"])
@@ -362,7 +364,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests,
                            controller=q.get("controller", ""), area_reference="area_reference" in q,
                            maintenance=q.get("maintenance",""), ap_client_surge=ap_client_surge, ap_loss=ap_loss,
-                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref)
+                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q)
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))

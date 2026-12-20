@@ -59,6 +59,7 @@ class _Session:
     seq: int = 0
     last_receipt: int | None = None
     status: str = "waiting"
+    usage_owner: str | None = None
 
 
 class DetailCycle:
@@ -68,11 +69,18 @@ class DetailCycle:
         self._lock=RLock()
         self._collecting=set()
         self._jobs={}
+        self._finished_usage={}
         self._closed=False
 
     def _expire(self,now):
+        for key,(until, _) in tuple(self._finished_usage.items()):
+            if until <= now:
+                self._finished_usage.pop(key, None)
         for ap,j in tuple(self._jobs.items()):
             if j.expires_at<=now:
+                if j.usage_owner and self._permitted(ap, j.controller):
+                    self._finished_usage[(ap,j.controller,j.generation,j.usage_owner)] = (
+                        now+30, self._usage_data(ap,j,j.designated_at,j.expires_at))
                 self.cancel(ap)
 
     def can_access(self,ap,controller):
@@ -94,6 +102,7 @@ class DetailCycle:
     def close(self):
         with self._lock:
             self._closed=True
+            self._finished_usage.clear()
             for ap in tuple(self._jobs):
                 self.cancel(ap)
 
@@ -105,17 +114,92 @@ class DetailCycle:
             if not self.can_access(ap,controller):
                 raise PermissionError("local AP detail not approved")
             self._expire(now)
+            if ap in self._jobs and self._jobs[ap].usage_owner:
+                raise RuntimeError("temporary AP usage is active")
             expiry=now+self._p.max_duration
             gen=self._queue.designate(ap,controller,reason,now,expires_at=expiry)
             if ap not in self._jobs:
                 self._jobs[ap]=_Session(controller,gen,expiry,now,now)
             return gen
 
+    def designate_usage(self, ap, controller, owner, *, receipt=False):
+        """Share existing evidence; only a new, owner-bound lease ends at 300 seconds."""
+        if not isinstance(ap, AP) or not isinstance(owner, str) or not owner or len(owner) > 128:
+            raise ValueError("physical scope and view owner required")
+        with self._lock:
+            now = self._clock()
+            if not self.can_access(ap, controller):
+                raise PermissionError("local AP detail not approved")
+            self._expire(now)
+            current = self._jobs.get(ap)
+            if current:
+                if current.usage_owner and current.usage_owner.partition(":")[0]!=owner.partition(":")[0]:
+                    raise RuntimeError("another local session owns usage")
+                if current.controller != controller:
+                    raise ValueError("AP ownership changed; rebind first")
+                result=(current.generation, current.usage_owner == owner)
+                return (*result, now, min(now+300,current.expires_at)) if receipt else result
+            if (sum(job.controller==controller for job in self._jobs.values()) >= min(1,self._p.per_controller)
+                    or len(self._jobs)>=min(2,self._p.max_targets)):
+                raise RuntimeError("temporary AP usage capacity reached")
+            expiry = now + min(300, self._p.max_duration)
+            gen = self._queue.designate(ap, controller, "manual", now, expires_at=expiry)
+            self._jobs[ap] = _Session(controller, gen, expiry, now, now, usage_owner=owner)
+            return (gen, True, now, expiry) if receipt else (gen, True)
+
+    def cancel_usage(self, ap, controller, generation, owner):
+        """Never cancel a reused job or a newer tab's replacement."""
+        with self._lock:
+            archived=self._finished_usage.pop((ap,controller,generation,owner),None)
+            j = self._jobs.get(ap)
+            if not owner or not j or (j.controller, j.generation, j.usage_owner) != (controller, generation, owner):
+                return archived is not None
+            return self.cancel(ap, generation=generation, controller=controller)
+
+    def _usage_data(self, ap, job, start, end):
+        captures=[(at,rows) for at,rows,_,_ in job.captures if start<=at<=end]
+        rows=tuple(row for _,batch in captures for row in batch)
+        if not captures:
+            return {"status":job.status,"evidence":{}}
+        if end<=start:
+            return {"status":"first_sample","last_at":captures[-1][0],"evidence":{}}
+        if job.status in {"partial","error"} or end-captures[-1][0]>=self._p.max_gap:
+            return {"status":"unavailable", "evidence":{}}
+        return {"status":"measured" if len(captures)>1 else "first_sample",
+                "first_at":captures[0][0],"last_at":captures[-1][0],
+                "roster":{r.device:r.ssid for r in captures[-1][1]},
+                "evidence":traffic_report(rows,ap,start,end,max_gap=self._p.max_gap)}
+
+    def reuse_usage(self, ap, controller, owner):
+        with self._lock:
+            now=self._clock()
+            self._expire(now)
+            job=self._jobs.get(ap)
+            if (job and job.controller==controller and self.can_access(ap,controller)
+                    and (not job.usage_owner or job.usage_owner.partition(":")[0]==owner.partition(":")[0])):
+                return job.generation,max(job.designated_at,now-300),min(job.expires_at,now+300)
+            return None
+
+    def read_usage(self, ap, controller, generation, owner, start, until):
+        with self._lock:
+            now=self._clock()
+            self._expire(now)
+            if not self.can_access(ap,controller):
+                return None
+            key=(ap,controller,generation,owner)
+            archived=self._finished_usage.get(key)
+            if archived:
+                return {**archived[1],"ended":True}
+            job=self._jobs.get(ap)
+            if not job or job.generation!=generation or job.controller!=controller:
+                return None
+            return {**self._usage_data(ap,job,start,min(now,until)),"ended":now>=until}
+
     def extend(self,ap,generation):
         now=self._clock()
         with self._lock:
             j=self._jobs.get(ap)
-            if not j or not self._permitted(ap,j.controller):
+            if not j or j.usage_owner is not None or not self._permitted(ap,j.controller):
                 return False
             expiry=now+self._p.max_duration
             if not self._queue.extend(ap,generation,now,expires_at=expiry):
@@ -160,6 +244,9 @@ class DetailCycle:
 
     def disconnect(self, controller):
         with self._lock:
+            for key in tuple(self._finished_usage):
+                if key[1]==controller:
+                    self._finished_usage.pop(key,None)
             for ap,job in tuple(self._jobs.items()):
                 if job.controller==controller:
                     self.cancel(ap)
@@ -189,7 +276,7 @@ class DetailCycle:
                     if not self._permitted(ap,j.controller):
                         self.cancel(ap)
                         continue
-                    j.next_due=before+self._p.cadence
+                    j.next_due=before+max(60 if j.usage_owner is not None else 0,self._p.cadence)
                     j.seq+=1
                 bad=False
                 try:
@@ -240,7 +327,7 @@ class DetailCycle:
         with self._lock:
             self._expire(now)
             j=self._jobs.get(ap)
-            if not j:
+            if not j or j.usage_owner is not None:
                 return {"phase":"before_detail","traffic":None,"rf":None}
             if ((controller is not None and controller!=j.controller)
                     or not self.can_access(ap,j.controller)):

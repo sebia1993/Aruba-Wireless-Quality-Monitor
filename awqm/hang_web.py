@@ -4,7 +4,7 @@ import time
 from urllib.parse import parse_qsl, urlencode
 
 from .operations_queries import query_fields, target_id
-from .hang_store import HangConflict, HangStore
+from .hang_store import HangConflict, HangStore, optional_evidence_max_age
 from .hang_support import public_measurements
 
 
@@ -120,6 +120,19 @@ def history_scope(path, view, context, owners):
     return stripped, scoped_view(view, scope), bounded if len(bounded) <= 256 else ()
 
 
+
+def _current_optional(item, state, field, now):
+    # A read-only historical scope intentionally has no current AP state.
+    sample = (state.get("snapshot") or {}).get("optional_evidence", {}).get(field) or {}
+    stamp = sample.get("observed_utc")
+    if sample.get("incident_id") != item["incident_id"] or type(stamp) is not int:
+        return "UNKNOWN", "EVIDENCE_UNAVAILABLE", None
+    if not 0 <= now - stamp <= optional_evidence_max_age(field):
+        return "UNKNOWN", "EVIDENCE_EXPIRED", None
+    if state.get("observation_quality") != "OBSERVED":
+        return "UNKNOWN", "EVIDENCE_UNAVAILABLE", None
+    return sample["quality"], sample["reason"], stamp
+
 def read(path, view, audit, *, owners=None, scope_context=None):
     path, view, owner_windows = history_scope(path, view, scope_context, owners)
     if owner_windows == ():
@@ -154,11 +167,15 @@ def read(path, view, audit, *, owners=None, scope_context=None):
         result["last_valid_utc"] = state.get("last_valid_utc")
         result["owner_label"] = (owners or {}).get(item.get("owner_wlc_ip") if owner_windows is not None
                                                      else state.get("owner_wlc_ip"))
-        result["new_join_quality"] = snapshot.get("new_join_quality", "UNKNOWN")
+        now = int(time.time())
+        for field in ("new_join", "packet_stall"):
+            quality, reason, stamp = _current_optional(item, state, field, now)
+            result[field + "_quality"] = quality
+            result[field + "_reason"] = reason
+            result[field + "_observed_utc"] = stamp
         result["wait_reason"] = snapshot.get("investigation_wait_reason")
         result["sample_counts"] = {k: v for k, v in (snapshot.get("source_sample_counts") or {}).items()
                                    if k in {"active","radio","bss","association"} and type(v) is int and 0 <= v <= 2**31}
-        result["packet_stall_quality"] = snapshot.get("packet_stall_quality", "UNKNOWN")
         result["events"] = []
         for event in item.get("events", ()):
             values = event.get("evidence") or {}
