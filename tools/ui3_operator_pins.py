@@ -1,5 +1,5 @@
 """Exercise per-account AP pin persistence in real Chromium over local fixture routes."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, expand_ap_secondary, expand_ap_filters
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -24,11 +24,14 @@ def add_from_list(page):
     pin.click()
     expect(pin).to_have_attribute("aria-pressed", "true")
     expect(rows.first).to_contain_text("DEMO-RF-1")
+    expand_ap_filters(page)
     page.locator('#obs-hub [data-radio-quick="attention"]').click()
     expect(rows.first).to_be_visible()
     expect(row).to_have_count(0)
+    expand_ap_filters(page)
     page.locator('#obs-hub [data-radio-quick=""]').click()
     expect(rows.first).to_contain_text("DEMO-RF-1")
+    expand_ap_secondary(page)
     page.locator("#ap-interest-menu > summary").click()
     panel = page.locator("#operator-ap-pins")
     expect(panel).to_contain_text("DEMO-RF-1")
@@ -39,6 +42,7 @@ def reopen_then_remove(page):
     if not page.locator("#ap-interest-menu").is_visible():
         page.locator("#nav [data-view=observations]").click()
     if not page.locator("#ap-interest-menu").evaluate("n=>n.open"):
+        expand_ap_secondary(page)
         page.locator("#ap-interest-menu > summary").click()
     panel = page.locator("#operator-ap-pins")
     expect(panel).to_contain_text("DEMO-RF-1")
@@ -85,6 +89,7 @@ def verify(playwright, root):
             assert not interests.list("fixture-admin",view)["rows"]
             assert len(interests.list("fixture-operator",view)["rows"]) == 1
             admin.locator("#nav [data-view=observations]").click()
+            expand_ap_secondary(admin)
             admin.locator("#ap-interest-menu > summary").click()
             expect(admin.locator("#operator-ap-pins")).to_have_count(0)
             reopen_then_remove(operator)
@@ -96,6 +101,7 @@ def verify(playwright, root):
                 view.ap_index.clear()
             operator.reload()
             operator.locator("#nav [data-view=observations]").click()
+            expand_ap_secondary(operator)
             operator.locator("#ap-interest-menu > summary").click()
             saved=operator.locator("#operator-ap-pins")
             expect(saved).to_contain_text("현재 관측 확인 불가")

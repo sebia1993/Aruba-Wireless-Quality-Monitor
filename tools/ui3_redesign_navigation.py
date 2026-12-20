@@ -1,4 +1,5 @@
 """Exercise AP selection, stored interests and scoped actions on synthetic data."""
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -13,7 +14,7 @@ from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_routes import open_ap_mode, open_display_options
+from tools.ui3_routes import open_ap_mode, open_display_options, expand_ap_secondary
 
 
 def verify(page, service):
@@ -42,6 +43,7 @@ def verify(page, service):
     pin.click()
     page.get_by_role("dialog", name="선택 AP 일괄 고정").get_by_role("button", name="고정", exact=True).click()
     expect(page.locator("#notice")).to_contain_text("새 고정 9대")
+    expand_ap_secondary(page)
     page.locator("#ap-interest-menu > summary").click()
     more = page.locator("#operator-ap-pins [data-focus-key=ap-pin-expand]")
     pins = page.locator("#operator-ap-pins li")
@@ -60,11 +62,15 @@ def verify(page, service):
     row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text=name)
     row.locator(".operator-ap-pin").click()
     expect(pins).to_have_count(9)
+    expand_ap_secondary(page)
     page.locator("#ap-interest-menu > summary").click()
     only = page.locator("#ap-pins-only")
     only.click()
     expect(checks).to_have_count(9)
-    only.click()
+    expect(only).to_have_attribute("aria-pressed", "true")
+    # The status cards select a view; All AP clears the selected status.
+    page.get_by_role("group", name="AP 상태별 조회").get_by_role("button", name=re.compile(r"^전체 AP")).click()
+    expect(only).to_have_attribute("aria-pressed", "false")
     expect(checks).to_have_count(25)
     query = page.locator("#obs-hub-query")
     sort = page.locator("#obs-hub-radio-sort")

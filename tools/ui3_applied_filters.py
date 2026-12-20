@@ -1,5 +1,5 @@
 """Browser acceptance for applied observation filters (synthetic local records only)."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, expand_ap_filters
 import tempfile
 import time
 from pathlib import Path
@@ -30,6 +30,7 @@ def exercise(page, *, service=False):
 
     page.locator("#obs-radio-filter-details summary").click()
     page.locator("#obs-hub-wlc").select_option("WLC-1")
+    expand_ap_filters(page)
     page.locator('#obs-hub [data-operator-band="5GHz"]').click()
     query.fill("no matching AP")
     expect(chips.get_by_role("button", name="검색: no matching AP 해제")).to_be_visible()
@@ -54,6 +55,7 @@ def exercise(page, *, service=False):
     expect(table).to_have_count(2)
     expect(empty).to_be_hidden()
     expect(chips.get_by_role("button", name="WLC: WLC-1 해제")).to_be_visible()
+    expand_ap_filters(page)
     page.locator('#obs-hub [data-operator-band="5GHz"]').click()
     query.fill("no matching AP")
     expect(reset).to_be_visible()
@@ -91,6 +93,7 @@ def exercise(page, *, service=False):
     expect(table).to_have_count(3)
     expect(chips).to_be_hidden()
 
+    expand_ap_filters(page)
     quick = page.locator('[data-radio-quick="high_utilization"]')
     quick.click()
     expect(chips.get_by_role("button", name="빠른 필터: 사용률 75%↑ 해제")).to_be_visible()
@@ -109,7 +112,7 @@ def exercise(page, *, service=False):
         reason = {"available": False, "paused": False, "published_at": None}
 
         with page.expect_response(lambda response: "/api/observations/aps?" in response.url) as current:
-            page.get_by_role("button", name="관측 갱신").click()
+            page.get_by_role("button", name="새로고침").click()
         data = current.value.json()
 
         def empty_response(route):
@@ -120,19 +123,19 @@ def exercise(page, *, service=False):
         expect(empty.get_by_role("status")).to_contain_text("게시된 관측 자료가 없습니다")
         expect(reset).to_have_count(0)
         reason["published_at"] = int(time.time()) - 120
-        page.get_by_role("button", name="관측 갱신").click()
+        page.get_by_role("button", name="새로고침").click()
         expect(empty.get_by_role("status")).to_contain_text("갱신 지연")
         expect(reset).to_have_count(0)
         reason["paused"] = True
-        page.get_by_role("button", name="관측 갱신").click()
+        page.get_by_role("button", name="새로고침").click()
         expect(empty.get_by_role("status")).to_contain_text("수집 일시 정지")
         expect(reset).to_have_count(0)
         reason.update(available=True, paused=False, published_at=int(time.time()))
-        page.get_by_role("button", name="관측 갱신").click()
+        page.get_by_role("button", name="새로고침").click()
         expect(reset).to_be_visible()
         reset.click()
         expect(empty.get_by_role("status")).to_contain_text("현재 확인된 관측 자료")
-        page.locator("#obs-radio-filter-details summary").click()
+        expand_ap_filters(page)
         page.locator("#obs-hub-wlc").select_option("WLC-1")
         scope_reset = empty.get_by_role("button", name="전체 WLC에서 다시 보기")
         expect(scope_reset).to_be_visible()

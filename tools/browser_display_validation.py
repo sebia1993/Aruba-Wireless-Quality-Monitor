@@ -1,5 +1,5 @@
 """Exercise the dashboard on real browser engines with isolated display profiles."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import expand_ap_secondary, open_ap_mode
 from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
 import json
 import math
@@ -63,6 +63,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
           return [...new Set(issues)];
         }""")
         if view == "observations":
+            expand_ap_secondary(page)
             presets = page.locator("#obs-quick-presets")
             presets.locator("summary").click()
             field = presets.get_by_label("프리셋 이름")

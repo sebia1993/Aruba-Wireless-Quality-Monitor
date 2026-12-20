@@ -1,5 +1,5 @@
 """Exercise AP scoped RF grade and evidence in synthetic Desktop and Service."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, expand_ap_filters
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,9 +30,11 @@ def check(page):
         expect(badge).to_have_attribute("title", re.compile(re.escape(evidence)))
         button=row(idx).get_by_role("button", name=f"DEMO-RF-{idx}", exact=True)
         expect(button).to_have_attribute("aria-description", re.compile("서비스 품질 판정 아님"))
+    expand_ap_filters(page)
     page.locator('[data-operator-band="5GHz"]').click()
     expect(row(4)).to_have_count(0)
     expect(row(2).locator(".ap-rf-grade")).to_have_text("혼잡 참고")
+    expand_ap_filters(page)
     page.locator('[data-operator-band=""]').click()
     expect(row(4).locator(".ap-rf-grade")).to_have_text("혼잡 참고")
     row(4).get_by_role("button", name="DEMO-RF-4", exact=True).click()

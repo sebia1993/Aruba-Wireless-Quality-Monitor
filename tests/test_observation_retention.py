@@ -27,7 +27,7 @@ const ctx=vm.createContext({
   observationKey:()=>"radios",operatorPinPath:"/api/interests",syncOperatorPins(){},loadOperatorPins(){},
   body, apSelectionScope:undefined, apSelection:new Set(), boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
-  hub:{isConnected:true}, details:null, groupSel:null, countBar:null,
+  hub:{isConnected:true}, details:null, groupSel:null, countBar:null, allCount:null,
   retainedObservationFrame:null, document:{activeElement:null,hidden:false},
   statusLine:{textContent:""}, sortStatus:{textContent:"",hidden:true},
   rowIds:new WeakMap(), lastFocus:null, Date, URLSearchParams,

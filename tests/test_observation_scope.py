@@ -200,6 +200,15 @@ class ObservationScopeTests(unittest.TestCase):
                       "?service_scope=all&scope_only=", "?service_scope=all&unexpected=1"):
             with self.assertRaises(ValueError):
                 read(query)
+        self.ctx["management_areas"]={"A1":"ma-one","B1":"ma-other"}
+        active = read("?service_scope=all&management_area=ma-one")
+        self.assertEqual(active["observation_scope"]["controllers"], ["A1"])
+        self.assertEqual({row["controller"] for row in active["rows"]}, {"A1"})
+        self.assertEqual({row["kind"] for row in active["rows"]}, {"aps","radios"})
+        for bad in ("management_area=ma-missing", "management_area=ma-one&controller=B1"):
+            scoped=read("?service_scope=all&"+bad, lambda: self.fail("unverified scope read account"))
+            self.assertEqual(scoped["rows"], [])
+            self.assertTrue(scoped["observation_scope"]["problem"])
         self.now += 121
         self.assertEqual(read("?service_scope=standalone")["rows"], [])
 

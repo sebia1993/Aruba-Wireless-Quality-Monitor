@@ -95,15 +95,20 @@ def exercise(pw, output):
                     else:
                         expect(handle).to_be_hidden()
                         assert round(drawer.bounding_box()["width"])==width
-                    out.locator(".operator-area-neighbors").get_by_role("button",name="AP-3F-02").click()
+                    neighbors=out.locator(".operator-area-neighbors")
+                    more=neighbors.locator("xpath=ancestor::details[1]").locator(":scope > summary")
+                    expect(more).to_have_text("더보기")
+                    if not neighbors.is_visible():
+                        more.press("Enter")
+                    neighbors.get_by_role("button",name="AP-3F-02").click()
                     expect(out.locator("h3").first).to_contain_text("AP-3F-02")
                     expect(row("AP-3F-01")).not_to_have_class(re.compile(r"\bawqm-row-selected\b"))
                     expect(row("AP-3F-02")).to_have_class(re.compile(r"\bawqm-row-selected\b"))
                     if width>820:
-                        prior=row("AP-3F-02").element_handle()
-                        with page.expect_response(lambda r:"/api/observations/aps?" in r.url):
+                        with page.expect_response(lambda r:"/api/observations/aps?" in r.url) as refreshed:
                             page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
-                        page.wait_for_function("(row)=>!row.isConnected",arg=prior)
+                        assert refreshed.value.ok and refreshed.value.json().get("rows")
+                        expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy","false")
                         expect(row("AP-3F-02")).to_have_class(re.compile(r"\bawqm-row-selected\b"))
                         expect(drawer).to_be_visible()
                     page.screenshot(path=str(output/f"drawer-{width}.png"))
@@ -162,6 +167,7 @@ def exercise_scope_and_scroll(pw):
                 login(page,url,"operator")
                 page.locator("#nav [data-view=observations]").click()
                 open_ap_mode(page, "ap")
+                page.locator("#obs-ap-page-size").select_option("50")
                 query=page.locator("#obs-hub-query")
                 query.fill("LAB-KEEP")
                 table=page.locator('table[data-column-schema="obs-ap"]')
@@ -189,10 +195,10 @@ def exercise_scope_and_scroll(pw):
                 expect(row.get_by_text("방금 본 AP", exact=True)).to_be_visible()
                 expect(target).to_have_attribute("aria-expanded","false")
                 expect(table.locator(".awqm-row-selected")).to_have_count(0)
-                previous=row.element_handle()
-                with page.expect_response(lambda r:"/api/observations/aps?" in r.url):
+                with page.expect_response(lambda r:"/api/observations/aps?" in r.url) as refreshed:
                     page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
-                page.wait_for_function("(row)=>!row.isConnected",arg=previous)
+                assert refreshed.value.ok and len(refreshed.value.json().get("rows",[])) == 48
+                expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy","false")
                 expect(row).to_have_class(re.compile(r"\bawqm-row-last-viewed\b"))
                 expect(table.locator(".awqm-row-last-viewed")).to_have_count(1)
                 query.fill("LAB-DROP")

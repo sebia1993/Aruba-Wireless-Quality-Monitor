@@ -132,6 +132,27 @@ class WorkspaceTests(unittest.TestCase):
         with patch("awqm.incident_workspace._v15",return_value=[dict(row, started=self.now-66)]):
             self.assertEqual(self.read()["total"],3)
 
+    def test_confirmed_ap_route_filters_authoritative_records_before_page(self):
+        item = {"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
+                "updated":self.now-5,"state":"INVESTIGATING","impact":False}
+        self.enterContext(patch("awqm.incident_workspace._hang",return_value=[dict(item)]))
+        self.enterContext(patch("awqm.incident_workspace._v15",return_value=[dict(item, impact=True)]))
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[
+            dict(item,id="D1",updated=self.now,suspected=True),
+            dict(item,id="D2",controller="WLC-2",updated=self.now,impact=True),
+        ]))
+        path = "/api/incidents/cases?section=current&page=1&size=1&impact=confirmed&controller=WLC-1"
+        path += f"&start={self.now-3600}&end={self.now+2}"
+        code,result=read_query(urlsplit(path),self.view,None,role="operator",incident_context=self.context)
+        self.assertEqual(code,200)
+        self.assertEqual((result["total"],result["confirmed"],result["suspected"]),(1,1,0))
+        self.assertEqual([(row["id"],row["impact"]) for row in result["rows"]],[("H1",True)])
+        self.assertEqual(len(result["rows"][0]["sources"]),2)
+        self.assertEqual(read_query(urlsplit(path),self.view,None,role="guest")[0],403)
+        for wrong in (path.replace("impact=confirmed","impact=anything"), path.replace("section=current","section=history")):
+            with self.assertRaises(ValueError):
+                read_query(urlsplit(wrong),self.view,None,role="operator",incident_context=self.context)
+
     def test_note_only_and_focus_only_never_add_incidents(self):
         store = APFocusHistory(self.root/"notes.db",lambda:self.now)
         item = store.track("a"*64,"TEST-AP-0001","room","5GHz",controller="WLC-1")

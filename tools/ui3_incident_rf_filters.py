@@ -86,7 +86,12 @@ def check(browser, url, *, service=False):
     expect(tile).to_be_visible()
     expect(tile).to_have_attribute("title", "무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.")
     tile.click()
+    expect(page.get_by_role("list", name="이상 의심 AP 상세 목록")).to_be_visible()
+    page.locator('#nav [data-view="observations"]').click()
+    status_cards=page.get_by_role("group",name="AP 상태별 조회")
+    status_cards.get_by_role("button",name="이상 의심 AP",exact=True).press("Enter")
     current = page.locator("[data-inc-tab=current]")
+    expect(current).to_be_focused()
     if current.get_attribute("aria-selected") != "true":
         current.click()
     panel = page.locator("#inc-current-candidates")

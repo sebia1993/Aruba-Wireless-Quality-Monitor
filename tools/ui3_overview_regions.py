@@ -127,6 +127,13 @@ def exercise(page, requests):
     expect(target).to_have_count(0)
     expect(rows.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+    page.locator("#nav [data-view=overview]").click()
+    current_cases=regions.first.get_by_role("button",name="현재 장애 기록",exact=True)
+    expect(current_cases).to_be_visible()
+    with page.expect_request(lambda r: scoped(r,"/api/incidents/cases","WLC-2")):
+        current_cases.press("Enter")
+    expect(page.get_by_role("tab",name="현재 장애")).to_be_focused()
+
 
 
 def main():

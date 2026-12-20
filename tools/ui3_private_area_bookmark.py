@@ -21,7 +21,7 @@ def main():
             login(page,url,"operator")
             page.locator("#nav [data-view=observations]").click()
             open_ap_mode(page, "ap")
-            page.get_by_role("button",name="구역별 묶기").click()
+            page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
             group=page.locator(".operator-area-group").filter(has_text="AP-4F")
             group.locator("summary").click()
             expect(group.locator("tbody tr")).to_have_count(1)

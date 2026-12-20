@@ -20,6 +20,9 @@ ROUTE = "/api/observations/wlc-daily-collection"
 def validate(page, desktop, snap):
     page.set_default_timeout(7000)
     open_secondary(page, "diagnostics")
+    expect(page.locator("#content").get_by_role("button", name="새로고침", exact=True)).to_be_visible()
+    choices = page.get_by_role("group", name="수집 상태별 조회")
+    expect(choices.get_by_role("button", name="전체", exact=False)).to_have_attribute("aria-pressed", "true")
     picker = page.locator("#diag-wlc-filter")
     picker.select_option("WLC-1")
     panel = page.locator("#wlc-daily-collection")

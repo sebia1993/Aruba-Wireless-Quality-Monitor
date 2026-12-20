@@ -1,5 +1,5 @@
 """Exercise stable physical AP pages on the production Desktop and authenticated Service routes."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, expand_ap_secondary, expand_ap_filters
 import argparse
 import os
 from contextlib import ExitStack
@@ -138,11 +138,12 @@ def exercise(pw, root, desktop):
         publish({f"LAB-AP-{n:03d}": 80 for n in range(1, 17)})
         page.locator("#nav [data-view=overview]").click()
         page.locator("#nav [data-view=observations]").click()
+        expand_ap_secondary(page)
         page.locator("#ap-interest-menu > summary").click()
         pins = board.locator("#operator-ap-pins")
         expect(pins).to_contain_text("LAB-AP-001")
         pins.locator(".operator-ap-pin").first.focus()
-        page.get_by_role("button",name="관측 갱신",exact=True).evaluate("b=>b.click()")
+        page.get_by_role("button",name="새로고침",exact=True).evaluate("b=>b.click()")
         expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
         expect(pins.locator(".operator-ap-pin").first).to_be_focused()
         page.locator("#nav [data-view=overview]").click()
@@ -315,6 +316,7 @@ def exercise(pw, root, desktop):
         dialog.get_by_role("checkbox", name="WLC", exact=True).uncheck()
         dialog.get_by_role("button", name="적용", exact=True).click()
         expect(page.locator("table[data-column-schema=obs-ap] thead").get_by_text("WLC", exact=True)).to_be_hidden()
+        expand_ap_secondary(page)
         page.locator("#obs-reorder").click()
         # Reorder updates the live severity order under the pinned AP, rather
         # than dropping the earlier user choice to keep that AP at the top.
@@ -341,6 +343,7 @@ def exercise(pw, root, desktop):
         expect(size).to_have_value("100")
         expect(names).to_have_count(100)
         # An AP-only quick filter must not leak into the Radio query.
+        expand_ap_filters(page)
         page.locator('[data-radio-quick="intermittent"]').click()
         open_ap_mode(page, "radios")
         expect(page.locator('table[data-column-schema="obs-radios"] tbody tr')).to_have_count(50)

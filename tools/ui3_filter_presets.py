@@ -1,5 +1,5 @@
 """Exercise browser-local observation presets without contacting equipment."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import expand_ap_secondary, open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -22,6 +22,7 @@ def check(page):
     query = page.locator("#obs-hub-query")
     query.fill("synthetic-only-marker")
     panel = page.locator("#obs-quick-presets")
+    expand_ap_secondary(page)
     panel.locator("summary").click()
     panel.get_by_label("프리셋 이름").fill("5GHz 후보")
     panel.get_by_role("button", name="현재 필터 저장").click()
@@ -38,6 +39,7 @@ def check(page):
     expect(panel.get_by_role("button", name="5GHz 후보", exact=True)).to_have_count(0)
     page.reload()
     open_ap_mode(page, "radios")
+    expand_ap_secondary(page)
     panel.locator("summary").click()
     panel.get_by_role("button", name="5GHz 후보 삭제", exact=True).click()
     expect(panel.locator('[role="status"]')).to_have_text("프리셋을 삭제했습니다.")

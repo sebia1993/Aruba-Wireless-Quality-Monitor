@@ -1,5 +1,5 @@
 """Synthetic Chromium checks of UI 3 observation tabs, table preferences and expired scopes."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, expand_ap_secondary, expand_ap_filters
 from tools.ui3_routes import open_secondary
 import json
 import tempfile
@@ -83,6 +83,7 @@ def check_observations(browser, url):
         with page.expect_request(lambda request: request.url.endswith("/api/desktop/analysis")
                                  and "/api/observations/aps?" in request.post_data_json["source"]
                                  and "quick=attention" in request.post_data_json["source"]):
+            expand_ap_filters(page)
             page.get_by_role("button",name="주의/위험만").click()
         expect(page.locator(".obs-radio-count")).to_contain_text("주의/위험만")
         page.locator(".obs-radio-count").get_by_role("button",name="모든 필터 해제").click()
@@ -90,10 +91,12 @@ def check_observations(browser, url):
         open_ap_mode(page, "radios")
 
         expect(page.locator(".obs-radio-count")).to_contain_text("저장된 Radio")
+        expand_ap_filters(page)
         page.locator('[data-operator-band="5GHz"]').click()
         expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
         with page.expect_request(lambda request: request.url.endswith("/api/desktop/analysis")
                                  and "quick=high_utilization" in request.post_data_json["source"]) as req:
+            expand_ap_filters(page)
             page.get_by_role("button",name="사용률 75%↑").click()
         assert "band=5GHz" in req.value.post_data_json["source"]
         expect(page.locator(".obs-radio-count")).to_contain_text("사용률 75%↑")
@@ -111,6 +114,7 @@ def check_observations(browser, url):
         expect(query).to_have_value("")
         expect(page.locator("#obs-hub-band option")).to_have_text(["전체", "2.4 GHz", "5 GHz", "6 GHz", "미확인"])
         expect(page.locator("#obs-hub-ssid")).to_be_attached()
+        expand_ap_secondary(page)
         page.locator("#ap-client-mode").click()
         expect(page.locator(".obs-client-scope")).to_be_visible()
         page.locator("#quality-ap").click()

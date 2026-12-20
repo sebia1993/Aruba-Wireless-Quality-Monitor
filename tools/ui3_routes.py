@@ -32,9 +32,10 @@ def open_ap_mode(page, key):
 
 
 def open_interest(page, pinned=False):
-    if not page.locator("#ap-interest-menu").is_visible():
+    if not page.locator("#ap-interest-menu").count():
         page.locator("#nav [data-view=observations]").click()
         page.locator("#quality-ap").click()
+    expand_ap_secondary(page)
     menu = page.locator("#ap-interest-menu")
     menu.wait_for()
     if not menu.evaluate("n=>n.open"):
@@ -55,3 +56,18 @@ def open_wlc_card(page, slot="WLC-1"):
     page.locator("#nav [data-view=overview]").click()
     page.get_by_role("button", name=f"{slot} 관측 조회", exact=True).click()
     return page.locator("#detailBody")
+
+
+def expand_ap_secondary(page):
+    """Open the native AP disclosure only when needed."""
+    details = page.locator("#ap-secondary-tools")
+    if details.count() and not details.evaluate("n=>n.open"):
+        details.locator(":scope > summary").click()
+
+
+def expand_ap_filters(page):
+    """Keep existing browser scenarios operating the genuine AP filter UI."""
+    panel = page.locator("#obs-radio-filter-details")
+    active = page.locator('#ap-mode-ap[aria-pressed="true"]')
+    if active.count() and panel.count() and not panel.evaluate("n=>n.open"):
+        panel.locator(":scope > summary").click()
