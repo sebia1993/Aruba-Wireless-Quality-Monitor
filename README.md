@@ -2,6 +2,12 @@
 <h1 align="center">Aruba Wireless Quality Monitor</h1>
 <p align="center"><strong>AP는 온라인인데, 왜 사용자는 Wi-Fi를 쓸 수 없을까?</strong></p>
 
+<p align="center">
+  <a href="https://github.com/user-attachments/assets/02b02671-c21a-485b-9eaa-9883f28a84f1">
+    <img src="docs/demo/AWQM_AP_Hang_Demo_30s_Cover.png" width="880" alt="30초 데모 재생. AP는 Up인 상태에서 접속 단말 수가 10대에서 2대로 줄어드는 합성 사례">
+  </a>
+</p>
+
 무선망을 운영하다 보면 컨트롤러에 AP가 `Up`으로 표시돼도 새 단말이 접속하지 못하거나 연결된 단말의 통신이 멈추는 경우가 있습니다. 신고를 받고 장비를 조회할 때는 이미 증상이 사라지기도 합니다.
 
 **AWQM**은 Aruba 무선 컨트롤러(WLC)의 조회 결과를 주기적으로 수집합니다. 운영자는 신고 시각을 기준으로 **접속 단말 수, 무선 채널 혼잡도, 수집 상태**를 대조하고 조사할 AP를 좁힐 수 있습니다.
