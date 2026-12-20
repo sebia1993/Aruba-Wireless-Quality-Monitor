@@ -107,6 +107,11 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_blocks=Fal
         return data, times, results
     token = "fixture-" + "a" * 48
     with patch("awqm.device_monitor.collect_readings", observe), desktop_server(0, settings_token=token, devices=devices) as server:
+        # Test-owned request threads must finish before TemporaryDirectory
+        # removes the audit database. Joining serve_forever alone only stops
+        # accepting connections; Windows cannot unlink a file still in use.
+        server.daemon_threads = False
+        server.block_on_close = True
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
