@@ -3,7 +3,7 @@
 <p align="center"><strong>AP는 온라인인데, 왜 사용자는 Wi-Fi를 쓸 수 없을까?</strong></p>
 
 <p align="center">
-  <a href="https://github.com/user-attachments/assets/02b02671-c21a-485b-9eaa-9883f28a84f1">
+  <a href="https://sebia1993.github.io/Aruba-Wireless-Quality-Monitor/">
     <img src="docs/demo/AWQM_AP_Hang_Demo_30s_Cover.png" width="880" alt="30초 데모 재생. AP는 Up인 상태에서 접속 단말 수가 10대에서 2대로 줄어드는 합성 사례">
   </a>
 </p>
