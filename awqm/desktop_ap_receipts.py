@@ -125,7 +125,7 @@ class DesktopReceipts:
                     if old and old[0].at < identity_at and continuous(old[0], stamp):
                         epoch = old[1]
                     current[device] = stamp, epoch
-                stations[pair] = ClientBinding(radio, epoch)
+                stations[pair] = ClientBinding(radio, epoch, ssid=a["ssid"])
             binding = Bindings(scope.ap, scope.controller, source, at, identity_at, stations,
                                direction, _IDENTITY_SKEW)
             samples, valid = projection(rows, binding, self._key)

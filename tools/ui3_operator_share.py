@@ -129,6 +129,7 @@ def verify(browser):
             assert_copy(page, records, "기록상 관측")
             record=records.get_by_role("button",name="DEMO-BROWSER-0102")
             record.click()
+            out.get_by_role("button",name="장애 이력 상세",exact=True).click()
             assert_copy(page,out,"기록상 관측")
             assert_incident_line(page, "AP RF 이력")
             expect(out.locator(".operator-duration")).to_contain_text("방금 관측")

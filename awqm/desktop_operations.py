@@ -8,12 +8,13 @@ from sqlite3 import Error as SqliteError
 from time import monotonic, time
 from weakref import ref
 from threading import RLock
+from urllib.parse import parse_qsl
 
 from .audit import AuditLog
 from .ap_focus_history import APFocusHistory, BANDS, FocusConflict
 from .ap_alias_backup import decode_alias_backup, encode_alias_backup
 from . import ap_pin_backup
-from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIGNATE, CANCEL as AP_DETAIL_CANCEL
+from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIGNATE, CANCEL as AP_DETAIL_CANCEL, USAGE_ROUTES
 from .display_settings import index_groups
 from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .cli_response import sanitize_diagnostics
@@ -522,7 +523,7 @@ class DesktopOperations:
         return rows
 
     def desktop_observation_cache(self, *, include_tables=True, include_ap_down=False, include_ap_idle=False,
-                                  include_ap_area_loss=False, include_ap_models=False):
+                                  include_ap_area_loss=False, include_ap_models=False, include_ap_summary=False):
         """Read-only snapshot of cached desktop DeviceMonitor AP/BSS/source tables (zero SSH)."""
         monitor = getattr(self.devices, "monitor", None)
         if monitor is None or not hasattr(monitor, "state"):
@@ -537,6 +538,7 @@ class DesktopOperations:
         ap_rows = []
         bss_rows = []
         ap_model_identity = {}
+        ssid_counts = {}
 
         def _int_or_none(value):
             if isinstance(value, int) and not isinstance(value, bool):
@@ -549,6 +551,8 @@ class DesktopOperations:
 
         read_state = getattr(monitor, "observation_state", monitor.state) if include_ap_models else monitor.state
         for slot in ordered:
+            if include_ap_summary and callable(lookup_ssids := getattr(monitor,"ap_ssid_counts",None)):
+                ssid_counts[slot]=lookup_ssids(slot)
             state = read_state(slot) or {}
             if not isinstance(state, dict):
                 continue
@@ -633,6 +637,8 @@ class DesktopOperations:
                         "assoc_at": None if (len(row) < 9 or row[8] in ("", "—")) else str(row[8]),
                     })
         result = {"slots": slots, "ap_rows": ap_rows, "bss_rows": bss_rows}
+        if include_ap_summary:
+            result["ssid_counts"]=ssid_counts
         if include_ap_models:
             result["ap_model_identity"] = ap_model_identity
         lookup = getattr(monitor, "ap_stability_evidence", None)
@@ -853,6 +859,24 @@ class DesktopOperations:
             return self._ap_alias_backup(path,request)
         if path.path=="/api/ap-focus" or path.path.startswith("/api/ap-focus/"):
             return self._focus_response(path,request)
+        if path.path in USAGE_ROUTES:
+            host=getattr(self.devices,"ap_detail",None)
+            if host is None or self.devices.handoff_pending:
+                return 403,{"error":"ap_detail_not_approved"}
+            if authorize_restore is None:
+                return 403,{"error":"ap_detail_not_approved"}
+            authorize_restore()
+            from .observation_scope import bind_scope
+            original=path
+            path,_,scope=bind_scope(path,self.diagnostics.view(),self.rf_context)
+            allowed=scope.slots if scope and not scope.problem else frozenset() if scope else None
+            scope_key=None if scope is None else (
+                scope.mode,scope.configured,scope.observed,scope.management_area,
+                dict(parse_qsl(original.query)).get("controller",""),
+            )
+            result=host.usage(path,request.get("fields"),restore_owner,allowed=allowed,scope_key=scope_key)
+            authorize_restore()
+            return result
         if path.path in {AP_DETAIL_READ,AP_DETAIL_DESIGNATE,AP_DETAIL_CANCEL}:
             host=getattr(self.devices,"ap_detail",None)
             if host is None or self.devices.handoff_pending:
@@ -1055,6 +1079,8 @@ class DesktopOperations:
                     include_ap_down=True, include_ap_idle=True, include_ap_area_loss=True,
                     include_ap_models="model_chips=1" in path.query.split("&"),
                 )
+            elif path.path == "/api/observations/ap" and "summary=1" in path.query.split("&"):
+                cache=lambda: self.desktop_observation_cache(include_ap_summary=True)
             elif path.path.startswith("/api/observations/"):
                 cache = self.desktop_observation_cache
             surge_lookup = (getattr(self.devices.monitor, "ap_client_surge_reference", None)
@@ -1098,7 +1124,7 @@ class DesktopOperations:
                 except (OSError, RuntimeError, ValueError, SqliteError) as exc:
                     record_suppressed_exception("desktop_operations.annotate_rf_gaps", exc)
                     data["history_incomplete"] = True
-            if status == 200 and path.path == "/api/observations/ap":
+            if status == 200 and path.path == "/api/observations/ap" and data.get("summary") is not True:
                 # An episode belongs to a physical AP. Use each verified Radio
                 # anchor and the same generation check as /api/ap-focus/detail.
                 active = self.focus.active_index()

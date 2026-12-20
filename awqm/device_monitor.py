@@ -1095,6 +1095,7 @@ class DeviceMonitor:
         state.pop("_ap_area_loss_publication", None)
         state.pop("_routine_cpu", None)
         state.pop("_ap_client_surge_publication", None)
+        state.pop("_ap_ssid_counts", None)
         state.pop("_wlc_backup_proof", None)
         models = state.pop("_ap_model_identity", None)
         if (_observation_cache and models and state.get("running") and not state.get("stale")
@@ -1106,6 +1107,17 @@ class DeviceMonitor:
             and time.monotonic() <= inventory[1] else None
         )
         return state
+
+    def ap_ssid_counts(self, slot_id):
+        """Cached counts derived from one completed current-owner association frame."""
+        with self._lock:
+            state=self._states.get(slot_id) or {}
+            slot=self._slots.get(slot_id)
+            result=state.get("_ap_ssid_counts")
+            if not (slot and slot.session and state.get("running") and not state.get("stale")
+                    and result and result[0] is slot.session and time.monotonic()<=result[1]):
+                return {}
+            return result[2]
 
     def observation_state(self, id):
         """Private desktop projection input; never returned by the device-state API."""
@@ -1149,6 +1161,7 @@ class DeviceMonitor:
         if state is not None:
             state.pop("_ap_area_loss_publication", None)
             state.pop("_ap_client_surge_publication", None)
+            state.pop("_ap_ssid_counts", None)
 
     def _maintenance_plan_locked(self, profile):
         current = self._planned_maintenance.get(profile.id)
@@ -2399,6 +2412,7 @@ class DeviceMonitor:
         planned_attempts = set()
         was_memory_enabled = None
         wlc_backup_sources, wlc_backup_deadline = {}, None
+        ssid_context={}
         wlc_backup_connection = secrets.token_hex(16) if not once else None
         paging_status = getattr(session, "no_paging_status", None)
         paging_hint = _PAGING_HINTS.get(paging_status)
@@ -3045,6 +3059,38 @@ class DeviceMonitor:
                     invalid=(terminal or gated or failed_transport or storage_failed or lost or retry_pending),
                     focused=extra_focus,
                 )
+            if not (once or terminal or gated or failed_transport or storage_failed or lost or retry_pending or extra_focus):
+                limits={INVENTORY:660,ACTIVE:150,BSS:300}
+                if getattr(session,"host_key_fingerprint",None):
+                    scope_changed=False
+                    for cmd in limits:
+                        if cmd in started_mono:
+                            if cmd in readings and outcomes.get(cmd,{}).get("status")=="parsed":
+                                records=readings[cmd]
+                                keys=({"name","ip","mac"} if cmd==INVENTORY else
+                                      {"name","ip","roles"} if cmd==ACTIVE else {"ap_name","ssid","bssid"})
+                                signature={tuple((key,str(row.get(key))) for key in sorted(keys)) for row in records}
+                                scope_changed |= cmd not in ssid_context or ssid_context[cmd][2]!=signature
+                                ssid_context[cmd]=(at[cmd],records,signature)
+                            else:
+                                scope_changed |= ssid_context.pop(cmd,None) is not None
+                    if scope_changed or ASSOCIATION in started_mono:
+                        fields["_ap_ssid_counts"]=None
+                    # No extra commands. Join only this connection's completed
+                    # scopes and expire at the earliest actual proof deadline.
+                    if (association_resolved is not None and outcomes.get(ASSOCIATION,{}).get("status")=="parsed"
+                            and all(cmd in ssid_context and 0<=at[ASSOCIATION]-ssid_context[cmd][0]<max_age
+                                    for cmd,max_age in limits.items())):
+                        from .ap_client_usage import unique_ssid_counts
+                        at_wall=time.time()
+                        left=min(300,period(ASSOCIATION),*(ssid_context[cmd][0]+max_age-at_wall
+                                                          for cmd,max_age in limits.items()))
+                        if left>0:
+                            fields["_ap_ssid_counts"]=(session,time.monotonic()+left,
+                                unique_ssid_counts(*(ssid_context[cmd][1] for cmd in limits),
+                                                   association_resolved,int(at[ASSOCIATION])))
+            elif not extra_focus:
+                fields["_ap_ssid_counts"]=None
             # Both counted reports must come from this SSH session, and
             # agree on a locally served AP. A peer's inventory or a slot
             # label is not sufficient for exporting this endpoint's settings.
