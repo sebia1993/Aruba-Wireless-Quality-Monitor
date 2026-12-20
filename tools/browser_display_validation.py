@@ -15,6 +15,24 @@ DISPLAYS = ((1280, 720, 1), (1280, 720, 2), (1920, 1080, 1.25),
             (3840, 2160, 2))
 
 
+def layout_issues(page):
+    return page.evaluate("""() => {
+      const root=document.documentElement, issues=[];
+      if(root.scrollWidth>root.clientWidth+1) issues.push('document');
+      for(const e of document.querySelectorAll('nav button, header button, #content button, #content input, #content select')){
+        if(!e.getClientRects().length || e.closest('.table-wrap')) continue;
+        const r=e.getBoundingClientRect();
+        if(r.left < -1 || r.right > root.clientWidth+1 || e.scrollWidth>e.clientWidth+2 && e.tagName==='BUTTON')
+          issues.push(e.id||e.textContent.trim().slice(0,30)||e.tagName);
+        for(let n=e.parentElement;n&&n!==root;n=n.parentElement){
+          if(!['hidden','clip'].includes(getComputedStyle(n).overflowX)) continue;
+          const p=n.getBoundingClientRect();if(r.left<p.left-1||r.right>p.right+1) issues.push('clipped '+e.tagName);
+        }
+      }
+      return [...new Set(issues)];
+    }""")
+
+
 def check_page(page, views, width, height, dpi, zoom, theme):
     page.emulate_media(color_scheme=theme)
     page.wait_for_function("theme => matchMedia('(prefers-color-scheme: '+theme+')').matches", arg=theme)
@@ -38,30 +56,18 @@ def check_page(page, views, width, height, dpi, zoom, theme):
             menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
         if view == "settings":
-            data_tab = page.locator('[data-settings-tab="data"]')
-            data_tab.click()
-            expect(data_tab).to_have_attribute("aria-pressed", "true")
-            page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
-            expect(page.get_by_role("button", name="관리자 상태 조회", exact=True)).to_be_visible()
+            hub = page.get_by_role("navigation", name="설정 바로가기", exact=True)
+            hub.get_by_role("button", name="데이터 관리", exact=True).click()
+            expect(page.get_by_role("tab", name="데이터 관리", exact=True)).to_have_attribute("aria-selected", "true")
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.
         # Check individual controls too: a clipped button inside an overflow-
         # hidden panel would not increase the document's total scroll width.
-        issues = page.evaluate("""() => {
-          const root=document.documentElement, issues=[];
-          if(root.scrollWidth>root.clientWidth+1) issues.push('document');
-          for(const e of document.querySelectorAll('nav button, header button, #content button, #content input, #content select')){
-            if(!e.getClientRects().length || e.closest('.table-wrap')) continue;
-            const r=e.getBoundingClientRect();
-            if(r.left < -1 || r.right > root.clientWidth+1 || e.scrollWidth>e.clientWidth+2 && e.tagName==='BUTTON')
-              issues.push(e.id||e.textContent.trim().slice(0,30)||e.tagName);
-            for(let n=e.parentElement;n&&n!==root;n=n.parentElement){
-              if(!['hidden','clip'].includes(getComputedStyle(n).overflowX)) continue;
-              const p=n.getBoundingClientRect();if(r.left<p.left-1||r.right>p.right+1) issues.push('clipped '+e.tagName);
-            }
-          }
-          return [...new Set(issues)];
-        }""")
+        issues = layout_issues(page)
+        if view == "settings":
+            page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
+            expect(page.get_by_role("button", name="관리자 상태 조회", exact=True)).to_be_visible()
+            issues += ["admin: " + issue for issue in layout_issues(page)]
         if view == "observations":
             expand_ap_secondary(page)
             presets = page.locator("#obs-quick-presets")
@@ -136,7 +142,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
 def display_matrix(playwright, channels, root, url, spki, cookies):
     views = {"overview":"#content .kpis", "observations":"#obs-hub .obs-hub-body .table-wrap tbody tr",
              "incidents":"#incidents-hub .inc-tabs", "diagnostics":"#diag-wlc-filter",
-             "settings":'[data-settings-tab="data"]'}
+             "settings":"#settings-tabs"}
     results = {}
     for channel in channels:
         results[channel] = {"cases":[]}
