@@ -312,6 +312,7 @@ def verify_observed_primary(page, view, store, now, targets):
     expect(page.locator("#incident-page")).to_contain_text("AP 사건 "+inside[:8])
     expect(page.locator("#incident-page")).not_to_contain_text(outside[:8])
     page.locator("#incident-page").get_by_role("button",name="근거 보기").click()
+    page.locator("#incident-page details > summary").get_by_text("기술 근거", exact=True).click()
     expect(page.locator("#incident-page").get_by_role("button",name="마스킹한 근거 내려받기")).to_be_visible()
     expect(page.locator("#incident-page").get_by_role("button",name="기록 저장")).to_have_count(0)
 

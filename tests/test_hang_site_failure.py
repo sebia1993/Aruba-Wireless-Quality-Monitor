@@ -3,10 +3,15 @@ from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 import time
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 import unittest
 from unittest.mock import Mock, patch
 
+from awqm import hang_web
+from awqm.hang_detection import PassiveMonitor
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.collector import command
 from awqm.hang_observations import AP, cluster_peers
@@ -59,6 +64,9 @@ class SiteFailureTests(unittest.TestCase):
             worker.outcomes["show version"]=Reading("show version","success",now[0],("fixture","8.0.0.1"))
             option=OptionalRuntime(adapter,lambda:policy)
             worker.hang_optional=option
+            monitor=PassiveMonitor(store, {"W1":OWNER}, lambda:policy, optional=option)
+            engine=SimpleNamespace(workers={"W1":worker}, paused=False, site="lab", wall=lambda:now[0],
+                                   hang_detector=monitor)
             for cmd in worker.schedule.polls:
                 worker.schedule.due[cmd]=float("inf")
             aps={SITE_AP:AP(members=frozenset({("1",BSSID)}),name="AP1")}
@@ -90,8 +98,19 @@ class SiteFailureTests(unittest.TestCase):
                 self.assertTrue(option.still_allowed(worker,receipt.hang_scope))
                 event=receipt.data[0]
                 self.assertEqual(event["ap_key"],SITE_AP)
-                store.hang.record_observation(event)
-                self.assertEqual(store.hang.list_incidents()[0]["entry_reason"],"WLC_ASSOC_FAILURE")
+                monitor.accept(engine, "W1", receipt)
+                incident = store.hang.list_incidents()[0]
+                self.assertEqual(incident["entry_reason"],"WLC_ASSOC_FAILURE")
+                view=SimpleNamespace(store=store, lock=Lock(), rows=[], ap_index={})
+                path=urlsplit("/api/hang/detail?id="+incident["incident_id"])
+                for at, expected, why in ((now[0], "OBSERVED", "AP_TIMEOUT"),
+                                          (now[0]+661, "UNKNOWN", "EVIDENCE_EXPIRED")):
+                    with patch("awqm.hang_web.time.time",return_value=at):
+                        status,detail=hang_web.read(path,view,lambda kind:None)
+                    self.assertEqual(status,200)
+                    self.assertEqual((detail["new_join_quality"],detail["new_join_reason"]),(expected,why))
+                    self.assertEqual(detail["packet_stall_quality"],"UNKNOWN")
+                    self.assertNotIn("02:00:00:00:02:01",json.dumps(detail))
                 self.assertEqual(tick().data,[])
                 new=SiteFailureAdapter(root,store,"lab",{"W1":OWNER},lambda:policy)
                 self.assertTrue(new.is_demoted(OWNER,new.approval(OWNER).revision))

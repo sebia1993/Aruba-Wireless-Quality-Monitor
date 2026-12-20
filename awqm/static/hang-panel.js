@@ -127,7 +127,32 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
           setTimeout(()=>URL.revokeObjectURL(url),1000);
         } catch { if (usable(panel)) panel.append(el("p","근거를 내보낼 수 없습니다.")); }
       });
-      panel.replaceChildren(el("h4",(item.ap_name || "AP 사건") + " · " + label(item.stage)),
+      const quick=el("section",null,"hang-case-summary");
+      quick.setAttribute("aria-label","AP 상태 요약");
+      const observed=item.observation_quality==="OBSERVED";
+      const impact=label(item.service_impact);
+      const source=item.entry_reason==="OPERATOR_REPORT"?"현장 신고":"자동 감지";
+      const status=item.stage==="SUSPECTED"||item.stage==="SUSTAINED"?"이상 의심":label(item.stage);
+      const optional=(field, title)=>{
+        const quality=item[field+"_quality"];
+        if (!quality || quality==="UNKNOWN") {
+          return title+" · 판단할 자료 부족"+(item[field+"_reason"]==="EVIDENCE_EXPIRED"?" (이전 근거 만료)":"");
+        }
+        const description=field==="new_join"?"접속 실패 관측":
+          ({WATCH:"정체 징후 관측",SUSPECTED:"정체 의심",RECOVERING:"회복 확인 중",RECOVERED:"관측상 회복"})[quality];
+        return title+" · "+(description||"판단할 자료 부족")+
+          (Number.isFinite(item[field+"_observed_utc"])?" ("+time(item[field+"_observed_utc"])+")":"");
+      };
+      quick.append(el("p",status+" · "+impact),el("p",source+" · "+label(item.entry_reason)),
+        el("p","최근 관측 · "+time(item.last_valid_utc)),
+        el("p",optional("new_join","새 단말 접속")),
+        el("p",optional("packet_stall","단말 동시 정체")),
+        el("p",observed?"다음 확인: 수집 상태와 현장 접속·통신 증상을 대조하세요.":
+          "다음 확인: 수집 상태와 마지막 정상 관측 시각을 확인하세요."));
+      const technical=el("details");
+      technical.append(el("summary","기술 근거"));
+      panel.replaceChildren(el("h4",item.ap_name || "AP 사건"),quick,technical);
+      technical.append(
         table(["항목","기록"],[
           ["진입 근거",label(item.entry_reason)],["서비스 영향",label(item.service_impact)],
           ["진단 분류",item.diag_class==="UNKNOWN"?"원인 미확인":label(item.diag_class)],
@@ -149,7 +174,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         if(k==="counter_changes")return Object.entries(v).map(([name,pair])=>name+" "+pair.join(" → ")).join(" · ");
         return (measurements[k]||k)+" "+(typeof v==="boolean"?(v?"예":"아니요"):v);
       }
-      if (item.events?.length) panel.append(table(["revision","관측 시각 (KST)","근거","출처·측정값"],item.events.map(event=>[
+      if (item.events?.length) technical.append(table(["revision","관측 시각 (KST)","근거","출처·측정값"],item.events.map(event=>[
         event.revision,time(event.observed_utc),label(event.event_type),[
           event.event_type.startsWith("INVESTIGATION_")?"미수집 · "+label(event.source_cmd):event.source_cmd,
           ...Object.entries(event.evidence||{}).map(measure),event.raw_expired?"원문 만료":""

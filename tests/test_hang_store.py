@@ -278,6 +278,120 @@ class HangStorageTests(unittest.TestCase):
         with self.subTest("The previous session's Radio result cannot qualify"):
             self.assertEqual((badge(AP, 1060), suspected(1060)), (None, 0))
 
+    def test_optional_packet_only_badge_ages_out_despite_current_active_heartbeat(self):
+        event = sample("packet", 100, source_cmd="verified-client-table", stage="SUSPECTED",
+                       evidence={"reason":"RECENT_ACTIVE_BIDIRECTIONAL_STALL",
+                                 "distinct_clients":3, "consecutive_intervals":3,
+                                 "independent_radio_error":True})
+        incident = self.ledger.record_observation(event)
+        self.assertEqual("SUSPECTED", self.ledger.page_status([AP], now=100)[AP]["badge"])
+        self.ledger.record_observation(sample("routine", 245, source_cmd="show ap active details",
+                                              entry_reason=None, stage=None, snapshot={}))
+        self.assertEqual("SUSPECTED", self.ledger.page_status([AP], now=250)[AP]["badge"])
+        self.assertIsNone(self.ledger.page_status([AP], now=251)[AP]["badge"])
+        self.assertEqual((1, 0), (self.ledger.summary(now=251)[0]["observed"],
+                                  self.ledger.summary(now=251)[0]["suspected"]))
+        self.assertIsNone(self.ledger.detail(incident)["closed_utc"])
+
+    def test_fresh_packet_evidence_after_exclusion_does_not_use_old_radio_history(self):
+        radio = "show ap radio-summary"
+        incident = self.ledger.record_observation(sample(
+            "old-radio", 100, source_cmd=radio, entry_reason="H02_RADIO_BSSID_MISSING", stage="SUSTAINED"))
+        self.assertEqual(self.ledger.page_status([AP], now=100)[AP]["badge"], "SUSTAINED")
+        self.ledger.record_observation(sample("excluded", 120, source_cmd="show ap active details",
+            entry_reason=None, stage=None, observation_quality="SUPPRESSED", snapshot={"reason":"EXCLUDED_POLICY"}))
+        fresh = self.ledger.record_observation(sample("fresh-packet", 140, source_cmd="verified-client-table",
+            stage="SUSPECTED", evidence={"reason":"RECENT_ACTIVE_BIDIRECTIONAL_STALL",
+                "distinct_clients":3, "consecutive_intervals":3, "independent_radio_error":True}))
+        self.assertEqual(fresh, incident)
+        self.assertEqual(self.ledger.page_status([AP], now=140)[AP]["badge"], "SUSPECTED")
+        self.ledger.record_observation(sample("new-active", 285, source_cmd="show ap active details",
+            entry_reason=None, stage=None, snapshot={}))
+        self.assertIsNone(self.ledger.page_status([AP], now=291)[AP]["badge"])
+        self.assertIsNone(self.ledger.detail(incident)["closed_utc"])
+
+    def test_packet_only_badge_does_not_follow_new_session(self):
+        self.ledger.record_observation(sample(
+            "packet", 100, source_cmd="verified-client-table", stage="SUSPECTED",
+            evidence={"reason":"RECENT_ACTIVE_BIDIRECTIONAL_STALL","distinct_clients":3,
+                      "consecutive_intervals":3,"confirmed_data_failure":True}))
+        self.ledger.record_observation(sample("new-session", 110, source_cmd="show ap active details",
+                                              entry_reason=None, stage=None, session_gen="2", snapshot={}))
+        self.assertIsNone(self.ledger.page_status([AP], now=110)[AP]["badge"])
+
+    def test_committed_hang_observation_respects_alert_mode_and_per_incident_delivery(self):
+        from types import SimpleNamespace
+        from awqm.hang_detection import PassiveMonitor
+        from awqm.service_config import HangPolicy
+
+        policy = [HangPolicy(mode="shadow")]
+        recorded = []
+        runtime = PassiveMonitor(self.base, {}, lambda: policy[0])
+        runtime.alert_publish = lambda event: recorded.append(event) or True
+        worker = SimpleNamespace(instance_id="fixture", generation=1, wall=lambda: self.now)
+        proof = ("192.0.2.4", "synthetic")
+        rows = [sample("initial", self.now, session_gen="fixture:1", source_cmd="show ap radio-summary",
+                       entry_reason="H02_RADIO_BSSID_MISSING", stage="SUSTAINED",
+                       snapshot={"ap_name":"safe-test-ap"})]
+        runtime._commit(rows, worker, proof, 0)
+        self.assertEqual([], recorded)
+        policy[0] = HangPolicy(mode="alert")
+        for tick, ap in ((1, AP), (2, AP), (3, OTHER)):
+            self.now += 1
+            runtime._commit([dict(rows[0], ap_key=ap, run_id=str(tick), observed_utc=self.now)],
+                            worker, proof, tick)
+        self.assertEqual(2, len(recorded))
+        self.assertEqual(2, len({event["incident_id"] for event in recorded}))
+        self.assertTrue(all(event["kind"] == "hang_suspect" for event in recorded))
+        self.assertNotIn(AP, json.dumps(recorded))
+        self.assertNotIn(proof[0], json.dumps(recorded))
+
+    def test_existing_ledger_gains_private_alert_state_without_losing_history(self):
+        incident = self.ledger.record_observation(sample())
+        core = self.ledger.path
+        self.base.close()
+        with closing(sqlite3.connect(core)) as old:
+            old.execute("DROP TABLE hang_alert_cooldown")
+            old.commit()
+        with Store(core.parent, recover=False) as updated:
+            ledger = updated.hang
+            self.assertEqual(ledger.detail(incident)["incident_id"], incident)
+            with closing(sqlite3.connect(core)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM hang_alert_cooldown").fetchone()[0], 0)
+
+    def test_same_open_incident_cooldown_survives_fresh_store_and_runtime(self):
+        from types import SimpleNamespace
+        from awqm.hang_detection import PassiveMonitor
+        from awqm.service_config import HangPolicy
+
+        delivered = []
+        def record(store, generation, moment, run, ap=AP, publish=True):
+            runtime = PassiveMonitor(store, {}, lambda: HangPolicy(mode="alert"))
+            runtime.alert_publish = lambda event: (delivered.append(event) or True) if publish else False
+            worker = SimpleNamespace(instance_id="fixture", generation=generation, wall=lambda: moment)
+            runtime._commit([sample(run, moment, ap_key=ap, session_gen=f"fixture:{generation}",
+                                    source_cmd="show ap radio-summary",
+                                    entry_reason="H02_RADIO_BSSID_MISSING", stage="SUSTAINED")],
+                            worker, ("192.0.2.4", "synthetic"), 0)
+        start = 10000
+        root = self.base.root
+        record(self.base, 1, start, "first")
+        self.assertEqual(len(delivered), 1)
+        first = delivered[0]["incident_id"]
+        self.base.close()
+        with Store(root, recover=False) as reopened:
+            record(reopened, 2, start + 600, "same-after-restart")
+            self.assertEqual(len(delivered), 1, "same active incident notified again after restart")
+            record(reopened, 2, start + 601, "other-rejected", OTHER, publish=False)
+            record(reopened, 2, start + 602, "other-accepted", OTHER)
+            self.assertEqual(len(delivered), 2)
+            self.assertNotEqual(first, delivered[1]["incident_id"])
+            record(reopened, 2, start + 1799, "same-inside")
+            self.assertEqual(len(delivered), 2)
+            record(reopened, 2, start + 1800, "same-boundary")
+            self.assertEqual(len(delivered), 3)
+            self.assertEqual(first, delivered[2]["incident_id"])
+
     def test_masked_exports_drop_site_fields_and_salt_each_batch(self):
         private = dict(client_mac="02:00:02:ab:cd:ef", username="secret-user",
                        raw="secret-user 192.0.2.22", client_ip="192.0.2.22", before=44)

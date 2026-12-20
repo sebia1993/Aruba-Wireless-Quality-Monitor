@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from statistics import median
+import sqlite3
 
 from .hang_observations import ACTIVE, ASSOC, BSS, RADIO, cluster_peers, group_id, source_frame
 
@@ -10,6 +11,8 @@ MISSING = "H01_AP_MISSING"
 RADIO_MISSING = "H02_RADIO_BSSID_MISSING"
 CLIENT_DROP = "H03_CLIENT_ANOMALY"
 SOURCES = (ACTIVE, RADIO, BSS, ASSOC)
+BASELINE_SAMPLE_COUNT = 5
+CONTINUITY_PERIODS = 2.5
 
 
 @dataclass
@@ -17,7 +20,7 @@ class Baseline:
     slot_bands: dict = field(default_factory=dict)
     samples: int = 0
     last: float | None = None
-    values: deque = field(default_factory=lambda: deque(maxlen=5))
+    values: deque = field(default_factory=lambda: deque(maxlen=BASELINE_SAMPLE_COUNT))
     expected: set = field(default_factory=set)
     previous: set = field(default_factory=set)
     last_present: float | None = None
@@ -201,7 +204,22 @@ class PassiveRules:
             rows.extend(self._roster(frame, policy))
         for ap, value in frame.aps.items():
             if value.excluded or not value.up:
-                self.baselines.pop((frame.owner, frame.source, ap), None)
+                if value.excluded:
+                    # An explicit policy exclusion invalidates every passive
+                    # baseline for this owner's physical AP, not just this table.
+                    for source in SOURCES:
+                        self.baselines.pop((frame.owner, source, ap), None)
+                    signals = self.signals.get(ap, {})
+                    for key, signal in tuple(signals.items()):
+                        if signal.owner == frame.owner:
+                            signals.pop(key)
+                    if not signals:
+                        self.signals.pop(ap, None)
+                    self.rosters.get(frame.owner, {}).pop(ap, None)
+                    self.pending.pop((frame.owner, ap), None)
+                    self.absent_since.get(frame.owner, {}).pop(ap, None)
+                else:
+                    self.baselines.pop((frame.owner, frame.source, ap), None)
                 rows.append(self._payload(ap, frame, "SUPPRESSED" if value.excluded else "UNKNOWN",
                                           reason="EXCLUDED_POLICY" if value.excluded else "AP_NOT_UP"))
                 continue
@@ -218,7 +236,7 @@ class PassiveRules:
                     r[0] in by_slot and r[1:] != by_slot[r[0]] for r in value.radios)
                 if frame.source == ASSOC:
                     changed |= old_slots != value.radios
-            if base.last is not None and (frame.mono - base.last > 2.5 * frame.period or changed):
+            if base.last is not None and (frame.mono - base.last > CONTINUITY_PERIODS * frame.period or changed):
                 self.baselines[base_key] = base = Baseline()
                 for s in self.signals.get(ap, {}).values():
                     if s.source == frame.source:
@@ -253,10 +271,14 @@ class PassiveRules:
                     del self.pending[key]
 
     def _client_count(self, ap, frame, base, count):
-        while base.values and frame.mono - base.values[0][0] > max(900, 5 * frame.period):
+        # The baseline is bounded to five consecutive observations. Its oldest
+        # member may be five legal sample gaps behind the new reading, not
+        # merely five ideal scheduler slots behind it.
+        horizon = BASELINE_SAMPLE_COUNT * CONTINUITY_PERIODS * frame.period
+        while base.values and frame.mono - base.values[0][0] > horizon:
             base.values.popleft()
         signal = self.signals.get(ap, {}).get((ASSOC, ""))
-        reference = signal.reference if signal else (median(v for _, v in base.values) if len(base.values) >= 5 else None)
+        reference = signal.reference if signal else (median(v for _, v in base.values) if len(base.values) >= BASELINE_SAMPLE_COUNT else None)
         if reference is None or reference < 5:
             result = self._payload(ap, frame, client_count=count, baseline=reference, baseline_samples=len(base.values))
         else:
@@ -442,6 +464,7 @@ class PassiveMonitor:
         self.cluster_aliases = {}
         self.rules = None
         self.attempts = {}
+        self.alert_publish = None
 
     def suspend(self):
         if self.ledger is not None:
@@ -461,6 +484,32 @@ class PassiveMonitor:
         if self.optional:
             for row, incident in zip(rows,ids):
                 self.optional.observe_candidate(row,incident,mono,worker=worker,proof=proof)
+        policy = self.policy()
+        if not self.alert_publish or not policy.enabled or policy.mode != "alert":
+            return
+        cooldown = max(60, 60 * policy.alert_suppression_minutes)
+        owner, session, now = proof[0], f"{worker.instance_id}:{worker.generation}", int(worker.wall())
+        for row, incident in zip(rows, ids):
+            if (not incident or not row.get("entry_reason") or row.get("observation_quality") != "OBSERVED"
+                    or row.get("stage") not in {"SUSPECTED", "SUSTAINED"}
+                    or row.get("owner_wlc_ip") != owner or row.get("session_gen") != session
+                    or not 0 <= now - row["observed_utc"] <= 150):
+                continue
+            try:
+                if not self.store.hang.reserve_alert(row["ap_key"], incident, owner, session, now, cooldown):
+                    continue
+            except (OSError, sqlite3.Error):
+                # A failed durable admission is not permission to emit again.
+                continue
+            delivered = self.alert_publish(dict(kind="hang_suspect", incident_id=incident,
+                                                stage="AP 이상 의심", expires_at=now + 60,
+                                                evidence_summary="저장된 관측 근거를 확인하세요."))
+            if not delivered:
+                try:
+                    self.store.hang.release_alert(incident, now)
+                except (OSError, sqlite3.Error):
+                    # Fail closed until the durable reservation expires.
+                    pass
 
     def accept(self, engine, name, result=None):
         worker = engine.workers[name]

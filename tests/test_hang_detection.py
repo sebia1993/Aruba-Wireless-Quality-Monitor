@@ -1,5 +1,6 @@
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -7,7 +8,8 @@ from unittest.mock import Mock, patch
 
 from awqm.cli_response import CliReply, ParseContext, ReceiveEvidence
 from awqm.hang_detection import CLIENT_DROP, MISSING, RADIO_MISSING, PassiveMonitor, PassiveRules
-from awqm.hang_observations import ACTIVE, ASSOC, BSS, INVENTORY, RADIO, AP, Frame, source_frame
+from awqm.hang_observations import ACTIVE, ASSOC, BSS, INVENTORY, RADIO, AP, Frame, _identity_window, source_frame
+from awqm.collection_policy import CollectionPolicy, KST
 from awqm.engine import Engine
 from awqm.service_config import HangPolicy
 from awqm.storage import Store
@@ -52,6 +54,34 @@ class PassiveRuleTests(unittest.TestCase):
         self.assertEqual(self.count(1080, 9)[0]["stage"], "RECOVERING")
         end, = self.count(1200, 9)
         self.assertEqual((end["stage"], end["close_reason"]), ("RECOVERED", "RECOVERED_OBSERVED"))
+
+    def test_client_drop_uses_five_previous_samples_despite_scheduled_jitter(self):
+        for period, gap in ((300, 300.001), (600, 720.1)):
+            for reference, count, expected in ((10, 2, True), (5, 1, True), (10, 3, False), (4, 1, False)):
+                with self.subTest(period=period, reference=reference, count=count):
+                    self.rules = PassiveRules()
+                    for i in range(5):
+                        self.assertNotIn("entry_reason", self.count(i * gap, reference, period=period)[0])
+                    first, = self.count(5 * gap, count, period=period)
+                    self.assertEqual(first["evidence"]["baseline_samples"], 5)
+                    if expected:
+                        self.assertEqual((first["stage"], first["evidence"]["baseline"]), ("WATCH", reference))
+                        self.assertEqual(self.count(6 * gap, count, period=period)[0]["stage"], "WATCH")
+                        self.assertEqual(self.count(7 * gap, count, period=period)[0]["stage"], "SUSTAINED")
+                    else:
+                        self.assertNotIn("entry_reason", first)
+
+    def test_client_drop_does_not_bridge_unavailable_or_moved_observations(self):
+        for options, at in (({}, 3000), ({"session": "different"}, 1500),
+                            ({"owner": PEER}, 1500), ({"complete": False}, 1500)):
+            with self.subTest(options=options, at=at):
+                self.rules = PassiveRules()
+                for i in range(5):
+                    self.count(i * 300, 10, period=300)
+                rows = self.count(at, 2, period=300, **options)
+                self.assertFalse(any("entry_reason" in row for row in rows))
+                if not options.get("complete", True):
+                    self.assertNotIn("entry_reason", self.count(at + 300, 2, period=300)[0])
 
     def test_idle_gap_and_restart(self):
         for t in range(0, 720, 120):
@@ -165,6 +195,104 @@ class PassiveCollectionTests(unittest.TestCase):
         old = worker.outcomes[ASSOC]
         self.assertFalse(source_frame("test", OWNER, worker, replace(old, run_id=None), POLICY, 100, None).complete)
         worker.session_factory.assert_not_called()
+
+    def test_identity_anchors_follow_desktop_assigned_cadence_without_accepting_expiry(self):
+        worker = ControllerWorker("W1", Mock(), clock=lambda: 2000, wall=lambda: 2000, mode="standard")
+        for cmd, text in zip((INVENTORY, ACTIVE, RADIO, ASSOC), sample()):
+            ctx = ParseContext.from_reply(CliReply(text, ReceiveEvidence(
+                cmd, source="ssh", sequence=7, prompt_status="matched")))
+            worker._record(cmd, "success", PARSERS[cmd](text, context=ctx),
+                           diagnostics=ctx.diagnostics.to_dict(), run_id="one")
+        worker.outcomes[INVENTORY] = replace(worker.outcomes[INVENTORY], observed_at=900)
+        worker.outcomes[ACTIVE] = replace(worker.outcomes[ACTIVE], observed_at=1790)
+        worker.sync_desktop_observation(schedule={
+            INVENTORY: {"interval": 1200, "scheduled_at": 2100},
+            ACTIVE: {"interval": 240, "scheduled_at": 2030},
+            ASSOC: {"interval": 600, "scheduled_at": 2600},
+        })
+        assoc = worker.outcomes[ASSOC]
+        self.assertTrue(source_frame("test", OWNER, worker, assoc, POLICY, 2000, None).complete)
+        # A rolling next retry must not revive an expired anchor.
+        worker.desktop_schedule[ACTIVE]["next_due_at"] = 5000
+        self.assertFalse(source_frame("test", OWNER, worker, assoc, POLICY, 2200, None).complete)
+        future = replace(worker.outcomes[ACTIVE], observed_at=2001)
+        worker.outcomes[ACTIVE] = future
+        self.assertFalse(source_frame("test", OWNER, worker, assoc, POLICY, 2000, None).complete)
+        worker.outcomes[ACTIVE] = replace(future, observed_at=1790, generation=worker.generation - 1)
+        self.assertFalse(source_frame("test", OWNER, worker, assoc, POLICY, 2000, None).complete)
+        worker.session_factory.assert_not_called()
+
+    def test_service_identity_window_holidays_custom_cadence_and_transitions(self):
+        def epoch(value):
+            return int(datetime.fromisoformat(value).replace(tzinfo=KST).timestamp())
+
+        default = CollectionPolicy(holidays=("2026-12-18",))
+        for name, before, after, policy, active, inventory in (
+            ("daytime", "2026-12-16 09:00", "2026-12-16 09:02", default, 150, 660),
+            ("evening", "2026-12-16 16:59", "2026-12-16 17:02", default, 270, 1260),
+            ("morning", "2026-12-16 07:59", "2026-12-16 08:02", default, 270, 1260),
+            ("holiday", "2026-12-18 09:00", "2026-12-18 09:03", default, 270, 1260),
+            ("weekend", "2026-12-19 09:00", "2026-12-19 09:03", default, 270, 1260),
+            ("custom", "2026-12-19 09:00", "2026-12-19 09:03",
+             CollectionPolicy(business_interval=90, offhours_interval=180), 390, 1860),
+        ):
+            with self.subTest(name=name):
+                reading = SimpleNamespace(observed_at=epoch(before))
+                worker = ControllerWorker("W1", Mock(), clock=lambda: 2000, wall=lambda: epoch(after),
+                                          mode="standard", collection_policy=policy)
+                for command, expected in ((ACTIVE, active), (INVENTORY, inventory)):
+                    self.assertEqual(_identity_window(worker, command, reading, epoch(after)), expected)
+                worker.session_factory.assert_not_called()
+
+    def test_inventory_ap505_is_excluded_even_in_normal_group(self):
+        worker = ControllerWorker("W1", Mock(), clock=lambda: 100, wall=lambda: 100, mode="standard")
+        for cmd, text in zip((INVENTORY, ACTIVE, RADIO, ASSOC), sample()):
+            ctx = ParseContext.from_reply(CliReply(text, ReceiveEvidence(
+                cmd, source="ssh", sequence=7, prompt_status="matched")))
+            worker._record(cmd, "success", PARSERS[cmd](text, context=ctx),
+                           diagnostics=ctx.diagnostics.to_dict(), run_id="one")
+        inventory = worker.outcomes[INVENTORY]
+        for model, excluded in (("505", True), (" AP-505 ", True), ("ap-505", True), ("AP-535", False)):
+            with self.subTest(model=model):
+                worker.outcomes[INVENTORY] = replace(
+                    inventory, data=[dict(row, model=model) for row in inventory.data])
+                for cmd in (ACTIVE, RADIO, ASSOC):
+                    frame = source_frame("test", OWNER, worker, worker.outcomes[cmd], POLICY, 100, None)
+                    self.assertTrue(frame.complete)
+                    self.assertEqual(frame.aps[AP_KEY].excluded, excluded)
+        worker.session_factory.assert_not_called()
+
+    def test_reclassified_ap_requires_new_radio_observations_before_badge_returns(self):
+        rules = PassiveRules()
+        wall = [10000]
+        both = frozenset({("0", ""), ("1", "")})
+        one = frozenset({("0", "")})
+        with TemporaryDirectory() as tmp:
+            store = Store(Path(tmp), recover=False)
+            store.hang.clock = lambda: wall[0]
+            try:
+                def send(at, aps, cmd=RADIO):
+                    wall[0] = 10000 + at
+                    rows = rules.evaluate(frame(cmd, at, {AP_KEY: aps}), POLICY)
+                    for row in rows:
+                        store.hang.record_observation(row)
+                    return store.hang.page_status([AP_KEY], now=wall[0])[AP_KEY]["badge"]
+
+                for at, members in ((0, both), (120, both), (240, one), (360, one), (480, one)):
+                    badge = send(at, AP(SLOTS, members))
+                self.assertEqual(badge, "SUSTAINED")
+                incident = store.hang.list_incidents()[0]
+                self.assertIsNone(send(600, AP(SLOTS, excluded=True), ACTIVE))
+                self.assertEqual(store.hang.list_incidents()[0]["incident_id"], incident["incident_id"])
+                self.assertIsNone(send(720, AP(SLOTS), ACTIVE))
+                self.assertIsNone(send(840, AP(SLOTS, one)))
+                self.assertEqual(store.hang.ap_summary(AP_KEY)["snapshot"]["passive_signals"], [])
+                rules.restore(store.hang.open_states())
+                for at, members in ((960, both), (1080, both), (1200, one), (1320, one)):
+                    self.assertIsNone(send(at, AP(SLOTS, members)))
+                self.assertEqual(send(1440, AP(SLOTS, one)), "SUSTAINED")
+            finally:
+                store.close()
 
     def test_disabled_or_unverified_never_opens_store(self):
         store = Mock()

@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from awqm import hang_web
@@ -89,6 +90,57 @@ class HangWebTests(unittest.TestCase):
                              page["hang_observation"])
             self.assertNotIn("hang_status", page["rows"][1])
             self.assertNotIn(self.view.physical, json.dumps(page))
+
+    def test_qualified_optional_evidence_survives_heartbeat_but_not_expiry_or_new_owner(self):
+        from awqm.hang_packets import PacketSample, PacketStalls
+
+        ledger = self.view.store.hang
+        detector = PacketStalls()
+        wall = 1_800_000_000
+        for tick, total in zip((0, 60, 120, 180, 240), (0, 2, 2, 2, 2)):
+            table = PacketSample("sim-owner", "session-a", self.view.physical, "0",
+                                 "02:00:00:00:00:10", "initial-epoch", str(tick),
+                                 wall + tick, tick,
+                                 {(f"sim{i}", "assoc1"): (total, total) for i in range(3)},
+                                 True, True)
+            result = detector.observe(table, 3, independent_radio_error=True)
+        ledger.clock = lambda: wall + 240
+        incident = ledger.record_observation(result)
+        query = "detail?id=" + incident
+        beat = dict(ap_key=self.view.physical, owner_wlc_ip="sim-owner", session_gen="session-a",
+                    source_cmd="show ap active details", observation_quality="OBSERVED",
+                    snapshot={"packet_stall_quality":"UNKNOWN","new_join_quality":"UNKNOWN"})
+        ledger.record_observation(dict(beat, run_id="heartbeat", observed_utc=wall + 260))
+        with patch("awqm.hang_web.time.time", return_value=wall + 260):
+            detail = self.get(query)[1]
+            self.assertEqual("SUSPECTED", detail["packet_stall_quality"])
+            self.assertEqual("UNKNOWN", detail["new_join_quality"])
+            self.assertEqual(wall + 240, detail["packet_stall_observed_utc"])
+            self.assertNotIn("sim0", json.dumps(detail))
+        with patch("awqm.hang_web.time.time", return_value=wall + 391):
+            detail = self.get(query)[1]
+            self.assertEqual("UNKNOWN", detail["packet_stall_quality"])
+            self.assertEqual("EVIDENCE_EXPIRED", detail["packet_stall_reason"])
+        ledger.record_observation(dict(beat, run_id="new-session", observed_utc=wall + 280,
+                                       session_gen="session-b"))
+        with patch("awqm.hang_web.time.time", return_value=wall + 280):
+            self.assertEqual("UNKNOWN", self.get(query)[1]["packet_stall_quality"])
+
+    def test_optional_join_failure_is_independent_and_requires_an_ap_specific_reason(self):
+        ledger = self.view.store.hang
+        now = 1_800_000_000
+        ledger.clock = lambda: now
+        payload = dict(ap_key=self.view.physical, owner_wlc_ip="sim-owner", session_gen="s1",
+                       run_id="synthetic-failure", observed_utc=now,
+                       source_cmd="targeted-association-failure", observation_quality="OBSERVED",
+                       entry_reason="WLC_ASSOC_FAILURE", stage="WATCH",
+                       evidence={"reason":"AP_TIMEOUT","distinct_clients":2,"affected_count":1})
+        incident = ledger.record_observation(payload)
+        with patch("awqm.hang_web.time.time", return_value=now):
+            detail = self.get("detail?id=" + incident)[1]
+        self.assertEqual("OBSERVED", detail["new_join_quality"])
+        self.assertEqual("AP_TIMEOUT", detail["new_join_reason"])
+        self.assertEqual("UNKNOWN", detail["packet_stall_quality"])
 
     def test_unqualified_optional_path_cannot_be_enabled_or_mask_role_reason(self):
         from types import SimpleNamespace
