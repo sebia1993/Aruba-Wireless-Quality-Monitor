@@ -171,6 +171,7 @@ def states_and_exports(browser, url):
         page.locator("#incidents-hub").get_by_role("button", name="DEMO-BROWSER-0102").first.click(timeout=5000)
         drawer = page.locator("#detail")
         expect(drawer).to_be_visible()
+        drawer.get_by_role("button", name="장애 이력 상세", exact=True).click()
         page.locator("#expand-detail").click()
         expect(drawer).to_have_class("expanded")
         assert drawer.bounding_box()["width"] >= page.viewport_size["width"] - 1

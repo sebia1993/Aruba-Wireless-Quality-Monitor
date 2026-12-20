@@ -441,6 +441,20 @@ class ObservationScopeTests(unittest.TestCase):
         self.assertEqual(view.history_windows, (("A1", 4990, 5001),))
         self.assertEqual(view.history_basis, "confirmed_intervals")
 
+    def test_private_ap_usage_strips_selectors_and_enforces_cluster_mm_intersection(self):
+        self.ctx["management_areas"] = {"A1":"ma-one","B1":"ma-one"}
+        usage="/api/ap-client-usage"
+        for selector in ("cluster_group=A", f"rf_group={self.observed['A']}"):
+            with self.subTest(selector=selector):
+                query=f"management_area=ma-one&{selector}&service_scope=all"
+                path,_,scope=bind_scope(urlsplit(usage+"?"+query+"&id=ap&view=view"),self.view,self.ctx)
+                self.assertEqual(path.query,"id=ap&view=view")
+                self.assertEqual(scope.slots,{"A1"})
+                path,_,scope=bind_scope(urlsplit(usage+"/start?"+query+"&controller=A2"),self.view,self.ctx)
+                self.assertEqual(path.query,"")
+                self.assertEqual(scope.problem,"controller_outside_scope")
+                self.assertFalse(scope.slots)
+
     def test_management_and_observed_cluster_have_independent_current_and_history_proof(self):
         self.ctx["management_areas"] = {"A1": "ma-one", "A2": "ma-one",
                                          "B1": "ma-one", "Manager": "ma-one"}
