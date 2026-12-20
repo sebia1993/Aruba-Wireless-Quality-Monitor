@@ -2,6 +2,7 @@
 import tempfile
 
 from tools.command_browser import open_command_browser
+from tools.ui3_routes import open_settings_category
 from playwright.sync_api import expect
 
 
@@ -159,8 +160,7 @@ def verify(browser, server):
             # Same username and host list, changed password in another tab, with an unsaved local edit.
             opener.click()
             query.fill("old-query")
-            page.locator("[data-view=settings]").click()
-            page.locator('[data-settings-tab="devices"]').click()
+            open_settings_category(page, "장비 관리")
             page.locator("#username").fill("unsaved")
             devices.dispatch(dict(config, password="fixture-b"))
             set_fixture(devices, "WLC-1", ["Current scope"])

@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tools.ui3_routes import open_settings_category
 from playwright.sync_api import expect
 
 from awqm.local_diagnostics import DesktopStorageUnavailable
@@ -136,7 +137,7 @@ def _verify_start_failure(browser, server):
 
                 storage["warning"] = {"reason": "maintenance_state_invalid",
                                       "error": "자동 정리를 보류했습니다. 점검은 계속됩니다."}
-                page.locator("#nav [data-view=settings]").click()
+                open_settings_category(page, "장비 관리")
                 page.evaluate("awqmRefreshDevices()")
                 expect(warning).to_contain_text("maintenance_state_invalid")
                 expect(warning).not_to_contain_text("이력 저장 일시 중단")

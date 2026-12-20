@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 
+from tools.ui3_routes import open_settings_category
 from playwright.sync_api import sync_playwright, expect
 from tools.browser_observation_filters import verify as verify_filters
 from awqm.cli_response import ParseContext, legacy_reply
@@ -52,7 +53,7 @@ def verify_capture(browser):
                 and request.post_data_json.get("action") == action)
 
     def save_password(page, password):
-        page.locator('[data-settings-tab="devices"]').click()
+        open_settings_category(page, "장비 관리")
         page.locator("#password").fill(password)
         page.once("dialog",lambda dialog: dialog.accept())
         with page.expect_response(lambda response: action_response(response, "/api/desktop/devices", "configure")) as pending:
@@ -69,7 +70,7 @@ def verify_capture(browser):
     def start_routine(page):
         previous = page.evaluate("""() => snapshot?.slots[0]?.sources.find(
             s => s.command === 'show ap radio-summary')?.run_id || null""")
-        page.locator("#device-nav [data-view=settings]").click()
+        open_settings_category(page, "장비 관리")
         # With a second WLC still running the unified action stops the group
         # first. Verify the stop and the transition back to Start explicitly.
         toggle = page.locator("#start")
@@ -252,7 +253,7 @@ def verify_capture(browser):
             assert len(devices.monitor.requests) == requests_after_start
 
             # 6) Normal stop preserves recent snapshot with stopped notice; situational notices (CPU gate, parse_error, evicted, not_collected).
-            second.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(second, "장비 관리")
             second.locator("#slot").select_option("WLC-1")
             second.locator("#stop").click()
             # Busy also disables Stop. Wait for both tabs to render the stopped slot before opening its snapshot.
@@ -623,7 +624,7 @@ def verify(output):
             expect(page.locator("#notice")).to_contain_text("Windows AWQM")
             page.goto(base + "#settings=" + token)
             expect(page.locator("#heading")).to_have_text("종합 현황")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(page, "장비 관리")
             expect(page.locator("#heading")).to_have_text("환경 설정")
             expect(page.locator("#notice")).to_contain_text("WLC 관리 IP")
             expect(page.locator("#start")).to_be_disabled()
@@ -633,7 +634,7 @@ def verify(output):
             page.locator("#device-nav [data-view=observations]").click()
             open_command_browser(page)
             expect(page.locator("#readings tbody")).to_have_text("미측정")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(page, "장비 관리")
             page.locator("#wizard-manual").click()
             ids = [f"WLC-{n}" for n in range(1, 8)]
             addresses = "\n".join(f"192.0.2.{n}" for n in range(10, 17))
@@ -791,7 +792,7 @@ def verify(output):
             expect(page.locator("#cards")).to_be_empty()
             expect(page.locator("#overview")).to_be_hidden()
             expect(page.locator("#header-collection-action")).to_contain_text("점검 중지")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(page, "장비 관리")
             page.locator("#slot").select_option(label=fifth_name)
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Registered WLC names overflow the mobile viewport")
@@ -819,8 +820,7 @@ def verify(output):
                 if other_devices.monitor.requests:
                     raise RuntimeError("Reading a saved hostname initiated a connection")
                 restored.close()
-            page.locator("#device-nav [data-view=settings]").click()
-            page.locator("[data-settings-tab=collection]").click()
+            open_settings_category(page, "모니터링")
             connections_before = len(devices.monitor.requests)
             page.locator("#local-command-periods summary").click()
             expect(page.locator("#local-period-rows tr").filter(has_text="show memory")).to_contain_text("180초")
@@ -843,23 +843,21 @@ def verify(output):
             expect(page.locator("#notice")).to_contain_text("알림 설정을 저장")
             if not devices.profiles.alerts_enabled():
                 raise RuntimeError("Alert preference was not persisted")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(page, "장비 관리")
             page.locator("#slot").select_option("WLC-2")
             page.locator("#stop").click()
             expect(page.locator("#stop")).to_be_disabled()
             expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("점검 중지")
             if devices.monitor.state("WLC-2")["running"]:
                 raise RuntimeError("Stop did not reach collector")
-            page.locator("#device-nav [data-view=settings]").click()
-            page.locator("[data-settings-tab=collection]").click()
+            open_settings_category(page, "모니터링")
             devices.monitor.states["WLC-1"].update(status="SSH 연결 실패",running=False)
             alerts = devices.poll_alerts()
             if [a["status"] for a in alerts if a["id"] == "WLC-1"] != ["SSH 연결 실패"] or devices.poll_alerts():
                 raise RuntimeError("Alert deduplication failed")
             page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
-            page.locator("#device-nav [data-view=settings]").click()
-            page.locator("[data-settings-tab=collection]").click()
+            open_settings_category(page, "모니터링")
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
@@ -869,16 +867,15 @@ def verify(output):
             expect(page.locator("#open-service-dashboard")).to_be_enabled()
             page.locator("#open-service-dashboard").click()
             expect(page.locator("#notice")).to_contain_text("승인된 HTTPS 운영 주소를 확인할 수 없습니다")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(page, "장비 관리")
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
-            page.locator("#device-nav [data-view=settings]").click()
-            page.locator("[data-settings-tab=collection]").click()
+            open_settings_category(page, "모니터링")
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
             if devices.monitor.requests != expected:
                 raise RuntimeError("Handoff must not reconnect to WLC")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_settings_category(page, "장비 관리")
             page.locator("#slot").select_option("WLC-1")
             page.on("dialog", lambda dialog: dialog.accept())
             page.locator("#remove").click()
@@ -893,8 +890,7 @@ def verify(output):
                 raise RuntimeError("Profile removal or browser execution failed")
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
-            page.locator("#device-nav [data-view=settings]").click()
-            page.locator("[data-settings-tab=collection]").click()
+            open_settings_category(page, "모니터링")
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()

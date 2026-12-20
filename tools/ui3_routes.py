@@ -1,6 +1,18 @@
 """Exercise the actual two-step paths for secondary operations views."""
 
 
+def open_settings_category(page, label):
+    """Enter through the visible Settings hub, not hidden compatibility tabs."""
+    menu = page.get_by_role("navigation", name="설정 바로가기", exact=True)
+    if not menu.is_visible():
+        back = page.get_by_role("button", name="설정으로 돌아가기", exact=True)
+        if back.is_visible():
+            back.click()
+        else:
+            page.locator("#nav [data-view=settings]").click()
+    menu.get_by_role("button", name=label, exact=True).click()
+
+
 def expand_advanced_settings(page):
     if not page.locator("#settings-tabs").is_visible():
         page.locator("#nav [data-view=settings]").click()
