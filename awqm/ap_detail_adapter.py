@@ -5,7 +5,7 @@ physical AP, controller, BSS and association epochs have been independently
 cross-checked. Presence in either single CLI table is insufficient.
 """
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hmac
 import json
 import re
@@ -21,6 +21,7 @@ class ClientBinding:
     kind: str = "unknown"
     realm_account: str | None = None
     expected_state: str = "associated"
+    ssid: str | None = field(default=None,repr=False)
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ def projection(rows, binding, secret):
             binding.received_at,down,up,bytes_verified=calibrated,ap_byte_counters=direction=="aos8_ap",
             account_kind=kind,account_key=account,
             tx_packets=row.get("tx_packets"),rx_packets=row.get("rx_packets"),tx_retries=row.get("tx_retries"),
-            tx_phy_mbps=row.get("tx_rate"),rx_phy_mbps=row.get("rx_rate")))
+            tx_phy_mbps=row.get("tx_rate"),rx_phy_mbps=row.get("rx_rate"),ssid=match.ssid))
     return tuple(out),valid
 
 

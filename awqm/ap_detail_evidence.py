@@ -45,6 +45,9 @@ class Sample:
     rx_phy_mbps: float | None = None
     sequence: int | None = None  # Ordered full-snapshot receipt within one designation.
     ap_byte_counters: bool = False  # AOS 8 AP perspective, without field calibration.
+    # Private in-memory association label, only exposed by the explicit
+    # Desktop usage projection; never added to repr/logs or legacy payloads.
+    ssid: str | None = field(default=None,repr=False)
 
     @property
     def direction_basis(self):
@@ -121,7 +124,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
             a, b = next(iter(variants0)), next(iter(variants1))
             if not (scope(a) or scope(b)):
                 continue
-            if ((a.ap, a.radio, a.bss, a.session, a.source) != (b.ap,b.radio,b.bss,b.session,b.source)
+            if ((a.ap, a.radio, a.bss, a.session, a.source,a.ssid) != (b.ap,b.radio,b.bss,b.session,b.source,b.ssid)
                     or not all((a.device,a.radio,a.bss,a.session,a.source))):
                 issues["context_changed"] += 1
                 continue

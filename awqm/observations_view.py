@@ -1880,7 +1880,7 @@ def ap_weekday_clients(view, ap_token, *, controller="", maintenance="", lookup=
 
 
 def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller="",
-              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None):
+              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None, summary_only=False):
     """Detailed read model for one verified physical AP (inventory, radios/RF, SSID/BSSID, clients, history)."""
     validate_filters(controller, "")
     effective_cache = desktop_cache if source == "desktop" else None
@@ -1905,6 +1905,10 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         area_neighbors = _area_neighbors(view, target, records, maintenance_ids(maintenance)
                                         ) if area_reference and available and not meta.get("paused") else []
         physical = target["physical_id"]
+        if summary_only:
+            from .ap_client_usage import ap_summary
+            return ap_summary(target, meta, source=source, available=available,
+                              cache=effective_cache, now=now)
         identity = interests.ap_fingerprint(physical) if (interests is not None and hasattr(interests, "ap_fingerprint")) else physical
         interest_group_id = view.token("physical-ap\x00" + identity)
         # Look up attested live client detail rows scoped to this exact AP's (controller, ap_name) pairs.

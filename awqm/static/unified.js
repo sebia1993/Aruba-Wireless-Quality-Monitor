@@ -485,6 +485,7 @@ window.AwqmUnified = (() => {
       data.fields = fields;
     }
     const send=()=>fetch("/api/desktop/analysis", {method:"POST", cache:"no-store", signal:options.signal,
+      keepalive: options.keepalive===true,
       headers:{"Content-Type":"application/json","X-AWQM-Settings":credential}, body:JSON.stringify(data)}).then(inspectDesktopResponse);
     return options.method==="POST"?trackDesktopWrite(path.split("?")[0],send):send();
   }
