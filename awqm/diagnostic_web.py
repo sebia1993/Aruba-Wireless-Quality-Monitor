@@ -578,7 +578,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                     scope_owners={target.id: target.ip for target in service_targets or ()}))
                             return result
                         if expected and s.role in ("operator", "admin"):
-                            result.update(ap_stability_api.overview(active_view, filters, admin=s.role=="admin"))
+                            result.update(ap_stability_api.overview(active_view, filters, admin=s.role=="admin",
+                                controllers=tuple(t.id for t in service_targets or ()), writable=True))
                         if service_config is not None and s.role in ("operator", "admin"):
                             result.update(hang_web.overview(active_view, service_config.root, service_config.hang_detection))
                         return result

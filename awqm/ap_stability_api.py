@@ -338,6 +338,64 @@ def _export(rows, window, at, fmt):
     return "\n".join(lines) + "\n"
 
 
+
+def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None):
+    scopes = {item["scope"]: item for item in settings["scopes"]
+              if access.slots is None or access.slots.intersection(item["controllers"])}
+    base = dict(coverage="unconfigured", counts=None, attention_total=0,
+                rows=[], last_valid=None, scope_count=len(scopes))
+    if problem or not settings["enabled"] or not scopes:
+        return {**base, "coverage": "unavailable" if problem else
+                "disabled" if not settings["enabled"] else "unconfigured"}
+    allowed = [(row, task) for row, task, _ in rows
+               if row.get("scope") in scopes and access.allows(row["controller"], row["at"])
+               and not row.get("excluded") and row.get("exclusion") not in PLANNED]
+    if not allowed:
+        state = "unavailable" if any(tx.get("peers", name, {}).get("state") not in (None, "success")
+                                     for name in scopes) else "pending"
+        return {**base, "coverage": state}
+    seen = set()
+    counts = dict.fromkeys(("disconnected", "checking", "unavailable", "connected"), 0)
+    rank = {key: i for i, key in enumerate(counts)}
+    attention = []
+    last_valid = None
+    for row, task in allowed:
+        if row["uid"] in seen:
+            continue
+        seen.add(row["uid"])
+        edge = row.get("active_edge") or {}
+        state = {"DOWN": "disconnected", "UNKNOWN": "unavailable", "UP": "connected"}[row["state"]]
+        if row.get("unclassified"):
+            state = "unavailable"
+        elif state == "connected" and edge and not edge.get("closed"):
+            state = "unavailable" if edge.get("expired") or now > edge.get("expires", -1) else "checking"
+        counts[state] += 1
+        valid_at = row.get("last_valid")
+        if type(valid_at) is int and access.allows(row["controller"], valid_at):
+            last_valid = max(last_valid or valid_at, valid_at)
+        else:
+            valid_at = None
+        repeat = "repeat" in _groups(row, task)
+        if state == "connected" and not repeat:
+            continue
+        ref = _ref(row["uid"])
+        down_since = row.get("first_down")
+        started = row.get("started_at")
+        if (state != "disconnected" or type(down_since) is not int or type(started) is not int
+                or not 0 < started <= down_since or not access.allows(row["controller"], down_since)
+                or down_since != (raw_starts or {}).get(row["uid"])):
+            down_since = None
+        attention.append(dict(ref=ref, name=(row.get("name") if admin else None) or "AP-" + ref[:8],
+                              state=state, controller=row["controller"], scope=_scope(row["scope"], admin),
+                              last_valid=valid_at, down_since=down_since,
+                              occurrences=row.get("metrics", {}).get("24h", {}).get("occurrences") if repeat else None,
+                              reason="ACTIVE_CONFIRMATION_EXPIRED" if edge.get("expired") else row.get("reason")))
+    missing_scopes = set(scopes) - {row["scope"] for row, _ in allowed}
+    bad_peers = any(tx.get("peers", name, {}).get("state") != "success" for name in scopes)
+    attention.sort(key=lambda r: (rank[r["state"]], r["scope"], r["name"], r["ref"]))
+    return dict(base, coverage="partial" if missing_scopes or bad_peers or counts["unavailable"] else "observed",
+                counts=counts, attention_total=len(attention), rows=attention[:25], last_valid=last_valid)
+
 def _listing(tx, params, settings, admin, token, now, access):
     selected = params.get("filter", "all")
     if selected not in (*FILTERS, "all"):
@@ -345,6 +403,7 @@ def _listing(tx, params, settings, admin, token, now, access):
     version = settings["version"]
     rows = tx.rows("watermarks", scope=params.get("scope") or None,
                    controller=params.get("controller") or None, until=now)
+    raw_starts = ({r["uid"]: r.get("first_down") for r in rows} if params.get("view") == "overview" else None)
     rows = [access.current(_current(r, now, settings)) for r in rows if r.get("controller")
             and (access.slots is None or r["controller"] in access.slots)]
     counts = dict.fromkeys(FILTERS, 0)
@@ -368,6 +427,7 @@ def _listing(tx, params, settings, admin, token, now, access):
         raise RuntimeError("snapshot changed")
     result = dict(counts=counts, top=top, snapshot=snapshot, at=at, total=len(selected_rows))
     if params.get("view") == "overview":
+        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts)
         alerts = tx.rows(
             "notifications",
             until=now,
@@ -393,8 +453,29 @@ def _listing(tx, params, settings, admin, token, now, access):
     return {**result, "rows": projected, "page": page, "size": size}
 
 
+def _quick_controls(settings, *, problem, admin, controllers, writable, tray_consent):
+    registered = set(controllers or ())
+    scopes = settings["scopes"]
+    # Uptime interpretation is a separate policy; it is not approval to
+    # read a registered WLC, nor a prerequisite to observing basic Up/Down.
+    approved = bool(scopes) and all(scope["controllers"] and set(scope["controllers"]) <= registered
+                                    for scope in scopes)
+    authority = ("administrator_required" if not admin else "storage_unavailable" if problem else
+                 "writer_required" if not writable else None)
+    watch_reason = authority or (None if approved else "scope_required")
+    popup = None
+    if tray_consent is not None:
+        reason = watch_reason or ("monitor_disabled" if not settings["enabled"] else
+                                  "silent_observation" if settings["shadow"] else
+                                  "windows_disabled" if not tray_consent else None)
+        popup = {"on": settings["tray"], "blocked": authority if settings["tray"] else reason,
+                 "reason": reason}
+    return {"watch": {"on": settings["enabled"], "blocked": authority if settings["enabled"] else watch_reason,
+                      "reason": watch_reason}, "popup": popup}
+
+
 def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None,
-          history_windows=None):
+          history_windows=None, quick_context=None):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
@@ -455,8 +536,11 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
             detail = _detail(tx, params, settings["version"], now, admin, token, rf_pairs, access)
             return {**base, **detail}
         elif view in ("list", "overview"):
-            if view == "overview" and not settings["enabled"]:
-                return base
+            if view == "overview" and quick_context is not None:
+                base["quick"] = _quick_controls(settings, problem=stability.problem, admin=admin, **quick_context)
+            if view == "overview" and (not settings["enabled"] or stability.problem):
+                return {**base, "connection": _connection_overview(
+                    tx, settings, (), access, admin=admin, now=now, problem=stability.problem)}
             return {**base, **_listing(tx, params, settings, admin, token, now, access)}
         else:
             raise ValueError("invalid view")
@@ -465,7 +549,7 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
     return base
 
 
-def overview(view, filters, *, admin):
+def overview(view, filters, *, admin, controllers=(), writable=False, tray_consent=None):
     """A feature storage fault never makes the RF dashboard unavailable."""
     try:
         info = query(
@@ -475,8 +559,9 @@ def overview(view, filters, *, admin):
             now=int(view.clock()),
             allowed_slots=getattr(getattr(view, "observation_scope", None), "slots", None),
             history_windows=getattr(view, "history_windows", None),
+            quick_context=dict(controllers=controllers, writable=writable, tray_consent=tray_consent),
         )
-        if info["enabled"] or info["problem"]:
+        if info["enabled"] or info["problem"] or "connection" in info:
             return {"ap_availability": info}
     except (OSError, sqlite3.Error, ValueError, RuntimeError, AttributeError):
         return {"ap_availability": {"problem": "storage_unavailable"}}
@@ -822,6 +907,26 @@ def route(
         body = json.loads(payload)
         if not writable:
             return 409, {"error": "active_writer_required"}
+        if isinstance(body, dict) and body.get("action") == "quick_settings":
+            if not admin:
+                raise PermissionError("admin required")
+            changes = body.get("changes")
+            if (set(body) != {"action", "changes", "version", "request_id"} or
+                    not isinstance(changes, dict) or len(changes) != 1):
+                raise ValueError("invalid quick settings")
+            field, value = next(iter(changes.items()))
+            if field not in ("enabled", "tray") or type(value) is not bool:
+                raise ValueError("invalid quick setting")
+            with stability.read() as tx:
+                settings = tx.settings()
+            quick = _quick_controls(settings, problem=stability.problem, admin=admin,
+                                    controllers=controllers, writable=writable, tray_consent=tray_consent)
+            state = quick["watch" if field == "enabled" else "popup"]
+            if state is None or state["blocked"] or state["on"] is value:
+                raise RuntimeError("quick setting not ready")
+            label = "AP 연결 감시" if field == "enabled" else "장애·복구 팝업"
+            body = {**body, "action": "settings",
+                    "reason": f"{label} {'켜기' if value else '끄기'} (기존 승인 범위 유지)"}
         audit("ap_availability_request")
         return 200, mutate(stability, body, admin=admin, actor=actor, now=now, controllers=controllers)
     except PermissionError:

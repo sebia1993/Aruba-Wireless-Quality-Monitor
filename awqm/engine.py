@@ -473,7 +473,10 @@ class Engine:
                 except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError) as exc:
                     # A failed AP transaction must never stall the Radio ledger.
                     self.store.stability.problem="AP_STORAGE_OR_INPUT_UNAVAILABLE"
+                    self.stability_runtime.suspend_inventory_rechecks()
                     record_suppressed_exception("engine.ap_stability",exc)
+            else:
+                self.stability_runtime.suspend_inventory_rechecks()
             for name,s in self.snapshots.items():
                 if name in maintenance_blocked:continue
                 if s is None:continue

@@ -71,6 +71,8 @@ def _event(tx, row, kind, **detail):
     )
     event.update(kind=kind, rule=_RULE)
     event.update(detail)
+    if kind in {"STATE_DOWN", "RECOVERED"} and row.get("connection_episode"):
+        event["connection_episode"] = row["connection_episode"]
     key = _id(row["uid"], event["at"], kind, event["incident"], event.get("target", ""))
     tx.add("events", key, event)
     return key
@@ -389,6 +391,7 @@ def _apply(tx, old, sample, windows):
     if (gap or state == "UNKNOWN") and old.get("state") != "UNKNOWN":
         _event(tx, row, "GAP", previous_at=old.get("last_valid"), reason=row["reason"] or "LATE")
     if state == "UNKNOWN":
+        row.pop("active_edge", None)
         if old.get("state") in {"UP", "DOWN"}:
             row["last_sample"] = _select(
                 old,
@@ -427,6 +430,12 @@ def _apply(tx, old, sample, windows):
             changed = True
         if state == "DOWN":
             if prev != "DOWN":
+                edge = old.get("active_edge") or {}
+                row.pop("connection_episode", None)
+                if (prev == "UP" and not edge.get("closed", True) and not edge.get("expired")
+                        and edge.get("binding") == [row["controller"], row["generation"], row["epoch"]]
+                        and edge["at"] <= at <= edge["expires"]):
+                    row["connection_episode"] = edge["incident"]
                 row.update(
                     first_down=at,
                     first_up=None,

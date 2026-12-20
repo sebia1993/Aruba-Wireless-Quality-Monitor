@@ -321,8 +321,9 @@ function scopeRequestPath(path){
     if(boardFilters.controller)params.set("scope_controller",boardFilters.controller);
     return route+"?"+params;
   }
-  if(view==="incidents"&&(primaryScopeSelected()||boardFilters.controller)&&
-      ["/api/ap-focus","/api/ap-focus/detail","/api/ap-availability"].includes(base)){
+  if((primaryScopeSelected()||boardFilters.controller)&&
+      (view==="incidents"&&["/api/ap-focus","/api/ap-focus/detail","/api/ap-availability"].includes(base)||
+       view==="overview"&&base==="/api/ap-availability")){
     const params=new URLSearchParams(query);
     if(!params.get("controller"))params.delete("controller");
     return route+"?"+applyObservationScope(params);
@@ -11015,6 +11016,19 @@ function updateBoard(content) {
   if(window.scrollX!==x||window.scrollY!==y)window.scrollTo(x,y);
 }
 
+function apConnectionBoard(data,patching,stateRoot){
+  const scope=overviewData?.observation_scope;
+  const scopeKey=JSON.stringify([sessionGeneration,boardFilters,scope?.controllers,
+    scope?.service_scope,scope?.management_area,scope?.cluster_group,scope?.rf_group,data.admin]);
+  return availability.board(data,{
+    scopeKey,
+    liveRows:patching?[...stateRoot.querySelectorAll("#availability-board > .ap-connection-row")]:null,
+    retain:dom.retainedSlot,
+    quick:view==="overview"&&!primaryScopeSelected()&&!boardFilters.controller,
+    onChanged:()=>view==="overview"?refresh(true):undefined,
+  });
+}
+
 function renderBoard(c,patching=false,stateRoot=c) {
   if(kioskActive&&view==="noc")c.dataset.kioskSlide=kioskSlides[kioskSlide];
   else delete c.dataset.kioskSlide;
@@ -11050,7 +11064,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
       },
       toggleNocPause:()=>{if(kioskActive)stopKioskRotation();nocPaused=!nocPaused;nocNext=performance.now()+nocAutoIntervalMs;render();}
     });
-    if(availability&&overviewData?.ap_availability)c.prepend(availability.board(overviewData.ap_availability));
+    if(availability&&overviewData?.ap_availability)c.prepend(apConnectionBoard(overviewData.ap_availability,patching,stateRoot));
     syncNocClock();
     return;
   }
@@ -11142,7 +11156,8 @@ function renderBoard(c,patching=false,stateRoot=c) {
     }
   });
   if(availability&&overviewData.ap_availability){
-    (c.querySelector('[data-overview-region="summary"]')||c).prepend(availability.board(overviewData.ap_availability));
+    (c.querySelector('[data-overview-region="summary"]')||c).prepend(
+      apConnectionBoard(overviewData.ap_availability,patching,stateRoot));
   }
   renderServiceApMonitoring(c.querySelector('[data-overview-region="summary"]')||c, overviewData.service_ap_monitoring);
   if(view==="overview")renderClusterResourceSummary(c.querySelector('[data-overview-region="summary"]')||c, overviewData.cluster_resource_summary,overviewData.cluster_client_peak);

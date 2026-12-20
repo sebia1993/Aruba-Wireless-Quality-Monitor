@@ -10,7 +10,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
   const states={open:"미확인",ack:"확인 완료",working:"점검 중",done:"조치 완료",exception:"예외 승인",held:"보류",
     pending:"대기",running:"실행 중",complete:"완료",partial:"일부 완료",failed:"실패",unsupported:"미지원",cancelled:"취소",
     watch:"관찰",warning:"경고",urgent:"긴급",stale:"장기 오프라인",R2:"우선 점검",R1:"주의",R0:"기본"};
-  let entry=null;
+  let entry=null, connectionSelection=null, connectionScope=null, connectionFocusEpoch=0;
   const valid=node=>active()&&node.isConnected;
   const stamp=t=>t?kst(t):"미확인";
   const help=s=>el("p",s,"obs-note");
@@ -65,9 +65,160 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     if(!data.enabled)return help("감시 OFF · 저장 이력만 표시합니다. 환경 설정 → 품질 판단 설정에서 켤 수 있습니다.");
     return help("자동 상세 진단 "+(data.auto?"ON":"OFF")+(data.deep?" · 신규 명령은 현장 승인 전까지 보류":" · 상세 조회 차단")+" · "+limits);
   }
-  function board(data){
-    const box=section("board","AP 가용성");
-    if(data.problem||!data.enabled){box.append(policy(data));return box;}
+  const connectionLabels={disconnected:"끊김", checking:"확인 중", unavailable:"확인 불가", connected:"연결됨"};
+  const connectionActions={disconnected:"전원과 연결 포트 확인",checking:"자동 확인 결과 대기",
+    unavailable:"수집 상태 확인",connected:"반복 이력 확인"};
+  const connectionEvents={ACTIVE_MISSING:"활성 목록에서 처음 빠짐",ACTIVE_RETURN:"다시 감지됨",
+    STATE_DOWN:"끊김 확인",BASELINE_DOWN:"처음 관측했을 때 이미 끊김",STATE_UP:"연결 확인",
+    RECOVERED:"안정 복구",OWNER_MOVED:"담당 장비 변경",GAP:"수집 공백"};
+  const connectionReasons={ACTIVE_CONFIRMATION_EXPIRED:"자동 확인 기한이 지났습니다.",
+    STALE:"최근 수집 자료가 오래됐습니다.",PEER_MISSING:"일부 장비의 응답이 없습니다.",
+    parse_error:"수집 결과를 해석하지 못했습니다.",IDENTITY_UNRESOLVED:"장비 정보가 일치하지 않습니다.",
+    OWNER_CONFLICT:"담당 장비 정보가 충돌합니다."};
+  function connectionBoard(box,data,scopeKey,liveRows,retain){
+    const compact=data.connection;
+    if(connectionScope!==scopeKey){
+      connectionScope=scopeKey;
+      connectionSelection=null;
+      ++connectionFocusEpoch;
+    }
+    const selected=connectionSelection;
+    const rowKey=row=>JSON.stringify([scopeKey,row.ref,row.controller,row.scope]);
+    if(selected && !compact?.rows?.some(row=>rowKey(row)===selected))connectionSelection=null;
+    if(!compact){
+      box.append(help("AP 연결 상태를 확인할 수 없습니다. 수집 상태를 먼저 확인하세요."));
+      return;
+    }
+    if(!compact.counts){
+      const state={disabled:"AP 연결 감시가 꺼져 있습니다.",
+        unconfigured:"감시 범위를 아직 지정하지 않았거나 현재 범위에 권한이 없습니다.",
+        pending:"첫 상태를 확인하고 있습니다.",
+        unavailable:"AP 연결 상태를 확인할 수 없습니다. 수집 상태를 먼저 확인하세요."};
+      box.append(help(state[compact.coverage]||state.unavailable));
+      return;
+    }
+    const counts=compact.counts;
+    const headline=el("strong",counts.disconnected+"대 끊김");
+    box.append(headline,help("연결됨 "+counts.connected+"대 · 확인 중 "+counts.checking+"대 · 확인 불가 "+counts.unavailable+"대"),
+      help("최근 확인 "+stamp(compact.last_valid)+" · 감시 범위 "+compact.scope_count+"개"));
+    if(compact.coverage==="partial")box.append(help("일부 상태를 확인할 수 없습니다. 표시된 수치는 관측된 범위 기준입니다."));
+    if(!compact.rows.length && compact.coverage==="observed")box.append(help("현재 확인할 AP가 없습니다."));
+    if(compact.rows.length)box.append(el("h4","확인할 AP "+compact.attention_total+"대"));
+    const blocks=new Map();
+    for(const row of compact.rows){
+      // Only the same proven observation time and owner, never inferred cause.
+      const id=row.state==="disconnected"&&Number.isSafeInteger(row.down_since)&&row.scope&&row.controller
+        ?JSON.stringify([row.scope,row.controller,row.down_since]):rowKey(row);
+      if(!blocks.has(id))blocks.set(id,[]);
+      blocks.get(id).push(row);
+    }
+    for(const rows of blocks.values()) for(const [index,row] of rows.entries()){
+      if(index===0&&rows.length>1)box.append(el("h5","같은 시각에 확인된 끊김 "+rows.length+"대 · "+
+        row.controller+" · "+stamp(row.down_since)+" (원인은 각각 확인)"));
+      const key=rowKey(row);
+      const signature=JSON.stringify([data.snapshot,row]);
+      const previous=liveRows?.find(node=>node.awqmRowKey===key&&node.awqmConnectionSignature===signature);
+      if(previous){
+        box.append(retain(previous));
+        continue;
+      }
+      const line=el("details",null,"ap-connection-row"), summary=el("summary");
+      line.awqmRowKey=key;
+      line.awqmConnectionSignature=signature;
+      line.awqmLiveHost=true;
+      summary.dataset.focusKey="ap-connection-"+connectionFocusEpoch+":"+row.ref+":"+row.controller;
+      summary.append(el("strong",connectionLabels[row.state]||connectionLabels.unavailable),
+        document.createTextNode(" · "+row.name+" · "+(row.controller||"담당 장비 미확인")+" · "+
+          (Number.isSafeInteger(row.down_since)?stamp(row.down_since)+" 확인 · ":"")+
+          (Number.isInteger(row.occurrences)&&row.state==="connected"?"24시간 내 "+row.occurrences+"회 · ":"")+
+          (connectionActions[row.state]||connectionActions.unavailable)));
+      const pane=el("div");
+      line.append(summary,pane);
+      line.ontoggle=async()=>{
+        if(!valid(line))return;
+        if(!line.open){
+          if(connectionSelection===key)connectionSelection=null;
+          return;
+        }
+        connectionSelection=key;
+        if(pane.dataset.loaded)return;
+        pane.dataset.loaded="pending";
+        pane.replaceChildren(help("연결 이력 확인 중"));
+        try {
+          const d=await query({view:"detail",ref:row.ref,expected_controller:row.controller,window:"24h"});
+          if(!valid(line))return;
+          const events=(d.timeline||[]).filter(e=>connectionEvents[e.kind]);
+          pane.replaceChildren(help("최근 유효 확인 "+stamp(row.last_valid)),
+            help(connectionReasons[row.reason]||connectionActions[row.state]||connectionActions.unavailable));
+          if(d.history_basis==="membership_unconfirmed")pane.append(help("당시 담당 장비를 확인하지 못해 이력을 표시하지 않습니다."));
+          else if(events.length)pane.append(table(["확인 시각","연결 이력"],
+            events.slice(0,12).map(event=>[stamp(event.at),connectionEvents[event.kind]])));
+          else pane.append(help("최근 24시간 안에 확인된 연결 이력이 없습니다."));
+          pane.append(button("장애 관리에서 자세히 보기",()=>{entry={ref:row.ref,snapshot:data.snapshot};show();}));
+          pane.dataset.loaded="complete";
+        }catch(e){
+          if(valid(line)){delete pane.dataset.loaded;pane.replaceChildren(help(error(e)));}
+        }
+      };
+      if(connectionSelection===key)line.open=true;
+      box.append(line);
+    }
+  }
+  const quickReasons={
+    administrator_required:"관리자만 변경할 수 있습니다.",
+    storage_unavailable:"설정 자료를 확인할 수 없습니다.",
+    scope_required:"승인한 WLC 범위가 없습니다. 환경 설정의 품질 판단 설정에서 확인하세요.",
+    writer_required:"기존 점검 시작 버튼으로 수집을 시작한 뒤 설정을 바꿀 수 있습니다.",
+    monitor_disabled:"AP 연결 감시를 먼저 켜세요.",
+    silent_observation:"무알림 관찰 중입니다. 품질 판단 설정에서 정책을 확인하세요.",
+    windows_disabled:"환경 설정에서 데스크톱 전체 알림을 먼저 켜세요."
+  };
+  let quickSaving=false;
+  function quickControls(data,onChanged){
+    const box=el("div",null,"availability-tools");
+    box.id="ap-connection-controls";
+    const status=help("");
+    status.id="ap-connection-control-status";
+    status.setAttribute("role","status");
+    const make=(field,label,state)=>{
+      const control=button(label,async event=>{
+        const target=event.currentTarget;
+        if(!valid(target)||quickSaving||state.blocked)return;
+        const output=target.closest("#ap-connection-controls")?.querySelector("#ap-connection-control-status");
+        quickSaving=true;
+        target.setAttribute("aria-busy","true");
+        if(output)output.textContent="설정을 반영하고 있습니다.";
+        try{
+          await submit({action:"quick_settings",version:data.version,
+            request_id:crypto.randomUUID(),changes:{[field]:!state.on}});
+          if(valid(target)&&onChanged)await onChanged();
+        }catch(e){if(output?.isConnected)output.textContent=error(e);}
+        finally{
+          quickSaving=false;
+          if(target.isConnected)target.removeAttribute("aria-busy");
+        }
+      },"ap-quick-"+field);
+      control.setAttribute("aria-label",label);
+      control.setAttribute("aria-pressed",String(state.on));
+      control.setAttribute("aria-describedby",status.id);
+      control.disabled=!!state.blocked;
+      control.append(el("span",state.on?" · 켜짐":" · 꺼짐"));
+      box.append(control);
+    };
+    make("enabled","AP 연결 감시",data.quick.watch);
+    if(data.quick.popup)make("tray","장애·복구 팝업 받기",data.quick.popup);
+    const reasons=[data.quick.watch.reason,data.quick.popup?.reason].filter(Boolean);
+    status.textContent=[...new Set(reasons)].map(key=>quickReasons[key]).filter(Boolean).join(" ");
+    box.append(status);
+    return box;
+  }
+  function board(data,{scopeKey="",liveRows,retain,quick=false,onChanged}={}){
+    const box=section("board","AP 연결 상태");
+    connectionBoard(box,data,scopeKey,liveRows,retain);
+    if(quick&&data.quick&&!data.problem)box.append(quickControls(data,onChanged));
+    if(data.problem||!data.enabled||!data.counts)return box;
+    const legacy=el("details");
+    legacy.append(el("summary","기존 가용성 조회"));
     const cards=el("div",null,"availability-kpi");
     for(const key of ["DOWN","repeat","queue","UNKNOWN","common"]){
       const b=button(filters[key],()=>{entry={filter:key,snapshot:data.snapshot};show();},"availability-"+key);
@@ -75,15 +226,16 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       b.append(el("strong",data.counts[key]+"대"));
       cards.append(b);
     }
-    box.append(cards);
+    legacy.append(cards);
     const top=el("details");
     top.append(el("summary","클러스터별 상위 5대 · "+stamp(data.at)+" KST"));
     for(const [scope,items] of Object.entries(data.top)){
       top.append(tools(el("strong",scope),...items.map(r=>button(r.name+" · "+r.state+" · "+r.risk,
         ()=>{entry={ref:r.ref,snapshot:data.snapshot};show();}))));
     }
-    box.append(top);
-    if(data.alert)box.append(help("최근 알림 · "+stamp(data.alert.at)+" · "+(data.alert.text||data.alert.state)));
+    legacy.append(top);
+    if(data.alert)legacy.append(help("최근 알림 · "+stamp(data.alert.at)+" · "+(data.alert.text||data.alert.state)));
+    box.append(legacy);
     return box;
   }
   function jobTable(items){

@@ -59,6 +59,49 @@ class AvailabilityTests(unittest.TestCase):
                 dict(at=NOW, uid=UID, incident="incident", kind="RECOVERY", raw="private"),
             )
 
+    def test_overview_quick_controls_bind_registered_scope_and_existing_authority(self):
+        scope = dict(site="fixture", scope="east", controllers=["ctrl"], skew=30, uptime_verified=False)
+        self.s.configure({"enabled": False, "scopes": [scope]}, version=1,
+                         actor="admin", now=NOW, reason="test")
+        def states(admin=True, writable=True, registered=("ctrl",), tray_consent=True):
+            return api.query(self.s, {"view": "overview"}, admin=admin, now=NOW,
+                quick_context=dict(controllers=registered, writable=writable,
+                                   tray_consent=tray_consent))["quick"]
+        def toggle(field, value, version, *, admin=True, registered=("ctrl",), tray_consent=True):
+            return api.route(self.s, urlsplit(api.ROUTE),
+                json.dumps(dict(action="quick_settings", changes={field:value}, version=version,
+                                request_id=("watch" if field=="enabled" else "popup") + str(version) + "x"*20)),
+                admin=admin, actor="fixture", now=NOW, audit=lambda event:None,
+                controllers=registered, tray_consent=tray_consent)
+        self.assertEqual(states()["watch"], {"on":False, "blocked":None, "reason":None})
+        self.assertEqual(states()["popup"]["blocked"], "monitor_disabled")
+        self.assertNotIn("fixture", json.dumps(states()))
+        self.assertEqual(states(admin=False)["watch"]["blocked"], "administrator_required")
+        self.assertEqual(states(writable=False)["watch"]["blocked"], "writer_required")
+        self.assertEqual(states(registered=("someone_else",))["watch"]["blocked"], "scope_required")
+        self.assertIsNone(states(tray_consent=None)["popup"])
+        self.assertEqual(toggle("auto", True, 2)[0],400)
+        self.assertEqual(toggle("enabled", True, 2, admin=False)[0],403)
+        self.assertEqual(toggle("enabled", True, 2, registered=())[0],409)
+        self.assertEqual(toggle("enabled", True, 2)[0],200)
+        self.assertEqual(states()["popup"]["blocked"], "silent_observation")
+        self.assertEqual(toggle("tray", True, 3)[0],409)
+        self.s.configure({"shadow":False}, version=3, actor="admin", now=NOW, reason="test")
+        self.assertEqual(states(tray_consent=False)["popup"]["blocked"], "windows_disabled")
+        self.assertEqual(toggle("tray",True,4,tray_consent=False)[0],409)
+        self.assertEqual(toggle("tray",True,4,tray_consent=None)[0],409)
+        self.assertEqual(toggle("tray",True,4)[0],200)
+        self.assertTrue(states()["popup"]["on"])
+        blocked_with_consent_saved = states(tray_consent=False)["popup"]
+        self.assertEqual(blocked_with_consent_saved,
+                         {"on":True, "blocked":None, "reason":"windows_disabled"})
+        incomplete = dict(scope, scope="west", controllers=["missing"])
+        self.s.configure({"scopes":[scope,incomplete]}, version=5, actor="admin", now=NOW, reason="test")
+        self.assertEqual(states()["watch"]["reason"], "scope_required")
+        self.assertIsNone(states()["watch"]["blocked"])
+        self.assertEqual(toggle("enabled",False,6)[0],200)
+        self.assertEqual(toggle("enabled",True,7)[0],409)
+
     def read(self, admin=True, **params):
         return api.query(self.s, params, admin=admin, now=NOW)
 
@@ -85,6 +128,67 @@ class AvailabilityTests(unittest.TestCase):
         self.assertNotIn("outside-group",json.dumps(scoped))
         with self.assertRaises(ValueError):
             api.query(self.s,{"view":"detail","ref":api._ref(UID)},admin=True,now=NOW,allowed_slots={"ctrl"})
+
+    def test_connection_overview_counts_each_ap_once_and_does_not_expose_raw_ids(self):
+        scope = dict(site="site", scope="east", controllers=["ctrl"], skew=30,
+                     uptime_verified=False)
+        self.s.configure({"scopes":[scope]}, version=1, actor="admin", now=NOW, reason="test")
+        with self.s.write() as tx:
+            for row in tx.rows("watermarks"):
+                tx.db.execute("DELETE FROM ap_stability_watermarks WHERE key=?", (row["uid"],))
+            for i in range(2000):
+                uid = f"site:02:00:00:00:{i // 256:02x}:{i % 256:02x}"
+                state = "DOWN" if i == 0 else "UNKNOWN" if i == 2 else "UP"
+                row = dict(uid=uid, at=NOW, deadline=NOW+660, scope="east", controller="ctrl",
+                           name=f"sample-ap-{i}", state=state, reason="STALE" if i==2 else "",
+                           severity="normal", risk="R2" if i==3 else "R0", last_valid=NOW-20,
+                           metrics={"24h":{"occurrences":3 if i==3 else 0}})
+                if i == 1:
+                    row["active_edge"] = dict(at=NOW-10, last=NOW-10, expires=NOW+120,
+                                              closed=False, incident="private-episode")
+                tx.put("watermarks", uid, row)
+            tx.put("peers", "east", dict(at=NOW, state="success", scope="east"))
+        summary = self.read(admin=False, view="overview")["connection"]
+        self.assertEqual(summary["counts"], dict(disconnected=1, checking=1, unavailable=1, connected=1997))
+        self.assertEqual(summary["attention_total"], 4)
+        self.assertEqual({r["state"] for r in summary["rows"]},
+                         {"disconnected","checking","unavailable","connected"})
+        self.assertEqual(4, len({r["ref"] for r in summary["rows"]}))
+        serialized = json.dumps(summary)
+        self.assertNotIn("private-episode", serialized)
+        self.assertNotIn("sample-ap-", serialized)
+
+    def test_connection_onset_is_available_only_in_its_verified_owner_window(self):
+        scope = dict(site="site", scope="east", controllers=["ctrl"], skew=30,
+                     uptime_verified=False)
+        self.s.configure({"scopes": [scope]}, version=1, actor="admin", now=NOW, reason="test")
+        with self.s.write() as tx:
+            for row in tx.rows("watermarks"):
+                tx.put("watermarks", row["uid"], dict(row, common=""))
+            for uid, onset, started in ((UID + "1", NOW-90, NOW-120),
+                                       (UID + "2", NOW-90, NOW-80)):
+                row = tx.get("watermarks", uid)
+                tx.put("watermarks", uid, dict(row, first_down=onset, started_at=started, last_valid=NOW, last_down=NOW, common=""))
+        def read(windows=None):
+            info = api.query(self.s, {"view": "overview"}, admin=False, now=NOW,
+                             allowed_slots={"ctrl"}, history_windows=windows)["connection"]
+            return {row["ref"]: row["down_since"] for row in info["rows"]}
+        starts = read()
+        self.assertEqual(starts[api._ref(UID + "1")], NOW-90)
+        self.assertIsNone(starts[api._ref(UID + "2")])
+        self.assertIsNone(starts[api._ref(UID)])
+        self.assertIsNone(read((("ctrl", NOW-60, NOW+1),))[api._ref(UID + "1")])
+
+    def test_connection_overview_distinguishes_unconfigured_and_empty_observations(self):
+        result = self.read(view="overview")["connection"]
+        self.assertEqual(result["coverage"], "unconfigured")
+        self.assertIsNone(result["counts"])
+        self.s.configure({"scopes":[dict(site="site", scope="different", controllers=["missing"],
+                                        skew=30, uptime_verified=False)]},
+                         version=1, actor="admin", now=NOW, reason="test")
+        result = self.read(view="overview", controller="missing")["connection"]
+        self.assertEqual(result["coverage"], "pending")
+        self.assertIsNone(result["counts"])
 
     def moved(self):
         # Same AP and still-open case, but the current owner changed in the same cluster.

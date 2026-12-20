@@ -49,6 +49,45 @@ class SchedulerTests(unittest.TestCase):
         self.assertIsNone(scheduler.next(630))
         self.assertEqual(scheduler.next(631), cpu)
 
+    def test_inventory_advance_reuses_single_periodic_slot(self):
+        inv = Poll("show ap database long", 600, 60, 5)
+        cpu = Poll("show cpuload", 30, 10, 0)
+        s = Scheduler(polls=(inv, cpu), mode="standard")
+        s.due.update({inv.name: 600, cpu.name: 180})
+        s.protection.cpu(30, 160)
+        self.assertEqual("accepted", s.request_inventory_advance(170, 0, deadline=210))
+        self.assertEqual("coalesced", s.request_inventory_advance(172, 0, deadline=212))
+        self.assertEqual(600, s.due[inv.name])
+        self.assertEqual(cpu, s.next(180))
+        s.protection.cpu(25, 181); s.finish(181)
+        self.assertEqual(inv, s.next(181)); s.finish(185)
+        self.assertEqual(781, s.due[inv.name])
+        self.assertIsNone(s.inventory_advance)
+        s.protection.cpu(25, 345)
+        self.assertEqual("cooldown", s.request_inventory_advance(350, 185, deadline=365))
+        self.assertEqual(781, s.due[inv.name])
+
+    def test_inventory_advance_revokes_before_dispatch_without_moving_schedule(self):
+        inv = Poll("show ap database long", 600, 60, 5)
+        for pause in (False, True):
+            s = Scheduler(polls=(inv,), mode="standard")
+            s.due[inv.name] = 600
+            self.assertEqual("protected", s.request_inventory_advance(180, 0, deadline=210))
+            s.protection.cpu(24, 175)
+            self.assertEqual("accepted", s.request_inventory_advance(180, 0, deadline=210))
+            if pause:
+                s.paused = True
+            else:
+                s.protection.cpu(72, 181)
+            self.assertIsNone(s.next(182))
+            self.assertIsNone(s.inventory_advance)
+            self.assertEqual(600, s.due[inv.name])
+        s = Scheduler(polls=(inv,), mode="standard")
+        s.due[inv.name] = 205
+        s.protection.cpu(35, 180)
+        self.assertEqual("scheduled_soon", s.request_inventory_advance(180, 0, deadline=210))
+        self.assertIsNone(s.inventory_advance)
+
     def test_cpu_protection(self):
         p=Protection();d=Poll("detail",60,30,4,True)
         p.cpu(20,0);self.assertTrue(p.allowed(d,0))

@@ -2,7 +2,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import paramiko
 
@@ -381,6 +381,56 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertIn(("활성 연결 수", "미측정"), state["tables"]["장비"][1])
         cols, rows = state["tables"]["SSID / BSSID"]
         self.assertEqual(dict(zip(cols, rows[0]))["활성 연결 수"], "미측정")
+
+    def test_existing_desktop_round_rechecks_only_when_its_current_cpu_allows(self):
+        cpu, inv = "show cpuload", "show ap database long"
+        for protected in (False, True):
+            with self.subTest(protected=protected):
+                session=Session()
+                monitor=self.monitor(lambda device, password, *, stopped: session, interval=.09)
+                admitted=[]
+                completed=threading.Event()
+                diagnostics=Mock()
+                diagnostics.status.return_value={"storage_error":False}
+                diagnostics.accept.return_value=(False,None)
+
+                def take(slot, borrowed, now, due, last, period):
+                    if admitted:
+                        return False
+                    self.assertEqual(slot,"WLC-1")
+                    self.assertIs(borrowed,session)
+                    self.assertLess(last,now)
+                    self.assertLess(now,due)
+                    admitted.append(len(session.calls))
+                    if protected:
+                        session.responses[cpu]="user 60%, system 10%, idle 30%"
+                    return True
+
+                def receive(slot, borrowed, readings, at, attempted, *args, **kwargs):
+                    if admitted:
+                        completed.set()
+                    return False,None
+
+                diagnostics.take_desktop_inventory_advance.side_effect=take
+                diagnostics.accept.side_effect=receive
+                monitor.diagnostics=diagnostics
+                try:
+                    self.assertEqual(monitor.start(profile(),"fixture").result(3),"success")
+                    self.assertTrue(completed.wait(3))
+                    monitor.stop("WLC-1")
+                    until(lambda: not monitor.state("WLC-1")["running"])
+                    boundary=admitted[0]
+                    self.assertIn(inv,session.calls[:boundary])
+                    self.assertEqual(session.calls[boundary],cpu)
+                    # Only inspect that same regular round, not later CPU polls.
+                    rest=session.calls[boundary:]
+                    rest=rest[:rest.index(cpu,1)] if cpu in rest[1:] else rest
+                    self.assertEqual(rest.count(inv),0 if protected else 1)
+                    self.assertTrue(all(cmd in session.responses for cmd in rest))
+                    diagnostics.record_desktop_inventory_advance.assert_called_once_with(
+                        "WLC-1",session,started=not protected)
+                finally:
+                    monitor.close()
 
     def test_unknown_or_high_cpu_performs_only_the_cpu_command(self):
         for raw, value in (("user 60%, system 10%, idle 30%", "70"),

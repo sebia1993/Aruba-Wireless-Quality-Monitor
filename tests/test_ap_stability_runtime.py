@@ -83,6 +83,257 @@ class RuntimeTests(unittest.TestCase):
         with self.store.stability.read() as tx:
             return tx.get("watermarks", UID)
 
+    def active_only(self, t, *, visible=False, unparsable=False, desktop=True):
+        self.now = T + t
+        for name in "ab":
+            worker = self.workers[name]
+            rows = ([dict(name="ap0", ip="192.0.0.1", roles=["A"], radios=[{}])]
+                    if visible and name == "a" else [])
+            worker._record(ACTIVE, "parse_error" if unparsable and name == "b" else "success",
+                           rows, observed_at=self.now, run_id=f"active-{name}-{t}")
+            worker.sync_desktop_observation(
+                schedule={ACTIVE: dict(interval=120, next_due_at=self.now + 120),
+                          DB: dict(interval=600, next_due_at=T + 600),
+                          RADIO: dict(interval=60, next_due_at=T + 60)}
+            )
+            if not desktop:
+                worker.desktop_schedule.clear()
+        self.runtime.tick(self.workers, self.now)
+
+    def test_short_active_loss_persists_one_non_down_history_across_runtime_restart(self):
+        self.enable(self.store)
+        self.assertEqual(self.tick(0)["state"], "UP")
+        self.active_only(120)
+        self.runtime = StabilityRuntime(self.store)
+        self.active_only(240)
+        self.active_only(360, visible=True)
+        self.runtime.tick(self.workers, self.now)
+        with self.store.stability.read() as tx:
+            losses = tx.rows("events", uid=UID, kind="ACTIVE_MISSING")
+            returns = tx.rows("events", uid=UID, kind="ACTIVE_RETURN")
+            self.assertEqual([r["at"] for r in losses], [T + 120])
+            self.assertEqual([r["at"] for r in returns], [T + 360])
+            self.assertEqual(returns[0]["incident"], losses[0]["incident"])
+            self.assertTrue(losses[0]["incident"])
+            self.assertFalse(tx.rows("events", uid=UID, kind="STATE_DOWN"))
+            self.assertFalse(tx.rows("notifications"))
+
+    def test_separate_active_losses_each_open_their_own_history(self):
+        self.enable(self.store)
+        self.tick(0)
+        for t, visible in ((120, False), (240, True), (360, False), (480, True)):
+            self.active_only(t, visible=visible)
+        with self.store.stability.read() as tx:
+            losses = tx.rows("events", uid=UID, kind="ACTIVE_MISSING")
+            returns = tx.rows("events", uid=UID, kind="ACTIVE_RETURN")
+            self.assertEqual([r["at"] for r in losses], [T + 120, T + 360])
+            self.assertEqual([r["at"] for r in returns], [T + 240, T + 480])
+            self.assertEqual([r["incident"] for r in losses], [r["incident"] for r in returns])
+            self.assertEqual(len({r["incident"] for r in losses}), 2)
+
+    def test_active_loss_without_complete_peer_does_not_start_a_suspicion(self):
+        self.enable(self.store)
+        self.tick(0)
+        self.active_only(120, unparsable=True)
+        with self.store.stability.read() as tx:
+            self.assertFalse(tx.rows("events", uid=UID, kind="ACTIVE_MISSING"))
+            self.assertFalse(tx.rows("events", uid=UID, kind="STATE_DOWN"))
+            self.assertEqual(tx.get("watermarks", UID)["state"], "UNKNOWN")
+
+    def test_active_identity_collision_is_not_an_absence(self):
+        self.enable(self.store)
+        self.tick(0)
+        # A different name at the same address is ambiguous, not absence.
+        self.now = T + 120
+        for name in "ab":
+            w = self.workers[name]
+            w._record(ACTIVE, "success",
+                      [dict(name="alias", ip="192.0.0.1", roles=["A"], radios=[{}])] if name == "a" else [],
+                      observed_at=self.now, run_id=f"complete-{name}")
+        self.runtime.tick(self.workers, self.now)
+        with self.store.stability.read() as tx:
+            self.assertFalse(tx.rows("events", uid=UID, kind="ACTIVE_MISSING"))
+
+    def test_expired_active_loss_cannot_be_reopened_until_the_ap_is_seen(self):
+        self.enable(self.store)
+        self.tick(0)
+        self.active_only(120)
+        self.active_only(360)
+        self.active_only(480)
+        with self.store.stability.read() as tx:
+            self.assertEqual([r["at"] for r in tx.rows("events", uid=UID, kind="ACTIVE_MISSING")],
+                             [T + 120])
+            self.assertFalse(tx.rows("events", uid=UID, kind="ACTIVE_RETURN"))
+            self.assertTrue(tx.get("watermarks", UID)["active_edge"]["expired"])
+        self.active_only(540, visible=True)
+        self.active_only(590)
+        with self.store.stability.read() as tx:
+            self.assertEqual([r["at"] for r in tx.rows("events", uid=UID, kind="ACTIVE_MISSING")],
+                             [T + 120, T + 590])
+            self.assertFalse(tx.rows("events", uid=UID, kind="ACTIVE_RETURN"))
+
+    def test_confirmed_short_loss_and_return_share_one_connection_episode(self):
+        self.enable(self.store)
+        self.tick(0)
+        self.active_only(120)
+        self.tick(180, state="DOWN")
+        self.active_only(240)
+        self.active_only(360, visible=True)
+        for t in (600, 1200, 1800):
+            self.tick(t)
+        with self.store.stability.read() as tx:
+            records = {k: tx.rows("events", uid=UID, kind=k)
+                       for k in ("ACTIVE_MISSING","STATE_DOWN","ACTIVE_RETURN","RECOVERED")}
+            self.assertTrue(all(len(v) == 1 for v in records.values()), records.keys())
+            episode = records["ACTIVE_MISSING"][0]["incident"]
+            self.assertEqual(records["ACTIVE_RETURN"][0]["incident"], episode)
+            self.assertEqual(records["STATE_DOWN"][0].get("connection_episode"), episode)
+            self.assertEqual(records["RECOVERED"][0].get("connection_episode"), episode)
+            self.assertEqual(records["RECOVERED"][0]["first_up"], T + 600)
+            self.assertEqual(records["RECOVERED"][0]["at"], T + 1800)
+
+    def test_service_coalesces_twenty_missing_aps_into_one_ordinary_slot_per_peer(self):
+        self.enable(self.store)
+        self.tick(0, count=20)
+        for name in "ab":
+            worker = self.workers[name]
+            worker.clock = lambda: self.now - T
+            worker.schedule.protection.cpu(22, 165)
+            worker.schedule.due.update({key: float("inf") for key in worker.schedule.polls})
+            worker.schedule.due[DB] = 600
+        self.active_only(180, desktop=False)
+        self.assertEqual(self.runtime.inventory_rechecks["observed_ap_requests"], 20)
+        self.assertEqual(self.runtime.inventory_rechecks["scope_requests"], 1)
+        self.assertEqual(self.runtime.inventory_rechecks["peer_accepted"], 2)
+        self.assertEqual(self.runtime.inventory_rechecks["staged"], 1)
+        called = []
+        self.now = T + 181
+        for name in "ab":
+            worker = self.workers[name]
+            poll = worker.schedule.next(181)
+            if poll is not None:
+                called.append((name, poll.name, 181))
+                # A synthetic device answers only when the ordinary scheduler
+                # elected to run the pre-existing inventory command.
+                feed(worker, self.now, state="DOWN", count=20)
+                worker.desktop_schedule.clear()
+                worker.schedule.finish(182)
+            self.assertIsNone(worker.schedule.next(182))
+            self.assertIsNone(worker.schedule.next(600))
+        self.assertEqual(called, [("a", DB, 181), ("b", DB, 181)])
+        self.runtime.tick(self.workers, self.now)
+        with self.store.stability.read() as tx:
+            self.assertEqual(20, len(tx.rows("events", kind="STATE_DOWN")))
+            self.assertEqual(20, len(tx.rows("events", kind="ACTIVE_MISSING")))
+
+    def test_service_counts_an_early_inventory_read_only_when_worker_starts_it(self):
+        from awqm.cli_response import CliReply, ReceiveEvidence
+        from test_aos8 import sample
+
+        self.enable(self.store)
+        self.tick(0)
+        for name in "ab":
+            worker=self.workers[name]
+            worker.clock=lambda:self.now-T
+            worker.next_connect=0
+            worker.schedule.protection.cpu(22,165)
+            worker.schedule.due.update({key:float("inf") for key in worker.schedule.polls})
+            worker.schedule.due[DB]=600
+        self.active_only(180,desktop=False)
+        self.assertEqual(self.runtime.inventory_rechecks["staged"],1)
+        for worker in (self.workers["a"],self.workers["b"]):
+            self.assertEqual(worker.schedule.inventory_advances_started,0)
+        self.now=T+181
+        raw=sample()[0]
+        with patch("awqm.hang_roles.confirmed_md_strict",side_effect=lambda s:(s,"verified")), \
+             patch("awqm.worker.receive_reply",return_value=CliReply(raw,ReceiveEvidence(
+                        DB,source="ssh",sequence=1,prompt_status="matched"))) as receive:
+            self.assertEqual(self.workers["a"].tick().command,DB)
+        receive.assert_called_once()
+        self.assertEqual(self.workers["a"].schedule.inventory_advances_started,1)
+        self.assertEqual(self.workers["b"].schedule.inventory_advances_started,0)
+
+    def test_service_defers_whole_peer_batch_when_one_cpu_is_protected(self):
+        self.enable(self.store)
+        self.tick(0, count=20)
+        for name in "ab":
+            worker = self.workers[name]
+            worker.clock = lambda: self.now - T
+            worker.schedule.protection.cpu(22 if name == "a" else 85, 165)
+            worker.schedule.due.update({key: float("inf") for key in worker.schedule.polls})
+            worker.schedule.due[DB] = 600
+        self.active_only(180, desktop=False)
+        self.assertEqual(self.runtime.inventory_rechecks["protected"], 1)
+        for name in "ab":
+            scheduler = self.workers[name].schedule
+            self.assertIsNone(scheduler.inventory_advance)
+            self.assertEqual(600, scheduler.due[DB])
+        with self.store.stability.read() as tx:
+            self.assertEqual(20, len(tx.rows("events", kind="ACTIVE_MISSING")))
+            self.assertFalse(tx.rows("events", kind="STATE_DOWN"))
+
+    def test_service_does_not_dispatch_previously_admitted_recheck_after_scope_or_evidence_loss(self):
+        for cause in ("peer_failure", "disk_protection", "scope_replaced"):
+            with self.subTest(cause=cause):
+                self.store = self.open()
+                self.runtime = StabilityRuntime(self.store)
+                self.workers = {name: ControllerWorker(name, None, wall=lambda: self.now) for name in "ab"}
+                for name, worker in self.workers.items():
+                    worker.session = name
+                self.enable(self.store)
+                self.tick(0, count=20)
+                for name in "ab":
+                    worker = self.workers[name]
+                    worker.clock = lambda: self.now - T
+                    worker.schedule.protection.cpu(22, 165)
+                    worker.schedule.due.update({key: float("inf") for key in worker.schedule.polls})
+                    worker.schedule.due[DB] = 600
+                self.active_only(180, desktop=False)
+                self.assertEqual(self.runtime.inventory_rechecks["staged"], 1)
+                with patch.object(
+                        self.store, "observation_writes_allowed", return_value=cause != "disk_protection"):
+                    if cause == "peer_failure":
+                        self.active_only(181, unparsable=True, desktop=False)
+                    elif cause == "scope_replaced":
+                        with self.store.stability.read() as tx:
+                            version = tx.settings()["version"]
+                        self.store.stability.configure(dict(enabled=True, scopes=[scope("replaced","ab")]),
+                            version=version, now=T+181, actor="op", reason="lab")
+                    self.now = T + 181
+                    self.runtime.tick(self.workers, self.now)
+                for name in "ab":
+                    scheduler = self.workers[name].schedule
+                    self.assertIsNone(scheduler.next(181))
+                    self.assertEqual(600, scheduler.due[DB])
+                    scheduler.protection.cpu(22, 600)
+                    self.assertEqual(DB, scheduler.next(600).name)
+
+    def test_desktop_inventory_hint_is_single_use_and_bound_to_the_borrowed_session(self):
+        from types import SimpleNamespace
+
+        self.enable(self.store)
+        with patch("awqm.ap_stability_runtime.confirmed_md_strict",
+                   side_effect=lambda s: (s.label, "verified") if s else None):
+            for name in "ab":
+                worker = self.workers[name]
+                worker.session = SimpleNamespace(label=name, source=object())
+                worker.clock = lambda: self.now - T
+                worker.schedule.protection.cpu(24, 165)
+            self.tick(0, count=20)
+            self.active_only(180)
+            self.assertEqual(self.runtime.inventory_rechecks["peer_accepted"], 2)
+            self.assertEqual(set(self.runtime.desktop_inventory_requests), {"a","b"})
+            self.now = T + 230
+            w1, w2 = self.workers["a"], self.workers["b"]
+            self.assertTrue(self.runtime.take_desktop_inventory_advance(
+                w1, w1.session.source, self.now, T+600, T, 600))
+            self.assertFalse(self.runtime.take_desktop_inventory_advance(
+                w1, w1.session.source, self.now, T+600, T, 600))
+            self.assertFalse(self.runtime.take_desktop_inventory_advance(
+                w2, object(), self.now, T+600, T, 600))
+            self.assertEqual(self.runtime.inventory_rechecks["desktop_admitted"], 1)
+            self.assertEqual(self.runtime.inventory_rechecks["desktop_unavailable"], 1)
+
     def test_a06_continuous_verified_down_outlasts_radio_cache(self):
         # The seven-day continuity replay models healthy storage. Host temp
         # free space can cross the real 5 GB protection while replaying it;
@@ -184,6 +435,65 @@ class RuntimeTests(unittest.TestCase):
             self.assertTrue(web._accept_stability_notice("risk"))
             self.assertEqual(web.poll_alerts()[0]["status"], "risk")
             self.assertFalse(any(web.poll_alerts() for _ in range(100)))
+
+    def test_short_gap_and_muted_history_do_not_replay_but_fresh_episode_notifies(self):
+        from collections import deque
+        from threading import RLock
+        from awqm.device_web import DeviceWeb
+
+        web = object.__new__(DeviceWeb)
+        web.lock = RLock()
+        web.closed = web.handoff_pending = False
+        web.alerts_enabled = True
+        web.monitored = set()
+        web._stability_notices = deque(maxlen=32)
+
+        def settings(**changes):
+            with self.store.stability.read() as tx:
+                version = tx.settings()["version"]
+            self.store.stability.configure(
+                changes, version=version, now=self.now, actor="op", reason="synthetic consent test",
+            )
+
+        def drain():
+            return [event["status"] for event in web.poll_alerts()]
+
+        self.runtime.publish = web._accept_stability_notice
+        settings(enabled=True, scopes=self.scopes, shadow=False, tray=True)
+        self.tick(0)
+        self.active_only(120)
+        self.active_only(240, visible=True)
+        self.assertEqual(drain(), [])
+        settings(tray=False)
+        for t in (600, 1200, 1800, 2400):
+            self.tick(t, state="DOWN")
+        settings(tray=True)
+        for t in (3000, 3600, 4200):
+            self.tick(t)
+        self.assertEqual(drain(), [])
+        self.assertIsNotNone(self.tick(4200)["recovered_at"])
+
+        delivered = []
+        for t in (4800, 5400, 6000, 6600, 7200, 7800, 8400):
+            self.tick(t, state="DOWN")
+            delivered.extend(drain())
+        self.assertEqual(len(delivered), 1)
+        self.assertIn("DOWN 긴급", delivered[0])
+        with self.store.stability.read() as tx:
+            self.assertEqual(len(tx.rows("notifications", uid=UID, state="sent")), 1)
+        self.runtime = StabilityRuntime(self.store)
+        self.runtime.publish = web._accept_stability_notice
+        for t in (9000, 9600, 10200, 10800, 11400):
+            self.tick(t)
+            delivered.extend(drain())
+        self.assertEqual(len(delivered), 2)
+        self.assertIn("복구 확정", delivered[1])
+        self.assertEqual(drain(), [])
+        with self.store.stability.read() as tx:
+            self.assertCountEqual(
+                [r["kind"] for r in tx.rows("notifications", uid=UID, state="sent")],
+                ["alert", "recovery"],
+            )
 
     def test_b08_six_controllers_restart_and_incomplete_group(self):
         self.scopes = [scope("first", "abcd"), scope("second", "ef")]

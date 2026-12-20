@@ -874,6 +874,36 @@ class LocalDiagnostics:
             return None
         return scope, stamp, captures, run, installed, still_owned, identity, measurements
 
+    def take_desktop_inventory_advance(self, slot_id, session, now, due, last, interval):
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self._runtime is None or self._storage_failure:
+                return False
+            engine = self._runtime.engine
+            runtime = engine.stability_runtime
+            worker = engine.workers.get(slot_id)
+            if (worker is None or slot_id not in runtime.desktop_inventory_requests
+                    or engine.paused or engine.error or not engine.store.stability.enabled):
+                return False
+            return runtime.take_desktop_inventory_advance(worker, session, now, due, last, interval)
+        finally:
+            self._lock.release()
+
+    def record_desktop_inventory_advance(self, slot_id, session, *, started):
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if self._runtime is None:
+                return
+            engine = self._runtime.engine
+            worker = engine.workers.get(slot_id)
+            if worker is not None and getattr(worker.session, "source", None) is session:
+                metric = "desktop_started" if started else "desktop_held_after_admission"
+                engine.stability_runtime.inventory_rechecks[metric] += 1
+        finally:
+            self._lock.release()
+
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
                *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None,
                routine_receipt=None):
