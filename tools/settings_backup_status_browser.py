@@ -30,6 +30,7 @@ def cached(core, state):
 def data(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="data"]').click()
 
 

@@ -842,43 +842,37 @@ window.AwqmV15Panels = (() => {
 
   function displaySettings(container, opts) {
     const state = opts.getState();
-    const themeLbl = el("label", "테마 ");
-    const themeSel = el("select");
-    themeSel.id = "v15-display-theme";
-    for (const [v, l] of [["dark", "다크 (기본)"], ["light", "라이트"], ["system", "시스템"]]) themeSel.append(new Option(l, v));
-    themeSel.value = state.theme || "dark";
-    themeSel.addEventListener("change", () => opts.onTheme?.(themeSel.value));
-    themeLbl.append(themeSel);
-
-    const fontLbl = el("label", "글자 크기 ");
-    const fontSel = el("select");
-    fontSel.id = "v15-display-font";
-    for (const [v, l] of [["sm", "작게"], ["md", "보통"], ["lg", "크게"]]) fontSel.append(new Option(l, v));
-    fontSel.value = state.font || "md";
-    fontSel.addEventListener("change", () => opts.onFont?.(fontSel.value));
-    fontLbl.append(fontSel);
-
-    const densLbl = el("label", "표 행 간격 ");
-    const densSel = el("select");
-    densSel.id = "v15-display-density";
-    for (const [v, l] of [["compact", "촘촘하게 (기본)"], ["roomy", "넉넉하게"]]) densSel.append(new Option(l, v));
-    densSel.value = state.density || "compact";
-    densSel.addEventListener("change", () => opts.onDensity?.(densSel.value));
-    densLbl.append(densSel);
-
-    const hcInput = el("input");
-    hcInput.type = "checkbox";
-    hcInput.checked = Boolean(state.highContrast);
-    hcInput.addEventListener("change", () => opts.onContrast?.(hcInput.checked));
-    const hcLbl = el("label", " 고대비 및 상태 기호");
-    hcLbl.prepend(hcInput);
-
-    const keyInput = el("input");
-    keyInput.type = "checkbox";
-    keyInput.checked = state.shortcuts !== false;
-    keyInput.addEventListener("change", () => opts.onShortcuts?.(keyInput.checked));
-    const keyLbl = el("label", " 문자 단축키 사용");
-    keyLbl.prepend(keyInput);
+    function choices(id, label, options, value, change) {
+      const group = el("fieldset", null, "settings-choice-buttons");
+      group.id = id;
+      group.append(el("legend", label));
+      const controls = [];
+      for (const [key, title] of options) {
+        const control = btn(title, () => {
+          if (control.getAttribute("aria-pressed") === "true") return;
+          change?.(key);
+          for (const [k, b] of controls) b.setAttribute("aria-pressed", String(k === key));
+        });
+        control.setAttribute("aria-pressed", String(key === value));
+        control.dataset.settingValue = String(key);
+        controls.push([key, control]);
+        group.append(control);
+      }
+      return group;
+    }
+    const onOff = [[true, "켜기"], [false, "끄기"]];
+    const theme = choices("v15-display-theme", "테마",
+      [["dark","다크"],["light","라이트"],["system","시스템"]], state.theme || "dark", opts.onTheme);
+    const font = choices("v15-display-font", "글자 크기",
+      [["sm","작게"],["md","보통"],["lg","크게"]], state.font || "md", opts.onFont);
+    const density = choices("v15-display-density", "표 행 간격",
+      [["compact","촘촘하게"],["roomy","넉넉하게"]], state.density || "compact", opts.onDensity);
+    const contrast = choices("v15-display-contrast", "고대비 및 상태 기호",
+      onOff, Boolean(state.highContrast), opts.onContrast);
+    const shortcuts = choices("v15-display-shortcuts", "문자 단축키 사용",
+      onOff, state.shortcuts !== false, opts.onShortcuts);
+    const count = choices("v15-display-ap-size", "AP 표시 개수",
+      [25,50,100,200].map(n => [n,n+"개"]), state.apPageSize || 25, opts.onApPageSize);
 
     const actions = el("div", null, "panel-tools");
     if (opts.onKiosk) actions.append(btn("관제실 키오스크 열기", () => opts.onKiosk()));
@@ -892,7 +886,7 @@ window.AwqmV15Panels = (() => {
       el("small", "장비·계정·관측 이력·메모·관심 장비·저장 프리셋은 유지됩니다.", "obs-note")
     );
 
-    container.replaceChildren(themeLbl, fontLbl, densLbl, hcLbl, keyLbl, actions, resetWrap);
+    container.replaceChildren(theme, font, density, contrast, shortcuts, count, actions, resetWrap);
     container.append(el("small", "표시 변경은 바로 적용됩니다. 화면을 초기화해도 장비와 이력은 유지됩니다.", "obs-note"));
   }
 
@@ -1429,13 +1423,20 @@ window.AwqmV15Panels = (() => {
     const l5 = el("label", "휴무일 "); l5.append(holidaysIn);
     for(const [field,label] of [[startSel,"업무 시작"],[endSel,"업무 종료"],[bizInt,"업무 주기"],
       [offInt,"비업무 주기"],[holidaysIn,"휴무일"]])field.setAttribute("aria-label",label);
-    form.append(l1, l2, l3, l4, l5, saveBtn);
+    const manual=el("details");
+    manual.id="settings-manual-cadence";
+    const manualOptions=el("div",null,"panel-tools");
+    manualOptions.append(l1,l2,l3,l4,l5);
+    manual.append(el("summary","직접 설정 · 업무시간과 주기"),manualOptions);
+    form.append(manual,saveBtn);
     const presets=[
       {label:"표준 (권장)", business:60, offhours:120, hint:"등록된 업무시간과 휴무일을 기준으로 나눕니다."},
       {label:"빠르게", business:60, offhours:60, hint:"표준의 업무 속도로 야간·주말에도 목표 60초입니다."},
       {label:"가볍게", business:180, offhours:180, hint:"상시 목표 180초입니다."},
     ];
-    const presetBar=el("div",null,"panel-tools");
+    const presetBar=el("div",null,"panel-tools settings-cadence-presets");
+    presetBar.setAttribute("role","group");
+    presetBar.setAttribute("aria-label","수집 주기 빠른 선택");
     const persisted=el("p",null,"obs-note");
     persisted.dataset.cadencePersisted="true";
     const plan=el("div",null,"obs-note");
@@ -1473,6 +1474,7 @@ window.AwqmV15Panels = (() => {
         saveBtn.disabled=true;
         applyPreview.focus();
       });
+      button.setAttribute("aria-pressed","false");
       presetBar.append(button);
       return button;
     });
@@ -1528,6 +1530,7 @@ window.AwqmV15Panels = (() => {
         return;
       }
       inputs.forEach((field,index)=>{field.value=collectionDraft.values[index];});
+      manual.open=true;
       draftNote.textContent="저장하지 않은 입력 · 이 탭의 임시 입력을 복원했습니다.";
     }
     abandonCollectionPanel=()=>{
@@ -1572,7 +1575,9 @@ window.AwqmV15Panels = (() => {
       }
       holidaysIn.value=(p.holidays||[]).join(", ");
       loadedForm=readForm();
-      const label=presets.find(preset=>preset.business===p.business_interval&&preset.offhours===p.offhours_interval)?.label||"사용자 지정";
+      const selected=presets.findIndex(preset=>preset.business===p.business_interval&&preset.offhours===p.offhours_interval);
+      presetButtons.forEach((button,i)=>button.setAttribute("aria-pressed",String(i===selected)));
+      const label=presets[selected]?.label||"사용자 지정";
       persisted.textContent=`읽어온 주기 조합: ${label} · ${p.business_interval}초 / ${p.offhours_interval}초`+
         (p.differentiated===false?" · 시간대별 주기 구분 꺼짐":"");
     }
@@ -1716,6 +1721,7 @@ window.AwqmV15Panels = (() => {
     const stage = btn("입력에만 반영", () => {
       for (const [key, value] of Object.entries(state.standard_thresholds)) fields[key].value = String(value);
       preview.hidden = true;
+      toggle();
       status.textContent = "공통 기본값을 입력에만 반영했습니다. 저장 전에는 운영 기준이 바뀌지 않습니다.";
       saveBtn.focus();
     });
@@ -1723,12 +1729,24 @@ window.AwqmV15Panels = (() => {
     preview.append(el("h4", "공통 품질 기준만 변경"), el("p", "구역 및 지속·반복 기준은 그대로 유지합니다."), values, stage, cancel);
     const reloadBtn = btn("저장된 정책 다시 읽기", () => load());
     reloadBtn.hidden = true;
-    form.append(resetBtn, preview, saveBtn, reloadBtn);
-    form.addEventListener("input", () => { preview.hidden = true; });
+    const discardBtn = btn("편집 취소", () => {
+      if (!state || busy || !opts.canEdit || !dirty()) return;
+      preview.hidden = true;
+      accept(state, "저장하지 않은 입력을 취소했습니다. 마지막 확인 기준 · ");
+      toggle();
+      fields.util_watch.focus();
+    });
+    form.append(resetBtn, preview, discardBtn, saveBtn, reloadBtn);
+    form.addEventListener("input", () => { preview.hidden = true; toggle(); });
+    function dirty() {
+      return Boolean(state) && Object.entries(fields).some(([key, input]) =>
+        input.value === "" || input.valueAsNumber !== state.policy[key]);
+    }
     function toggle() {
       const disabled = !opts.canEdit || busy || !state;
       for (const input of Object.values(fields)) input.disabled = disabled;
       saveBtn.disabled = resetBtn.disabled = disabled;
+      discardBtn.disabled = disabled || !dirty();
     }
     toggle();
     function accept(d, label) {

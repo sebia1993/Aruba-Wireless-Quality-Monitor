@@ -23,12 +23,12 @@ def exercise(page, verify_version):
     page.locator("#nav [data-view=settings]").click()
     settings = open_display_options(page)
     chooser = settings.locator("#v15-display-theme")
-    expect(chooser).to_have_value("dark")
+    expect(chooser.locator('[data-setting-value="dark"]')).to_have_attribute("aria-pressed","true")
     if verify_version:
         expect(page.locator("#awqm-settings-version")).to_have_text("현재 AWQM 버전: v" + __version__)
         expect(page.locator("#awqm-settings-version")).to_be_visible()
         expect(page.locator("#awqm-runtime-version")).to_be_visible()
-    chooser.select_option("light")
+    chooser.locator('[data-setting-value="light"]').click()
     expect(theme).to_have_text("테마: 라이트")
     page.wait_for_function("""() => Object.keys(localStorage).some(k=>k.startsWith("awqm_ui_prefs_v1-")
       && JSON.parse(localStorage.getItem(k)).theme==="light")""")
@@ -43,7 +43,7 @@ def exercise(page, verify_version):
     expect(theme).to_have_text("테마: 라이트")
     page.locator("#nav [data-view=settings]").click()
     chooser = open_display_options(page).locator("#v15-display-theme")
-    chooser.select_option("system")
+    chooser.locator('[data-setting-value="system"]').click()
     expect(theme).to_have_text("테마: 시스템")
     page.emulate_media(color_scheme="dark")
     expect(theme).to_have_attribute("aria-checked", "true")
@@ -51,7 +51,7 @@ def exercise(page, verify_version):
     expect(theme).to_have_attribute("aria-checked", "false")
     theme.click()
     expect(theme).to_have_text("테마: 다크")
-    expect(chooser).to_have_value("dark")
+    expect(chooser.locator('[data-setting-value="dark"]')).to_have_attribute("aria-pressed","true")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
 
 

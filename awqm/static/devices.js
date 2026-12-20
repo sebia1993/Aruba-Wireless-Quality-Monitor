@@ -997,7 +997,7 @@ function render() {
   syncDeviceMenus();
   const retentionField = $("raw-history-days");
   if (!retentionField.dataset.edited) retentionField.value = String(snapshot.raw_history_days ?? "");
-  $("save-raw-history-days").disabled = busy || snapshot.handoff_pending || !retentionField.dataset.edited || retentionField.dataset.recheck==="1";
+  syncRawHistoryChoices();
   if(!intervalEdited)$("interval").value=snapshot.interval;
   renderLocalPeriods();
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
@@ -1252,6 +1252,7 @@ async function checkServiceSetup() {
 async function act(data, message, after) {
   if(desktopStopping || busy || !snapshot) return;
   busy = true;
+  syncRawHistoryChoices();
   auditIncomplete=false;
   ++sequence;
   clearTimeout(pollTimer);
@@ -1931,9 +1932,38 @@ $("settings-draft-save").addEventListener("click",()=>{
 });
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"이 PC의 AWQM 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
+function syncRawHistoryChoices(){
+  const field=$("raw-history-days");
+  const disabled=desktopStopping||busy||!snapshot||snapshot.handoff_pending||field.dataset.recheck==="1";
+  for(const button of $("raw-history-options").querySelectorAll("[data-raw-history-value]")){
+    button.disabled=disabled;
+    button.setAttribute("aria-pressed",String(button.dataset.rawHistoryValue===field.value));
+  }
+  $("save-raw-history-days").disabled=disabled||!field.dataset.edited;
+  $("cancel-raw-history-days").disabled=disabled||!field.dataset.edited;
+}
 $("raw-history-days").addEventListener("change", event => {
-  event.target.dataset.edited = "1";
-  $("save-raw-history-days").disabled = busy || !!snapshot?.handoff_pending || event.target.dataset.recheck==="1";
+  const field=event.target;
+  if(snapshot&&field.value!==String(snapshot.raw_history_days??""))field.dataset.edited="1";
+  else delete field.dataset.edited;
+  syncRawHistoryChoices();
+});
+$("raw-history-options").addEventListener("click",event=>{
+  const choice=event.target.closest?.("button[data-raw-history-value]");
+  if(!choice||choice.disabled||desktopStopping||busy||!snapshot||snapshot.handoff_pending)return;
+  const field=$("raw-history-days");
+  if(field.value!==choice.dataset.rawHistoryValue){
+    field.value=choice.dataset.rawHistoryValue;
+    field.dispatchEvent(new Event("change",{bubbles:true}));
+  }
+});
+$("cancel-raw-history-days").addEventListener("click", event => {
+  if(event.currentTarget.disabled||desktopStopping||busy||!snapshot||snapshot.handoff_pending)return;
+  const field=$("raw-history-days");
+  field.value=String(snapshot.raw_history_days??"");
+  delete field.dataset.edited;
+  syncRawHistoryChoices();
+  $("raw-history-options").querySelector('[aria-pressed="true"]')?.focus();
 });
 $("save-raw-history-days").addEventListener("click", () => {
   const field = $("raw-history-days");

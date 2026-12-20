@@ -673,6 +673,8 @@ body[data-screen="incidents"]:has(#incident-rf-filters)
 #operator-display-settings > summary { cursor:pointer; font-weight:600; }
 #display-options { margin-block:.8rem; gap:1rem; }
 #display-options label { display:flex; align-items:center; gap:.4rem; }
+.settings-shortcut-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;max-width:42rem}.settings-shortcut-grid button{min-height:3rem;white-space:normal}.settings-shortcut-grid button:focus-visible,#settings-home-back:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.settings-choice-buttons{min-width:0;margin:.4rem 0;padding:.35rem .6rem .5rem;border:1px solid var(--line,currentColor)}.settings-choice-buttons button{margin:.2rem;min-height:2.5rem}.settings-choice-buttons button[aria-pressed=true],.settings-cadence-presets button[aria-pressed=true],.settings-hang-choices button[aria-pressed=true]{font-weight:700;outline:2px solid currentColor;outline-offset:-2px}
 #display-options small { flex-basis:100%; }
 .operator-display-stale {
   display:flex;align-items:center;justify-content:space-between;gap:.55rem;flex-wrap:wrap;

@@ -4,6 +4,7 @@
 def expand_advanced_settings(page):
     if not page.locator("#settings-tabs").is_visible():
         page.locator("#nav [data-view=settings]").click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="collection"]').click()
 
 
@@ -46,6 +47,7 @@ def open_interest(page, pinned=False):
 def open_display_options(page):
     if not page.locator("#settings-tabs").is_visible():
         page.locator("#nav [data-view=settings]").click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     panel = page.locator("#operator-display-settings")
     if not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()

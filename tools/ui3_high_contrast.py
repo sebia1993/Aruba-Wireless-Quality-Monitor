@@ -14,7 +14,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 def check(page):
     root = page.locator("html")
     nav = page.locator("#nav")
-    opt = page.get_by_label("고대비 및 상태 기호")
+    opt = page.locator("#v15-display-contrast")
     def display():
         nav.locator("[data-view=settings]").click()
         open_display_options(page)
@@ -43,8 +43,8 @@ def check(page):
           return (Math.max(f,b)+.05)/(Math.min(f,b)+.05);
         }""")
     display()
-    expect(opt).not_to_be_checked()
-    opt.check()
+    expect(opt.locator('[data-setting-value="false"]')).to_have_attribute("aria-pressed","true")
+    opt.locator('[data-setting-value="true"]').click()
     grades()
     expect(root).to_have_attribute("data-contrast","high")
     for i, label, figure in ((1,"양호 참고","●"),(2,"혼잡 참고","◆"),(3,"주의 참고","▲")):
@@ -53,7 +53,7 @@ def check(page):
         assert figure in style_figure(node)
         assert ratio(node)>=7, (label,ratio(node))
     display()
-    page.locator("#v15-display-theme").select_option("light")
+    page.locator("#v15-display-theme").locator('[data-setting-value="light"]').click()
     grades()
     expect(root).to_have_attribute("data-theme","light")
     for i in (1,2,3):
@@ -64,7 +64,7 @@ def check(page):
     expect(root).to_have_attribute("data-theme","light")
     assert "◆" in style_figure(badge(2))
     display()
-    opt.uncheck()
+    opt.locator('[data-setting-value="false"]').click()
     grades()
     expect(root).not_to_have_attribute("data-contrast","high")
     expect(badge(2)).to_have_text("혼잡 참고")

@@ -71,6 +71,7 @@ def main():
                     route.fulfill(json={"changes":9,"unavailable":1,"revision":ALIAS_PROOF})
             page.goto(url+"#settings="+token)
             page.locator('#nav [data-view="settings"]').click()
+            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
             page.locator('[data-settings-tab="data"]').click()
             panel=page.locator("#operator-unified-settings-bundle")
             expect(panel).to_be_visible()
@@ -116,6 +117,7 @@ def main():
             # An unselected display or note must remain unchanged on a new import.
             if not panel.is_visible():
                 page.locator('#nav [data-view="settings"]').click()
+                page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
                 page.locator('[data-settings-tab="data"]').click()
             panel.locator('input[type=file]').set_input_files({"name":"second.json","mimeType":"application/json",
                 "buffer":raw.replace(NOTE,"선택하지 않은 새 메모").encode()})

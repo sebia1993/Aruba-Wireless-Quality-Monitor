@@ -44,6 +44,7 @@ def main():
                 def open_watch(p):
                     p.goto(url+"#settings="+key)
                     p.locator('#nav [data-view="settings"]').click()
+                    p.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
                     p.locator('[data-settings-tab="quality"]').click()
                     panel=p.locator("#availability-settings")
                     expect(panel.get_by_role("button",name="AP 설정 저장")).to_be_enabled(timeout=10000)

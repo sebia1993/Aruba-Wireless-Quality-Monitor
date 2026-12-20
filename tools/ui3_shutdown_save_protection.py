@@ -31,6 +31,7 @@ def check(browser,path,kind):
                 route.continue_()
         page.route("**/api/desktop/devices",select)
         page.locator('#nav [data-view="settings"]').click()
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
         if kind=="draft":
             page.locator('[data-settings-tab="collection"]').click()
             expect(page.locator("#interval")).to_be_visible()

@@ -44,7 +44,7 @@ def exercise(page, requests):
     stable_layout()
     for density in ("roomy","compact"):
         panel=open_display_options(page)
-        panel.get_by_label("표 행 간격").select_option(density)
+        panel.locator("#v15-display-density").locator(f'[data-setting-value="{density}"]').click()
         # Service device settings also read overview. Only measure this return.
         requests.clear()
         page.locator("#display-return").click()

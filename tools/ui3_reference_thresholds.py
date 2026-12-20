@@ -13,6 +13,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def open_settings(page):
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="quality"]').click()
     form = page.locator("#operator-reference-thresholds")
     expect(form).to_be_visible()

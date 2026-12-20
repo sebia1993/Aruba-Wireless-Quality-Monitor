@@ -158,7 +158,7 @@ def display_matrix(playwright, channels, root, url, spki, cookies):
                 expect(toggle).to_have_text("테마: 다크")
                 toggle.click()
                 expect(toggle).to_have_text("테마: 라이트")
-                open_display_options(page).locator("#v15-display-theme").select_option("system")
+                open_display_options(page).locator("#v15-display-theme").locator('[data-setting-value="system"]').click()
                 expect(toggle).to_have_text("테마: 시스템")
                 session = context.new_cdp_session(page)
                 results[channel]["browser_version"] = session.send("Browser.getVersion")["product"]

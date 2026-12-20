@@ -33,10 +33,10 @@ def main():
             expect(page.get_by_text("현재 화면은 바뀌었지만 사용자 프로필 저장을 확인하지 못했습니다.",exact=True)).to_be_visible()
             assert write.call_count==1 and profiles.display_preferences()["theme"]=="system"
         selection=open_display_options(page).locator("#v15-display-theme")
-        expect(selection).to_have_value("light")
+        expect(selection.locator('[data-setting-value="light"]')).to_have_attribute("aria-pressed","true")
         fresh=browser.new_page(color_scheme="dark")
         fresh.goto(url+"#settings="+key)
-        expect(open_display_options(fresh).locator("#v15-display-theme")).to_have_value("system")
+        expect(open_display_options(fresh).locator("#v15-display-theme").locator('[data-setting-value="system"]')).to_have_attribute("aria-pressed","true")
         assert not devices.monitor.requests
     print("T04 failed Desktop preference write: temporary palette retained, saved system preference unchanged, feedback shown, no extra collection")
 

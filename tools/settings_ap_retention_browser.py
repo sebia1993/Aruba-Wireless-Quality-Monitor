@@ -21,6 +21,7 @@ DAY=86400
 def retention(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
+    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="data"]').click()
     panel=page.locator("#availability-retention")
     expect(panel).to_be_visible()
@@ -99,8 +100,9 @@ def exercise(page, store):
 def exercise_paired(page, store, devices):
     panel=page.locator("#availability-retention")
     receipt=page.get_by_role("status",name="보관 정책 저장 결과")
-    radio=page.locator("#raw-history-days")
+    choices=page.locator("#raw-history-options")
     save_radio=page.locator("#save-raw-history-days")
+    cancel_radio=page.locator("#cancel-raw-history-days")
     save_ap=panel.get_by_role("button",name="AP 보관 정책 저장")
     preview_ap=panel.get_by_role("button",name="정리 미리보기")
     history=panel.get_by_label("장애 이력 보존일")
@@ -121,7 +123,18 @@ def exercise_paired(page, store, devices):
     reason.fill("synthetic paired retention only")
     preview_ap.click()
     expect(panel.get_by_role("status")).to_contain_text("미리보기 완료")
-    radio.select_option("14")
+    fourteen=choices.get_by_role("button",name="14일",exact=True)
+    fourteen.press("Enter")
+    expect(fourteen).to_have_attribute("aria-pressed","true")
+    assert devices.raw_history_choice.get() is None and not writes
+    cancel_radio.press("Enter")
+    original=choices.get_by_role("button",name="기존 정책 유지",exact=True)
+    expect(original).to_have_attribute("aria-pressed","true")
+    expect(original).to_be_focused()
+    expect(save_radio).to_be_disabled()
+    expect(cancel_radio).to_be_disabled()
+    assert devices.raw_history_choice.get() is None and not writes
+    fourteen.press("Space")
     save_radio.click()
     expect(receipt).to_contain_text("Radio 원시 이력 — 저장 확인 · 다시 저장할 필요 없음")
     assert devices.raw_history_choice.get()==14
@@ -144,7 +157,7 @@ def exercise_paired(page, store, devices):
     with ap.read() as tx:
         assert tx.settings()["history_days"]==59
 
-    radio.select_option("30")
+    choices.get_by_role("button",name="30일",exact=True).click()
     with patch.object(devices.raw_history_choice,"set",side_effect=ValueError("synthetic Radio save failed")):
         save_radio.click()
         expect(receipt).to_contain_text("Radio 원시 이력 — 기존 값 유지 확인 · 이 항목만 다시 시도")
@@ -193,7 +206,8 @@ def main():
         with Store(root/"deskstore") as store, server(root/"desktop") as (url,key,devices), pw.chromium.launch(executable_path=exe) as browser:
             d=devices.operations.diagnostics
             view=DiagnosticView(store,lambda:NOW)
-            fixture=SimpleNamespace(engine=SimpleNamespace(store=store,workers={}))
+            fixture=SimpleNamespace(engine=SimpleNamespace(store=store,workers={}),
+                                    maintenance=SimpleNamespace(maintenance=SimpleNamespace(hold_reason=None)))
             with patch.object(d,"view",return_value=view), patch.object(d,"_runtime",fixture), patch.object(d,"check_ready",return_value=None):
                 page=browser.new_page()
                 page.goto(url+"#settings="+key)

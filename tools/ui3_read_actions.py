@@ -153,7 +153,7 @@ def verify():
                         # the same publication and parsed stage before measuring system contrast.
                         page.keyboard.press("Escape")
                         expect(page.locator("#capture-view")).to_be_hidden()
-                        open_display_options(page).locator("#v15-display-theme").select_option("system")
+                        open_display_options(page).locator("#v15-display-theme").locator('[data-setting-value="system"]').click()
                         open_secondary(page, "diagnostics")
                         page.locator("#diag-wlc-filter").select_option("WLC-1")
                         opener.click()

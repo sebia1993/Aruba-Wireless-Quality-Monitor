@@ -225,6 +225,7 @@ def main():
                     expect(page.locator("#detailBody").get_by_role("button",name="내보내기 선택에서 빼기")).to_be_visible()
                     page.locator("#detail #close").click()
                 page.locator('#nav [data-view="settings"]').click()
+                page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
                 page.locator('[data-settings-tab="data"]').click()
                 page.get_by_role("button",name="수집 데이터 내보내기").click()
                 expect(dialog.get_by_text("3개 선택",exact=False)).to_be_visible()
