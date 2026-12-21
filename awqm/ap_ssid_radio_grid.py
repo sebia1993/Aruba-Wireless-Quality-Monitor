@@ -92,4 +92,11 @@ def ssid_radio_grid(radios, bsses, slots, *, owner, source, current, now):
                 # total for a cell with multiple BSSIDs.
                 connections=values[0] if positive and len(values)==1 else None))
         rows.append(dict(ssid=name,cells=projected))
-    return dict(radios=[dict(id=i,band=a[0],channel=a[1]) for i,a in descriptors],rows=rows)
+    observed = sum(cell["status"] == "observed" for row in rows for cell in row["cells"])
+    # This input is only inventory and BSS counters. In particular a
+    # successful table receipt, or a measured zero, does not prove working
+    # service or service degradation on that SSID/Radio.
+    impact = dict(status="unconfirmed", reason="measurement_only",
+                  observed_cells=observed, unmeasured_cells=len(rows)*len(descriptors)-observed,
+                  normal_controls=None, affected_clients=None)
+    return dict(radios=[dict(id=i,band=a[0],channel=a[1]) for i,a in descriptors],rows=rows,impact=impact)

@@ -81,6 +81,9 @@ def main():
             guest = panel.get_by_role("row").filter(has_text="DEMO-GUEST")
             expect(guest.get_by_role("cell")).to_have_text(["DEMO-GUEST", "BSS 관측 · 연결 4건", "미측정"])
             expect(panel).to_contain_text("장애 판정이 아닙니다.")
+            expect(panel.get_by_role("note", name="부분 장애 판정 근거")).to_contain_text(
+                "부분 장애 미확인 · 영향 단말 미확인 · 정상 대조군 미확인")
+            expect(panel.get_by_role("note", name="부분 장애 판정 근거")).to_contain_text("관측 3칸 · 미측정 1칸")
             expect(panel).not_to_contain_text("02:00:")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             page.keyboard.press("Space")

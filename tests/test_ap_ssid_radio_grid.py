@@ -34,6 +34,9 @@ class Grid(unittest.TestCase):
         self.assertEqual([c["status"] for c in rows["Guest"]],["unmeasured","observed"])
         self.assertNotIn("02:00:",repr(got))
         self.assertNotIn("healthy",repr(got))
+        self.assertEqual(got["impact"], {"status":"unconfirmed","reason":"measurement_only",
+                                         "observed_cells":3,"unmeasured_cells":1,
+                                         "normal_controls":None,"affected_clients":None})
 
     def test_duplicates_conflicts_and_unmeasured_counts_are_not_summed(self):
         self.bsses.extend([self.base,dict(self.base,bssid="02:00:00:00:00:04",bss_clients=2)])

@@ -4455,6 +4455,16 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
           cross.rows.map(r=>[r.ssid===""?"(빈 SSID)":r.ssid,...r.cells.map(c=>
             c.status!=="observed"?"미측정":c.connections==null?
               "BSS "+c.bss_count+"개 관측 · 연결 수 미측정":"BSS 관측 · 연결 "+c.connections+"건")])));
+      const impact=cross.impact;
+      if(impact?.status==="unconfirmed"&&impact.reason==="measurement_only"){
+        const status=el("p","부분 장애 미확인 · 영향 단말 미확인 · 정상 대조군 미확인","obs-note");
+        status.setAttribute("role","note");
+        status.setAttribute("aria-label","부분 장애 판정 근거");
+        if(Number.isInteger(impact.observed_cells)&&Number.isInteger(impact.unmeasured_cells)){
+          status.append(" · 관측 "+impact.observed_cells+"칸 · 미측정 "+impact.unmeasured_cells+"칸");
+        }
+        panel.append(status);
+      }
       ssidSec.append(panel);
     }
     if(d.ssids?.available && d.ssids.rows?.length){
