@@ -177,6 +177,7 @@ class AvailabilityTests(unittest.TestCase):
         rows = overview["ap_availability"]["connection"]["rows"]
         linked = [row for row in rows if row.get("ap_token")]
         self.assertEqual([row["ref"] for row in linked], [api._ref(UID)])
+        self.assertEqual(linked[0]["noc_match"], view.token("noc-ap-owner\0"+UID+"\0ctrl"))
         self.assertNotIn(UID, json.dumps(rows))
         self.assertNotIn("Same label", json.dumps(rows))
 

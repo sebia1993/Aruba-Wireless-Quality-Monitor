@@ -42,6 +42,17 @@ class OperatorNocTests(unittest.TestCase):
         entries = next(x["radio_evidence"] for x in payload["items"] if len(x["radio_evidence"]) == 2)
         self.assertEqual({(x["band"], x["channel"]) for x in entries}, {("5GHz", 36), ("2.4GHz", 6)})
 
+    def test_rf_card_join_key_is_opaque_and_requires_verified_single_owner(self):
+        row = dict(ap_name="Same label", band="5GHz", channel=36, utilization=82,
+                   interference=0, observed_at=2000, controller="WLC-1")
+        rows = [("private-a", row, dict(status="danger",candidate=True)),
+                ("private-b", row, dict(status="danger",candidate=True))]
+        projection = operations_overview.operator_noc_candidates(rows, available=True, now=2010,
+            proven_token=lambda physical, owner: "opaque" if physical == "private-a" and owner=="WLC-1" else None)
+        self.assertEqual([r["noc_match"] for r in projection["items"] if "noc_match" in r], ["opaque"])
+        self.assertNotIn("private-", repr(projection))
+        self.assertNotIn("WLC-1", repr(projection))
+
     @unittest.skipUnless(shutil.which("node"), "Node required")
     def test_page_and_clear_are_based_on_current_proven_evidence(self):
         js = Path(__file__).resolve().parents[1]/"awqm/static/unified.js"

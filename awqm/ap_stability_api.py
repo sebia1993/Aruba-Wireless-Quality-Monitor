@@ -588,8 +588,10 @@ def link_current_connection_rows(view, rows):
             owner = row.get("controller")
             if (binding is not None and owner and binding["owners"] == binding["fresh"] == {owner}
                     and len(binding["identities"]) == 1):
-                token = view.token("obs-ap\0" + next(iter(binding["identities"])))
-                output.append(dict(row, ap_token=token))
+                physical = next(iter(binding["identities"]))
+                token = view.token("obs-ap\0" + physical)
+                match = view.token("noc-ap-owner\0" + physical + "\0" + owner)
+                output.append(dict(row, ap_token=token, noc_match=match))
             else:
                 output.append(row)
         return output

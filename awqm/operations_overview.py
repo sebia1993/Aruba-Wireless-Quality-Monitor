@@ -237,12 +237,13 @@ def operator_notification_snapshot(view, records, slots, states, *, now, availab
                         for slot, at in samples.items()], "danger": sorted(danger)}
 
 
-def operator_noc_candidates(records, *, available, now):
+def operator_noc_candidates(records, *, available, now, proven_token=None):
     """The worst current observation per already scoped physical AP; never expose its key."""
     if not available:
         return {"candidate_total": None, "danger_count": None, "watch_count": None, "items": []}
     best = {}
     radio_by_ap = {}
+    best_owner = {}
     oldest = None
     covered = True
 
@@ -285,12 +286,16 @@ def operator_noc_candidates(records, *, available, now):
             radios[radio_key] = (score, {key: value for key, value in card.items() if key != "ap_name"})
         if physical not in best or score < best[physical][0]:
             best[physical] = (score, card)
+            best_owner[physical] = row.get("controller")
     danger = sum(card["status"] == "danger" for _, card in best.values())
     items = []
     for physical, (_, card) in sorted(best.items(), key=lambda item: item[1][0]):
         radios = sorted(radio_by_ap[physical].values(), key=lambda entry: entry[0])
-        items.append(dict(card, radio_evidence=[record for _, record in radios[:16]],
-                          radio_evidence_omitted=max(0, len(radios) - 16)))
+        public = dict(card, radio_evidence=[record for _, record in radios[:16]],
+                      radio_evidence_omitted=max(0, len(radios) - 16))
+        if proven_token is not None and (token := proven_token(physical, best_owner[physical])):
+            public["noc_match"] = token
+        items.append(public)
     return {"candidate_total": len(best), "danger_count": danger, "watch_count": len(best) - danger,
             "clear_observed_at": oldest if covered else None, "items": items}
 
@@ -1055,7 +1060,17 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 note_ids[row["id"]] = maintenance_id(view, physical)
                 if callable(ap_note_ref) and (token := ap_note_ref(physical)):
                     stable_note_ids[row["id"]] = token
-    noc = operator_noc_candidates(noc_records, available=available and not meta.get("paused"), now=now)
+    with view.lock:
+        def proven_noc_token(physical, owner):
+            # Both projections bind the same physical AP and current owner.
+            # A different owner cannot be joined even across cached responses.
+            if (preview_ready and source_revision == view.publication_revision
+                    and owner and current_ap_owners.get(physical) == owner):
+                return view.token("noc-ap-owner\0" + physical + "\0" + owner)
+            return None
+
+        noc = operator_noc_candidates(noc_records, available=available and not meta.get("paused"),
+                                      now=now, proven_token=proven_noc_token)
     if not noc_coverage:
         noc["clear_observed_at"] = None
     rf_clusters = None
