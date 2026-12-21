@@ -144,6 +144,33 @@ def verify_filtered_overview(page, area, manager, wlcs):
     expect(area.locator(".controller-card")).to_have_count(10)
     expect(page.locator("#scope-summary")).to_have_text("적용 범위: 전체 등록 WLC (8대 전체 집계)")
 
+def verify_local_diagnostics(page, manager):
+    trigger = page.locator(f'.is-mm-card[data-controller="{manager.id}"] .cmd-status-bar')
+    dlg = page.locator("#awqm-cmd-diag-modal")
+    trigger.focus()
+    trigger.press("Enter")
+    expect(dlg).to_be_visible()
+    expect(dlg.get_by_role("heading")).to_contain_text(manager.id + " (MM) · 명령 수집 진단")
+    row = dlg.locator('tr[data-command="show switches"]')
+    expect(row).to_contain_text("비활성화")
+    expect(dlg.get_by_role("button", name="원문 보기")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(dlg).to_be_hidden()
+    expect(trigger).to_be_focused()
+
+
+def verify_desktop_noc_round_trip(page, area):
+    page.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
+    toggle = page.locator("#noc-mode")
+    toggle.click()
+    expect(page.locator("body")).to_have_attribute("data-screen", "noc")
+    expect(page.locator(".wlc-management-area")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.locator("body")).to_have_attribute("data-screen", "overview")
+    expect(toggle).to_be_focused()
+    expect(area.locator(".controller-card")).to_have_count(10)
+
+
 def verify_split(root,browser):
     with server(root/"split") as (url,token,devices):
         p=devices.profiles
@@ -199,6 +226,7 @@ def run(output):
             p.configure_shared("fixture","fixture-only",False,[f"192.0.2.{n}" for n in range(1,11)])
             a,b,*w=p.list()
             for mm in (a,b):p.set_device_role(mm,"mm")
+            devices.monitor.states[a.id] = {"sources": [{"command": SWITCHES, "status": "disabled"}]}
             view=sample_view(root/"samples")
             publish_clusters(view,[w[:4],w[4:]])
             launch={"executable_path":item} if (item:=os.environ.get("AWQM_TEST_CHROMIUM_PATH")) else {}
@@ -210,6 +238,7 @@ def run(output):
                 area=page.locator(".wlc-management-area")
                 expect(area).to_have_count(0)
                 expect(page.locator(".mm-section")).to_contain_text("관리 영역 확인 대기")
+                verify_local_diagnostics(page, a)
                 for mm,peer in ((a,b),(b,a)):
                     assert p.record_management_roster(mm,roster(mm,peer,w,w,standby=mm is b),Event())
                 page.reload()
@@ -283,10 +312,11 @@ def run(output):
                 expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")
                 verify_transitions(page,area,lc,devices,(a,b),w)
                 verify_filtered_overview(page,area,a,w)
+                verify_desktop_noc_round_trip(page, area)
                 assert not devices.monitor.requests and not errors, errors
                 page.close()
                 verify_split(root,browser)
-    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC.")
+    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, and NOC round trip.")
 
 
 if __name__=="__main__":
