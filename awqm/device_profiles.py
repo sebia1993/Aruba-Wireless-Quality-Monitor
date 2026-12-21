@@ -1038,12 +1038,24 @@ class Profiles:
                 (entry["host"] for entry in plan["entries"] if entry["state"]=="new"),registered,shared[0])
             return self._stage_batch_rows(db, additions)
 
+    @staticmethod
+    def _device_batch_role_columns(db):
+        return {row[1] for row in db.execute("PRAGMA table_info(device_batch_review)")}
+
+    @classmethod
+    def _ensure_device_batch_role_columns(cls, db):
+        cols=cls._device_batch_role_columns(db)
+        for name in ("requested_role","review_pin"):
+            if name not in cols:
+                db.execute("ALTER TABLE device_batch_review ADD COLUMN "+name+" TEXT")
+
     def _stage_batch_rows(self, db, additions):
         db.execute("""CREATE TABLE IF NOT EXISTS device_batch_review(
             slot TEXT PRIMARY KEY, host TEXT NOT NULL, state TEXT NOT NULL)""")
+        self._ensure_device_batch_role_columns(db)
         self._prune_device_batch_reviews(db)
         self._insert_shared_device_rows(db, additions)
-        db.executemany("INSERT INTO device_batch_review VALUES (?,?,'not_attempted')",
+        db.executemany("INSERT INTO device_batch_review(slot,host,state) VALUES (?,?,'not_attempted')",
                        [(row[0], row[1]) for row in additions])
         return [{"id":row[0],"host":row[1],"state":"not_attempted"} for row in additions]
 
@@ -1129,9 +1141,9 @@ class Profiles:
                     db.execute("INSERT INTO shared_account(id,username,revision,credential) VALUES(1,?,?,?)",
                                (intent.username,revision,credential))
                 added = self._stage_batch_rows(db,additions)
-                for row,(state,_) in zip(added,entries,strict=True):
-                    db.execute("UPDATE device_batch_review SET state=? WHERE slot=? AND host=?",
-                               (state,row["id"],row["host"]))
+                for row,(state,pin) in zip(added,entries,strict=True):
+                    db.execute("UPDATE device_batch_review SET state=?,review_pin=? WHERE slot=? AND host=?",
+                               (state,pin if state=="role_unknown" else None,row["id"],row["host"]))
                     row["state"] = state
                 if not authorized():
                     raise ValueError("장비 저장 중 작업 범위가 바뀌었습니다.")
@@ -1145,8 +1157,32 @@ class Profiles:
         with self._lock,self._database() as db:
             if not self._has_device_batch_reviews(db):
                 return {}
-            return {slot:{"state":state} for slot,state in db.execute("""SELECT r.slot,r.state
-                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host""")}
+            has_intent={"requested_role","review_pin"} <= self._device_batch_role_columns(db)
+            fields="r.requested_role,r.review_pin" if has_intent else "NULL,NULL"
+            rows=db.execute(f"""SELECT r.slot,r.state,{fields},k.fingerprint
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
+                LEFT JOIN ssh_host_keys k ON k.host=p.host AND k.port=22""")
+            return {slot:{"state":state, **({"can_choose_role":True,
+                        **({"requested_role":role} if role in ("wlc","mm") else {})}
+                        if state=="role_unknown" and pin and pin==current else {})}
+                    for slot,state,role,pin,current in rows}
+
+    def record_device_batch_role_intent(self, profile, role):
+        """Record a desired type for an exact authenticated unknown, not verified role."""
+        if role not in ("wlc","mm"):
+            return False
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if (not self._has_device_batch_reviews(db)
+                    or not {"requested_role","review_pin"} <= self._device_batch_role_columns(db)):
+                return False
+            return db.execute("""UPDATE device_batch_review AS r SET requested_role=?
+                WHERE r.slot=? AND r.host=? AND r.state='role_unknown' AND r.review_pin IS NOT NULL
+                AND EXISTS (SELECT 1 FROM profiles p JOIN ssh_host_keys k ON k.host=p.host AND k.port=22
+                    WHERE p.id=r.slot AND p.host=r.host AND p.username=?
+                      AND p.fingerprint=? AND p.known_hosts=? AND k.fingerprint=r.review_pin)
+                AND NOT EXISTS (SELECT 1 FROM paused_collection WHERE host=r.host)""",
+                (role,profile.id,profile.host,profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
 
     def device_batch_credential(self, profile):
         with self._lock,self._database() as db:
@@ -1161,18 +1197,22 @@ class Profiles:
                 raise ValueError("최신 장비 목록에서 공통 계정을 확인하세요.")
             return tuple(row[:2]),password
 
-    def record_device_batch_review(self, profile, guard, state):
+    def record_device_batch_review(self, profile, guard, state, *, unknown_key=None):
         if state not in {"verified_mm","verified_wlc","role_unknown","auth_failed","trust_required",
-                         "role_blocked","unreachable","connection_failed","close_failed","start_failed"}:
+                         "role_blocked","role_conflict","unreachable","connection_failed","close_failed","start_failed"}:
             raise ValueError("장비 연결 확인 상태를 확인하세요.")
         with self._lock,self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            return db.execute("""UPDATE device_batch_review SET state=?
+            self._ensure_device_batch_role_columns(db)
+            return db.execute("""UPDATE device_batch_review SET state=?,
+                requested_role=CASE WHEN review_pin=? AND ?='role_unknown' THEN requested_role ELSE NULL END,
+                review_pin=?
                 WHERE slot=? AND host=? AND EXISTS (
                     SELECT 1 FROM profiles p JOIN shared_account a ON a.id=1 AND a.username=p.username
                     WHERE p.id=? AND p.host=? AND p.revision=? AND a.revision=?
                       AND p.username=? AND p.fingerprint=? AND p.known_hosts=?)""",
-                (state,profile.id,profile.host,profile.id,profile.host,*guard,
+                (state,unknown_key,state,unknown_key if state=="role_unknown" else None,
+                 profile.id,profile.host,profile.id,profile.host,*guard,
                  profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
 
     def admit_device_batch(self, profile, guard, role, authenticated_key, *, keep_review=False):
@@ -1282,7 +1322,8 @@ class Profiles:
                 db.execute("DELETE FROM device_roles WHERE host NOT IN (SELECT host FROM profiles)")
                 self._prune_device_batch_reviews(db)
                 if self._has_device_batch_reviews(db):
-                    db.execute("UPDATE device_batch_review SET state='not_attempted'")
+                    self._ensure_device_batch_role_columns(db)
+                    db.execute("UPDATE device_batch_review SET state='not_attempted', requested_role=NULL, review_pin=NULL")
                 _store_default_account(db, username, replace=True)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)

@@ -344,6 +344,82 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertTrue(self.monitor.begin_reviewed_login_verification())
         self.assertEqual(self.monitor._login_generation, generation)
 
+    def test_s06_manual_type_is_only_an_intent_for_exact_trusted_unknown(self):
+        def review(_profiles,host,*args,**kwargs):
+            self.pin(host)
+            return ("role_unknown" if host.endswith(".1") else "verified_wlc"),PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=review):
+            _, result=self.post(self.body)
+            self.assertEqual(self.confirm(self.body,result["receipt"])[0],200)
+        unknown, verified=self.profiles.list()
+        def choose(profile,**changes):
+            return self.post(dict(action="choose_device_batch_role",id=profile.id,host=profile.host,
+                role="mm",revision=self.web.observation_scope_revision,**changes))
+        initial=self.web.observation_scope_revision
+        with patch.object(self.monitor,"start") as start, patch.object(self.monitor,"inspect_registration") as probe:
+            self.assertNotEqual(choose(verified)[0],200)
+            self.assertEqual(choose(unknown),(200,{"ok":True,"state":"role_unknown"}))
+            self.assertEqual(self.web.observation_scope_revision,initial+1)
+            reopened=Profiles(self.profiles.root)
+            self.assertEqual(reopened.device_batch_reviews()[unknown.id],
+                             {"state":"role_unknown","can_choose_role":True,"requested_role":"mm"})
+            self.assertEqual(reopened.device_role(unknown),"wlc") # no authoritative promotion
+            public=self.web.dispatch({"action":"read","id":None,"table":"Radio","page":0})
+            selected=next(row for row in public["slots"] if row["id"]==unknown.id)
+            self.assertIsNone(selected["device_role"])
+            self.assertFalse(selected["can_start"])
+            self.assertNotIn(PIN,repr(selected))
+            other=dict(action="choose_device_batch_role",id=unknown.id,host=verified.host,role="wlc",revision=initial+1)
+            self.assertNotEqual(self.post(other)[0],200)
+            self.pin(unknown.host,"SHA256:"+"B"*43)
+            self.assertEqual(reopened.device_batch_reviews()[unknown.id],{"state":"role_unknown"})
+            self.assertNotEqual(choose(unknown)[0],200)
+            start.assert_not_called()
+            probe.assert_not_called()
+
+    def test_s06_only_matching_verified_role_can_start_a_manually_selected_device(self):
+        from awqm.device_monitor import _initial
+        from concurrent.futures import Future
+        from time import monotonic,sleep
+
+        def review(_profiles,host,*args,**kwargs):
+            self.pin(host)
+            return "role_unknown", PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=review):
+            _, result=self.post(self.body)
+            self.assertEqual(self.confirm(self.body,result["receipt"])[0],200)
+        first,second=self.profiles.list()
+        def request(action,profile,**extra):
+            return self.post(dict(action=action,id=profile.id,host=profile.host,
+                                  revision=self.web.observation_scope_revision,**extra))
+        for target in (first,second):
+            self.assertEqual(request("choose_device_batch_role",target,role="mm")[0],200)
+        def inspect(profile,password):
+            self.assertEqual(password,self.body["password"])
+            observed="wlc" if profile==first else "mm"
+            self.monitor._states[profile.id]={**_initial(profile),"profile":profile,"registration_authenticated":True,
+                "registration_fingerprint":PIN,"role_check":{"reason":"verified","observed":observed}}
+            done=Future();done.set_result("success")
+            return done
+        def wait():
+            until=monotonic()+3
+            while self.web.batch is not None and monotonic()<until:sleep(.01)
+            self.assertIsNone(self.web.batch)
+        future=Future()
+        future.set_result("success")
+        with (patch.object(self.monitor,"inspect_registration",side_effect=inspect) as probe,
+              patch.object(self.monitor,"start",return_value=future) as start):
+            self.assertEqual(request("recheck_device_batch_role",first)[0],200)
+            wait()
+            start.assert_not_called()
+            self.assertEqual(self.profiles.device_batch_reviews()[first.id],{"state":"role_conflict"})
+            self.assertEqual(request("recheck_device_batch_role",second)[0],200)
+            wait()
+            self.assertEqual(probe.call_count,2)
+            start.assert_called_once_with(second,self.body["password"])
+        self.assertEqual(self.profiles.device_role(second),"mm")
+        self.assertNotIn(second.id,self.profiles.device_batch_reviews())
+
     def test_confirm_changed_pin_rolls_back_everything_and_spends_receipt(self):
         def inspect(_profiles,host,*args,**kwargs):
             self.pin(host)

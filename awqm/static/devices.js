@@ -382,7 +382,7 @@ const registrationLabels = Object.freeze({
   identified_mm:"MM 유형 확인 · 조회 권한 확인 필요",
   identified_wlc:"WLC 유형 확인 · 조회 권한 확인 필요",
   role_unknown:"유형 확인 필요", auth_failed:"로그인 거부 · 공통 계정 확인 필요",
-  not_attempted:"미시도 대기", trust_required:"SSH 신뢰 확인 필요", role_blocked:"권한 확인 필요",
+  not_attempted:"미시도 대기", trust_required:"SSH 신뢰 확인 필요", role_blocked:"권한 확인 필요", role_conflict:"선택한 유형과 확인된 유형이 다름 · 수집 보류",
   unreachable:"응답 없음", close_failed:"연결 종료 확인 필요", connection_failed:"연결 확인 실패",
   start_failed:"수집 시작 실패 · 다시 확인"
 });
@@ -620,7 +620,7 @@ function renderControls() {
   const slot=active(), pause=$("pause-wlc"), paused=slot?.collection_paused===true;
   if ($("device-role")) {
     $("device-role").value = slot?.device_role === "mm" ? "mm" : "wlc";
-    $("device-role").disabled = blocked || edited || !slot?.profile;
+    $("device-role").disabled = blocked || edited || !slot?.profile || (unifiedShell && Boolean(slot?.registration_review));
     const check=slot?.role_check, evidence=$("device-role-proof"), change=$("device-role-switch");
     const at=check?.checked_at ? " · "+new Date(check.checked_at*1000).toLocaleString("ko-KR") : "";
     const reasons={mapping_unavailable:"현장 역할 설정 없음 · 기본 수집만 허용",trust_required:"SSH 키 승인 필요",
@@ -856,6 +856,26 @@ function renderTestResults() {
     editSite.disabled=Boolean(busy||edited||snapshot.handoff_pending);
     editSite.addEventListener("click",()=>siteEditor.chooseRow(slot.id,slot.profile.host));
     row.firstElementChild.append(" ",editSite);
+    const review=slot.registration_review;
+    if(unifiedShell && review?.state==="role_unknown" && review.can_choose_role===true){
+      const controls=el("div",null,"panel-tools");
+      const guarded=busy||edited||snapshot.testing||snapshot.handoff_pending||slot.collection_paused;
+      const target={id:slot.id,host:slot.profile.host,revision:snapshot.observation_scope_revision};
+      if(review.requested_role)controls.append(el("span",review.requested_role.toUpperCase()+" 선택 · 조회 확인 전"));
+      for(const role of ["mm","wlc"]){
+        const button=el("button",role.toUpperCase()+"로 선택");
+        button.type="button";button.disabled=Boolean(guarded);
+        button.onclick=()=>act({action:"choose_device_batch_role",role,...target},"유형 선택을 저장했습니다. 조회 확인 전에는 수집하지 않습니다.");
+        controls.append(button);
+      }
+      if(review.requested_role){
+        const verify=el("button","선택 유형 재확인");
+        verify.type="button";verify.disabled=Boolean(guarded);
+        verify.onclick=()=>act({action:"recheck_device_batch_role",...target},"선택한 장비만 조회를 확인합니다.");
+        controls.append(verify);
+      }
+      row.lastElementChild.append(controls);
+    }
     rows.append(row);
   }
   let summary = slots.length ? "점검할 장비가 준비되었습니다." : "";

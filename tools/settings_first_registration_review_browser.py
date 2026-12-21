@@ -98,6 +98,11 @@ def run(*, commit, transfer=False):
             verify(page)
             expect(displayed.first).to_contain_text("유형 확인 필요")
             expect(displayed.nth(1)).to_contain_text("로그인 거부")
+            expect(displayed.nth(1).get_by_role("button",name="MM로 선택",exact=True)).to_have_count(0)
+            expect(displayed.nth(2).get_by_role("button",name="WLC로 선택",exact=True)).to_have_count(0)
+            displayed.first.get_by_role("button",name="MM로 선택",exact=True).click()
+            expect(displayed.first).to_contain_text("MM 선택 · 조회 확인 전")
+            expect(displayed.first.get_by_role("button",name="선택 유형 재확인")).to_be_visible()
             assert len(profiles.list()) == 10
             assert [restored[p.id]["state"] for p in profiles.list() if p.id in restored] == (
                 ([] if transfer else ["verified_mm"] * 2 + ["verified_wlc"] * 6) + ["role_unknown", "auth_failed"])
@@ -185,7 +190,7 @@ def run_existing(*, missing_session=False, leave_review=False):
             expect(field).to_have_value("fixture-only")
             assert not requests
         connect.click(timeout=3000)
-        expect(result).to_contain_text("연결 확인 1대 · 확인 필요 0대")
+        expect(result).to_contain_text("연결 확인 1대 · 확인된 1대만 수집 시작")
         assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
         assert devices.monitor.state(saved.id)["running"]
         if leave_review:

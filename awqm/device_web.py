@@ -1025,7 +1025,13 @@ class DeviceWeb:
             outcome={"auth_failed":"auth_failed","key_changed":"trust_required",
                      "role_held":"role_blocked","unreachable":"unreachable",
                      "close_failed":"close_failed"}.get(result,"connection_failed")
-        if not self.profiles.record_device_batch_review(profile,guard,outcome):
+        requested=self.profiles.device_batch_reviews().get(slot,{}).get("requested_role")
+        if requested and outcome in ("verified_mm","verified_wlc") and outcome!="verified_"+requested:
+            outcome="role_conflict"
+        key = state.get("registration_fingerprint")
+        extra = ({"unknown_key":key} if outcome=="role_unknown" and isinstance(key,str)
+                 and key in self.profiles.trusted_role_keys(profile.id,profile.host) else {})
+        if not self.profiles.record_device_batch_review(profile,guard,outcome,**extra):
             return False
         self.checks[slot]=outcome
         if batch.registration_autostart and outcome in ("verified_mm","verified_wlc"):
@@ -2107,6 +2113,27 @@ class DeviceWeb:
                         or data["revision"] != self.observation_scope_revision):
                     raise ValueError("장비 목록이 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
                 return self.profiles.preview_device_batch(data["raw"])
+            if action == "choose_device_batch_role":
+                profile=self._saved().get(id) if type(id) is str else None
+                if (set(data)!={"action","id","host","revision","role"} or profile is None
+                        or data["host"]!=profile.host or type(data["revision"]) is not int
+                        or data["revision"]!=self.observation_scope_revision or data["role"] not in ("wlc","mm")
+                        or self.batch is not None or self._exception_probe is not None
+                        or not self._registration_available() or self.monitor.state(id).get("running")
+                        or not self.profiles.record_device_batch_role_intent(profile,data["role"])):
+                    raise ValueError("신뢰된 장비에서 유형을 확인하지 못한 경우에만 선택할 수 있습니다.")
+                self.observation_scope_revision+=1
+                return {"ok":True,"state":"role_unknown"}
+            if action == "recheck_device_batch_role":
+                profile=self._saved().get(id) if type(id) is str else None
+                review=self.profiles.device_batch_reviews().get(id,{})
+                if (set(data)!={"action","id","host","revision"} or profile is None
+                        or data["host"]!=profile.host or not review.get("can_choose_role")
+                        or review.get("requested_role") not in ("mm","wlc")):
+                    raise ValueError("최신 장비 목록에서 수동 유형을 확인해 주세요.")
+                return self._begin_registration(
+                    {"action":"verify_start_device_batch","ids":[id],"revision":data["revision"]},
+                    authorized=self._registration_available)
             if action in ("verify_device_batch","verify_start_device_batch"):
                 return self._begin_registration(data)
             if action in ("stage_device_batch","stage_first_device_batch"):
