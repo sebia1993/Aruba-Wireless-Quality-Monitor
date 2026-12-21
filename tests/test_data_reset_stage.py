@@ -64,6 +64,56 @@ class StagedHistory(unittest.TestCase):
         self.assertEqual(self.core.execute("SELECT COUNT(*) FROM latest").fetchone(), (1,))
         self.assertEqual(self.focus.execute("SELECT COUNT(*) FROM episode").fetchone(), (2,))
 
+    def setup_mm_history(self):
+        from threading import Event
+        from awqm.device_profiles import Profiles
+
+        profiles = Profiles(self.root)
+        profiles.configure_shared("fixture", "fixture", False, ["192.0.2.1", "192.0.2.2"])
+        mm, wlc = profiles.list()
+        profiles.set_device_role(mm, "mm")
+        stopped, marker = Event(), object()
+        for at in (100, 140):
+            self.assertTrue(profiles.record_management_roster(mm, {
+                "observed_at": at, "valid_until": at + 60,
+                "members": (wlc.host,), "continuity": marker,
+            }, stopped, now=at))
+        area = "ma-" + mm.id
+        self.assertEqual(profiles.management_area_windows(area, {wlc.id}, 140),
+                         ((wlc.id, 100, 140),))
+        stopped.set()
+        db = self.connect(self.root / "devices.sqlite3")
+        self.db["devices.sqlite3"] = db
+        return db, wlc, area
+
+    def test_mm_collected_windows_cleared_but_current_area_and_roles_survive(self):
+        from awqm.device_profiles import Profiles
+
+        db, wlc, area = self.setup_mm_history()
+        plan = self.approve_and_lock()
+        self.assertIn("devices.sqlite3", plan.mixed_databases)
+        self.assertNotIn("devices.sqlite3", plan.purge_files)
+        self.assertEqual(data_reset_stage.stage_mixed_history(plan, self.db), 3)
+        for tx in self.db.values():
+            tx.commit()
+        restarted = Profiles(self.root)
+        self.assertEqual(restarted.management_area_windows(area, {wlc.id}, 140), ())
+        self.assertEqual(restarted.management_areas(), {wlc.id: area})
+        self.assertEqual(len(restarted.list()), 2)
+        self.assertEqual(db.execute("SELECT role FROM device_roles").fetchall(), [("mm",)])
+
+    def test_mm_unknown_dependencies_do_not_touch_device_profiles_or_observations(self):
+        db, _, _ = self.setup_mm_history()
+        db.execute("""CREATE TRIGGER unreviewed AFTER DELETE ON management_area_windows
+                       BEGIN DELETE FROM profiles; END""")
+        db.commit()
+        plan = self.approve_and_lock()
+        with self.assertRaises(ScopeUnsafe):
+            data_reset_stage.stage_mixed_history(plan, self.db)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM management_area_windows").fetchone(), (1,))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM profiles").fetchone(), (2,))
+        self.assertEqual(self.core.execute("SELECT COUNT(*) FROM latest").fetchone(), (1,))
+
     def test_cluster_rf_and_hourly_history_without_losing_identity_or_policy(self):
         from awqm.hourly_rf_store import HourlyRFStore
         from awqm.rf_store import RFStore

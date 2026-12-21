@@ -40,7 +40,7 @@ class ResetPlanTests(unittest.TestCase):
         full=preview(self.desktop,"desktop",Mode.FULL)
         self.assertEqual(history.purge_files,("data/association.db","data/radio_20261101.db",
                                             "data/radio_5m_202611.db-wal"))
-        self.assertEqual(history.mixed_databases,("data/ap-focus.db","data/core.db"))
+        self.assertEqual(history.mixed_databases,("data/ap-focus.db","data/core.db","devices.sqlite3"))
         self.assertEqual(history.reclaim_bytes,21)
         self.assertIn("devices.sqlite3",full.purge_files)
         self.assertNotIn("data/report.csv",full.purge_files)

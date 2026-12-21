@@ -81,6 +81,42 @@ def _clear_cluster_and_detail_history(db, names):
         db.set_authorizer(None)
 
 
+
+def _clear_management_history(db):
+    # Preserve the verified current layout and the entire registered inventory.
+    # Only the historical continuity intervals are derived observation history.
+    target = "management_area_windows"
+    entries = [tuple(row) for row in db.execute(
+        "SELECT name,type FROM main.sqlite_schema WHERE lower(name)=?", (target,))]
+    if not entries:
+        return
+    columns = tuple(tuple(row) for row in db.execute(
+        "SELECT name,hidden FROM pragma_table_xinfo(?, 'main')", (target,)))
+    if (entries != [(target, "table")]
+            or columns != tuple((name, 0) for name in ("area", "slot", "host", "lo", "hi"))):
+        raise ScopeUnsafe("unreviewed management area history schema")
+    for table, in db.execute("SELECT name FROM main.sqlite_schema WHERE type='table'"):
+        if any(parent.casefold() == target for parent, in db.execute(
+            """SELECT "table" FROM pragma_foreign_key_list(?, 'main')""", (table,)
+        )):
+            raise ScopeUnsafe("unreviewed dependency on management area history")
+    if db.execute("SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND lower(tbl_name)=?",
+                  (target,)).fetchone():
+        raise ScopeUnsafe("unreviewed trigger on management area history")
+
+    def allowed(op, table, column, schema, trigger):
+        if not trigger and schema == "main" and table == target and op in (
+                sqlite3.SQLITE_READ, sqlite3.SQLITE_DELETE):
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    db.set_authorizer(allowed)
+    try:
+        db.execute("DELETE FROM management_area_windows")
+    finally:
+        db.set_authorizer(None)
+
+
 _CORE_TABLES = frozenset(
     set(history._CORE_RADIO_COLUMNS)
     | set(history._CORE_HANG_COLUMNS)
@@ -112,6 +148,7 @@ _STAGES = {
     "data/core.db": _clear_core,
     "data/ap-focus.db": history.clear_focus_history,
     "data/hang-investigations.sqlite3": history.clear_hang_investigation_history,
+    "devices.sqlite3": _clear_management_history,
 }
 
 
