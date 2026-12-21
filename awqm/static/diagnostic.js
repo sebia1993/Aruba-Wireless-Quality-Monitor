@@ -10689,6 +10689,8 @@ function showSettings(c){
   }
 
   if(tab==="data"){
+    const bundle=unifiedSettingsBundlePanel(desktopHost||admin);
+    if(bundle)c.append(bundle);
     if(desktopHost){
       const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
       receipt.setAttribute("aria-label","보관 정책 저장 결과");
@@ -10700,8 +10702,6 @@ function showSettings(c){
       c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),
         el("p","최근 관측 Radio 상세에서 대상을 추가한 뒤 여기에서 함께 내보냅니다. 한 Radio만 저장하려면 상세에서 바로 만들 수 있습니다.","obs-note"));
     }
-    const bundle=unifiedSettingsBundlePanel(desktopHost||admin);
-    if(bundle)c.append(bundle);
     const userSettingsHost=buildUserSettingsLegacyHost();
     const obsHost=el("div");
     if(desktopHost){

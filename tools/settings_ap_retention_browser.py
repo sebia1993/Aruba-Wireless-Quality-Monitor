@@ -21,7 +21,9 @@ DAY=86400
 def retention(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
+    shortcuts=page.get_by_role("navigation", name="설정 바로가기")
+    if shortcuts.count():
+        shortcuts.get_by_role("button", name="장비 관리", exact=True).click()
     page.locator('[data-settings-tab="data"]').click()
     panel=page.locator("#availability-retention")
     expect(panel).to_be_visible()
@@ -211,6 +213,16 @@ def main():
             with patch.object(d,"view",return_value=view), patch.object(d,"_runtime",fixture), patch.object(d,"check_ready",return_value=None):
                 page=browser.new_page()
                 page.goto(url+"#settings="+key)
+                retention(page)
+                advanced=page.locator("#desktop-storage-advanced")
+                expect(advanced).to_have_js_property("open",False)
+                expect(page.locator("#raw-history-options")).to_be_visible()
+                expect(page.locator("#storage-policy")).to_be_hidden()
+                advanced.locator("summary").press("Enter")
+                expect(page.locator("#storage-policy")).to_be_visible()
+                advanced.locator("summary").press("Enter")
+                expect(page.locator("#storage-policy")).to_be_hidden()
+                page.locator('[data-settings-tab="devices"]').click()
                 exercise(page,store)
                 exercise_paired(page,store,devices)
                 assert not devices.monitor.requests
