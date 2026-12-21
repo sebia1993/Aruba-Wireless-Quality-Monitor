@@ -1222,7 +1222,7 @@ div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:
 .wlc-management-heading{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;min-width:0}
 .wlc-management-heading h4{margin:0}
 .wlc-management-toggle{margin-inline-start:auto}
-.wlc-management-summary,.wlc-management-state{overflow-wrap:anywhere}
+.wlc-management-summary,.wlc-management-state,.wlc-management-ha-unverified{overflow-wrap:anywhere}
 .wlc-management-body[hidden]{display:none!important}
 .wlc-management-body>.mm-section{margin-bottom:.65rem}
 .wlc-cluster-panel .wlc-management-clusters{grid-template-columns:repeat(2,minmax(0,1fr))}

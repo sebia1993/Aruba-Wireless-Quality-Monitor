@@ -1572,6 +1572,11 @@ window.AwqmUnified = (() => {
       heading.append(toggle);
       const proofs=Array.isArray(item.area.manager_proofs)?item.area.manager_proofs.filter(p=>mmArea.get(p.id)===id):[];
       if(roleChanged(item.area,proofs))heading.insertBefore(node("span","역할 전환","wlc-management-role-change"),toggle);
+      if(proofs.length>=2){
+        const ha=node("span","이중화(HA) 미확인","wlc-management-ha-unverified");
+        ha.title="장비별 역할과 승인 목록은 표시하되, 서로의 이중화 상대인지는 확인하지 못했습니다.";
+        heading.insertBefore(ha,toggle);
+      }
       if (proofs.length) {
         const evidence=node("details",null,"wlc-management-evidence"), summary=node("summary","show switches 소속 대조");
         const disclosure=JSON.stringify(["management-evidence",id]);

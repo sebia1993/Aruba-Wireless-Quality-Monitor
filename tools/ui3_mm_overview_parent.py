@@ -205,6 +205,7 @@ def verify_demo_telemetry(root, browser, output):
             area = page.locator(".wlc-management-area")
             expect(area.locator(".controller-card")).to_have_count(10)
             expect(area.locator(".is-mm-card .wlc-role")).to_have_text(["Conductor","Standby"])
+            expect(area.locator(".wlc-management-ha-unverified")).to_have_text("이중화(HA) 미확인")
             expect(area.locator(".is-mm-card .wlc-values")).to_have_text(["CPU 18% · MEM 42%","CPU 12% · MEM 38%"])
             for key,value in zip(("wlc","ap","radios","client"),("8","1,248","2,496","6,842"),strict=True):
                 expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
