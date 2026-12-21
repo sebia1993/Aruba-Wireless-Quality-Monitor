@@ -5,6 +5,9 @@ must provision a dedicated non-admin account and protected directories.
 """
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from hashlib import sha256
+from itertools import islice
+import os
 from pathlib import Path, PureWindowsPath
 import re
 
@@ -196,25 +199,33 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner):
     handle = files.CreateFile(str(path), access, const.FILE_SHARE_READ, None,
                               const.OPEN_EXISTING, flags, None)
     try:
-        info = files.GetFileInformationByHandle(handle)
-        if len(info) != 10:
-            raise ValueError("unverified reset stage handle information")
-        attrs, _, _, modified, serial, size_hi, size_lo, links, index_hi, index_lo = info
-        unsigned = (attrs, serial, size_hi, size_lo, links, index_hi, index_lo)
-        if any(type(n) is not int or not 0 <= n < 2**32 for n in unsigned):
-            raise ValueError("unverified reset stage identity fields")
-        forbidden = (const.FILE_ATTRIBUTE_REPARSE_POINT | const.FILE_ATTRIBUTE_DEVICE
-                     | const.FILE_ATTRIBUTE_OFFLINE)
-        if (attrs & forbidden or bool(attrs & const.FILE_ATTRIBUTE_DIRECTORY) != directory
-                or serial != volume or not (index_hi or index_lo)
-                or (not directory and links != 1)):
-            raise ValueError("unexpected reset stage object")
+        found = _reset_handle_metadata(handle, directory=directory, volume=volume)
         if acl_owner is not None:
-            check_reset_stage_handle_acl(handle,acl_owner,require_protected=directory)
-        yield ResetStageObject(handle, (serial, (index_hi << 32) | index_lo),
-                               (size_hi << 32) | size_lo, modified)
+            check_reset_stage_handle_acl(handle, acl_owner, require_protected=directory)
+        yield found
     finally:
         handle.Close()
+
+
+def _reset_handle_metadata(handle, *, directory, volume):
+    import win32con as const
+    import win32file as files
+
+    info = files.GetFileInformationByHandle(handle)
+    if len(info) != 10:
+        raise ValueError("unverified reset stage handle information")
+    attrs, _, _, modified, serial, size_hi, size_lo, links, index_hi, index_lo = info
+    unsigned = (attrs, serial, size_hi, size_lo, links, index_hi, index_lo)
+    if any(type(n) is not int or not 0 <= n < 2**32 for n in unsigned):
+        raise ValueError("unverified reset stage identity fields")
+    forbidden = (const.FILE_ATTRIBUTE_REPARSE_POINT | const.FILE_ATTRIBUTE_DEVICE
+                 | const.FILE_ATTRIBUTE_OFFLINE)
+    if (attrs & forbidden or bool(attrs & const.FILE_ATTRIBUTE_DIRECTORY) != directory
+            or serial != volume or not (index_hi or index_lo)
+            or (not directory and links != 1)):
+        raise ValueError("unexpected reset stage object")
+    return ResetStageObject(handle, (serial, (index_hi << 32) | index_lo),
+                            (size_hi << 32) | size_lo, modified)
 
 
 
@@ -264,3 +275,61 @@ def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
         if root_object.identity == stage_object.identity:
             raise ValueError("reset stage cannot alias approved root")
         yield ResetStageChain(root_object,stage_object)
+
+
+def _reset_stage_names(path, limit):
+    with os.scandir(path) as entries:
+        return tuple(sorted(item.name for item in islice(entries, limit)))
+
+
+@contextmanager
+def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
+    """Read only the numbered, expected bytes from held private NTFS files.
+
+    The caller must supply a trusted manifest from an approved reset, and
+    hold application quiescence. All returned file handles and the chain stay
+    open only within this context. This does not move files, persist receipts,
+    authorize destructive actions, or certify native durability.
+    """
+    import win32file as files
+
+    if type(manifest) is not tuple or not 1 <= len(manifest) <= 20:
+        raise ValueError("unverified reset staging manifest")
+    for entry in manifest:
+        if (type(entry) is not tuple or len(entry) != 2 or type(entry[0]) is not int
+                or not 0 <= entry[0] < 2**63 or type(entry[1]) is not str
+                or not re.fullmatch(r"[0-9a-f]{64}", entry[1])):
+            raise ValueError("unverified reset staging manifest")
+
+    root = PureWindowsPath(approved_root)
+    with hold_reset_stage_chain(root, stage_name, owner_sid) as chain, ExitStack() as stack:
+        path = root / stage_name
+        expected_names = tuple(f"{number:04d}.sqlite" for number in range(1, len(manifest) + 1))
+        limit = len(expected_names) + 1
+        if _reset_stage_names(path, limit) != expected_names:
+            raise ValueError("unexpected reset staging inventory")
+        seen = {chain.root.identity, chain.stage.identity}
+        verified = []
+        for name, (size, expected_digest) in zip(expected_names, manifest, strict=True):
+            volume = chain.stage.identity[0]
+            obj = stack.enter_context(
+                hold_reset_stage_object(path / name, owner_sid, directory=False, volume=volume))
+            if obj.identity in seen or obj.size != size:
+                raise ValueError("unexpected reset staging file identity or size")
+            seen.add(obj.identity)
+            remaining = size
+            digest = sha256()
+            while remaining:
+                count = min(remaining, 1024 * 1024)
+                status, data = files.ReadFile(obj.handle, count)
+                if status != 0 or type(data) is not bytes or len(data) != count:
+                    raise ValueError("incomplete read from held reset stage file")
+                digest.update(data)
+                remaining -= count
+            fresh = _reset_handle_metadata(obj.handle, directory=False, volume=volume)
+            if fresh != obj or digest.hexdigest() != expected_digest:
+                raise ValueError("held reset stage content does not match the manifest")
+            verified.append(obj)
+        if _reset_stage_names(path, limit) != expected_names:
+            raise ValueError("unexpected reset staging inventory")
+        yield tuple(verified)
