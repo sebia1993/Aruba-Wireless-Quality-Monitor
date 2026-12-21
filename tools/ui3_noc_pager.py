@@ -69,6 +69,44 @@ def verify_committed_connection(browser,url,key,when):
         page.close()
 
 
+def verify_committed_service(pw, root, view, when):
+    """The same saved case over the normal authenticated HTTPS UI for each role."""
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs,urlsplit
+    from tools.browser_validation import login
+    from tools.ui3_hang_validation import service_server
+
+    root.mkdir()
+    targets=(SimpleNamespace(id="WLC-1", ip="192.0.2.1"),)
+    with service_server(root,view,service_targets=targets) as (url,key), pw.chromium.launch(
+            executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),
+            args=["--ignore-certificate-errors-spki-list="+key]) as browser:
+        for role in ("operator","admin"):
+            page=browser.new_page(viewport={"width":1366,"height":768})
+            page.clock.install(time=datetime.fromtimestamp(when))
+            try:
+                login(page,url,role)
+                page.locator("#noc-mode").click()
+                cards=page.locator(".operator-noc .operator-noc-card")
+                expect(cards).to_have_count(2)
+                expect(cards.first).to_contain_text("AP 끊김")
+                expect(cards.first).to_contain_text("위험 참고")
+                expect(cards.nth(1)).to_contain_text("연결 확인 불가")
+                with page.expect_response(lambda r: urlsplit(r.url).path=="/api/ap-availability") as received:
+                    cards.first.get_by_text("최근 24시간 연결 이력",exact=True).press("Enter")
+                response=received.value
+                assert response.status==200 and response.request.method=="GET"
+                fields=parse_qs(urlsplit(response.url).query)
+                assert set(fields)=={"view","ref","expected_controller","window"}
+                assert fields["expected_controller"]==["WLC-1"] and fields["window"]==["24h"]
+                history=response.json()
+                assert [e["kind"] for e in history["timeline"]]==["STATE_DOWN"]
+                assert "test:02:00:00:00:00:" not in repr(history)
+                expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+            finally:
+                page.close()
+
+
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root=Path(tmp)
@@ -209,8 +247,9 @@ def main():
                 at=epoch+step
                 committed_connection(view,at)
                 verify_committed_connection(browser,url,key,at+1)
+                verify_committed_service(pw,root/"https",view,at+1)
             assert not devices.monitor.requests
-    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual committed Desktop history verified (zero collector requests)")
+    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual committed Desktop and HTTPS operator/admin history verified (zero collector requests)")
 
 
 if __name__=="__main__":
