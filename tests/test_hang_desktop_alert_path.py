@@ -154,3 +154,49 @@ class DesktopHangAlertPath(TestCase):
             resume.assert_called_once_with("resume", None, targets=[profile])
             self.assertEqual([event["kind"] for event in device.poll_alerts()], ["ap_stability"])
             self.assertEqual(device.poll_alerts(), [])
+
+    def test_t13_confirmed_down_keeps_hang_evidence_but_suppresses_second_action(self):
+        from awqm.ap_stability_store import digest
+
+        directory = self.enterContext(TemporaryDirectory())
+        store = self.enterContext(Store(Path(directory)/"observations", recover=False))
+        now = 1_800_000_000
+        proof = (OWNER, "synthetic-trusted-fingerprint")
+        worker = SimpleNamespace(instance_id="mock-owner",generation=4,controller="W1",
+                                 session=object(),wall=lambda:now)
+        uid = "fixture:02:00:00:00:00:10"
+        generation = "mock-owner:4"
+        episode = "c"*32
+        store.stability.configure(dict(enabled=True, scopes=[
+            dict(site="fixture",scope="east",controllers=["W1"],skew=30,uptime_verified=False),
+        ]), version=0, actor="fixture", now=now-500, reason="synthetic")
+        payload = dict(ap_key=uid,owner_wlc_ip=OWNER,session_gen=generation,source_cmd="AP_RADIO",
+                        run_id="synthetic-radio",observed_utc=now,observation_quality="OBSERVED",
+                        entry_reason="H02_RADIO_BSSID_MISSING",stage="SUSTAINED",
+                        snapshot={"ap_name":"synthetic"},evidence={})
+        with store.stability.write() as tx:
+            tx.put("watermarks",uid,dict(uid=uid,site="fixture",scope="east",controller="W1",
+                   at=now-20,deadline=now+30,state="DOWN",trusted=True,service="service",
+                   generation=generation,epoch=digest(list(proof)),kind="STATE_DOWN",
+                   segment="segment",incident=episode,first_down=now-20,last_down=now-20))
+            tx.add("events","down",dict(uid=uid,at=now-20,kind="STATE_DOWN",weight=1,controller="W1",
+                                      incident=episode,segment="segment"))
+        monitor = PassiveMonitor(store,{"W1":OWNER},lambda: HangPolicy(enabled=True, mode="alert"))
+        monitor.optional = Mock()
+        monitor.alert_publish = Mock(return_value=True)
+        with patch("awqm.hang_roles.confirmed_md_strict", return_value=proof), \
+                patch.object(store.hang,"record_observations",wraps=store.hang.record_observations) as record:
+            monitor._commit([payload],worker,proof,now)
+        self.assertEqual(record.call_args.args[0][0]["evidence"]["connection_incident"],episode)
+        monitor.optional.observe_candidate.assert_not_called()
+        monitor.alert_publish.assert_not_called()
+        self.assertNotIn("connection_incident", payload["evidence"])
+        header = store.hang.list_incidents(ap_key=uid)[0]
+        detail = store.hang.detail(header["incident_id"])
+        self.assertEqual(detail["events"][0]["evidence"]["connection_incident"],episode)
+        # A later Hang from a new session must not inherit the old Down link.
+        new_worker = SimpleNamespace(instance_id="new-owner",generation=5,controller="W1",
+                                     session=object(),wall=lambda:now+1)
+        new = dict(payload,session_gen="new-owner:5",run_id="another-run",observed_utc=now+1)
+        with patch("awqm.hang_roles.confirmed_md_strict", return_value=proof):
+            self.assertEqual(monitor._connection_links([new],new_worker,proof,now+1),{})

@@ -479,17 +479,74 @@ class PassiveMonitor:
         from .hang_store import HangStore
         self.ledger = HangStore.resume_if_installed(self.store)
 
+    def _connection_links(self, rows, worker, proof, now):
+        """Use only existing, exact same-session, confirmed physical AP Down evidence."""
+        from .ap_stability_store import digest
+        from .hang_roles import confirmed_md_strict
+
+        ledger = getattr(self.store, "stability", None)
+        if not ledger or not ledger.enabled or not proof or confirmed_md_strict(worker.session) != proof:
+            return {}
+        generation = f"{worker.instance_id}:{worker.generation}"
+        epoch = digest(list(proof))
+        controller = worker.controller
+        links = {}
+        try:
+            with ledger.read() as tx:
+                policy = tx.settings()
+                if not policy["enabled"]:
+                    return {}
+                for index, row in enumerate(rows):
+                    if (row.get("observation_quality") != "OBSERVED"
+                            or row.get("stage") not in ("SUSPECTED", "SUSTAINED")
+                            or not row.get("entry_reason") or row.get("owner_wlc_ip") != proof[0]
+                            or row.get("session_gen") != generation):
+                        continue
+                    ap = row.get("ap_key")
+                    when = row.get("observed_utc")
+                    if not isinstance(ap, str) or type(when) is not int:
+                        continue
+                    mark = tx.get("watermarks", ap, {})
+                    since, deadline = mark.get("first_down"), mark.get("deadline")
+                    if (mark.get("state") != "DOWN" or mark.get("trusted") is not True
+                            or mark.get("service") != "service" or mark.get("controller") != controller
+                            or mark.get("epoch") != epoch or mark.get("generation") != generation
+                            or not mark.get("incident") or mark.get("kind") != "STATE_DOWN"
+                            or type(since) is not int or type(deadline) is not int
+                            or not policy.get("analysis_since",0) <= since <= when <= now <= deadline
+                            or not any(k["site"] == mark.get("site") and k["scope"] == mark.get("scope")
+                                       and controller in k["controllers"] for k in policy["scopes"])):
+                        continue
+                    starts = tx.rows("events", uid=ap, incident=mark["incident"], controller=controller,
+                                     since=since, until=since, kind="STATE_DOWN", limit=2)
+                    if (len(starts) == 1 and starts[0].get("segment") == mark.get("segment")
+                            and type(starts[0].get("weight")) is int and starts[0]["weight"] == 1):
+                        links[index] = mark["incident"]
+        except (OSError, sqlite3.Error):
+            # Unavailable companion evidence cannot link unrelated alerts.
+            return {}
+        return links
+
     def _commit(self, rows, worker, proof, mono):
-        ids = self.store.hang.record_observations(rows)
+        now = int(worker.wall())
+        links = self._connection_links(rows, worker, proof, now)
+        linked = [
+            dict(row, evidence={**(row.get("evidence") or {}), "connection_incident": links[i]})
+            if i in links else row for i, row in enumerate(rows)
+        ]
+        ids = self.store.hang.record_observations(linked)
         if self.optional:
-            for row, incident in zip(rows,ids):
-                self.optional.observe_candidate(row,incident,mono,worker=worker,proof=proof)
+            for index, (row, incident) in enumerate(zip(rows, ids)):
+                if index not in links:
+                    self.optional.observe_candidate(row,incident,mono,worker=worker,proof=proof)
         policy = self.policy()
         if not self.alert_publish or not policy.enabled or policy.mode != "alert":
             return
         cooldown = max(60, 60 * policy.alert_suppression_minutes)
-        owner, session, now = proof[0], f"{worker.instance_id}:{worker.generation}", int(worker.wall())
-        for row, incident in zip(rows, ids):
+        owner, session = proof[0], f"{worker.instance_id}:{worker.generation}"
+        for index, (row, incident) in enumerate(zip(rows, ids)):
+            if index in links:
+                continue
             if (not incident or not row.get("entry_reason") or row.get("observation_quality") != "OBSERVED"
                     or row.get("stage") not in {"SUSPECTED", "SUSTAINED"}
                     or row.get("owner_wlc_ip") != owner or row.get("session_gen") != session
