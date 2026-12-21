@@ -27,6 +27,47 @@ class ResetRenameContract(unittest.TestCase):
                 windows_security._reset_rename_request(handle,"0001.sqlite")
 
 
+class HeldRenameAdapter(unittest.TestCase):
+    def setUp(self):
+        self.src=windows_security.ResetStageObject(256,(10,100),42,50)
+        self.dst=windows_security.ResetStageObject(512,(10,200),0,60)
+
+    def test_native_call_uses_current_objects_not_alternate_paths(self):
+        from unittest.mock import patch
+
+        refreshed=windows_security.ResetStageObject(512,(10,200),0,70)
+        with patch.object(windows_security,"_reset_handle_metadata",
+                          side_effect=[self.src,self.dst,self.src,refreshed]) as stat, \
+             patch.object(windows_security,"_nt_reset_rename",return_value=0) as invoke:
+            windows_security.rename_held_reset_object(self.src,self.dst,"0001.original")
+        invoke.assert_called_once_with(256,windows_security._reset_rename_request(512,"0001.original"))
+        self.assertEqual([x.kwargs["directory"] for x in stat.call_args_list],[False,True,False,True])
+
+    def test_changed_or_cross_volume_identity_never_invokes_native_move(self):
+        from unittest.mock import patch
+
+        replaced=windows_security.ResetStageObject(256,(10,300),42,50)
+        with patch.object(windows_security,"_reset_handle_metadata",return_value=replaced), \
+             patch.object(windows_security,"_nt_reset_rename") as invoke:
+            with self.assertRaises(ValueError):
+                windows_security.rename_held_reset_object(self.src,self.dst,"0001.original")
+            other=windows_security.ResetStageObject(512,(11,200),0,60)
+            with self.assertRaises(ValueError):
+                windows_security.rename_held_reset_object(self.src,other,"0001.original")
+            invoke.assert_not_called()
+
+    def test_collision_does_not_try_a_path_fallback_or_treat_pending_as_success(self):
+        from unittest.mock import patch
+
+        for status,error in ((0xC0000035,FileExistsError),(0x103,OSError),(0xC000000D,OSError)):
+            with self.subTest(status=status), patch.object(windows_security,"_reset_handle_metadata",
+                 side_effect=[self.src,self.dst]), patch.object(windows_security,"_nt_reset_rename",
+                 return_value=status) as invoke:
+                with self.assertRaises(error):
+                    windows_security.rename_held_reset_object(self.src,self.dst,"0001.original")
+                invoke.assert_called_once()
+
+
 @unittest.skipUnless(__import__("os").name == "nt", "native Win64 verification")
 class NativeResetRenameContract(unittest.TestCase):
     def test_native_temporary_folders_keep_collision_and_allow_same_handle_move(self):
@@ -53,14 +94,6 @@ class NativeResetRenameContract(unittest.TestCase):
         reserved = holding/"0001.original"
         reserved.write_bytes(b"keep synthetic collision")
 
-        class IoStatusBlock(ctypes.Structure):
-            # Native union { NTSTATUS Status; PVOID Pointer; }, followed by ULONG_PTR.
-            _fields_ = [("status_or_pointer", ctypes.c_void_p), ("information", ctypes.c_size_t)]
-
-        rename = ctypes.WinDLL("ntdll").NtSetInformationFile
-        rename.argtypes = (ctypes.c_void_p, ctypes.POINTER(IoStatusBlock),
-                           ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int)
-        rename.restype = ctypes.c_int32
         with ExitStack() as handles:
             destination = win32file.CreateFile(
                 str(holding),FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
@@ -73,19 +106,13 @@ class NativeResetRenameContract(unittest.TestCase):
                 win32con.FILE_SHARE_READ,None,win32con.OPEN_EXISTING,
                 win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
             handles.callback(original.Close)
-            before = win32file.GetFileInformationByHandle(original)[8:]
-            def request(leaf):
-                raw = windows_security._reset_rename_request(int(destination), leaf)
-                payload = ctypes.create_string_buffer(raw, len(raw))
-                status = IoStatusBlock()
-                # FileRenameInformation (10), not Win32 FileRenameInfo (3).
-                # A normal synchronous handle must complete before returning.
-                return rename(int(original),ctypes.byref(status),ctypes.byref(payload),len(raw),10) & 0xffffffff
-            collision=request("0001.original")
-            self.assertEqual(collision,0xC0000035,f"NTSTATUS {collision:#010x}")
-            moved=request("0002.original")
-            self.assertEqual(moved,0,f"NTSTATUS {moved:#010x}")
-            self.assertEqual(win32file.GetFileInformationByHandle(original)[8:],before)
+            volume=win32file.GetFileInformationByHandle(original)[4] & 0xffffffff
+            before=windows_security._reset_handle_metadata(original,directory=False,volume=volume)
+            parent=windows_security._reset_handle_metadata(destination,directory=True,volume=volume)
+            with self.assertRaises(FileExistsError):
+                windows_security.rename_held_reset_object(before,parent,"0001.original")
+            windows_security.rename_held_reset_object(before,parent,"0002.original")
+            self.assertEqual(windows_security._reset_handle_metadata(original,directory=False,volume=volume),before)
         self.assertFalse(source.exists())
         self.assertEqual(reserved.read_bytes(),b"keep synthetic collision")
         self.assertEqual((holding/"0002.original").read_bytes(),b"original synthetic payload")

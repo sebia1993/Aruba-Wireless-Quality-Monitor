@@ -360,3 +360,55 @@ def _reset_rename_request(directory_handle, leaf):
     # requires at least sizeof(FILE_RENAME_INFORMATION) + FileNameLength;
     # sizeof is 24, so leave four zero bytes outside the counted data.
     return struct.pack("<I4xQI", 0, directory_handle, len(name)) + name + b"\0"*4
+
+
+def _nt_reset_rename(source_handle, request):
+    """Submit a synchronous native rename request; return its exact status."""
+    import ctypes
+
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        raise ValueError("reset move requires a Win64 process")
+
+    class IoStatusBlock(ctypes.Structure):
+        # Native union { NTSTATUS Status; PVOID Pointer; }, followed by ULONG_PTR.
+        _fields_ = [("status_or_pointer", ctypes.c_void_p), ("information", ctypes.c_size_t)]
+
+    rename = ctypes.WinDLL("ntdll").NtSetInformationFile
+    rename.argtypes = (ctypes.c_void_p, ctypes.POINTER(IoStatusBlock),
+                       ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int)
+    rename.restype = ctypes.c_int32
+    payload = ctypes.create_string_buffer(request, len(request))
+    iosb = IoStatusBlock()
+    # FileRenameInformation, not Win32's FileRenameInfo information class.
+    return rename(source_handle,ctypes.byref(iosb),ctypes.byref(payload),len(request),10) & 0xffffffff
+
+
+def rename_held_reset_object(source, target_directory, leaf):
+    """Move one approved held file without overwriting any existing target.
+
+    The caller owns the trusted plan, quiescence, move-enabled handles and
+    durable fence. A failure never retries with a path; the caller must
+    retain the fence and inspect the resulting journal state before recovery.
+    """
+    if (type(source) is not ResetStageObject or type(target_directory) is not ResetStageObject
+            or source.identity[0]!=target_directory.identity[0] or source.identity==target_directory.identity):
+        raise ValueError("unverified held reset move endpoints")
+    volume=source.identity[0]
+    request=_reset_rename_request(int(target_directory.handle),leaf)
+    def check_file():
+        if _reset_handle_metadata(source.handle,directory=False,volume=volume)!=source:
+            raise ValueError("held reset move source changed")
+    def check_directory():
+        actual=_reset_handle_metadata(target_directory.handle,directory=True,volume=volume)
+        # Directory timestamps may legitimately change when a child is moved.
+        if actual.identity!=target_directory.identity:
+            raise ValueError("held reset move destination changed")
+    check_file()
+    check_directory()
+    status=_nt_reset_rename(int(source.handle),request)
+    if status==0xC0000035:  # STATUS_OBJECT_NAME_COLLISION
+        raise FileExistsError("reset destination already exists")
+    if status!=0:  # Includes STATUS_PENDING; do not assume or repeat a move.
+        raise OSError(f"held reset move not confirmed (NTSTATUS {status:#010x})")
+    check_file()
+    check_directory()
