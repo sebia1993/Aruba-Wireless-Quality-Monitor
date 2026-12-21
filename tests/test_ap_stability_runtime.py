@@ -325,6 +325,15 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(set(self.runtime.desktop_inventory_requests), {"a","b"})
             self.now = T + 230
             w1, w2 = self.workers["a"], self.workers["b"]
+            self.assertEqual(self.runtime.desktop_inventory_status(w1, self.now),
+                             {"state":"queued", "reason":"active_gap", "scheduled_at":T+600})
+            w1.schedule.protection.cpu(82, 230)
+            self.assertEqual(self.runtime.desktop_inventory_status(w1, self.now),
+                             {"state":"held", "reason":"protected", "scheduled_at":T+600})
+            w1.schedule.protection.cpu(24, 231)
+            self.now = T + 231
+            self.assertIsNone(self.runtime.desktop_inventory_status(w1, self.now+400))
+            self.assertEqual(set(self.runtime.desktop_inventory_requests), {"a","b"})
             self.assertTrue(self.runtime.take_desktop_inventory_advance(
                 w1, w1.session.source, self.now, T+600, T, 600))
             self.assertFalse(self.runtime.take_desktop_inventory_advance(

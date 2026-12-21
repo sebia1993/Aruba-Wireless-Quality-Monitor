@@ -1958,13 +1958,21 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
     intermittent_reference = (_ap_intermittent_reference(target, ap_intermittent, now)
                               if intermittent_enabled and maintenance_id(view, physical) not in maintenance_ids(maintenance)
                               else None)
-    inventory_flap, client_drop = None, None
+    inventory_flap, client_drop, inventory_recheck = None, None, None
     if source == "desktop" and available and not meta.get("paused") and isinstance(effective_cache, dict):
         lookup = effective_cache.get("ap_stability_evidence")
         if callable(lookup):
             # This identity was verified by the diagnostic view. Never join
             # an event to an AP by a display name or a potentially reused IP.
             inventory_flap, client_drop = lookup(target["controller"], physical.split(":", 1)[1]) or (None, None)
+
+        owner = target["controller"]
+        slot = effective_cache.get("slots", {}).get(owner, {})
+        pending = effective_cache.get("desktop_inventory_status")
+        if (callable(pending) and slot.get("running") is True and not slot.get("stale")
+                and not target["_client_owner_conflict"]
+                and maintenance_id(view, physical) not in maintenance_ids(maintenance)):
+            inventory_recheck = pending(owner, now)
 
     radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue")}
               for row in target["_radios"]]
@@ -2029,6 +2037,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             "model": target["model"],
             "ap_group": target["ap_group"],
             "inventory_status": target["inventory_status"],
+            **({"inventory_recheck": inventory_recheck} if inventory_recheck else {}),
             **({"flap_threshold_met": True} if inventory_flap == 2 else {}),
             "active_listed": target["active_listed"],
             "inventory_at": target["inventory_at"],

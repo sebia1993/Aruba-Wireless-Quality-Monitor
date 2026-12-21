@@ -4281,6 +4281,15 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       ["활성 AP 목록",inv.active_listed||(d.source==="service"?"미수집 (서비스 공개 범위)":"미확인")],
       ...(inv.flap_threshold_met===true?[["반복 상태 전환","같은 WLC 인벤토리에서 최근 30분 내 Up/Down 상태 2회 이상 전환"]]:[]),
     ]));
+    const recheck=inv.inventory_recheck;
+    if(desktopHost&&["queued","held"].includes(recheck?.state)){
+      const reasons={protected:"장비 보호 중",cooldown:"중복 확인 제한",stale:"이전 응답이 오래됨",
+        minimum_gap:"최소 수집 간격 유지",scheduled_soon:"정기 수집 예정"};
+      const queue=recheck.state==="queued"?"활성 목록 누락으로 우선 확인 대기":
+        "우선 확인 보류: "+(reasons[recheck.reason]||"수집 조건 확인 필요");
+      const due=Number.isFinite(recheck.scheduled_at)?" · 정기 예정 "+kst(recheck.scheduled_at)+" KST":"";
+      invSec.append(el("p","같은 WLC의 인벤토리 · "+queue+due+" (AP 끊김 확정 아님)","obs-note"));
+    }
     if(desktopHost&&d.anchor_radio_id){
       const form=el("form",null,"obs-hub-filters"), loc=el("input"), save=el("button","설치 위치 저장"), status=el("p");
       const label=el("label","설치 위치");label.append(loc);

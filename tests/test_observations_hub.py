@@ -988,7 +988,14 @@ console.log(JSON.stringify([
         row = fresh_cache["slots"]["WLC-1"]
         fresh_cache["slots"]["WLC-1"] = dict(row, running=True, stale=False, sources=[
             {"command":"show ap bss-table","status":"parsed","last_success_at":self.now}])
+        requested = []
+        def pending(owner, now):
+            requested.append((owner, now))
+            return {"state":"queued", "reason":"active_gap", "scheduled_at":now+300}
+        fresh_cache["desktop_inventory_status"] = pending
         joined = ap_detail(self.view, ap1_token, source="desktop", role="operator", desktop_cache=fresh_cache)
+        self.assertEqual(requested, [("WLC-1", self.now)])
+        self.assertEqual(joined["inventory"]["inventory_recheck"]["state"], "queued")
         grid = joined["ssids"]["radio_grid"]
         self.assertIn("CORP-WIFI",{r["ssid"] for r in grid["rows"]})
         self.assertNotIn("02:aa:bb:cc",json.dumps(grid))
@@ -1000,6 +1007,8 @@ console.log(JSON.stringify([
             desktop_cache=fresh_cache,
         )
         self.assertNotIn("radio_grid",svc_detail["ssids"])
+        self.assertNotIn("inventory_recheck",svc_detail["inventory"])
+        self.assertEqual(requested, [("WLC-1", self.now)])
         self.assertFalse(svc_detail["ssids"]["available"])
         self.assertEqual(svc_detail["ssids"]["reason"], "service_raw_ssid_bssid_not_published")
         self.assertEqual(svc_detail["ssids"]["rows"], [])

@@ -876,6 +876,20 @@ class LocalDiagnostics:
             return None
         return scope, stamp, captures, run, installed, still_owned, identity, measurements
 
+    def desktop_inventory_status(self, slot_id, now):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if self._runtime is None or self._storage_failure:
+                return None
+            engine = self._runtime.engine
+            worker = engine.workers.get(slot_id)
+            if worker is None or engine.paused or engine.error or not engine.store.stability.enabled:
+                return None
+            return engine.stability_runtime.desktop_inventory_status(worker, now)
+        finally:
+            self._lock.release()
+
     def take_desktop_inventory_advance(self, slot_id, session, now, due, last, interval):
         if not self._lock.acquire(blocking=False):
             return False

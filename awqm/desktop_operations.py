@@ -646,6 +646,8 @@ class DesktopOperations:
         lookup = getattr(monitor, "ap_stability_evidence", None)
         if include_tables and callable(lookup):
             result["ap_stability_evidence"] = lookup
+        if include_tables and callable(inventory_status := getattr(self.diagnostics, "desktop_inventory_status", None)):
+            result["desktop_inventory_status"] = inventory_status
         if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
             result["ap_down_reports"] = lookup_down
         if include_ap_down and callable(lookup_identified := getattr(monitor, "down_inventory", None)):
