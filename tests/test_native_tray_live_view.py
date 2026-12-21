@@ -198,8 +198,12 @@ class NativeTrayCommands(unittest.TestCase):
             self.assertEqual(g.SendMessage(panel.lists["log"], c.LB_GETCURSEL, 0, 0), 0)
             g.SendMessage(log, c.WM_CLOSE, 0, 0)
             self.assertFalse(g.IsWindowVisible(log))
+            previous = g.GetWindowText(panel.controls["log"])
+            panel.record("hidden-fixture-event",at=now)
+            self.assertEqual(g.GetWindowText(panel.controls["log"]),previous)
             choose_second()
             self.assertEqual(panel.windows["log"], log)
+            self.assertIn("hidden-fixture-event",g.GetWindowText(panel.controls["log"]))
             self.assertEqual(panel.device_rows.selected.id, "WLC-01")
             self.assertTrue(g.IsWindowVisible(log))
         finally:
@@ -215,6 +219,7 @@ class NativeTrayLogHistory(unittest.TestCase):
         panel.controls = {"log": 25}
         panel.show_all_events = False
         panel._update_text = Mock()
+        panel._event_log_visible = lambda: True
         for n in range(245):
             panel.record(f"synthetic event {n:03}", 1700000000)
         recent = panel._update_text.call_args.args[1].splitlines()
@@ -226,6 +231,27 @@ class NativeTrayLogHistory(unittest.TestCase):
         self.assertEqual(len(all_rows), 200)
         self.assertTrue(all_rows[0].endswith("046"))
         self.assertTrue(all_rows[-1].endswith("final synthetic event"))
+
+    def test_hidden_log_retains_events_without_native_text_redraw(self):
+        from collections import deque
+        from unittest.mock import Mock, patch
+
+        panel=desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.log=deque(maxlen=200)
+        panel.windows={"log":11}
+        panel._show_events=Mock()
+        gui=Mock()
+        with patch.dict(sys.modules, {"win32gui":gui}):
+            gui.IsWindowVisible.return_value=False
+            for n in range(240):
+                panel.record(f"fixture-{n}",1700000000)
+            panel._show_events.assert_not_called()
+            self.assertEqual(len(panel.log),200)
+            self.assertTrue(panel.log[-1].endswith("fixture-239"))
+            gui.IsWindowVisible.return_value=True
+            panel.record("fixture-visible",1700000000)
+            panel._show_events.assert_called_once_with()
+            self.assertTrue(panel.log[-1].endswith("fixture-visible"))
 
     def test_legacy_staleness_without_a_scoped_delay_stays_visible(self):
         from unittest.mock import Mock, patch
@@ -255,6 +281,7 @@ class TrayRefreshLoadReplay(unittest.TestCase):
         panel = desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
         panel.log, panel.controls, panel.show_all_events = deque(maxlen=200), {"log":25}, True
         panel._update_text = Mock()
+        panel._event_log_visible = lambda: True
         model = desktop_panels.NativeDeviceRows()
         for idx in range(480):
             at = now+idx*60

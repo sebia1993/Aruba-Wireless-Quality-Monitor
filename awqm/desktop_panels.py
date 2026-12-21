@@ -515,9 +515,19 @@ class DesktopPanels:
                 if g.GetWindowText(self.controls[key]) != text:
                     g.SetWindowText(self.controls[key], text)
 
+    def _event_log_visible(self):
+        hwnd = self.windows.get("log")
+        if not hwnd:
+            return False
+        import win32gui as g
+        return bool(g.IsWindowVisible(hwnd))
+
     def record(self, message, at=None):
         self.log.append(_clock_text(time.time() if at is None else at) + "  " + message)
-        self._show_events()
+        # Keep the bounded in-memory log current while hidden. The native
+        # edit box is hydrated once by show(), not on every hidden-window tick.
+        if self._event_log_visible():
+            self._show_events()
 
     def _sync_hang_actions(self):
         from win32gui import EnableWindow, GetWindowText, SetWindowText
