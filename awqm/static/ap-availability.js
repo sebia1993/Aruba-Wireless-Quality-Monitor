@@ -379,6 +379,25 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           })),
         el("h4","원인 후보와 다음 점검"),
         table(["관측 사실","가능한 원인","신뢰도","부족한 근거","다음 확인"],d.causes.map(c=>[c.fact,c.category,c.confidence,c.missing||"—",c.next])));
+      const observed=d.repeat_history;
+      if(observed && d.history_basis!=="membership_unconfirmed"){
+        const elapsed=t=>t===null?"미확인":Math.floor(t/60)+"분"+(t%60?" "+t%60+"초":"");
+        const side=section("repeat-detail","24시간 반복 끊김");
+        side.append(help("현재 "+(connectionLabels[{UP:"connected",DOWN:"disconnected"}[r.state]]||"확인 불가")
+          +" · 반복 위험 "+(states[r.risk]||r.risk)),
+          help((observed.partial?"최근 일부 자료 · ":"")+"유효 끊김 "+observed.valid_down_starts
+            +"회 · 관측 누적 "+elapsed(observed.observed_seconds)),
+          help("발생 시작 간격: "+(observed.intervals_seconds.map(elapsed).join(" · ")||"비교할 기록 없음")),
+          help("판정 이유: "+((r.risk_reasons||[]).map(code=>({
+            "E60>=2":"최근 60분에 유효 사건 2회 이상","E24>=3":"최근 24시간에 유효 사건 3회 이상",
+            "E24>=2+EVIDENCE":"24시간에 유효 사건 2회 이상 및 추가 근거",
+            "E24>=2":"최근 24시간에 유효 사건 2회 이상","D7>=3":"최근 7일 중 3일 이상 발생"
+          })[code]||code).join(" · ")||"추가 판정 근거 없음")),
+          help("처음·공백 뒤 이미 끊긴 상태는 새 발생에 포함하지 않습니다. 시간은 마지막 Down 관측까지만 계산합니다."));
+        if(observed.segments.length)side.append(table(["첫 Down 관측 (KST)","마지막 Down 관측 (KST)","관측 시간"],
+          observed.segments.map(s=>[stamp(s.from),stamp(s.through),elapsed(s.seconds)])));
+        box.insertBefore(side,box.querySelector("h4"));
+      }
       if(d.group)box.append(tools(el("strong","공통 사건 · "+d.group.state+" · "+d.group.causes.join(" / ")),...d.group.members.map(key=>
         button("AP-"+key.slice(0,8),()=>showDetail(host,key,reload,windowSize,null,controller)))));
       box.append(el("h4","점검 기록 · "+(states[r.task.state]||"없음")),

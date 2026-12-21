@@ -264,6 +264,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
         "configured": _configured_target(tx.settings(), row),
         "timeline": timeline,
         "connection_evidence": connection_evidence,
+        "repeat_history": access.repeat_history(row),
         "truncated": len(events) > 200,
         "jobs": [_job(job) for job in jobs],
         "evidence": [

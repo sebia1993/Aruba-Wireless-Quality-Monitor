@@ -41,8 +41,9 @@ def populate(root, site="fixture"):
                 name="B07-test",
                 state="UP",
                 risk="R2",
+                risk_reasons=["E24>=3"],
                 severity="normal",
-                started_at=now - 3600,
+                started_at=now - 10_000,
                 last_valid=now,
                 inspection="work",
                 incident="case",
@@ -65,6 +66,13 @@ def populate(root, site="fixture"):
         )):
             tx.add("events", f"u2-{index}", dict(at=now-600+index*30, uid=uid,
                 kind=kind, incident="case", scope="east", controller="WLC-1", **info))
+        for index, (delta, length) in enumerate(((9000, 600), (5400, 600), (1800, 1200))):
+            onset = now - delta
+            bind = dict(uid=uid, scope="east", controller="WLC-1", segment=f"t10-{index}")
+            tx.add("events", f"t10-start-{index}", dict(**bind, at=onset, kind="STATE_DOWN",
+                                                         weight=1, previous_at=onset-120))
+            tx.add("events", f"t10-end-{index}", dict(**bind, at=onset+length+120,
+                    kind="RANGE_END", start=onset, end=onset+length))
     return view
 
 
@@ -99,7 +107,7 @@ def exercise(page, role):
     expect(row.get_by_text("다시 감지됨", exact=True)).to_be_visible()
     expect(row.get_by_text("재시작 단서 · 미확인", exact=False)).to_be_visible()
     expect(row.get_by_text("검증된 가동시간 감소 · 재시작 근거", exact=False)).to_be_visible()
-    expect(row.get_by_text("끊김 확인 0회 · 재시작 근거 1회 · 미확인 단서 1건", exact=False)).to_be_visible()
+    expect(row.get_by_text("끊김 확인 3회 · 재시작 근거 1회 · 미확인 단서 1건", exact=False)).to_be_visible()
     expect(page.locator("#availability-list")).to_have_count(0)
     if role == "desktop":
         summary = row.locator(":scope > summary")
@@ -174,6 +182,13 @@ def exercise(page, role):
     first_ap.click()
     details = page.locator("#availability-detail")
     expect(details.get_by_role("cell", name="연결 확인", exact=True)).to_be_visible()
+    repeat = details.locator("#availability-repeat-detail")
+    expect(repeat.get_by_role("heading", name="24시간 반복 끊김")).to_be_visible()
+    expect(repeat).to_contain_text("현재 연결됨 · 반복 위험 우선 점검")
+    expect(repeat).to_contain_text("유효 끊김 3회 · 관측 누적 40분")
+    expect(repeat).to_contain_text("발생 시작 간격: 60분 · 60분")
+    expect(repeat).to_contain_text("최근 24시간에 유효 사건 3회 이상")
+    expect(repeat.locator("tbody tr")).to_have_count(3)
     focus = details.get_by_role("button", name="AP 전체 분석·집중 관측")
     if role == "desktop":
         expect(focus).to_have_count(0)

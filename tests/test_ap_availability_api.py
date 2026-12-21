@@ -533,6 +533,65 @@ class AvailabilityTests(unittest.TestCase):
         self.assertNotIn("192.0.2.9", json.dumps(data))
         self.assertEqual(data["item"]["state"], "UP")
 
+    def test_t10_scoped_repeat_detail_reports_three_observed_spans_without_counting_gaps(self):
+        from awqm.ap_stability_detector import evaluate
+        start = NOW - 158 * 60
+        uid = "east:02:00:00:00:00:09"
+        episodes = ((10, 20), (70, 80), (130, 150))
+
+        def report(minute, state, *, gap=False):
+            at = start + minute * 60
+            return dict(uid=uid, at=at, site="east", scope="east", state=state,
+                        name="AP-SYNTHETIC-R2", controller="ctrl", group="G",
+                        deadline=at + 150, interval=120, db_flags="", active_flags="",
+                        uptime=None, break_continuity=gap)
+
+        with self.s.write() as tx:
+            for minute in range(0, 160, 2):
+                state = "DOWN" if (minute == 0 or 154 <= minute <= 156 or any(
+                    a <= minute <= b for a, b in episodes)) else "UP"
+                sample = report(minute, state, gap=minute == 154)
+                evaluate(tx, [sample], sample["at"])
+            # A duplicate or older sample must not become another event.
+            duplicate = report(70, "DOWN")
+            evaluate(tx, [duplicate], duplicate["at"])
+        data = self.read(False, view="detail", ref=api._ref(uid), window="15m")
+        self.assertEqual((data["item"]["state"], data["item"]["risk"]), ("UP", "R2"))
+        projected = data["repeat_history"]
+        self.assertEqual(projected["valid_down_starts"], 3)
+        self.assertEqual(projected["observed_seconds"], 2400)
+        self.assertEqual(projected["intervals_seconds"], [3600, 3600])
+        self.assertEqual([(v["from"], v["through"], v["seconds"]) for v in projected["segments"]],
+                         [(start + a*60, start + b*60, (b-a)*60) for a,b in episodes])
+        self.assertFalse(projected["partial"])
+        self.assertIn("E24>=3", data["item"]["risk_reasons"])
+
+    def test_u3_scope_boundaries_and_later_common_corrections_do_not_leak_spans(self):
+        with self.s.write() as tx:
+            tx.add("events", "u3-start", dict(at=NOW-200, uid=UID, scope="east",
+                controller="ctrl", kind="STATE_DOWN", weight=1, segment="fixture",
+                previous_at=NOW-215))
+            tx.add("events", "u3-end", dict(at=NOW-60, uid=UID, scope="east",
+                controller="ctrl", kind="RANGE_END", segment="fixture",
+                start=NOW-200, end=NOW-80))
+        ref = api._ref(UID)
+        def query(now, windows=None):
+            return api.query(self.s, {"view":"detail","ref":ref}, admin=False, now=now,
+                             history_windows=windows)["repeat_history"]
+        self.assertEqual(query(NOW)["observed_seconds"], 120)
+        # No established coverage from the preceding UP sample through the
+        # start in the selected management-area history.
+        windows = (("ctrl", NOW-205, NOW+10),)
+        self.assertEqual(query(NOW, windows)["valid_down_starts"], 0)
+        # Disjoint visibility windows must never connect two numeric endpoints.
+        windows = (("ctrl", NOW-220, NOW-180), ("ctrl", NOW-100, NOW+10))
+        self.assertEqual(query(NOW, windows)["observed_seconds"], 0)
+        with self.s.write() as tx:
+            tx.add("events", "u3-correction", dict(at=NOW+10, uid=UID, scope="east",
+                controller="ctrl", kind="CORRECTION", target="fixture"))
+        self.assertEqual(query(NOW)["valid_down_starts"], 1)
+        self.assertEqual(query(NOW+10)["valid_down_starts"], 0)
+
     def test_same_snapshot_safe_csv_markdown_and_stale_refresh(self):
         d = self.read(filter="repeat")
         p = dict(filter="repeat", snapshot=d["snapshot"])
