@@ -290,3 +290,35 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertEqual(peer.commands,["no paging","show version"])
         self.assertEqual(self.profiles.list(),[])
         self.assertEqual(self.profiles.default_username(),"")
+
+    def test_http_retains_only_owned_verified_transport_until_store_only_confirm(self):
+        from time import monotonic
+        from unittest.mock import Mock
+        from awqm.registration_preview import _AttemptStop
+
+        session = Mock(host_key_fingerprint=PIN)
+        def inspect(_profiles,host,*args,stop,retain,**kwargs):
+            if host.endswith(".2"):
+                return "auth_failed",None
+            self.pin(host)
+            signal = _AttemptStop(stop, monotonic()+6)
+            self.assertTrue(retain(host,PIN,"verified_wlc",session,signal))
+            return "verified_wlc",PIN
+
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect) as probe:
+            status, result = self.post(self.body)
+            self.assertEqual(status,200,result)
+            self.assertEqual(result["statuses"],["verified_wlc","auth_failed"])
+            self.assertNotIn(PIN,repr(result))
+            self.assertEqual(self.profiles.list(),[])
+            self.assertNotEqual(self.monitor.ownership_state(),"idle")
+            session.close.assert_not_called()
+            self.assertEqual(self.confirm(self.body,result["receipt"],token="wrong")[0],403)
+            session.close.assert_not_called()
+            status, saved = self.confirm(self.body,result["receipt"])
+            self.assertEqual(status,200,saved)
+            self.assertEqual(saved["registered"],2)
+            self.assertEqual(self.monitor.ownership_state(),"idle")
+            self.assertTrue(self.monitor._login_blocked)
+            self.assertEqual(probe.call_count,2)
+            session.close.assert_called_once_with()

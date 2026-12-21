@@ -119,6 +119,15 @@ class ReviewSessionHold:
             self._finished.set()
 
 
+class _HeldSession:
+    def __init__(self, session, signal):
+        self._session = session
+        self.signal = signal
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+
 class DeferredReviewSessionHold(ReviewSessionHold):
     """Keep the monitor reservation between preview and confirmation requests.
 
@@ -145,6 +154,11 @@ class DeferredReviewSessionHold(ReviewSessionHold):
             release, self._release = self._release, None
         if release is not None:
             release()
+
+    def retain_live(self, host, pin, role, session, signal):
+        if not signal.park(self._reservation_stop):
+            return False
+        return self.retain(host, pin, role, _HeldSession(session, signal))
 
     def probe_finished(self):
         self._finish(probe=True)

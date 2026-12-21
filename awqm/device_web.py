@@ -250,6 +250,7 @@ class DeviceWeb:
             self._cancel_batch()
             self._cancel_exception_probe()
             self._oneshot_kinds.clear()
+        self._registration_receipts.invalidate()
         self._ap_stop.set()
         host = self.ap_detail
         if host is not None:
@@ -843,12 +844,13 @@ class DeviceWeb:
             def is_set(self):
                 return self.request_stop.is_set() or self.transport_stop.is_set() or not context_live()
 
-        with reserve(intent.hosts) as (transport_stop,report):
+        def precheck(transport_stop, report, hold=None):
             def check(host, username, password, *, stop, timeout):
+                options = {"retain": hold.retain_live} if hold is not None else {}
                 try:
                     state,pin = inspect_unregistered_connection(
                         self.profiles,host,username,password,
-                        stop=ReviewStop(stop,transport_stop),timeout=timeout)
+                        stop=ReviewStop(stop,transport_stop),timeout=timeout,**options)
                 except (ValueError,OSError,RuntimeError):
                     # No positive close acknowledgment. Keep the machine owner.
                     report("close_failed")
@@ -856,19 +858,40 @@ class DeviceWeb:
                 report(state)
                 return state,pin
 
-            result = self._registration_precheck.review(
-                owner,revision,intent,probe=check,available=lambda: not transport_stop.is_set() and available())
-        with self.lock:
-            if not authorized():
-                self.cancel_registration_review(owner)
-                raise ExportDenied("local registration review owner changed")
-            if (not result or transport_stop.is_set() or not available()
-                    or intent != self.profiles.registration_preview_input(data["raw"],**registration)):
-                self.cancel_registration_review(owner)
-                raise CollectionBusy("registration context changed")
-            # Local owner only: canonical submitted addresses in exactly the
-            # same order as the statuses, never key material or credentials.
-            return {**result,"targets":list(intent.hosts)}
+            return self._registration_precheck.review(owner, revision, intent, probe=check,
+                available=lambda: not transport_stop.is_set() and available(), hold=hold)
+
+        def response(result, transport_stop):
+            with self.lock:
+                if not authorized():
+                    self.cancel_registration_review(owner)
+                    raise ExportDenied("local registration review owner changed")
+                if (not result or transport_stop.is_set() or not available()
+                        or intent != self.profiles.registration_preview_input(data["raw"],**registration)):
+                    self.cancel_registration_review(owner)
+                    raise CollectionBusy("registration context changed")
+                # Local owner sees only the ordered addresses and statuses.
+                return {**result,"targets":list(intent.hosts)}
+
+        deferred = getattr(self.monitor, "open_registration_session_hold", None)
+        if not callable(deferred):
+            with reserve(intent.hosts) as (transport_stop,report):
+                result = precheck(transport_stop,report)
+            return response(result, transport_stop)
+        # A same-owner recheck supersedes its idle receipt, not an in-flight
+        # probe and not another owner's reservation.
+        self._registration_receipts.cancel(owner)
+        transport_stop, report, hold = deferred(intent.hosts, owner=owner, seconds=120)
+        keep = False
+        try:
+            result = precheck(transport_stop, report, hold)
+            out = response(result, transport_stop)
+            keep = self._registration_receipts.holds(owner, out["receipt"], hold)
+            return out
+        finally:
+            hold.probe_finished()
+            if not keep:
+                hold.close()
 
     def _begin_registration(self, data, *, authorized=None):
         ids=data.get("ids")
@@ -1506,6 +1529,7 @@ class DeviceWeb:
                     self.monitored.clear()
                     self._oneshot_kinds.clear()
                     self.alert_conditions.clear()
+                    self._registration_receipts.invalidate()
                     self.monitor.stop_all()
                 else:
                     # No automatic reconnect and no inference about SCM state.

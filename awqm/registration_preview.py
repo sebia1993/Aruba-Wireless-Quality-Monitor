@@ -98,6 +98,12 @@ class RegistrationPreviewReceipts:
         self._close(previous)
         return {"receipt": receipt, "statuses": [state for state, _ in rows]}
 
+    def holds(self, owner, receipt, hold):
+        with self._lock:
+            review = self._pending
+            return (review is not None and review.owner == owner
+                    and review.receipt == receipt and review.hold is hold)
+
     @staticmethod
     def _close(review):
         if review is not None and review.hold is not None:
@@ -172,7 +178,7 @@ class RegistrationPreviewSequence:
         self._lock = RLock()
         self._active = None
 
-    def review(self, owner, revision, intent, *, probe, available):
+    def review(self, owner, revision, intent, *, probe, available, hold=None):
         if not isinstance(intent, RegistrationInput) or not isinstance(owner, str) or not 1 <= len(owner) <= 256:
             raise ValueError("invalid registration scope")
         bindings = dict(owner=owner, revision=revision, account_revision=intent.account_revision,
@@ -215,7 +221,11 @@ class RegistrationPreviewSequence:
             with self._lock:
                 if stop.is_set() or not available():
                     return None
-                return self._receipts.issue(**bindings, entries=entries)
+                verified = tuple((host, pin, state) for host, (state, pin) in
+                                 zip(intent.hosts, entries, strict=True)
+                                 if state in ("verified_mm", "verified_wlc"))
+                transport_hold = hold if hold is not None and hold.matches(owner, verified) else None
+                return self._receipts.issue(**bindings, entries=entries, hold=transport_hold)
         finally:
             with self._lock:
                 self._active = None
