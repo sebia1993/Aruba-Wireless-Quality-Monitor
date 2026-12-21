@@ -101,6 +101,17 @@ def _store_default_account(db, username, *, replace=False):
         ON CONFLICT(id) DO UPDATE SET username=excluded.username WHERE ?""", (username, replace))
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class RegistrationInput:
+    """Private immutable view of the input reviewed against one account revision."""
+
+    hosts: tuple[str, ...]
+    username: str
+    password: str
+    remember: bool
+    account_revision: bytes | None
+
+
 class Profiles:
     """One instance owns the passwords retained during the desktop session."""
 
@@ -891,6 +902,45 @@ class Profiles:
                 except sqlite3.Error as exc:
                     raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
         return self._classify_device_batch(raw, known)
+
+    def registration_preview_input(self, raw, *, username=None, password=None, remember=None):
+        """Read the current common account and exact new targets, without creating data."""
+        with self._lock:
+            path = self.root / "devices.sqlite3"
+            registered, account, saved = set(), None, ""
+            if path.exists():
+                try:
+                    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
+                                                 uri=True, timeout=1)) as db:
+                        db.execute("BEGIN")
+                        registered = {row[0] for row in db.execute("SELECT host FROM profiles")}
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_account'").fetchone():
+                            account = db.execute("SELECT username, revision, credential IS NOT NULL "
+                                                 "FROM shared_account WHERE id=1").fetchone()
+                            if account is not None:
+                                _, saved, _ = self._read_shared(db)
+                except sqlite3.Error as exc:
+                    raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
+            if account is None:
+                if registered or type(remember) is not bool:
+                    raise ValueError("공통 조회 계정과 보관 방식을 먼저 확인하세요.")
+                revision = None
+            else:
+                if username is not None or remember is not None or (password is not None and saved):
+                    raise ValueError("저장된 공통 조회 계정의 변경은 계정 설정에서 진행하세요.")
+                username, revision, remember = account
+                if not isinstance(revision, bytes) or not 1 <= len(revision) <= 64:
+                    raise ValueError("공통 조회 계정을 다시 확인하세요.")
+                password = saved if password is None else password
+                remember = bool(remember)
+
+            _validate_username(username)
+            _validate_password(password, required=True)
+            plan = self._classify_device_batch(raw, registered)
+            if not plan["ready"]:
+                raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
+            hosts = tuple(row["host"] for row in plan["entries"] if row["state"] == "new")
+            return RegistrationInput(hosts, username, password, remember, revision)
 
     @staticmethod
     def _classify_device_batch(raw, known):
