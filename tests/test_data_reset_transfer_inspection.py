@@ -1,5 +1,6 @@
 """Verify real filesystem observations around isolated relocation interruption."""
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -85,3 +86,50 @@ class TransferInspection(unittest.TestCase):
             journal.read_transfer_proof(self.plan,self.intent)
         with self.assertRaises(RecoveryRequired):
             require_startup_clear(self.root)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_bounded_quarantine_and_rollback_move_only_the_proven_original(self):
+        proof = journal.capture_transfer_proof(self.plan,self.intent)
+        journal.persist_transfer_proof(self.plan,self.intent,proof)
+        shift = lambda **kw: journal.move_approved_original(
+            self.plan,self.intent,"devices.sqlite3", **kw)
+        self.assertEqual(shift(authorized=lambda: True), "original_held")
+        self.assertEqual(self.old.read_bytes(),b"old synthetic bytes")
+        self.assertFalse(self.original.exists())
+        self.assertEqual(shift(authorized=lambda: True), "already_in_place")
+        self.assertEqual(shift(authorized=lambda: True, rollback=True), "untouched")
+        self.assertEqual(self.original.read_bytes(),b"old synthetic bytes")
+        self.assertEqual(self.next.read_bytes(),b"new synthetic bytes")
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_expired_approval_and_destination_conflict_never_overwrite(self):
+        proof = journal.capture_transfer_proof(self.plan,self.intent)
+        journal.persist_transfer_proof(self.plan,self.intent,proof)
+        with self.assertRaises(RecoveryRequired):
+            journal.move_approved_original(self.plan,self.intent,"devices.sqlite3",
+                                           authorized=lambda:False)
+        self.assertTrue(self.original.exists())
+        self.old.write_bytes(b"another synthetic item")
+        with self.assertRaises(RecoveryRequired):
+            journal.move_approved_original(self.plan,self.intent,"devices.sqlite3",
+                                           authorized=lambda:True)
+        self.assertEqual(self.old.read_bytes(),b"another synthetic item")
+        self.assertEqual(self.original.read_bytes(),b"old synthetic bytes")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_destination_created_after_last_check_is_preserved_by_kernel(self):
+        from unittest.mock import patch
+        proof = journal.capture_transfer_proof(self.plan,self.intent)
+        journal.persist_transfer_proof(self.plan,self.intent,proof)
+        original_rename = journal._rename_no_replacement
+        def race(*args):
+            self.old.write_bytes(b"late synthetic arrival")
+            return original_rename(*args)
+        with patch.object(journal,"_rename_no_replacement",side_effect=race):
+            with self.assertRaises(RecoveryRequired):
+                journal.move_approved_original(self.plan,self.intent,"devices.sqlite3",
+                                               authorized=lambda:True)
+        self.assertEqual(self.original.read_bytes(),b"old synthetic bytes")
+        self.assertEqual(self.old.read_bytes(),b"late synthetic arrival")

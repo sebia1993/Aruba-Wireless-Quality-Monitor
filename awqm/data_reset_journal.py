@@ -648,7 +648,7 @@ def _decode_transfer(data, plan, intent):
     return proof
 
 
-def read_transfer_proof(plan, intent):
+def _read_transfer_status(plan, intent):
     """Compare durable private receipts and on-disk identities without using a live receipt."""
     if (os.name != "posix" or not isinstance(plan, ResetPlan) or not isinstance(intent, PendingReset)
             or plan.mode is not Mode.HISTORY or plan.signature != intent.plan_signature
@@ -666,6 +666,75 @@ def read_transfer_proof(plan, intent):
             result = inspect_transfer(plan, intent, proof)
             if _read_stage_seal(directory, ".awqm-reset-transfer-" + intent.id, uid) != payload:
                 raise RecoveryRequired()
-            return result
+            return proof, result
     except (OSError, ScopeUnsafe, ValueError, RecursionError):
+        raise RecoveryRequired() from None
+
+
+def read_transfer_proof(plan, intent):
+    return _read_transfer_status(plan, intent)[1]
+
+
+def _rename_no_replacement(from_dir, source, to_dir, target):
+    import ctypes
+    import sys
+
+    if sys.platform != "linux":
+        raise RecoveryRequired()
+    try:
+        native = ctypes.CDLL(None, use_last_error=True).renameat2
+    except AttributeError:
+        raise RecoveryRequired() from None
+    native.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    native.restype = ctypes.c_int
+    # RENAME_NOREPLACE is atomic: a competing created destination is not overwritten.
+    if native(from_dir, os.fsencode(source), to_dir, os.fsencode(target), 1) != 0:
+        raise RecoveryRequired()
+
+
+def move_approved_original(plan, intent, relative, *, authorized, rollback=False):
+    """One reversible Linux rehearsal step under the caller's existing owner locks.
+
+    Never publish a replacement, remove a file, clear the startup fence, or
+    select a target outside the verified plan. Refuse unsupported platforms
+    rather than falling back to a rename with overwrite behavior.
+    """
+    import sys
+
+    if (sys.platform != "linux" or type(rollback) is not bool or not callable(authorized)
+            or authorized() is not True or not isinstance(plan, ResetPlan)
+            or relative not in plan.mixed_databases):
+        raise RecoveryRequired()
+    proof, states = _read_transfer_status(plan, intent)
+    index = tuple(r[0] for r in proof.records).index(relative)
+    record = proof.records[index]
+    before, after = ("original_held", "untouched") if rollback else ("untouched", "original_held")
+    if states[index] == after:
+        return "already_in_place"
+    if states[index] != before:
+        raise RecoveryRequired()
+    try:
+        with ExitStack() as stack:
+            root_fd, _, _ = _open_seal_root(stack, plan, intent)
+            holding, _ = _transfer_dir(stack, root_fd, ".awqm-reset-originals-" + intent.id,
+                                      proof.holding_identity)
+            folder, leaf, parent = _transfer_origin(stack, root_fd, relative)
+            if parent != record[1]:
+                raise RecoveryRequired()
+            keep = f"{index+1:04d}.original"
+            args = (holding, keep, folder, leaf) if rollback else (folder, leaf, holding, keep)
+            if (_transfer_file(*args[:2]) != record[2]
+                    or _transfer_file(*args[2:]) is not None or authorized() is not True):
+                raise RecoveryRequired()
+            _rename_no_replacement(*args)
+            os.fsync(folder)
+            if holding != folder:
+                os.fsync(holding)
+            if _transfer_file(*args[2:]) != record[2]:
+                raise RecoveryRequired()
+        next_proof, next_states = _read_transfer_status(plan, intent)
+        if next_proof != proof or next_states != (*states[:index], after, *states[index+1:]):
+            raise RecoveryRequired()
+        return after
+    except (OSError, ScopeUnsafe):
         raise RecoveryRequired() from None
