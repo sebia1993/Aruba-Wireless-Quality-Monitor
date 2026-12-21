@@ -550,6 +550,25 @@ def capture_transfer_proof(plan, intent):
         raise RecoveryRequired() from None
 
 
+def classify_mixed_transfer(original, replacement, observed):
+    """Resolve one three-location observation against already authenticated proof.
+
+    The receipts include OS-bound identity and verified contents; the caller
+    must hold or revalidate all approved paths. This never grants permission
+    to rename, guesses a missing original, or retires the startup fence.
+    """
+    if (type(original) is not tuple or not original or type(replacement) is not tuple
+            or not replacement or original == replacement or type(observed) is not tuple):
+        raise RecoveryRequired()
+    if observed == (original, None, replacement):
+        return "untouched"
+    if observed == (None, original, replacement):
+        return "original_held"
+    if observed == (replacement, original, None):
+        return "replacement_present"
+    raise RecoveryRequired()
+
+
 def inspect_transfer(plan, intent, proof):
     """Classify observable interrupted states without changing paths or the fence."""
     if (os.name != "posix" or not isinstance(proof, TransferProof)
@@ -573,18 +592,12 @@ def inspect_transfer(plan, intent, proof):
                 _require_no_live_companions(folder, name)
                 found = (_transfer_file(folder, name), _transfer_file(holding, keep),
                          _transfer_file(stage, dest))
-                if found == (orig, None, replace):
-                    result.append("untouched")
+                phase = classify_mixed_transfer(orig, replace, found)
+                result.append(phase)
+                if phase != "replacement_present":
                     staged.add(dest)
-                elif found == (None, orig, replace):
-                    result.append("original_held")
-                    staged.add(dest)
+                if phase != "untouched":
                     held.add(keep)
-                elif found == (replace, orig, None):
-                    result.append("replacement_present")
-                    held.add(keep)
-                else:
-                    raise RecoveryRequired()
             if set(os.listdir(stage)) != staged or set(os.listdir(holding)) != held:
                 raise RecoveryRequired()
             if read_pending(plan.root, plan.scope) != intent:
