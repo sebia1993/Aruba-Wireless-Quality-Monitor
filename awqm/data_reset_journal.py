@@ -491,6 +491,17 @@ def _transfer_origin(stack, root_fd, relative):
     return directory, parts[-1], _identity(os.fstat(directory))
 
 
+def _require_no_live_companions(folder, leaf):
+    # Even empty or unowned companions are evidence that the SQLite file is
+    # not the complete live state. Do not open or remove them.
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            os.stat(leaf + suffix, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise RecoveryRequired()
+
+
 def _transfer_file(folder, name, expected=None):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
@@ -554,6 +565,7 @@ def inspect_transfer(plan, intent, proof):
                 if folder_id != directory_id:
                     raise RecoveryRequired()
                 dest, keep = f"{i:04d}.sqlite", f"{i:04d}.original"
+                _require_no_live_companions(folder, name)
                 found = (_transfer_file(folder, name), _transfer_file(holding, keep),
                          _transfer_file(stage, dest))
                 if found == (orig, None, replace):
@@ -693,12 +705,23 @@ def _rename_no_replacement(from_dir, source, to_dir, target):
 
 
 def move_approved_original(plan, intent, relative, *, authorized, rollback=False):
-    """One reversible Linux rehearsal step under the caller's existing owner locks.
+    """Rehearse moving one proven original into private hold, or returning it."""
+    return _move_approved_transfer(plan, intent, relative, authorized=authorized,
+                                   rollback=rollback, replacement=False)
 
-    Never publish a replacement, remove a file, clear the startup fence, or
-    select a target outside the verified plan. Refuse unsupported platforms
-    rather than falling back to a rename with overwrite behavior.
+
+def move_staged_replacement(plan, intent, relative, *, authorized, rollback=False):
+    """Rehearse publishing one sealed copy or atomically returning it to staging.
+
+    The original stays in the private hold. This is not a reset endpoint,
+    a Windows implementation, or permission to clear the startup fence.
     """
+    return _move_approved_transfer(plan, intent, relative, authorized=authorized,
+                                   rollback=rollback, replacement=True)
+
+
+def _move_approved_transfer(plan, intent, relative, *, authorized, rollback, replacement):
+    """One reversible Linux step under the caller's existing owner locks."""
     import sys
 
     if (sys.platform != "linux" or type(rollback) is not bool or not callable(authorized)
@@ -708,7 +731,9 @@ def move_approved_original(plan, intent, relative, *, authorized, rollback=False
     proof, states = _read_transfer_status(plan, intent)
     index = tuple(r[0] for r in proof.records).index(relative)
     record = proof.records[index]
-    before, after = ("original_held", "untouched") if rollback else ("untouched", "original_held")
+    before, after = ("original_held", "replacement_present") if replacement else ("untouched", "original_held")
+    if rollback:
+        before, after = after, before
     if states[index] == after:
         return "already_in_place"
     if states[index] != before:
@@ -722,15 +747,32 @@ def move_approved_original(plan, intent, relative, *, authorized, rollback=False
             if parent != record[1]:
                 raise RecoveryRequired()
             keep = f"{index+1:04d}.original"
-            args = (holding, keep, folder, leaf) if rollback else (folder, leaf, holding, keep)
-            if (_transfer_file(*args[:2]) != record[2]
+            _require_no_live_companions(folder, leaf)
+            if replacement:
+                stage, _ = _transfer_dir(stack, root_fd, ".awqm-reset-stage-" + intent.id,
+                                         proof.stage_identity)
+                if _transfer_file(holding, keep) != record[2]:
+                    raise RecoveryRequired()
+                args = (stage, f"{index+1:04d}.sqlite", folder, leaf)
+                expected = record[3]
+            else:
+                args = (folder, leaf, holding, keep)
+                expected = record[2]
+            if rollback:
+                args = (*args[2:], *args[:2])
+            if (_transfer_file(*args[:2]) != expected
                     or _transfer_file(*args[2:]) is not None or authorized() is not True):
                 raise RecoveryRequired()
+            # Re-check the exact live name for SQLite companions after the
+            # final authorization check and before the atomic namespace change.
+            _require_no_live_companions(folder, leaf)
+            if read_pending(plan.root,plan.scope) != intent:
+                raise RecoveryRequired()
             _rename_no_replacement(*args)
-            os.fsync(folder)
-            if holding != folder:
-                os.fsync(holding)
-            if _transfer_file(*args[2:]) != record[2]:
+            os.fsync(args[0])
+            if args[2] != args[0]:
+                os.fsync(args[2])
+            if _transfer_file(*args[2:]) != expected:
                 raise RecoveryRequired()
         next_proof, next_states = _read_transfer_status(plan, intent)
         if next_proof != proof or next_states != (*states[:index], after, *states[index+1:]):

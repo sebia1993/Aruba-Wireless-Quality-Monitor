@@ -133,3 +133,98 @@ class TransferInspection(unittest.TestCase):
                                                authorized=lambda:True)
         self.assertEqual(self.original.read_bytes(),b"old synthetic bytes")
         self.assertEqual(self.old.read_bytes(),b"late synthetic arrival")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_only_sealed_replacement_moves_and_reverse_returns_both_exact_files(self):
+        plan, intent, name = self.plan, self.intent, "devices.sqlite3"
+        approved = lambda: True
+        proof = journal.capture_transfer_proof(plan, intent)
+        journal.persist_transfer_proof(plan, intent, proof)
+        with self.assertRaises(RecoveryRequired):
+            journal.move_staged_replacement(plan, intent, name, authorized=approved)
+        journal.move_approved_original(plan, intent, name, authorized=approved)
+        self.assertEqual(journal.move_staged_replacement(plan,intent,name,authorized=approved),
+                         "replacement_present")
+        self.assertEqual(journal.read_transfer_proof(plan,intent), ("replacement_present",))
+        self.assertEqual(journal.move_staged_replacement(plan,intent,name,authorized=approved),
+                         "already_in_place")
+        self.assertEqual(self.original.read_bytes(), b"new synthetic bytes")
+        self.assertEqual(self.old.read_bytes(), b"old synthetic bytes")
+        self.assertFalse(self.next.exists())
+        with self.assertRaises(RecoveryRequired):
+            journal.move_approved_original(plan,intent,name,authorized=approved,rollback=True)
+        self.assertEqual(journal.move_staged_replacement(plan,intent,name,authorized=approved,
+                                                          rollback=True), "original_held")
+        self.assertEqual(journal.move_approved_original(plan,intent,name,authorized=approved,
+                                                        rollback=True), "untouched")
+        self.assertEqual(self.next.read_bytes(), b"new synthetic bytes")
+        self.assertEqual(self.original.read_bytes(), b"old synthetic bytes")
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_replacement_refuses_late_collision_at_either_destination(self):
+        from unittest.mock import patch
+        plan,intent,name = self.plan,self.intent,"devices.sqlite3"
+        approved = lambda: True
+        proof = journal.capture_transfer_proof(plan,intent)
+        journal.persist_transfer_proof(plan,intent,proof)
+        journal.move_approved_original(plan,intent,name,authorized=approved)
+        atomic = journal._rename_no_replacement
+        def collision(destination):
+            def run(*args):
+                destination.write_bytes(b"outside the approved transition")
+                return atomic(*args)
+            return run
+        for rollback, collision_path, source in ((False,self.original,self.next),(True,self.next,self.original)):
+            with patch.object(journal,"_rename_no_replacement",side_effect=collision(collision_path)):
+                with self.assertRaises(RecoveryRequired):
+                    journal.move_staged_replacement(plan,intent,name,authorized=approved,rollback=rollback)
+            self.assertEqual(collision_path.read_bytes(),b"outside the approved transition")
+            self.assertEqual(source.read_bytes(), b"new synthetic bytes")
+            self.assertEqual(self.old.read_bytes(),b"old synthetic bytes")
+            collision_path.unlink()
+            if not rollback:
+                journal.move_staged_replacement(plan,intent,name,authorized=approved)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_sqlite_companions_hold_replacement_even_if_created_during_confirmation(self):
+        plan,intent,name = self.plan,self.intent,"devices.sqlite3"
+        proof = journal.capture_transfer_proof(plan,intent)
+        journal.persist_transfer_proof(plan,intent,proof)
+        journal.move_approved_original(plan,intent,name,authorized=lambda:True)
+        companion = self.root / (name + "-wal")
+        calls = []
+        def approve():
+            calls.append(True)
+            if len(calls) == 2:
+                companion.write_bytes(b"synthetic active database state")
+            return True
+        with self.assertRaises(RecoveryRequired):
+            journal.move_staged_replacement(plan,intent,name,authorized=approve)
+        self.assertFalse(self.original.exists())
+        self.assertTrue(self.next.exists())
+        self.assertTrue(self.old.exists())
+        with self.assertRaises(RecoveryRequired):
+            journal.read_transfer_proof(plan,intent)
+        self.assertEqual(companion.read_bytes(), b"synthetic active database state")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_fence_must_remain_valid_at_the_final_transition_boundary(self):
+        plan,intent,name = self.plan,self.intent,"devices.sqlite3"
+        proof = journal.capture_transfer_proof(plan,intent)
+        journal.persist_transfer_proof(plan,intent,proof)
+        journal.move_approved_original(plan,intent,name,authorized=lambda:True)
+        fence, checks = self.root / journal.RESET_MARKER, []
+        def confirm():
+            checks.append(True)
+            if len(checks) == 2:
+                fence.write_bytes(b"synthetically broken marker")
+            return True
+        with self.assertRaises(RecoveryRequired):
+            journal.move_staged_replacement(plan,intent,name,authorized=confirm)
+        self.assertTrue(self.old.exists())
+        self.assertTrue(self.next.exists())
+        self.assertFalse(self.original.exists())
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
