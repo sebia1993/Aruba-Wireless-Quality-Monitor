@@ -1422,7 +1422,7 @@ def _initialize_host_pins(db):
     db.commit()
 
 
-def _remember_host_key(profile, port, fingerprint, stopped):
+def _remember_host_key(profile, port, fingerprint, stopped, *, pin_store=None):
     # Keep endpoint pins independent of profile edits, deletion and password storage.
     endpoint = (profile.host, port)
 
@@ -1447,7 +1447,7 @@ def _remember_host_key(profile, port, fingerprint, stopped):
         return True
 
     try:
-        store = Profiles()
+        store = Profiles() if pin_store is None else pin_store
         path = store.root / "devices.sqlite3"
         if path.is_file():
             # Profiles._database also initializes the version receipt, which needs a
@@ -1621,10 +1621,11 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None, pin_store=None):
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
         self.role_keys = role_keys
+        self.pin_store = pin_store
         self.stopped = stopped
         self._device_socket = None
 
@@ -1655,7 +1656,11 @@ class _DeviceSSH(PinnedSSH):
             key = client.get_transport().get_remote_server_key()
             if self.role_keys is not None and key.fingerprint not in self.role_keys:
                 raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
-            _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
+            args = (self.profile, self.port, key.fingerprint, self.stopped)
+            if self.pin_store is None:
+                _remember_host_key(*args)
+            else:
+                _remember_host_key(*args, pin_store=self.pin_store)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
                 raise ConnectionAbortedError("장비 연결을 중지했습니다.")
@@ -1694,12 +1699,15 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None, _pin_store=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys)
+    if _pin_store is not None and not isinstance(_pin_store, Profiles):
+        raise ValueError("invalid local SSH pin store")
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout,
+                           role_keys=role_keys, pin_store=_pin_store)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

@@ -7,7 +7,9 @@ import secrets
 from threading import Event, RLock
 from time import monotonic
 
-from .device_profiles import DeviceProfile, RegistrationInput, _validate_password
+from .collector import HostKeyUnapproved
+from .device_profiles import (DeviceProfile, DeviceShellDisconnected, DeviceShellUnavailable,
+                              Profiles, RegistrationInput, _validate_password, open_session)
 
 
 _AUTHENTICATED = {"verified_mm", "verified_wlc", "role_unknown"}
@@ -180,3 +182,55 @@ class RegistrationPreviewSequence:
                 return False
             self._active[1].set()
             return True
+
+
+class _AttemptStop:
+    def __init__(self, stop, deadline):
+        self.stop = stop
+        self.deadline = deadline
+
+    def is_set(self):
+        return self.stop.is_set() or monotonic() >= self.deadline
+
+
+def inspect_unregistered_connection(profiles, host, username, password, *, stop, timeout, _port=22):
+    """Use the standard local trust boundary without admitting or starting a slot.
+
+    First-contact SSH pinning is the existing pre-password security behavior,
+    independent of durable account/device registration. The review does not
+    persist the password, set any role or start periodic collection. A separate
+    read-only identity verifier must prove the device type.
+    """
+    import paramiko
+
+    if not isinstance(profiles, Profiles) or not 0 < timeout <= 30:
+        raise ValueError("invalid local SSH review arguments")
+    if stop.is_set():
+        return "not_attempted", None
+    stopped = _AttemptStop(stop, monotonic()+timeout)
+    profile = DeviceProfile("Registration-Preview", host, username)
+    try:
+        session = open_session(profile, password, port=_port, stopped=stopped,
+                               connect_timeout=max(1, timeout), _pin_store=profiles)
+    except (HostKeyUnapproved, paramiko.BadHostKeyException):
+        return "trust_required", None
+    except paramiko.AuthenticationException:
+        return "auth_failed", None
+    except DeviceShellDisconnected:
+        return "unreachable", None
+    except DeviceShellUnavailable:
+        return "role_blocked", None
+    except (TimeoutError, ConnectionError):
+        return "unreachable", None
+
+    try:
+        session.close()
+    except (OSError, EOFError, RuntimeError, paramiko.SSHException):
+        return "close_failed", None
+    pin = session.host_key_fingerprint
+    if stopped.is_set():
+        return ("not_attempted" if stop.is_set() else "unreachable"), None
+    if not pin:
+        return "trust_required", None
+    DeviceProfile(profile.id, host, username, fingerprint=pin)
+    return "role_unknown", pin
