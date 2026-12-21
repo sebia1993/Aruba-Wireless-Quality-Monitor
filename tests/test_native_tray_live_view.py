@@ -67,9 +67,46 @@ class NativeTrayCommands(unittest.TestCase):
         panel._render_rows.assert_called_once_with("log", reveal=True)
 
 
+    def test_recent_hang_action_uses_the_observed_incident_not_selected_device(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        panel = desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.windows={"widget":11,"log":12}
+        panel.controls={"widget-hang":111,"log-hang":112}
+        panel.latest_hang=None
+        from collections import deque
+        panel.hang_log_keys=deque(maxlen=200)
+        panel.open_dashboard=Mock()
+        panel.record=Mock()
+        panel._sync_hang_actions=Mock()
+        event=dict(kind="hang_suspect",masked_tray=True,incident_id="b"*32,
+                   observed_at=1800000005,symptom_type="radio_bss_loss",
+                   expires_at=1800000065,physical_ap_id="PRIVATE")
+        with patch.object(desktop_panels.time,"time",return_value=1800000010):
+            panel.record_hang_notice(event)
+            panel.record_hang_notice(event)
+            panel.record_hang_notice(dict(event,incident_id="a"*32,observed_at=1800000000))
+            panel.record_hang_notice(dict(event,incident_id="!"+event["incident_id"]))
+        self.assertEqual(panel.record.call_count,2)
+        self.assertNotIn("PRIVATE",repr(panel.record.call_args_list))
+        self.assertIn("Radio/BSSID 관측 소실",panel.record.call_args_list[0].args[0])
+        self.assertEqual(panel.record.call_args_list[0].args[1],1800000005)
+        c=SimpleNamespace(WM_CLOSE=1,WM_COMMAND=2,BN_CLICKED=0)
+        g=SimpleNamespace(DefWindowProc=Mock())
+        with patch.dict(sys.modules,{"win32con":c,"win32gui":g}):
+            panel.message(11,c.WM_COMMAND,9,112)  # never use the other window's control
+            panel.open_dashboard.assert_not_called()
+            self.assertEqual(panel.message(12,c.WM_COMMAND,9,112),0)
+            self.assertEqual(panel.message(11,c.WM_COMMAND,9,111),0)
+        self.assertEqual([call.kwargs for call in panel.open_dashboard.call_args_list],
+                         [{"hang_incident":"b"*32}]*2)
+
+
     @unittest.skipUnless(sys.platform == "win32", "native Win32 controls")
     def test_real_list_route_reopens_one_window_for_matching_device(self):
         from dataclasses import replace
+        from unittest.mock import Mock, patch
         import win32api
         import win32con as c
         import win32gui as g
@@ -79,7 +116,8 @@ class NativeTrayCommands(unittest.TestCase):
         devices = tuple(_device(slot, now) | {"hostname": "same-name"} for slot in ("WLC-01", "WLC-02"))
         snapshot = LocalTraySnapshot(registered_count=2, registered_ids=("WLC-01", "WLC-02"),
                                      monitored_ids=("WLC-01", "WLC-02"), devices=devices)
-        panel = desktop_panels.DesktopPanels(g.GetDesktopWindow(), win32api.GetModuleHandle(None), lambda: None)
+        open_dashboard=Mock()
+        panel = desktop_panels.DesktopPanels(g.GetDesktopWindow(), win32api.GetModuleHandle(None), open_dashboard)
         try:
             panel.update(derive_tray_presentation(TrayInput(local=snapshot, now=now)), snapshot)
             panel.show("widget")
@@ -95,6 +133,19 @@ class NativeTrayCommands(unittest.TestCase):
             log = panel.windows["log"]
             self.assertEqual(panel.device_rows.selected.id, "WLC-02")
             self.assertTrue(g.IsWindowVisible(log))
+            for kind in ("log","widget"):
+                self.assertFalse(g.IsWindowEnabled(panel.controls[kind+"-hang"]))
+            with patch.object(desktop_panels.time,"time",return_value=now):
+                panel.record_hang_notice(dict(kind="hang_suspect",masked_tray=True,incident_id="c"*32,
+                                              observed_at=int(now),expires_at=int(now)+60,
+                                              symptom_type="radio_bss_loss"))
+            for kind in ("log","widget"):
+                control = panel.controls[kind+"-hang"]
+                self.assertTrue(g.IsWindowEnabled(control))
+                g.SendMessage(control,c.BM_CLICK,0,0)
+            self.assertEqual(open_dashboard.call_count,2)
+            open_dashboard.assert_called_with(hang_incident="c"*32)
+            self.assertEqual(panel.device_rows.selected.id,"WLC-02")
             toggle = panel.controls["log-toggle"]
             for n in range(20):
                 panel.record(f"synthetic-log-{n:02}", at=now)

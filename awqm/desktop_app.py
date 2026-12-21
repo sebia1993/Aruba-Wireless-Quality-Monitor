@@ -923,8 +923,12 @@ class DesktopWindow:
             self.show_window()
             return
         url = self.dashboard.browser_url(self.url, first_controller=self._first_controller)
-        if (hang_incident and not self.live and not self._first_controller and "#settings=" in url
-                and re.fullmatch(r"[a-f0-9]{32}", hang_incident)):
+        if hang_incident is not None:
+            if (self.live or self._first_controller or "#settings=" not in url
+                    or not isinstance(hang_incident,str) or not re.fullmatch(r"[a-f0-9]{32}",hang_incident)):
+                self.show_window()
+                self._set_notice("이 사건 근거는 현재 PC의 로컬 대시보드에서만 확인할 수 있습니다.")
+                return
             url += "&hang_incident=" + hang_incident
         self._browser_pending = True
         def launch():
@@ -1093,6 +1097,8 @@ class DesktopWindow:
             return
         if self.dashboard.devices is not None:
             for event in self.dashboard.devices.poll_alerts():
+                if self.panels:
+                    self.panels.record_hang_notice(event)
                 self.show_alert(event)
             recovery = getattr(getattr(self.dashboard.devices, "monitor", None), "recovery_log", None)
             if self.panels and callable(recovery):

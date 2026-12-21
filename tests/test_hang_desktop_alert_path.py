@@ -175,6 +175,20 @@ class DesktopHangAlertPath(TestCase):
         window.open.assert_called_once_with(hang_incident="a"*32)
         window.dashboard.devices.note_hang_tray_accepted.assert_called_once_with(current)
 
+    def test_recent_hang_never_falls_back_to_unrelated_service_dashboard(self):
+        window = object.__new__(DesktopWindow)
+        window._browser_pending = window._shutting_down = window._first_controller = False
+        window.live = True
+        window.url = "https://service.invalid/"
+        window.dashboard = SimpleNamespace(browser_url=Mock(return_value=window.url))
+        window.refresh, window.show_window, window._set_notice = Mock(), Mock(), Mock()
+        with patch.dict("sys.modules", pywintypes=SimpleNamespace(), win32gui=SimpleNamespace()), \
+                patch("awqm.desktop_app.threading.Thread") as launch:
+            window.open(hang_incident="a"*32)
+        launch.assert_not_called()
+        window.show_window.assert_called_once()
+        self.assertIn("로컬 대시보드",window._set_notice.call_args.args[0])
+
     def test_pause_resume_does_not_replay_pending_hang_notice(self):
         tmp = self.enterContext(TemporaryDirectory())
         device = DeviceWeb(Profiles(Path(tmp) / "desktop"))

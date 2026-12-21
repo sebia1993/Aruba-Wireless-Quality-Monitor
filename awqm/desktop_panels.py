@@ -263,6 +263,8 @@ class DesktopPanels:
         self.recovery_seq = 0
         self.collection_delays = CollectionDelayEvents()
         self.log = deque(maxlen=200)
+        self.hang_log_keys = deque(maxlen=200)
+        self.latest_hang = None
         wc = g.WNDCLASS()
         wc.hInstance, wc.lpszClassName, wc.lpfnWndProc = instance, self.class_name, self.message
         wc.hCursor, wc.hbrBackground = g.LoadCursor(0, c.IDC_ARROW), c.COLOR_BTNFACE + 1
@@ -301,6 +303,12 @@ class DesktopPanels:
             self.show_all_events = not self.show_all_events
             self._show_events()
             return 0
+        if msg == c.WM_COMMAND and (wparam & 0xffff) == 9 and (wparam >> 16) == c.BN_CLICKED:
+            if (lparam and any(hwnd == self.windows.get(kind) and lparam == self.controls.get(kind+"-hang")
+                               for kind in ("widget","log"))):
+                if self.latest_hang is not None:
+                    self.open_dashboard(hang_incident=self.latest_hang[1])
+                return 0
         return g.DefWindowProc(hwnd, msg, wparam, lparam)
 
     def show(self, kind):
@@ -329,13 +337,15 @@ class DesktopPanels:
                 child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 10, 242, 120, 25, 1)
                 pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 242, 90, 25, 2)
                 g.SendMessage(pin, c.BM_SETCHECK, c.BST_CHECKED, 0)
+                self.controls["widget-hang"] = child("BUTTON", "최근 AP 사건 근거", c.WS_TABSTOP, 245, 242, 193, 25, 9)
             else:
                 self.controls["log-summary"] = child("STATIC", self.summary_caption, 0, 8, 8, 685, 32, 8)
                 self.lists[kind] = child("LISTBOX", "", list_style, 8, 46, 685, 123, 4)
                 read_only = (c.ES_MULTILINE | c.ES_READONLY | c.WS_VSCROLL
                              | c.ES_AUTOVSCROLL | c.WS_TABSTOP | c.WS_BORDER)
                 self.detail_control = child("EDIT", "", read_only, 8, 177, 685, 116, 5)
-                self.controls["log-title"] = child("STATIC", "최근 로그", 0, 8, 306, 475, 21, 6)
+                self.controls["log-title"] = child("STATIC", "최근 로그", 0, 8, 306, 345, 21, 6)
+                self.controls["log-hang"] = child("BUTTON", "최근 AP 사건 근거", c.WS_TABSTOP, 358, 299, 210, 26, 9)
                 self.controls["log-toggle"] = child("BUTTON", "전체 보기", c.WS_TABSTOP, 577, 299, 116, 26, 7)
                 self.controls[kind] = child("EDIT", "", read_only, 8, 332, 685, 120, 3)
         if kind == "widget" and g.GetWindowText(self.controls[kind]) != self.widget_caption:
@@ -345,6 +355,7 @@ class DesktopPanels:
                 g.SetWindowText(self.controls["log-summary"], self.summary_caption)
             self._show_events()
         self._render_rows(kind)
+        self._sync_hang_actions()
         g.ShowWindow(self.windows[kind], c.SW_SHOWNORMAL)
         try:
             g.SetForegroundWindow(self.windows[kind])
@@ -439,6 +450,42 @@ class DesktopPanels:
     def record(self, message, at=None):
         self.log.append(_clock_text(time.time() if at is None else at) + "  " + message)
         self._show_events()
+
+    def _sync_hang_actions(self):
+        from win32gui import EnableWindow, GetWindowText, SetWindowText
+
+        latest = self.latest_hang
+        label = ("AP 사건 근거 · " + _clock_text(latest[0])[:8]
+                 if latest is not None else "최근 AP 사건 근거")
+        for kind in ("widget","log"):
+            control = self.controls.get(kind+"-hang")
+            if control:
+                if GetWindowText(control) != label:
+                    SetWindowText(control,label)
+                EnableWindow(control,latest is not None)
+
+    def record_hang_notice(self, event):
+        """Use the local admitted event, independent of Windows popup acceptance."""
+        if (not isinstance(event,dict) or event.get("kind") != "hang_suspect"
+                or event.get("masked_tray") is not True):
+            return
+        ident, observed, expiry = (event.get(k) for k in ("incident_id","observed_at","expires_at"))
+        now = int(time.time())
+        if (not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{32}",ident)
+                or type(observed) is not int or type(expiry) is not int
+                or not 0 <= now-observed <= 210 or not now <= expiry <= now+60):
+            return
+        key = observed, ident
+        if key in self.hang_log_keys:
+            return
+        self.hang_log_keys.append(key)
+        from .hang_investigation import build_hang_balloon_payload
+
+        label = build_hang_balloon_payload(event)["evidence_summary"]
+        self.record("AP 이상 의심 · "+label, observed)
+        if self.latest_hang is None or observed >= self.latest_hang[0]:
+            self.latest_hang=key
+            self._sync_hang_actions()
 
     def recovery(self, events):
         for event in events:
