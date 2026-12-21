@@ -351,3 +351,107 @@ def verify_stage_seal(plan, intent):
     except (OSError, ScopeUnsafe):
         raise RecoveryRequired() from None
     return current
+
+
+def _copy_approved_db(root_fd, stage_fd, relative, dest, expected):
+    from shutil import copyfileobj
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    pieces = relative.split("/")
+    with ExitStack() as opened:
+        folder = root_fd
+        for part in pieces[:-1]:
+            folder = os.open(part, flags, dir_fd=folder)
+            opened.callback(os.close, folder)
+        filename = pieces[-1]
+        source = opened.enter_context(os.fdopen(os.open(
+            filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder), "rb"))
+        before = os.fstat(source.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or before.st_uid != os.geteuid() or _version(before) != expected):
+            raise RecoveryRequired()
+        target = opened.enter_context(os.fdopen(os.open(
+            dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=stage_fd), "wb"))
+        copyfileobj(source, target, length=1024*1024)
+        target.flush()
+        if os.fstat(target.fileno()).st_size != before.st_size:
+            raise RecoveryRequired()
+        os.fsync(target.fileno())
+        for after in (os.fstat(source.fileno()),
+                      os.stat(filename, dir_fd=folder, follow_symlinks=False)):
+            if (_version(after) != expected or after.st_ctime_ns != before.st_ctime_ns
+                    or after.st_uid != before.st_uid or after.st_nlink != 1):
+                raise RecoveryRequired()
+
+
+def prepare_history_copies(plan, intent):
+    """Create private scrubbed SQLite replacements and seal them on POSIX.
+
+    Call under the existing collection and control quiescence locks. This
+    prepares copies only; originals, startup marker and application state are
+    never replaced or removed. On partial preparation do not authorize replay.
+    """
+    from contextlib import closing
+    import sqlite3
+    from .data_reset_stage import _STAGES, _precheck, _verify
+
+    if (os.name != "posix" or not isinstance(plan, ResetPlan) or not isinstance(intent, PendingReset)
+            or plan.mode is not Mode.HISTORY or intent.mode is not Mode.HISTORY
+            or plan.signature != intent.plan_signature or plan.scope != intent.scope
+            or not _OP_ID.fullmatch(intent.id)
+            or len(plan.mixed_databases) + len(plan.purge_files) != intent.target_count
+            or len(set(plan.mixed_databases)) != len(plan.mixed_databases)
+            or not set(plan.mixed_databases) <= _STAGES.keys()):
+        raise RecoveryRequired()
+    stage_name = ".awqm-reset-stage-" + intent.id
+    try:
+        root = _root(plan.root, plan.scope)
+        _locked_source_versions(root, plan)
+        expected = dict(plan.identities)
+        with ExitStack() as opened:
+            root_fd, uid, _ = _open_seal_root(opened, plan, intent)
+            os.mkdir(stage_name, mode=0o700, dir_fd=root_fd)
+            stage_fd = os.open(stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+            opened.callback(os.close, stage_fd)
+            stage_root = root / stage_name
+            stage_info = os.fstat(stage_fd)
+            if (stage_info.st_uid != uid or stage_info.st_dev != os.fstat(root_fd).st_dev
+                    or stage_info.st_mode & 0o077):
+                raise RecoveryRequired()
+            for i, relative in enumerate(sorted(plan.mixed_databases), 1):
+                dest = f"{i:04d}.sqlite"
+                _copy_approved_db(root_fd, stage_fd, relative, dest, expected[relative])
+                path = stage_root / dest
+                entry = os.stat(dest, dir_fd=stage_fd, follow_symlinks=False)
+                if (_identity(stage_root.lstat()) != _identity(stage_info)
+                        or _version(entry) != _version(path.lstat())):
+                    raise RecoveryRequired()
+                with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=1)) as db:
+                    db.execute("PRAGMA trusted_schema=OFF")
+                    db.execute("PRAGMA foreign_keys=ON")
+                    if db.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+                        raise RecoveryRequired()
+                    db.execute("PRAGMA secure_delete=ON")
+                    db.execute("PRAGMA synchronous=FULL")
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        _precheck(db, path)
+                        _STAGES[relative](db)
+                        _verify(db)
+                        db.commit()
+                    except BaseException:
+                        db.rollback()
+                        raise
+                with os.fdopen(os.open(dest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                       dir_fd=stage_fd), "rb") as stream:
+                    if _identity(os.fstat(stream.fileno())) != _identity(entry):
+                        raise RecoveryRequired()
+                    os.fsync(stream.fileno())
+                _locked_source_versions(root, plan)
+            os.fsync(stage_fd)
+            os.fsync(root_fd)
+        receipts = capture_stage_receipts(plan, intent)
+        seal_stage(plan, intent, receipts)
+        return verify_stage_seal(plan, intent)
+    except (ScopeUnsafe, OSError, sqlite3.Error):
+        raise RecoveryRequired() from None
