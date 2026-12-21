@@ -1,12 +1,13 @@
 """Read-only live desktop views backed by the existing in-memory tray sample."""
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from math import isfinite
 import re
 import time
 
 from .controller_identity import valid_hostname
-from .tray_status import ACTIVE, COMMAND_LABELS, FRESHNESS_GRACE_SECONDS, _evaluate_device
+from .tray_status import ACTIVE, COMMAND_LABELS, FRESHNESS_GRACE_SECONDS, RADIO, _COMMAND_ISSUE_LABELS, _evaluate_device
 
 
 _RECOVERY_LABELS = {
@@ -18,6 +19,26 @@ _RECOVERY_LABELS = {
 
 
 _EVENT_COMMAND_LABELS = {**COMMAND_LABELS, "show memory": "메모리"}
+_KST = timezone(timedelta(hours=9))
+_ROUND_PURPOSES = {**_EVENT_COMMAND_LABELS, RADIO: "무선 품질"}
+_ROUND_STATES = {
+    **_COMMAND_ISSUE_LABELS, "ok": "수집 완료", "parsed": "수집 완료",
+    "collecting": "수집 중", "waiting_in_round": "이번 회차 대기",
+    "scheduled": "예정", "delayed": "갱신 지연", "cpu_protection": "CPU 보호",
+    "held": "보류", "failed": "수집 실패", "disabled": "사용 안 함",
+    "configuration_unavailable": "설정 확인 필요", "clock": "시각 확인 필요",
+}
+
+
+def _clock_text(at):
+    if _number(at):
+        try:
+            return datetime.fromtimestamp(at, _KST).strftime("%H:%M:%S KST")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return "시각 미확인"
+
+
 _EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
 
 
@@ -105,6 +126,29 @@ class NativeDeviceRow:
     planned: int | None
     elapsed: float | None
     next_poll_at: float | None
+    started_at: float | None = None
+    commands: tuple = ()
+
+    def summary(self):
+        parts = [f"{self.label} ({self.role})", self.status]
+        if self.command:
+            parts.extend((_ROUND_PURPOSES[self.command], self.command))
+        if self.planned is not None:
+            parts.append(f"{self.complete}/{self.planned}")
+        if self.elapsed is not None:
+            parts.append(f"{int(self.elapsed)}초")
+        if not self.command and self.next_poll_at is not None:
+            parts.append("다음 " + _clock_text(self.next_poll_at))
+        return " · ".join(parts)
+
+    def detail(self):
+        lines = [self.summary()]
+        if self.started_at is not None:
+            lines.append("회차 시작 " + _clock_text(self.started_at))
+        for index, (command, state, elapsed) in enumerate(self.commands, 1):
+            line = f"{index}. {command} · {state}"
+            lines.append(line + (f" · {int(elapsed)}초" if elapsed is not None else ""))
+        return "\r\n".join(lines)
 
 
 class NativeDeviceRows:
@@ -155,10 +199,20 @@ class NativeDeviceRows:
             if not (type(done) is int and type(total) is int and 0<=done<=total<=20 and total):
                 done,total=None,None
             elapsed=progress.get("elapsed_seconds")
+            details = []
+            for item in (progress.get("commands") or ())[:20]:
+                if not isinstance(item, dict):
+                    continue
+                name, state, duration = item.get("command"), item.get("state"), item.get("elapsed_seconds")
+                if isinstance(name, str) and name in _ROUND_PURPOSES:
+                    label_state = _ROUND_STATES.get(state, "상태 미확인") if isinstance(state, str) else "상태 미확인"
+                    details.append((name, label_state, duration if _number(duration) else None))
+            started = progress.get("started_at")
             next_poll=data.get("next_poll_at")
             rows.append(NativeDeviceRow(slot,label,role,verdict,status,command,done,total,
                                         elapsed if command and _number(elapsed) else None,
-                                        next_poll if _number(next_poll) else None))
+                                        next_poll if _number(next_poll) else None,
+                                        started if _number(started) else None, tuple(details)))
         self.rows=tuple(rows)
         if self._selected and self.selected is None:
             self.select(self._selected)
@@ -197,6 +251,12 @@ class DesktopPanels:
         self.class_name = "AWQM.QuickView." + str(owner)
         self.windows = {}
         self.controls = {}
+        self.lists = {}
+        self.list_ids = {}
+        self.list_lines = {}
+        self.device_rows = NativeDeviceRows()
+        self.detail_control = None
+        self.widget_caption = ""
         self.last_sample = None
         self.recovery_seq = 0
         self.collection_delays = CollectionDelayEvents()
@@ -220,6 +280,20 @@ class DesktopPanels:
             g.SetWindowPos(hwnd, c.HWND_TOPMOST if enabled else c.HWND_NOTOPMOST, 0, 0, 0, 0,
                            c.SWP_NOMOVE | c.SWP_NOSIZE | c.SWP_NOACTIVATE)
             return 0
+        if msg == c.WM_COMMAND and (wparam & 0xffff) == 4 and (wparam >> 16) == c.LBN_SELCHANGE:
+            kind = next((name for name, handle in self.windows.items()
+                         if handle == hwnd and self.lists.get(name) == lparam), None)
+            if kind is not None:
+                pos = g.SendMessage(lparam, c.LB_GETCURSEL, 0, 0)
+                ids = self.list_ids.get(kind, ())
+                if 0 <= pos < len(ids):
+                    found = self.device_rows.select(ids[pos])
+                    if kind == "widget":
+                        self.show("log")
+                    self._render_rows("log", reveal=kind == "widget" and found)
+                    if kind == "widget":
+                        g.SetFocus(self.lists["log"])
+                return 0
         return g.DefWindowProc(hwnd, msg, wparam, lparam)
 
     def show(self, kind):
@@ -230,8 +304,8 @@ class DesktopPanels:
         if kind not in self.windows:
             widget = kind == "widget"
             work = win32api.GetMonitorInfo(win32api.MonitorFromWindow(self.owner, 2))["Work"]
-            width, height = (365, 151) if widget else (540, 335)
-            hwnd = g.CreateWindowEx(c.WS_EX_TOOLWINDOW | (c.WS_EX_TOPMOST if widget else 0),
+            width, height = (465, 320) if widget else (720, 505)
+            hwnd = g.CreateWindowEx(c.WS_EX_CONTROLPARENT | c.WS_EX_TOOLWINDOW | (c.WS_EX_TOPMOST if widget else 0),
                                     self.class_name, "AWQM 미니 상태" if widget else "AWQM 실시간 로그",
                                     c.WS_CAPTION | c.WS_SYSMENU, work[2]-width-16, work[3]-height-16,
                                     width, height, 0, 0, self.instance, None)
@@ -241,29 +315,96 @@ class DesktopPanels:
                                        x,y,w,h,hwnd,id,self.instance,None)
                 g.SendMessage(ctl,c.WM_SETFONT,g.GetStockObject(17),True)
                 return ctl
+            list_style = c.LBS_NOTIFY | c.LBS_NOINTEGRALHEIGHT | c.WS_VSCROLL | c.WS_HSCROLL | c.WS_TABSTOP | c.WS_BORDER
             if widget:
-                self.controls[kind] = child("STATIC", "", 0, 10, 7, 338, 63, 3)
-                child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 10, 75, 120, 25, 1)
-                pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 75, 90, 25, 2)
+                self.controls[kind] = child("STATIC", self.widget_caption, 0, 10, 7, 428, 68, 3)
+                self.lists[kind] = child("LISTBOX", "", list_style, 10, 80, 428, 155, 4)
+                child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 10, 242, 120, 25, 1)
+                pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 242, 90, 25, 2)
                 g.SendMessage(pin, c.BM_SETCHECK, c.BST_CHECKED, 0)
             else:
-                self.controls[kind] = child("EDIT", "\r\n".join(self.log), c.ES_MULTILINE | c.ES_READONLY
-                                            | c.WS_VSCROLL | c.ES_AUTOVSCROLL, 6, 6, 514, 282, 3)
+                self.lists[kind] = child("LISTBOX", "", list_style, 8, 8, 685, 155, 4)
+                read_only = (c.ES_MULTILINE | c.ES_READONLY | c.WS_VSCROLL
+                             | c.ES_AUTOVSCROLL | c.WS_TABSTOP | c.WS_BORDER)
+                self.detail_control = child("EDIT", "", read_only, 8, 171, 685, 127, 5)
+                child("STATIC", "최근 로그", 0, 8, 305, 110, 18, 6)
+                self.controls[kind] = child("EDIT", "\r\n".join(self.log), read_only, 8, 326, 685, 126, 3)
+        if kind == "widget" and g.GetWindowText(self.controls[kind]) != self.widget_caption:
+            g.SetWindowText(self.controls[kind], self.widget_caption)
+        self._render_rows(kind)
         g.ShowWindow(self.windows[kind], c.SW_SHOWNORMAL)
         try:
             g.SetForegroundWindow(self.windows[kind])
         except (OSError, pywintypes.error):
             g.FlashWindow(self.windows[kind], True)
 
-    def record(self, message, at=None):
+    def _render_rows(self, kind, *, reveal=False):
         import win32con as c
         import win32gui as g
-        self.log.append(time.strftime("%H:%M:%S", time.localtime(at)) + "  " + message)
+        control = self.lists.get(kind)
+        if not control:
+            return
+        rows = self.device_rows.rows
+        ids = tuple(row.id for row in rows)
+        selected = self.device_rows.selected
+        index = ids.index(selected.id) if selected is not None else -1
+        lines = tuple(f"{row.label} ({row.role}) · {row.status}" if kind == "widget" else row.summary()
+                      for row in rows)
+        old_ids = self.list_ids.get(kind, ())
+        if ids != old_ids or lines != self.list_lines.get(kind):
+            # Refresh behind one redraw and restore the same top device rather
+            # than shifting the viewport by old row number after a reorder.
+            saved_top = g.SendMessage(control, c.LB_GETTOPINDEX, 0, 0)
+            top_id = old_ids[saved_top] if 0 <= saved_top < len(old_ids) else None
+            g.SendMessage(control, c.WM_SETREDRAW, 0, 0)
+            try:
+                g.SendMessage(control, c.LB_RESETCONTENT, 0, 0)
+                for line in lines:
+                    g.SendMessage(control, c.LB_ADDSTRING, 0, line)
+                g.SendMessage(control, c.LB_SETHORIZONTALEXTENT, max((len(line) for line in lines), default=0)*12, 0)
+                self.list_ids[kind], self.list_lines[kind] = ids, lines
+                g.SendMessage(control, c.LB_SETCURSEL, index, 0)
+                if ids and not reveal:
+                    top = ids.index(top_id) if top_id in ids else min(max(saved_top, 0), len(ids)-1)
+                    g.SendMessage(control, c.LB_SETTOPINDEX, top, 0)
+            finally:
+                g.SendMessage(control, c.WM_SETREDRAW, 1, 0)
+                g.InvalidateRect(control, None, True)
+        elif reveal or index != g.SendMessage(control, c.LB_GETCURSEL, 0, 0):
+            g.SendMessage(control, c.LB_SETCURSEL, index, 0)
+        if kind == "log" and self.detail_control is not None:
+            caption = (selected.detail() if selected is not None else
+                       self.device_rows.hint or "장비를 선택하면 명령 상세를 볼 수 있습니다.")
+            self._update_text(self.detail_control, caption)
+
+    @staticmethod
+    def _update_text(control, caption, *, follow_end=False):
+        import win32con as c
+        import win32gui as g
+        before = g.GetWindowText(control)
+        if caption == before:
+            return
+        top = g.SendMessage(control, c.EM_GETFIRSTVISIBLELINE, 0, 0)
+        sel = g.SendMessage(control, c.EM_GETSEL, 0, 0)
+        line_count = g.SendMessage(control, c.EM_GETLINECOUNT, 0, 0)
+        g.SetWindowText(control, caption)
+        if follow_end and (not before or top >= line_count - 7):
+            g.SendMessage(control, c.EM_SETSEL, -1, -1)
+            g.SendMessage(control, c.EM_SCROLLCARET, 0, 0)
+        else:
+            length = len(caption.encode("utf-16-le"))//2
+            g.SendMessage(control, c.EM_SETSEL, min(sel & 0xffff, length), min((sel >> 16) & 0xffff, length))
+            g.SendMessage(control, c.EM_LINESCROLL, 0, top)
+
+    def dialog_window(self, hwnd):
+        import win32gui as g
+        return next((window for window in self.windows.values()
+                     if hwnd == window or (hwnd and g.IsChild(window, hwnd))), None)
+
+    def record(self, message, at=None):
+        self.log.append(_clock_text(time.time() if at is None else at) + "  " + message)
         if "log" in self.controls:
-            ctl = self.controls["log"]
-            g.SetWindowText(ctl, "\r\n".join(self.log))
-            g.SendMessage(ctl, c.EM_SETSEL, -1, -1)
-            g.SendMessage(ctl, c.EM_SCROLLCARET, 0, 0)
+            self._update_text(self.controls["log"], "\r\n".join(self.log), follow_end=True)
 
     def recovery(self, events):
         for event in events:
@@ -290,10 +431,20 @@ class DesktopPanels:
             if (pres.reason_code != "collection_in_progress"
                     and not (pres.reason_code == "command_stale" and scoped_log and has_scoped_sources)):
                 self.record(pres.tooltip)
-        if "widget" in self.controls and g.IsWindowVisible(self.windows["widget"]):
-            caption = widget_text(pres, snapshot)
-            if g.GetWindowText(self.controls["widget"]) != caption:
-                g.SetWindowText(self.controls["widget"], caption)
+        model = getattr(self, "device_rows", None)
+        if model is not None:
+            model.update(snapshot, pres.checked_at)
+            counts = {state: sum(row.verdict == state for row in model.rows)
+                      for state in ("ok", "starting", "warning", "error", "idle", "held")}
+            self.widget_caption = (widget_text(pres, snapshot) + "\r\n"
+                                   + f"정상 {counts['ok']} · 수집/첫 관측 {counts['starting']} · "
+                                     f"이상 {counts['warning']+counts['error']} · 대기/보류 {counts['idle']+counts['held']} "
+                                   + " · " + _clock_text(pres.checked_at))
+            for kind, hwnd in self.windows.items():
+                if g.IsWindowVisible(hwnd):
+                    if kind == "widget" and g.GetWindowText(self.controls[kind]) != self.widget_caption:
+                        g.SetWindowText(self.controls[kind], self.widget_caption)
+                    self._render_rows(kind)
 
     def close(self):
         import win32gui as g

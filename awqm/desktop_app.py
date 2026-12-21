@@ -1240,7 +1240,11 @@ class DesktopWindow:
                              (message.hWnd and g.IsChild(self.hwnd, message.hWnd)))):
                     self.hide_to_tray()
                     continue
-                if not user32.IsDialogMessageW(hwnd, ctypes.byref(message)):
+                panel = self.panels.dialog_window(message.hWnd) if self.panels else None
+                if panel and message.message == c.WM_KEYDOWN and message.wParam == c.VK_ESCAPE:
+                    g.ShowWindow(panel, c.SW_HIDE)
+                    continue
+                if not user32.IsDialogMessageW(wintypes.HWND(panel) if panel else hwnd, ctypes.byref(message)):
                     user32.TranslateMessage(ctypes.byref(message))
                     user32.DispatchMessageW(ctypes.byref(message))
         finally:
