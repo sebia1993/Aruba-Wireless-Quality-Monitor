@@ -44,10 +44,15 @@
     <label for="append-device-hosts">추가할 관리 IP</label>
     <p>줄바꿈, 탭, 쉼표, 공백으로 구분한 주소를 붙여넣을 수 있습니다.</p>
     <textarea id="append-device-hosts" rows="3" maxlength="1000" spellcheck="false" autocomplete="off"></textarea>
-    <p>기존 장비·계정과 수집은 그대로 유지합니다. 이 작업은 사전 점검이나 수집을 시작하지 않습니다.</p>
+    <p>기존 장비·계정과 수집은 그대로 유지합니다. 연결 확인만으로는 등록하거나 정기 수집을 시작하지 않습니다.</p>
+    <label id="append-credential" for="append-device-password" hidden>공통 조회 계정의 세션 비밀번호
+      <input id="append-device-password" type="password" maxlength="1024" autocomplete="new-password">
+    </label>
     <button type="button" id="preview-device-batch">주소 먼저 확인</button>
     <button type="button" id="append-devices">장비 추가</button>
+    <button type="button" id="append-confirm-review" hidden disabled>모두 등록</button>
     <p id="append-device-result" role="status"></p>
+    <ol id="append-review-rows" aria-label="신규 장비 연결 확인 결과" hidden></ol>
   </fieldset>
   <div id="wizard-actions" class="actions" hidden>
       <button type="button" id="wizard-next" class="primary">계정 입력으로</button>

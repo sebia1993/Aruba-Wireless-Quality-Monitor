@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from awqm.device_monitor import DeviceMonitor
+from awqm.device_monitor import DeviceMonitor, _initial
 from tools.desktop_http_fixture import server
 from tools.ui3_settings_three_tabs import verify
 
@@ -99,7 +99,77 @@ def run(*, commit):
         page.close()
 
 
+def run_existing(*, missing_session=False):
+    original = "192.0.2.50"
+    candidate = "192.0.2.51"
+    requests = []
+
+    def never_connect(*_args, **_kwargs):
+        raise AssertionError("unexpected connection")
+
+    def probe(profiles, host, username, password, *, stop, timeout):
+        requests.append((host,username))
+        assert host==candidate and username=="fixture" and password=="fixture-only"
+        assert not stop.is_set()
+        with profiles._database() as db:
+            db.execute("INSERT OR IGNORE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)",(host,PIN))
+        return "verified_wlc",PIN
+
+    with (TemporaryDirectory() as temp, sync_playwright() as pw,
+          server(Path(temp),monitor_factory=lambda _p:DeviceMonitor(session_factory=never_connect))
+          as (base,token,devices), pw.chromium.launch(
+              executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser,
+          patch("awqm.device_web.inspect_unregistered_connection",side_effect=probe)):
+        profiles=devices.profiles
+        profiles.configure_shared("fixture","fixture-only",False,[original])
+        [saved]=profiles.list()
+        account=profiles.registration_preview_input(candidate).account_revision
+        if missing_session:
+            with profiles._lock:
+                profiles._shared_session=None
+        previous={**_initial(),"running":True,"profile":saved,"connection":"SSH 인증 성공","status":"조회 완료"}
+        with devices.monitor._lock:
+            devices.monitor._states[saved.id]=dict(previous)
+        page=browser.new_page()
+        page.goto(base+"#settings="+token)
+        verify(page)
+        edit=page.locator("#append-device-hosts")
+        edit.fill(f"{original}, {candidate}\t{candidate}")
+        page.locator("#preview-device-batch").click()
+        result=page.locator("#append-device-result")
+        expect(result).to_contain_text("신규 1대 · 이미 등록 1건 · 입력 중복 1건")
+        assert not requests
+        field=page.locator("#append-device-password")
+        connect=page.locator("#append-device-inputs").get_by_role("button",name="연결 확인",exact=True)
+        if missing_session:
+            expect(field).to_be_visible()
+            expect(connect).to_be_disabled()
+            field.fill("fixture-only")
+        else:
+            expect(field).to_be_hidden()
+        connect.click(timeout=3000)
+        expect(result).to_contain_text("연결 확인 1대 · 확인 필요 0대")
+        assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
+        assert devices.monitor.state(saved.id)["running"]
+        with page.expect_request(lambda r:r.url.endswith("/api/desktop/devices")
+                                and "commit_device_registration" in (r.post_data or "")) as reply:
+            page.get_by_role("button",name="1대 모두 등록").click()
+        payload=reply.value.post_data_json
+        assert not {"username","remember"}.intersection(payload)
+        assert ("password" in payload) is missing_session
+        expect(result).to_contain_text("1대 등록")
+        expect(field).to_have_value("")
+        kept,added=profiles.list()
+        assert kept==saved and added.host==candidate
+        assert profiles.registration_preview_input("192.0.2.52").account_revision==account
+        assert devices.monitor.state(saved.id)["running"]
+        assert not devices.monitor.state(added.id).get("running")
+        page.close()
+
+
 if __name__ == "__main__":
     run(commit=False)
     run(commit=True)
-    print("First registration review: no roster writes before confirmation, errors first, edit revokes, ten persisted")
+    run_existing()
+    run_existing(missing_session=True)
+    print("Desktop registration review: first and existing roster, no writes before confirmation, edit revokes, safe session credential")
