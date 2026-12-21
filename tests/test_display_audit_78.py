@@ -30,8 +30,9 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    assert.match(ui.radioReasonLabel("UNKNOWN_NEW_CODE"),/\(UNKNOWN_NEW_CODE\)/);
    assert.equal(ui.radioReasonLabel("secret text 192.0.2.1"),"세부 사유 미확인");
  }else if(process.argv[1]==="discard"){
-   const calls=[];
-   Object.assign(c,{unifiedShell:true,busy:true,edited:true,intervalEdited:true,alertsEdited:true,quietEdited:false,snapshot:{},
+   const calls=[], form={"append-device-password":{value:""},"append-device-result":{textContent:""},"alerts-save-state":{textContent:""}};
+   Object.assign(c,{view:"settings",currentTab:"devices",appendReview:null,appendChecking:false,batchAddressPreview:null,
+     $:id=>form[id],clearAppendReview:()=>{c.appendReview=null;calls.push("append");},unifiedShell:true,busy:true,edited:true,intervalEdited:true,alertsEdited:true,quietEdited:false,snapshot:{},
      groupEditor:{dirty:true,isDirty(){return this.dirty;},reset(){this.dirty=false;calls.push("group");}},
      siteEditor:{dirty:false,saving:false,isDirty(){return this.dirty;},isSaving(){return this.saving;},
        reset(){this.dirty=false;calls.push("site");}},
@@ -55,6 +56,17 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    choice=true;
    assert(leave());assert(!c.siteEditor.dirty);assert.equal(asks,4);
    assert.deepEqual(calls,["group","site","fill","render"]);
+   calls.length=0;c.appendChecking=true;
+   assert(!leave());assert.equal(asks,4);assert.deepEqual(calls,[]);
+   c.appendChecking=false;c.appendReview={};c.batchAddressPreview={};
+   form["append-device-password"].value="fixture-only";
+   choice=false;
+   assert(!leave());assert.equal(form["append-device-password"].value,"fixture-only");
+   assert(c.appendReview&&c.batchAddressPreview);assert.deepEqual(calls,[]);
+   choice=true;
+   assert(leave());assert.equal(form["append-device-password"].value,"");
+   assert(!c.appendReview&&!c.batchAddressPreview);assert.equal(asks,6);
+   assert.deepEqual(calls,["append","group","site","fill","render"]);
  }else{
    const queue=new Map(), delays=[], nodes=[];
    let seq=0, fail=false, reads=0;

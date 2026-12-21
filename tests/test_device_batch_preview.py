@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from awqm.device_profiles import Profiles
-from tools.browser_device_validation import server
+from tools.desktop_http_fixture import server
 
 
 class DeviceBatchPreviewTests(unittest.TestCase):

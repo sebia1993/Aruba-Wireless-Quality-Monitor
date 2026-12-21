@@ -261,7 +261,18 @@ def main():
             opener.click()
             expect(compare).not_to_be_visible()
             dialog.get_by_role("button",name="분석 종료").click()
-            assert device_state(devices) == before, "I03 changed registered profiles, live DB or collector requests"
+            after = device_state(devices)
+            assert after[0] == before[0], "I03 changed registered fixture profiles"
+            assert after[1] == before[1], "I03 changed fixture collector requests"
+            if after[2] != before[2]:
+                # Known fixture basenames only; do not emit paths, hashes or data.
+                expected_names = {"devices.sqlite3", "devices.sqlite3-journal", "devices.sqlite3-wal"}
+                changes = sorted((path.name if path.name in expected_names else path.suffix,
+                                  "created" if path not in before[2] else
+                                  "removed" if path not in after[2] else "modified")
+                                 for path in before[2].keys() | after[2].keys()
+                                 if before[2].get(path) != after[2].get(path))
+                raise AssertionError(f"I03 changed fixture live database files: {changes}")
             assert not devices.monitor.requests
             assert page.evaluate("Object.values({ ...localStorage,...sessionStorage }).every(v=>!/(시험|두 번째)/.test(v))")
     print("Desktop offline: initial/settings entry, Korean encrypted open, missing vs measured zero, failed replacement, date/offset/duplicate-name ID filtering, XLSX/HTML downloads, equal-window raw comparison, wrong-file guidance/no writes, keyboard tabs, safe exit; zero monitor requests")
