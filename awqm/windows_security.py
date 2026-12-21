@@ -338,11 +338,11 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
 
 
 def _reset_rename_request(directory_handle, leaf):
-    """Build only the Win64 FileRenameInfo no-overwrite request.
+    """Build only the Win64 FILE_RENAME_INFORMATION no-overwrite request.
 
     RootDirectory binds the target to an already held folder. The caller
     must independently prove both handles and the exact operation plan.
-    This packs the ABI only: it neither invokes Win32 nor grants a move.
+    This packs the ABI only: it neither performs nor authorizes a move.
     """
     import struct
 
@@ -355,6 +355,8 @@ def _reset_rename_request(directory_handle, leaf):
     if leaf not in live_names and re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:sqlite|original)", leaf) is None:
         raise ValueError("unsupported Windows reset move target")
     name = leaf.encode("utf-16-le")
-    # FILE_RENAME_INFO: zero the entire flags union, align the HANDLE
-    # at 8 bytes, and place the counted UTF-16LE payload at offset 20.
-    return struct.pack("<I4xQI", 0, directory_handle, len(name)) + name + b"\0\0"
+    # FILE_RENAME_INFORMATION on Win64: clear all flags, align the HANDLE
+    # at byte 8 and place the counted name at byte 20. The native API
+    # requires at least sizeof(FILE_RENAME_INFORMATION) + FileNameLength;
+    # sizeof is 24, so leave four zero bytes outside the counted data.
+    return struct.pack("<I4xQI", 0, directory_handle, len(name)) + name + b"\0"*4
