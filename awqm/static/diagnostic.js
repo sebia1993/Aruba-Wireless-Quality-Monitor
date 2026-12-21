@@ -5296,6 +5296,7 @@ async function renderObservationsHub(parent){
   const hub=el("section",null,"obs-hub");
   hub.id="obs-hub";
   const isClientView=obsHubState.tab==="client";
+  const isPhysicalList=observationKey()==="ap";
   const pageTitle=isClientView?"AP 장애 분석 · 연결 단말":"AP 장애 분석";
   if($("heading"))$("heading").textContent=pageTitle;
   if($("current-location"))$("current-location").textContent=pageTitle;
@@ -5322,7 +5323,7 @@ async function renderObservationsHub(parent){
   moreTools.id="ap-secondary-tools";
   moreTools.open=Boolean(parent.querySelector("#ap-secondary-tools")?.open);
   const moreBody=el("div",null,"panel-tools");
-  moreTools.append(el("summary","더보기"),moreBody);
+  moreTools.append(el("summary",isPhysicalList?"도구":"더보기"),moreBody);
   (isClientView?topTools:moreBody).append(clientMode);
   let down=null;
   if(!isClientView){
@@ -5336,7 +5337,7 @@ async function renderObservationsHub(parent){
     loadObsTab();
   });
   topTools.append(reloadBtn);
-  if(!isClientView)topTools.append(moreTools);
+  if(!isClientView&&!isPhysicalList)topTools.append(moreTools);
   syncOperatorPageLink();
   top.append(topTools);
 
@@ -5405,7 +5406,7 @@ async function renderObservationsHub(parent){
 
   const filterForm=el("form",null,"obs-hub-filters");
   filterForm.hidden=activeKey==="rf-cluster";
-  const qWrap=el("label","검색");
+  const qWrap=el("label",isPhysicalList?"AP 이름·MAC":"검색");
   const qInput=el("input");
   qInput.id="obs-hub-query";qInput.type="search";qInput.maxLength=128;qInput.autocomplete="off";
   qInput.value=obsHubState.q;
@@ -5496,7 +5497,7 @@ async function renderObservationsHub(parent){
     details.id="obs-radio-filter-details";
     details.open=obsHubState.radioFilterDetails;
     details.addEventListener("toggle",()=>{if(details.isConnected)obsHubState.radioFilterDetails=details.open;});
-    details.append(el("summary","상세 필터"),detailedControls);
+    details.append(el("summary",isPhysicalList?"필터":"상세 필터"),detailedControls);
   }
 
   const clientSort=activeKey==="ap"?"total_clients":"clients";
@@ -5854,7 +5855,13 @@ async function renderObservationsHub(parent){
       readHubControls();
       loadObsTab();
     };
-    statusCards?.append(only);
+    const mainTools=el("div",null,"ap-primary-toolbar");
+    mainTools.setAttribute("role","group");
+    mainTools.setAttribute("aria-label","AP 목록 도구줄");
+    mainTools.append(qWrap,only,details,moreTools);
+    // Keep the ordinary submit control in the same form so Enter still
+    // runs the current filters; the named actions keep their DOM order.
+    filterForm.prepend(mainTools);
 
   }
 
@@ -5907,9 +5914,8 @@ async function renderObservationsHub(parent){
       add("area","구역",lookup(data?.areas?.groups,"area","선택 구역"),clearArea);
     if(params.has("channel"))add("channel","동일 채널",params.get("channel"),clearChannel);
     if(details&&activeKey==="ap"){
-      const count=filters.filter(({key})=>key!=="q"&&key!=="controller").length
-        + Number(params.has("pins_only"));
-      details.firstElementChild.textContent="상세 필터"+(count?" ("+count+")":"");
+      const count=filters.filter(({key})=>key!=="q"&&key!=="controller").length;
+      details.firstElementChild.textContent=(isPhysicalList?"필터":"상세 필터")+(count?" ("+count+")":"");
     }
     const signature=JSON.stringify(filters.map(({key,label})=>[key,label]));
     if(appliedFilters.dataset.signature===signature)return filters;

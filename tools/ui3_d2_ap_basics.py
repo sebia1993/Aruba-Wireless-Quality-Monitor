@@ -19,7 +19,12 @@ def check(page, base, token, width):
     page.locator(".obs-hub-body table").first.wait_for()
     extra = page.locator("#ap-secondary-tools")
     summary = extra.locator(":scope > summary")
-    expect(summary).to_have_text("더보기")
+    expect(summary).to_have_text("도구")
+    toolbar=page.get_by_role("group",name="AP 목록 도구줄")
+    expect(toolbar.get_by_label("AP 이름·MAC",exact=True)).to_be_visible()
+    assert toolbar.locator(":scope > *").evaluate_all(
+        "(items)=>items.map(x=>x.id||x.querySelector('input').id)"
+    )==["obs-hub-query","ap-pins-only","obs-radio-filter-details","ap-secondary-tools"]
     expect(page.locator("#obs-open-down")).to_be_hidden()
     expect(page.locator("#ap-client-mode")).to_be_hidden()
     expect(page.get_by_role("button", name="새로고침", exact=True)).to_be_visible()
@@ -53,8 +58,8 @@ def check(page, base, token, width):
     assert page.locator(".obs-hub-top").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
     cards = page.get_by_role("group", name="AP 상태별 조회")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_contain_text("5대")
-    expect(cards.get_by_role("button")).to_have_count(4)
-    for label in ("이상 의심 AP","장애 AP","관심 AP"):
+    expect(cards.get_by_role("button")).to_have_count(3)
+    for label in ("이상 의심 AP","장애 AP"):
         expect(cards.get_by_role("button",name=label,exact=True)).to_be_visible()
     down=page.locator("#obs-open-down")
     summary.press("Enter")
@@ -66,16 +71,16 @@ def check(page, base, token, width):
     expect(down).to_be_focused()
     summary.press("Enter")
     filter_summary = page.locator("#obs-radio-filter-details > summary")
-    expect(filter_summary).to_have_text("상세 필터")
+    expect(filter_summary).to_have_text("필터")
     band = page.locator('[data-operator-band="5GHz"]')
     expect(band).to_be_hidden()
     filter_summary.focus()
     page.keyboard.press("Enter")
     expect(band).to_be_visible()
     band.click()
-    expect(filter_summary).to_have_text("상세 필터 (1)")
+    expect(filter_summary).to_have_text("필터 (1)")
     page.get_by_role("button", name="대역: 5 GHz 해제").click()
-    expect(filter_summary).to_have_text("상세 필터")
+    expect(filter_summary).to_have_text("필터")
     query=page.locator("#obs-hub-query")
     ap_rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     query.fill("02:00:00:00:00:02")
@@ -105,9 +110,10 @@ def check(page, base, token, width):
     query.fill("AP-3F")
     band.click()
     page.locator("#obs-hub-wlc").select_option("WLC-1")
-    cards.get_by_role("button", name="관심 AP", exact=True).press("Enter")
-    expect(cards.get_by_role("button", name="관심 AP", exact=True)).to_have_attribute("aria-pressed","true")
+    toolbar.get_by_role("button", name="관심 AP", exact=True).press("Enter")
+    expect(toolbar.get_by_role("button", name="관심 AP", exact=True)).to_have_attribute("aria-pressed","true")
     expect(page.locator(".obs-applied-filters")).to_contain_text("관심 AP")
+    expect(filter_summary).to_have_text("필터 (2)")  # one band + one pin toggle, not three
     expect(page.locator(".obs-hub-body")).to_contain_text("현재 조건에 해당하는 AP가 없습니다.")
     cards.get_by_role("button", name="전체 AP", exact=False).press("Enter")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_have_attribute("aria-pressed","true")
