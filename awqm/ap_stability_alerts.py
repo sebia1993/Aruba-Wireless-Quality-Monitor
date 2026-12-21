@@ -321,17 +321,30 @@ def deliver(stability, now, publish, *, publish_connection=None):
         if not tx.rows("notifications", state="pending", until=now, limit=1):
             return
     for batch in _reserve(stability, now):
-        text = batch[0]["text"]
-        if len(batch) > 1:
-            text += f" 외 {len(batch) - 1}건"
-        try:
-            connection = (_connection_notice(stability,batch[0],now)
-                          if publish_connection is not None and len(batch) == 1 else None)
-            accepted = (publish_connection(connection) if connection is not None else publish(text)) is True
-        except Exception:
-            accepted = False
+        ordinary, outcomes = [], []
+        for item in batch:
+            try:
+                # Resolve exact evidence before aggregating. A previously
+                # shown Hang can consume only its own Down, never a peer's.
+                notice = (_connection_notice(stability, item, now)
+                          if publish_connection is not None else None)
+                if notice is None:
+                    ordinary.append(item)
+                else:
+                    outcomes.append((item, publish_connection(notice) is True))
+            except Exception:
+                outcomes.append((item, False))
+        if ordinary:
+            text = ordinary[0]["text"]
+            if len(ordinary) > 1:
+                text += f" 외 {len(ordinary) - 1}건"
+            try:
+                accepted = publish(text) is True
+            except Exception:
+                accepted = False
+            outcomes.extend((item, accepted) for item in ordinary)
         with stability.write() as tx:
-            for item in batch:
+            for item, accepted in outcomes:
                 tx.put(
                     "notifications",
                     item["key"],

@@ -361,12 +361,16 @@ class DesktopHangAlertPath(TestCase):
                              (uid,case,edge))
             self.assertEqual(links[0]["incident"],tx.get("watermarks",uid)["incident"])
             self.assertEqual(links[0]["at"],t+40)
-            evaluate(tx,[sample(345,"DOWN",epoch=epoch,generation=generation,trusted=True,service="service")],t+345)
+            evaluate(tx,[sample(345,"DOWN",n=n,epoch=epoch,generation=generation,
+                                trusted=True,service="service") for n in (1,2)],t+345)
         from awqm.ap_stability_alerts import deliver
         exact, fallback = Mock(return_value=True), Mock(return_value=True)
         deliver(store.stability, t+541, fallback, publish_connection=exact)
         exact.assert_called_once()
-        fallback.assert_not_called()
+        fallback.assert_called_once()
+        self.assertIn("AP-2",fallback.call_args.args[0])
+        self.assertNotIn("AP-1",fallback.call_args.args[0])
+        self.assertNotIn("외 1건",fallback.call_args.args[0])
         routed = exact.call_args.args[0]
         self.assertEqual((routed.incident_id,routed.down_at,routed.hang_refs),
                          (links[0]["incident"],t+40,((case,t+22),)))
