@@ -50,6 +50,54 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(self.feed(300,[row(client="new")])[0]["entry_reason"], "WLC_ASSOC_FAILURE")
         self.assertEqual(self.feed(360,[r], session="after-reconnect"), [])
 
+    def test_h1_counts_failed_clients_and_attempts_separately_per_bssid(self):
+        self.feed(0, [])
+        attempt = replace(row(client="first"), stable_id="event-1")
+        retry = replace(attempt, stable_id="event-2")
+        second_client = replace(attempt, stable_id="event-3", client_token="second")
+        unrelated = replace(attempt, bssid="second-bssid", stable_id="event-4", client_token="third")
+        events = self.feed(60, [attempt, retry, second_client, unrelated])
+        pairs = {(e["evidence"]["distinct_clients"], e["evidence"]["failed_attempts"]) for e in events}
+        self.assertEqual(pairs, {(2,3), (1,1)})
+        for event in events:
+            self.assertNotIn("new_distinct_clients", event["evidence"])
+            self.assertNotIn("event-", repr(event))
+            self.assertNotIn("second-bssid", repr(event))
+
+    def test_h1_mixed_unquantified_attempts_report_no_exact_total(self):
+        from awqm.hang_support import public_measurements
+        self.feed(0, [])
+        known = replace(row(client="first"), stable_id="event-1")
+        legacy = row(client="second")
+        events = self.feed(60, [known, legacy])
+        self.assertEqual(len(events), 2)
+        for event in events:
+            self.assertEqual(event["evidence"]["distinct_clients"], 2)
+            self.assertNotIn("failed_attempts", public_measurements(event["evidence"]))
+        next_event = self.feed(120, [replace(known, stable_id="event-2")])[0]
+        self.assertEqual(public_measurements(next_event["evidence"])["failed_attempts"], 1)
+        self.assertNotIn("event-2", repr(public_measurements(next_event["evidence"])))
+
+    def test_h1_stable_id_does_not_reappear_after_rotation_or_reason_change(self):
+        self.feed(0, [])
+        attempt = replace(row(), stable_id="event-1")
+        duplicate = replace(attempt, reason="RESOURCE")
+        self.assertEqual(len(self.feed(60, [attempt, duplicate])), 1)
+        self.assertEqual(self.feed(120, []), [])
+        self.assertEqual(self.feed(180, [duplicate]), [])
+        self.assertEqual(self.feed(240, [replace(attempt, stable_id="event-2")])[0]["evidence"]["failed_attempts"], 1)
+
+    def test_h1_idle_only_has_no_exact_attempt_count_and_counter_reset_stays_unknown(self):
+        sample = row()
+        self.feed(0, [sample])
+        idle = self.feed(60, [replace(sample, idle=1)])
+        self.assertNotIn("failed_attempts", idle[0]["evidence"])
+        valid = self.feed(120, [replace(sample, idle=1, counter=3)])
+        self.assertEqual(valid[0]["evidence"]["failed_attempts"], 2)
+        self.assertEqual(self.feed(180, [replace(sample, idle=1, counter=0)]), [])
+        ambiguous = self.feed(240, [replace(sample, idle=1, counter=1)])
+        self.assertFalse(any("failed_attempts" in e["evidence"] for e in ambiguous))
+
     def test_common_aaa_and_latched_demotion(self):
         self.feed(0,[])
         result = self.feed(60,[row(reason="AAA"),row(OTHER,"other","AAA")])

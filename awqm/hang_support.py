@@ -15,7 +15,7 @@ def public_measurements(evidence):
     selected = {}
     for key in ("baseline","baseline_samples","client_count","consecutive","valid_duration_seconds",
                 "missing_count","observed_members","affected_count","before","after","port",
-                "unchanged_intervals","distinct_clients",
+                "unchanged_intervals","distinct_clients","failed_attempts",
                 "consecutive_intervals","prior_service_aps","timeout_count"):
         value = evidence.get(key)
         if type(value) is int and 0 <= value < 2**64 or type(value) is float and isfinite(value) and value >= 0:

@@ -158,52 +158,92 @@ class FailureEvidence:
         old = self.tables.get(key)
         if old and old[0] == context and (table.run == old[1] or table.utc <= old[2]):
             return []
-        # Never accept a reappearing row as a new failure after output rotation.
-        history = set() if not old or old[0] != context else old[4]
-        if len(history | records.keys()) > policy.bulk_fail_max_rows * 2:
+        # Never accept a reappearing row/event after output rotation. Bind a
+        # stable event ID within the observed AP/Radio/BSSID, not to mutable
+        # reason text. These keys are local only and are never serialized.
+        continuing = old is not None and old[0] == context
+        history = old[4] if continuing else set()
+        id_history = old[5] if continuing else set()
+        unstable_counters = old[6].copy() if continuing else set()
+        prior = old[3] if continuing else None
+
+        def attachment(row):
+            return row.ap, row.radio, row.bssid
+
+        by_id = {}
+        for row in table.rows:
+            if row.stable_id:
+                by_id.setdefault((*attachment(row), row.stable_id), []).append(row)
+        keys = set(by_id)
+        if max(len(history | records.keys()), len(id_history | keys)) > policy.bulk_fail_max_rows * 2:
             if not targeted:
                 self.demote(*slot, "FAILURE_IDENTITY_HISTORY_FULL")
             self.tables.pop(key, None)
             return []
-        prior = old[3] if old and old[0] == context else None
-        self.tables[key] = context, table.run, table.utc, records, history | records.keys()
+        self.tables[key] = (context, table.run, table.utc, records,
+                            history | records.keys(), id_history | keys, unstable_counters)
         if prior is None:
             return []
         events = []
+        emitted_ids = set()
         for identity, row in records.items():
-            if not current.get((row.ap, row.radio, row.bssid)) or not row.client_token:
-                continue
             prev = prior.get(identity)
-            fresh = prev is None and identity not in history
-            repeated = prev is not None and (
-                approval.idle_recurrence and row.idle is not None and prev.idle is not None and 0 <= row.idle < prev.idle
-                or approval.count_recurrence and row.counter is not None and prev.counter is not None
-                and 0 <= prev.counter < row.counter)
-            if not (fresh or repeated) or row.reason not in CANDIDATE | COMMON:
+            if (prev is not None and prev.counter is not None and
+                    (row.counter is None or row.counter < prev.counter)):
+                unstable_counters.add(identity)
+            if not current.get(attachment(row)) or not row.client_token or row.reason not in CANDIDATE | COMMON:
                 continue
-            # The token is an opaque local identifier, never written to events.
+            quantity = None
+            if row.stable_id:
+                stable = (*attachment(row), row.stable_id)
+                duplicates = by_id[stable]
+                if (stable in id_history or stable in emitted_ids or
+                        any(other.client_token != row.client_token for other in duplicates)):
+                    continue
+                # Shared-service evidence takes priority over a local symptom
+                # when the same attempt appears more than once.
+                if row.reason not in COMMON and any(other.reason in COMMON for other in duplicates):
+                    continue
+                emitted_ids.add(stable)
+                quantity = ("event", 1)
+                repeated = False
+            else:
+                fresh = prev is None and identity not in history
+                counter_rise = (approval.count_recurrence and prev is not None and row.counter is not None
+                                and prev.counter is not None and 0 <= prev.counter < row.counter)
+                idle_restart = (approval.idle_recurrence and prev is not None and row.idle is not None
+                                and prev.idle is not None and 0 <= row.idle < prev.idle)
+                repeated = counter_rise or idle_restart
+                if not (fresh or repeated):
+                    continue
+                if counter_rise and identity not in unstable_counters and row.counter < 2**64:
+                    quantity = ("delta", row.counter-prev.counter)
             fingerprint = sha256(repr((table.owner, context, identity, row.counter if repeated else None,
                                         row.idle if repeated else None)).encode()).digest()
             if fingerprint in self.seen and table.utc - self.seen[fingerprint] <= 900:
                 continue
             self.seen[fingerprint] = table.utc
-            events.append(row)
+            events.append((row, quantity))
         self.seen = {k: t for k, t in self.seen.items() if 0 <= table.utc - t <= 900}
         affected = {}
         group_clients = {}
         ap_clients = {}
-        for row in events:
+        quantities = {}
+        for row, quantity in events:
             if row.reason in COMMON:
                 group = row.ssid,row.reason
                 affected.setdefault(group,set()).add(row.ap)
                 group_clients.setdefault(group,set()).add(row.client_token)
             else:
-                ap_clients.setdefault((row.ap,row.radio),set()).add(row.client_token)
+                scope = attachment(row)
+                ap_clients.setdefault(scope,set()).add(row.client_token)
+                quantities.setdefault(scope,[]).append(quantity)
         grouped = set()
         result = []
-        for row in events:
+        for row, _ in events:
             group = (row.ssid, row.reason)
             ap, radio = row.ap, row.radio
+            measurements = {}
             if row.reason in COMMON:
                 if len(affected[group]) < 2 or group in grouped:
                     continue
@@ -214,7 +254,15 @@ class FailureEvidence:
                 radio = ""
                 clients = group_clients[group]
             else:
-                clients = ap_clients[(ap,radio)]
+                scope = attachment(row)
+                clients = ap_clients[scope]
+                observations = quantities[scope]
+                if all(q is not None for q in observations):
+                    modes = {q[0] for q in observations}
+                    if modes == {"event"} or (modes == {"delta"} and len(observations) == len(clients)):
+                        count = sum(q[1] for q in observations)
+                        if count < 2**64:
+                            measurements["failed_attempts"] = count
             result.append(dict(ap_key=ap, radio_id=radio, owner_wlc_ip=table.owner,
                                session_gen=table.session, run_id=table.run, observed_utc=table.utc,
                                source_cmd="targeted-association-failure" if targeted else "bulk-association-failure",
@@ -222,7 +270,8 @@ class FailureEvidence:
                                diag_class="COMMON_SERVICE" if row.reason in COMMON else "UNKNOWN",
                                evidence={"reason": row.reason, "distinct_clients": len(clients),
                                          "affected_count": len(affected.get(group, ())) or 1,
-                                         "detection_path": PATH_B if targeted else PATH_A}))
+                                         "detection_path": PATH_B if targeted else PATH_A,
+                                         **measurements}))
         return result
 
 
