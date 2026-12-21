@@ -755,7 +755,7 @@ class DeviceMonitor:
         if _reviewed is not None and (once or probe or capture is not None or detail is not None
                 or isolated_account or start_not_before is not None or preflight or _registration_probe):
             raise ValueError("검증된 연결은 일반 수집으로만 넘길 수 있습니다.")
-        if _registration_probe and (not once or not probe or isolated_account or preflight or capture is not None or detail is not None or start_not_before is not None):
+        if _registration_probe and (not once or not probe or preflight or capture is not None or detail is not None or start_not_before is not None):
             raise ValueError("새 장비의 연결 확인은 수집과 함께 실행할 수 없습니다.")
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
@@ -862,11 +862,12 @@ class DeviceMonitor:
         """Transfer a taken receipt transport; a failed start remains caller-owned."""
         return self.start(profile, password, _reviewed=session)
 
-    def inspect_registration(self, profile, password):
+    def inspect_registration(self, profile, password, *, isolated_account=False):
         """Authenticate an isolated staged device; do not grant a collection role."""
         if self.role_gate is None and self.registration_gate is None:
             raise ValueError("등록 장비의 SSH 신뢰와 역할 확인을 사용할 수 없습니다.")
-        return self.start(profile,password,once=True,probe=True,_registration_probe=True)
+        return self.start(profile,password,once=True,probe=True,_registration_probe=True,
+                          isolated_account=isolated_account)
 
     @contextmanager
     def registration_review_window(self, hosts, *, reserved_sessions=1):

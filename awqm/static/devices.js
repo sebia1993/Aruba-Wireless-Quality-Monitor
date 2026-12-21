@@ -692,7 +692,8 @@ function renderExceptionControls(blocked){
   const state=slot?.exception_status;
   const labels={testing:"선택 WLC 인증 확인 중",collect_waiting:"인증 성공 · 수집 대기",
     auth_failed:"인증 실패 · 기존 설정 유지",key_changed:"SSH 키 변경 · 기존 설정 유지",
-    close_failed:"SSH 세션 종료 미확인",unsaved:"새 계정을 저장하지 못했습니다",cancelled:"인증 확인 취소"};
+    close_failed:"SSH 세션 종료 미확인",role_held:"장비 유형·조회 권한 확인 필요",
+    unsaved:"새 계정을 저장하지 못했습니다",cancelled:"인증 확인 취소"};
   $("wlc-exception-scope").textContent=target?(target.id+" ("+target.host+") · "+
     (slot.running&&slot.observed_at&&!slot.stale&&slot.observation==="정상 관측"?"정상 관측":
       labels[state]||(override?"개별 계정 "+override.username:"공통 계정"))):"등록된 장비를 선택하세요.";
@@ -708,6 +709,10 @@ if($("wlc-exception-panel")){
     if(!user.value.trim()||!password.value){status("개별 사용자 이름과 비밀번호를 입력하세요.");return;}
     const data={action:"test_wlc_exception",id:slot.id,username:user.value.trim(),
                 password:password.value,remember:$("wlc-exception-remember").checked};
+    if(unifiedShell){
+      data.host=slot.profile.host;
+      data.revision=snapshot.observation_scope_revision;
+    }
     password.value="";
     busy=true;renderControls();
     try{await api(data);status("선택 WLC의 인증만 확인합니다. 수집 성공과는 별개입니다.");}

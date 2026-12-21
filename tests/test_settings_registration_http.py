@@ -102,6 +102,77 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertNotEqual(self.confirm(request,result["receipt"])[0],200)
             self.assertEqual(len(self.profiles.list()),10)
 
+    def test_s07_new_refused_device_supports_only_its_verified_exception(self):
+        from concurrent.futures import Future
+        from awqm.device_monitor import _initial
+        from dataclasses import replace
+        from time import monotonic,sleep
+
+        def wait_state(slot,status):
+            until=monotonic()+3
+            while self.web._exception_status.get(slot)!=status and monotonic()<until:
+                sleep(.01)
+            self.assertEqual(self.web._exception_status.get(slot),status)
+
+        def precheck(_profiles,host,*args,**kwargs):
+            self.assertEqual(host,"192.0.2.1")
+            self.pin(host)
+            return "auth_failed",None
+
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=precheck):
+            _,result=self.post(self.body)
+            self.assertEqual(self.confirm(self.body,result["receipt"])[0],200)
+        rejected,untouched=self.profiles.list()
+        read={"action":"read","id":None,"table":"Radio","page":0}
+        by_id={row["id"]:row for row in self.web.dispatch(read)["slots"]}
+        self.assertTrue(by_id[rejected.id]["can_set_exception"])
+        self.assertFalse(by_id[untouched.id]["can_set_exception"])
+        data={"action":"test_wlc_exception","id":rejected.id,"username":"fixture-alternate",
+              "password":"fixture-only","remember":False}
+
+        def outcome(candidate,password,*,isolated_account):
+            self.assertTrue(isolated_account)
+            self.assertEqual(candidate,replace(rejected,username=data["username"]))
+            future=Future()
+            if password=="invalid-fixture":
+                future.set_result("auth_failed")
+            else:
+                with self.monitor._lock:
+                    self.monitor._states[candidate.id]={**_initial(candidate),"profile":candidate,
+                       "status":"장비 연결 확인","registration_authenticated":True,
+                       "registration_fingerprint":PIN,
+                       "role_check":{"reason":"verified","observed":"unknown" if password=="unknown-role" else "mm"}}
+                future.set_result("success")
+            return future
+
+        def bound(profile, **options):
+            return {**data,"id":profile.id,"host":profile.host,
+                    "revision":self.web.observation_scope_revision,**options}
+
+        with patch.object(self.monitor,"inspect_registration",side_effect=outcome) as probe:
+            self.assertNotEqual(self.post(data)[0],200)
+            self.assertNotEqual(self.post(bound(rejected,revision=-1))[0],200)
+            self.assertNotEqual(self.post(bound(untouched))[0],200)
+            self.profiles.set_collection_paused(rejected,True)
+            self.assertNotEqual(self.post(bound(rejected))[0],200)
+            self.profiles.set_collection_paused(rejected,False)
+            self.assertEqual(self.post(bound(rejected,password="invalid-fixture"))[0],200)
+            wait_state(rejected.id,"auth_failed")
+            self.assertEqual(self.profiles.exception_metadata(),{})
+            self.assertEqual(self.profiles.device_batch_reviews()[rejected.id]["state"],"auth_failed")
+            self.assertEqual(self.post(bound(rejected,password="unknown-role"))[0],200)
+            wait_state(rejected.id,"role_held")
+            self.assertEqual(self.profiles.exception_metadata(),{})
+            self.assertEqual(self.post(bound(rejected))[0],200)
+            wait_state(rejected.id,"collect_waiting")
+            self.assertEqual(probe.call_count,3)
+        self.assertEqual(self.profiles.account_override(rejected)[0].username,data["username"])
+        self.assertIsNone(self.profiles.account_override(untouched))
+        self.assertEqual(self.profiles.device_role(rejected),"mm")
+        self.assertEqual(self.profiles.device_batch_reviews(),{untouched.id:{"state":"not_attempted"}})
+        self.assertTrue(self.monitor._login_blocked)
+
+
     def test_without_held_transport_start_registers_only_and_never_reauthenticates(self):
         def inspect(_profiles, host, *args, **kwargs):
             self.pin(host)

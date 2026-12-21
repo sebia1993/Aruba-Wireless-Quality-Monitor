@@ -1312,7 +1312,8 @@ class Profiles:
             raise ValueError("장비 등록이 변경되었습니다.")
         return replace(profile,username=username),row[0]
 
-    def save_verified_exception(self, profile, candidate, password, remember, expected_revision):
+    def save_verified_exception(self, profile, candidate, password, remember, expected_revision,
+                                *, registration_evidence=None):
         if type(remember) is not bool or replace(candidate,username=profile.username)!=profile:
             raise ValueError("개별 계정 적용 범위를 확인하세요.")
         _validate_password(password,required=True)
@@ -1323,6 +1324,19 @@ class Profiles:
             cur=db.execute(f"SELECT {_COLUMNS},revision FROM profiles WHERE id=?",(profile.id,)).fetchone()
             if not cur or DeviceProfile(*cur[:5])!=profile or cur[5]!=expected_revision:
                 raise ValueError("연결 확인 이후 장비 등록이 변경되었습니다.")
+            if registration_evidence is not None:
+                role,key = registration_evidence
+                row=db.execute("SELECT state FROM device_batch_review WHERE slot=? AND host=?",
+                               (profile.id,profile.host)).fetchone()
+                if (role not in ("mm","wlc") or row!=("auth_failed",)
+                        or db.execute("SELECT 1 FROM paused_collection WHERE host=?",(profile.host,)).fetchone()
+                        or not isinstance(key,str) or key not in self.trusted_role_keys(profile.id,profile.host)):
+                    raise ValueError("등록 장비의 인증·신뢰 및 역할을 다시 확인하세요.")
+                if role=="mm":
+                    db.execute("INSERT OR REPLACE INTO device_roles(host,role) VALUES(?,'mm')",(profile.host,))
+                else:
+                    db.execute("DELETE FROM device_roles WHERE host=?",(profile.host,))
+                db.execute("DELETE FROM device_batch_review WHERE slot=? AND host=?",(profile.id,profile.host))
             revision=secrets.token_bytes(16)
             blob=None
             if remember:

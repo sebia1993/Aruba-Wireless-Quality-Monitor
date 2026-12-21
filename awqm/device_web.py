@@ -612,8 +612,10 @@ class DeviceWeb:
                 "collection_focus": state.get("collection_focus"),
                 "account_exception": exception_map.get(slot),
                 "exception_status": self._exception_status.get(slot),
-                "can_set_exception": not state.get("running") and (slot in exception_map or
-                    self.checks.get(slot)=="auth_failed" or state.get("status")=="인증 실패"),
+                "can_set_exception": p.host not in paused_hosts and not state.get("running") and (
+                    review[slot]["state"]=="auth_failed" if slot in review else
+                    slot in exception_map or self.checks.get(slot)=="auth_failed"
+                    or state.get("status")=="인증 실패"),
                 "observed_host": observed.host if observed else None,
                 "status": state.get("status", "대기"), "running": state.get("running", False),
                 "stale": state.get("stale", False), "observed_at": state.get("observed_at"),
@@ -1273,13 +1275,21 @@ class DeviceWeb:
         if self.batch is not None or self._exception_probe is not None or self.monitor.state(profile.id).get("running"):
             raise ValueError("해당 장비의 기존 연결 작업을 마친 뒤 확인하세요.")
         prior=self.profiles.exception_metadata().get(profile.id)
-        if (prior is None and self.checks.get(profile.id)!="auth_failed"
+        staged=self.profiles.device_batch_reviews().get(profile.id)
+        if staged is not None:
+            if (staged["state"]!="auth_failed" or not self._registration_available()
+                    or profile.host in self._paused_hosts()
+                    or not self.profiles.trusted_role_keys(profile.id,profile.host)):
+                raise ValueError("등록 장비의 인증 거부와 기존 SSH 신뢰를 먼저 확인하세요.")
+        elif (prior is None and self.checks.get(profile.id)!="auth_failed"
                 and self.monitor.state(profile.id).get("status")!="인증 실패"):
             raise ValueError("공통 계정 인증이 보류된 장비에만 개별 계정을 지정하세요.")
         if type(data["remember"]) is not bool:
             raise ValueError("저장 대상을 확인하세요.")
         candidate,revision=self.profiles.exception_candidate(profile,data["username"],data["password"])
-        login=self.monitor.start(candidate,data["password"],probe=True,isolated_account=True)
+        login=(self.monitor.inspect_registration(candidate,data["password"],isolated_account=True)
+               if staged is not None else
+               self.monitor.start(candidate,data["password"],probe=True,isolated_account=True))
         ticket=(profile.id,object())
         self._exception_probe=ticket
         self._exception_status[profile.id]="testing"
@@ -1293,10 +1303,26 @@ class DeviceWeb:
                 if self.closed or self.handoff_pending:
                     return
                 if result=="success":
-                    try:
-                        self.profiles.save_verified_exception(profile,candidate,data["password"],data["remember"],revision)
-                    except (ValueError,RuntimeError,OSError):
-                        result="unsaved"
+                    evidence=None
+                    if staged is not None:
+                        state=self.monitor.state(profile.id)
+                        gate=state.get("role_check") or {}
+                        role=gate.get("observed")
+                        if (not self._registration_available() or profile.host in self._paused_hosts()
+                                or state.get("profile")!=candidate or not state.get("registration_authenticated")
+                                or gate.get("reason")!="verified" or role not in ("mm","wlc")):
+                            result="role_held"
+                        else:
+                            evidence=(role,state.get("registration_fingerprint"))
+                    if result=="success":
+                        try:
+                            options={"registration_evidence":evidence} if evidence is not None else {}
+                            self.profiles.save_verified_exception(profile,candidate,data["password"],
+                                                                  data["remember"],revision,**options)
+                            if staged is not None:
+                                self.observation_scope_revision+=1
+                        except (ValueError,RuntimeError,OSError,sqlite3.Error):
+                            result="unsaved"
                 self._save_identity(profile.id,result)
                 self._exception_status[profile.id]="collect_waiting" if result=="success" else result
                 self.checks[profile.id]=result
@@ -1927,9 +1953,14 @@ class DeviceWeb:
                 profile=self._saved().get(id) if type(id) is str else None
                 if profile is None:
                     raise ValueError("현재 등록된 WLC를 선택하세요.")
-                if action=="test_wlc_exception" and set(data)=={"action","id","username","password","remember"}:
-                    if id in getattr(self.profiles,"device_batch_reviews",lambda:{})():
-                        raise ValueError("새 장비는 장비 연결 확인 화면에서 먼저 확인하세요.")
+                fields={"action","id","username","password","remember"}
+                binding={"host","revision"}
+                if action=="test_wlc_exception" and set(data) in (fields,fields|binding):
+                    staged=id in self.profiles.device_batch_reviews()
+                    if (staged or binding<=set(data)) and (
+                            data.get("host")!=profile.host or type(data.get("revision")) is not int
+                            or data["revision"]!=self.observation_scope_revision):
+                        raise ValueError("현재 연결 확인 결과에서 대상 장비를 다시 선택하세요.")
                     if profile.host in self._paused_hosts():
                         raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
                     return self._verify_exception(data,profile)
