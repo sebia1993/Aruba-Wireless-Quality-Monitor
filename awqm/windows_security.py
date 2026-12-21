@@ -333,3 +333,26 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
         if _reset_stage_names(path, limit) != expected_names:
             raise ValueError("unexpected reset staging inventory")
         yield tuple(verified)
+
+
+def _reset_rename_request(directory_handle, leaf):
+    """Build only the Win64 FileRenameInfo no-overwrite request.
+
+    RootDirectory binds the target to an already held folder. The caller
+    must independently prove both handles and the exact operation plan.
+    This packs the ABI only: it neither invokes Win32 nor grants a move.
+    """
+    import struct
+
+    from .data_reset import _MIXED_DATABASES
+
+    if (type(directory_handle) is not int or not 0 < directory_handle < (2**64 - 1)
+            or type(leaf) is not str):
+        raise ValueError("invalid Windows reset move descriptor")
+    live_names = {file.rsplit("/",1)[-1] for file in _MIXED_DATABASES}
+    if leaf not in live_names and re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:sqlite|original)", leaf) is None:
+        raise ValueError("unsupported Windows reset move target")
+    name = leaf.encode("utf-16-le")
+    # FILE_RENAME_INFO: zero the entire flags union, align the HANDLE
+    # at 8 bytes, and place the counted UTF-16LE payload at offset 20.
+    return struct.pack("<I4xQI", 0, directory_handle, len(name)) + name + b"\0\0"
