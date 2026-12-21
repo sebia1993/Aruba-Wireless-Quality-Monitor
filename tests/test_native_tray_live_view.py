@@ -155,6 +155,17 @@ class NativeTrayCommands(unittest.TestCase):
             log = panel.windows["log"]
             self.assertEqual(panel.device_rows.selected.id, "WLC-02")
             self.assertTrue(g.IsWindowVisible(log))
+            for kind, ids in (("widget", (1, 2, 3, 4, 9)), ("log", (3, 4, 5, 6, 7, 8, 9))):
+                parent = panel.windows[kind]
+                _, _, width, height = g.GetClientRect(parent)
+                origin_x, origin_y = g.ClientToScreen(parent, (0, 0))
+                for cid in ids:
+                    child = g.GetDlgItem(parent, cid)
+                    left, top, right, bottom = g.GetWindowRect(child)
+                    self.assertGreaterEqual(left, origin_x)
+                    self.assertGreaterEqual(top, origin_y)
+                    self.assertLessEqual(right, origin_x + width)
+                    self.assertLessEqual(bottom, origin_y + height)
             for kind in ("log","widget"):
                 self.assertFalse(g.IsWindowEnabled(panel.controls[kind+"-hang"]))
             with patch.object(desktop_panels.time,"time",return_value=now):
@@ -267,3 +278,31 @@ class NativeTrayEditViewport(unittest.TestCase):
                           "EM_GETSEL":[6<<16],"EM_LINEINDEX":[0],"EM_LINEFROMCHAR":[0]},follow_end=True)
         self.assertIn(("EM_SETSEL",0,6),items)
         self.assertNotIn(("EM_SCROLLCARET",0,0),items)
+
+
+class NativeTrayPanelGeometry(unittest.TestCase):
+    def test_work_area_on_secondary_small_monitor_contains_both_windows(self):
+        for kind in ("widget", "log"):
+            for work in ((0, 0, 1280, 720), (-640, 32, 0, 412), (200, 100, 590, 390)):
+                x, y, width, height = desktop_panels.panel_frame(kind, work)
+                left, top, right, bottom = work
+                self.assertGreaterEqual(x, left)
+                self.assertGreaterEqual(y, top)
+                self.assertLessEqual(x + width, right)
+                self.assertLessEqual(y + height, bottom)
+
+    def test_small_clients_keep_event_controls_and_scrolling_panes_inside(self):
+        for kind in ("widget", "log"):
+            controls = desktop_panels.panel_layout(kind, 344, 246)
+            self.assertEqual(set(controls), {1, 2, 3, 4, 9} if kind == "widget"
+                             else {3, 4, 5, 6, 7, 8, 9})
+            for x, y, width, height in controls.values():
+                self.assertGreater(width, 0)
+                self.assertGreater(height, 0)
+                self.assertLessEqual(x + width, 344)
+                self.assertLessEqual(y + height, 246)
+            for key in ({1, 2, 9} if kind == "widget" else {7, 9}):
+                self.assertGreaterEqual(controls[key][3], 25)
+            if kind == "log":
+                self.assertGreaterEqual(controls[3][3], 45)
+                self.assertGreaterEqual(controls[5][3], 45)

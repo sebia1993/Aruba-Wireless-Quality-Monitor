@@ -241,6 +241,49 @@ def widget_text(pres, snapshot):
             + " · 수집 이상 " + issues + "\r\n활성 AP 관측 " + ap)
 
 
+def panel_frame(kind, work):
+    """Fit the popup to its monitor's work area, including negative origins."""
+    left, top, right, bottom = work
+    preferred_width, preferred_height = (465, 320) if kind == "widget" else (720, 505)
+    width = min(preferred_width, max(1, right - left - 16))
+    height = min(preferred_height, max(1, bottom - top - 16))
+    return max(left, right - width - 16), max(top, bottom - height - 16), width, height
+
+
+def panel_layout(kind, width, height):
+    """Keep fixed-height actions and give the remaining space to scrolling areas."""
+    margin = 8
+    inside = max(0, width - 2 * margin)
+    # Button rows retain their height even when the scrolling panes shrink.
+    def actions(y, labels):
+        edges = [margin + inside * index // len(labels) for index in range(len(labels) + 1)]
+        return {key: (left, y, max(0, right - left - 4), 26)
+                for key, left, right in zip(labels, edges, edges[1:])}
+
+    if kind == "widget":
+        button_y = height - margin - 26
+        header_height = min(68, max(0, button_y - 2 * margin - 24))
+        return {
+            3: (margin, margin, inside, header_height),
+            4: (margin, 2 * margin + header_height, inside,
+                max(0, button_y - 3 * margin - header_height)),
+            **actions(button_y, (1, 2, 9)),
+        }
+    header_height = min(32, max(0, height - 144))
+    pane_space = max(0, height - header_height - 26 - 6 * margin)
+    first, second = pane_space // 3, pane_space // 3
+    detail_y = 3 * margin + header_height + first
+    button_y = detail_y + second + margin
+    event_y = button_y + 26 + margin
+    return {
+        8: (margin, margin, inside, header_height),
+        4: (margin, 2 * margin + header_height, inside, first),
+        5: (margin, detail_y, inside, second),
+        3: (margin, event_y, inside, pane_space - first - second),
+        **actions(button_y, (6, 9, 7)),
+    }
+
+
 class DesktopPanels:
     def __init__(self, owner, instance, open_dashboard):
         import win32con as c
@@ -319,35 +362,39 @@ class DesktopPanels:
         if kind not in self.windows:
             widget = kind == "widget"
             work = win32api.GetMonitorInfo(win32api.MonitorFromWindow(self.owner, 2))["Work"]
-            width, height = (465, 320) if widget else (720, 505)
+            x, y, width, height = panel_frame(kind, work)
             hwnd = g.CreateWindowEx(c.WS_EX_CONTROLPARENT | c.WS_EX_TOOLWINDOW | (c.WS_EX_TOPMOST if widget else 0),
                                     self.class_name, "AWQM 미니 상태" if widget else "AWQM 실시간 로그",
-                                    c.WS_CAPTION | c.WS_SYSMENU, work[2]-width-16, work[3]-height-16,
+                                    c.WS_CAPTION | c.WS_SYSMENU, x, y,
                                     width, height, 0, 0, self.instance, None)
             self.windows[kind] = hwnd
-            def child(cls, text, style, x, y, w, h, id):
+            _, _, client_width, client_height = g.GetClientRect(hwnd)
+            layout = panel_layout(kind, client_width, client_height)
+
+            def child(cls, text, style, id):
+                x, y, w, h = layout[id]
                 ctl = g.CreateWindowEx(0, cls, text, c.WS_VISIBLE | c.WS_CHILD | style,
                                        x,y,w,h,hwnd,id,self.instance,None)
                 g.SendMessage(ctl,c.WM_SETFONT,g.GetStockObject(17),True)
                 return ctl
             list_style = c.LBS_NOTIFY | c.LBS_NOINTEGRALHEIGHT | c.WS_VSCROLL | c.WS_HSCROLL | c.WS_TABSTOP | c.WS_BORDER
             if widget:
-                self.controls[kind] = child("STATIC", self.widget_caption, 0, 10, 7, 428, 68, 3)
-                self.lists[kind] = child("LISTBOX", "", list_style, 10, 80, 428, 155, 4)
-                child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 10, 242, 120, 25, 1)
-                pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 242, 90, 25, 2)
+                self.controls[kind] = child("STATIC", self.widget_caption, 0, 3)
+                self.lists[kind] = child("LISTBOX", "", list_style, 4)
+                child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 1)
+                pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 2)
                 g.SendMessage(pin, c.BM_SETCHECK, c.BST_CHECKED, 0)
-                self.controls["widget-hang"] = child("BUTTON", "최근 AP 사건 근거", c.WS_TABSTOP, 245, 242, 193, 25, 9)
+                self.controls["widget-hang"] = child("BUTTON", "최근 AP 사건 근거", c.WS_TABSTOP, 9)
             else:
-                self.controls["log-summary"] = child("STATIC", self.summary_caption, 0, 8, 8, 685, 32, 8)
-                self.lists[kind] = child("LISTBOX", "", list_style, 8, 46, 685, 123, 4)
+                self.controls["log-summary"] = child("STATIC", self.summary_caption, 0, 8)
+                self.lists[kind] = child("LISTBOX", "", list_style, 4)
                 read_only = (c.ES_MULTILINE | c.ES_READONLY | c.WS_VSCROLL
                              | c.ES_AUTOVSCROLL | c.WS_TABSTOP | c.WS_BORDER)
-                self.detail_control = child("EDIT", "", read_only, 8, 177, 685, 116, 5)
-                self.controls["log-title"] = child("STATIC", "최근 로그", 0, 8, 306, 345, 21, 6)
-                self.controls["log-hang"] = child("BUTTON", "최근 AP 사건 근거", c.WS_TABSTOP, 358, 299, 210, 26, 9)
-                self.controls["log-toggle"] = child("BUTTON", "전체 보기", c.WS_TABSTOP, 577, 299, 116, 26, 7)
-                self.controls[kind] = child("EDIT", "", read_only, 8, 332, 685, 120, 3)
+                self.detail_control = child("EDIT", "", read_only, 5)
+                self.controls["log-title"] = child("STATIC", "최근 로그", 0, 6)
+                self.controls["log-hang"] = child("BUTTON", "최근 AP 사건 근거", c.WS_TABSTOP, 9)
+                self.controls["log-toggle"] = child("BUTTON", "전체 보기", c.WS_TABSTOP, 7)
+                self.controls[kind] = child("EDIT", "", read_only, 3)
         if kind == "widget" and g.GetWindowText(self.controls[kind]) != self.widget_caption:
             g.SetWindowText(self.controls[kind], self.widget_caption)
         if kind == "log":
