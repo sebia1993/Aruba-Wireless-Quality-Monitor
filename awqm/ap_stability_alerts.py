@@ -4,9 +4,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 import re
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from .ap_stability_store import digest
 
+_TRAY_PROCESS = uuid4().hex
 _KST = timezone(timedelta(hours=9))
 _LABELS = ("관찰", "주의", "우선 점검", "DOWN 경고", "DOWN 긴급")
 
@@ -159,6 +161,7 @@ def enqueue(tx, previous, current, now):
             common=common,
             channel="tray",
             recipient=receiver,
+            tray_process=_TRAY_PROCESS,
             promoted=(
                 current.get("risk", "R0") > previous.get("risk", "R0")
                 or (current.get("mandatory") and not previous.get("mandatory"))
@@ -196,6 +199,7 @@ def recover_common(tx, parent, now):
             at=now,
             due=now,
             reason="",
+            tray_process=_TRAY_PROCESS,
             level=0,
             text=_text(sent, "recovery", 0),
         ),
@@ -291,7 +295,16 @@ def _reserve(stability, now):
             if notice["due"] > now:
                 continue
             subject = notice["incident"]
-            reason = "shadow_or_no_consent" if off else _validate(tx, notice, now)
+            # Pending alerts belong to the process which observed them. Do
+            # not let a new process emit a prior alert or an old unpresented
+            # recovery. Scheduled reminders retain their separate live-row
+            # checks; a previously sending attempt is never selected here.
+            if off:
+                reason = "shadow_or_no_consent"
+            elif notice["kind"] != "reminder" and notice.get("tray_process") != _TRAY_PROCESS:
+                reason = "process_restarted"
+            else:
+                reason = _validate(tx, notice, now)
             if subject in seen:
                 reason = "coalesced"
             if not reason:

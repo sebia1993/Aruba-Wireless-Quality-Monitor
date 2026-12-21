@@ -513,15 +513,35 @@ class PassiveMonitor:
                             or mark.get("epoch") != epoch or mark.get("generation") != generation
                             or not mark.get("incident") or mark.get("kind") != "STATE_DOWN"
                             or type(since) is not int or type(deadline) is not int
-                            or not policy.get("analysis_since",0) <= since <= when <= now <= deadline
+                            or not policy.get("analysis_since",0) <= min(since,when)
+                            or not max(since,when) <= now <= deadline
                             or not any(k["site"] == mark.get("site") and k["scope"] == mark.get("scope")
                                        and controller in k["controllers"] for k in policy["scopes"])):
                         continue
                     starts = tx.rows("events", uid=ap, incident=mark["incident"], controller=controller,
                                      since=since, until=since, kind="STATE_DOWN", limit=2)
-                    if (len(starts) == 1 and starts[0].get("segment") == mark.get("segment")
-                            and type(starts[0].get("weight")) is int and starts[0]["weight"] == 1):
-                        links[index] = mark["incident"]
+                    if (len(starts) != 1 or starts[0].get("segment") != mark.get("segment")
+                            or type(starts[0].get("weight")) is not int or starts[0]["weight"] != 1):
+                        continue
+                    if when < since:
+                        # Delayed radio evidence before Down is related only
+                        # if the confirmed episode already owns the same
+                        # previously committed Active-list disappearance.
+                        edge = mark.get("connection_episode")
+                        if (row["entry_reason"] != "H02_RADIO_BSSID_MISSING"
+                                or type(edge) is not str or len(edge) != 64
+                                or starts[0].get("connection_episode") != edge
+                                or not 0 <= now - when <= 150):
+                            continue
+                        missing = tx.get("events", digest([edge,"ACTIVE_MISSING"]), {})
+                        at = missing.get("at")
+                        if (missing.get("kind") != "ACTIVE_MISSING" or missing.get("uid") != ap
+                                or missing.get("incident") != edge or missing.get("controller") != controller
+                                or missing.get("site") != mark["site"] or missing.get("scope") != mark["scope"]
+                                or not missing.get("coverage_id") or type(at) is not int
+                                or not policy.get("analysis_since",0) <= at <= when < since):
+                            continue
+                    links[index] = mark["incident"]
         except (OSError, sqlite3.Error):
             # Unavailable companion evidence cannot link unrelated alerts.
             return {}

@@ -258,6 +258,52 @@ class DesktopHangAlertPath(TestCase):
         with patch("awqm.hang_roles.confirmed_md_strict", return_value=proof):
             self.assertEqual(monitor._connection_links([new],new_worker,proof,now+1),{})
 
+    def test_t13_late_precursor_links_only_to_its_confirmed_missing_edge(self):
+        from awqm.ap_stability_detector import evaluate
+        from awqm.ap_stability_store import digest
+        from test_ap_stability_detector import sample
+
+        directory = self.enterContext(TemporaryDirectory())
+        store = self.enterContext(Store(Path(directory)/"observations", recover=False))
+        t = 1_800_000_000
+        proof = (OWNER, "synthetic-trusted-fingerprint")
+        generation, epoch = "mock:4", digest(list(proof))
+        worker = SimpleNamespace(instance_id="mock",generation=4,controller="C",
+                                 session=object(),wall=lambda:t+45)
+        up = sample(0, "UP", epoch=epoch, generation=generation, trusted=True, service="service")
+        uid, edge = up["uid"], "e"*64
+        store.stability.configure(dict(enabled=True,shadow=False,tray=True,scopes=[
+            dict(site="lab",scope="alpha",controllers=["C"],skew=30,uptime_verified=False),
+        ]), version=0, actor="fixture", now=t-500, reason="synthetic")
+        with store.stability.write() as tx:
+            evaluate(tx,[up],t)
+            mark = tx.get("watermarks",uid)
+            tx.put("watermarks",uid,dict(mark,active_edge=dict(at=t+18,last=t+18,
+                incident=edge,closed=False,expires=t+80,binding=["C",generation,epoch])))
+            tx.add("events",digest([edge,"ACTIVE_MISSING"]),dict(uid=uid,at=t+18,kind="ACTIVE_MISSING",
+                   site="lab",scope="alpha",controller="C",incident=edge,coverage_id="synthetic-active"))
+            evaluate(tx,[sample(40,"DOWN",epoch=epoch,generation=generation,trusted=True,service="service")],t+40)
+            episode=tx.get("watermarks",uid)["incident"]
+            self.assertEqual(tx.get("watermarks",uid)["connection_episode"],edge)
+        row=dict(ap_key=uid,owner_wlc_ip=OWNER,session_gen=generation,source_cmd="AP_RADIO",
+                 run_id="late-unique-radio",observed_utc=t+22,observation_quality="OBSERVED",
+                 entry_reason="H02_RADIO_BSSID_MISSING",stage="SUSTAINED",
+                 snapshot={"ap_name":"synthetic"},evidence={})
+        monitor=PassiveMonitor(store,{"C":OWNER},lambda: HangPolicy(enabled=True,mode="alert"))
+        monitor.optional=Mock()
+        monitor.alert_publish=Mock(return_value=True)
+        with patch("awqm.hang_roles.confirmed_md_strict",return_value=proof):
+            self.assertEqual(monitor._connection_links([row,dict(row,observed_utc=t+10),
+                dict(row,entry_reason="H04_RADIO_ERROR"),dict(row,ap_key="lab:02:00:00:00:00:99"),
+                dict(row,session_gen="old:3")],worker,proof,t+45),{0:episode})
+            monitor._commit([row,row],worker,proof,t+45)
+        monitor.optional.observe_candidate.assert_not_called()
+        monitor.alert_publish.assert_not_called()
+        header=store.hang.list_incidents(ap_key=uid)[0]
+        detail=store.hang.detail(header["incident_id"])
+        self.assertEqual(detail["events"][0]["evidence"]["connection_incident"],episode)
+        self.assertNotIn("connection_incident",row["evidence"])
+
     def test_t13_preceding_hang_evidence_links_only_to_the_confirmed_same_edge(self):
         from awqm.ap_stability_detector import evaluate
         from awqm.ap_stability_store import digest

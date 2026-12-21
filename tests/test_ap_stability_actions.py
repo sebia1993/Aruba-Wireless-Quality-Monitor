@@ -460,6 +460,31 @@ class Actions(unittest.TestCase):
         self.assertIn("공통", messages[0])
         self.assertEqual(len([j for j in self.table("jobs") if j["uid"] in {r["uid"] for r in rows}]), 0)
 
+    def test_u5_restart_does_not_emit_previous_pending_or_uncertain_alerts(self):
+        from awqm import ap_stability_alerts as alerts
+
+        self.configure(shadow=False, tray=True)
+        with patch.object(alerts,"_TRAY_PROCESS","fixture-original",create=True):
+            self.observe(sample(1,state="DOWN",severity="warning"),sample(2,state="DOWN",severity="warning"))
+            with self.db.write() as tx:
+                uncertain=tx.rows("notifications",uid=sample(2)["uid"])[0]
+                tx.put("notifications",uncertain["key"],dict(uncertain,state="sending"))
+        self.store.close()
+        self.open()
+        messages=[]
+        with patch.object(alerts,"_TRAY_PROCESS","fixture-restarted",create=True):
+            alerts.deliver(self.db,NOW+180,lambda text:not messages.append(text))
+            self.assertEqual(messages,[])
+            with self.db.read() as tx:
+                stale=tx.rows("notifications",uid=sample(1)["uid"])[0]
+                self.assertEqual((stale["state"],stale["reason"]),("suppressed","process_restarted"))
+                self.assertEqual(tx.get("notifications",uncertain["key"])["state"],"sending")
+            self.observe(sample(3,at=NOW+181,state="DOWN",severity="urgent"),now=NOW+181)
+            alerts.deliver(self.db,NOW+181,lambda text:not messages.append(text))
+            alerts.deliver(self.db,NOW+182,lambda text:not messages.append(text))
+        self.assertEqual(len(messages),1)
+        self.assertIn("AP-3",messages[0])
+
     def test_b05_deadline_gap_suppresses_and_no_warning_replay(self):
         self.configure(shadow=False, tray=True)
         messages = []
