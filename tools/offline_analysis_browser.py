@@ -1,5 +1,6 @@
 """Verify the actual Desktop-only offline browser mode using synthetic records."""
 import os
+import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -35,17 +36,41 @@ def select(dialog, data):
         {"name":"fixture.awqmdata","mimeType":"application/octet-stream","buffer":data})
 
 
+def device_state(devices):
+    """Hash only the fixture's live DB and sidecars; never record database bytes."""
+    root = devices.profiles.root
+    disk = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.name.endswith((".db", ".sqlite", ".sqlite3", "-wal", "-journal")):
+            disk[path.relative_to(root)] = hashlib.sha256(path.read_bytes()).digest()
+    return devices.profiles.list(), tuple(devices.monitor.requests), disk
+
+
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp)/"desktop") as (url, token, devices):
         with pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
             page=browser.new_page()
             page.set_default_timeout(7000)
+            devices.dispatch({"action":"configure","username":"fixture","password":"fixture-only",
+                              "remember":False,"hosts":["192.0.2.1"]})
             page.goto(url+"#settings="+token)
             initial=open_data_management(page)
+            before=device_state(devices)
+            assert len(before[0]) == 1 and before[2], "I03 requires an existing live profile database"
             initial.click()
             dialog=page.get_by_role("dialog",name="오프라인 분석 모드")
             expect(dialog).to_be_visible()
             opener=dialog.get_by_role("button",name="선택한 파일 열기")
+            chooser=dialog.get_by_label("다른 데이터 열기")
+            with page.expect_file_chooser() as event:
+                chooser.click()
+            event.value.set_files([])
+            expect(chooser).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible()
+            expect(initial).to_be_focused()
+            initial.click()
+            expect(dialog).to_be_visible()
             select(dialog,package("첫 번째", "시험"))
             opener.click()
             expect(dialog.get_by_role("status")).to_contain_text("파일 암호")
@@ -236,6 +261,7 @@ def main():
             opener.click()
             expect(compare).not_to_be_visible()
             dialog.get_by_role("button",name="분석 종료").click()
+            assert device_state(devices) == before, "I03 changed registered profiles, live DB or collector requests"
             assert not devices.monitor.requests
             assert page.evaluate("Object.values({ ...localStorage,...sessionStorage }).every(v=>!/(시험|두 번째)/.test(v))")
     print("Desktop offline: initial/settings entry, Korean encrypted open, missing vs measured zero, failed replacement, date/offset/duplicate-name ID filtering, XLSX/HTML downloads, equal-window raw comparison, wrong-file guidance/no writes, keyboard tabs, safe exit; zero monitor requests")
