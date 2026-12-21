@@ -244,6 +244,41 @@ class NativeTrayLogHistory(unittest.TestCase):
         panel.record.assert_called_once_with(presentation.tooltip)
 
 
+class TrayRefreshLoadReplay(unittest.TestCase):
+    def test_full_roster_repeated_refresh_remains_bounded_and_keeps_device_selection(self):
+        from collections import deque
+        from dataclasses import replace
+        from unittest.mock import Mock
+
+        now = 1_700_000_000
+        ids = tuple(f"WLC-{n:02d}" for n in range(1,21))
+        panel = desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.log, panel.controls, panel.show_all_events = deque(maxlen=200), {"log":25}, True
+        panel._update_text = Mock()
+        model = desktop_panels.NativeDeviceRows()
+        for idx in range(480):
+            at = now+idx*60
+            order = ids[::-1] if idx % 2 else ids
+            devices = tuple(_device(slot,at) | {"hostname":"SAME-LABEL",
+                "current_round":{"started_at":at,"current_command":"show ap radio-summary",
+                    "complete":idx % 2,"planned":2,"elapsed_seconds":1,
+                    "commands":({"command":"show ap radio-summary","state":"collecting"},)}} for slot in ids)
+            snapshot = LocalTraySnapshot(registered_count=20,registered_ids=order,monitored_ids=order,devices=devices,interval=60)
+            self.assertEqual(tuple(row.id for row in model.update(snapshot,at)),order)
+            if not idx:
+                self.assertTrue(model.select("WLC-17"))
+            if idx % 8 == 0:
+                before = model.rows
+                self.assertIs(model.update(replace(snapshot,available=False),at),before)
+            self.assertEqual(model.selected.id,"WLC-17")
+            self.assertEqual(len(model.selected.commands),1)
+            panel.record(f"synthetic bounded refresh {idx:03d}",at)
+            panel._update_text.reset_mock()
+        self.assertEqual(len(panel.log),200)
+        self.assertTrue(panel.log[0].endswith("280"))
+        self.assertTrue(panel.log[-1].endswith("479"))
+
+
 class NativeTrayEditViewport(unittest.TestCase):
     def apply(self, before, after, messages, *, follow_end):
         from types import SimpleNamespace
