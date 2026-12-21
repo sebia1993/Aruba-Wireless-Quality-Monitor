@@ -70,7 +70,15 @@ def main():
             page.set_default_timeout(7000)
             devices.dispatch({"action":"configure","username":"fixture","password":"fixture-only",
                               "remember":False,"hosts":["192.0.2.1"]})
-            page.goto(url+"#settings="+token)
+            # Initial shell navigation records an unrelated release notice
+            # asynchronously (including a real SQLite write). Synchronize on
+            # its response before arming the offline no-write assertion.
+            with page.expect_response(lambda response:
+                    response.url == url+"api/desktop/devices"
+                    and response.request.method == "POST"
+                    and response.request.post_data_json.get("action") == "dashboard_release_notice") as boot:
+                page.goto(url+"#settings="+token)
+            assert boot.value.status == 200
             initial=open_data_management(page)
             before=device_state(devices)
             assert len(before[0]) == 1 and before[2], "I03 requires an existing live profile database"
