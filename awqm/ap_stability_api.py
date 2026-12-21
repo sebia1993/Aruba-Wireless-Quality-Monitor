@@ -226,6 +226,40 @@ def _timeline_event(event, admin):
     return item
 
 
+_PORT_LABEL = re.compile(r"(?:[A-Za-z]{1,12}[- ]?)?[0-9]{1,4}(?:[/][0-9]{1,4}){0,4}", re.ASCII)
+
+
+def _common_topology(access, group):
+    """Project event-time link evidence, without treating correlation as a cause."""
+    maps = {}
+    members = group.get("members", ())
+    partial = len(members) > 200
+    for uid in members[:200]:
+        source = group["sources"][uid]
+        record = access.tx.get("events", source.get("key"), {})
+        at, mapped = record.get("at"), record.get("lldp_at")
+        owner, chassis, port = (record.get(k) for k in ("controller", "chassis", "port"))
+        if (record.get("kind") != "STATE_DOWN" or record.get("uid") != uid
+                or record.get("incident") != source.get("incident")
+                or record.get("segment") != source.get("segment")
+                or record.get("site") != group.get("site") or record.get("scope") != group.get("scope")
+                or type(at) is not int or type(mapped) is not int or not 0 <= at - mapped <= 900
+                or not access.allows(owner, mapped) or not access.allows(owner, at)
+                or (access.windows is not None and not any(slot == owner and low <= mapped <= at < high
+                                                           for slot, low, high in access.windows))
+                or type(chassis) is not str or not 1 <= len(chassis) <= 160
+                or type(port) is not str or not _PORT_LABEL.fullmatch(port)):
+            continue
+        maps.setdefault(chassis, []).append({"ref": _ref(uid), "controller": owner, "port": port})
+    switches = [
+        {"ref": _ref("availability-switch:" + chassis), "ap_count": len(rows),
+         "members": rows, "shared": len(rows) > 1}
+        for chassis, rows in maps.items()
+    ]
+    return {"switches": switches, "mapped_aps": sum(item["ap_count"] for item in switches),
+            "total_aps": len(members), "partial": partial, "cause_confirmed": False}
+
+
 def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     from .ap_stability_cli import causes
 
@@ -293,6 +327,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
             "state": group.get("state"),
             "causes": group.get("causes", []) if admin else [],
             "members": [_ref(i) for i in group.get("members", [])[:200]],
+            "topology": _common_topology(access, group),
         }
     return result
 

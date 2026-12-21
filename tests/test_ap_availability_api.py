@@ -592,6 +592,41 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(query(NOW)["valid_down_starts"], 1)
         self.assertEqual(query(NOW+10)["valid_down_starts"], 0)
 
+    def test_t11_four_aps_two_wlcs_use_only_observation_time_switch_evidence(self):
+        from awqm.ap_stability_detector import evaluate
+        from tests.test_ap_stability_detector import sample
+        from tests.test_ap_stability_detector import T as epoch
+
+        for stale in (False, True):
+            cohort = range(21 if stale else 11, 25 if stale else 15)
+            with self.s.write() as tx:
+                for offset, state in ((-600, "UP"), (0, "DOWN")):
+                    batch = [sample(offset, state, n, site="lab-stale" if stale else "lab",
+                                    controller="ctrl" if i<2 else "ctrl-2",
+                                    group="synthetic-group", group_total=8,
+                                    chassis="sensitive-switch-identifier",
+                                    port="1/1/"+str(i+1), switch_total=8,
+                                    lldp_at=epoch-(901 if stale else 610))
+                             for i,n in enumerate(cohort)]
+                    evaluate(tx, batch, epoch+offset)
+            uid = batch[0]["uid"]
+            params = {"view":"detail", "ref":api._ref(uid)}
+            view = api.query(self.s, params, admin=False, now=NOW)
+            topology = view["group"]["topology"]
+            self.assertNotIn("sensitive-switch-identifier", json.dumps(topology))
+            self.assertFalse(topology["cause_confirmed"])
+            if stale:
+                self.assertEqual(topology["switches"], [])
+                self.assertEqual(topology["mapped_aps"], 0)
+            else:
+                self.assertEqual(topology["mapped_aps"], 4)
+                self.assertEqual(topology["switches"][0]["ap_count"], 4)
+                members = topology["switches"][0]["members"]
+                self.assertEqual({m["controller"] for m in members}, {"ctrl","ctrl-2"})
+                self.assertEqual({m["port"] for m in members}, {"1/1/1","1/1/2","1/1/3","1/1/4"})
+            scoped = api.query(self.s, params, admin=False, now=NOW, allowed_slots={"ctrl"})
+            self.assertNotIn("group", scoped)
+
     def test_same_snapshot_safe_csv_markdown_and_stale_refresh(self):
         d = self.read(filter="repeat")
         p = dict(filter="repeat", snapshot=d["snapshot"])

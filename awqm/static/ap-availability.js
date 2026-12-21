@@ -400,6 +400,22 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       }
       if(d.group)box.append(tools(el("strong","공통 사건 · "+d.group.state+" · "+d.group.causes.join(" / ")),...d.group.members.map(key=>
         button("AP-"+key.slice(0,8),()=>showDetail(host,key,reload,windowSize,null,controller)))));
+      if(d.group?.topology){
+        const topology=d.group.topology;
+        const links=section("common-links","같은 시간대의 연결 근거");
+        links.append(help("당시 연결 확인 "+topology.mapped_aps+"대 / "+topology.total_aps+"대"
+          +(topology.partial?" · 일부만 표시":"")+" · 원인은 아직 확정할 수 없습니다."));
+        if(!topology.switches.length)links.append(help("유효한 스위치·포트 근거가 없습니다. 확인된 AP와 담당 WLC만 표시합니다."));
+        for(const sw of topology.switches){
+          links.append(el("h5",(sw.shared?"공통 스위치 ":"스위치 ")+"SW-"+sw.ref.slice(0,8)+" · "+sw.ap_count+"대"),
+            table(["AP","담당 WLC","확인된 포트"],sw.members.map(m=>[
+              button("AP-"+m.ref.slice(0,8),()=>showDetail(host,m.ref,reload,windowSize,m.controller,controller)),
+              m.controller,m.port])));
+        }
+        if(topology.switches.some(sw=>sw.shared))
+          links.append(help("먼저 공통 스위치의 전원과 업링크를 확인한 뒤, 표시된 AP 포트를 확인하세요."));
+        box.append(links);
+      }
       box.append(el("h4","점검 기록 · "+(states[r.task.state]||"없음")),
         help([r.task.assignee,r.task.note,r.task.snooze_until?"알림 보류 만료 "+stamp(r.task.snooze_until):""].filter(Boolean).join(" · ")));
       if(d.tasks.length)box.append(table(["기록 (KST)","점검","담당","점검 결과"],
