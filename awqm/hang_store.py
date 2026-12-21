@@ -687,6 +687,9 @@ class HangStore:
             raise ValueError("HANG_REVISION_INVALID")
         ident = _text(p.get("incident_id"))
         with self._write() as db:
+            from .data_reset_history import action_is_retained
+            if action_is_retained(db, "hang", request):
+                raise HangConflict("HANG_REQUEST_ID_REUSED")
             replay = _one(db, "SELECT incident_id, request_hash FROM hang_operator_actions WHERE request_id=?", (request,))
             if replay:
                 if not hmac.compare_digest(replay["request_hash"], digest):
