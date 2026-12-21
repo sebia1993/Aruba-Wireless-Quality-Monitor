@@ -63,6 +63,7 @@ def verify(browser, devices, base, credential, viewport):
     expect(ap_button).to_be_visible(timeout=15000)
     ap_button.click()
     expect(panel.get_by_role("heading",name=name+" · 현재 AP 요약")).to_be_visible()
+    expect(panel.get_by_text("AP 연결 단말 수",exact=True)).to_be_visible()
     launch=panel.get_by_role("button",name="단말별 사용량 보기")
     launch.click()
     start=panel.get_by_role("button",name="5분 관측 시작")

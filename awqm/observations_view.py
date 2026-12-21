@@ -1919,8 +1919,17 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         physical = target["physical_id"]
         if summary_only:
             from .ap_client_usage import ap_summary
-            return ap_summary(target, meta, source=source, available=available,
-                              cache=effective_cache, now=now)
+            summary = ap_summary(target, meta, source=source, available=available,
+                                 cache=effective_cache, now=now)
+            maintained = maintenance_id(view, physical) in maintenance_ids(maintenance)
+            counts = _client_total(target)
+            if maintained or summary["status"] != "current":
+                counts = {"total_clients": None, "partial_clients": None,
+                          "client_total": {"state": "delayed", "reason": "no_current_count",
+                                           "valid_radios": 0, "expected_radios": None, "observed_at": None}}
+            summary["maintained"] = maintained
+            summary["operator_reading"] = counts
+            return summary
         identity = interests.ap_fingerprint(physical) if (interests is not None and hasattr(interests, "ap_fingerprint")) else physical
         interest_group_id = view.token("physical-ap\x00" + identity)
         # Look up attested live client detail rows scoped to this exact AP's (controller, ap_name) pairs.

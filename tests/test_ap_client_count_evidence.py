@@ -178,6 +178,20 @@ class QualityListFallbackRegression(unittest.TestCase):
         detail = ap_detail(view,listing["id"],source="desktop",role="admin")
         self.assertEqual(detail["operator_reading"]["total_clients"],16)
 
+    def test_incident_ap_summary_uses_same_sanitized_count_as_current_ap_list(self):
+        from awqm.observations_view import ap_detail,summarize_aps
+        view,_ = self.publication()
+        [listing] = summarize_aps(view,source="desktop")["rows"]
+        summary = ap_detail(view,listing["id"],source="desktop",role="admin",summary_only=True)
+        self.assertEqual(summary["operator_reading"]["total_clients"],16)
+        self.assertEqual(summary["operator_reading"]["client_total"],
+                         listing["operator_reading"]["client_total"])
+        self.assertNotIn("02:01:02:03:04",repr(summary))
+        with view.lock:
+            view.meta["paused"] = True
+        paused = ap_detail(view,listing["id"],source="desktop",role="admin",summary_only=True)
+        self.assertIsNone(paused["operator_reading"]["total_clients"])
+
     def test_confirmed_zero_and_unproven_fallback_are_not_the_same(self):
         from awqm.observations_view import summarize_aps
         view,proof = self.publication(values=(0,0),n=0)

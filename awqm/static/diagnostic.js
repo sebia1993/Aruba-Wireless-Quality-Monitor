@@ -1273,8 +1273,14 @@ async function openIncidentApSummary(id,origin){
        (incident.controller&&summary.controller!==incident.controller))throw Error("AP scope changed");
     session.ap=ap;
     panel.replaceChildren(back,history,el("h3",summary.ap_name+" · 현재 AP 요약"),
-      el("p","장애 발생 시점이 아닌 현재 수집 결과입니다. "+(summary.published_at?kst(summary.published_at)+" KST":"시각 미확인")),
-      el("h4","SSID 상태 및 고유 단말 수"));
+      el("p","장애 발생 시점이 아닌 현재 수집 결과입니다. "+(summary.published_at?kst(summary.published_at)+" KST":"시각 미확인")));
+    if(summary.operator_reading){
+      const total=el("div");
+      total.append(el("strong","AP 연결 단말 수"),dom.apClientTotal(summary.operator_reading,
+        {current:summary.status==="current",maintained:summary.maintained===true}));
+      panel.append(total);
+    }
+    panel.append(el("h4","SSID 상태 및 고유 단말 수"));
     panel.append(summary.ssids.length?table(["SSID","관측 상태","고유 단말 수"],summary.ssids.map(row=>[
       row.kind==="hidden"?"숨김 SSID":row.name,row.status==="observed"?"AP에서 확인":row.status==="partial"?"일부 확인":"미확인",
       (row.clients==null?"미측정":row.clients+"대")+(row.uncertain?" · 확인 필요 "+row.uncertain+"대":"")])):
