@@ -601,10 +601,18 @@ class PassiveMonitor:
             except (OSError, sqlite3.Error):
                 # A failed durable admission is not permission to emit again.
                 continue
+            evidence = row.get("evidence") or {}
+            stalled = row["entry_reason"] == CLIENT_DROP and evidence.get("reason") == "RECENT_ACTIVE_BIDIRECTIONAL_STALL"
+            symptom = ("comm_stall" if stalled else {
+                MISSING: "ap_drop", RADIO_MISSING: "radio_bss_loss", CLIENT_DROP: "client_drop",
+                "H04_RADIO_ERROR": "radio_error",
+            }.get(row["entry_reason"], "other"))
+            count = evidence.get("distinct_clients") if stalled else None
             delivered = self.alert_publish(dict(kind="hang_suspect", incident_id=incident,
                                                 stage="AP 이상 의심", expires_at=now + 60,
-                                                observed_at=row["observed_utc"],
-                                                evidence_summary="저장된 관측 근거를 확인하세요."))
+                                                observed_at=row["observed_utc"], symptom_type=symptom,
+                                                observed_clients=count if type(count) is int and 0 < count <= 10000 else None,
+                                                masked_tray=True))
             if not delivered:
                 try:
                     self.store.hang.release_alert(incident, now)

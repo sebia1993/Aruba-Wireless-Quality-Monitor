@@ -1027,19 +1027,19 @@ class DesktopWindow:
         if isinstance(event, dict) and event.get("kind") == "hang_suspect":
             from .hang_investigation import build_hang_balloon_payload
             payload = build_hang_balloon_payload(event)
-            self._last_balloon_fragment = payload["deep_link_fragment"]
             accepted = self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
             if accepted is True:
+                self._last_balloon_fragment = payload["deep_link_fragment"]
                 callback = getattr(getattr(self.dashboard, "devices", None),"note_hang_tray_accepted",None)
                 if callable(callback):
                     callback(event)
             return
-        self._last_balloon_fragment = None
         if event.get("kind") == "ap_stability":
-            self.tray_icon.show_alert("AWQM AP 가용성", event["status"], timeout_ms=10000, info_flags=2)
-            return
-        text = event["id"] + " · " + event["status"] + " (수집 상태)"
-        self.tray_icon.show_alert("AWQM 수집 알림", text, timeout_ms=10000, info_flags=2)
+            title, text = "AWQM AP 가용성", event["status"]
+        else:
+            title, text = "AWQM 수집 알림", event["id"] + " · " + event["status"] + " (수집 상태)"
+        if self.tray_icon.show_alert(title, text, timeout_ms=10000, info_flags=2) is True:
+            self._last_balloon_fragment = None
 
     def _open_balloon_deep_link(self):
         """Open read-only dashboard deep-link when the user clicks a Hang balloon (0 CLI/reboot)."""

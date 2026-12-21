@@ -70,6 +70,7 @@ class DesktopHangAlertPath(TestCase):
         window.manager = window.panels = window._tray_sync = None
         window._sync_tray = Mock()
         window.tray_icon = Mock(registered=True)
+        window.tray_icon.show_alert.return_value = True
         window.open = Mock()  # native-launch boundary, not a device action
 
         def round(missing):
@@ -100,6 +101,10 @@ class DesktopHangAlertPath(TestCase):
             round((0,))
             window.tick()
             self.assertEqual(window.tray_icon.show_alert.call_count, 1)
+            text = window.tray_icon.show_alert.call_args.args[1]
+            self.assertIn("Radio/BSSID 관측 소실", text)
+            self.assertIn("대상 AP 1대", text)
+            self.assertIn("KST", text)
             self.assertRegex(window._last_balloon_fragment, r"^hang_incident=[a-f0-9]{32}&ap=$")
             self.assertEqual(window._last_balloon_fragment.split("&", 1)[0].split("=", 1)[1], first["incident_id"])
             window._open_balloon_deep_link()
@@ -131,6 +136,44 @@ class DesktopHangAlertPath(TestCase):
                 repr(window.tray_icon.show_alert.call_args_list)))
         worker.session_factory.assert_not_called()
         self.assertFalse(any(call[0].startswith("run") for call in idle_transport.mock_calls))
+
+    def test_masked_tray_projects_only_allowlisted_reason_and_verified_count(self):
+        from awqm.hang_investigation import build_hang_balloon_payload
+
+        source = dict(masked_tray=True, incident_id="a"*32, observed_at=1_800_000_000,
+                      ap_name="PRIVATE-NAME", owner_wlc_id="PRIVATE-HOST",
+                      physical_ap_id="PRIVATE-ID", evidence_summary="PRIVATE-EVIDENCE",
+                      observed_clients=6, symptom_type="comm_stall")
+        masked = build_hang_balloon_payload(source)
+        self.assertNotIn("PRIVATE", repr(masked))
+        self.assertIn("기존 단말 송수신 정체 · 정체 관측 6대", masked["text"])
+        self.assertIn("KST", masked["text"])
+        self.assertEqual(masked["deep_link_fragment"],"hang_incident="+"a"*32+"&ap=")
+        invalid = build_hang_balloon_payload(dict(source, observed_clients=True,
+                                                 observed_at=10**100, symptom_type="PRIVATE",
+                                                 incident_id="a"*16+"!"+"a"*16))
+        self.assertEqual(invalid["deep_link_fragment"],"ap=")
+        self.assertIn("시각 미확인",invalid["text"])
+        self.assertNotIn("정체 관측",invalid["text"])
+        self.assertNotIn("PRIVATE",repr(invalid))
+
+    def test_rejected_native_balloon_cannot_replace_the_current_read_only_link(self):
+        window = object.__new__(DesktopWindow)
+        window.dashboard = SimpleNamespace(devices=Mock())
+        window.tray_icon = Mock(registered=True)
+        window.tray_icon.show_alert.side_effect = (True, False, False)
+        window.open = Mock()
+        def hang(incident):
+            return dict(kind="hang_suspect", incident_id=incident,
+                        observed_at=1_800_000_000, expires_at=1_800_000_060,
+                        symptom_type="join_fail")
+        current = hang("a"*32)
+        window.show_alert(current)
+        window.show_alert(hang("b"*32))
+        window.show_alert(dict(id="W1",status="수집 지연"))
+        window._open_balloon_deep_link()
+        window.open.assert_called_once_with(hang_incident="a"*32)
+        window.dashboard.devices.note_hang_tray_accepted.assert_called_once_with(current)
 
     def test_pause_resume_does_not_replay_pending_hang_notice(self):
         tmp = self.enterContext(TemporaryDirectory())
