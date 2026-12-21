@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -17,8 +18,17 @@ from tools.ui3_incident_rf_filters import service_fixture
 def panel(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="collection"]').click()
+    if urlsplit(page.url).scheme == "https":
+        # Service retains its legacy settings hub and existing privileges.
+        page.get_by_role("navigation", name="설정 바로가기").get_by_role(
+            "button", name="장비 관리", exact=True).click()
+        name = "수집 관리"
+    else:
+        # The local Desktop fixture must not fall back to the previous hub.
+        expect(page.get_by_role("navigation", name="설정 바로가기")).to_have_count(0)
+        name = "수집 및 알림"
+    page.get_by_role("tablist", name="환경 설정 분류").get_by_role(
+        "tab", name=name, exact=True).click()
     value=page.locator("#v15-collection-policy-panel")
     expect(value).to_be_visible()
     manual=value.locator("#settings-manual-cadence")
