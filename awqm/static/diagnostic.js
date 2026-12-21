@@ -112,15 +112,16 @@ function syncNocClock(){
   }
 }
 function stepNocPage(delta){
-  if(view!=="noc"||expired||nocDetailed)return;
+  if(view!=="noc"||expired||nocDetailed||(kioskActive&&kioskSlide!==0))return false;
   const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
-  if(f.pages<=1)return;
+  if(f.pages<=1)return false;
   const next=Math.min(Math.max(f.page+delta,0),f.pages-1);
-  if(next===f.page)return;
+  if(next===f.page&&!nocAutoTurn)return false;
   nocPage=next;
   nocAutoTurn=false;
   nocNext=performance.now()+nocAutoIntervalMs;
   render();
+  return true;
 }
 function tickNoc(){
   if(view!=="noc"||expired||document.hidden||nocDetailed){stopNocClock();return;}
@@ -156,8 +157,8 @@ document.addEventListener("keydown",ev=>{
   const tag=ev.target?.tagName;
   if(tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA"||ev.target?.isContentEditable)return;
   if(document.querySelector("dialog[open]")||!$("detail")?.hidden)return;
-  if(ev.key==="ArrowLeft"){ev.preventDefault();stepNocPage(-1);}
-  else if(ev.key==="ArrowRight"){ev.preventDefault();stepNocPage(1);}
+  if(ev.key==="ArrowLeft"&&stepNocPage(-1))ev.preventDefault();
+  else if(ev.key==="ArrowRight"&&stepNocPage(1))ev.preventDefault();
 });
 function toggleNocDetail(){
   if(view!=="noc"||expired)return;
@@ -11360,7 +11361,9 @@ function renderBoard(c,patching=false,stateRoot=c) {
   if(view==="noc"&&!nocDetailed){
     const scope=JSON.stringify([sessionGeneration,boardFilters]);
     if(nocScope!==scope){nocPage=0;nocScope=scope;nocNext=performance.now()+nocAutoIntervalMs;}
-    nocPage=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage).page;
+    const frame=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
+    nocPage=frame.page;
+    if(frame.pages<=1)nocAutoTurn=false;
     unified.renderView(c,view,overviewData,{
       limited:Object.values(boardFilters).some(Boolean),nocDetailed:()=>false,
       nocPage:()=>nocPage,nocPaused:()=>nocPaused,
@@ -11369,9 +11372,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
       prevNocPage:()=>stepNocPage(-1),
       nextNocPage:()=>stepNocPage(1),
       toggleNocAutoTurn:()=>{
-        if(kioskActive)stopKioskRotation();
         nocAutoTurn=!nocAutoTurn;
-        if(nocAutoTurn)nocPaused=false;
         nocNext=performance.now()+nocAutoIntervalMs;
         render();
       },

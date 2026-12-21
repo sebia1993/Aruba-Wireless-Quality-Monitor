@@ -3121,7 +3121,8 @@ window.AwqmUnified = (() => {
       root.append(list);
     }
     const footer=node("div",null,"operator-noc-footer");
-    footer.append(node("span",f.listed?"전체 확인 대상 "+measure(f.listed)+"대 · 페이지당 12대 표시":""));
+    footer.append(node("span",f.listed?"전체 확인 대상 "+measure(f.listed)+"대"+(f.pages>1?" · 페이지당 12대 표시":""):""));
+    if (f.pages<=1){ root.append(footer); return root; }
     const controls=node("div",null,"operator-noc-controls");
     const prevBtn=button("이전",()=>actions.prevNocPage?.(),"noc-prev");
     prevBtn.disabled=f.pages<=1||f.page<=0;
