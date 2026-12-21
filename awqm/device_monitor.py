@@ -526,6 +526,13 @@ def _temporary_connection_failure(exc):
     return False
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _RegistrationWindow:
+    protected_hosts: frozenset
+    stop: Event
+    reserved_sessions: int
+
+
 @dataclass
 class _Slot:
     pending: tuple | None = None
@@ -763,11 +770,11 @@ class DeviceMonitor:
                 raise CollectionBusy("previous SSH close was not confirmed", reason="close_unconfirmed")
             slot = self._slots.get(profile.id)
             review = self._registration_review
-            if review is not None and profile.host in review[0]:
+            if review is not None and profile.host in review.protected_hosts:
                 raise CollectionBusy("device registration review in progress")
             if _registration_probe and (slot is not None or profile.id in self._isolated_slots):
                 raise CollectionBusy(reason="slot_busy")
-            if slot is None and len(self._slots) + int(review is not None) >= self._max_sessions:
+            if slot is None and len(self._slots) + (review.reserved_sessions if review else 0) >= self._max_sessions:
                 raise CollectionBusy("maximum concurrent device sessions reached", reason="session_limit")
             if self._owner is None:
                 lease = self._owner_factory()
@@ -833,10 +840,15 @@ class DeviceMonitor:
         return self.start(profile,password,once=True,probe=True,_registration_probe=True)
 
     @contextmanager
-    def registration_review_window(self, hosts):
-        """Reserve one Desktop connection and serialize common-account AAA."""
+    def registration_review_window(self, hosts, *, reserved_sessions=1):
+        """Reserve bounded Desktop capacity and serialize common-account AAA.
+
+        The default is the current serial probe. Callers opting into more
+        slots must close or hand off all sessions before leaving this context.
+        This operation does not grant any collection authority.
+        """
         protected = frozenset(hosts)
-        if not protected:
+        if type(reserved_sessions) is not int or not 1 <= reserved_sessions <= min(20, len(protected)):
             raise ValueError("검증할 장비를 다시 선택하세요.")
         with self._changed:
             if self._closed or self._owner_failed or self._isolated_slots:
@@ -844,7 +856,7 @@ class DeviceMonitor:
             if (self._registration_review is not None or self._login_busy
                     or self._login_inflight or self._login_blocked):
                 raise CollectionBusy("another login or an AAA hold is active")
-            if len(self._slots) >= self._max_sessions:
+            if len(self._slots) + reserved_sessions > self._max_sessions:
                 raise CollectionBusy(reason="session_limit")
             if any(slot.active_host in protected or (slot.pending and slot.pending[0].host in protected)
                    for slot in self._slots.values()):
@@ -854,7 +866,7 @@ class DeviceMonitor:
                 lease.__enter__()
                 self._owner = lease
             stop = Event()
-            self._registration_review = (protected,stop)
+            self._registration_review = _RegistrationWindow(protected, stop, reserved_sessions)
             self._login_busy = True
 
         def report(state):
@@ -1723,7 +1735,7 @@ class DeviceMonitor:
         with self._lock:
             self._continuous_requests.clear()
             if self._registration_review is not None:
-                self._registration_review[1].set()
+                self._registration_review.stop.set()
             for id in tuple(self._slots):
                 cancelled.append((id, self._stop_locked(id)))
         if self.captures is not None:
@@ -1763,7 +1775,7 @@ class DeviceMonitor:
             with self._changed:
                 self._closed = True
                 if self._registration_review is not None:
-                    self._registration_review[1].set()
+                    self._registration_review.stop.set()
                 self._histories.clear()
                 for id in tuple(self._slots):
                     self._stop_locked(id)
