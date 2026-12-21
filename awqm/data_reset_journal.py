@@ -687,6 +687,32 @@ def read_transfer_proof(plan, intent):
     return _read_transfer_status(plan, intent)[1]
 
 
+def next_transfer_step(plan, intent, *, rollback):
+    """Read the audited mixed-database order; never mutate data or clear the fence.
+
+    Each verified database is replaced before the next original is moved;
+    rollback reverses that exact sequence. Any other apparent progression
+    requires separate recovery rather than a guessed repair. A None result
+    only ends the mixed-database phase; it is not a completed reset.
+    """
+    if type(rollback) is not bool:
+        raise RecoveryRequired()
+    proof, states = _read_transfer_status(plan, intent)
+    progressed = tuple({"untouched": 0, "original_held": 1,
+                        "replacement_present": 2}[state] for state in states)
+    if (progressed.count(1) > 1
+            or any(prior < following for prior, following in zip(progressed, progressed[1:]))):
+        raise RecoveryRequired()
+    order = range(len(progressed) - 1, -1, -1) if rollback else range(len(progressed))
+    for index in order:
+        state = progressed[index]
+        if state == (0 if rollback else 2):
+            continue
+        operation = "replacement" if state == (2 if rollback else 1) else "original"
+        return proof.records[index][0], operation
+    return None
+
+
 def _rename_no_replacement(from_dir, source, to_dir, target):
     import ctypes
     import sys

@@ -88,6 +88,59 @@ class TransferInspection(unittest.TestCase):
             require_startup_clear(self.root)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_recovery_next_step_orders_two_databases_and_does_not_clear_startup_fence(self):
+        root = self.root.parent / "other" / "AWQM" / "desktop"
+        root.mkdir(parents=True, mode=0o700)
+        (root/"data").mkdir(mode=0o700)
+        absolute = (root/"data/core.db", root/"devices.sqlite3")
+        for i, path in enumerate(absolute, 1):
+            path.write_bytes(f"original {i}".encode())
+            path.chmod(0o600)
+        plan = preview(root, "desktop", Mode.HISTORY)
+        intent = journal.prepare_intent(plan, backup=False)
+        stage = root/(".awqm-reset-stage-"+intent.id)
+        stage.mkdir(mode=0o700)
+        for i in (1, 2):
+            copy = stage/f"{i:04d}.sqlite"
+            copy.write_bytes(f"replacement {i}".encode())
+            copy.chmod(0o600)
+        (root/(".awqm-reset-originals-"+intent.id)).mkdir(mode=0o700)
+        journal.seal_stage(plan,intent,journal.capture_stage_receipts(plan,intent))
+        proof = journal.capture_transfer_proof(plan,intent)
+        journal.persist_transfer_proof(plan,intent,proof)
+
+        def step(rollback, target, op):
+            nxt = journal.next_transfer_step(plan,intent,rollback=rollback)
+            self.assertEqual(nxt,(target,op))
+            move = (journal.move_approved_original if op=="original"
+                    else journal.move_staged_replacement)
+            move(plan,intent,target,authorized=lambda:True,rollback=rollback)
+            with self.assertRaises(RecoveryRequired):
+                require_startup_clear(root)
+
+        step(False,"data/core.db","original")
+        step(False,"data/core.db","replacement")
+        step(False,"devices.sqlite3","original")
+        # Reopening from a partial state selects the exact reverse order.
+        step(True,"devices.sqlite3","original")
+        step(True,"data/core.db","replacement")
+        step(True,"data/core.db","original")
+        self.assertIsNone(journal.next_transfer_step(plan,intent,rollback=True))
+        self.assertEqual(tuple(p.read_bytes() for p in absolute),(b"original 1",b"original 2"))
+        # Each file is independently recognizable, but this vector could
+        # not result from an ordered transfer and must not be auto-repaired.
+        journal.move_approved_original(plan,intent,"devices.sqlite3",authorized=lambda:True)
+        for direction in (True, False):
+            with self.assertRaises(RecoveryRequired):
+                journal.next_transfer_step(plan,intent,rollback=direction)
+        journal.move_approved_original(plan,intent,"devices.sqlite3",authorized=lambda:True,rollback=True)
+        for path in ("data/core.db","devices.sqlite3"):
+            for op in ("original","replacement"):
+                step(False,path,op)
+        self.assertIsNone(journal.next_transfer_step(plan,intent,rollback=False))
+        self.assertEqual(tuple(p.read_bytes() for p in absolute),(b"replacement 1",b"replacement 2"))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
     def test_bounded_quarantine_and_rollback_move_only_the_proven_original(self):
         proof = journal.capture_transfer_proof(self.plan,self.intent)
         journal.persist_transfer_proof(self.plan,self.intent,proof)
