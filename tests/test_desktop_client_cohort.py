@@ -149,6 +149,39 @@ class DesktopClientCohortTests(unittest.TestCase):
                     "observed_at": 701,
                 })
 
+    def test_missing_one_verified_active_radio_keeps_direct_count_partial(self):
+        from hashlib import sha256
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.observations_view import ap_detail, summarize_aps
+
+        producer = APClientSurgeSourceTests()
+        _, active, association = producer.fixtures(16, 700, claimed=12)
+        active.rows[0]["radios"].append({"radio_id":0,"band":"2.4GHz","clients":4})
+        record = self.attempts[-1]
+        radio = record.source._replace(rows=[dict(record.source.rows[0],clients=12)])
+        attempts = tuple(replace(a,source=src) for a,src in zip(self.attempts,(active,association,radio)))
+        row = replace(self.row,clients=12)
+        exact = self.encode(row)
+        expected = self.verify(attempts=attempts,accepted=(exact,),committed=(exact,))
+        self.assertEqual(expected, {
+            "state":"coverage", "expected_radios":2, "total_clients":None, "observed_at":701,
+        })
+        self.store.save(row)
+        view = DiagnosticView(self.store, lambda: 703)
+        digest = sha256(exact.encode("utf-8")).digest()
+        view.publish({}, [(row.radio_id,row.observed_at)], desktop_ap_clients={
+            row.ap_id:(row.controller,("coverage",2,None,701),((row.radio_id,digest),)),
+        })
+        [ap] = summarize_aps(view, source="desktop", band="5GHz")["rows"]
+        for projection in (ap, ap_detail(view,ap["id"],source="desktop",role="admin")):
+            reading = projection["operator_reading"]
+            self.assertIsNone(reading["total_clients"])
+            self.assertEqual(reading["partial_clients"],12)
+            self.assertEqual(reading["client_total"], {"state":"partial","reason":"radio_count_missing",
+                         "valid_radios":1,"expected_radios":2,"observed_at":701})
+        unrelated = self.encode(replace(row, radio_id=row.ap_id+":8"))
+        self.assertIsNone(self.verify(attempts=attempts,accepted=(unrelated,),committed=(unrelated,)))
+
     def test_publication_rechecks_exact_payload_and_complete_ap_set(self):
         from hashlib import sha256
         from awqm.diagnostic_view import DiagnosticView

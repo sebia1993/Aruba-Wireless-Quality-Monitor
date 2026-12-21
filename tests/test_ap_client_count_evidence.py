@@ -179,6 +179,33 @@ class QualityListFallbackRegression(unittest.TestCase):
         detail = ap_detail(view,listing["id"],source="desktop",role="admin")
         self.assertEqual(detail["operator_reading"]["total_clients"],16)
 
+    def test_direct_radio_report_sums_12_and_4_without_claiming_association_proof(self):
+        from tempfile import TemporaryDirectory
+        from awqm.aos8 import ControllerSnapshot, active_details, inventory, merge_radios, radio_summary
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.observations_view import summarize_aps
+        from awqm.storage import Store
+        from test_aos8 import sample
+
+        inv, active, summary, _ = sample()
+        observed = radio_summary(summary)
+        for row in observed:
+            row.update(clients=12 if row["band"]=="5GHz" else 4,clients_reported=True)
+        snapshot = ControllerSnapshot("WLC-1", 2000, inventory(inv), active_details(active),
+                                      observed, None, anchor_at=1980, inventory_at=1970)
+        rows, unresolved = merge_radios([snapshot])
+        self.assertEqual(unresolved,[])
+        with TemporaryDirectory() as root, Store(root, mode="diagnostic") as store:
+            store.save_batch(rows)
+            view = DiagnosticView(store, lambda: 2000)
+            view.publish({}, [(r.radio_id,r.observed_at) for r in rows])
+            for source in ("desktop","service"):
+                [ap] = summarize_aps(view,source=source,band="5GHz")["rows"]
+                reading = ap["operator_reading"]
+                self.assertEqual(reading["total_clients"],16)
+                self.assertEqual(reading["concurrent_clients"],12)
+                self.assertEqual(reading["client_total"]["state"],"radio_sum")
+
     def test_incident_ap_summary_uses_same_sanitized_count_as_current_ap_list(self):
         from awqm.observations_view import ap_detail,summarize_aps
         view,_ = self.publication()

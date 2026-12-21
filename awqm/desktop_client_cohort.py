@@ -232,14 +232,18 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
         if ap_site != site or mac not in scopes:
             continue
         (name, address, roster), active_count = scopes[mac]
-        if not 0 < len(payloads) == len(roster) <= 32:
+        if not 0 < len(payloads) <= len(roster) <= 32:
             continue
         source_rows = by_ap_address.get((name,address), ())
         if len(source_rows) != len(payloads):
             continue
+        partial_roster = len(payloads) < len(roster)
+        direct_counts = all(r.get("clients_reported") is True for r in source_rows)
+        if partial_roster and not direct_counts:
+            continue
         try:
             rows = [json.loads(raw) for raw in payloads]
-            if all(r.get("clients_reported") is True for r in source_rows):
+            if direct_counts:
                 if Counter(tuple(r[k] for k in fields) for r in rows) != Counter(tuple(r[k] for k in fields) for r in source_rows):
                     continue
             else:
@@ -268,11 +272,16 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
                         or int(slot) in slots):
                     break
                 slots[int(slot)] = (row["band"],row["clients"])
-            if slots != {r["radio_id"]: (r["band"],r["clients"]) for r in by_name[name]["radios"]}:
+            expected_slots = {r["radio_id"]: (r["band"],r["clients"]) for r in by_name[name]["radios"]}
+            if len(slots) != len(rows) or not slots.items() <= expected_slots.items():
                 continue
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
-        if name in conflicted:
+        # Coverage is only a denominator for the verified direct subset.
+        # It must never promote a partial sum to an AP-wide total.
+        if partial_roster:
+            confirmed[ap_id] = ("coverage", len(roster), None, radio.at)
+        elif name in conflicted:
             confirmed[ap_id] = ("association_conflict", len(roster), None, radio.at)
         elif associated[name] != active_count:
             confirmed[ap_id] = ("mismatch", len(roster), None, radio.at)
