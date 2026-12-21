@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
-from tools.ui3_routes import expand_advanced_settings
+from tools.ui3_routes import expand_advanced_settings, open_settings_category
 
 
 def run():
@@ -183,7 +183,7 @@ def run():
                     expect(tab.locator(".controller-card")).to_have_count(4)
                     tab.locator("#global-wlc").select_option("WLC-1")
                 page.locator("#nav [data-view=settings]").click()
-                page.get_by_role("navigation",name="설정 바로가기",exact=True).get_by_role("button",name="장비 관리",exact=True).click()
+                open_settings_category(page, "장비 관리")
                 page.locator("#slot").select_option("WLC-1")
                 page.get_by_label("표 정렬 (표시만 변경)").select_option("name-desc")
                 # An independent, legitimate registration completes while the

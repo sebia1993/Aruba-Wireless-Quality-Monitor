@@ -6,6 +6,7 @@ from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
 from tools.ui3_incident_rf_filters import sample_view, service_fixture
 from tools.browser_validation import fixture_spki, login
+from tools.ui3_routes import open_settings_category
 
 ENTRY = "[data-open-offline-analysis]"
 
@@ -98,12 +99,15 @@ def main():
                 desktop(browser, url, token, devices)
         with service_fixture(root / "service", sample_view(root / "service-data")) as (url, cert):
             with pw.chromium.launch(**launch, args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]) as browser:
-                page = browser.new_page()
-                login(page, url, "operator")
-                count(page, "HTTPS Service overview", 0)
-                page.locator("#nav [data-view=settings]").click()
-                page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="데이터 관리", exact=True).click()
-                count(page, "HTTPS Service data management", 0)
+                for role in ("operator", "admin"):
+                    page = browser.new_page()
+                    try:
+                        login(page, url, role)
+                        count(page, f"HTTPS Service {role} overview", 0)
+                        open_settings_category(page, "데이터 관리")
+                        count(page, f"HTTPS Service {role} data management", 0)
+                    finally:
+                        page.close()
 
 
 if __name__ == "__main__":

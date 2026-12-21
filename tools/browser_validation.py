@@ -4,7 +4,7 @@ Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
 from tools.ui3_routes import open_ap_mode, open_interest, expand_ap_secondary
-from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
+from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary, open_settings_category
 import argparse
 import base64
 import csv
@@ -354,7 +354,7 @@ def open_advanced(page):
     settings=page.locator('#nav [data-view="settings"]')
     settings.click()
     expect(settings).to_have_attribute("aria-current","page")
-    page.get_by_role("navigation",name="설정 바로가기",exact=True).get_by_role("button",name="데이터 관리",exact=True).click()
+    open_settings_category(page, "데이터 관리")
     data_tab = page.locator('[data-settings-tab="data"]')
     expect(data_tab).to_have_attribute("aria-pressed","true")
     page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
@@ -362,7 +362,7 @@ def open_advanced(page):
 
 def cross_menu_search(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
+    open_settings_category(page, "장비 관리")
     expect(page.locator("#global-search")).to_be_hidden()
     page.locator('#nav [data-view="observations"]').click()
     search = page.get_by_role("search", name="통합 검색")
@@ -763,7 +763,7 @@ def browser_test(output, display_channels=()):
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
                             page.locator('#nav [data-view="settings"]').click()
-                            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
+                            open_settings_category(page, "장비 관리")
                             expect(page.locator('[data-settings-tab="advanced"]')).to_have_count(0)
                             page.locator('[data-settings-tab="data"]').click()
                             expect(page.get_by_role("button",name="관리자 상태 화면 열기",exact=True)).to_have_count(0)

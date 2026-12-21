@@ -1,6 +1,6 @@
 """Exercise the dashboard on real browser engines with isolated display profiles."""
 from tools.ui3_routes import expand_ap_secondary, open_ap_mode
-from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
+from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary, open_settings_category
 import json
 import math
 from pathlib import Path
@@ -56,8 +56,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
             menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
         if view == "settings":
-            hub = page.get_by_role("navigation", name="설정 바로가기", exact=True)
-            hub.get_by_role("button", name="데이터 관리", exact=True).click()
+            open_settings_category(page, "데이터 관리")
             expect(page.get_by_role("tab", name="데이터 관리", exact=True)).to_have_attribute("aria-selected", "true")
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.

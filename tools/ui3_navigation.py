@@ -1,5 +1,5 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
-from tools.ui3_routes import expand_advanced_settings, open_secondary
+from tools.ui3_routes import expand_advanced_settings, open_secondary, open_settings_category
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -116,17 +116,17 @@ def verify():
             expect(p.locator("#detail")).to_be_hidden()
             expect(p.locator("#obs-hub-wlc")).to_have_value("WLC-2")
             p.locator("#nav [data-view=settings]").click()
-            p.get_by_role("navigation",name="설정 바로가기",exact=True).get_by_role("button",name="장비 관리",exact=True).click()
+            open_settings_category(p, "장비 관리")
             columns = p.locator("#device-health .column-settings")
             expect(columns).to_be_enabled()
             columns.focus()
             p.evaluate("window.awqmRefreshDevices()")
             expect(columns).to_be_focused()
-            p.locator("[data-settings-tab=quality]").click()
+            p.locator("[data-settings-tab=collection]").click()
             p.go_back()
             expect(p.locator("[data-settings-tab=devices]")).to_have_attribute("aria-pressed", "true")
             p.go_forward()
-            expect(p.locator("[data-settings-tab=quality]")).to_have_attribute("aria-pressed", "true")
+            expect(p.locator("[data-settings-tab=collection]")).to_have_attribute("aria-pressed", "true")
             assert p.evaluate("Object.keys(history.state).sort().join(',')") == "awqm,tab"
             expect(p.locator("#operator-display-settings-btn,#operator-palette-open,#refresh")).to_have_count(0)
             panel = p.locator("#operator-display-settings")
