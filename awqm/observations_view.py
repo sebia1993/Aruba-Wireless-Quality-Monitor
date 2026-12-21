@@ -11,6 +11,7 @@ import sqlite3
 from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
 from .ap_stability import down_identity
+from .ap_ssid_radio_grid import ssid_radio_grid
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
@@ -1969,7 +1970,15 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
               for row in target["_radios"]]
     bsses = target["_bsses"]
     if source == "desktop":
+        unique_name = not any(row is not target and target["controller"] in row["controllers"]
+            and target["ap_name"].casefold() in {name.casefold() for name in row["observed_names"]}
+            for row in records)
+        grid = ssid_radio_grid(radios,bsses,(effective_cache or {}).get("slots",{}),
+            owner=target["controller"],source=source,now=now,current=bool(available and unique_name
+                and not meta.get("paused") and not target["_client_owner_conflict"]
+                and maintenance_id(view,physical) not in maintenance_ids(maintenance)))
         ssid_section = {
+            **({"radio_grid":grid} if grid is not None else {}),
             "available": bool(bsses),
             "reason": "ok" if bsses else "no_cached_bss_for_ap",
             "scope": "desktop_cached_bss_and_association",

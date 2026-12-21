@@ -4437,6 +4437,17 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
 
     const ssidSec=el("section",null,"obs-detail-section");
     ssidSec.append(el("h4","3. SSID / BSSID"));
+    const cross=d.ssids?.radio_grid;
+    if(desktopHost&&d.source==="desktop"&&cross?.radios?.length&&cross.rows?.length){
+      const panel=el("details");
+      panel.append(el("summary","SSID별 Radio 관측"),
+        el("p","관측은 연결 성공이나 장애 판정이 아닙니다. 미측정은 0이 아닙니다.","obs-note"),
+        table(["SSID",...cross.radios.map(r=>r.band+" · 채널 "+r.channel)],
+          cross.rows.map(r=>[r.ssid===""?"(빈 SSID)":r.ssid,...r.cells.map(c=>
+            c.status!=="observed"?"미측정":c.connections==null?
+              "BSS "+c.bss_count+"개 관측 · 연결 수 미측정":"BSS 관측 · 연결 "+c.connections+"건")])));
+      ssidSec.append(panel);
+    }
     if(d.ssids?.available && d.ssids.rows?.length){
       ssidSec.append(table(["SSID","BSSID","대역","채널","BSS 연결 수","연관 단말","관측 시각"],
         d.ssids.rows.map(b=>[b.ssid===""?"(빈 SSID)":b.ssid,
