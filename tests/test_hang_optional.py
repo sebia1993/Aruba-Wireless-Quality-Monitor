@@ -287,3 +287,47 @@ class PacketTests(unittest.TestCase):
                    ("c",str(i)):(1,1)}
             sample=PacketSample(OWNER,"g",AP,"0","bss","e",str(i),1000+i*60,i*60,pairs,True,True)
             self.assertIsNone(tracker.observe(sample,3))
+
+    def test_h2_interleaved_bssids_do_not_reset_or_close_each_other(self):
+        tracker = PacketStalls()
+        def observe(at, bssid, count):
+            return tracker.observe(PacketSample(
+                OWNER,"g",AP,"1",bssid,"epoch",f"{at}-{bssid}",1000+at,at,
+                {(f"client-{n}", "association"):(count,count) for n in range(3)},True,True),
+                3, independent_radio_error=True)
+        for at, count in ((0,0),(60,1),(120,1),(180,1)):
+            self.assertIsNone(observe(at,"one",count))
+            self.assertIsNone(observe(at,"two",count))
+        self.assertEqual(observe(240,"one",1)["stage"],"SUSPECTED")
+        self.assertEqual(observe(240,"two",1)["stage"],"SUSPECTED")
+        for at in (300,360,420,480):
+            one = observe(at,"one",at)
+            two = observe(at,"two",1)
+            self.assertIsNone(one)
+            self.assertEqual(two["stage"],"SUSPECTED")
+        for at in (540,600,660):
+            self.assertEqual(observe(at,"two",at)["stage"],"RECOVERING")
+        self.assertEqual(observe(720,"two",720)["close_reason"],"RECOVERED_OBSERVED")
+
+    def test_h2_duplicate_association_per_token_cannot_inflate_cohort(self):
+        tracker = PacketStalls()
+        for i in range(5):
+            totals = {("one-client",str(n)):(min(i,1),min(i,1)) for n in range(3)}
+            sample = PacketSample(OWNER,"g",AP,"1","bss","ep",str(i),1000+i*60,i*60,totals,True,True)
+            self.assertIsNone(tracker.observe(sample,3,independent_radio_error=True))
+
+    def test_h2_invalid_or_mutated_frame_cannot_supply_continuity(self):
+        tracker = PacketStalls()
+        totals = {("client-"+str(i),"a"):(0,0) for i in range(3)}
+        first = PacketSample(OWNER,"g",AP,"1","bss","ep","0",1000,0,totals,True,True)
+        self.assertIsNone(tracker.observe(first,3))
+        totals.clear()
+        for index, value in ((1,1),(2,1),(3,1),(4,1)):
+            frame = replace(first, run=str(index),utc=1000+index*60, mono=index*60,
+                            totals={("client-"+str(i),"a"):(value,value) for i in range(3)})
+            evt = tracker.observe(frame,3,independent_radio_error=True)
+            if index<4:
+                self.assertIsNone(evt)
+            else:
+                self.assertEqual(evt["stage"],"SUSPECTED")
+        self.assertIsNone(tracker.observe(replace(frame,run="bad",mono=float("nan")),3))
