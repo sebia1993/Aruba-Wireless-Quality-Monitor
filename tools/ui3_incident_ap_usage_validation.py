@@ -15,7 +15,7 @@ from awqm.incidents import Incidents
 from tools.desktop_http_fixture import server
 from tools.ui3_incident_rf_filters import sample_view, service_fixture
 from tools.browser_validation import fixture_spki, login
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 
 
 def verify(browser, devices, base, credential, viewport):
@@ -57,6 +57,7 @@ def verify(browser, devices, base, credential, viewport):
     current=page.locator("[data-inc-tab=current]")
     if current.get_attribute("aria-selected")!="true":
         current.click()
+    expand_incident_tools(page)
     scope=page.locator("#inc-current-formal")
     ap_button=scope.get_by_role("button",name=name,exact=True).first
     panel=page.locator("#detailBody")

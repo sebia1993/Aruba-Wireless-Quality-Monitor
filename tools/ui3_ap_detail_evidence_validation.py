@@ -1,6 +1,6 @@
 """Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
 from tools.ui3_routes import open_ap_mode
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 from contextlib import ExitStack
 import json
 import secrets
@@ -144,6 +144,7 @@ def verify(base, token, devices, browser):
     expect(star).to_have_attribute("aria-pressed","true")
     assert calls==[100,160]
     open_secondary(page, "incidents")
+    expand_incident_tools(page)
     page.locator('[data-inc-panel=focus]').click()
     expect(page.locator('[data-inc-panel=focus]')).to_have_attribute("aria-pressed","true")
     page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
@@ -163,6 +164,7 @@ def verify(base, token, devices, browser):
     page.get_by_role("button",name="집중 관측 종료",exact=True).click()
     expect(page.locator("#incidents-hub")).to_contain_text("종료 이력에 남겼습니다.")
     page.locator('[data-inc-tab=history]').click()
+    expand_incident_tools(page)
     page.locator('[data-inc-panel=ended]').click()
     page.get_by_label("AP명 · 설치 위치 · 메모").fill("fixture symptom")
     page.locator("#incidents-hub").get_by_role("button",name="검색",exact=True).click()
@@ -217,6 +219,7 @@ def verify_desktop_slot(browser):
         expect(star).to_have_text("집중 관측 종료")
         page.locator("#close").click()
         open_secondary(page, "incidents")
+        expand_incident_tools(page)
         page.locator('[data-inc-panel=focus]').click()
         page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
         expect(panel).to_contain_text("지정됨 · 수집 대기")

@@ -7637,7 +7637,7 @@ async function renderObservationsHub(parent){
   return loadObsTab();
 }
 
-const incidentsHubState={tab:"current",candidatePage:1,formalPage:1,candidateQuery:"",candidateBand:"",candidateMode:"all",targetKind:"wlc",targetId:"",targetLabel:"",resolution:"raw",hours:"24",endValue:"",autoRun:false,serial:0,reload:null};
+const incidentsHubState={tab:"current",toolsOpen:false,candidatePage:1,formalPage:1,candidateQuery:"",candidateBand:"",candidateMode:"all",targetKind:"wlc",targetId:"",targetLabel:"",resolution:"raw",hours:"24",endValue:"",autoRun:false,serial:0,reload:null};
 function resetIncidentRFReview(){
   Object.assign(incidentsHubState,{candidatePage:1,candidateQuery:"",candidateBand:"",candidateMode:"all"});
 }
@@ -8388,6 +8388,11 @@ async function renderIncidentsHub(parent){
   const key=incidentsHubState.tab;
   const section=unified.operatorRoute?.("incidents",key)?.section||
     (["manual","history","ended","hourly"].includes(key)?"history":"current");
+  const toolPanel=el("details",null,"ui-collapsible-panel");
+  toolPanel.id="incident-investigation-tools";
+  toolPanel.open=incidentsHubState.toolsOpen||key!==section;
+  const toolSummary=el("summary","조사 도구");
+  toolPanel.append(toolSummary);
   const tools=el("div",null,"panel-tools incident-actions");
   tools.setAttribute("role","group");tools.setAttribute("aria-label","사건별 업무");
   const panel=el("div");panel.id="incident-page";panel.setAttribute("role","tabpanel");
@@ -8398,6 +8403,7 @@ async function renderIncidentsHub(parent){
     if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1});
     incidentsHubState.hangGroup=null;
     incidentsHubState.tab=next;
+    incidentsHubState.toolsOpen=reset;
     incidentsHubState.autoRun=false;
     clearDetail();renderIncidentsHub(parent);
     ($("incident-tab-"+next)||document.querySelector('[data-inc-panel="'+next+'"]'))?.focus({preventScroll:true});
@@ -8455,13 +8461,24 @@ async function renderIncidentsHub(parent){
     wlcToolsBody.replaceChildren(act, operatorEventTimelinePanel({wlc:wlcId},alive));
   });
   hub.append(top,tabBar,panel);
-  panel.append(index,tools);
-  if(section==="history")panel.append(wlcTools);
-  panel.append(body);
+  toolPanel.append(tools);
+  if(section==="history")toolPanel.append(wlcTools);
+  toolPanel.append(body);
+  panel.append(index,toolPanel);
+  let priorToolOpen=toolPanel.open;
+  toolPanel.addEventListener("toggle",()=>{
+    if(!hub.isConnected||expired||priorToolOpen===toolPanel.open)return;
+    priorToolOpen=incidentsHubState.toolsOpen=toolPanel.open;
+    if(!toolPanel.open){
+      wlcTools.open=false;
+      ++incidentsHubState.serial;
+    }
+    if(key===section&&toolPanel.open)incidentsHubState.reload?.();
+  });
   parent.replaceChildren(hub);
   incidentsHubState.caseReload=index.reload;
   const indexReady=index.reload();
-  reloadBtn.onclick=()=>index.reload();
+  reloadBtn.onclick=()=>{index.reload();if(toolPanel.open)incidentsHubState.reload?.();};
 
   if(incidentsHubState.tab==="availability"){
     incidentsHubState.reload=availability.list(body,boardFilters.controller||"",true,indexReady);
@@ -8523,8 +8540,8 @@ async function renderIncidentsHub(parent){
   if(incidentsHubState.tab==="history"){
     const host=el("div");host.id="incidents-history-host";
     body.replaceChildren(host);
-    incidentsHubState.reload=()=>loadIncidents(host);
-    return loadIncidents(host);
+    incidentsHubState.reload=()=>toolPanel.open?loadIncidents(host):null;
+    return incidentsHubState.reload();
   }
 
   if(incidentsHubState.tab==="current"){
@@ -8570,7 +8587,7 @@ async function renderIncidentsHub(parent){
       loadCurrent();
     }
     async function loadCurrent(){
-      if(expired||!hub.isConnected)return;
+      if(expired||!hub.isConnected||!toolPanel.open)return;
       const reqId=++incidentsHubState.serial;
       for(const button of quick.children)
         button.setAttribute("aria-pressed",String(button.dataset.rfMode===state.candidateMode));
@@ -11156,6 +11173,7 @@ function openBoardKpi(kind,confirmedOnly=false){
       candidateQuery:boardFilters.q||"",candidateBand:boardFilters.band||"",candidateMode:"all",
     });
     incidentsHubState.tab="current";
+    incidentsHubState.toolsOpen=kind==="suspected-ap";
     Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly});
     incidentsHubState.candidatePage=1;
     incidentsHubState.formalPage=1;
@@ -13489,7 +13507,7 @@ async function showOperatorReturnSummary(frame){
       hideOperatorReturnSummary();
       incidentReturnWindow={start,end};
       incidentFilter="all";incidentCutoff=null;incidentPage=1;
-      incidentsHubState.tab="history";
+      incidentsHubState.tab="history";incidentsHubState.toolsOpen=true;
       if(view==="incidents"){clearDetail();renderIncidentsHub($("content"));}
       else{
         const prior=viewContext.get("incidents");

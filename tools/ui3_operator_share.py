@@ -11,7 +11,7 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture, fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 
 
 def assert_copy(page, scope, expected=None):
@@ -140,6 +140,7 @@ def verify(browser):
             page.wait_for_function("at => Date.now() >= at", arg=view.clock()*1000)
             open_secondary(page,"incidents")
             page.locator("[data-inc-tab=history]").click()
+            expand_incident_tools(page)
             records=page.locator("#incidents-history-host table")
             expect(records.locator("tbody tr").first).to_be_visible()
             assert_copy(page, records, "기록상 관측")

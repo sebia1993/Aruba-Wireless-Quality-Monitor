@@ -85,3 +85,11 @@ def expand_ap_filters(page):
     active = page.locator('#ap-mode-ap[aria-pressed="true"]')
     if active.count() and panel.count() and not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()
+
+
+def expand_incident_tools(page):
+    """Use the visible investigation disclosure before opening an older tool."""
+    tools = page.locator("#incident-investigation-tools")
+    tools.wait_for()
+    if not tools.evaluate("node => node.open"):
+        tools.locator(":scope > summary").click()
