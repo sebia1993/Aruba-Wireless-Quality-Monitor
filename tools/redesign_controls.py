@@ -1,6 +1,7 @@
 """T-01 / T-05. Exercise both Desktop entry points without a device connection."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from tools.ui3_routes import open_settings_category
@@ -216,7 +217,35 @@ def verify(browser, server):
             expect(button).to_be_disabled()
             expect(button).to_have_text("상태 확인 중")
             page.evaluate("awqmRefreshDevices()")
-            button.evaluate("b=>{b.click();b.click();}")
+            # Verify the actual header request and synthetic batch separately
+            # from the Settings table's polling phase. "점검 중지" can appear
+            # after the first device, so it is not a completion receipt.
+            finished = Event()
+            finish_sequence = devices._finish_sequence
+
+            def finish_and_signal(*args):
+                try:
+                    return finish_sequence(*args)
+                finally:
+                    finished.set()
+
+            def is_header_start(reply):
+                req = reply.request
+                return (req.method == "POST" and req.url.endswith("/api/desktop/devices")
+                        and req.post_data_json.get("action") == "header_start")
+
+            with patch.object(devices,"_finish_sequence",side_effect=finish_and_signal):
+                with page.expect_response(is_header_start) as started:
+                    button.evaluate("b=>{b.click();b.click();}")
+                assert started.value.ok and started.value.json()["start_state"] == "starting"
+                assert finished.wait(5), "synthetic device batch did not finish within five seconds"
+            with devices.lock:
+                assert devices.batch is None
+                counts = {status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
+            assert counts == {"success":6,"failed":1}, counts
+            # Read once from the existing UI path after the committed batch;
+            # the rendered values must still come from the real HTTP fixture.
+            page.evaluate("awqmRefreshDevices()")
             expect(button).to_contain_text("점검 중지")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             assert devices.monitor.requests == [(f"WLC-{n}", False) for n in range(1, 8)]
