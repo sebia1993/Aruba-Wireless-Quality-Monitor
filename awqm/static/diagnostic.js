@@ -12804,6 +12804,9 @@ function applyFontScale(size){
   $("operator-font-scale").querySelectorAll("button").forEach(button=>{
     button.setAttribute("aria-pressed",String(button.dataset.scale===scale));
   });
+  $("v15-display-font")?.querySelectorAll("[data-setting-value]").forEach(button=>{
+    button.setAttribute("aria-pressed",String(button.dataset.settingValue===scale));
+  });
 }
 for(const button of $("operator-font-scale").querySelectorAll("button")){
   button.onclick=()=>{if(!expired){applyFontScale(button.dataset.scale);saveViewPreference({font:button.dataset.scale});}};
@@ -13158,7 +13161,7 @@ function mountDisplayOptions(){
     getState:()=>({
       theme:themeMode,
       apPageSize:uiViewPrefs.apPageSize||25,
-      font:uiViewPrefs.font||"md",
+      font:document.documentElement.dataset.fontScale||"md",
       density:uiViewPrefs.density||"compact",
       highContrast:uiViewPrefs.highContrast===true,
       shortcuts:uiViewPrefs.shortcuts!==false,
