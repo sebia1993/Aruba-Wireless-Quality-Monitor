@@ -132,10 +132,11 @@ class RegistrationTransport(unittest.TestCase):
                 self.assertEqual(peer.commands,["no paging","show version"])
 
     def test_inconsistent_preexisting_pin_blocks_before_password(self):
-        with server(self.key) as (port, peer, _):
+        def seed_inconsistent_pin(port):
             known_pin = "SHA256:"+"B"*43
             with self.store._database() as db:
                 db.execute("INSERT INTO ssh_host_keys VALUES (?, ?, ?)", ("127.0.0.1",port,known_pin))
+        with server(self.key, setup=seed_inconsistent_pin) as (port, peer, _):
             result = preview.inspect_unregistered_connection(
                 self.store, "127.0.0.1", USER, PASSWORD, stop=Event(), timeout=6, _port=port)
             self.assertEqual(result, ("trust_required",None))

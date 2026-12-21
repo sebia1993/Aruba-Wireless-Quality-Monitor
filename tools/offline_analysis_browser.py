@@ -1,6 +1,8 @@
 """Verify the actual Desktop-only offline browser mode using synthetic records."""
 import os
 import hashlib
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -36,14 +38,29 @@ def select(dialog, data):
         {"name":"fixture.awqmdata","mimeType":"application/octet-stream","buffer":data})
 
 
+def logical_sqlite_state(path):
+    """Hash committed schema/rows; checkpointing WAL into the DB is not a write."""
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        for pragma in ("application_id", "user_version"):
+            digest.update(f"{pragma}={conn.execute(f'PRAGMA {pragma}').fetchone()[0]}\n".encode())
+        for line in conn.iterdump():
+            digest.update(line.encode("utf-8") + b"\n")
+    return digest.digest()
+
+
 def device_state(devices):
-    """Hash only the fixture's live DB and sidecars; never record database bytes."""
+    """Compare the whole fixture's registered profiles, collector and committed DBs."""
+    profiles = devices.profiles.list()
     root = devices.profiles.root
-    disk = {}
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path.name.endswith((".db", ".sqlite", ".sqlite3", "-wal", "-journal")):
-            disk[path.relative_to(root)] = hashlib.sha256(path.read_bytes()).digest()
-    return devices.profiles.list(), tuple(devices.monitor.requests), disk
+    disk = {
+        path.relative_to(root): logical_sqlite_state(path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.suffix in (".db", ".sqlite", ".sqlite3")
+    }
+    return profiles, tuple(devices.monitor.requests), disk
 
 
 def main():
@@ -266,7 +283,7 @@ def main():
             assert after[1] == before[1], "I03 changed fixture collector requests"
             if after[2] != before[2]:
                 # Known fixture basenames only; do not emit paths, hashes or data.
-                expected_names = {"devices.sqlite3", "devices.sqlite3-journal", "devices.sqlite3-wal"}
+                expected_names = {"devices.sqlite3", "core.db"}
                 changes = sorted((path.name if path.name in expected_names else path.suffix,
                                   "created" if path not in before[2] else
                                   "removed" if path not in after[2] else "modified")
