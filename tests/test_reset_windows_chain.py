@@ -215,3 +215,66 @@ class WindowsMarkerCreateNative(unittest.TestCase):
         self.assertEqual(untouched.read_bytes(),b"isolated synthetic payload")
         with self.assertRaises(RecoveryRequired):
             require_startup_clear(root)
+
+    def test_native_locked_fixture_round_trip_preserves_original_and_startup_fence(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import win32security
+        from awqm import data_reset_quiescence as gate
+        from awqm.data_reset import Mode, preview
+        from awqm.data_reset_fence import RecoveryRequired, require_startup_clear
+
+        # The only move objects are files newly created inside this test's
+        # temporary root. Never resolve a live installation or SCM endpoint.
+        root = Path(self.enterContext(TemporaryDirectory())).resolve() / "AWQM" / "desktop"
+        root.mkdir(parents=True)
+        source = root / "devices.sqlite3"
+        source.write_bytes(b"synthetic reviewed original")
+        protected = root.parent / "protected-other-scope.txt"
+        protected.write_bytes(b"untouched sibling")
+        plan = preview(root,"desktop",Mode.FULL)
+        self.assertEqual(plan.purge_files,("devices.sqlite3",))
+        owner = win.current_sid()
+        with patch.object(gate,"_native_scope_root",return_value=root), \
+             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+            intent = gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
+            hold = root / (".awqm-reset-originals-" + intent.id)
+            hold.mkdir()
+            desc = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                f"D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
+            win32security.SetNamedSecurityInfo(str(hold),win32security.SE_FILE_OBJECT,
+                win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+                None,None,desc.GetSecurityDescriptorDacl(),None)
+            target = hold / "0001.original"
+            with gate.read_windows_desktop_recovery_intent(plan,intent,authorized=lambda:True) as admitted:
+                volume = intent.root_identity[0]
+                self.assertIs(admitted(),True)
+                with win._hold_approved_reset_root(root,inserting_child=True) as (_, held):
+                    self.assertEqual(held.identity,intent.root_identity)
+                    with win.hold_reset_stage_object(hold,owner,directory=True,volume=volume) as obj:
+                        holding_identity = obj.identity
+                    with win._hold_reset_handle(source,directory=False,volume=volume,acl_owner=None) as obj:
+                        source_identity = obj.identity
+                    with win._hold_reset_move_endpoint(hold,expected_identity=holding_identity,
+                                                        directory=True,owner_sid=owner) as destination, \
+                         win._hold_reset_move_endpoint(source,expected_identity=source_identity,
+                                                        directory=False,owner_sid=None) as moved:
+                        self.assertIs(admitted(),True)
+                        win.rename_held_reset_object(moved,destination,"0001.original")
+                    self.assertFalse(source.exists())
+                    self.assertEqual(target.read_bytes(),b"synthetic reviewed original")
+                    with self.assertRaises(RecoveryRequired):
+                        require_startup_clear(root)
+                    with win._hold_reset_move_endpoint(target,expected_identity=source_identity,
+                                                        directory=False,owner_sid=None) as moved:
+                        self.assertIs(admitted(),True)
+                        win.rename_held_reset_object(moved,held,"devices.sqlite3")
+                self.assertIs(admitted(),True)
+            self.assertIs(admitted(),False)
+        self.assertFalse(target.exists())
+        self.assertEqual(source.read_bytes(),b"synthetic reviewed original")
+        self.assertEqual(protected.read_bytes(),b"untouched sibling")
+        self.assertEqual(win.read_held_windows_reset_marker(root,intent.root_identity,owner),intent.bytes())
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(root)
