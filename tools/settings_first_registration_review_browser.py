@@ -124,7 +124,7 @@ def run(*, commit, transfer=False):
         page.close()
 
 
-def run_existing(*, missing_session=False):
+def run_existing(*, missing_session=False, leave_review=False):
     original = "192.0.2.50"
     candidate = "192.0.2.51"
     requests = []
@@ -174,10 +174,42 @@ def run_existing(*, missing_session=False):
             field.fill("fixture-only")
         else:
             expect(field).to_be_hidden()
+        collection_tab=page.get_by_role("tab",name="수집 및 알림",exact=True)
+        if leave_review and missing_session:
+            def stay_with_password(dialog):
+                assert "연결 확인" in dialog.message
+                dialog.dismiss()
+            page.once("dialog",stay_with_password)
+            collection_tab.click()
+            expect(field).to_be_visible()
+            expect(field).to_have_value("fixture-only")
+            assert not requests
         connect.click(timeout=3000)
         expect(result).to_contain_text("연결 확인 1대 · 확인 필요 0대")
         assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
         assert devices.monitor.state(saved.id)["running"]
+        if leave_review:
+            def stay_with_review(dialog):
+                assert "연결 확인" in dialog.message
+                dialog.dismiss()
+            page.once("dialog",stay_with_review)
+            collection_tab.click()
+            expect(page.get_by_role("button",name="1대 등록 및 수집 시작")).to_be_visible()
+            assert not shell.close.called
+            page.once("dialog",lambda dialog: dialog.accept())
+            with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
+                    and r.request.method=="POST" and "cancel_device_registration_review" in (r.request.post_data or "")):
+                collection_tab.click()
+            expect(collection_tab).to_have_attribute("aria-selected","true")
+            page.get_by_role("tab",name="장비 및 계정",exact=True).click()
+            expect(edit).to_have_value(f"{original}, {candidate}\t{candidate}")
+            expect(field).to_have_value("")
+            expect(result).to_contain_text("연결 확인을 취소했습니다")
+            expect(page.locator("#append-confirm-review")).to_be_hidden()
+            shell.close.assert_called_once()
+            assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
+            page.close()
+            return
         scheduled=[]
         def start(profile, password, prepared):
             assert profile.host==candidate and password=="fixture-only" and prepared._session is shell
@@ -221,4 +253,5 @@ if __name__ == "__main__":
     run(commit=True,transfer=True)
     run_existing()
     run_existing(missing_session=True)
+    run_existing(missing_session=True, leave_review=True)
     print("Desktop registration review: first and existing roster, no writes before confirmation, edit revokes, safe session credential")

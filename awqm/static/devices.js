@@ -540,9 +540,21 @@ function discardSettingsDraft() {
 }
 function confirmDiscardSettings() {
   if (siteEditor.isSaving()) return false;
-  if (!edited && !groupEditor.isDirty() && !siteEditor.isDirty() && !intervalEdited && !alertsEdited && !quietEdited) return true;
+  const appendVisible = unifiedShell && view==="settings" && currentTab==="devices";
+  const appendPending = appendVisible && Boolean(appendReview || $("append-device-password").value);
+  if (appendVisible && appendChecking) return false;
+  if (!appendPending && !edited && !groupEditor.isDirty() && !siteEditor.isDirty()
+      && !intervalEdited && !alertsEdited && !quietEdited) return true;
   if (busy) return false;
-  if (!confirm("저장하지 않고 이동할까요?")) return false;
+  if (!confirm(appendPending
+      ? "연결 확인을 취소하고 저장하지 않은 상태로 이동할까요? 입력한 관리 IP는 남고 확인 결과와 비밀번호는 지워집니다."
+      : "저장하지 않고 이동할까요?")) return false;
+  if (appendPending) {
+    clearAppendReview(true);
+    batchAddressPreview=null;
+    $("append-device-password").value="";
+    $("append-device-result").textContent="연결 확인을 취소했습니다. 입력한 관리 IP는 남아 있습니다.";
+  }
   groupEditor.reset();
   siteEditor.reset();
   discardSettingsDraft();
@@ -2049,7 +2061,7 @@ $("remove").addEventListener("click",()=>{
   if(confirm(deviceName(slot)+" ("+host+") 장비 등록을 삭제할까요?"))
     act({action:"remove",id,host,revision},"장비 등록을 삭제했습니다.");
 });
-let batchAddressPreview = null;
+let batchAddressPreview = null, appendChecking = false;
 for(const id of ["append-device-hosts","append-device-password"])$(id).addEventListener("input",()=>{
   batchAddressPreview=null;
   if(unifiedShell)clearAppendReview(true);
@@ -2109,8 +2121,9 @@ $("append-devices").addEventListener("click",()=>{
     clearAppendReview();
     const serial=appendGeneration,payload=appendRegistrationPayload("precheck_device_registration");
     act(async()=>{
-      if(wizardCancel)await wizardCancel;
+      appendChecking=true;
       try{
+        if(wizardCancel)await wizardCancel;
         const response=await api(payload);
         if(serial!==appendGeneration||view!=="settings"||currentTab!=="devices"||
            snapshot?.observation_scope_revision!==revision)return;
@@ -2121,7 +2134,7 @@ $("append-devices").addEventListener("click",()=>{
       }catch(error){
         if(!error.sessionClosed)result.textContent=error.message;
         throw error;
-      }
+      }finally{appendChecking=false;}
     },"신규 장비 연결 확인 결과를 표시했습니다.");
     return;
   }
@@ -2265,6 +2278,7 @@ for(const button of document.querySelectorAll("[data-poll-seconds]")){
 observationFilters.render($("table").value, null);
 renderControls();
 window.awqmDesktopDeviceDraft=()=>edited||intervalEdited||alertsEdited||quietEdited||
+  Boolean(unifiedShell&&$("append-device-hosts").value.trim())||
   siteEditor.isDirty()||siteEditor.isSaving()||groupEditor.isDirty()||
   Boolean(document.querySelector('[data-edited="1"]'));
 window.addEventListener("awqm:desktop-shutdown",()=>{
