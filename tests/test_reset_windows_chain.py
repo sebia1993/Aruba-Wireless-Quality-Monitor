@@ -101,3 +101,70 @@ class WindowsChain(unittest.TestCase):
             win.read_held_windows_reset_marker(ROOT,(7,7),SID)
         self.files.ReadFile.assert_not_called()
         self.assertEqual(self.actions[-1],("close","C:\\"))
+
+    def marker_writer(self,*,write_size=8):
+        handle=SimpleNamespace(Close=Mock())
+        self.files.CreateFile=Mock(return_value=handle)
+        self.files.FILE_FLAG_OPEN_REPARSE_POINT=4
+        self.files.WriteFile=Mock(return_value=(0,write_size))
+        self.files.FlushFileBuffers=Mock()
+        self.files.SetFilePointer=Mock()
+        self.files.ReadFile=Mock(return_value=(0,b"fixture\n"))
+        const=sys.modules["win32con"]
+        const.GENERIC_READ,const.GENERIC_WRITE,const.READ_CONTROL=8,16,32
+        const.CREATE_NEW,const.FILE_ATTRIBUTE_NORMAL,const.FILE_FLAG_WRITE_THROUGH,const.FILE_BEGIN=1,64,128,0
+        security=SimpleNamespace(SDDL_REVISION_1=1,ConvertStringSecurityDescriptorToSecurityDescriptor=Mock())
+        self.enterContext(patch.dict(sys.modules,win32security=security,
+                                     pywintypes=SimpleNamespace(SECURITY_ATTRIBUTES=SimpleNamespace)))
+        self.enterContext(patch.object(win,"current_sid",return_value=SID))
+        self.enterContext(patch.object(win,"_reset_handle_metadata",
+            side_effect=[win.ResetStageObject(handle,(7,8),0,None),
+                         win.ResetStageObject(handle,(7,8),8,None)]))
+        self.enterContext(patch.object(win,"check_reset_stage_handle_acl"))
+        return handle
+
+    def test_pending_marker_create_is_exclusive_and_flushed_before_readback(self):
+        handle=self.marker_writer()
+        self.assertEqual(win._write_held_desktop_reset_marker(ROOT,(7,7),SID,b"fixture\n",authorized=lambda:True),(7,8))
+        args=self.files.CreateFile.call_args.args
+        self.assertTrue(args[0].endswith(r"desktop\.awqm-reset-pending.json"))
+        self.assertEqual((args[1],args[2],args[4],args[5]),(56,0,1,196))
+        self.assertFalse(args[3].bInheritHandle)
+        self.files.FlushFileBuffers.assert_called_once_with(handle)
+        self.files.ReadFile.assert_called_once_with(handle,8)
+        handle.Close.assert_called_once()
+
+    def test_pending_marker_write_refuses_revocation_and_short_write(self):
+        handle=self.marker_writer(write_size=3)
+        permission=Mock(side_effect=[True,False])
+        with self.assertRaises(ValueError):
+            win._write_held_desktop_reset_marker(ROOT,(7,7),SID,b"fixture\n",authorized=permission)
+        self.files.CreateFile.assert_not_called()
+        self.actions.clear()
+        with self.assertRaisesRegex(ValueError,"incomplete"):
+            win._write_held_desktop_reset_marker(ROOT,(7,7),SID,b"fixture\n",authorized=lambda:True)
+        self.files.FlushFileBuffers.assert_not_called()
+        self.files.ReadFile.assert_not_called()
+        handle.Close.assert_called_once()
+
+
+@unittest.skipUnless(sys.platform == "win32","native NTFS required")
+class WindowsMarkerCreateNative(unittest.TestCase):
+    def test_private_new_marker_readback_and_no_replace_on_native_ntfs(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import pywintypes
+
+        sandbox=self.enterContext(TemporaryDirectory())
+        root=Path(sandbox)/"AWQM"/"desktop"
+        root.mkdir(parents=True)
+        owner=win.current_sid()
+        with win._hold_approved_reset_root(root) as (_,held):
+            identity=held.identity
+        data=b'{"fixture":"not a production reset"}\n'
+        win._write_held_desktop_reset_marker(root,identity,owner,data,authorized=lambda:True)
+        self.assertEqual(win.read_held_windows_reset_marker(root,identity,owner),data)
+        with self.assertRaises(pywintypes.error) as seen:
+            win._write_held_desktop_reset_marker(root,identity,owner,b"cannot overwrite\n",authorized=lambda:True)
+        self.assertEqual(seen.exception.winerror,80) # ERROR_FILE_EXISTS
+        self.assertEqual(win.read_held_windows_reset_marker(root,identity,owner),data)

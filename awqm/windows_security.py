@@ -271,7 +271,7 @@ class ResetStageChain:
 
 
 @contextmanager
-def _hold_approved_reset_root(approved_root):
+def _hold_approved_reset_root(approved_root, *, inserting_child=False):
     """Hold every directory to the pre-authorized fixed NTFS root."""
     import win32api
     import win32con
@@ -296,7 +296,8 @@ def _hold_approved_reset_root(approved_root):
     with ExitStack() as held:
         for ancestor in reversed(root.parents):
             held.enter_context(_hold_reset_handle(ancestor,directory=True,volume=serial,acl_owner=None))
-        root_object = held.enter_context(_hold_reset_handle(root,directory=True,volume=serial,acl_owner=None))
+        root_object = held.enter_context(_hold_reset_handle(root,directory=True,volume=serial,acl_owner=None,
+            move="destination" if inserting_child else None))
         yield root, root_object
 
 
@@ -340,6 +341,59 @@ def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
             if result != 0 or type(data) is not bytes or len(data) != marker.size:
                 raise ValueError("incomplete reset marker read")
             return data
+
+
+def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, data, *, authorized):
+    """Create the private journal sentinel; never overwrite, unlink or move data.
+
+    The caller must hold the current user's validated reset gates. This
+    primitive provides write/flush/readback evidence, not a power-loss claim.
+    Partial failures intentionally leave a sentinel blocking startup.
+    """
+    import pywintypes
+    import win32con
+    import win32file
+    import win32security
+    from .uninstall_scope import RESET_MARKER
+
+    path = PureWindowsPath(approved_root)
+    if (tuple(part.casefold() for part in path.parts[-2:]) != ("awqm","desktop")
+            or type(expected_root) is not tuple or len(expected_root) != 2
+            or any(type(value) is not int for value in expected_root)
+            or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
+            or type(owner_sid) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
+            or type(data) is not bytes or not 0 < len(data) <= 4096
+            or not callable(authorized) or authorized() is not True
+            or current_sid() != owner_sid):
+        raise ValueError("unverified Windows reset marker intent")
+    security = pywintypes.SECURITY_ATTRIBUTES()
+    security.bInheritHandle = False
+    security.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{owner_sid}D:P(A;;FA;;;{owner_sid})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
+    access = win32con.GENERIC_READ | win32con.GENERIC_WRITE | win32con.READ_CONTROL
+    flags = win32con.FILE_ATTRIBUTE_NORMAL | win32con.FILE_FLAG_WRITE_THROUGH | win32file.FILE_FLAG_OPEN_REPARSE_POINT
+    with _hold_approved_reset_root(path,inserting_child=True) as (root,held):
+        if held.identity != expected_root or authorized() is not True:
+            raise ValueError("native reset marker root or authorization changed")
+        handle = win32file.CreateFile(str(root/RESET_MARKER),access,0,security,win32con.CREATE_NEW,flags,None)
+        try:
+            initial = _reset_handle_metadata(handle,directory=False,volume=expected_root[0])
+            check_reset_stage_handle_acl(handle,owner_sid,require_protected=True)
+            if initial.size != 0 or initial.identity == held.identity:
+                raise ValueError("invalid new reset marker")
+            result, written = win32file.WriteFile(handle,data)
+            if result != 0 or written != len(data):
+                raise ValueError("incomplete reset marker write")
+            win32file.FlushFileBuffers(handle)
+            win32file.SetFilePointer(handle,0,win32con.FILE_BEGIN)
+            result, readback = win32file.ReadFile(handle,len(data))
+            final = _reset_handle_metadata(handle,directory=False,volume=expected_root[0])
+            if (result != 0 or readback != data or final.identity != initial.identity
+                    or final.size != len(data)):
+                raise ValueError("reset marker readback changed")
+            return final.identity
+        finally:
+            handle.Close()
 
 
 def _reset_stage_names(path, limit):
