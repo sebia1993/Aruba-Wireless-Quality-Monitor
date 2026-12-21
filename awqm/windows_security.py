@@ -396,6 +396,41 @@ def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, da
             handle.Close()
 
 
+def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized):
+    """Create just the empty private directory for originals; never adopt one.
+
+    The caller must keep both reset gates held and validate the active marker.
+    On a partial failure, leave the directory and marker for explicit recovery.
+    """
+    import pywintypes
+    import win32file
+    import win32security
+
+    path = PureWindowsPath(approved_root)
+    if (tuple(part.casefold() for part in path.parts[-2:]) != ("awqm", "desktop")
+            or type(expected_root) is not tuple or len(expected_root) != 2
+            or any(type(value) is not int for value in expected_root)
+            or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
+            or type(owner_sid) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
+            or type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", intent_id)
+            or not callable(authorized) or authorized() is not True
+            or current_sid() != owner_sid):
+        raise ValueError("unverified Windows reset holding intent")
+    security = pywintypes.SECURITY_ATTRIBUTES()
+    security.bInheritHandle = False
+    security.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{owner_sid}D:P(A;;FA;;;{owner_sid})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
+    with _hold_approved_reset_root(path, inserting_child=True) as (root, held):
+        if held.identity != expected_root or authorized() is not True:
+            raise ValueError("native reset holding root or authorization changed")
+        target = root / (".awqm-reset-originals-" + intent_id)
+        win32file.CreateDirectory(str(target), security)
+        with _hold_reset_handle(target, directory=True, volume=expected_root[0], acl_owner=owner_sid) as opened:
+            if opened.identity == held.identity or _reset_stage_names(target, 1):
+                raise ValueError("new reset holding is not an independent empty directory")
+            return opened.identity
+
+
 def _reset_stage_names(path, limit):
     with os.scandir(path) as entries:
         return tuple(sorted(item.name for item in islice(entries, limit)))

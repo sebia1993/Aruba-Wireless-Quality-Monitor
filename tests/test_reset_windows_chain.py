@@ -147,6 +147,30 @@ class WindowsChain(unittest.TestCase):
         self.files.ReadFile.assert_not_called()
         handle.Close.assert_called_once()
 
+    def test_holding_needs_exact_root_and_live_permission_before_creating(self):
+        self.marker_writer()
+        self.files.CreateDirectory = Mock()
+        for root, permission in (((7, 9), lambda: True), ((7, 7), Mock(side_effect=[True, False]))):
+            self.actions.clear()
+            with self.assertRaises(ValueError):
+                win.create_private_windows_reset_holding(ROOT,root,SID,"b"*32,authorized=permission)
+        self.files.CreateDirectory.assert_not_called()
+
+    def test_holding_checks_acl_and_inventory_after_protected_creation(self):
+        self.marker_writer()
+        self.files.CreateDirectory = Mock()
+        target = PureWindowsPath(ROOT) / (".awqm-reset-originals-" + "b"*32)
+        with patch.object(win,"_reset_stage_names",return_value=()) as names:
+            self.assertEqual(win.create_private_windows_reset_holding(ROOT,(7,7),SID,"b"*32,
+                                                                      authorized=lambda:True),(7,8))
+        args = self.files.CreateDirectory.call_args.args
+        self.assertEqual(args[0],str(target))
+        self.assertFalse(args[1].bInheritHandle)
+        security = sys.modules["win32security"].ConvertStringSecurityDescriptorToSecurityDescriptor
+        self.assertTrue(security.call_args.args[0].startswith(f"O:{SID}D:P"))
+        self.assertEqual(self.hold.call_args.kwargs["acl_owner"],SID)
+        names.assert_called_once_with(target,1)
+
 
 @unittest.skipUnless(sys.platform == "win32","native NTFS required")
 class WindowsMarkerCreateNative(unittest.TestCase):
@@ -221,8 +245,6 @@ class WindowsMarkerCreateNative(unittest.TestCase):
         from tempfile import TemporaryDirectory
 
         import pywintypes
-        import win32file
-        import win32security
         from awqm import data_reset_quiescence as gate
         from awqm.data_reset import Mode, preview
         from awqm.data_reset_fence import RecoveryRequired, require_startup_clear
@@ -242,21 +264,21 @@ class WindowsMarkerCreateNative(unittest.TestCase):
              patch.object(gate,"_desktop_scm_state",return_value="stopped"):
             intent = gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
             hold = root / (".awqm-reset-originals-" + intent.id)
-            # Elevated runner tokens may default to Administrators as owner.
-            # Set the expected current SID at creation, like the real marker.
-            security = pywintypes.SECURITY_ATTRIBUTES()
-            security.bInheritHandle = False
-            security.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-                f"O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
-            win32file.CreateDirectory(str(hold),security)
             target = hold / "0001.original"
             with gate.read_windows_desktop_recovery_intent(plan,intent,authorized=lambda:True) as admitted:
                 volume = intent.root_identity[0]
                 self.assertIs(admitted(),True)
+                with self.assertRaises(ValueError):
+                    win.create_private_windows_reset_holding(root,intent.root_identity,owner,intent.id,
+                                                           authorized=lambda:False)
+                self.assertFalse(hold.exists())
+                holding_identity = win.create_private_windows_reset_holding(
+                    root,intent.root_identity,owner,intent.id,authorized=admitted)
+                with self.assertRaises(pywintypes.error):
+                    win.create_private_windows_reset_holding(
+                        root,intent.root_identity,owner,intent.id,authorized=admitted)
                 with win._hold_approved_reset_root(root,inserting_child=True) as (_, held):
                     self.assertEqual(held.identity,intent.root_identity)
-                    with win.hold_reset_stage_object(hold,owner,directory=True,volume=volume) as obj:
-                        holding_identity = obj.identity
                     with win._hold_reset_handle(source,directory=False,volume=volume,acl_owner=None) as obj:
                         source_identity = obj.identity
                     with win._hold_reset_move_endpoint(hold,expected_identity=holding_identity,
