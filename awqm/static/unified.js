@@ -1493,7 +1493,22 @@ window.AwqmUnified = (() => {
     const sites = new Map(), collapsed = loadOptions?.collapsedGroups;
     const integrated = desktop && loadOptions?.managementOverview && collapsed;
     const areaData = integrated && Array.isArray(data.management_area_groups) ? data.management_area_groups : [];
-    const areas = new Map(), mmArea = new Map(), wlcArea = new Map();
+    const areas = new Map(), mmArea = new Map(), wlcArea = new Map(), currentMmRoles = new Map();
+    const roleNow=Date.now()/1000, roleHistory=loadOptions?.mmRoleHistory;
+    function roleChanged(area, proofs) {
+      if(!roleHistory||topo.filter_active||area.state!=="confirmed")return false;
+      const pair=proofs.filter(p=>currentMmRoles.has(p.id)).map(p=>[p.id,p.role,p.observed_at])
+        .sort((a,b)=>a[0].localeCompare(b[0]));
+      if(pair.length!==2||pair[0][1]===pair[1][1])return false;
+      const previous=roleHistory.get(area.id);
+      const same=previous?.pair.every((p,i)=>p[0]===pair[i][0]);
+      const newer=same&&pair.every((p,i)=>p[2]>previous.pair[i][2]);
+      if(same&&!newer)return previous.changed&&pair.every((p,i)=>p[1]===previous.pair[i][1]);
+      const changed=Boolean(newer&&pair.every((p,i)=>p[1]!==previous.pair[i][1]));
+      if(roleHistory.size>=100&&!roleHistory.has(area.id))roleHistory.clear();
+      roleHistory.set(area.id,{pair,changed});
+      return changed;
+    }
     for (const area of areaData) {
       if (!area || typeof area.id !== "string" || areas.has(area.id) ||
           !Array.isArray(area.manager_ids) || !Array.isArray(area.wlc_ids)) continue;
@@ -1503,6 +1518,12 @@ window.AwqmUnified = (() => {
       for (const id of eligible) wlcArea.set(id,area.id);
       for (const id of area.manager_ids)
         if(index.rows.get(id)?.device_role==="mm" && !mmArea.has(id))mmArea.set(id,area.id);
+    }
+    if(data.available&&!data.paused)for(const {area} of areas.values()){
+      for(const p of area.manager_proofs||[]){
+        if(mmArea.get(p.id)===area.id&&p.current&&Number.isFinite(p.role_valid_until)&&roleNow<p.role_valid_until
+          &&(p.role==="conductor"||p.role==="standby"))currentMmRoles.set(p.id,p.role);
+      }
     }
     const wlcRows = new Map([...index.rows].filter(([,row]) => row.device_role !== "mm"));
     const wlcIndex = {rows:wlcRows,edges:index.edges.filter(edge => wlcRows.has(edge.from) && wlcRows.has(edge.to))};
@@ -1534,6 +1555,7 @@ window.AwqmUnified = (() => {
       }
       reflect();heading.append(toggle);
       const proofs=Array.isArray(item.area.manager_proofs)?item.area.manager_proofs.filter(p=>mmArea.get(p.id)===id):[];
+      if(roleChanged(item.area,proofs))heading.insertBefore(node("span","역할 전환","wlc-management-role-change"),toggle);
       if (proofs.length) {
         const evidence=node("details",null,"wlc-management-evidence"), summary=node("summary","show switches 소속 대조");
         const disclosure=JSON.stringify(["management-evidence",id]);
@@ -1820,11 +1842,12 @@ window.AwqmUnified = (() => {
       let role;
       if (isMm) {
         const mmStatus = row.mm_details?.["show switches"]?.self_status;
-        const currentRole = data.available && !data.paused && row.running && !row.stale
+        const linked=mmArea.has(row.id);
+        const currentRole = linked ? currentMmRoles.get(row.id) : data.available && !data.paused && row.running && !row.stale
           && Number.isFinite(mmStatus?.valid_until) && Date.now() / 1000 < mmStatus.valid_until
           ? mmStatus.role : null;
         role = (currentRole === "conductor" ? "Conductor" : currentRole === "standby" ? "Standby" : null)
-          || "MM";
+          || (linked ? "역할 미확인" : "MM");
       } else if (g.type === "ha") {
         role = row.display_group?.role || "Standalone";
       } else if (g.multipleLeaders && roleOf(row) === "Leader") {
@@ -1880,7 +1903,9 @@ window.AwqmUnified = (() => {
         if (resources.memory_expired || resources.memory_status === "stale") memoryText = "오래됨";
         else if (["held", "delayed", "scheduled"].includes(resources.memory_display)) memoryText = "메모리 갱신 대기";
       }
-      const second = node("span", "CPU " + cpuLabel + (staleCpu ? " · 오래됨" : "") + " · MEM " + memoryText,"wlc-values");
+      const mmUnavailable=isMm&&mmArea.has(row.id)&&(!data.available||data.paused||row.ssh_connection?.status!=="connected");
+      const second = node("span",mmUnavailable?"CPU — · MEM —":
+        "CPU " + cpuLabel + (staleCpu ? " · 오래됨" : "") + " · MEM " + memoryText,"wlc-values");
       const resourceHints = [];
       if (staleCpu && Number.isFinite(resources.cpu_observed_at))
         resourceHints.push("CPU 마지막 측정 "+time(resources.cpu_observed_at));
@@ -1889,7 +1914,7 @@ window.AwqmUnified = (() => {
         resourceHints.push(resources.memory_status === "disabled" ? "메모리: 수집 OFF" : "메모리: "+memoryHint);
       if (resources.memory_status !== "disabled" && resources.memory_observed_at != null)
         resourceHints.push("메모리 마지막 측정 "+time(resources.memory_observed_at));
-      if (resourceHints.length) second.title = resourceHints.join(" · ");
+      if (!mmUnavailable&&resourceHints.length) second.title = resourceHints.join(" · ");
       if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
       card.title = [host,role,state.text,second.textContent,...resourceHints,summaryText].filter(Boolean).join(" · ");
       const stopped = row.command_summary?.stopped || data.paused || row.ssh_connection?.status === "paused" || row.status === "중지됨";
@@ -3539,7 +3564,7 @@ window.AwqmUnified = (() => {
         : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
       summary.append(node("p",statusText,"notice"));
     }
-    const cards=controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor,managementOverview:v==="overview"});
+    const cards=controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor,managementOverview:v==="overview",mmRoleHistory:actions.mmRoleHistory});
     if(overview)cards.firstElementChild.after(wlcCoverage(data,actions));
     wlcs.append(cards);
     if(overview){

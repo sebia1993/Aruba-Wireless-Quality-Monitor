@@ -11,8 +11,13 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.mm_collection import Grant, SWITCHES, parse_status
-from tools.desktop_http_fixture import server
+from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_incident_rf_filters import sample_view
+
+
+class OverviewMonitor(Monitor):
+    def overview_metadata(self, ids):
+        return tuple({"id":slot,**self.state(slot)} for slot in ids)
 
 
 def roster(mm, peer, expected, included, *, standby):
@@ -24,11 +29,12 @@ def roster(mm, peer, expected, included, *, standby):
         [f"Total Switches: {len(lines)}"])
     receipt=ReceiveEvidence(SWITCHES,source="ssh",sequence=1,received_bytes=len(body),
                             prompt_status="matched",echo_status="matched")
-    membership={}
-    _,rows=parse_status(Grant(SWITCHES,180,addresses,3600,mm.host),CliReply(body,receipt),membership=membership)
+    membership,own={},{}
+    _,rows=parse_status(Grant(SWITCHES,180,addresses,3600,mm.host),CliReply(body,receipt),
+                        membership=membership,self_status=own)
     assert set(membership["members"])=={w.host for w in included}
     at=time()
-    return dict(membership,approved=addresses,observed_at=at,valid_until=at+180,
+    return dict(membership,self_status=own,approved=addresses,observed_at=at,valid_until=at+180,
                 states={r["member"]:r["state"] for r in rows if r["member"] in membership["members"]})
 
 
@@ -42,10 +48,111 @@ def publish_clusters(view, groups):
     }},current=[])
 
 
+def verify_transitions(page, area, lc, devices, mms, wlcs):
+    stops={}
+    a,b=mms
+    def observe(reverse):
+        for mm,peer in ((a,b),(b,a)):
+            cap=roster(mm,peer,wlcs,wlcs,standby=(mm==b)!=reverse)
+            stop=stops[mm.id]=Event()
+            assert devices.profiles.record_management_roster(mm,cap,stop)
+            stamp=cap["observed_at"]
+            devices.monitor.states[mm.id]=dict(profile=mm,running=True,status="조회 완료",collection_role="mm",
+                connection="SSH 인증 성공",cpu=22,sources=[dict(command="show cpuload",status="parsed",last_success_at=stamp)],
+                memory={"status":"parsed","data":{"percent":37},"observed_at":stamp},
+                mm_details={SWITCHES:{"observed_at":stamp,"self_status":{
+                    **cap["self_status"],"valid_until":cap["valid_until"]}}})
+    def refresh():
+        def is_overview(res):
+            return (res.status==200 and res.url.endswith("/api/desktop/analysis")
+                    and res.request.post_data_json.get("source","").startswith("/api/operations/overview?"))
+        with page.expect_response(is_overview,timeout=8000):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.set_viewport_size({"width":1366,"height":768})
+    cards=[area.locator(f'.is-mm-card[data-controller="{mm.id}"]') for mm in mms]
+    observe(False)
+    refresh()
+    expect(cards[0].locator(".wlc-role")).to_have_text("Conductor")
+    expect(cards[1].locator(".wlc-role")).to_have_text("Standby")
+    order=area.locator(".controller-card").evaluate_all("nodes=>nodes.map(n=>n.dataset.controller)")
+    fold=lc.first.locator(".wlc-group-toggle");fold.click();fold.focus()
+    observe(True)
+    refresh()
+    expect(cards[0].locator(".wlc-role")).to_have_text("Standby")
+    expect(cards[1].locator(".wlc-role")).to_have_text("Conductor")
+    expect(area.locator(".wlc-management-role-change")).to_have_text("역할 전환")
+    expect(fold).to_be_focused()
+    expect(fold).to_have_attribute("aria-expanded","false")
+    assert order==area.locator(".controller-card").evaluate_all("nodes=>nodes.map(n=>n.dataset.controller)")
+    observe(True);refresh()
+    expect(area.locator(".wlc-management-role-change")).to_have_count(0)
+    last=area.locator(".wlc-management-state").inner_text().split(" · ")[-1]
+    for mm in mms:
+        stops[mm.id].set()
+        devices.monitor.states[mm.id].update(running=False,stale=True,connection="연결 끊김")
+    refresh()
+    expect(area.locator(".wlc-management-state")).to_have_text("마지막 확인 · "+last)
+    for card in cards:
+        expect(card.locator(".wlc-role")).to_have_text("역할 미확인")
+        expect(card.locator(".wlc-values")).to_contain_text("CPU — · MEM —")
+    expect(area.locator(".controller-card")).to_have_count(10)
+    expect(area.locator('.controller-card[data-device-role="wlc"] .observation-state',has_text="Down")).to_have_count(0)
+    observe(True);refresh()
+    expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")
+    expect(cards[1].locator(".wlc-role")).to_have_text("Conductor")
+    fold.click()
+
+
+def verify_split(root,browser):
+    with server(root/"split") as (url,token,devices):
+        p=devices.profiles
+        p.configure_shared("fixture","fixture-only",False,[f"192.0.2.{n}" for n in range(1,11)])
+        a,b,*w=p.list()
+        groups=(w[:4],w[4:])
+        for mm,peer,part in ((a,b,groups[0]),(b,a,groups[1])):
+            p.set_device_role(mm,"mm")
+            assert p.record_management_roster(mm,roster(mm,peer,w,part,standby=mm==b),Event())
+        p.set_wlc_sites({row.id:"공통 합성 지점" for row in w},p.wlc_sites()["revision"])
+        view=sample_view(root/"split-fixture")
+        publish_clusters(view,groups)
+        with patch.object(devices.operations.diagnostics,"view",return_value=view):
+            page=browser.new_page(viewport={"width":1366,"height":768})
+            page.goto(url+"#settings="+token)
+            areas=page.locator(".wlc-management-area")
+            expect(areas).to_have_count(2)
+            expect(areas.locator(".wlc-site-heading h4",has_text="공통 합성 지점")).to_have_count(2)
+            for i in range(2):
+                expect(areas.nth(i).locator(".controller-card")).to_have_count(5)
+                expect(areas.nth(i).locator(".wlc-group[data-type=cluster]")).to_have_count(1)
+            toggle=areas.first.locator(".wlc-management-toggle")
+            toggle.click()
+            expect(page.locator(".controller-card:visible")).to_have_count(5)
+            toggle.click()
+            expect(page.locator(".controller-card:visible")).to_have_count(10)
+
+            # Reconciled management membership must not split a verified LC.
+            crossed=(w[1:5],[w[0],*w[5:]])
+            publish_clusters(view,crossed)
+            page.reload()
+            expect(areas).to_have_count(2)
+            expect(page.locator(".wlc-group[data-type=cluster]")).to_have_count(2)
+            expect(areas.locator(".wlc-group[data-type=cluster]")).to_have_count(0)
+            seen=[]
+            for g in range(len(crossed)):
+                existing=page.locator(".wlc-group[data-type=cluster]").nth(g)
+                expect(existing).to_contain_text("관리 영역 확인 필요")
+                ids=existing.locator(".controller-card").evaluate_all("cards=>cards.map(n=>n.dataset.controller)")
+                seen.append(tuple(sorted(ids)))
+            assert sorted(seen)==sorted(tuple(sorted(row.id for row in part)) for part in crossed)
+            expect(page.locator(".controller-card")).to_have_count(10)
+            assert not devices.monitor.requests
+            page.close()
+
+
 def run(output):
     with TemporaryDirectory() as home, sync_playwright() as pw:
         root=Path(home)
-        with server(root/"desktop") as (url,token,devices):
+        with server(root/"desktop",monitor_factory=OverviewMonitor) as (url,token,devices):
             p=devices.profiles
             p.configure_shared("fixture","fixture-only",False,[f"192.0.2.{n}" for n in range(1,11)])
             a,b,*w=p.list()
@@ -103,9 +210,14 @@ def run(output):
                 col=details.get_by_role("columnheader",name=b.id,exact=True).evaluate("n=>n.cellIndex")
                 expect(row.get_by_role("cell").nth(col-1)).to_contain_text("승인 범위의 완전한 목록에 없음")
                 expect(details.get_by_text("승인 범위의 완전한 목록에 없음",exact=False)).to_have_count(1)
+                assert p.record_management_roster(b,roster(b,a,w,w,standby=True),Event())
+                page.reload()
+                expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")
+                verify_transitions(page,area,lc,devices,(a,b),w)
                 assert not devices.monitor.requests and not errors, errors
                 page.close()
-    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, and exact conflict row.")
+                verify_split(root,browser)
+    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, split and crossed LC.")
 
 
 if __name__=="__main__":
