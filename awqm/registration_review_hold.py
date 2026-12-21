@@ -120,9 +120,11 @@ class ReviewSessionHold:
 
 
 class _HeldSession:
-    def __init__(self, session, signal):
+    def __init__(self, session, signal, host, pin, role):
         self._session = session
         self.signal = signal
+        self.binding = (host, pin, role)
+        self.taken = False
 
     def __getattr__(self, name):
         return getattr(self._session, name)
@@ -158,7 +160,7 @@ class DeferredReviewSessionHold(ReviewSessionHold):
     def retain_live(self, host, pin, role, session, signal):
         if not signal.park(self._reservation_stop):
             return False
-        return self.retain(host, pin, role, _HeldSession(session, signal))
+        return self.retain(host, pin, role, _HeldSession(session, signal, host, pin, role))
 
     def probe_finished(self):
         self._finish(probe=True)
@@ -185,4 +187,7 @@ class DeferredReviewSessionHold(ReviewSessionHold):
             sessions = super().take(owner, committed)
             if sessions is not None:
                 self._claimed = True
+                for session in sessions.values():
+                    if isinstance(session, _HeldSession):
+                        session.taken = True
             return sessions

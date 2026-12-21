@@ -265,10 +265,11 @@ class _AttemptStop:
         with self._lock:
             return self._phase == "parked"
 
-    def adopt(self, collector_stop):
+    def adopt(self, collector_stop, *, reservation_stop=None):
         """Internal only: called after durable, same-owner receipt admission."""
         with self._lock:
-            if self._phase != "parked" or self.is_set() or collector_stop.is_set():
+            if (self._phase != "parked" or self.is_set() or collector_stop.is_set()
+                    or (reservation_stop is not None and reservation_stop is not self._stop)):
                 return False
             self._phase = "adopted"
             self._stop = collector_stop
