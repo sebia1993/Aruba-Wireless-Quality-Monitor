@@ -436,6 +436,27 @@ def _reset_stage_names(path, limit):
         return tuple(sorted(item.name for item in islice(entries, limit)))
 
 
+def _read_reset_content_receipt(obj, *, volume):
+    """Read from a freshly opened, still-held file handle, starting at byte 0."""
+    import win32file as files
+
+    if (type(obj) is not ResetStageObject or obj.identity[0] != volume
+            or type(obj.size) is not int or not 0 <= obj.size < 2**63):
+        raise ValueError("unverified reset file receipt")
+    remaining = obj.size
+    digest = sha256()
+    while remaining:
+        count = min(remaining, 1024 * 1024)
+        status, data = files.ReadFile(obj.handle,count)
+        if status != 0 or type(data) is not bytes or len(data) != count:
+            raise ValueError("incomplete read from held reset file")
+        digest.update(data)
+        remaining -= count
+    if _reset_handle_metadata(obj.handle,directory=False,volume=volume) != obj:
+        raise ValueError("held reset file metadata changed")
+    return (obj.identity,obj.size,obj.modified,digest.hexdigest())
+
+
 @contextmanager
 def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
     """Read only the numbered, expected bytes from held private NTFS files.
@@ -445,8 +466,6 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
     open only within this context. This does not move files, persist receipts,
     authorize destructive actions, or certify native durability.
     """
-    import win32file as files
-
     if type(manifest) is not tuple or not 1 <= len(manifest) <= 20:
         raise ValueError("unverified reset staging manifest")
     for entry in manifest:
@@ -471,17 +490,8 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
             if obj.identity in seen or obj.size != size:
                 raise ValueError("unexpected reset staging file identity or size")
             seen.add(obj.identity)
-            remaining = size
-            digest = sha256()
-            while remaining:
-                count = min(remaining, 1024 * 1024)
-                status, data = files.ReadFile(obj.handle, count)
-                if status != 0 or type(data) is not bytes or len(data) != count:
-                    raise ValueError("incomplete read from held reset stage file")
-                digest.update(data)
-                remaining -= count
-            fresh = _reset_handle_metadata(obj.handle, directory=False, volume=volume)
-            if fresh != obj or digest.hexdigest() != expected_digest:
+            receipt = _read_reset_content_receipt(obj,volume=volume)
+            if receipt[-1] != expected_digest:
                 raise ValueError("held reset stage content does not match the manifest")
             verified.append(obj)
         if _reset_stage_names(path, limit) != expected_names:

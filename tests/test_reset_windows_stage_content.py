@@ -85,6 +85,15 @@ class WindowsStageContent(unittest.TestCase):
                 self.fail("changed stage accepted")
             self.assertEqual(self.live, [])
 
+    def test_content_receipt_identifies_file_not_only_matching_bytes(self):
+        receipt = win._read_reset_content_receipt(self.leaf,volume=7)
+        self.assertEqual(receipt,((7,3),len(self.data),4,self.manifest[0][1]))
+        different = win.ResetStageObject(object(),(7,5),len(self.data),4)
+        self.metadata.return_value = different
+        self.assertNotEqual(win._read_reset_content_receipt(different,volume=7),receipt)
+        with self.assertRaises(ValueError):
+            win._read_reset_content_receipt(different,volume=6)
+
     def test_large_files_are_streamed_in_bounded_chunks(self):
         first = b"a" * (1024 * 1024)
         second = b"last"
