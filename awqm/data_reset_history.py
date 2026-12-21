@@ -155,36 +155,75 @@ _HANG_DELETE_ORDER = (
 )
 
 
-def clear_core_hang_history(db):
-    """Segregate operator actions from the normal incident and notification readers.
+_CORE_RF_COLUMNS = {
+    "rf_incidents": ("incident_id radio_id context ap_name controller band first_at last_at "
+                     "persistent_at ended_at state evidence_rev evidence"),
+    "rf_incident_events": "incident_id revision at state evidence",
+    "rf_incident_reviews": "request_id incident_id evidence_rev username at verdict reason candidate",
+    "rf_common_incident_children": "child_id parent_id evidence_rev",
+    "rf_common_incidents": "parent_id radio_at window_start window_end evidence",
+}
+_RF_CHILD_TABLES = {"rf_incidents", "rf_incident_events", "rf_incident_reviews"}
+_RF_PARENT_TABLES = {"rf_common_incidents", "rf_common_incident_children"}
 
-    Requires a quiesced core connection in the caller's transaction. Captured
-    observations, alert cooldowns and automatic classification are not copied.
-    """
+
+def clear_core_hang_history(db):
+    """Segregate manual Hang actions; never copy automatic evidence or notifications."""
+    links = {
+        name: {("hang_incidents", "incident_id", None, "NO ACTION", "NO ACTION")}
+        for name in ("hang_events", "hang_operator_actions")
+    }
+    _clear_incident_partition(
+        db, prefixes=("hang_",), columns_by_table=_CORE_HANG_COLUMNS,
+        cohorts=(set(_HANG_DELETE_ORDER[1:]),), expected_links=links,
+        action_table="hang_operator_actions", delete_order=_HANG_DELETE_ORDER,
+        archive_sql="""INSERT INTO main.reset_retained_actions
+                    SELECT 'hang',a.request_id,i.owner_wlc_ip,i.ap_key,a.action_type,a.actor,a.note,a.created_utc,
+                           json_object('incident_id',a.incident_id,'symptom_type',a.symptom_type,'bssid',a.bssid,
+                             'last_ok_step',a.last_ok_step,'first_fail_step',a.first_fail_step,
+                             'neighbor_check',a.neighbor_check,'action_utc',a.action_utc,
+                             'retest_result',a.retest_result,'original_ap',a.original_ap)
+                    FROM main.hang_operator_actions a JOIN main.hang_incidents i
+                    ON i.incident_id=a.incident_id""")
+
+
+def clear_core_rf_history(db):
+    """Keep authored RF reviews but not the automatic incident or correlation."""
+    _clear_incident_partition(
+        db, prefixes=("rf_incident", "rf_common_incident"), columns_by_table=_CORE_RF_COLUMNS,
+        cohorts=(_RF_CHILD_TABLES, _RF_PARENT_TABLES), expected_links={},
+        action_table="rf_incident_reviews",
+        delete_order=("rf_incident_reviews", "rf_common_incident_children", "rf_common_incidents",
+                      "rf_incident_events", "rf_incidents"),
+        archive_sql="""INSERT INTO main.reset_retained_actions
+            SELECT 'rf',r.request_id,i.controller,i.radio_id,r.verdict,r.username,r.reason,r.at,
+                   json_object('incident_id',r.incident_id,'evidence_rev',r.evidence_rev,'candidate',r.candidate)
+            FROM main.rf_incident_reviews r JOIN main.rf_incidents i ON i.incident_id=r.incident_id""")
+
+
+def _clear_incident_partition(db, *, prefixes, columns_by_table, cohorts, expected_links,
+                              action_table, delete_order, archive_sql):
+    """Called only with fixed schema declarations in an outer quiesced transaction."""
     if not db.in_transaction or db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
-        raise ScopeUnsafe("a core Hang transaction is required")
+        raise ScopeUnsafe("a incident transaction is required")
     try:
         if db.execute("PRAGMA main.user_version").fetchone()[0] != 1:
-            raise ScopeUnsafe("unsupported core Hang history schema version")
+            raise ScopeUnsafe("unsupported incident history schema version")
         tables = {row[0] for row in db.execute(
             "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
         )}
-        targets = {t for t in tables if t.casefold().startswith("hang_")}
+        targets = {t for t in tables if t.casefold().startswith(prefixes)}
         if not targets:
             return
-        if (not targets.issubset(_CORE_HANG_COLUMNS)
-                or not set(_HANG_DELETE_ORDER[1:]).issubset(targets)):
-            raise ScopeUnsafe("unknown core Hang history store")
+        if (action_table not in targets or not targets.issubset(columns_by_table)
+                or not all(cohort.issubset(targets) for cohort in cohorts if cohort.intersection(targets))):
+            raise ScopeUnsafe("unknown incident history store")
         archive = "reset_retained_actions"
         guarded = targets | {archive}
         triggers = db.execute("""SELECT tbl_name FROM main.sqlite_schema WHERE type='trigger'
                         UNION ALL SELECT tbl_name FROM temp.sqlite_schema WHERE type='trigger'""")
         if guarded.intersection(row[0].casefold() for row in triggers):
-            raise ScopeUnsafe("unexpected trigger on a Hang history table")
-        expected_links = {
-            "hang_events": {("hang_incidents", "incident_id", None, "NO ACTION", "NO ACTION")},
-            "hang_operator_actions": {("hang_incidents", "incident_id", None, "NO ACTION", "NO ACTION")},
-        }
+            raise ScopeUnsafe("unexpected trigger on a incident history table")
         for table in tables:
             links = {tuple(row) for row in db.execute(
                 'SELECT "table", "from", "to", on_update, on_delete '
@@ -192,21 +231,21 @@ def clear_core_hang_history(db):
             )}
             if table in guarded:
                 if links != expected_links.get(table, set()):
-                    raise ScopeUnsafe("unexpected Hang history references")
+                    raise ScopeUnsafe("unexpected incident history references")
             elif guarded.intersection(link[0].casefold() for link in links):
-                raise ScopeUnsafe("unreviewed table depends on Hang history")
+                raise ScopeUnsafe("unreviewed table depends on incident history")
         for table in guarded.intersection(tables):
             columns = tuple((row[0], row[1]) for row in db.execute(
                 "SELECT name,hidden FROM pragma_table_xinfo(?, 'main')", (table,)
             ))
-            expected = _RETAINED_ACTION_COLUMNS if table == archive else _CORE_HANG_COLUMNS[table]
+            expected = _RETAINED_ACTION_COLUMNS if table == archive else columns_by_table[table]
             if columns != tuple((name, 0) for name in expected.split()):
-                raise ScopeUnsafe("unknown Hang history columns")
+                raise ScopeUnsafe("unknown incident history columns")
         if db.execute("PRAGMA main.foreign_key_check").fetchone() is not None:
             raise ScopeUnsafe("core history reference check failed")
 
         # Isolate this stage even if a later database error surprises preflight.
-        db.execute("SAVEPOINT reset_hang_partition")
+        db.execute("SAVEPOINT reset_incident_partition")
         try:
             db.execute("""CREATE TABLE IF NOT EXISTS main.reset_retained_actions(
                 kind TEXT NOT NULL, request_id TEXT NOT NULL, scope TEXT NOT NULL,
@@ -214,7 +253,7 @@ def clear_core_hang_history(db):
                 note TEXT, created REAL NOT NULL, details TEXT NOT NULL,
                 PRIMARY KEY(kind, request_id))""")
             before = db.execute("SELECT COUNT(*) FROM main.reset_retained_actions").fetchone()[0]
-            authored = db.execute("SELECT COUNT(*) FROM main.hang_operator_actions").fetchone()[0]
+            authored = db.execute("SELECT COUNT(*) FROM main." + action_table).fetchone()[0]
 
             def authorizer(op, name, column, schema, trigger):
                 if not trigger:
@@ -230,15 +269,8 @@ def clear_core_hang_history(db):
 
             db.set_authorizer(authorizer)
             try:
-                db.execute("""INSERT INTO main.reset_retained_actions
-                    SELECT 'hang',a.request_id,i.owner_wlc_ip,i.ap_key,a.action_type,a.actor,a.note,a.created_utc,
-                           json_object('incident_id',a.incident_id,'symptom_type',a.symptom_type,'bssid',a.bssid,
-                             'last_ok_step',a.last_ok_step,'first_fail_step',a.first_fail_step,
-                             'neighbor_check',a.neighbor_check,'action_utc',a.action_utc,
-                             'retest_result',a.retest_result,'original_ap',a.original_ap)
-                    FROM main.hang_operator_actions a JOIN main.hang_incidents i
-                    ON i.incident_id=a.incident_id""")
-                for table in _HANG_DELETE_ORDER:
+                db.execute(archive_sql)
+                for table in delete_order:
                     if table in targets:
                         db.execute("DELETE FROM main." + table)
             finally:
@@ -247,14 +279,14 @@ def clear_core_hang_history(db):
             if (after != before + authored or db.execute("PRAGMA main.foreign_key_check").fetchone() is not None
                     or any(db.execute("SELECT 1 FROM main." + table + " LIMIT 1").fetchone()
                            for table in targets)):
-                raise ScopeUnsafe("Hang history preservation check failed")
+                raise ScopeUnsafe("incident history preservation check failed")
         except (ScopeUnsafe, sqlite3.Error):
-            db.execute("ROLLBACK TO reset_hang_partition")
+            db.execute("ROLLBACK TO reset_incident_partition")
             raise
         finally:
-            db.execute("RELEASE reset_hang_partition")
+            db.execute("RELEASE reset_incident_partition")
     except sqlite3.Error as exc:
-        raise ScopeUnsafe("core Hang history cleanup was not safe") from exc
+        raise ScopeUnsafe("incident history cleanup was not safe") from exc
 
 
 def action_is_retained(db, kind, request_id):
