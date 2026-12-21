@@ -103,6 +103,28 @@ class NativeTrayCommands(unittest.TestCase):
                          [{"hang_incident":"b"*32}]*2)
 
 
+    def test_linked_down_evidence_is_newer_only_and_does_not_guess_between_links(self):
+        from collections import deque
+        from unittest.mock import Mock, patch
+
+        panel=desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.latest_hang=(1800000000,"a"*32)
+        panel.hang_log_keys=deque(maxlen=200)
+        panel.record=Mock()
+        panel._sync_hang_actions=Mock()
+        event=dict(kind="ap_stability",incident_id="c"*32,at=1800000005,
+                   expires_at=1800000070,hang_refs=(("b"*32,1800000001),),
+                   status="PRIVATE")
+        with patch.object(desktop_panels.time,"time",return_value=1800000010):
+            panel.record_linked_connection_notice(dict(event,hang_refs=event["hang_refs"]+(("a"*32,1800000002),)))
+            panel.record_linked_connection_notice(dict(event,expires_at=1800000009))
+            panel.record.assert_not_called()
+            panel.record_linked_connection_notice(event)
+            panel.record_linked_connection_notice(event)
+        self.assertEqual(panel.latest_hang,(1800000005,"b"*32))
+        panel.record.assert_called_once_with("AP 연결 장애 확인 · 연결된 Hang 근거",1800000005)
+
+
     @unittest.skipUnless(sys.platform == "win32", "native Win32 controls")
     def test_real_list_route_reopens_one_window_for_matching_device(self):
         from dataclasses import replace

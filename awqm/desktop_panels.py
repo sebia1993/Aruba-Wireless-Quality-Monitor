@@ -487,6 +487,22 @@ class DesktopPanels:
             self.latest_hang=key
             self._sync_hang_actions()
 
+    def record_linked_connection_notice(self,event):
+        from .ap_stability_alerts import linked_hang_route
+
+        ident=linked_hang_route(event,int(time.time()))
+        if ident is None:
+            return
+        observed=event["at"]
+        key=("down",observed,event["incident_id"])
+        if key in self.hang_log_keys:
+            return
+        self.hang_log_keys.append(key)
+        self.record("AP 연결 장애 확인 · 연결된 Hang 근거",observed)
+        if self.latest_hang is None or observed >= self.latest_hang[0]:
+            self.latest_hang=(observed,ident)
+            self._sync_hang_actions()
+
     def recovery(self, events):
         for event in events:
             seq, code = event.get("seq"), event.get("code")

@@ -21,6 +21,22 @@ class ConnectionTrayNotice:
     text: str
 
 
+def linked_hang_route(event, now):
+    """Return an unambiguous local Hang evidence link for a typed Down episode."""
+    if not isinstance(event,dict) or event.get("kind")!="ap_stability":
+        return None
+    incident, observed, expiry, refs = (event.get(k) for k in ("incident_id","at","expires_at","hang_refs"))
+    if (not isinstance(incident,str) or not re.fullmatch(r"[a-f0-9]{32}",incident)
+            or type(now) is not int or type(observed) is not int or type(expiry) is not int
+            or not 0 <= now-observed <= 1800 or not now <= expiry <= now+60
+            or type(refs) is not tuple or len(refs)!=1
+            or type(refs[0]) is not tuple or len(refs[0])!=2):
+        return None
+    ident, when=refs[0]
+    return (ident if isinstance(ident,str) and re.fullmatch(r"[a-f0-9]{32}",ident)
+            and type(when) is int and 0 <= when <= observed else None)
+
+
 def _connection_notice(stability, item, now):
     if (item.get("kind") != "alert" or item.get("event_type") != "STATE_DOWN"
             or item.get("common") or item["level"] < 3):

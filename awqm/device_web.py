@@ -187,6 +187,7 @@ class DeviceWeb:
         self.alert_history = deque(maxlen=50)
         self._stability_notices = deque(maxlen=32)
         self._shown_hang_notices = deque(maxlen=64)
+        self._linked_connection_evidence = deque(maxlen=32)
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics.stability_publish = self._accept_stability_notice
             diagnostics.stability_connection_publish = self._accept_connection_tray_notice
@@ -293,13 +294,15 @@ class DeviceWeb:
                     or not self.alerts_enabled or not notice.down_at <= now <= notice.expires_at):
                 return False
             candidate = {"kind":"ap_stability", "id":"AP","status":notice.text,
-                         "incident_id":notice.incident_id,"at":notice.down_at,"expires_at":notice.expires_at}
+                         "incident_id":notice.incident_id,"at":notice.down_at,"expires_at":notice.expires_at,
+                         "hang_refs":notice.hang_refs}
             # An accepted native Hang balloon already warned about this
             # exact observation. Mark the later Down notice consumed without
             # evicting another AP, or changing durable incident/recovery data.
             if any(ref in notice.hang_refs and 0 <= now - shown_at <= 1800
                    for ref, shown_at in self._shown_hang_notices):
-                self.alert_history.appendleft(candidate)
+                self.alert_history.appendleft({k:candidate[k] for k in ("kind","id","status","at")})
+                self._linked_connection_evidence.append(candidate)
                 return True
             kept, inserted = [], False
             for event in self._stability_notices:
@@ -319,6 +322,16 @@ class DeviceWeb:
             return True
         finally:
             self.lock.release()
+
+    def poll_linked_connection_evidence(self):
+        """Read consumed Down evidence once without issuing another popup."""
+        with self.lock:
+            now=int(time.time())
+            events=tuple(event for event in self._linked_connection_evidence
+                         if self.alerts_enabled and not (self.closed or self.handoff_pending or self._paused_targets)
+                         and now<=event["expires_at"])
+            self._linked_connection_evidence.clear()
+            return events
 
     def note_hang_tray_accepted(self, event):
         """Remember only exact, non-expired Windows shell acceptances in this process."""
@@ -465,7 +478,8 @@ class DeviceWeb:
             # Do not replay queued Hang notices if collection resumes before
             # the tray timer runs. Legacy AP stability notices are unchanged.
             pending = [event for event in self._stability_notices
-                       if event["kind"] != "hang_suspect"]
+                       if event["kind"] != "hang_suspect" and "expires_at" not in event]
+            self._linked_connection_evidence.clear()
             self._stability_notices.clear()
             self._stability_notices.extend(pending)
             self._cancel_batch()
@@ -1440,6 +1454,7 @@ class DeviceWeb:
                     self.alerts_enabled = data["enabled"]
                     if not self.alerts_enabled:
                         self._stability_notices.clear()
+                        self._linked_connection_evidence.clear()
                     self.alert_conditions.clear()
                 return self._saved_settings_result("desktop_alerts_changed",changed)
             id = data.get("id")

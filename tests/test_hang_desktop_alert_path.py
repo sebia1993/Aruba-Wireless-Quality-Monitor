@@ -348,6 +348,23 @@ class DesktopHangAlertPath(TestCase):
             result = [*device.poll_alerts(), *device.poll_alerts(), *device.poll_alerts()]
         self.assertEqual([event["kind"] for event in result], ["ap_stability","hang_suspect"])
         self.assertEqual([event["incident_id"] for event in result], ["c"*32,"b"*32])
+        self.assertEqual(result[0]["hang_refs"], (("a"*32,now-10),))
+
+    def test_confirmed_down_popup_opens_only_its_unambiguous_local_evidence(self):
+        now=1800000000
+        event=dict(kind="ap_stability",id="AP",status="Down",incident_id="d"*32,
+                   at=now-5,expires_at=now+60,hang_refs=(("a"*32,now-6),))
+        window=object.__new__(DesktopWindow)
+        window.tray_icon=Mock(registered=True)
+        window.tray_icon.show_alert.return_value=True
+        window.open=Mock()
+        with patch("awqm.desktop_app.time.time",return_value=now):
+            window.show_alert(event)
+            window._open_balloon_deep_link()
+            window.show_alert(dict(event,hang_refs=event["hang_refs"]+(("b"*32,now-7),)))
+            window._open_balloon_deep_link()
+        self.assertEqual([c.kwargs for c in window.open.call_args_list],[{"hang_incident":"a"*32},{}])
+
 
     def test_t13_same_hang_id_at_different_observation_does_not_hide_new_popup(self):
         from awqm.ap_stability_alerts import ConnectionTrayNotice
@@ -389,6 +406,10 @@ class DesktopHangAlertPath(TestCase):
             self.assertTrue(device._accept_connection_tray_notice(
                 ConnectionTrayNotice("c"*32,t+30,later+20,(("a"*32,t-15),),"later linked down")))
             self.assertEqual(device.poll_alerts(),[])
+            [evidence] = device.poll_linked_connection_evidence()
+            self.assertEqual((evidence["incident_id"],evidence["hang_refs"]),("c"*32,(("a"*32,t-15),)))
+            self.assertEqual(device.poll_linked_connection_evidence(),())
+            self.assertNotIn("hang_refs",device.alert_history[0])
             self.assertTrue(device._accept_connection_tray_notice(
                 ConnectionTrayNotice("d"*32,t+31,later+20,(("b"*32,t-12),),"native failure fallback")))
             [fallback] = device.poll_alerts()

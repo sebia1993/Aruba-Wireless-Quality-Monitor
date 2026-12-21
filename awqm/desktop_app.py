@@ -1043,7 +1043,9 @@ class DesktopWindow:
         else:
             title, text = "AWQM 수집 알림", event["id"] + " · " + event["status"] + " (수집 상태)"
         if self.tray_icon.show_alert(title, text, timeout_ms=10000, info_flags=2) is True:
-            self._last_balloon_fragment = None
+            from .ap_stability_alerts import linked_hang_route
+            evidence=linked_hang_route(event,int(time.time()))
+            self._last_balloon_fragment = "hang_incident="+evidence if evidence else None
 
     def _open_balloon_deep_link(self):
         """Open read-only dashboard deep-link when the user clicks a Hang balloon (0 CLI/reboot)."""
@@ -1099,7 +1101,12 @@ class DesktopWindow:
             for event in self.dashboard.devices.poll_alerts():
                 if self.panels:
                     self.panels.record_hang_notice(event)
+                    self.panels.record_linked_connection_notice(event)
                 self.show_alert(event)
+            linked = getattr(self.dashboard.devices,"poll_linked_connection_evidence",None)
+            if self.panels and callable(linked):
+                for event in linked():
+                    self.panels.record_linked_connection_notice(event)
             recovery = getattr(getattr(self.dashboard.devices, "monitor", None), "recovery_log", None)
             if self.panels and callable(recovery):
                 self.panels.recovery(recovery(after=self.panels.recovery_seq))
