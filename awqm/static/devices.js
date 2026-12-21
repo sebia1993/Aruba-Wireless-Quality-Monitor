@@ -722,7 +722,9 @@ if($("wlc-exception-panel")){
   $("wlc-exception-revert").onclick=async()=>{
     const slot=active();if(!slot?.account_exception)return;
     busy=true;renderControls();
-    try{await api({action:"revert_wlc_exception",id:slot.id});status("이 WLC만 공통 계정으로 복귀했습니다.");}
+    const data={action:"revert_wlc_exception",id:slot.id};
+    if(unifiedShell){data.host=slot.profile.host;data.revision=snapshot.observation_scope_revision;}
+    try{await api(data);status("이 WLC만 공통 계정으로 복귀했습니다.");}
     catch{status("공통 계정 복귀를 완료하지 못했습니다.");}
     finally{busy=false;await refresh();}
   };

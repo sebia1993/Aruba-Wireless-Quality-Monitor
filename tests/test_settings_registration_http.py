@@ -171,6 +171,17 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertEqual(self.profiles.device_role(rejected),"mm")
         self.assertEqual(self.profiles.device_batch_reviews(),{untouched.id:{"state":"not_attempted"}})
         self.assertTrue(self.monitor._login_blocked)
+        self.profiles.set_collection_paused(untouched,True)
+        revert={"action":"revert_wlc_exception","id":rejected.id,"host":rejected.host,
+                "revision":self.web.observation_scope_revision}
+        self.assertNotEqual(self.post(dict(revert,host=untouched.host))[0],200)
+        self.assertIsNotNone(self.profiles.account_override(rejected))
+        self.assertEqual(self.post(revert)[0],200)
+        self.assertNotEqual(self.post(revert)[0],200)
+        self.assertIsNone(self.profiles.account_override(rejected))
+        self.assertEqual(self.profiles.paused_hosts(),{untouched.host})
+        self.assertTrue(self.monitor._login_blocked)
+
 
 
     def test_without_held_transport_start_registers_only_and_never_reauthenticates(self):

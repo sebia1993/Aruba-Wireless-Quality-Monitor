@@ -1964,10 +1964,14 @@ class DeviceWeb:
                     if profile.host in self._paused_hosts():
                         raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
                     return self._verify_exception(data,profile)
-                if action=="revert_wlc_exception" and set(data)=={"action","id"}:
+                if action=="revert_wlc_exception" and set(data) in ({"action","id"},{"action","id"}|binding):
+                    if binding<=set(data) and (data["host"]!=profile.host or type(data["revision"]) is not int
+                            or data["revision"]!=self.observation_scope_revision):
+                        raise ValueError("현재 등록 목록에서 공통 계정으로 복귀할 장비를 다시 선택하세요.")
                     if self._exception_probe or self.batch:
                         raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
                     self.profiles.revert_exception(profile)
+                    self.observation_scope_revision+=1
                     self._exception_status.pop(id,None)
                     self.monitor.stop(id)
                     self.monitored.discard(id)
