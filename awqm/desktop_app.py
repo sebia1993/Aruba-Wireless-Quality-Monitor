@@ -1028,7 +1028,11 @@ class DesktopWindow:
             from .hang_investigation import build_hang_balloon_payload
             payload = build_hang_balloon_payload(event)
             self._last_balloon_fragment = payload["deep_link_fragment"]
-            self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
+            accepted = self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
+            if accepted is True:
+                callback = getattr(getattr(self.dashboard, "devices", None),"note_hang_tray_accepted",None)
+                if callable(callback):
+                    callback(event)
             return
         self._last_balloon_fragment = None
         if event.get("kind") == "ap_stability":

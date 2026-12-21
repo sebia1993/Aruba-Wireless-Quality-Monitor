@@ -666,6 +666,7 @@ class LocalDiagnostics:
                 with ExitStack() as setup:
                     runtime = self._build_runtime(cfg, setup, _desktop_proof)
                     runtime.engine.stability_runtime.publish = getattr(self, "stability_publish", None)
+                    runtime.engine.stability_runtime.publish_connection = getattr(self, "stability_connection_publish", None)
                     if runtime.engine.hang_detector is not None:
                         runtime.engine.hang_detector.alert_publish = getattr(self, "hang_publish", None)
                     for worker in runtime.engine.workers.values():

@@ -603,6 +603,7 @@ class PassiveMonitor:
                 continue
             delivered = self.alert_publish(dict(kind="hang_suspect", incident_id=incident,
                                                 stage="AP 이상 의심", expires_at=now + 60,
+                                                observed_at=row["observed_utc"],
                                                 evidence_summary="저장된 관측 근거를 확인하세요."))
             if not delivered:
                 try:

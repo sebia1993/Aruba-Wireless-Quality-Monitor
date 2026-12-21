@@ -437,6 +437,7 @@ class StabilityRuntime:
         self.inventory_signature = None
         self.conflicts = set()
         self.publish = None
+        self.publish_connection = None
         self.inventory_rechecks = Counter()
         self.desktop_inventory_requests = {}
         self.desktop_inventory_last = {}
@@ -793,6 +794,7 @@ class StabilityRuntime:
         if now >= self.next_dispatch:
             from .ap_stability_actions import dispatch
 
-            dispatch(ledger, now, publish=self.publish, port_lookup=self.port_lookup)
+            dispatch(ledger, now, publish=self.publish, port_lookup=self.port_lookup,
+                     publish_connection=self.publish_connection)
             self.next_dispatch = now + 10
         ledger.problem = ""

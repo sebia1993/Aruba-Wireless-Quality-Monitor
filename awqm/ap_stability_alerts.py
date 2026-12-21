@@ -1,12 +1,55 @@
 """Durable, coalesced AP availability alerts. Tray readers never call this module."""
 
 from collections import defaultdict
+from dataclasses import dataclass
+import re
 from datetime import datetime, timedelta, timezone
 
 from .ap_stability_store import digest
 
 _KST = timezone(timedelta(hours=9))
 _LABELS = ("관찰", "주의", "우선 점검", "DOWN 경고", "DOWN 긴급")
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionTrayNotice:
+    """Local, exact one-AP episode routing. No address or AP identity escapes here."""
+    incident_id: str
+    down_at: int
+    expires_at: int
+    hang_refs: tuple
+    text: str
+
+
+def _connection_notice(stability, item, now):
+    if (item.get("kind") != "alert" or item.get("event_type") != "STATE_DOWN"
+            or item.get("common") or item["level"] < 3):
+        return None
+    with stability.read() as tx:
+        row = tx.get("watermarks", item["uid"], {})
+        if (_subject(row) != item["incident"] or row.get("state") != "DOWN"
+                or row.get("trusted") is not True or row.get("service") != "service"
+                or row.get("scope") != item.get("scope") or row.get("controller") != item.get("controller")
+                or row.get("common") or row.get("exclusion") or not row.get("connection_episode")):
+            return None
+        start, deadline = row.get("first_down"), row.get("deadline")
+        if (type(start) is not int or type(deadline) is not int or not start <= row["at"] <= now <= deadline
+                or not re.fullmatch(r"[a-f0-9]{32}", item["incident"])):
+            return None
+        refs = set()
+        for event in tx.rows("events",uid=item["uid"],incident=item["incident"],
+                             kind="HANG_EVIDENCE_LINK",since=start,until=start,limit=8):
+            hang_id, observed = event.get("hang_incident"), event.get("hang_observed_at")
+            if (event.get("connection_episode") == row["connection_episode"]
+                    and event.get("controller") == row["controller"] and event.get("scope") == row["scope"]
+                    and event.get("segment") == row.get("segment")
+                    and isinstance(hang_id,str) and re.fullmatch(r"[a-f0-9]{32}",hang_id)
+                    and type(observed) is int and 0 <= observed <= start):
+                refs.add((hang_id, observed))
+        if not refs:
+            return None
+        return ConnectionTrayNotice(item["incident"], start, min(deadline,now+60),
+                                    tuple(sorted(refs)), item["text"])
 
 
 def muted(settings):
@@ -243,7 +286,7 @@ def _reserve(stability, now):
     return batches.values()
 
 
-def deliver(stability, now, publish):
+def deliver(stability, now, publish, *, publish_connection=None):
     """A crash after reservation never redelivers an uncertain popup."""
     with stability.read() as tx:
         if not tx.rows("notifications", state="pending", until=now, limit=1):
@@ -253,7 +296,9 @@ def deliver(stability, now, publish):
         if len(batch) > 1:
             text += f" 외 {len(batch) - 1}건"
         try:
-            accepted = publish(text) is True
+            connection = (_connection_notice(stability,batch[0],now)
+                          if publish_connection is not None and len(batch) == 1 else None)
+            accepted = (publish_connection(connection) if connection is not None else publish(text)) is True
         except Exception:
             accepted = False
         with stability.write() as tx:
