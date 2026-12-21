@@ -101,6 +101,13 @@ def _store_default_account(db, username, *, replace=False):
         ON CONFLICT(id) DO UPDATE SET username=excluded.username WHERE ?""", (username, replace))
 
 
+def _registration_roster(db):
+    rows = tuple(db.execute("SELECT id,host,revision FROM profiles ORDER BY id")) if db is not None else ()
+    # Account credentials and mutable observation summaries are deliberately absent.
+    payload = [(slot, host, bytes(revision).hex()) for slot, host, revision in rows]
+    return rows, sha256(json.dumps(payload, separators=(",",":")).encode()).hexdigest()
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class RegistrationInput:
     """Private immutable view of the input reviewed against one account revision."""
@@ -110,6 +117,7 @@ class RegistrationInput:
     password: str
     remember: bool
     account_revision: bytes | None
+    roster_revision: str = ""
 
 
 class Profiles:
@@ -907,13 +915,14 @@ class Profiles:
         """Read the current common account and exact new targets, without creating data."""
         with self._lock:
             path = self.root / "devices.sqlite3"
-            registered, account, saved = set(), None, ""
+            rows, roster_revision = _registration_roster(None)
+            account, saved = None, ""
             if path.exists():
                 try:
                     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
                                                  uri=True, timeout=1)) as db:
                         db.execute("BEGIN")
-                        registered = {row[0] for row in db.execute("SELECT host FROM profiles")}
+                        rows, roster_revision = _registration_roster(db)
                         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_account'").fetchone():
                             account = db.execute("SELECT username, revision, credential IS NOT NULL "
                                                  "FROM shared_account WHERE id=1").fetchone()
@@ -921,6 +930,7 @@ class Profiles:
                                 _, saved, _ = self._read_shared(db)
                 except sqlite3.Error as exc:
                     raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
+            registered = {row[1] for row in rows}
             if account is None:
                 if registered or type(remember) is not bool:
                     raise ValueError("공통 조회 계정과 보관 방식을 먼저 확인하세요.")
@@ -940,7 +950,7 @@ class Profiles:
             if not plan["ready"]:
                 raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
             hosts = tuple(row["host"] for row in plan["entries"] if row["state"] == "new")
-            return RegistrationInput(hosts, username, password, remember, revision)
+            return RegistrationInput(hosts, username, password, remember, revision, roster_revision)
 
     @staticmethod
     def _classify_device_batch(raw, known):
@@ -1104,7 +1114,9 @@ class Profiles:
                 db.execute("BEGIN IMMEDIATE")
                 account = db.execute("SELECT username,revision,credential IS NOT NULL "
                                      "FROM shared_account WHERE id=1").fetchone()
-                registered = db.execute("SELECT id,host FROM profiles").fetchall()
+                registered, roster_revision = _registration_roster(db)
+                if intent.roster_revision != roster_revision:
+                    raise ValueError("기존 장비 목록이 바뀌었습니다. 다시 확인하세요.")
                 if intent.account_revision is None:
                     if account or registered:
                         raise ValueError("공통 조회 계정 또는 장비 목록이 바뀌었습니다.")

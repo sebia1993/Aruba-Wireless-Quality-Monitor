@@ -472,6 +472,63 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertEqual(self.profiles.registration_preview_input("192.0.2.2").account_revision,
                          snapshot.account_revision)
 
+    def test_s08_other_writer_changing_roster_rejects_stale_review(self):
+        existing = [f"192.0.2.{n}" for n in range(50,54)]
+        self.profiles.configure_shared("fixture","fixture-password",False,existing)
+        request = {k:v for k,v in self.body.items() if k not in ("username","password","remember")}
+        request["raw"] = "192.0.2.60"
+
+        def inspect(_profiles,host,*args,**kwargs):
+            self.pin(host)
+            return "identified_wlc",PIN
+
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect) as probe, \
+             patch.object(self.monitor,"stop",wraps=self.monitor.stop) as stop:
+            code, review = self.post(request)
+            self.assertEqual(code,200,review)
+            # Separate settings writer does not share the in-memory Web revision.
+            self.assertEqual(Profiles(self.profiles.root).append_shared_devices(["192.0.2.61"]),1)
+            self.assertEqual(request["revision"],self.web.observation_scope_revision)
+            self.assertEqual(self.confirm(request,review["receipt"])[0],400)
+            self.assertEqual([p.host for p in self.profiles.list()],existing+["192.0.2.61"])
+            self.assertEqual(probe.call_count,1)
+            stop.assert_not_called()
+
+    def test_s08_committed_response_lost_does_not_duplicate_or_start_again(self):
+        with patch("awqm.device_web.inspect_unregistered_connection",return_value=("auth_failed",None)):
+            code, review = self.post(self.body)
+        self.assertEqual(code,200,review)
+        with patch.object(self.web,"_start_held_registration") as start:
+            code, _ = self.confirm(self.body,review["receipt"])
+            self.assertEqual(code,200)
+            saved = self.profiles.list()
+            self.assertNotEqual(self.confirm(self.body,review["receipt"])[0],200)
+            self.assertEqual(self.profiles.list(),saved)
+            self.assertEqual(len(saved),2)
+            start.assert_not_called()
+
+    def test_s08_staging_failure_rolls_back_roster_and_spends_receipt(self):
+        existing = ["192.0.2.50", "192.0.2.51", "192.0.2.52", "192.0.2.53"]
+        self.profiles.configure_shared("fixture","fixture-password",False,existing)
+        request = {k:v for k,v in self.body.items() if k not in ("username","password","remember")}
+        with patch("awqm.device_web.inspect_unregistered_connection",return_value=("unreachable",None)):
+            code, review = self.post(request)
+        self.assertEqual(code,200,review)
+        saved = self.profiles.list()
+        before_revision = self.web.observation_scope_revision
+        stage = self.profiles._stage_batch_rows
+
+        def fail(db, additions):
+            stage(db, additions)
+            raise ValueError("synthetic save failure")
+
+        with patch.object(self.profiles,"_stage_batch_rows",side_effect=fail):
+            self.assertEqual(self.confirm(request,review["receipt"])[0],400)
+        self.assertEqual(self.web.observation_scope_revision,before_revision)
+        self.assertEqual(self.profiles.list(),saved)
+        self.assertEqual(self.profiles.device_batch_reviews(),{})
+        self.assertEqual(self.confirm(request,review["receipt"])[0],400)
+
     def test_only_one_review_and_cancellation_holds_owner_until_close(self):
         entered, release = Event(), Event()
         def inspect(*args,stop,**kwargs):

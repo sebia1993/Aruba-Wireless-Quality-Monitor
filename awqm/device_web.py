@@ -812,7 +812,7 @@ class DeviceWeb:
             if confirm:
                 bindings = dict(owner=owner,receipt=data["receipt"],revision=revision,
                     account_revision=intent.account_revision,hosts=intent.hosts,username=intent.username,
-                    password=intent.password,remember=intent.remember)
+                    password=intent.password,remember=intent.remember,roster_revision=intent.roster_revision)
                 if start_confirmed:
                     receipt = self._registration_receipts.consume_for_collection(**bindings)
                 else:

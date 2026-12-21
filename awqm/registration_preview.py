@@ -49,11 +49,13 @@ class RegistrationPreviewReceipts:
         self._key=secrets.token_bytes(32)
         self._pending=None
 
-    def _intent(self, revision, account_revision, hosts, username, password, remember):
+    def _intent(self, revision, account_revision, hosts, username, password, remember, roster_revision=""):
         if (type(revision) is not int or revision<0 or type(remember) is not bool
                 or (account_revision is not None and
                     (type(account_revision) is not bytes or not 1<=len(account_revision)<=64))
-                or not isinstance(hosts,(tuple,list)) or not 1<=len(hosts)<=20):
+                or not isinstance(hosts,(tuple,list)) or not 1<=len(hosts)<=20
+                or not isinstance(roster_revision,str)
+                or (roster_revision and not re.fullmatch(r"[0-9a-f]{64}",roster_revision))):
             raise ValueError("invalid registration preview context")
         addresses=tuple(DeviceProfile("WLC-1",host,username).host for host in hosts)
         if tuple(hosts)!=addresses or len(set(addresses))!=len(addresses):
@@ -62,13 +64,13 @@ class RegistrationPreviewReceipts:
         # Retain a process-private equality tag, not user credentials. Binding
         # includes the ordered canonical targets because AAA can defer later hosts.
         payload=json.dumps((revision,account_revision.hex() if account_revision else None,
-                            addresses,username,password,remember),separators=(",",":"))
+                            addresses,username,password,remember,roster_revision),separators=(",",":"))
         return hmac.digest(self._key,payload.encode("utf-8"),"sha256")
 
-    def issue(self, *, owner, revision, account_revision, hosts, username, password, remember, entries, hold=None):
+    def issue(self, *, owner, revision, account_revision, hosts, username, password, remember, entries, hold=None, roster_revision=""):
         if not isinstance(owner,str) or not 1<=len(owner)<=256:
             raise ValueError("invalid registration preview owner")
-        intent=self._intent(revision,account_revision,hosts,username,password,remember)
+        intent=self._intent(revision,account_revision,hosts,username,password,remember,roster_revision)
         if not isinstance(entries,(tuple,list)) or len(entries)!=len(hosts):
             raise ValueError("invalid registration preview results")
         rows=[]
@@ -111,7 +113,7 @@ class RegistrationPreviewReceipts:
         if review is not None and review.hold is not None:
             review.hold.close()
 
-    def _claim(self, *, owner, receipt, revision, account_revision, hosts, username, password, remember):
+    def _claim(self, *, owner, receipt, revision, account_revision, hosts, username, password, remember, roster_revision=""):
         claimed = False
         with self._lock:
             current = self._pending
@@ -126,7 +128,7 @@ class RegistrationPreviewReceipts:
                 # A recognized receipt is one-use even if the submitted input changed.
                 self._pending = None
                 try:
-                    tag = self._intent(revision, account_revision, hosts, username, password, remember)
+                    tag = self._intent(revision, account_revision, hosts, username, password, remember, roster_revision)
                     claimed = hmac.compare_digest(current.intent, tag)
                 except (ValueError, UnicodeError):
                     pass
@@ -185,7 +187,7 @@ class RegistrationPreviewSequence:
             raise ValueError("invalid registration scope")
         bindings = dict(owner=owner, revision=revision, account_revision=intent.account_revision,
                         hosts=intent.hosts, username=intent.username, password=intent.password,
-                        remember=intent.remember)
+                        remember=intent.remember, roster_revision=intent.roster_revision)
         self._receipts._intent(**{k: v for k, v in bindings.items() if k != "owner"})
         with self._lock:
             if self._active is not None or not available():
