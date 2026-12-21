@@ -822,11 +822,25 @@ def browser_test(output, display_channels=()):
                                 page.get_by_role("button", name="새로고침", exact=True).click()
                             expect(page.locator("#content table tbody tr").first).to_be_visible()
                             if theme=="light":
-                                # Server-side session revocation while UI is open.
-                                with auth.lock:
-                                    auth.sessions.clear()
+                                # Revoke when the submitted Radio request crosses the
+                                # boundary. Revoking before typing lets a background check
+                                # remove the form before the intended action is sent.
                                 page.locator("#obs-hub-query").fill("DEMO-BROWSER-0002")
-                                page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+
+                                def is_submitted_radio(url):
+                                    parsed = urlsplit(url)
+                                    return (parsed.path == "/api/radios"
+                                            and parse_qs(parsed.query).get("q") == ["DEMO-BROWSER-0002"])
+
+                                def revoke_before_radio_query(route):
+                                    with auth.lock:
+                                        auth.sessions.clear()
+                                    route.continue_()
+
+                                page.route(is_submitted_radio, revoke_before_radio_query, times=1)
+                                with page.expect_response(lambda reply: is_submitted_radio(reply.url)) as rejected:
+                                    page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+                                require(rejected.value.status == 401, "revoked Radio query was not rejected")
                                 expect(page.get_by_text("인증 만료. 새로고침 후 다시 로그인하세요.",exact=True)).to_be_visible()
                                 expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 세션 만료")
                                 expect(page.locator("#detail")).to_be_hidden()
