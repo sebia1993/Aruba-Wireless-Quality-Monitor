@@ -649,8 +649,20 @@ def _client_total(ap):
             values = [r["clients"] for r in fresh
                       if r.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
                       and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1]
+            full_proof = (proof and proof[3] == at and expected == len(fresh) == len(rows)
+                          and all(r.get("client_count_basis") != "provenance_unavailable"
+                                  and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1
+                                  for r in fresh))
             if expected is not None and len(fresh) > expected:
                 state, reason = "withheld", "scope_conflict"
+            elif full_proof and proof[0] == "mismatch":
+                state, reason = "withheld", "association_mismatch"
+            elif full_proof and proof[0] == "confirmed":
+                aligned = [r["clients"] for r in fresh]
+                if type(proof[2]) is int and sum(aligned) == proof[2]:
+                    values, state, reason = aligned, "confirmed", "association_cross_check"
+                else:
+                    state, reason = "withheld", "association_mismatch"
             elif values and (len(values) != len(rows) or expected is not None and len(values) < expected):
                 state, reason = "partial", "radio_count_unaligned" if unaligned else "radio_count_missing"
             elif values:

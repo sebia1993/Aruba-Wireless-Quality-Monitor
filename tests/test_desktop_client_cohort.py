@@ -118,6 +118,21 @@ class DesktopClientCohortTests(unittest.TestCase):
             self.assertEqual(verify_corroborated_batch(self.scope,inventory,attempts,stored,site="other",now=703), {})
             self.assertEqual(verify_corroborated_batch(self.scope,inventory,attempts,stored,site="fixture",now=852), {})
 
+    def test_true_missing_radio_count_can_be_proven_by_the_same_current_active_and_associations(self):
+        from awqm.desktop_client_cohort import verify_corroborated_batch
+        record = self.attempts[-1]
+        missing = dict(record.source.rows[0], clients=None, clients_reported=False)
+        radio = replace(record,source=record.source._replace(rows=[missing]))
+        inventory = Receipt(self.owner,"verified-inventory",self.inventory)
+        attempts = (*self.attempts[:2],radio)
+        payload = self.encode(replace(self.row,client_count_basis="active_fallback"))
+        self.assertEqual(verify_corroborated_batch(
+            self.scope,inventory,attempts,{self.scope.ap_id:(payload,)},site="fixture",now=703),
+            {self.scope.ap_id:("confirmed",1,2,701)})
+        for wrong in (replace(self.row,clients=3),replace(self.row,utilization=99)):
+            self.assertEqual(verify_corroborated_batch(
+                self.scope,inventory,attempts,{self.scope.ap_id:(self.encode(wrong),)},site="fixture",now=703),{})
+
     def test_publication_rechecks_exact_payload_and_complete_ap_set(self):
         from hashlib import sha256
         from awqm.diagnostic_view import DiagnosticView

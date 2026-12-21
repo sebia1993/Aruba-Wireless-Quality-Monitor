@@ -235,12 +235,29 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
         if name in conflicted or not 0 < len(payloads) == len(roster) <= 32:
             continue
         source_rows = by_ap_address.get((name,address), ())
-        if len(source_rows) != len(payloads) or any(r.get("clients_reported") is not True for r in source_rows):
+        if len(source_rows) != len(payloads):
             continue
         try:
             rows = [json.loads(raw) for raw in payloads]
-            if Counter(tuple(r[k] for k in fields) for r in rows) != Counter(tuple(r[k] for k in fields) for r in source_rows):
-                continue
+            if all(r.get("clients_reported") is True for r in source_rows):
+                if Counter(tuple(r[k] for k in fields) for r in rows) != Counter(tuple(r[k] for k in fields) for r in source_rows):
+                    continue
+            else:
+                # Missing really means no reported numeric value. Rebind every
+                # committed Radio to a unique same-round RF row, verify any
+                # direct counts, then check all slots against the Active frame.
+                shape = tuple(k for k in fields if k != "clients")
+                by_shape = {tuple(r[k] for k in shape): r for r in source_rows}
+                stored_shapes = [tuple(r[k] for k in shape) for r in rows]
+                if (len(by_shape) != len(rows) or len(set(stored_shapes)) != len(rows)
+                        or set(stored_shapes) != set(by_shape)):
+                    continue
+                if any(
+                    (source.get("clients") != r["clients"] if source.get("clients_reported") is True
+                     else source.get("clients_reported") is not False or source.get("clients") is not None)
+                    for r, source in ((row,by_shape[key]) for row,key in zip(rows,stored_shapes,strict=True))
+                ):
+                    continue
             slots = {}
             for row in rows:
                 rid = row["radio_id"]

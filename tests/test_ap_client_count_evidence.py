@@ -126,3 +126,73 @@ class APClientCountEvidenceTests(unittest.TestCase):
                 payload = json.loads(db.execute("SELECT payload FROM latest").fetchone()[0])
                 self.assertNotIn("client_count_basis", payload)
                 self.assertEqual(db.execute("SELECT count(*) FROM radio_client_provenance_v1").fetchone()[0], 0)
+
+
+class QualityListFallbackRegression(unittest.TestCase):
+    def publication(self, values=(12,4), n=16, proof=True):
+        from tempfile import TemporaryDirectory
+        from awqm.aos8 import ControllerSnapshot, active_details, inventory, merge_radios, radio_summary
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.storage import Store
+        from test_aos8 import sample
+
+        raw_inv,raw_active,raw_radio,_ = sample()
+        inv,active,rf = inventory(raw_inv),active_details(raw_active),radio_summary(raw_radio)
+        for row,count in zip(active[0]["radios"],values,strict=True):
+            row["clients"] = count
+        owner = ("WLC-1","192.0.2.1","synthetic-live",1)
+        snapshot = ControllerSnapshot(owner[0],2000,inv,active,rf,None,anchor_at=1998,inventory_at=1970)
+        rows,unresolved = merge_radios([snapshot])
+        self.assertEqual(unresolved,[])
+        self.assertEqual(sorted(r.clients for r in rows),sorted(values))
+        self.assertTrue(all(r.client_count_basis=="active_fallback" for r in rows))
+        clients = [{"client_mac":f"02:01:02:03:04:{i:02x}","ap_name":active[0]["name"],
+                    "bssid":"02:00:00:00:00:11","ssid":"fixture","active":True} for i in range(n)]
+        fixture = surge_tests.APClientSurgeSourceTests()
+        bound = [Receipt(owner,"inventory" if i==0 else "round",
+                         fixture.source(kind,data,ts)) for i,(kind,data,ts) in enumerate((
+              ("database_long",inv,1970),("active_details",active,1998),("association",clients,2001)))]
+        evidence = scoped_client_evidence(*bound,owner=owner,radio_round="round",radio_at=2000,now=2002,
+                    physical_ap=inv[0]["mac"],radios=tuple((r["radio_id"],r["band"],r["clients"])
+                                                          for r in active[0]["radios"]))
+        root = self.enterContext(TemporaryDirectory())
+        store = self.enterContext(Store(root,mode="diagnostic"))
+        store.save_batch(rows)
+        ids = [r.radio_id for r in rows]
+        hashes = store.snapshot(radio_hashes_for=ids)["radio_hashes"]
+        envelope = {rows[0].ap_id:(owner[0],(evidence["state"],evidence["expected_radios"],
+                     evidence["total_clients"],2000),tuple((rid, hashes[rid]) for rid in ids))}
+        view = DiagnosticView(store,lambda:2002)
+        kwargs = {"desktop_ap_clients":envelope} if proof else {}
+        view.publish({},[(rid,2000) for rid in ids],**kwargs)
+        return view,evidence
+
+    def test_01_exact_bound_association_recovers_active_12_plus_4_in_list_and_detail(self):
+        from awqm.observations_view import ap_detail,summarize_aps
+        view,evidence = self.publication()
+        self.assertEqual(evidence,{"state":"confirmed","expected_radios":2,"total_clients":16})
+        [listing] = summarize_aps(view,source="desktop",band="5GHz")["rows"]
+        reading = listing["operator_reading"]
+        self.assertEqual(reading["total_clients"],16)
+        self.assertEqual(reading["concurrent_clients"],12)
+        detail = ap_detail(view,listing["id"],source="desktop",role="admin")
+        self.assertEqual(detail["operator_reading"]["total_clients"],16)
+
+    def test_confirmed_zero_and_unproven_fallback_are_not_the_same(self):
+        from awqm.observations_view import summarize_aps
+        view,proof = self.publication(values=(0,0),n=0)
+        self.assertEqual(proof["state"],"confirmed")
+        [zero] = summarize_aps(view,source="desktop")["rows"]
+        self.assertEqual(zero["operator_reading"]["total_clients"],0)
+        view,_ = self.publication(proof=False)
+        [unproven] = summarize_aps(view,source="desktop")["rows"]
+        self.assertIsNone(unproven["operator_reading"]["total_clients"])
+
+    def test_confirmed_association_disagreement_is_withheld_not_treated_as_missing(self):
+        from awqm.observations_view import summarize_aps
+        view,evidence = self.publication(n=15)
+        self.assertEqual(evidence["state"],"mismatch")
+        [listing] = summarize_aps(view,source="desktop")["rows"]
+        reading = listing["operator_reading"]
+        self.assertIsNone(reading["total_clients"])
+        self.assertEqual(reading["client_total"]["reason"],"association_mismatch")
