@@ -7,12 +7,20 @@ import secrets
 from threading import Event, RLock
 from time import monotonic
 
-from .collector import HostKeyUnapproved
+from .collector import DENIED, UNSUPPORTED, HostKeyUnapproved
 from .device_profiles import (DeviceProfile, DeviceShellDisconnected, DeviceShellUnavailable,
                               Profiles, RegistrationInput, _validate_password, open_session)
 
 
-_AUTHENTICATED = {"verified_mm", "verified_wlc", "role_unknown"}
+_AUTHENTICATED = {"verified_mm", "verified_wlc", "identified_mm", "identified_wlc", "role_unknown"}
+# AOS 8 product classes, not roles or authority. Exact model field only.
+# HPE AOS 8 Monitoring Tasks (§Sync) and Mobility Controller/Conductor Platforms.
+_MM_PLATFORMS = frozenset({
+    "ArubaMM-VA", "MM-HW-1K", "MM-HW-5K", "MM-HW-10K",
+    "ArubaMM-HW-1K", "ArubaMM-HW-5K", "ArubaMM-HW-10K",
+})
+_WLC_PLATFORMS = frozenset({"ArubaMC-VA", "Aruba7205", "Aruba7210", "Aruba7220",
+                           "Aruba7240", "Aruba7240XM", "Aruba7280"})
 _OTHER = {"not_attempted", "auth_failed", "trust_required", "role_blocked",
           "unreachable", "close_failed", "connection_failed"}
 _RECEIPT = re.compile(r"[0-9a-f]{48}")
@@ -193,15 +201,83 @@ class _AttemptStop:
         return self.stop.is_set() or monotonic() >= self.deadline
 
 
+class _BoundedReviewShell:
+    """Expose the existing local SSH session to the unchanged approved role probe."""
+    def __init__(self, session, stopped):
+        self.session = session
+        self.stopped = stopped
+
+    def __getattr__(self, name):
+        return getattr(self.session, name)
+
+    def run_response(self, name, *, target=None, timeout=10, idle_timeout=10):
+        remaining = self.stopped.deadline - monotonic()
+        if remaining <= 0 or self.stopped.is_set():
+            raise TimeoutError("registration check expired")
+        seconds = min(timeout, remaining)
+        reply = self.session.run_response(name, target=target, timeout=seconds,
+                                          idle_timeout=min(seconds, idle_timeout))
+        ev, raw = reply.evidence, reply.text
+        if (ev.command_key != name or ev.source != "ssh" or ev.sequence is None
+                or ev.prompt_status != "matched" or ev.echo_status != "matched" or ev.pager_break_offsets
+                or type(ev.received_bytes) is not int or not 0 < ev.received_bytes <= 65536
+                or not isinstance(raw, str) or not 0 < len(raw) <= 65536 or "\ufffd" in raw):
+            from .ssh_shell import ShellError
+            raise ShellError("registration identity response incomplete")
+        return reply
+
+
+def _registration_role(profiles, shell, host, pin):
+    """Never assign operational privilege from the display-only platform match."""
+    from .aos8 import ParseError
+    from .field_validation import version_identity
+    from .hang_role_scope import load_field_role_probe
+    from .hang_roles import MD, MM
+    from .service_config import load_hang_policy
+
+    try:
+        policy = load_hang_policy(profiles.root)
+        probe = load_field_role_probe(profiles.root, allow_fallback=policy.role_probe_allow_switches_fallback)
+    except (ValueError, TypeError, RuntimeError, OSError):
+        return "role_blocked"
+    if probe is not None and probe.conflicts(host, (pin,)):
+        if not probe.matches(host, (pin,)):
+            return "role_blocked"
+        role, reason = probe(shell, host)
+        if reason == "verified":
+            return {MD: "verified_wlc", MM: "verified_mm"}.get(role, "role_blocked")
+        # Do not use model evidence to override an existing field restriction.
+        return "role_unknown" if reason in {"unmapped", "unsupported"} else "role_blocked"
+
+    # Without a field mapping use one already-allowed self command. Never query
+    # another host, a topology list, or optional MM/WLC-specific commands.
+    raw = shell.run_response("show version").text
+    if DENIED.search(raw):
+        return "role_blocked"
+    if UNSUPPORTED.search(raw):
+        return "role_unknown"
+    try:
+        model, _ = version_identity(raw)
+    except ParseError:
+        return "role_unknown"
+    if model in _MM_PLATFORMS:
+        return "identified_mm"
+    if model in _WLC_PLATFORMS:
+        return "identified_wlc"
+    return "role_unknown"
+
+
 def inspect_unregistered_connection(profiles, host, username, password, *, stop, timeout, _port=22):
     """Use the standard local trust boundary without admitting or starting a slot.
 
     First-contact SSH pinning is the existing pre-password security behavior,
     independent of durable account/device registration. The review does not
-    persist the password, set any role or start periodic collection. A separate
-    read-only identity verifier must prove the device type.
+    persist the password, set any role or start periodic collection. The
+    result describes this closed connection and does not authorize collection.
     """
     import paramiko
+
+    from .ssh_shell import ShellError
 
     if not isinstance(profiles, Profiles) or not 0 < timeout <= 30:
         raise ValueError("invalid local SSH review arguments")
@@ -223,14 +299,27 @@ def inspect_unregistered_connection(profiles, host, username, password, *, stop,
     except (TimeoutError, ConnectionError):
         return "unreachable", None
 
-    try:
-        session.close()
-    except (OSError, EOFError, RuntimeError, paramiko.SSHException):
-        return "close_failed", None
+    close_failed = False
     pin = session.host_key_fingerprint
+    try:
+        if stopped.is_set():
+            state = "unreachable"
+        elif not pin:
+            state = "trust_required"
+        else:
+            DeviceProfile(profile.id, host, username, fingerprint=pin)
+            state = _registration_role(profiles, _BoundedReviewShell(session, stopped), profile.host, pin)
+    except (TimeoutError, OSError, EOFError, paramiko.SSHException):
+        state = "unreachable"
+    except (ShellError, ValueError):
+        state = "role_blocked"
+    finally:
+        try:
+            session.close()
+        except (OSError, EOFError, RuntimeError, paramiko.SSHException):
+            close_failed = True
+    if close_failed:
+        return "close_failed", None
     if stopped.is_set():
         return ("not_attempted" if stop.is_set() else "unreachable"), None
-    if not pin:
-        return "trust_required", None
-    DeviceProfile(profile.id, host, username, fingerprint=pin)
-    return "role_unknown", pin
+    return state, pin if state in _AUTHENTICATED else None

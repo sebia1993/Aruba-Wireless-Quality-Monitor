@@ -1,4 +1,5 @@
 """Exercise the existing trusted SSH stack on loopback only."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -8,6 +9,8 @@ from unittest.mock import patch
 import paramiko
 
 from awqm.device_profiles import Profiles
+from awqm.hang_role_scope import literal_hash
+from awqm.hang_roles import MD, MM
 from awqm import registration_preview as preview
 from tools.ssh_validation import PASSWORD, USER, server
 
@@ -23,17 +26,109 @@ class RegistrationTransport(unittest.TestCase):
         self.store = Profiles(Path(temp.name) / "desktop")
 
     def test_authentication_leaves_no_profile_or_account_and_reuses_only_trusted_transport(self):
-        with server(self.key) as (port, peer, _):
+        with server(self.key, commands=(("no paging",""),("show version","AOS unknown"))) as (port, peer, _):
             state, pin = preview.inspect_unregistered_connection(
                 self.store, "127.0.0.1", USER, PASSWORD, stop=Event(), timeout=6, _port=port)
             self.assertEqual((state,pin), ("role_unknown",self.key.fingerprint))
             self.assertEqual(peer.attempts, [USER])
-            self.assertTrue(set(peer.commands) <= {"no paging"})
+            self.assertEqual(peer.commands, ["no paging", "show version"])
         self.assertEqual(self.store.list(), [])
         self.assertEqual(self.store.shared_credentials(), ("","",False))
         with self.store._database() as db:
             self.assertEqual(db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=?",
                                         ("127.0.0.1",port)).fetchone(), (self.key.fingerprint,))
+
+    def test_unmapped_verified_transport_classifies_only_a_unique_exact_platform(self):
+        for identity, expected in (("ArubaMM-VA", "identified_mm"),
+                                   ("ArubaMC-VA", "identified_wlc"),
+                                   ("ArubaMM-HW-10K", "identified_mm"),
+                                   ("Aruba7240XM", "identified_wlc"),
+                                   ("MM-COMPANY-NAME", "role_unknown")):
+            body = f"ArubaOS (MODEL: {identity}), Version 8.10.0.24"
+            with self.subTest(identity=identity), server(self.key, commands=(
+                    ("no paging", ""),("show version",body))) as (port, peer, _):
+                self.assertEqual(preview.inspect_unregistered_connection(
+                    self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6,_port=port),
+                    (expected,self.key.fingerprint))
+                self.assertEqual(peer.commands,["no paging","show version"])
+        self.assertEqual(self.store.list(), [])
+
+    def test_existing_mapping_only_sends_approved_role_query(self):
+        banner = "SSH-2.0-AWQM_fixture 8.10.0.24"
+        config = self.store.root / "config"
+        config.mkdir(parents=True)
+        path = config / "hang-role-scope.json"
+        for raw, role, expected in (("fixture-role:mm",MM,"verified_mm"),
+                                    ("fixture-role:md",MD,"verified_wlc"),
+                                    ("% Permission denied",MM,"role_blocked")):
+            path.write_text(json.dumps({"version":1,"nodes":[{
+                "ip":"127.0.0.1","fingerprint":self.key.fingerprint,"approved_build":"8.10.0.24",
+                "account":USER,"ssh_banner":banner,"prompt_mode":"#",
+                "roleinfo":{literal_hash(raw):role}}]}))
+            with self.subTest(expected=expected), server(self.key, banner=banner, commands=(
+                    ("no paging",""),("show roleinfo",raw))) as (port, peer, _):
+                self.assertEqual(preview.inspect_unregistered_connection(
+                    self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6,_port=port),
+                    (expected, None if expected=="role_blocked" else self.key.fingerprint))
+                self.assertEqual(peer.commands,["no paging","show roleinfo"])
+        with server(self.key, commands=(("no paging",""),)) as (port, peer, _):
+            self.assertEqual(preview.inspect_unregistered_connection(
+                self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6,_port=port),
+                ("role_blocked",None))
+            self.assertEqual(peer.commands,["no paging"])
+
+    def test_authorized_fallback_identifies_only_its_one_exact_self_row(self):
+        banner = "SSH-2.0-AWQM_fixture 8.10.0.24"
+        config = self.store.root / "config"
+        config.mkdir(parents=True)
+        head, own, peer = "IP Address Type Status", "127.0.0.1 MD up", "192.0.2.99 conductor up"
+        (config / "hang-role-scope.json").write_text(json.dumps({"version":1,"nodes":[{
+            "ip":"127.0.0.1","fingerprint":self.key.fingerprint,"approved_build":"8.10.0.24",
+            "account":USER,"ssh_banner":banner,"prompt_mode":"#",
+            "roleinfo":{literal_hash("fixture-role:md"):MD},
+            "switches":{"header":head,"ip_column":0,
+                        "self_rows":{literal_hash(own):MD,literal_hash(peer):MM}}
+        }]}))
+        allowed = config / "hang-policy.json"
+        for enable, lines, expected in ((False,(peer,own),"role_blocked"),
+                                         (True,(peer,own),"verified_wlc"),
+                                         (True,(peer,),"role_blocked"),
+                                         (True,(own,peer,own),"role_blocked")):
+            allowed.write_text(json.dumps({"role_probe_allow_switches_fallback":enable}))
+            commands = [("no paging",""),("show roleinfo","% Permission denied")]
+            if enable:
+                commands.append(("show switches","\r\n".join((head,*lines))))
+            with self.subTest(enable=enable,lines=lines), server(self.key, banner=banner,
+                                                               commands=commands) as (port, fixture, _):
+                self.assertEqual(preview.inspect_unregistered_connection(
+                    self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6,_port=port),
+                    (expected,self.key.fingerprint if expected=="verified_wlc" else None))
+                self.assertEqual(fixture.commands,[name for name,_ in commands])
+
+    def test_incomplete_reply_with_no_echo_cannot_be_used(self):
+        from awqm.cli_response import CliReply, ReceiveEvidence
+        shell = preview._BoundedReviewShell(None, preview._AttemptStop(Event(), float("inf")))
+        with patch.object(shell,"session") as session:
+            session.run_response.return_value = CliReply(
+                "ArubaOS (MODEL: ArubaMM-VA), Version 8.10.0.24",
+                ReceiveEvidence("show version",source="ssh",sequence=1,received_bytes=75,
+                                prompt_status="matched",echo_status="absent"))
+            from awqm.ssh_shell import ShellError
+            with self.assertRaises(ShellError):
+                shell.run_response("show version")
+
+    def test_contradicting_or_unsupported_platform_reply_is_not_an_identity(self):
+        parts = ("ArubaOS (MODEL: ArubaMM-VA), Version 8.10.0.24",
+                 "ArubaOS (MODEL: ArubaMC-VA), Version 8.10.0.24")
+        for body, expected in ((parts[0]+"\r\n"+parts[1],"role_unknown"),
+                               ("% Permission denied","role_blocked"),
+                               ("ArubaOS (MODEL: ArubaMM-VA), Version 10.1.2.3","role_unknown")):
+            with self.subTest(body=body), server(self.key, commands=(
+                    ("no paging",""),("show version",body))) as (port, peer, _):
+                self.assertEqual(preview.inspect_unregistered_connection(
+                    self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6,_port=port),
+                    (expected, self.key.fingerprint if expected=="role_unknown" else None))
+                self.assertEqual(peer.commands,["no paging","show version"])
 
     def test_inconsistent_preexisting_pin_blocks_before_password(self):
         with server(self.key) as (port, peer, _):

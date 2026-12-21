@@ -47,3 +47,10 @@ class PreviewReceipt(unittest.TestCase):
                         (("internal-raw-error",None),("not_attempted",None))):
             with self.subTest(entries=entries), self.assertRaises(ValueError):
                 self.book.issue(**self.input,entries=entries)
+
+    def test_display_identity_receipt_does_not_promote_it_to_field_verified(self):
+        entries=(("identified_mm",self.proof),("identified_wlc",self.proof))
+        view=self.book.issue(**self.input,entries=entries)
+        self.assertEqual(view["statuses"],["identified_mm","identified_wlc"])
+        self.assertNotIn(self.proof,repr(view))
+        self.assertEqual(self.book.consume(**self.input,receipt=view["receipt"]),entries)
