@@ -1175,7 +1175,7 @@ class Profiles:
                 (state,profile.id,profile.host,profile.id,profile.host,*guard,
                  profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
 
-    def admit_device_batch(self, profile, guard, role, authenticated_key):
+    def admit_device_batch(self, profile, guard, role, authenticated_key, *, keep_review=False):
         """Persist only a role whose recent shared-account connection is still trusted."""
         if (role not in ("wlc","mm") or type(authenticated_key) is not str
                 or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}",authenticated_key)):
@@ -1198,7 +1198,8 @@ class Profiles:
                 db.execute("INSERT OR REPLACE INTO device_roles(host,role) VALUES(?,'mm')",(profile.host,))
             else:
                 db.execute("DELETE FROM device_roles WHERE host=?",(profile.host,))
-            db.execute("DELETE FROM device_batch_review WHERE slot=? AND host=?",(profile.id,profile.host))
+            if not keep_review:
+                db.execute("DELETE FROM device_batch_review WHERE slot=? AND host=?",(profile.id,profile.host))
             return True
 
     def replacement_impact(self, hosts, username):

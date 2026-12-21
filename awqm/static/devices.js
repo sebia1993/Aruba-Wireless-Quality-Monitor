@@ -481,9 +481,11 @@ function registrationRows(result, list){
   list.replaceChildren(...[...need,...outcomes.filter(row=>row.verified)].map(row=>
     el("li",row.address+" · "+registrationLabels[row.code])));
   const held=outcomes.some(row=>row.code==="auth_failed"||row.code==="close_failed");
-  const startCount=held?0:outcomes.length-need.length;
-  const message="연결 확인 "+outcomes.length+"대 · 확인 필요 "+need.length+"대"+
-    (held?" · 계정 보호로 신규 수집 보류":startCount?" · 확인된 "+startCount+"대만 수집 시작":"");
+  const verified=outcomes.length-need.length;
+  const startCount=result.retained===verified&&!outcomes.some(row=>row.code==="close_failed")?verified:0;
+  const start=startCount?" · 확인된 "+startCount+"대만 수집 시작":"";
+  const protection=held?(startCount?" · 계정 보호로 추가 로그인 보류":" · 계정 보호로 신규 수집 보류"):"";
+  const message="연결 확인 "+outcomes.length+"대 · 확인 필요 "+need.length+"대"+start+protection;
   return {count:outcomes.length,startCount,message};
 }
 function registrationActionLabel(review){

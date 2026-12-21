@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from time import monotonic
+from awqm.registration_preview import _AttemptStop
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -16,11 +18,24 @@ PIN = "SHA256:" + "A" * 43
 ADDRESSES = [f"192.0.2.{i}" for i in range(11, 21)]
 
 
-def run(*, commit):
+def run(*, commit, transfer=False):
+    starts = []
+    def start_reviewed(watch,profile,password,prepared):
+        assert transfer and profile.host in ADDRESSES[:8] and password=="fixture-only"
+        assert prepared.binding[0]==profile.host
+        starts.append(profile.host)
+        with watch._lock:
+            watch._states[profile.id]=dict(_initial(profile), profile=profile,
+                 running=True, status="조회 완료", connection="SSH 인증 성공")
+        prepared.close()
+        result=Future()
+        result.set_result("success")
+        return result
+
     def never_connect(*_args, **_kwargs):
         raise AssertionError("no device connections in this test")
 
-    def probe(profiles, host, username, password, *, stop, timeout):
+    def probe(profiles, host, username, password, *, stop, timeout, retain=None):
         assert host in ADDRESSES and username == "fixture" and password == "fixture-only"
         assert not stop.is_set() and timeout > 0
         seen.append(host)
@@ -30,13 +45,17 @@ def run(*, commit):
             db.execute("INSERT OR IGNORE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)", (host, PIN))
         if host == ADDRESSES[-2]:
             return "role_unknown", PIN
-        return ("verified_mm" if host in ADDRESSES[:2] else "verified_wlc"), PIN
+        role = "verified_mm" if host in ADDRESSES[:2] else "verified_wlc"
+        if transfer:
+            assert retain(host,PIN,role,Mock(host_key_fingerprint=PIN),_AttemptStop(stop,monotonic()+timeout))
+        return role,PIN
 
     with (TemporaryDirectory() as temp, sync_playwright() as pw,
           server(Path(temp), monitor_factory=lambda _profiles: DeviceMonitor(session_factory=never_connect))
           as (base, token, devices), pw.chromium.launch(
               executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser,
-          patch("awqm.device_web.inspect_unregistered_connection", side_effect=probe)):
+          patch("awqm.device_web.inspect_unregistered_connection", side_effect=probe),
+          patch.object(DeviceMonitor,"start_reviewed",start_reviewed)):
         seen = []
         profiles = devices.profiles
         page = browser.new_page()
@@ -61,7 +80,7 @@ def run(*, commit):
 
         assert seen == ADDRESSES
         if commit:
-            expect(confirm).to_have_text("10대 모두 등록")
+            expect(confirm).to_have_text("10대 등록 · 확인된 8대 수집 시작" if transfer else "10대 모두 등록")
             confirm.click()
             expect(page.locator("#notice")).to_contain_text("장비 10대를 등록했습니다")
             expect(page.locator("#first-controller-wizard")).to_be_hidden()
@@ -71,15 +90,20 @@ def run(*, commit):
             expect(displayed).to_have_count(10)
             expect(displayed.first).to_contain_text("유형 확인 필요")
             expect(displayed.nth(1)).to_contain_text("로그인 거부")
-            expect(displayed.nth(2)).to_contain_text("수집 시작 전")
+            if transfer:
+                expect(page.locator("#notice")).to_contain_text("8대 수집 시작 요청")
+            else:
+                expect(displayed.nth(2)).to_contain_text("수집 시작 전")
             page.reload()
             verify(page)
             expect(displayed.first).to_contain_text("유형 확인 필요")
             expect(displayed.nth(1)).to_contain_text("로그인 거부")
             assert len(profiles.list()) == 10
-            assert [restored[p.id]["state"] for p in profiles.list()] == (
-                ["verified_mm"] * 2 + ["verified_wlc"] * 6 + ["role_unknown", "auth_failed"])
-            assert not any(devices.monitor.state(p.id).get("running") for p in profiles.list())
+            assert [restored[p.id]["state"] for p in profiles.list() if p.id in restored] == (
+                ([] if transfer else ["verified_mm"] * 2 + ["verified_wlc"] * 6) + ["role_unknown", "auth_failed"])
+            assert [p.host for p in profiles.list() if devices.monitor.state(p.id).get("running")] == (
+                ADDRESSES[:8] if transfer else [])
+            assert starts == (ADDRESSES[:8] if transfer else [])
             assert posts.count("commit_device_registration") == 1
             assert "start_all" not in posts and seen == ADDRESSES
             page.close()
@@ -108,12 +132,14 @@ def run_existing(*, missing_session=False):
     def never_connect(*_args, **_kwargs):
         raise AssertionError("unexpected connection")
 
-    def probe(profiles, host, username, password, *, stop, timeout):
+    shell = Mock(host_key_fingerprint=PIN)
+    def probe(profiles, host, username, password, *, stop, timeout, retain):
         requests.append((host,username))
         assert host==candidate and username=="fixture" and password=="fixture-only"
         assert not stop.is_set()
         with profiles._database() as db:
             db.execute("INSERT OR IGNORE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)",(host,PIN))
+        assert retain(host,PIN,"verified_wlc",shell,_AttemptStop(stop,monotonic()+timeout))
         return "verified_wlc",PIN
 
     with (TemporaryDirectory() as temp, sync_playwright() as pw,
@@ -153,29 +179,19 @@ def run_existing(*, missing_session=False):
         assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
         assert devices.monitor.state(saved.id)["running"]
         scheduled=[]
-        def inspect(profile, password):
-            assert profile.host==candidate and password=="fixture-only"
-            scheduled.append(("verify",profile.id))
-            with devices.monitor._lock:
-                devices.monitor._states[profile.id]=dict(
-                    _initial(profile), profile=profile, registration_authenticated=True,
-                    registration_fingerprint=PIN, role_check={"reason":"verified","observed":"wlc"})
-            result_future=Future()
-            result_future.set_result("success")
-            return result_future
-
-        def start(profile, password):
-            assert profile.host==candidate and password=="fixture-only"
+        def start(profile, password, prepared):
+            assert profile.host==candidate and password=="fixture-only" and prepared._session is shell
             scheduled.append(("start",profile.id))
             with devices.monitor._lock:
                 devices.monitor._states[profile.id]=dict(_initial(profile), profile=profile,
                     running=True, status="조회 완료", connection="SSH 인증 성공")
+            shell.close()
             result_future=Future()
             result_future.set_result("success")
             return result_future
 
-        with (patch.object(devices.monitor,"inspect_registration", side_effect=inspect),
-              patch.object(devices.monitor,"start", side_effect=start),
+        with (patch.object(devices.monitor,"inspect_registration", side_effect=AssertionError("unexpected recheck")),
+              patch.object(devices.monitor,"start_reviewed", side_effect=start),
               page.expect_request(lambda r:r.url.endswith("/api/desktop/devices")
                                 and "commit_device_registration" in (r.post_data or "")) as reply):
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
@@ -195,13 +211,14 @@ def run_existing(*, missing_session=False):
         assert profiles.registration_preview_input("192.0.2.52").account_revision==account
         assert devices.monitor.state(saved.id)["running"]
         assert devices.monitor.state(added.id).get("running")
-        assert scheduled==[("verify",added.id),("start",added.id)]
+        assert scheduled==[("start",added.id)]
         page.close()
 
 
 if __name__ == "__main__":
     run(commit=False)
     run(commit=True)
+    run(commit=True,transfer=True)
     run_existing()
     run_existing(missing_session=True)
     print("Desktop registration review: first and existing roster, no writes before confirmation, edit revokes, safe session credential")

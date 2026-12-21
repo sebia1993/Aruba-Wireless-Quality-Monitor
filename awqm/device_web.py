@@ -807,32 +807,43 @@ class DeviceWeb:
                 raise CollectionBusy("registration context changed")
             intent = self.profiles.registration_preview_input(data["raw"],**registration)
             if confirm:
-                entries = self._registration_receipts.consume(
-                    owner=owner,receipt=data["receipt"],revision=revision,account_revision=intent.account_revision,
-                    hosts=intent.hosts,username=intent.username,password=intent.password,remember=intent.remember)
-                if entries is None:
-                    raise ValueError("연결 확인이 만료됐거나 입력이 바뀌었습니다. 다시 확인하세요.")
-                with self.monitor.configuration_lease():
-                    added = self.profiles.commit_registration_review(intent,entries,authorized=available)
-                    self.observation_scope_revision += 1
-                outcome = {"registered":len(added),"added":added,"revision":self.observation_scope_revision}
+                bindings = dict(owner=owner,receipt=data["receipt"],revision=revision,
+                    account_revision=intent.account_revision,hosts=intent.hosts,username=intent.username,
+                    password=intent.password,remember=intent.remember)
                 if start_confirmed:
-                    outcome["scheduled"] = 0
-                    # Precheck closes every connection. A rejection may have
-                    # set a shared hold, so do not log in again after it.
-                    if not any(state in ("auth_failed", "close_failed") for state, _ in entries):
-                        ids = [row["id"] for row in added if row["state"] in ("verified_mm","verified_wlc")]
-                        if ids and authorized():
-                            try:
-                                launched = self._begin_registration(
-                                    {"action":"verify_start_device_batch","ids":ids,"revision":outcome["revision"]},
-                                    authorized=authorized)
-                                outcome["scheduled"] = launched["scheduled"]
-                            except (ValueError, OSError, RuntimeError, sqlite3.Error, CollectionBusy) as exc:
-                                # Commit has already succeeded; preserve its
-                                # distinction from a blocked collection start.
-                                record_suppressed_exception("device_web.reviewed_collection_start",exc)
-                return outcome
+                    receipt = self._registration_receipts.consume_for_collection(**bindings)
+                else:
+                    inspected = self._registration_receipts.consume(**bindings)
+                    receipt = (inspected,None) if inspected is not None else None
+                if receipt is None:
+                    raise ValueError("연결 확인이 만료됐거나 입력이 바뀌었습니다. 다시 확인하세요.")
+                entries, hold = receipt
+                remaining = {}
+                try:
+                    with self.monitor.configuration_lease():
+                        added = self.profiles.commit_registration_review(intent,entries,authorized=available)
+                        self.observation_scope_revision += 1
+                    current_revision = self.observation_scope_revision
+                    outcome = {"registered":len(added),"added":added,"revision":current_revision}
+                    if start_confirmed:
+                        outcome["scheduled"] = 0
+                    if hold is not None:
+                        approved = tuple((host,pin,state) for host,(state,pin) in
+                                  zip(intent.hosts,entries,strict=True) if state in ("verified_mm","verified_wlc"))
+                        def live():
+                            return (authorized() and self.observation_scope_revision == current_revision
+                                    and self.batch is None and self._exception_probe is None
+                                    and self._registration_available())
+                        if live() and approved:
+                            remaining = hold.take(owner,approved) or {}
+                            outcome["scheduled"] = self._start_held_registration(
+                                added, approved, remaining, intent, live)
+                    return outcome
+                finally:
+                    if hold is not None:
+                        for session in remaining.values():
+                            hold.close_unadopted(session)
+                        hold.close()
             reserve = getattr(self.monitor,"registration_review_window",None)
             if not callable(reserve):
                 raise ValueError("이 환경에서는 사전 연결 확인을 사용할 수 없습니다.")
@@ -892,6 +903,62 @@ class DeviceWeb:
             hold.probe_finished()
             if not keep:
                 hold.close()
+
+    def _start_held_registration(self, added, approved, remaining, intent, live):
+        """Start only transferred verified transports; never open another session here."""
+        if not remaining:
+            return 0
+        durable = {row["host"]:row for row in added}
+        saved = self._saved()
+        batch = _LoginBatch(deque(),False,registration=True,
+                           review_revision=self.observation_scope_revision)
+        for host,pin,state in approved:
+            row = durable.get(host)
+            profile = saved.get(row["id"]) if row is not None else None
+            session = remaining.get(host)
+            if (not live() or profile is None or profile.host != host or row["state"] != state
+                    or profile.username != intent.username or host in self._paused_hosts()
+                    or session is None):
+                continue
+            try:
+                guard,password = self.profiles.device_batch_credential(profile)
+                role = state.removeprefix("verified_")
+                if (password != intent.password or not self.profiles.admit_device_batch(
+                        profile,guard,role,pin,keep_review=True)):
+                    continue
+                future = self.monitor.start_reviewed(profile,password,session)
+                # Ownership passes to the worker immediately, including if
+                # the staged review cannot be finalized.
+                del remaining[host]
+                try:
+                    if not live() or not self.profiles.admit_device_batch(profile,guard,role,pin):
+                        self.monitor.stop(profile.id)
+                        continue
+                except (ValueError,OSError,RuntimeError,sqlite3.Error):
+                    self.monitor.stop(profile.id)
+                    raise
+            except (ValueError,OSError,RuntimeError,sqlite3.Error,CollectionBusy) as exc:
+                record_suppressed_exception("device_web.reviewed_collection_start",exc)
+                continue
+            self.monitored.add(profile.id)
+            self._oneshot_kinds.pop(profile.id,None)
+            self.unsaved_names.discard(profile.id)
+            self.alert_conditions.pop(profile.id,None)
+            self.checks[profile.id] = "testing"
+            batch.active[profile.id] = future
+            batch.registration_starting.add(profile.id)
+        if not batch.active:
+            return 0
+        self.batch = batch
+        batch.current = next(iter(batch.active))
+        try:
+            Thread(target=self._finish_sequence,args=(batch,),
+                   name="AWQM-reviewed-collection",daemon=True).start()
+        except RuntimeError:
+            self._cancel_batch()
+            self.monitored.difference_update(batch.registration_starting)
+            return 0
+        return len(batch.active)
 
     def _begin_registration(self, data, *, authorized=None):
         ids=data.get("ids")

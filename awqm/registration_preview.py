@@ -96,7 +96,9 @@ class RegistrationPreviewReceipts:
             self._pending = _Review(owner, intent, receipt, self._clock() + self._ttl,
                                     tuple(rows), hold)
         self._close(previous)
-        return {"receipt": receipt, "statuses": [state for state, _ in rows]}
+        retained = sum(state in ("verified_mm","verified_wlc") for state,_ in rows) if hold else 0
+        return {"receipt": receipt, "statuses": [state for state, _ in rows],
+                "retained": retained if not any(state == "close_failed" for state,_ in rows) else 0}
 
     def holds(self, owner, receipt, hold):
         with self._lock:

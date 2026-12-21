@@ -102,23 +102,107 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertNotEqual(self.confirm(request,result["receipt"])[0],200)
             self.assertEqual(len(self.profiles.list()),10)
 
-    def test_optional_start_uses_only_verified_rows_and_does_not_clear_a_hold(self):
+    def test_without_held_transport_start_registers_only_and_never_reauthenticates(self):
         def inspect(_profiles, host, *args, **kwargs):
             self.pin(host)
             return ("verified_mm" if host.endswith(".1") else "role_unknown"), PIN
         with patch("awqm.device_web.inspect_unregistered_connection", side_effect=inspect):
             status, result = self.post(self.body)
         self.assertEqual(status, 200)
-        with patch.object(self.web, "_begin_registration", return_value={"scheduled":1}) as api:
+        with patch.object(self.web, "_begin_registration") as legacy:
             status, out = self.confirm({**self.body, "start_confirmed":True}, result["receipt"])
         self.assertEqual(status, 200, out)
         self.assertEqual(out["registered"], 2)
-        self.assertEqual(out["scheduled"], 1)
-        payload = api.call_args.args[0]
-        first = next(r for r in out["added"] if r["state"] == "verified_mm")
-        self.assertEqual(payload,{"action":"verify_start_device_batch","ids":[first["id"]],
-                                  "revision":out["revision"]})
-        self.assertTrue(api.call_args.kwargs["authorized"]())
+        self.assertEqual(out["scheduled"], 0)
+        legacy.assert_not_called()
+
+    def test_s04_ten_added_only_eight_owned_shells_collect_after_refusal(self):
+        from time import monotonic
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from awqm.registration_preview import _AttemptStop
+
+        request = {**self.body, "raw":"\n".join(f"192.0.2.{i}" for i in range(1,11))}
+        active, sessions, role_reads = {}, {}, {}
+        poll_ready = Event()
+
+        def inspect(_profiles, host, *args, stop, retain, **kwargs):
+            i = int(host.split(".")[-1])
+            if i == 9:
+                return "auth_failed", None
+            self.assertLess(i,9)
+            self.pin(host)
+            shell = sessions[host] = Mock(host_key_fingerprint=PIN,_passive_only=False)
+            seen = "verified_mm" if i <= 2 else "verified_wlc"
+            self.assertTrue(retain(host,PIN,seen,shell,_AttemptStop(stop,monotonic()+6)))
+            return seen,PIN
+
+        def prepare(slot, host, *, resource_only):
+            role_reads[host] = resource_only
+            return SimpleNamespace(keys=(PIN,))
+        self.monitor.registration_gate = SimpleNamespace(
+            prepare=prepare, admit=lambda shell, ticket: shell,
+            status=lambda *args: {"reason":"verified"})
+
+        def poll(profile, shell, stop, *args, **kwargs):
+            self.assertIs(shell._session, sessions[profile.host])
+            active[profile.host] = stop
+            if len(active) == 8:
+                poll_ready.set()
+            stop.wait(5)
+            return {}
+
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect) as first, \
+                patch.object(self.monitor,"_factory") as factory, \
+                patch.object(self.monitor,"_poll",side_effect=poll), \
+                patch("awqm.device_monitor.lookup_hostname",return_value=(None,"unavailable")):
+            status, reply = self.post(request)
+            self.assertEqual(status,200,reply)
+            self.assertEqual(reply["statuses"][-2:],["auth_failed","not_attempted"])
+            status, saved = self.confirm({**request,"start_confirmed":True},reply["receipt"])
+            try:
+                self.assertEqual(status,200,saved)
+                self.assertEqual((saved["registered"],saved["scheduled"]),(10,8))
+                self.assertTrue(poll_ready.wait(3))
+                self.assertTrue(self.monitor._login_blocked)
+                self.assertEqual(first.call_count,9)
+                factory.assert_not_called()
+                self.assertEqual(len(active),8)
+                self.assertEqual(sum(role_reads.values()),2)
+                self.assertEqual(sorted(v["state"] for v in self.profiles.device_batch_reviews().values()),
+                                 ["auth_failed","not_attempted"])
+                self.assertNotEqual(self.confirm({**request,"start_confirmed":True},reply["receipt"])[0],200)
+                self.assertNotIn(PIN,repr(saved))
+            finally:
+                for profile in self.profiles.list():
+                    self.monitor.stop(profile.id)
+
+    def test_failed_handoff_stays_pending_closes_held_transport_and_never_logs_in(self):
+        from time import monotonic
+        from unittest.mock import Mock
+        from awqm.registration_preview import _AttemptStop
+
+        shell = Mock(host_key_fingerprint=PIN)
+        def inspect(_profiles,host,*args,stop,retain,**kwargs):
+            if host.endswith(".2"):
+                return "auth_failed",None
+            self.pin(host)
+            self.assertTrue(retain(host,PIN,"verified_wlc",shell,_AttemptStop(stop,monotonic()+5)))
+            return "verified_wlc",PIN
+
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect), \
+                patch.object(self.monitor,"start_reviewed",side_effect=RuntimeError("synthetic launch failure")), \
+                patch.object(self.web,"_begin_registration") as repeated:
+            status, review = self.post(self.body)
+            self.assertEqual((status,review["retained"]),(200,1))
+            status, result = self.confirm(dict(self.body,start_confirmed=True),review["receipt"])
+            self.assertEqual((status,result["registered"],result["scheduled"]),(200,2,0))
+            self.assertEqual(sorted(row["state"] for row in self.profiles.device_batch_reviews().values()),
+                             ["auth_failed","verified_wlc"])
+            repeated.assert_not_called()
+            shell.close.assert_called_once_with()
+            self.assertTrue(self.monitor._login_blocked)
+            self.assertEqual(self.monitor.ownership_state(),"idle")
 
     def test_optional_start_registers_but_does_not_open_a_session_after_aaa_refusal(self):
         def inspect(_profiles, host, *args, **kwargs):

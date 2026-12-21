@@ -162,6 +162,13 @@ class DeferredReviewSessionHold(ReviewSessionHold):
             return False
         return self.retain(host, pin, role, _HeldSession(session, signal, host, pin, role))
 
+    def close_unadopted(self, session):
+        """An exact taken handle that the collector refused remains our responsibility."""
+        try:
+            session.close()
+        except Exception:
+            self._unconfirmed(session)
+
     def probe_finished(self):
         self._finish(probe=True)
 
