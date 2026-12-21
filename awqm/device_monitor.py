@@ -55,7 +55,7 @@ from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
-from .hang_roles import RoleHeld, UNTRUSTED, registration_check
+from .hang_roles import RoleHeld, UNTRUSTED, confirmed_mm, registration_check
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
@@ -2382,7 +2382,9 @@ class DeviceMonitor:
         if (config == "enabled" and roster is not None and roster is not previous_roster
                 and self._mm_roster_sink is not None and not stopped.is_set()):
             try:
-                self._mm_roster_sink(profile, roster, stopped)
+                source = confirmed_mm(session)
+                if source and source[0] == profile.host:
+                    self._mm_roster_sink(profile, {**roster, "source_fingerprint": source[1]}, stopped)
             except (OSError, RuntimeError, SqliteError, ValueError) as exc:
                 record_suppressed_exception("device_monitor.management_area", exc)
         return lost

@@ -141,19 +141,23 @@ def save_overview_manager(db, *, area, slot, identity, members, observed_at, val
 
 def read_overview_managers(db, identities, assignments):
     import json
+    from math import isfinite
     if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='table' AND name='management_overview_managers'""").fetchone():
         return ()
     records = []
     for slot,area,identity,members,at,until in db.execute("""SELECT slot,area,identity,members,observed_at,valid_until
                         FROM management_overview_managers ORDER BY slot"""):
-        if identities.get(slot) != ("mm",identity):
+        if (identities.get(slot) != ("mm",identity)
+                or type(at) not in (int,float) or type(until) not in (int,float)
+                or not isfinite(at) or not isfinite(until) or not 0 < at < until
+                or not isinstance(members,str) or len(members)>32768):
             continue
         try:
             expected=sorted((m,identities[m][1]) for m in assignments.get(area,()) if identities[m][0]=="wlc")
             stored=[tuple(row) for row in json.loads(members)]
         except (ValueError,TypeError,KeyError):
             continue
-        if expected and stored==expected and at<until:
+        if expected and stored==expected:
             records.append((slot,area,identity,at,until))
     return tuple(records)
 

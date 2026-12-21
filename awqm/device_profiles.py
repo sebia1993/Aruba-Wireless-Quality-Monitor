@@ -675,6 +675,15 @@ class Profiles:
             if (stopped.is_set() or roles.get(profile.id) != (profile.host,"mm")
                     or not registration or DeviceProfile(*registration)!=profile):
                 return False
+            if "source_fingerprint" in capture:
+                # Close the race between the collector's current-session check
+                # and a trust change before its optional write reaches SQLite.
+                pin = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",
+                                 (profile.host,)).fetchone()
+                supplied = capture["source_fingerprint"]
+                if (not supplied or not pin or pin[0] != supplied
+                        or profile.fingerprint and profile.fingerprint != supplied):
+                    return False
             ids=self._management_overview_identities(db)
             capture={**capture,"identity":ids[profile.id][1]}
             registered = {i: host for i, (host, role) in roles.items() if role == "wlc"}

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from awqm.aos8 import merge_association_tables
+from awqm.cli_command_keys import MM_QUERY
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.cluster import ClusterMonitor
 from tests.test_cluster_load_distribution import make_cluster_frame
@@ -18,7 +19,7 @@ from awqm.rf_store import RFStore
 from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from awqm.storage import Store
-from awqm.mm_collection import Grant, SWITCHES, parse_status
+from awqm.mm_collection import Grant, MMCollection, SWITCHES
 from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_incident_rf_filters import sample_view
 
@@ -37,13 +38,17 @@ def roster(mm, peer, expected, included, *, standby):
         [f"Total Switches: {len(lines)}"])
     receipt=ReceiveEvidence(SWITCHES,source="ssh",sequence=1,received_bytes=len(body),
                             prompt_status="matched",echo_status="matched")
-    membership,own={},{}
-    _,rows=parse_status(Grant(SWITCHES,180,addresses,3600,mm.host),CliReply(body,receipt),
-                        membership=membership,self_status=own)
-    assert set(membership["members"])=={w.host for w in included}
-    at=time()
-    return dict(membership,self_status=own,approved=addresses,observed_at=at,valid_until=at+180,
-                states={r["member"]:r["state"] for r in rows if r["member"] in membership["members"]})
+    def reply(name, *, target, **_timing):
+        assert (name,target) == (SWITCHES, MM_QUERY)
+        return CliReply(body,receipt)
+
+    at = time()
+    collector = MMCollection(records={SWITCHES:{}})
+    grant = Grant(SWITCHES,180,addresses,int(at+300),mm.host)
+    assert not collector.run(grant,SimpleNamespace(run_response=reply),wall=lambda:at,clock=lambda:0)
+    evidence = collector.area_roster
+    assert set(evidence["members"]) == {w.host for w in included}
+    return {**evidence,"self_status":collector.details[SWITCHES]["self_status"]}
 
 
 def publish_clusters(view, groups, *, extra=None, current=()):

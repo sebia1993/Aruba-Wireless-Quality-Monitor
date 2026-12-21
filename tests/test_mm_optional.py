@@ -139,6 +139,9 @@ class OptionalMM(unittest.TestCase):
         self.tick()
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1]["members"], tuple(MANAGED))
+        self.assertEqual(calls[0][1]["approved"], tuple(MANAGED))
+        self.assertEqual(calls[0][1]["states"], dict(zip(MANAGED,("UP","DOWN"),strict=True)))
+        self.assertEqual(calls[0][1]["source_fingerprint"], KEY)
         self.tick()
         self.assertEqual(len(calls), 1)
         self.history.mm.next_mono[SWITCHES] = 0
