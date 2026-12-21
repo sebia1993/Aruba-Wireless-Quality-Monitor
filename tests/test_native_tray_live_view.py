@@ -231,3 +231,39 @@ class NativeTrayLogHistory(unittest.TestCase):
         with patch.dict(sys.modules, {"win32gui": Mock()}):
             panel.update(presentation, snap)
         panel.record.assert_called_once_with(presentation.tooltip)
+
+
+class NativeTrayEditViewport(unittest.TestCase):
+    def apply(self, before, after, messages, *, follow_end):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        constants = SimpleNamespace(**{k:k for k in (
+            "EM_GETFIRSTVISIBLELINE","EM_GETSEL","EM_GETLINECOUNT","EM_SETSEL",
+            "EM_SCROLLCARET","EM_LINESCROLL","EM_LINEINDEX","EM_LINEFROMCHAR")})
+        steps={key:iter(value) for key,value in messages.items()}
+        view=SimpleNamespace(GetWindowText=Mock(return_value=before),
+                             SendMessage=Mock(side_effect=lambda _,key,*args:next(steps[key],0) if key in steps else 0),
+                             SetWindowText=Mock())
+        with patch.dict(sys.modules, {"win32con":constants,"win32gui":view}):
+            desktop_panels.DesktopPanels._update_text(7,after,follow_end=follow_end)
+        return [(c.args[1],*c.args[2:]) for c in view.SendMessage.call_args_list]
+
+    def test_follow_tail_uses_actual_utf16_end_not_deselect_sentinel(self):
+        items=self.apply("old","old\r\nnew😀",{"EM_GETLINECOUNT":[1]},follow_end=True)
+        self.assertIn(("EM_SETSEL",10,10),items)
+        self.assertNotIn(("EM_SETSEL",-1,-1),items)
+        self.assertIn(("EM_SCROLLCARET",0,0),items)
+
+    def test_rolling_history_preserves_selected_text_and_that_visible_line(self):
+        before,after="gone\r\nkeep😀\r\nnext","keep😀\r\nnext\r\nnew"
+        items=self.apply(before,after,{"EM_GETFIRSTVISIBLELINE":[1,1],"EM_GETSEL":[6|(12<<16)],
+            "EM_GETLINECOUNT":[12],"EM_LINEINDEX":[6],"EM_LINEFROMCHAR":[0]},follow_end=True)
+        self.assertIn(("EM_SETSEL",0,6),items)
+        self.assertIn(("EM_LINESCROLL",0,-1),items)
+
+    def test_history_refresh_does_not_drop_selection_even_on_last_screen(self):
+        items=self.apply("select\r\nlast","select\r\nlast\r\nnew",
+                         {"EM_GETFIRSTVISIBLELINE":[0,0],"EM_GETLINECOUNT":[2],
+                          "EM_GETSEL":[6<<16],"EM_LINEINDEX":[0],"EM_LINEFROMCHAR":[0]},follow_end=True)
+        self.assertIn(("EM_SETSEL",0,6),items)
+        self.assertNotIn(("EM_SCROLLCARET",0,0),items)

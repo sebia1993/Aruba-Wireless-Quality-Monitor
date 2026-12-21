@@ -417,15 +417,36 @@ class DesktopPanels:
             return
         top = g.SendMessage(control, c.EM_GETFIRSTVISIBLELINE, 0, 0)
         sel = g.SendMessage(control, c.EM_GETSEL, 0, 0)
+        start, end = sel & 0xffff, (sel >> 16) & 0xffff
         line_count = g.SendMessage(control, c.EM_GETLINECOUNT, 0, 0)
+        caret_tail = follow_end and (not before or start == end and top >= line_count - 7)
+        top_character = None
+        offset = 0
+        # The event list is bounded (200). When it rolls, anchor to the same
+        # event text instead of assuming the old row/UTF-16 offsets still fit.
+        if follow_end and before and not caret_tail:
+            top_character = g.SendMessage(control, c.EM_LINEINDEX, top, 0)
+            prior, upcoming = before.split("\r\n"), caption.split("\r\n")
+            for removed in range(len(prior)):
+                old_tail = prior[removed:]
+                if upcoming[:len(old_tail)] == old_tail:
+                    offset = -sum(len((line+"\r\n").encode("utf-16-le"))//2 for line in prior[:removed])
+                    break
+        length = len(caption.encode("utf-16-le"))//2
         g.SetWindowText(control, caption)
-        if follow_end and (not before or top >= line_count - 7):
-            g.SendMessage(control, c.EM_SETSEL, -1, -1)
+        if caret_tail:
+            # EM_SETSEL(-1,-1) merely deselects; it doesn't place the caret at the end.
+            g.SendMessage(control, c.EM_SETSEL, length, length)
             g.SendMessage(control, c.EM_SCROLLCARET, 0, 0)
         else:
-            length = len(caption.encode("utf-16-le"))//2
-            g.SendMessage(control, c.EM_SETSEL, min(sel & 0xffff, length), min((sel >> 16) & 0xffff, length))
-            g.SendMessage(control, c.EM_LINESCROLL, 0, top)
+            def clip(at):
+                return min(max(at+offset,0),length)
+            g.SendMessage(control, c.EM_SETSEL, clip(start), clip(end))
+            if top_character is not None and top_character >= 0:
+                top = g.SendMessage(control,c.EM_LINEFROMCHAR,clip(top_character),0)
+            current_top = g.SendMessage(control,c.EM_GETFIRSTVISIBLELINE,0,0)
+            if top != current_top:
+                g.SendMessage(control, c.EM_LINESCROLL, 0, top-current_top)
 
     def dialog_window(self, hwnd):
         import win32gui as g
