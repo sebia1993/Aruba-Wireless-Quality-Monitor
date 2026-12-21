@@ -114,3 +114,35 @@ def check_program_acl(path, *, trust_current_owner=True):
         if typ==0 and ace[1]&write_mask and principal not in trusted:
             if principal=="S-1-3-0" and flags&8:continue
             raise ValueError("unexpected program write grant")
+
+
+def check_reset_stage_handle_acl(handle, owner_sid, *, require_protected=True):
+    """Verify reset stage security on the held object rather than its pathname.
+
+    Caller must hold the directory and candidate handles against replacement
+    and mutation, prove native file identity, and establish the expected owner
+    SID from the authorized reset scope. This is one predicate, not Windows
+    reset support; it never changes the ACL or authorizes destructive action.
+    """
+    import win32security as security
+
+    if type(owner_sid) is not str or not owner_sid or type(require_protected) is not bool:
+        raise ValueError("unverified reset stage owner")
+    sd = security.GetSecurityInfo(handle, security.SE_FILE_OBJECT,
+        security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION)
+    if security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()) != owner_sid:
+        raise ValueError("unexpected reset stage owner")
+    if require_protected and not sd.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED:
+        raise ValueError("reset stage DACL must be protected")
+    acl = sd.GetSecurityDescriptorDacl()
+    if acl is None:
+        raise ValueError("null reset stage DACL")
+    allowed = {owner_sid, "S-1-5-18", "S-1-5-32-544"}
+    for index in range(acl.GetAceCount()):
+        ace = acl.GetAce(index)
+        if (not isinstance(ace, tuple) or len(ace) != 3
+                or not isinstance(ace[0], tuple) or len(ace[0]) != 2
+                or ace[0][0] not in (0, 1)):
+            raise ValueError("unverified reset stage ACL entry")
+        if ace[0][0] == 0 and security.ConvertSidToStringSid(ace[2]) not in allowed:
+            raise ValueError("unexpected reset stage ACL grant")
