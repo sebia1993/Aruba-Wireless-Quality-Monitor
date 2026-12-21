@@ -1,4 +1,5 @@
 """Cross-grid requires a fresh same-WLC, band and channel observation."""
+from datetime import datetime
 import unittest
 
 from awqm.ap_ssid_radio_grid import ssid_radio_grid
@@ -13,7 +14,7 @@ class Grid(unittest.TestCase):
              "display_fresh":True,"freshness":"observed","observed_at":1000},
         ]
         self.base = dict(controller="WLC-1",ssid="Office",band="5GHz",channel="44",
-                         bssid="02:00:00:00:00:01",bss_at="fixture",bss_clients=0)
+                         bssid="02:00:00:00:00:01",bss_at=datetime.fromtimestamp(1000).strftime("%Y-%m-%d %H:%M:%S"),bss_clients=0)
         self.bsses = [self.base,dict(self.base,bssid="02:00:00:00:00:02",
                                   band="2.4GHz",channel="6",bss_clients=2),
                        dict(self.base,ssid="Guest",bssid="02:00:00:00:00:03",bss_clients=4)]
@@ -51,3 +52,15 @@ class Grid(unittest.TestCase):
         self.slots["WLC-1"]["sources"][0]["last_success_at"] = 1000
         self.bsses = [dict(self.base,controller="WLC-2")]
         self.assertIsNone(self.grid())
+
+    def test_new_success_does_not_certify_an_old_bss_row_within_the_fresh_window(self):
+        self.bsses[0] = dict(self.base, bss_at=datetime.fromtimestamp(999).strftime("%Y-%m-%d %H:%M:%S"))
+        cells = {r["ssid"]:r["cells"] for r in self.grid()["rows"]}
+        self.assertEqual(cells["Office"][1]["status"],"unmeasured")
+        self.assertEqual(cells["Office"][0]["connections"],2)
+        self.assertEqual(cells["Guest"][1]["connections"],4)
+
+    def test_unknown_connection_count_does_not_become_zero_for_observed_bssid(self):
+        self.bsses[0] = dict(self.base, bss_clients=None)
+        cells = {r["ssid"]:r["cells"] for r in self.grid()["rows"]}
+        self.assertEqual(cells["Office"][1],{"status":"observed","bss_count":1,"connections":None})

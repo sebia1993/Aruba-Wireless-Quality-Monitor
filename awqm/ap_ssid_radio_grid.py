@@ -1,5 +1,6 @@
 """Desktop-only SSID/Radio cross-reference from existing scoped observations."""
 from collections import Counter, defaultdict
+from datetime import datetime
 import re
 
 
@@ -33,6 +34,10 @@ def ssid_radio_grid(radios, bsses, slots, *, owner, source, current, now):
     if (receipt.get("status")!="parsed" or receipt.get("stale") or type(at) not in (float,int)
             or not 0<=now-at<=300):
         return None
+    try:
+        receipt_stamp = datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return None
     descriptors=[]
     for radio in radios:
         axis=_axis(radio)
@@ -59,7 +64,9 @@ def ssid_radio_grid(radios, bsses, slots, *, owner, source, current, now):
                 or not axis or not isinstance(stamp,str) or not stamp):
             continue
         known.add(name)
-        if "이전 값" in stamp:
+        # A fresh controller receipt alone does not upgrade retained rows.
+        # The table timestamp must agree at the available display precision.
+        if stamp != receipt_stamp:
             previous.add((name,axis))
             continue
         by_bss[mac].add((name,axis,count if type(count) is int and 0<=count<=100000 else None))

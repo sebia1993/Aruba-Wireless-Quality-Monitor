@@ -1,5 +1,6 @@
 """Exercise the Desktop AP grid through the real localhost API and Chromium."""
 from contextlib import ExitStack
+from datetime import datetime
 import os
 import secrets
 from threading import Thread
@@ -18,6 +19,7 @@ def main():
         lab.start()
         read = lab.api.desktop_observation_cache
         live = True
+        old_office_row = False
         recheck_state = "queued"
 
         def snapshot(**kwargs):
@@ -29,7 +31,9 @@ def main():
             state["bss_rows"] = [
                 dict(ap_name=lab.shell.ap, controller=lab.profile.id, ssid=ssid,
                      band=band, channel=channel, bssid=f"02:00:00:00:01:0{index}",
-                     bss_clients=count, assoc_clients=None, bss_at="fixture", assoc_at=None)
+                     bss_clients=count, assoc_clients=None,
+                     bss_at=datetime.fromtimestamp(lab.now-int(old_office_row and index==2))
+                         .strftime("%Y-%m-%d %H:%M:%S"), assoc_at=None)
                 for index, (ssid, band, channel, count) in enumerate((
                     ("DEMO-OFFICE", "2.4GHz", "6", 2), ("DEMO-OFFICE", "5GHz", "44", 0),
                     ("DEMO-GUEST", "5GHz", "44", 4),
@@ -81,6 +85,14 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             page.keyboard.press("Space")
             expect(panel.locator("table")).not_to_be_visible()
+            old_office_row = True
+            page.get_by_role("tab", name="현재 상태").click()
+            page.get_by_role("button", name="상세 다시 조회", exact=True).click()
+            page.get_by_role("tab", name="단말·SSID").click()
+            summary.click()
+            expect(office.get_by_role("cell")).to_have_text(["DEMO-OFFICE", "미측정", "BSS 관측 · 연결 2건"])
+            expect(guest.get_by_role("cell")).to_have_text(["DEMO-GUEST", "BSS 관측 · 연결 4건", "미측정"])
+            old_office_row = False
             live = False
             recheck_state = "held"
             page.get_by_role("tab", name="현재 상태").click()
@@ -94,7 +106,7 @@ def main():
             assert not errors
             page.close()
         assert tuple(lab.shell.calls) == before, "grid caused an extra device command"
-    print("Desktop SSID/Radio grid: 1366/390 px, keyboard, zero/unknown, stale receipt, WLC recheck reason and due, no extra commands")
+    print("Desktop SSID/Radio grid: 1366/390 px, keyboard, zero/unknown, stale row and receipt, WLC recheck reason and due, no extra commands")
 
 
 if __name__ == "__main__":
