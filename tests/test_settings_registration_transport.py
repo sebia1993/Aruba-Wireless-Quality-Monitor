@@ -28,7 +28,8 @@ class RegistrationTransport(unittest.TestCase):
     def test_authentication_leaves_no_profile_or_account_and_reuses_only_trusted_transport(self):
         with server(self.key, commands=(("no paging",""),("show version","AOS unknown"))) as (port, peer, _):
             state, pin = preview.inspect_unregistered_connection(
-                self.store, "127.0.0.1", USER, PASSWORD, stop=Event(), timeout=6, _port=port)
+                self.store, "127.0.0.1", USER, PASSWORD, stop=Event(), timeout=6, _port=port,
+                retain=lambda *_: self.fail("unverified role cannot retain a live handle"))
             self.assertEqual((state,pin), ("role_unknown",self.key.fingerprint))
             self.assertEqual(peer.attempts, [USER])
             self.assertEqual(peer.commands, ["no paging", "show version"])
@@ -168,3 +169,45 @@ class RegistrationTransport(unittest.TestCase):
             result=preview.inspect_unregistered_connection(
                 self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6)
         self.assertEqual(result,("unreachable",None))
+
+    def test_approved_review_transport_survives_attempt_deadline_and_adopts_stop_once(self):
+        from time import monotonic
+        request, reservation, collector = Event(), Event(), Event()
+        retained = []
+        def retain(host, pin, state, session, signal):
+            self.assertEqual((host, pin, state), ("127.0.0.1", self.key.fingerprint, "verified_wlc"))
+            self.assertTrue(signal.park(reservation))
+            retained.append((session, signal))
+            return True
+        with server(self.key, commands=(("no paging",""),("show version","read only fixture"))) as (port, peer, _):
+            with patch.object(preview, "_registration_role", return_value="verified_wlc"):
+                result = preview.inspect_unregistered_connection(
+                    self.store, "127.0.0.1", USER, PASSWORD, stop=request,
+                    timeout=6, _port=port, retain=retain)
+            self.assertEqual(result, ("verified_wlc", self.key.fingerprint))
+            session, signal = retained[0]
+            self.addCleanup(session.close)
+            request.set()
+            signal.deadline = monotonic() - 1
+            self.assertFalse(signal.is_set())
+            self.assertTrue(signal.adopt(collector))
+            self.assertFalse(signal.adopt(Event()))
+            reservation.set()
+            self.assertFalse(signal.is_set())
+            self.assertEqual(session.run_response("show version").text.strip(), "read only fixture")
+            self.assertEqual(peer.attempts, [USER])
+            collector.set()
+            self.assertTrue(signal.is_set())
+
+    def test_attempt_cancel_blocks_parking_and_held_cancel_blocks_adoption(self):
+        from time import monotonic
+        request, reservation = Event(), Event()
+        signal = preview._AttemptStop(request, monotonic()+6)
+        self.assertFalse(signal.adopt(Event()))
+        request.set()
+        self.assertFalse(signal.park(reservation))
+        request.clear()
+        self.assertTrue(signal.park(reservation))
+        reservation.set()
+        self.assertTrue(signal.is_set())
+        self.assertFalse(signal.adopt(Event()))

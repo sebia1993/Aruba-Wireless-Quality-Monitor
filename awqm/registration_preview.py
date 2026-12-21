@@ -193,12 +193,39 @@ class RegistrationPreviewSequence:
 
 
 class _AttemptStop:
+    """One stop delegate kept by the original socket across ownership changes."""
     def __init__(self, stop, deadline):
-        self.stop = stop
+        self._lock = RLock()
+        self._stop = stop
         self.deadline = deadline
+        self._phase = "review"
 
     def is_set(self):
-        return self.stop.is_set() or monotonic() >= self.deadline
+        with self._lock:
+            return (self._stop.is_set()
+                    or self._phase == "review" and monotonic() >= self.deadline)
+
+    def park(self, reservation_stop):
+        """Use the reserved owner's stop signal while the hold owns the shell."""
+        with self._lock:
+            if self._phase != "review" or self.is_set() or reservation_stop.is_set():
+                return False
+            self._phase = "parked"
+            self._stop = reservation_stop
+            return True
+
+    def parked(self):
+        with self._lock:
+            return self._phase == "parked"
+
+    def adopt(self, collector_stop):
+        """Internal only: called after durable, same-owner receipt admission."""
+        with self._lock:
+            if self._phase != "parked" or self.is_set() or collector_stop.is_set():
+                return False
+            self._phase = "adopted"
+            self._stop = collector_stop
+            return True
 
 
 class _BoundedReviewShell:
@@ -267,13 +294,16 @@ def _registration_role(profiles, shell, host, pin):
     return "role_unknown"
 
 
-def inspect_unregistered_connection(profiles, host, username, password, *, stop, timeout, _port=22):
+def inspect_unregistered_connection(profiles, host, username, password, *, stop, timeout,
+                                    _port=22, retain=None):
     """Use the standard local trust boundary without admitting or starting a slot.
 
     First-contact SSH pinning is the existing pre-password security behavior,
     independent of durable account/device registration. The review does not
     persist the password, set any role or start periodic collection. The
-    result describes this closed connection and does not authorize collection.
+    default result describes a closed connection; only a reserved internal
+    holder can retain an authenticated shell with verified role evidence.
+    Neither path authorizes collection.
     """
     import paramiko
 
@@ -304,6 +334,8 @@ def inspect_unregistered_connection(profiles, host, username, password, *, stop,
         return "unreachable", None
 
     close_failed = False
+    retained = False
+    state = "unreachable"
     pin = session.host_key_fingerprint
     try:
         if stopped.is_set():
@@ -319,11 +351,17 @@ def inspect_unregistered_connection(profiles, host, username, password, *, stop,
         state = "role_blocked"
     finally:
         try:
-            session.close()
-        except (OSError, EOFError, RuntimeError, paramiko.SSHException):
-            close_failed = True
+            if (retain is not None and state in ("verified_mm", "verified_wlc")
+                    and not stopped.is_set()):
+                retained = retain(profile.host, pin, state, session, stopped) is True and stopped.parked()
+        finally:
+            if not retained:
+                try:
+                    session.close()
+                except (OSError, EOFError, RuntimeError, paramiko.SSHException):
+                    close_failed = True
     if close_failed:
         return "close_failed", None
-    if stopped.is_set():
+    if stop.is_set() or stopped.is_set():
         return ("not_attempted" if stop.is_set() else "unreachable"), None
     return state, pin if state in _AUTHENTICATED else None
