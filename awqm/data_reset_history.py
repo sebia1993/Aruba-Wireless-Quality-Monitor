@@ -1,4 +1,6 @@
 """Offline mixed-store history changes; never commit the caller's transaction."""
+import json
+import re
 import sqlite3
 
 from .uninstall_scope import ScopeUnsafe
@@ -296,3 +298,103 @@ def action_is_retained(db, kind, request_id):
         return False
     return db.execute("""SELECT 1 FROM main.reset_retained_actions WHERE kind=? AND request_id=?
                          LIMIT 1""", (kind, request_id)).fetchone() is not None
+
+
+def clear_protected_job_history(db):
+    """Remove only terminal auto-only journal entries in an offline reset.
+
+    The caller must hold writer quiescence through restart: live queue instances
+    retain in-memory journals and must not be allowed to write after cleanup.
+    Manual receipts and their canonical jobs/aliases stay byte-for-byte intact.
+    """
+    from .jobs import DETAIL_COMMANDS, TERMINAL, Job
+
+    schemas = {"protected_jobs": ("scope", "id", "record"),
+               "protected_job_requests": ("scope", "request", "job", "receipt")}
+    if not db.in_transaction or db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise ScopeUnsafe("an offline protected journal transaction is required")
+    try:
+        if db.execute("PRAGMA main.user_version").fetchone()[0] != 1:
+            raise ScopeUnsafe("unsupported protected journal version")
+        tables = {r[0] for r in db.execute(
+            "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
+        present = tables.intersection(schemas)
+        if not present:
+            return
+        if present != set(schemas):
+            raise ScopeUnsafe("incomplete protected journal")
+        for table, expected in schemas.items():
+            actual = tuple(tuple(r) for r in db.execute(
+                "SELECT name,hidden FROM pragma_table_xinfo(?, 'main')", (table,)))
+            if actual != tuple((name, 0) for name in expected):
+                raise ScopeUnsafe("unrecognized protected journal columns")
+        if any(r[0].casefold() in schemas for r in db.execute(
+                "SELECT tbl_name FROM main.sqlite_schema WHERE type='trigger' "
+                "UNION ALL SELECT tbl_name FROM temp.sqlite_schema WHERE type='trigger'")):
+            raise ScopeUnsafe("unreviewed protected journal trigger")
+        for table in tables:
+            links = tuple(r[0].casefold() for r in db.execute(
+                'SELECT "table" FROM pragma_foreign_key_list(?, \'main\')', (table,)))
+            if links and (table in schemas or present.intersection(links)):
+                raise ScopeUnsafe("unreviewed protected journal reference")
+
+        token = re.compile(r"(?:manual|auto)-[0-9a-f]{64}")
+        jobs = {}
+        for scope, ident, raw in db.execute("SELECT scope,id,record FROM main.protected_jobs"):
+            job = Job(**json.loads(raw))
+            if (not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident)
+                    or job.job_id != ident or job.target != "" or job.name not in DETAIL_COMMANDS
+                    or job.status not in TERMINAL or not token.fullmatch(job.request_id)):
+                raise ScopeUnsafe("protected journal contains active or invalid work")
+            key = (scope, ident)
+            if key in jobs:
+                raise ScopeUnsafe("duplicate protected job")
+            jobs[key] = (raw, job.request_id)
+        aliases = {}
+        pinned = set()
+        for scope, request, ident, receipt in db.execute(
+                "SELECT scope,request,job,receipt FROM main.protected_job_requests"):
+            key = (scope, request)
+            if (key in aliases or (scope, ident) not in jobs or not token.fullmatch(request)
+                    or (receipt is not None and not request.startswith("manual-"))):
+                raise ScopeUnsafe("invalid protected journal request")
+            aliases[key] = (ident, receipt)
+            if request.startswith("manual-"):
+                pinned.add((scope, ident))
+        for (scope, ident), (_, primary) in jobs.items():
+            if aliases.get((scope, primary), (None, None))[0] != ident:
+                raise ScopeUnsafe("protected job lost its primary request")
+        remove = set(jobs) - pinned
+        if not remove:
+            return
+
+        def allowed(op, name, column, schema, trigger):
+            if schema == "main" and not trigger and name in schemas:
+                if op in (sqlite3.SQLITE_READ, sqlite3.SQLITE_DELETE):
+                    return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
+
+        db.execute("SAVEPOINT reset_protected_jobs")
+        try:
+            db.set_authorizer(allowed)
+            try:
+                db.executemany("DELETE FROM main.protected_job_requests WHERE scope=? AND job=?", remove)
+                db.executemany("DELETE FROM main.protected_jobs WHERE scope=? AND id=?", remove)
+            finally:
+                db.set_authorizer(None)
+            remaining_jobs = {(s, i): raw for s, i, raw in db.execute(
+                "SELECT scope,id,record FROM main.protected_jobs")}
+            remaining_aliases = {(s, r): (i, raw) for s, r, i, raw in db.execute(
+                "SELECT scope,request,job,receipt FROM main.protected_job_requests")}
+            if (remaining_jobs != {k: jobs[k][0] for k in pinned}
+                    or remaining_aliases != {k: v for k, v in aliases.items() if (k[0], v[0]) in pinned}):
+                raise ScopeUnsafe("protected receipt preservation failed")
+        except (ScopeUnsafe, sqlite3.Error):
+            db.execute("ROLLBACK TO reset_protected_jobs")
+            raise
+        finally:
+            db.execute("RELEASE reset_protected_jobs")
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        if isinstance(exc, ScopeUnsafe):
+            raise
+        raise ScopeUnsafe("protected journal cleanup was not safe") from exc
