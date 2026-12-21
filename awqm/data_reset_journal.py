@@ -261,3 +261,93 @@ def verify_stage_receipts(plan, intent, receipts):
     """Recheck fresh live evidence against the immutable staged receipts."""
     if not isinstance(receipts, StageReceipts) or capture_stage_receipts(plan, intent) != receipts:
         raise RecoveryRequired()
+
+
+def _seal_bytes(receipts):
+    payload = {"format":1, "intent":receipts.intent.id,
+               "root":receipts.intent.root_identity, "scope":receipts.intent.scope,
+               "plan":receipts.intent.plan_signature, "stage":receipts.stage_identity,
+               "replacements":receipts.records}
+    content = (json.dumps(payload, separators=(",",":"), sort_keys=True)+"\n").encode("ascii")
+    if len(content) > _LIMIT:
+        raise RecoveryRequired()
+    return content
+
+
+def _open_seal_root(stack, plan, intent):
+    if os.name != "posix":
+        raise RecoveryRequired()
+    root = _root(plan.root, plan.scope)
+    if read_pending(root, plan.scope) != intent:
+        raise RecoveryRequired()
+    uid = os.geteuid()
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, descriptor)
+    info = os.fstat(descriptor)
+    if _identity(info) != intent.root_identity or info.st_uid != uid or info.st_mode & 0o022:
+        raise RecoveryRequired()
+    return descriptor, uid, ".awqm-reset-seal-" + intent.id
+
+
+def _read_stage_seal(directory, name, uid):
+    expected = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(source.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != uid
+                or before.st_dev != os.fstat(directory).st_dev or before.st_mode & 0o077
+                or _version(before) != _version(expected) or before.st_size > _LIMIT):
+            raise RecoveryRequired()
+        raw = source.read(_LIMIT+1)
+        after = os.fstat(source.fileno())
+    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if (len(raw) != before.st_size or any(_version(info) != _version(before)
+            or info.st_ctime_ns != before.st_ctime_ns or info.st_nlink != 1 or info.st_uid != uid
+            for info in (expected, after, current))):
+        raise RecoveryRequired()
+    return raw
+
+
+def seal_stage(plan, intent, receipts):
+    """Persist POSIX staging evidence; keep the original startup fence intact.
+
+    The approved owner must already hold all quiescence locks. A seal records
+    exact prepared bytes, not authority to apply them. The call fails closed
+    on a duplicate, torn or unflushed write. Windows uses a separate native
+    path and this call deliberately refuses it.
+    """
+    verify_stage_receipts(plan, intent, receipts)
+    content = _seal_bytes(receipts)
+    try:
+        with ExitStack() as stack:
+            directory, uid, name = _open_seal_root(stack, plan, intent)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(name, flags, 0o600, dir_fd=directory)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(directory)
+            if _read_stage_seal(directory, name, uid) != content:
+                raise RecoveryRequired()
+            verify_stage_receipts(plan, intent, receipts)
+    except (OSError, ScopeUnsafe):
+        raise RecoveryRequired() from None
+
+
+def verify_stage_seal(plan, intent):
+    """Recompute POSIX evidence with every original still untouched.
+
+    This does not resume any partially applied operation. An unverified or
+    partially written manifest stays fenced for a distinct recovery workflow.
+    """
+    current = capture_stage_receipts(plan, intent)
+    try:
+        with ExitStack() as stack:
+            directory, uid, name = _open_seal_root(stack, plan, intent)
+            if _read_stage_seal(directory, name, uid) != _seal_bytes(current):
+                raise RecoveryRequired()
+            verify_stage_receipts(plan, intent, current)
+    except (OSError, ScopeUnsafe):
+        raise RecoveryRequired() from None
+    return current
