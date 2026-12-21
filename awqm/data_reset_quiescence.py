@@ -190,3 +190,51 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
             if type(getattr(exc,"winerror",None)) is not int:
                 raise
             raise RecoveryRequired() from None
+
+
+@contextmanager
+def read_windows_desktop_recovery_intent(confirmed, intent, *, authorized):
+    """Verify a pending native intent under stopped Desktop ownership.
+
+    This read-only boundary does not re-plan partly moved data, reopen
+    collection, change the service, or authorize removing the marker.
+    The original reviewed plan and exact stored intent are both required.
+    """
+    from .data_reset_journal import _decode_bound
+    from .windows_security import current_sid, read_held_windows_reset_marker
+
+    if (not _is_windows() or type(confirmed) is not ResetPlan or confirmed.scope != "desktop"
+            or type(intent) is not PendingReset or intent.native is not True or intent.scope != "desktop"
+            or intent.mode != confirmed.mode or intent.plan_signature != confirmed.signature
+            or intent.target_count != len(confirmed.purge_files) + len(confirmed.mixed_databases)
+            or not callable(authorized) or authorized() is not True):
+        raise RecoveryRequired()
+    root = _root(confirmed.root, "desktop")
+    owner = current_sid()
+    if not owner or root != _native_scope_root("desktop"):
+        raise RecoveryRequired()
+    with collection_lease(), settings_restore_guard(root, strict_global=True):
+        active = True
+
+        def revalidate():
+            if not active or authorized() is not True:
+                return False
+            try:
+                if (current_sid() != owner or _native_scope_root("desktop") != root
+                        or _desktop_scm_state() not in ("stopped", "missing")):
+                    return False
+                raw = read_held_windows_reset_marker(root, intent.root_identity, owner)
+                return _decode_bound(raw, "desktop", intent.root_identity, native=True) == intent
+            except (OSError, ValueError, RecoveryRequired):
+                return False
+            except Exception as exc:
+                if type(getattr(exc, "winerror", None)) is not int:
+                    raise
+                return False
+
+        try:
+            if revalidate() is not True:
+                raise RecoveryRequired()
+            yield revalidate
+        finally:
+            active = False

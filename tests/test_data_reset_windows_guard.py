@@ -153,6 +153,44 @@ class WindowsGuard(unittest.TestCase):
         self.assertEqual(data.read_bytes(), b"synthetic changed identity")
         self.assertFalse((self.desktop / RESET_MARKER).exists())
 
+    def test_native_recovery_reads_only_same_intent_under_both_owner_locks(self):
+        from dataclasses import replace
+        from awqm import windows_security as native
+        from awqm.data_reset_fence import RecoveryRequired
+        from awqm.data_reset_journal import PendingReset
+
+        plan = preview(self.desktop, "desktop", Mode.HISTORY)
+        original = PendingReset("8"*32, "desktop", Mode.HISTORY, (19,23), plan.signature,
+                                len(plan.purge_files)+len(plan.mixed_databases), False, native=True)
+        owner = ["fixture-owner"]
+        expected = [original]
+        def read(path, identity, sid):
+            self.assertEqual((path,identity,sid),(self.desktop,(19,23),"fixture-owner"))
+            self.assertIn("control acquired", self.events)
+            return expected[0].bytes()
+        with patch.object(native,"current_sid",side_effect=lambda:owner[0]), \
+             patch.object(native,"read_held_windows_reset_marker",side_effect=read) as reader, \
+             patch.object(native,"_write_held_desktop_reset_marker") as writer:
+            with gate.read_windows_desktop_recovery_intent(plan, original, authorized=lambda:self.permitted) as check:
+                self.assertIs(check(), True)
+                self.state = "running"
+                self.assertIs(check(), False)
+                self.state = "stopped"
+                owner[0] = "different-local-owner"
+                self.assertIs(check(), False)
+                owner[0] = "fixture-owner"
+                expected[0] = replace(original, id="9"*32)
+                self.assertIs(check(), False)
+                expected[0] = original
+                self.assertIs(check(), True)
+            self.assertIs(check(), False)
+            self.assertEqual(reader.call_count, 4)
+            writer.assert_not_called()
+            with self.assertRaises(RecoveryRequired):
+                with gate.read_windows_desktop_recovery_intent(plan, replace(original, native=False),
+                                                               authorized=lambda:True):
+                    self.fail("POSIX journal admitted as a Windows receipt")
+
 
 class StrictGlobalControlMutex(unittest.TestCase):
     def native(self, status, *, open_handle):
