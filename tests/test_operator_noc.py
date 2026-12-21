@@ -46,6 +46,24 @@ assert.equal(f(data,false,0,2180).items.length,0);
 assert.equal(f({...data,paused:true},false,0,2010).state,"unknown");
 const clear={...data,rf_candidates:{...data.rf_candidates,candidate_total:0},operator_noc:{candidate_total:0,clear_observed_at:2000,items:[]}};
 assert.equal(f(clear,false,0,2010).state,"clear");
+const composed={...data,ap_availability:{enabled:true,connection:{coverage:"partial",last_valid:2000,
+    counts:{connected:126,checking:0,disconnected:1,unavailable:1}}},
+  hang_groups:[{cluster_group:"G-1",observed:126,suspected:1,last_valid_utc:2000}]};
+const sum=f(composed,false,0,2010).summary;
+assert.equal(sum.connected,126);
+assert.equal(sum.monitored,128);
+assert.equal(sum.disconnected,1);
+assert.equal(sum.unavailable,1);
+assert.equal(sum.hang,1);
+assert.equal(sum.rf,15);
+assert.equal(f(composed,true,0,2010).summary.hang,null);
+assert.equal(f({...composed,hang_summary_unavailable:true},false,0,2010).summary.hang,null);
+assert.equal(f({...composed,ap_availability:{enabled:false}},false,0,2010).summary.connected,null);
+assert.equal(f({...composed,paused:true},false,0,2010).summary.hang,null);
+assert.equal(f(composed,false,0,2180).at,2000);
+assert.equal(f(composed,false,0,2180).summary.rf,null);
+assert.equal(f({...composed,hang_groups:[{observed:0,suspected:0,last_valid_utc:2000}]},false,0,2010).summary.hang,null);
+
 assert.equal(f(clear,true,0,2010).state,"partial");
 assert.equal(f({...clear,published_at:2190},false,0,2195).state,"partial");
 assert.equal(f({...clear,coherent_controllers:1},false,0,2010).state,"partial");

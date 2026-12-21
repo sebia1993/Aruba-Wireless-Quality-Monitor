@@ -3057,12 +3057,45 @@ window.AwqmUnified = (() => {
       return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
     }
   }
+  function operatorNocCounts(data, limited, now) {
+    const empty={connected:null,monitored:null,disconnected:null,unavailable:null,checking:null,
+      hang:null,observed:null,expected:null,rf:null,coverage:null};
+    if(data?.available!==true||data.paused)return empty;
+    const count=n=>Number.isSafeInteger(n)&&n>=0;
+    const aggregate=operatorOverview(data,limited);
+    const currentPublication=Number.isFinite(data.published_at)&&0<=now-data.published_at&&now-data.published_at<180;
+    const result={...empty,observed:currentPublication?aggregate.observed:null,expected:aggregate.expected};
+    const availability=data.ap_availability, connection=availability?.connection;
+    const keys=["connected","disconnected","unavailable","checking"];
+    if(availability?.enabled===true&&!availability.problem&&["observed","partial"].includes(connection?.coverage)
+       &&keys.every(key=>count(connection.counts?.[key]))){
+      const total=keys.reduce((n,key)=>n+connection.counts[key],0);
+      if(Number.isSafeInteger(total)&&total>0){
+        for(const key of keys)result[key]=connection.counts[key];
+        result.monitored=total;
+        result.coverage=connection.coverage;
+      }
+    }
+    // The group view has no exact per-AP linkage. Never match by label, and
+    // never use an all-groups total for a filtered scope.
+    const groups=data.hang_groups;
+    if(!limited&&!data.hang_summary_unavailable&&!data.hang_write_unavailable&&
+       Array.isArray(groups)&&groups.length>0&&groups.length<=128&&
+       groups.every(g=>count(g?.observed)&&count(g.suspected)&&g.suspected<=g.observed)){
+      const fresh=groups.filter(g=>g.observed>0&&Number.isFinite(g.last_valid_utc)&&
+        0<=now-g.last_valid_utc&&now-g.last_valid_utc<=660);
+      const suspected=fresh.reduce((n,g)=>n+g.suspected,0);
+      if(fresh.length===groups.length&&Number.isSafeInteger(suspected))result.hang=suspected;
+    }
+    return result;
+  }
   function operatorNocFrame(data, limited, page=0, now=Date.now()/1000) {
     const PAGE_SIZE = 12;
     const source = data?.operator_noc, at = data?.published_at;
-    const blank = state => ({state,page:0,pages:1,items:[],total:null,danger:null,watch:null,coverage:null,at:null});
+    const counts=operatorNocCounts(data,limited,now);
+    const blank = (state, stamp=null) => ({state,page:0,pages:1,items:[],total:null,danger:null,watch:null,coverage:null,at:stamp,summary:counts});
     if (!data?.available || data.paused || !Number.isFinite(at) || at<=0 || at>now || !source) return blank("unknown");
-    if (now-at>=180) return blank("stale");
+    if (now-at>=180) return blank("stale",at);
     const total = source.candidate_total, summary = operatorOverview(data, limited);
     if (!Number.isSafeInteger(total) || total<0) return blank("unknown");
     const items = (Array.isArray(source.items)?source.items:[])
@@ -3076,7 +3109,7 @@ window.AwqmUnified = (() => {
     const state=items.length?"candidates":clear?"clear":"partial";
     return {state,page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),total,danger:items.filter(item=>item.status==="danger").length,
       watch:items.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,
-      observed:summary.observed,expected:summary.expected};
+      observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(items.length||clear)?items.length:null}};
   }
   function operatorNocPanel(data, actions) {
     const f=operatorNocFrame(data,actions.limited,actions.nocPage());
@@ -3102,9 +3135,23 @@ window.AwqmUnified = (() => {
     clockRow.append(liveWrap,refreshWrap);
     headRow.append(clockRow);
     signal.append(headRow);
-    const meta=f.at===null?"현재 유효한 자료 없음":"WLC "+measure(f.observed)+" / "+measure(f.expected)+
-      (actions.limited?" · 선택 범위":"")+(f.coverage==="partial"?" · 일부 측정 누락":"");
-    signal.append(node("p",meta),node("small","관측 참고 기준 · 실제 장애 또는 무선 서비스 상태 판정이 아닙니다."));
+    const numbers=f.summary, stats=node("dl",null,"operator-noc-counts");
+    stats.setAttribute("aria-label","관제 현황 집계");
+    const pair=(value,total)=>value==null||total==null?"미확인":value+" / "+total+"대";
+    const number=value=>value==null?"미확인":value+"대";
+    for(const [name,value] of [
+      ["수집 WLC",pair(numbers.observed,numbers.expected)],
+      ["연결 / 감시 AP",pair(numbers.connected,numbers.monitored)],
+      ["AP 끊김",number(numbers.disconnected)],["Hang 의심",number(numbers.hang)],
+      ["RF 후보",number(numbers.rf)],["연결 확인 불가",number(numbers.unavailable)]]){
+      const metricGroup=node("div");metricGroup.append(node("dt",name),node("dd",value));stats.append(metricGroup);
+    }
+    const meta=[f.state==="stale"?"RF 자료 만료":f.at===null?"현재 유효한 RF 자료 없음":"",
+      actions.limited?"선택 범위":"", numbers.coverage==="partial"||f.coverage==="partial"?"일부 관측":"",
+      numbers.checking?"연결 확인 중 "+numbers.checking+"대":""].filter(Boolean).join(" · ");
+    signal.append(stats);
+    if(meta)signal.append(node("p",meta));
+    signal.append(node("small","출처별 AP 수는 중복될 수 있습니다. RF 후보는 실제 장애 판정이 아닙니다."));
     root.append(signal);
     if(f.items.length){
       const list=node("ul",null,"operator-noc-cards");

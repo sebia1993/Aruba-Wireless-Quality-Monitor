@@ -483,6 +483,10 @@ body[data-screen="noc"] #heading { font-size:clamp(1.3rem,2.1vw,2.8rem); }
 .operator-noc-clock-chip small,.operator-noc-refresh-chip small { font-size:.74rem; color:var(--muted); }
 .operator-noc-live-clock { font-size:clamp(1.15rem,1.9vw,2rem); font-weight:700; font-variant-numeric:tabular-nums; color:var(--fg); }
 .operator-noc-refresh-at { font-size:clamp(.95rem,1.4vw,1.35rem); font-weight:600; font-variant-numeric:tabular-nums; color:var(--muted); }
+.operator-noc-counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:.5rem .9rem; margin:.5rem 0; }
+.operator-noc-counts > div { border:1px solid var(--line); border-radius:.45rem; padding:.35rem .5rem; min-width:0; }
+.operator-noc-counts dt { color:var(--muted); font-size:clamp(.78rem,1vw,1.3rem); }
+.operator-noc-counts dd { margin:0; font-size:clamp(1rem,1.6vw,2rem); font-weight:700; overflow-wrap:anywhere; }
 .operator-noc-signal p { font-size:clamp(1rem,1.8vw,2.4rem); margin:0; }
 .operator-noc-signal small { font-size:clamp(.75rem,1vw,1.2rem); color:var(--muted); }
 .operator-noc-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); list-style:none; gap:1rem; margin:1rem 0 0; padding:0; }
