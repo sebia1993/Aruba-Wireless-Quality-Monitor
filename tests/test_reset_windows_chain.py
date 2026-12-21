@@ -28,7 +28,8 @@ class WindowsChain(unittest.TestCase):
             if self.forbidden == str(path):
                 raise ValueError("reparse")
             try:
-                yield win.ResetStageObject(object(),(7,len(self.actions)),0,None)
+                size = 8 if str(path).endswith(".awqm-reset-pending.json") else 0
+                yield win.ResetStageObject(object(),(7,len(self.actions)),size,None)
             finally:
                 self.actions.append(("close",str(path)))
         self.hold = self.enterContext(patch.object(win,"_hold_reset_handle",side_effect=handle))
@@ -68,3 +69,35 @@ class WindowsChain(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"reparse"), win.hold_reset_stage_chain(ROOT,STAGE,SID):
             self.fail("linked ancestor admitted")
         self.assertEqual(self.actions[-2:],[("close",r"C:\Users"),("close","C:\\")])
+
+    def test_pending_marker_read_uses_private_held_leaf_after_exact_root(self):
+        from awqm.uninstall_scope import RESET_MARKER
+
+        self.files.ReadFile = Mock(return_value=(0,b"fixture\n"))
+        with patch.object(win,"check_reset_stage_handle_acl") as acl:
+            result = win.read_held_windows_reset_marker(ROOT,(7,7),SID)
+        self.assertEqual(result,b"fixture\n")
+        self.assertEqual(self.actions[7],("open",str(PureWindowsPath(ROOT)/RESET_MARKER)))
+        self.assertEqual(self.hold.call_args_list[-1].kwargs["acl_owner"],SID)
+        acl.assert_called_once()
+        self.assertTrue(acl.call_args.kwargs["require_protected"])
+
+    def test_pending_marker_rejects_other_root_before_opening_leaf_or_reading(self):
+        self.files.ReadFile = Mock()
+        with self.assertRaises(ValueError):
+            win.read_held_windows_reset_marker(ROOT,(7,99),SID)
+        self.assertEqual(self.hold.call_count,7)
+        self.files.ReadFile.assert_not_called()
+
+    def test_pending_marker_rejects_short_read_and_acl_denial(self):
+        self.files.ReadFile = Mock(return_value=(0,b"short"))
+        with patch.object(win,"check_reset_stage_handle_acl"), self.assertRaises(ValueError):
+            win.read_held_windows_reset_marker(ROOT,(7,7),SID)
+        self.assertEqual(self.actions[-1],("close","C:\\"))
+        self.actions.clear()
+        self.files.ReadFile.reset_mock()
+        with patch.object(win,"check_reset_stage_handle_acl",side_effect=ValueError("ownership")), \
+                self.assertRaisesRegex(ValueError,"ownership"):
+            win.read_held_windows_reset_marker(ROOT,(7,7),SID)
+        self.files.ReadFile.assert_not_called()
+        self.assertEqual(self.actions[-1],("close","C:\\"))

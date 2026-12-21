@@ -271,23 +271,15 @@ class ResetStageChain:
 
 
 @contextmanager
-def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
-    """Hold the entire path to an already-approved reset staging directory.
-
-    The root already has to be matched to the approved installation and
-    authorized scope by the caller. Reject aliases instead of resolving them.
-    No directory creation, repair, deletion or copy is performed here.
-    """
+def _hold_approved_reset_root(approved_root):
+    """Hold every directory to the pre-authorized fixed NTFS root."""
     import win32api
     import win32con
     import win32file
 
     root = PureWindowsPath(approved_root)
     if (not re.fullmatch(r"[A-Za-z]:\\",root.anchor)
-            or len(root.parts)<3 or len(root.parts)>32
-            or type(stage_name) is not str
-            or not re.fullmatch(r"\.awqm-reset-stage-[0-9a-f]{32}",stage_name)
-            or not isinstance(owner_sid,str) or not owner_sid):
+            or not 3<=len(root.parts)<=32):
         raise ValueError("invalid Windows reset staging path")
     for part in root.parts[1:]:
         base = part.partition(".")[0].upper()
@@ -301,16 +293,53 @@ def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
     if len(volume) != 5 or type(volume[1]) is not int or volume[4] != "NTFS":
         raise ValueError("reset staging requires verified NTFS volume information")
     serial = volume[1] & 0xFFFFFFFF
-    stage = root / stage_name
     with ExitStack() as held:
         for ancestor in reversed(root.parents):
             held.enter_context(_hold_reset_handle(ancestor,directory=True,volume=serial,acl_owner=None))
         root_object = held.enter_context(_hold_reset_handle(root,directory=True,volume=serial,acl_owner=None))
-        stage_object = held.enter_context(
-            _hold_reset_handle(stage,directory=True,volume=serial,acl_owner=owner_sid))
-        if root_object.identity == stage_object.identity:
-            raise ValueError("reset stage cannot alias approved root")
-        yield ResetStageChain(root_object,stage_object)
+        yield root, root_object
+
+
+@contextmanager
+def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
+    """Hold protected staging beneath the exact approved Windows reset root."""
+    if (type(stage_name) is not str or not re.fullmatch(r"\.awqm-reset-stage-[0-9a-f]{32}",stage_name)
+            or type(owner_sid) is not str or not owner_sid):
+        raise ValueError("invalid Windows reset staging path")
+    with _hold_approved_reset_root(approved_root) as (root, root_object):
+        with _hold_reset_handle(root/stage_name,directory=True,volume=root_object.identity[0],
+                                acl_owner=owner_sid) as stage_object:
+            if root_object.identity == stage_object.identity:
+                raise ValueError("reset stage cannot alias approved root")
+            yield ResetStageChain(root_object,stage_object)
+
+
+def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
+    """Read a bounded, private marker under an already authorized recovery root.
+
+    This returns bytes for the strict journal decoder, not permission to
+    resume or retire an intent. It never creates or changes a file.
+    """
+    import win32file
+    from .uninstall_scope import RESET_MARKER
+
+    if (type(expected_root) is not tuple or len(expected_root) != 2
+            or any(type(value) is not int for value in expected_root)
+            or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
+            or type(owner_sid) is not str or not owner_sid):
+        raise ValueError("unverified native reset marker root")
+    with _hold_approved_reset_root(approved_root) as (root, root_object):
+        if root_object.identity != expected_root:
+            raise ValueError("native reset marker root changed")
+        with _hold_reset_handle(root/RESET_MARKER,directory=False,volume=expected_root[0],
+                               acl_owner=owner_sid) as marker:
+            check_reset_stage_handle_acl(marker.handle,owner_sid,require_protected=True)
+            if not 0 < marker.size <= 4096 or marker.identity == root_object.identity:
+                raise ValueError("invalid reset marker size or file identity")
+            result, data = win32file.ReadFile(marker.handle,marker.size)
+            if result != 0 or type(data) is not bytes or len(data) != marker.size:
+                raise ValueError("incomplete reset marker read")
+            return data
 
 
 def _reset_stage_names(path, limit):
