@@ -2526,7 +2526,8 @@ function updateScopeBar(){
   paintGlobalClusterScope();
   loadGlobalClusterScope();
   const selectedWlc=boardFilters.controller||"";
-  const totalCount=overviewData?.controller_count??registeredWlcCatalog.length;
+  const totalCount=(desktopHost?overviewData?.registered_wlc_count:null)
+    ??overviewData?.controller_count??registeredWlcCatalog.length;
   const totalText=totalCount?totalCount+"대":"등록 WLC";
   if(boardView(view)){
     const group=overviewData?.service_ap_monitoring?.cluster_groups?.find(x=>x.id===boardFilters.cluster_group);

@@ -1114,6 +1114,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "association_coverage": association_coverage, "expected_controllers": expected,
             "coherent_controllers": meta.get("coherent_controllers"),
             "controllers": nodes, "controller_count": len(ids), "controllers_truncated": len(ids)>len(nodes),
+            **({"registered_wlc_count": len(wlc_ids)} if source == "desktop" else {}),
             "topology": {
                 "nodes": nodes,
                 "links": confirmed_links,

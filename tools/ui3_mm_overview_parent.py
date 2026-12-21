@@ -103,6 +103,47 @@ def verify_transitions(page, area, lc, devices, mms, wlcs):
     fold.click()
 
 
+def verify_filtered_overview(page, area, manager, wlcs):
+    """Do not infer fresh peer metadata or change old fixed-card semantics."""
+    def wait_overview(filter_key, filter_value):
+        def accept(res):
+            if res.status!=200 or not res.url.endswith("/api/desktop/analysis"):
+                return False
+            source=res.request.post_data_json.get("source","")
+            return source.startswith("/api/operations/overview?") and (
+                filter_key is None or f"{filter_key}={filter_value}" in source)
+        return page.expect_response(accept,timeout=12000)
+
+    from urllib.parse import quote
+    key="ma-"+manager.id
+    picker=page.locator("#global-cluster-scope")
+    expect(picker.locator(f'option[value="management:{key}"]')).to_have_count(1)
+    with wait_overview("management_area",quote(key)) as pending:
+        picker.select_option("management:"+key)
+    area_view=pending.value.json()
+    subset={row.id for row in wlcs}
+    assert area_view["registered_wlc_count"]==len(subset)
+    assert {row["id"] for row in area_view["controllers"]}==subset
+    [group]=area_view["management_area_groups"]
+    assert set(group["wlc_ids"])==subset and not group["manager_ids"]
+    expect(page.locator(".controller-card")).to_have_count(8)
+    expect(area.locator(".wlc-management-evidence")).to_have_count(0)
+
+    selected=wlcs[2].id
+    with wait_overview("controller",quote(selected)) as pending:
+        page.locator("#global-wlc").select_option(selected)
+    single=pending.value.json()
+    [projection]=single["management_area_groups"]
+    assert projection["wlc_ids"]==[selected] and not projection["manager_ids"]
+    assert not projection["manager_proofs"] and projection["confirmed_at"] is None
+    expect(page.locator("#scope-summary")).to_contain_text(selected)
+    expect(page.locator(".controller-card[data-device-role=mm]")).to_have_count(0)
+
+    with wait_overview(None,None):
+        picker.select_option("all")
+    expect(area.locator(".controller-card")).to_have_count(10)
+    expect(page.locator("#scope-summary")).to_have_text("적용 범위: 전체 등록 WLC (8대 전체 집계)")
+
 def verify_split(root,browser):
     with server(root/"split") as (url,token,devices):
         p=devices.profiles
@@ -174,6 +215,8 @@ def run(output):
                 page.reload()
                 expect(area).to_have_count(1)
                 expect(area.locator(".controller-card")).to_have_count(10)
+                expect(page.locator("#scope-summary")).to_have_text(
+                    "적용 범위: 전체 등록 WLC (8대 전체 집계)",timeout=2000)
                 lc=area.locator('[data-type="cluster"]')
                 expect(lc).to_have_count(2)
                 bridge=area.locator(".wlc-management-bridge")
@@ -239,10 +282,11 @@ def run(output):
                 page.reload()
                 expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")
                 verify_transitions(page,area,lc,devices,(a,b),w)
+                verify_filtered_overview(page,area,a,w)
                 assert not devices.monitor.requests and not errors, errors
                 page.close()
                 verify_split(root,browser)
-    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, split and crossed LC.")
+    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC.")
 
 
 if __name__=="__main__":
