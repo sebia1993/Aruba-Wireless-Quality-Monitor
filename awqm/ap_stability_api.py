@@ -713,7 +713,11 @@ def mutate(stability, data, *, admin, actor, now, controllers=None):
         )
     key = "http-" + hashlib.sha256((actor + "\0" + ident).encode()).hexdigest()[:32]
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    from .data_reset_history import ap_stability_action_was_reset
+
     with stability.write() as tx:
+        if ap_stability_action_was_reset(tx.db, key):
+            raise RuntimeError("request expired after history reset")
         receipt = tx.get("receipts", key)
         if receipt:
             if receipt.get("digest") != digest:

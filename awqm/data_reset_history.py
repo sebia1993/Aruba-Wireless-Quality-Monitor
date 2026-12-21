@@ -503,3 +503,150 @@ def clear_hang_investigation_history(db):
         if isinstance(exc,ScopeUnsafe):
             raise
         raise ScopeUnsafe("investigation history cleanup was not safe") from exc
+
+
+_AP_STABILITY_ARCHIVE = "reset_ap_stability_archive"
+_AP_STABILITY_RETAINED = {"audit", "maintenance", "retention_runs"}
+_AP_STABILITY_MANUAL_FIELDS = {
+    "events": "at uid incident controller scope kind state actor reason assignee snooze_until",
+    "incidents": "at uid incident controller scope kind actor reason",
+    "inspections": (
+        "at uid incident scope controller state actor note reason assignee linked "
+        "closed_at result snooze_until snooze_kind"
+    ),
+    "jobs": (
+        "at uid incident scope controller mode trigger actor state reason "
+        "requested_at started_at ended_at"
+    ),
+}
+
+
+def ap_stability_action_was_reset(db, key):
+    if not db.execute(
+        "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?", (_AP_STABILITY_ARCHIVE,)
+    ).fetchone():
+        return False
+    return db.execute(
+        "SELECT 1 FROM main.reset_ap_stability_archive WHERE kind='request' AND ident=?", (key,)
+    ).fetchone() is not None
+
+
+def clear_ap_stability_history(db):
+    """Remove live evidence and alerts after quiescence, preserving operator records."""
+    from .ap_stability_store import SCHEMA, TABLES, encode
+
+    if not db.in_transaction or db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise ScopeUnsafe("a core history transaction is required")
+    prefix = "ap_stability_"
+    expected = {prefix + name for name in TABLES}
+    try:
+        if db.execute("PRAGMA main.user_version").fetchone()[0] != 1:
+            raise ScopeUnsafe("unsupported core history schema version")
+        tables = {name for (name,) in db.execute(
+            "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        )}
+        versions = [r[0] for r in db.execute("SELECT value FROM main.metadata WHERE key=?", (SCHEMA,))]
+        present = {name for name in tables if name.casefold().startswith(prefix)}
+        if not versions and not present and _AP_STABILITY_ARCHIVE not in tables:
+            return
+        if versions != ["1"] or present != expected:
+            raise ScopeUnsafe("unrecognized AP Stability history schema")
+        owned = expected | {_AP_STABILITY_ARCHIVE}
+        if owned.intersection(r[0].casefold() for r in db.execute(
+            "SELECT tbl_name FROM main.sqlite_schema WHERE type='trigger' "
+            "UNION ALL SELECT tbl_name FROM temp.sqlite_schema WHERE type='trigger'"
+        )):
+            raise ScopeUnsafe("unreviewed AP Stability history trigger")
+        for table in tables:
+            parents = {r[0].casefold() for r in db.execute(
+                'SELECT "table" FROM pragma_foreign_key_list(?, \'main\')', (table,))}
+            if (table in owned and parents) or (parents & owned):
+                raise ScopeUnsafe("unreviewed AP Stability history references")
+            if table in owned:
+                fields = ("kind ident payload" if table == _AP_STABILITY_ARCHIVE
+                          else "key at uid incident state scope payload")
+                actual = tuple(tuple(r) for r in db.execute(
+                    "SELECT name, hidden FROM pragma_table_xinfo(?, 'main')", (table,)))
+                if actual != tuple((name, 0) for name in fields.split()):
+                    raise ScopeUnsafe("unrecognized AP Stability history columns")
+        if db.execute("SELECT 1 FROM main.ap_stability_retention_runs WHERE state='running'").fetchone():
+            raise ScopeUnsafe("AP Stability retention still active")
+
+        def rows(name):
+            for key, state, payload in db.execute("SELECT key,state,payload FROM main." + prefix + name):
+                row = json.loads(payload)
+                if (not isinstance(row, dict) or row.get("key") != key
+                        or row.get("state") != state or type(row.get("at")) is not int):
+                    raise ScopeUnsafe("invalid AP Stability history record")
+                yield key, state, row
+
+        saved = []
+        for kind, fields in _AP_STABILITY_MANUAL_FIELDS.items():
+            for key, state, row in rows(kind):
+                if kind == "jobs":
+                    if (state not in {"cancelled", "complete", "partial", "unsupported", "failed"}
+                            or row.get("mode") not in {"manual", "auto"}):
+                        raise ScopeUnsafe("AP Stability investigation still active or unrecognized")
+                    keep = row["mode"] == "manual"
+                    if keep and not row.get("actor"):
+                        raise ScopeUnsafe("AP Stability manual investigation has no operator")
+                else:
+                    keep = bool(row.get("actor") or (kind == "inspections"
+                                and any(row.get(field) for field in ("note", "assignee", "result"))))
+                if keep:
+                    saved.append((kind, key, encode({k: row[k] for k in fields.split() if k in row})))
+
+        expired = []
+        for key, _, row in rows("receipts"):
+            if key.startswith("config:") and "fingerprint" in row:
+                continue  # Policy receipt remains valid and contains no observations.
+            if key.startswith("http-") and isinstance(row.get("digest"), str):
+                saved.append(("request", key, encode({"at": row["at"], "uid": row.get("uid"),
+                                                     "digest": row["digest"]})))
+            elif not (key.startswith("crash:") and type(row.get("crash")) is bool
+                      or key.startswith("unsupported:") and row.get("state") in {"denied", "unsupported"}):
+                raise ScopeUnsafe("unrecognized AP Stability receipt")
+            expired.append((key,))
+
+        targets = {prefix + name for name in TABLES - _AP_STABILITY_RETAINED - {"receipts"}}
+        db.execute("SAVEPOINT reset_ap_stability")
+        try:
+            db.execute("""CREATE TABLE IF NOT EXISTS main.reset_ap_stability_archive(
+                kind TEXT NOT NULL, ident TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,ident))""")
+            size = db.execute("SELECT COUNT(*) FROM main.reset_ap_stability_archive").fetchone()[0]
+            receipt_count = db.execute("SELECT COUNT(*) FROM main.ap_stability_receipts").fetchone()[0]
+
+            def allowed(op, name, column, schema, trigger):
+                if trigger is None and schema == "main":
+                    if name == _AP_STABILITY_ARCHIVE and op == sqlite3.SQLITE_INSERT:
+                        return sqlite3.SQLITE_OK
+                    if op == sqlite3.SQLITE_DELETE and (name in targets or name == prefix + "receipts"):
+                        return sqlite3.SQLITE_OK
+                    if op == sqlite3.SQLITE_READ and name == prefix + "receipts" and column == "key":
+                        return sqlite3.SQLITE_OK
+                return sqlite3.SQLITE_DENY
+
+            db.set_authorizer(allowed)
+            try:
+                db.executemany("INSERT INTO main.reset_ap_stability_archive VALUES(?,?,?)", saved)
+                db.executemany("DELETE FROM main.ap_stability_receipts WHERE key=?", expired)
+                for table in sorted(targets):
+                    db.execute("DELETE FROM main." + table)
+            finally:
+                db.set_authorizer(None)
+            if (db.execute("SELECT COUNT(*) FROM main.reset_ap_stability_archive").fetchone()[0]
+                    != size + len(saved) or db.execute(
+                        "SELECT COUNT(*) FROM main.ap_stability_receipts").fetchone()[0]
+                    != receipt_count - len(expired)
+                    or any(db.execute("SELECT 1 FROM main." + table + " LIMIT 1").fetchone()
+                           for table in targets)):
+                raise ScopeUnsafe("AP Stability history reset verification failed")
+        except BaseException:
+            db.execute("ROLLBACK TO reset_ap_stability")
+            raise
+        finally:
+            db.execute("RELEASE reset_ap_stability")
+    except (TypeError, ValueError, sqlite3.Error) as exc:
+        if isinstance(exc, ScopeUnsafe):
+            raise
+        raise ScopeUnsafe("AP Stability history cleanup was not safe") from exc
