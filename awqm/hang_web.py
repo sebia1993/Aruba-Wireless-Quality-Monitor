@@ -61,6 +61,61 @@ def _header(row, view):
     return result
 
 
+def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
+    """Join already-eligible current Hang ledger rows to the live scoped AP view.
+
+    The caller must gate the ledger by authorized owner/time windows. This
+    projection never resolves owners by labels, reads transport, or grants
+    access to an incident. Raw AP IDs, addresses and evidence stay private.
+    """
+    if (type(owner_addresses) is not dict or not owner_addresses or len(owner_addresses) > 128
+            or any(type(slot) is not str or not slot or type(addr) is not str or not addr
+                   for slot,addr in owner_addresses.items())
+            or len(set(owner_addresses.values())) != len(owner_addresses)
+            or type(eligible_rows) not in (tuple,list) or len(eligible_rows) > 128):
+        return []
+    slots = {addr:slot for slot,addr in owner_addresses.items()}
+    with view.lock:
+        now = int(view.clock())
+        stamp = view.meta.get("published_at")
+        if (view.meta.get("available") is not True or view.meta.get("paused")
+                or type(stamp) not in (int,float) or not 0 <= now-stamp <= 20):
+            return []
+        known = {}
+        for row in eligible_rows:
+            ap = row.get("ap_key")
+            if (type(ap) is not str or not ap or ap.startswith("service-group:")
+                    or row.get("stage") not in ("SUSPECTED","SUSTAINED")):
+                continue
+            known.setdefault(ap,[]).append(row)
+        active = {}
+        for row in view.rows:
+            ap = view.ap_index.get(row.get("id"))
+            if ap in known and row.get("freshness") == "observed":
+                active.setdefault(ap,[]).append(row)
+        output = []
+        for ap, entries in known.items():
+            if len(entries) != 1:
+                continue
+            evidence = entries[0]
+            slot = slots.get(evidence.get("owner_wlc_ip"))
+            at = evidence.get("last_valid_utc")
+            observed = active.get(ap,())
+            if (not slot or type(at) is not int or not 0 <= now-at <= 660
+                    or {row.get("controller") for row in observed} != {slot}):
+                continue
+            fresh = [row for row in observed if type(row.get("observed_at")) in (int,float)
+                     and 0 <= now-row["observed_at"] < 180 and not row.get("maintenance_active")]
+            if not fresh:
+                continue
+            token = view.token("noc-ap-owner\0" + ap + "\0" + slot)
+            names = {row["ap_name"] for row in fresh if type(row.get("ap_name")) is str and row["ap_name"]}
+            name = next(iter(names)) if admin and len(names)==1 else "AP-" + token[:8]
+            output.append({"noc_match":token,"state":"hang_suspected","controller":slot,
+                           "name":name,"observed_at":at})
+        return output
+
+
 def read_physical_incidents(path, view, manager, *, allowed_owners=None):
     q = query_fields(path, {"physical_ap_id", "owner_wlc_id", "anchor"}, {"offset"})
     ap_token, anchor = target_id(q["physical_ap_id"]), target_id(q["anchor"])
