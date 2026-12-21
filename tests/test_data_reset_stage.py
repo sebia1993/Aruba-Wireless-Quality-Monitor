@@ -125,7 +125,8 @@ class StagedHistory(unittest.TestCase):
             RFStore(store).initialize()
             SelectedHistory(store)
             ClusterTransitionArchive(store)
-        HourlyRFStore(data)
+        with closing(HourlyRFStore(data)):
+            pass
         self.core.executescript("""
             INSERT INTO rf_generations_v1 VALUES ('slot','proof','generation');
             INSERT INTO rf_retired_generations_v1 VALUES ('old','slot',30);

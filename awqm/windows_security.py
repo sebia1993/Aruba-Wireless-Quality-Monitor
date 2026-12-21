@@ -183,6 +183,7 @@ def hold_reset_stage_object(path, owner_sid, *, directory, volume):
 
 @contextmanager
 def _hold_reset_handle(path, *, directory, volume, acl_owner):
+    from ntsecuritycon import FILE_READ_ATTRIBUTES
     import win32con as const
     import win32file as files
 
@@ -195,7 +196,7 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner):
         flags |= const.FILE_FLAG_BACKUP_SEMANTICS
     # Traversal ancestors need their file attributes, not ACL access; the
     # protected stage and its contents are checked on the same open handle.
-    access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else const.FILE_READ_ATTRIBUTES
+    access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else FILE_READ_ATTRIBUTES
     handle = files.CreateFile(str(path), access, const.FILE_SHARE_READ, None,
                               const.OPEN_EXISTING, flags, None)
     try:
@@ -245,6 +246,7 @@ def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
     """
     import win32api
     import win32con
+    import win32file
 
     root = PureWindowsPath(approved_root)
     if (not re.fullmatch(r"[A-Za-z]:\\",root.anchor)
@@ -259,7 +261,7 @@ def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
                 or any(c in '<>:"|?*' or ord(c)<32 for c in part)
                 or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])",base)):
             raise ValueError("ambiguous Windows reset staging path")
-    if win32api.GetDriveType(root.anchor) != win32con.DRIVE_FIXED:
+    if win32file.GetDriveType(root.anchor) != win32con.DRIVE_FIXED:
         raise ValueError("reset staging requires an approved fixed drive")
     volume = win32api.GetVolumeInformation(root.anchor)
     if len(volume) != 5 or type(volume[1]) is not int or volume[4] != "NTFS":

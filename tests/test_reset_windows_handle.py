@@ -26,7 +26,8 @@ class HandleFixture(unittest.TestCase):
             FILE_ATTRIBUTE_DIRECTORY=0x10, FILE_ATTRIBUTE_REPARSE_POINT=0x400,
             FILE_ATTRIBUTE_DEVICE=0x40, FILE_ATTRIBUTE_OFFLINE=0x1000,
         )
-        self.enterContext(patch.dict(sys.modules, win32con=self.win32con, win32file=self.win32file))
+        self.enterContext(patch.dict(sys.modules, win32con=self.win32con, win32file=self.win32file,
+                                     ntsecuritycon=SimpleNamespace(FILE_READ_ATTRIBUTES=0x80)))
         self.verify_acl = self.enterContext(patch.object(windows_security, "check_reset_stage_handle_acl"))
         self.sid = "S-1-5-21-123-456-789-1001"
 

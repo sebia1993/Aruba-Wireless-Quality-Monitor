@@ -15,9 +15,9 @@ STAGE = ".awqm-reset-stage-" + "a"*32
 
 class WindowsChain(unittest.TestCase):
     def setUp(self):
-        self.api = SimpleNamespace(GetDriveType=Mock(return_value=3),
-                                   GetVolumeInformation=Mock(return_value=("fixture",7,255,0,"NTFS")))
-        self.enterContext(patch.dict(sys.modules,win32api=self.api,
+        self.api = SimpleNamespace(GetVolumeInformation=Mock(return_value=("fixture",7,255,0,"NTFS")))
+        self.files = SimpleNamespace(GetDriveType=Mock(return_value=3))
+        self.enterContext(patch.dict(sys.modules,win32api=self.api,win32file=self.files,
                                      win32con=SimpleNamespace(DRIVE_FIXED=3)))
         self.actions = []
         self.forbidden = None
@@ -52,13 +52,13 @@ class WindowsChain(unittest.TestCase):
                 with win.hold_reset_stage_chain(root,stage,SID):
                     self.fail("unverified path admitted")
         self.hold.assert_not_called()
-        self.api.GetDriveType.assert_not_called()
+        self.files.GetDriveType.assert_not_called()
 
     def test_not_fixed_ntfs_and_ancestor_failure_stop_before_leaf(self):
-        self.api.GetDriveType.return_value = 4
+        self.files.GetDriveType.return_value = 4
         with self.assertRaises(ValueError), win.hold_reset_stage_chain(ROOT,STAGE,SID):
             self.fail("remote volume admitted")
-        self.api.GetDriveType.return_value = 3
+        self.files.GetDriveType.return_value = 3
         self.api.GetVolumeInformation.return_value=("fixture",7,255,0,"FAT32")
         with self.assertRaises(ValueError), win.hold_reset_stage_chain(ROOT,STAGE,SID):
             self.fail("non-NTFS volume admitted")

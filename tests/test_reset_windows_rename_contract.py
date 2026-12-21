@@ -35,6 +35,7 @@ class NativeResetRenameContract(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
+        from ntsecuritycon import DELETE, FILE_ADD_FILE, FILE_READ_ATTRIBUTES
         import win32api
         import win32con
         import win32file
@@ -58,13 +59,13 @@ class NativeResetRenameContract(unittest.TestCase):
         rename.restype = ctypes.c_int
         with ExitStack() as handles:
             destination = win32file.CreateFile(
-                str(holding),win32con.FILE_READ_ATTRIBUTES | 0x0002,
+                str(holding),FILE_READ_ATTRIBUTES | FILE_ADD_FILE,
                 win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,None,
                 win32con.OPEN_EXISTING,win32con.FILE_FLAG_BACKUP_SEMANTICS
                 | win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
             handles.callback(destination.Close)
             original = win32file.CreateFile(
-                str(source),win32con.GENERIC_READ | win32con.DELETE,
+                str(source),win32con.GENERIC_READ | DELETE,
                 win32con.FILE_SHARE_READ,None,win32con.OPEN_EXISTING,
                 win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
             handles.callback(original.Close)
