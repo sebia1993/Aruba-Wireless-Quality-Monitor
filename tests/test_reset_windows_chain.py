@@ -168,3 +168,50 @@ class WindowsMarkerCreateNative(unittest.TestCase):
             win._write_held_desktop_reset_marker(root,identity,owner,b"cannot overwrite\n",authorized=lambda:True)
         self.assertEqual(seen.exception.winerror,80) # ERROR_FILE_EXISTS
         self.assertEqual(win.read_held_windows_reset_marker(root,identity,owner),data)
+
+    def test_native_desktop_recovery_roundtrips_under_real_windows_owner_locks(self):
+        from dataclasses import replace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from awqm import data_reset_quiescence as gate
+        from awqm.data_reset import Mode, preview
+        from awqm.data_reset_fence import RecoveryRequired, require_startup_clear
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve() / "AWQM" / "desktop"
+        root.mkdir(parents=True)
+        observations = root / "data"
+        observations.mkdir()
+        untouched = observations / "association.db"
+        untouched.write_bytes(b"isolated synthetic payload")
+        original = preview(root, "desktop", Mode.HISTORY)
+        permitted = [True]
+        service = ["stopped"]
+        # Replace only discovery/SCM observation to ensure the test never
+        # reads or targets the runner's real installation or service. The
+        # NTFS handles, ACL, current SID and both mutexes remain native.
+        with patch.object(gate,"_native_scope_root",return_value=root), \
+             patch.object(gate,"_desktop_scm_state",side_effect=lambda:service[0]):
+            intent = gate.prepare_windows_desktop_reset_intent(
+                original, backup=False, authorized=lambda:permitted[0])
+            bound = win.read_held_windows_reset_marker(root,intent.root_identity,win.current_sid())
+            self.assertEqual(bound,intent.bytes())
+            with gate.read_windows_desktop_recovery_intent(
+                    original,intent,authorized=lambda:permitted[0]) as check:
+                self.assertIs(check(),True)
+                permitted[0] = False
+                self.assertIs(check(),False)
+                permitted[0] = True
+                service[0] = "running"
+                self.assertIs(check(),False)
+                service[0] = "stopped"
+                self.assertIs(check(),True)
+            self.assertIs(check(),False)
+            with self.assertRaises(RecoveryRequired):
+                with gate.read_windows_desktop_recovery_intent(
+                        original,replace(intent,id="f"*32),authorized=lambda:True):
+                    self.fail("stale approval accepted")
+        self.assertEqual(win.read_held_windows_reset_marker(root,intent.root_identity,win.current_sid()), bound)
+        self.assertEqual(untouched.read_bytes(),b"isolated synthetic payload")
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(root)
