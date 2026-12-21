@@ -13,7 +13,7 @@ import re
 import secrets
 import sqlite3
 
-from .ap_stability_scope import LedgerScope
+from .ap_stability_scope import LedgerScope, incident_owner
 from .operations_queries import query_fields
 from .reporting import cell, timestamp
 
@@ -233,10 +233,11 @@ def _common_topology(access, group):
     """Project event-time link evidence, without treating correlation as a cause."""
     maps = {}
     members = group.get("members", ())
-    partial = len(members) > 200
+    anchor = group.get("anchor")
     for uid in members[:200]:
         source = group["sources"][uid]
         record = access.tx.get("events", source.get("key"), {})
+        case = access.tx.get("incidents", source.get("incident"), {})
         at, mapped = record.get("at"), record.get("lldp_at")
         owner, chassis, port = (record.get(k) for k in ("controller", "chassis", "port"))
         if (record.get("kind") != "STATE_DOWN" or record.get("uid") != uid
@@ -244,6 +245,8 @@ def _common_topology(access, group):
                 or record.get("segment") != source.get("segment")
                 or record.get("site") != group.get("site") or record.get("scope") != group.get("scope")
                 or type(at) is not int or type(mapped) is not int or not 0 <= at - mapped <= 900
+                or type(anchor) is not int or abs(at-anchor) > 180
+                or case.get("uid") != uid or not owner or incident_owner(access.tx, case) != owner
                 or not access.allows(owner, mapped) or not access.allows(owner, at)
                 or (access.windows is not None and not any(slot == owner and low <= mapped <= at < high
                                                            for slot, low, high in access.windows))
@@ -251,13 +254,22 @@ def _common_topology(access, group):
                 or type(port) is not str or not _PORT_LABEL.fullmatch(port)):
             continue
         maps.setdefault(chassis, []).append({"ref": _ref(uid), "controller": owner, "port": port})
-    switches = [
-        {"ref": _ref("availability-switch:" + chassis), "ap_count": len(rows),
-         "members": rows, "shared": len(rows) > 1}
-        for chassis, rows in maps.items()
-    ]
-    return {"switches": switches, "mapped_aps": sum(item["ap_count"] for item in switches),
-            "total_aps": len(members), "partial": partial, "cause_confirmed": False}
+    switches = []
+    for chassis, rows in maps.items():
+        # One direct LLDP port cannot prove two physical APs at once. An
+        # ambiguous port is omitted, not assigned to the first report.
+        counts = {}
+        for member in rows:
+            key = member["port"].casefold()
+            counts[key] = counts.get(key, 0) + 1
+        verified = [member for member in rows if counts[member["port"].casefold()] == 1]
+        if verified:
+            switches.append({"ref": _ref("availability-switch:" + chassis), "ap_count": len(verified),
+                             "members": verified, "shared": len(verified) > 1})
+    known = sum(item["ap_count"] for item in switches)
+    return {"switches": switches, "mapped_aps": known, "total_aps": len(members),
+            "partial": known < len(members), "cause_confirmed": False}
+
 
 
 def _detail(tx, params, version, now, admin, token, rf_pairs, access):

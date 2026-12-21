@@ -1062,3 +1062,28 @@ class AvailabilityTests(unittest.TestCase):
         for row in view.rows:
             row["freshness"] = "stale_or_unconfirmed"
         self.assertIsNone(shortcut())
+
+    def test_t11_does_not_promote_owner_mismatch_or_conflicting_switch_port(self):
+        from types import SimpleNamespace
+        refs = [f"lab:02:00:00:00:00:{i:02x}" for i in range(1, 5)]
+        sources, events, cases = {}, {}, {}
+        for i, uid in enumerate(refs):
+            case, event = f"case-{i}", f"event-{i}"
+            owner = "WLC-A" if i < 2 else "WLC-B"
+            sources[uid] = {"key":event, "incident":case, "segment":"initial"}
+            cases[case] = {"uid":uid, "controller":owner, "started_at":NOW-50, "at":NOW-50}
+            events[event] = {"uid":uid,"incident":case,"kind":"STATE_DOWN","segment":"initial",
+                "site":"lab","scope":"synthetic","controller":owner,"chassis":"private-id",
+                "port":f"1/1/{i+1}","at":NOW-20,"lldp_at":NOW-30}
+        tables = {"events":events,"incidents":cases}
+        access = SimpleNamespace(tx=SimpleNamespace(get=lambda table,key,default:tables[table].get(key,default)),
+                                 allows=lambda owner, at: owner in ("WLC-A","WLC-B") and at<=NOW,windows=None)
+        group = {"members":refs,"sources":sources,"site":"lab","scope":"synthetic","anchor":NOW-20}
+        self.assertEqual(api._common_topology(access,group)["mapped_aps"],4)
+        events["event-0"]["controller"] = "WLC-B"
+        events["event-1"]["port"] = events["event-2"]["port"]
+        topology = api._common_topology(access,group)
+        self.assertEqual(topology["mapped_aps"],1)
+        self.assertTrue(topology["partial"])
+        self.assertFalse(topology["switches"][0]["shared"])
+        self.assertFalse(topology["cause_confirmed"])
