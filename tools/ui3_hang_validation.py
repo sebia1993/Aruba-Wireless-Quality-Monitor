@@ -60,7 +60,7 @@ def service_server(root, view, *, service_targets=()):
 
 def exercise(page, store):
     open_secondary(page, "incidents")
-    page.locator("[data-case-kind=hang]").click()
+    page.locator("[data-inc-panel=hang]").click()
     page.get_by_role("button", name="근거 보기", exact=True).click()
     panel = page.locator("#incidents-hub .obs-detail-section")
     quick = panel.get_by_role("region", name="AP 상태 요약")

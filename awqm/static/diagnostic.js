@@ -8223,8 +8223,10 @@ function incidentIndex(section,openPanel){
   };
   for(const [kind,label] of Object.entries(typeNames)){
     const b=button(label,()=>{
-      state.kind=kind;state.page=1;
-      openPanel(!history&&["hang","availability"].includes(kind)?kind:section);
+      state.kind=kind;
+      for(const control of types.children)
+        control.setAttribute("aria-pressed",String(control.dataset.caseKind===kind));
+      apply();
     });
     b.dataset.caseKind=kind;
     b.setAttribute("aria-pressed",String(state.kind===kind));
@@ -8406,7 +8408,7 @@ async function renderIncidentsHub(parent){
     b.id="incident-tab-"+tab;b.setAttribute("aria-controls","incident-page");
     b.setAttribute("aria-selected",String(section===tab));
     b.tabIndex=section===tab?0:-1;
-    b.onclick=()=>{if(tab==="current")incidentIndexState.current.confirmedOnly=false;openPanel(tab,true);};
+    b.onclick=()=>openPanel(tab);
     tabBar.append(b);
   }
   bindTablistKeys(tabBar);
