@@ -86,9 +86,36 @@ def exercise(page, store):
     assert item["first_registered_utc"] > item["first_report_utc"]
     assert item["current_revision"] == 2
 
+    timeline = panel.get_by_role("region", name="사건 진행 이력")
+    expect(timeline).to_contain_text("최초 징후")
     for action, action_label, revision in (("CONFIRM_IMPACT", "영향 확인", 3),
                                            ("MITIGATION", "현장 조치", 4),
-                                           ("RETEST", "재시험", 5)):
+                                           ("RETEST", "재시험", 7)):
+        if action == "RETEST":
+            store.hang.record_observation(dict(
+                ap_key="fixture:02:00:00:00:00:01", owner_wlc_ip="192.0.2.2",
+                observation_quality="OBSERVED",stage="RECOVERED",close_reason="RECOVERED_OBSERVED",
+                source_cmd="association",run_id="synthetic-recovered",observed_utc=int(time.time())))
+            panel.get_by_role("combobox", name="기록 종류", exact=True).select_option("RETEST")
+            panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
+            panel.get_by_role("combobox", name="재시험 대상", exact=True).select_option("true")
+            panel.get_by_role("combobox", name="재시험 결과", exact=True).select_option("FAILURE")
+            panel.get_by_role("button", name="기록 저장", exact=True).click()
+            expect(panel.get_by_role("status").filter(has_text="다른 근거가 추가됐습니다")).to_be_visible()
+            # Reopen the precise case after the real revision-conflict guard.
+            page.get_by_role("button",name="근거 보기",exact=True).click()
+            expect(timeline).to_contain_text("관측상 회복")
+            expect(timeline).not_to_contain_text("서비스 복구 확인")
+            panel.get_by_role("combobox",name="기록 종류",exact=True).select_option("RETEST")
+            panel.get_by_role("combobox",name="증상",exact=True).select_option("DATA_STALL")
+            panel.get_by_role("combobox",name="재시험 대상",exact=True).select_option("true")
+            panel.get_by_role("combobox",name="재시험 결과",exact=True).select_option("FAILURE")
+            panel.get_by_role("button",name="기록 저장",exact=True).click()
+            expect(timeline).to_contain_text("원래 AP 재시험 실패")
+            expect(timeline).not_to_contain_text("서비스 복구 확인")
+            interim=store.hang.list_incidents()[0]
+            assert interim["current_revision"]==6 and interim["service_recovered_utc"] is None
+            assert interim["closed_utc"] is None
         panel.get_by_role("combobox", name="기록 종류", exact=True).select_option(action)
         panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
         if action == "MITIGATION":
@@ -98,12 +125,16 @@ def exercise(page, store):
             panel.get_by_role("combobox", name="재시험 결과", exact=True).select_option("SUCCESS")
         panel.get_by_role("button", name="기록 저장", exact=True).click()
         action_row = panel.get_by_role("row").filter(has=page.get_by_role("cell", name=action_label, exact=True))
-        expect(action_row.filter(has_text="연결 후 통신 불가")).to_have_count(1)
+        expect(action_row.filter(has_text="연결 후 통신 불가")).to_have_count(2 if action=="RETEST" else 1)
         item = store.hang.list_incidents()[0]
         assert item["current_revision"] == revision and item["first_report_utc"] == 1735788840
         if action == "RETEST":
             label, impact = "서비스 복구 확인", "RECOVERY_CONFIRMED"
-            assert item["service_recovered_utc"] is not None and item["recovered_utc"] is None
+            assert item["service_recovered_utc"] is not None and item["recovered_utc"] is not None
+            expect(timeline).to_contain_text("원래 AP 재시험 성공")
+            expect(timeline).to_contain_text("서비스 복구 확인")
+            labels=timeline.locator("li strong").all_text_contents()
+            assert labels.index("관측상 회복")<labels.index("원래 AP 재시험 실패")<labels.index("원래 AP 재시험 성공")
         else:
             label, impact = "서비스 영향 확인", "IMPACT_CONFIRMED"
         impact_row = panel.get_by_role("row").filter(has=page.get_by_role("cell",name="서비스 영향",exact=True))
@@ -121,15 +152,15 @@ def exercise(page, store):
     assert download.suggested_filename == "AWQM-AP-incident.json" and download.failure() is None
     serialized = Path(download.path()).read_text(encoding="utf8")
     exported = json.loads(serialized)
-    assert exported["masked"] is True and exported["current_revision"] == 5
+    assert exported["masked"] is True and exported["current_revision"] == 7
     assert exported["events"][0]["evidence"] == {"baseline":10, "client_count":2}
-    assert [row["action_type"] for row in exported["actions"]] == ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST"]
+    assert [row["action_type"] for row in exported["actions"]] == ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST","RETEST"]
     retest = exported["actions"][-1]
     assert retest["original_ap"] and retest["retest_result"] == "SUCCESS"
     for private in ("192.0.2.77","192.0.2.2","02:00:00:00:00:01","fixture-local-user",
                     "fixture-local-capture","fixture-private-field-note"):
         assert private not in serialized
-    return {"report_revision":2, "revision":5, "masked_download":"pass", "source":"synthetic", "result":"pass"}
+    return {"report_revision":2, "revision":7, "masked_download":"pass", "source":"synthetic", "result":"pass"}
 
 
 def run():

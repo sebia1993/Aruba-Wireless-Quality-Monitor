@@ -184,7 +184,7 @@ def read(path, view, audit, *, owners=None, scope_context=None):
             public["evidence"] = public_measurements(values)
             result["events"].append(public)
         result["actions"] = [{key: action.get(key) for key in
-                              ("action_type", "symptom_type", "action_utc", "created_utc", "bssid",
+                              ("action_type", "symptom_type", "action_utc", "created_utc", "revision", "bssid",
                                "last_ok_step", "first_fail_step", "neighbor_check", "note",
                                "retest_result", "original_ap")}
                              for action in item.get("actions", ())]

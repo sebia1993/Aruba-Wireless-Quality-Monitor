@@ -112,6 +112,56 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     };
     return node;
   }
+  function recoveryTimeline(item){
+    const region=el("section",null,"hang-case-summary");
+    region.setAttribute("aria-label","사건 진행 이력");
+    region.append(el("h5","사건 진행 이력"));
+    const entries=[];
+    const validTime=at=>Number.isFinite(at)&&at>0&&at<=8.64e12;
+    function add(at,title,{rev=0,note=""}={}){
+      if(validTime(at))entries.push({at,title,rev,note});
+    }
+    add(item.first_observed_utc,"최초 징후",{note:label(item.entry_reason)});
+    add(item.first_auto_utc,"자동 감지 후보 저장");
+    for(const event of item.events||[]){
+      const kind=event.event_type;
+      if(kind==="STAGE_INVESTIGATING"){
+        add(event.observed_utc,"대상 조사",{rev:event.revision});
+      }else if(kind==="STAGE_SUSPECTED"||kind==="STAGE_SUSTAINED"){
+        add(event.observed_utc,"이상 의심 판정",{rev:event.revision});
+      }else if(typeof kind==="string"&&kind.startsWith("INVESTIGATION_")&&Object.hasOwn(labels,kind)){
+        add(event.observed_utc,"조사 보류",{rev:event.revision,note:labels[kind]});
+      }
+    }
+    add(item.recovered_utc,"관측상 회복",{
+      note:item.service_recovered_utc?"수집으로 확인한 회복":"현장 서비스 복구는 아직 확인하지 않음"});
+    for(const action of item.actions||[]){
+      if(!["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST","CLOSE"].includes(action.action_type))continue;
+      const performed=validTime(action.action_utc);
+      const stamp=performed?action.action_utc:action.created_utc;
+      let title=label(action.action_type);
+      if(action.action_type==="RETEST"){
+        const same=action.original_ap===true||action.original_ap===1;
+        const outcome=({SUCCESS:"성공",FAILURE:"실패"})[action.retest_result]||"미확인";
+        title=(same?"원래 AP":"인접 AP 또는 대상 미확인")+" 재시험 "+outcome;
+      }
+      add(stamp,title,{rev:action.revision,note:[label(action.symptom_type),
+        performed?"":"실제 시각 미기록 · 등록 시각으로 표시"].filter(Boolean).join(" · ")});
+    }
+    add(item.service_recovered_utc,"서비스 복구 확인",{rev:Number.MAX_SAFE_INTEGER});
+    if(!entries.length){
+      region.append(el("p","시간을 확인할 수 있는 기록이 없습니다."));
+      return region;
+    }
+    const list=el("ol");
+    for(const event of entries.sort((a,b)=>a.at-b.at||a.rev-b.rev)){
+      const row=el("li");
+      row.append(el("strong",event.title),el("span"," · "+time(event.at)+" KST"+(event.note?" · "+event.note:"")));
+      list.append(row);
+    }
+    region.append(list);
+    return region;
+  }
   function detail(parent,id,{readOnly=false}={}) {
     const panel=el("section",null,"obs-detail-section");
     parent.replaceChildren(panel);
@@ -151,7 +201,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
           "다음 확인: 수집 상태와 마지막 정상 관측 시각을 확인하세요."));
       const technical=el("details");
       technical.append(el("summary","기술 근거"));
-      panel.replaceChildren(el("h4",item.ap_name || "AP 사건"),quick,technical);
+      panel.replaceChildren(el("h4",item.ap_name || "AP 사건"),quick,recoveryTimeline(item),technical);
       technical.append(
         table(["항목","기록"],[
           ["진입 근거",label(item.entry_reason)],["서비스 영향",label(item.service_impact)],
