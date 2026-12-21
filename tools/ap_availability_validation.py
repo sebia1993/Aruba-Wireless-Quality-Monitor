@@ -389,7 +389,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    report = json.dumps(run())
+    # The Windows browser job already invokes this entry point. Keep the
+    # existing full validation and include the U4/T11 synthetic topology path.
+    from tools.ap_common_topology_browser import run as check_common_topology
+
+    result = run()
+    result["common_topology"] = check_common_topology()
+    report = json.dumps(result)
     if args.output:
         args.output.write_text(report + "\n", encoding="utf-8")
     print(report)
