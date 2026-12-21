@@ -161,3 +161,10 @@ class RegistrationTransport(unittest.TestCase):
             self.assertEqual(preview.inspect_unregistered_connection(
                 self.store, "127.0.0.1", USER, PASSWORD, stop=Event(), timeout=6),
                 ("close_failed",None))
+
+    def test_aaa_timeout_is_not_a_shared_account_rejection(self):
+        with patch.object(preview, "open_session", side_effect=paramiko.AuthenticationException(
+                          "Authentication timeout.")):
+            result=preview.inspect_unregistered_connection(
+                self.store,"127.0.0.1",USER,PASSWORD,stop=Event(),timeout=6)
+        self.assertEqual(result,("unreachable",None))

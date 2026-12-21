@@ -290,7 +290,11 @@ def inspect_unregistered_connection(profiles, host, username, password, *, stop,
                                connect_timeout=max(1, timeout), _pin_store=profiles)
     except (HostKeyUnapproved, paramiko.BadHostKeyException):
         return "trust_required", None
-    except paramiko.AuthenticationException:
+    except paramiko.AuthenticationException as error:
+        # Same classification as the existing collector: a lost or timed-out
+        # AAA exchange is not proof that the shared password was rejected.
+        if str(error) in ("Authentication timeout.", "Authentication failed: transport shut down or saw EOF"):
+            return "unreachable", None
         return "auth_failed", None
     except DeviceShellDisconnected:
         return "unreachable", None

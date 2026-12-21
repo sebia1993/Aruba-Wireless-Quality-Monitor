@@ -641,6 +641,7 @@ class DeviceMonitor:
         self._login_semaphore = BoundedSemaphore(max_concurrent_logins)
         self._poll_semaphore = BoundedSemaphore(max_concurrent_polls)
         self._login_busy = False
+        self._registration_review = None
         self._login_inflight = 0
         self._login_verified_generation = None
         self._login_blocked = False
@@ -761,9 +762,12 @@ class DeviceMonitor:
             if self._owner_failed:
                 raise CollectionBusy("previous SSH close was not confirmed", reason="close_unconfirmed")
             slot = self._slots.get(profile.id)
+            review = self._registration_review
+            if review is not None and profile.host in review[0]:
+                raise CollectionBusy("device registration review in progress")
             if _registration_probe and (slot is not None or profile.id in self._isolated_slots):
                 raise CollectionBusy(reason="slot_busy")
-            if slot is None and len(self._slots) >= self._max_sessions:
+            if slot is None and len(self._slots) + int(review is not None) >= self._max_sessions:
                 raise CollectionBusy("maximum concurrent device sessions reached", reason="session_limit")
             if self._owner is None:
                 lease = self._owner_factory()
@@ -829,6 +833,48 @@ class DeviceMonitor:
         return self.start(profile,password,once=True,probe=True,_registration_probe=True)
 
     @contextmanager
+    def registration_review_window(self, hosts):
+        """Reserve one Desktop connection and serialize common-account AAA."""
+        protected = frozenset(hosts)
+        if not protected:
+            raise ValueError("검증할 장비를 다시 선택하세요.")
+        with self._changed:
+            if self._closed or self._owner_failed or self._isolated_slots:
+                raise CollectionBusy(reason="close_unconfirmed")
+            if (self._registration_review is not None or self._login_busy
+                    or self._login_inflight or self._login_blocked):
+                raise CollectionBusy("another login or an AAA hold is active")
+            if len(self._slots) >= self._max_sessions:
+                raise CollectionBusy(reason="session_limit")
+            if any(slot.active_host in protected or (slot.pending and slot.pending[0].host in protected)
+                   for slot in self._slots.values()):
+                raise CollectionBusy("a selected device already has a connection")
+            if self._owner is None:
+                lease = self._owner_factory()
+                lease.__enter__()
+                self._owner = lease
+            stop = Event()
+            self._registration_review = (protected,stop)
+            self._login_busy = True
+
+        def report(state):
+            with self._changed:
+                if state == "auth_failed" and not stop.is_set():
+                    self._login_blocked = True
+                    self._login_verified_generation = None
+                if state == "close_failed":
+                    self._owner_failed = True
+
+        try:
+            yield stop, report
+        finally:
+            with self._changed:
+                self._registration_review = None
+                self._login_busy = False
+                self._release_idle_owner()
+                self._changed.notify_all()
+
+    @contextmanager
     def configuration_lease(self):
         # Keep an existing desktop lease alive throughout a settings change.
         with self._lock:
@@ -870,7 +916,7 @@ class DeviceMonitor:
         # Called under _lock, only after all pending logins and session closes
         # have drained. An unconfirmed isolated slot or lease failure retains
         # the machine guard until cleared by operator retry or process exit.
-        if not self._slots and self._owner is not None:
+        if not self._slots and self._registration_review is None and self._owner is not None:
             if self._owner_failed or self._isolated_slots:
                 if self._closed and self.diagnostics is not None:
                     try:
@@ -1676,6 +1722,8 @@ class DeviceMonitor:
         cancelled = []
         with self._lock:
             self._continuous_requests.clear()
+            if self._registration_review is not None:
+                self._registration_review[1].set()
             for id in tuple(self._slots):
                 cancelled.append((id, self._stop_locked(id)))
         if self.captures is not None:
@@ -1714,11 +1762,13 @@ class DeviceMonitor:
         with self._close_lock:
             with self._changed:
                 self._closed = True
+                if self._registration_review is not None:
+                    self._registration_review[1].set()
                 self._histories.clear()
                 for id in tuple(self._slots):
                     self._stop_locked(id)
                 self._changed.notify_all()
-                self._changed.wait_for(lambda: not self._slots)
+                self._changed.wait_for(lambda: not self._slots and self._registration_review is None)
                 isolated = tuple(self._isolated_slots.items())
             for id, entry in isolated:
                 sess = entry.get("session")
@@ -1904,7 +1954,7 @@ class DeviceMonitor:
                     raise RuntimeError("writer ownership unconfirmed")
                 self._changed.wait_for(superseded, timeout=delay)
             slot.recovery_due = None
-            if len(self._slots) == 1:
+            if len(self._slots) == 1 and self._registration_review is None:
                 # Release even the shared DB/file and machine lease when this worker was its last user.
                 if self.diagnostics is not None:
                     self.diagnostics.close_writer()

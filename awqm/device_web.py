@@ -17,9 +17,12 @@ from . import __version__
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count, _PREFLIGHT_PAGING, _PREFLIGHT_STATUS
 from .desktop_endpoint import dashboard_url
+from .diagnostic_exports import ExportDenied
 from .device_profiles import Profiles
 from .internal_diagnostics import record_suppressed_exception
 from .retention import RawHistoryChoice
+from .registration_preview import (RegistrationPreviewReceipts, RegistrationPreviewSequence,
+                                   inspect_unregistered_connection)
 from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
                                         validate_observation_filters)
 from .local_capture import CaptureStore, SNAPSHOT_ID, VIEW_KEY
@@ -132,6 +135,8 @@ class DeviceWeb:
         self._history_storage = (diagnostics.history_storage
                                  if issubclass(type(diagnostics), LocalDiagnostics) else lambda: None)
         self.lock = RLock()
+        self._registration_receipts = RegistrationPreviewReceipts()
+        self._registration_precheck = RegistrationPreviewSequence(self._registration_receipts)
         self._wlc_metadata_key = secrets.token_bytes(32)
         self.closed = False
         self.handoff_pending = False
@@ -758,6 +763,76 @@ class DeviceWeb:
                     (self.service_status is None or self.service_status() in ("stopped","missing")))
         except (OSError,RuntimeError):
             return False
+
+    def cancel_registration_review(self, owner):
+        self._registration_precheck.cancel(owner)
+
+    def registration_review_request(self, data, *, owner, authorized):
+        """Local authenticated endpoint; inspection precedes durable admission."""
+        if not owner or not authorized():
+            raise ExportDenied("local registration review owner changed")
+        if data == {"action":"cancel_device_registration_review"}:
+            self.cancel_registration_review(owner)
+            return {"ok":True}
+        mandatory = {"action","raw","revision"}
+        optional = {"username","password","remember"}
+        if (type(data) is not dict or not mandatory <= data.keys() <= mandatory | optional
+                or data.get("action") != "precheck_device_registration"
+                or type(data.get("revision")) is not int):
+            raise ValueError("장비 연결 확인 입력을 다시 확인하세요.")
+        revision = data["revision"]
+        registration = {k:data[k] for k in optional if k in data}
+
+        def context_live():
+            # No DeviceWeb lock inside the sequence or transport stop signal.
+            return (authorized() and not self.closed and not self.handoff_pending and not self._paused_targets
+                    and revision == self.observation_scope_revision
+                    and self.batch is None and self._exception_probe is None)
+
+        def available():
+            # Recheck SCM between targets, not on every SSH read. The shared
+            # monitor lease already prevents another local owner at this stage.
+            return context_live() and self._registration_available()
+
+        with self.lock:
+            if not available():
+                raise CollectionBusy("registration context changed")
+            intent = self.profiles.registration_preview_input(data["raw"],**registration)
+            reserve = getattr(self.monitor,"registration_review_window",None)
+            if not callable(reserve):
+                raise ValueError("이 환경에서는 사전 연결 확인을 사용할 수 없습니다.")
+
+        class ReviewStop:
+            def __init__(self, request_stop, transport_stop):
+                self.request_stop, self.transport_stop = request_stop, transport_stop
+
+            def is_set(self):
+                return self.request_stop.is_set() or self.transport_stop.is_set() or not context_live()
+
+        with reserve(intent.hosts) as (transport_stop,report):
+            def check(host, username, password, *, stop, timeout):
+                try:
+                    state,pin = inspect_unregistered_connection(
+                        self.profiles,host,username,password,
+                        stop=ReviewStop(stop,transport_stop),timeout=timeout)
+                except (ValueError,OSError,RuntimeError):
+                    # No positive close acknowledgment. Keep the machine owner.
+                    report("close_failed")
+                    return "close_failed",None
+                report(state)
+                return state,pin
+
+            result = self._registration_precheck.review(
+                owner,revision,intent,probe=check,available=lambda: not transport_stop.is_set() and available())
+        with self.lock:
+            if not authorized():
+                self.cancel_registration_review(owner)
+                raise ExportDenied("local registration review owner changed")
+            if (not result or transport_stop.is_set() or not available()
+                    or intent != self.profiles.registration_preview_input(data["raw"],**registration)):
+                self.cancel_registration_review(owner)
+                raise CollectionBusy("registration context changed")
+            return result
 
     def _begin_registration(self, data):
         ids=data.get("ids")

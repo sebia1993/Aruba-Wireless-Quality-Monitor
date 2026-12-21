@@ -335,6 +335,17 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 return self._json(status, data)
             if backup_route:
                 return self._json(200, self.server.devices.wlc_metadata_backup(request))
+            if (self.path == "/api/desktop/devices" and isinstance(request,dict)
+                    and request.get("action") in ("precheck_device_registration","cancel_device_registration_review")):
+                server, owner = self.server, self.server.client_owner
+                def authorize_registration():
+                    return (bool(owner) and owner == server.client_owner and server.lifecycle() == "running"
+                            and hmac.compare_digest(supplied,server.settings_token))
+                value = server.devices.registration_review_request(
+                    request,owner=owner,authorized=authorize_registration)
+                if not authorize_registration():
+                    return self._json(403,{"error":"access_denied"})
+                return self._json(200,value)
             value = (self.server.devices.capture_request(request) if capture_route
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
@@ -438,6 +449,9 @@ def desktop_server(
             yield server
         finally:
             server.client_owner = None
+            cancel_review = getattr(devices,"cancel_registration_review",None)
+            if callable(cancel_review):
+                cancel_review(owner)
             server.offline_views.close_all()
             diagnostics = getattr(getattr(devices, "operations", None), "diagnostics", None)
             clear = getattr(diagnostics, "clear_client_tables", None)
