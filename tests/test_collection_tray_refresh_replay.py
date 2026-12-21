@@ -21,18 +21,19 @@ ROUNDS = 14
 
 
 class Clock:
-    def __init__(self, offset):
+    def __init__(self, offset, epoch=EPOCH):
         self.elapsed = float(offset)
+        self.epoch = epoch
 
     def monotonic(self):
         return 100.0 + self.elapsed
 
     def time(self):
-        return EPOCH + self.elapsed
+        return self.epoch + self.elapsed
 
 
-def collect_fixture(index, offset, *, fault_at=None):
-    clock = Clock(offset)
+def collect_fixture(index, offset, *, fault_at=None, slow_at=None, epoch=EPOCH):
+    clock = Clock(offset, epoch)
     profile = DeviceProfile(f"WLC-{index}", f"192.0.2.{index}", "fixture")
     trace, wire, round_starts = [], [], []
 
@@ -54,7 +55,8 @@ def collect_fixture(index, offset, *, fault_at=None):
     class Shell(FixtureSession):
         def run(self, name, **kwargs):
             wire.append((clock.elapsed, name))
-            clock.elapsed += .25 if name == CPU else 2.25 if name == RADIO else 1.0
+            radio_seconds = 12.25 if len(round_starts)==slow_at else 2.25
+            clock.elapsed += .25 if name == CPU else radio_seconds if name == RADIO else 1.0
             if name == RADIO and fault_at is not None and len(round_starts) == fault_at:
                 return "invalid synthetic radio table"
             return super().run(name, **kwargs)
@@ -98,10 +100,64 @@ class RefreshReplayTests(unittest.TestCase):
         source = next(item for item in views if item["command"] == RADIO)
         self.assertEqual((source["status"], source["display_state"]), ("parse_error", "failed"))
 
+    def test_real_late_radio_round_gets_one_delay_and_one_fresh_recovery(self):
+        from awqm.desktop_panels import CollectionDelayEvents
+
+        with patch.object(device_monitor, "TRAY_PROGRESS_BUDGET", 10, create=True):
+            trace, wire, _, clock = collect_fixture(1, 0, slow_at=4)
+        self.assertIn((180.25, RADIO), wire)
+        event = CollectionDelayEvents()
+        projection = DeviceMonitor(lambda: None, interval=60)
+        seen = []
+        snap = None
+        with patch.object(device_monitor, "time", clock):
+            for elapsed in (180.25, 189.75, 190.25, 191.25, 193.25, 194.25):
+                clock.elapsed = elapsed
+                _, state = [item for item in trace if item[0] <= elapsed][-1]
+                projection._states["WLC-1"] = state
+                row = projection.tray_state(("WLC-1",))["devices"][0]
+                row["collection_generation"] = 1  # stable synthetic session
+                snap = LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(row,))
+                seen.extend(event.update(snap, mono=clock.monotonic(), now=clock.time()))
+        radio_events = [(entry.kind, entry.command) for entry in seen if entry.command==RADIO]
+        self.assertEqual(radio_events,[("delay",RADIO),("recovered",RADIO)])
+        self.assertEqual(len(seen),2,"finished CPU must not inherit the active Radio delay")
+        self.assertEqual(event.update(snap, mono=clock.monotonic()+1, now=clock.time()+1), ())
+
+    def test_no_recovery_from_old_result_or_stopped_or_changed_session(self):
+        from awqm.desktop_panels import CollectionDelayEvents
+
+        seen = CollectionDelayEvents()
+        cpu = {"command": CPU, "scheduled_at":100, "last_success_at":40,
+               "last_attempt_at":39,"status":"parsed","display_state":"delayed"}
+        def snap(source, *, generation=1, running=True):
+            return LocalTraySnapshot(monitored_ids=("WLC-1",),devices=(
+                {"id":"WLC-1","running":running,"collection_generation":generation,"sources":(source,)},))
+        self.assertEqual([ev.kind for ev in seen.update(snap(cpu), mono=10, now=105)],["delay"])
+        old = {**cpu,"display_state":"ok","last_attempt_at":99,
+               "last_success_at":105,"success_in_run":True}
+        self.assertFalse(seen.update(snap(old), mono=11, now=106))
+        valid = {**old, "last_attempt_at":100,"last_success_at":106}
+        self.assertFalse(seen.update(snap(valid, running=False), mono=12, now=107))
+        self.assertFalse(seen.update(snap(valid, generation=2), mono=13, now=108))
+        self.assertEqual([ev.kind for ev in seen.update(snap(cpu,generation=2),mono=14,now=109)],["delay"])
+        self.assertFalse(seen.update(snap(valid,generation=3),mono=15,now=110))
+
+    def test_after_hours_keeps_collection_at_120_seconds(self):
+        epoch=int(datetime(2026,12,21,20,tzinfo=KST).timestamp())
+        _, off_wire, starts, _=collect_fixture(1,0,epoch=epoch)
+        self.assertEqual(starts,[n*120 for n in range(ROUNDS)])
+        self.assertEqual([at for at,command in off_wire if command==CPU],starts)
+        self.assertTrue(all(cmd in (*device_monitor.PERIODS,device_monitor.MEMORY)
+                            for _,cmd in off_wire))
+
     def test_normal_four_wlc_rounds_do_not_emit_refresh_delay(self):
         count = 4
         offsets = stagger_offsets(count, min(_START_STAGGER_WINDOW_SECONDS, count * _START_STAGGER_STEP_SECONDS))
         states = [collect_fixture(i, offset) for i, offset in enumerate(offsets, 1)]
+        # Original exact fixture at v1.0.61 produced 188 parsed responses.
+        # The presentation must not add an attempt or transport connection.
+        self.assertEqual(sum(len(wire) for _,wire,_,_ in states),188)
         for offset, (_, wire, starts, _) in zip(offsets, states):
             self.assertEqual(starts, [offset + n * 60 for n in range(ROUNDS)])
             self.assertTrue(wire)

@@ -1,8 +1,11 @@
 """Read-only live desktop views backed by the existing in-memory tray sample."""
 from collections import deque
+from dataclasses import dataclass
+from math import isfinite
+import re
 import time
 
-from .tray_status import ACTIVE, FRESHNESS_GRACE_SECONDS
+from .tray_status import ACTIVE, COMMAND_LABELS, FRESHNESS_GRACE_SECONDS
 
 
 _RECOVERY_LABELS = {
@@ -13,11 +16,89 @@ _RECOVERY_LABELS = {
 }
 
 
+_EVENT_COMMAND_LABELS = {**COMMAND_LABELS, "show memory": "메모리"}
+_EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
+
+
+def _number(value):
+    return type(value) in (int, float) and isfinite(value) and value >= 0
+
+
+@dataclass(frozen=True)
+class CollectionDelayEvent:
+    kind: str
+    device: str
+    command: str
+    at: float
+    duration_seconds: float | None = None
+
+    def label(self):
+        label = f"{self.device} · {_EVENT_COMMAND_LABELS[self.command]}"
+        if self.kind == "delay":
+            return label + " · 갱신 지연"
+        return label + f" · 갱신 정상화 (지연 확인 후 {int(self.duration_seconds)}초)"
+
+
+class CollectionDelayEvents:
+    """Process-local, bounded projection of true delays for native live logs."""
+    def __init__(self):
+        self.active = {}
+
+    def update(self, snapshot, *, mono, now):
+        if (not snapshot or not snapshot.available or not _number(mono) or not _number(now)):
+            return ()
+        if snapshot.closed or snapshot.handoff_pending or snapshot.paused:
+            self.active.clear()
+            return ()
+        events, live, seen = [], {}, set()
+        accepted = set(snapshot.monitored_ids)
+        for dev in snapshot.devices:
+            slot, generation = dev.get("id"), dev.get("collection_generation")
+            if (not isinstance(slot, str) or not _EVENT_ID.fullmatch(slot) or slot not in accepted
+                    or type(generation) is not int or generation <= 0 or dev.get("running") is not True):
+                continue
+            for source in dev.get("sources", ()):
+                command = source.get("command")
+                if not isinstance(command, str) or command not in _EVENT_COMMAND_LABELS:
+                    continue
+                key = slot, generation, command
+                if key in seen:
+                    continue
+                seen.add(key)
+                state = source.get("display_state")
+                previous = self.active.get(key)
+                if previous is not None:
+                    opened, scheduled, prior_success = previous
+                    attempt, success = source.get("last_attempt_at"), source.get("last_success_at")
+                    # Old/coincident results, unit-filter changes and stopping
+                    # never produce a recovery. Use the successful command in
+                    # exactly the same owner generation, not aggregate health.
+                    recovered = (not dev.get("stale") and state == "ok" and source.get("status") == "parsed"
+                                 and source.get("success_in_run") is True and mono >= opened
+                                 and _number(attempt) and _number(success)
+                                 and attempt >= scheduled and int(attempt) <= success <= now
+                                 and success > prior_success)
+                    if recovered:
+                        events.append(CollectionDelayEvent("recovered",slot,command,success,mono-opened))
+                    elif state != "disabled":
+                        live[key] = previous
+                    continue
+                due = source.get("scheduled_at")
+                if state == "delayed" and _number(due) and due < now and len(live) < 4096:
+                    success = source.get("last_success_at")
+                    live[key] = (mono,due,success if _number(success) else -1)
+                    events.append(CollectionDelayEvent("delay",slot,command,now))
+        self.active = live
+        return tuple(events)
+
+
 def widget_text(pres, snapshot):
     local = snapshot and snapshot.available and not snapshot.closed
     total = snapshot.registered_count if local else None
     observed = []
-    if local and pres.phase in ("OK", "WARNING", "ERROR") and not snapshot.paused:
+    eligible_phase = (pres.phase in ("OK", "WARNING", "ERROR")
+                      or pres.phase == "STARTING" and pres.reason_code == "collection_in_progress")
+    if local and eligible_phase and not snapshot.paused:
         for dev in snapshot.devices:
             src = next((item for item in dev["sources"] if item.get("command") == ACTIVE), {})
             due = src.get("next_due_at")
@@ -45,6 +126,7 @@ class DesktopPanels:
         self.controls = {}
         self.last_sample = None
         self.recovery_seq = 0
+        self.collection_delays = CollectionDelayEvents()
         self.log = deque(maxlen=200)
         wc = g.WNDCLASS()
         wc.hInstance, wc.lpszClassName, wc.lpfnWndProc = instance, self.class_name, self.message
@@ -125,9 +207,15 @@ class DesktopPanels:
         # Only allowlisted state labels/counters; no device names or raw log text.
         observed = max((dev.get("observed_at") or 0 for dev in snapshot.devices), default=0) if snapshot else 0
         signature = (pres.phase, pres.reason_code, pres.target_count, pres.healthy_count, observed)
+        scoped_log = getattr(self, "collection_delays", None)
+        if scoped_log:
+            for event in scoped_log.update(snapshot, mono=time.monotonic(), now=pres.checked_at):
+                self.record(event.label(), event.at)
         if signature != self.last_sample:
             self.last_sample = signature
-            if pres.reason_code != "collection_in_progress":
+            has_scoped_sources = any(dev.get("collection_generation") for dev in snapshot.devices) if snapshot else False
+            if (pres.reason_code != "collection_in_progress"
+                    and not (pres.reason_code == "command_stale" and scoped_log and has_scoped_sources)):
                 self.record(pres.tooltip)
         if "widget" in self.controls and g.IsWindowVisible(self.windows["widget"]):
             caption = widget_text(pres, snapshot)

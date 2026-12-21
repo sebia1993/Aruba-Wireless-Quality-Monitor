@@ -97,6 +97,22 @@ class DesktopQuickControls(unittest.TestCase):
         self.assertEqual((presentation.phase, presentation.icon_key), ("PAUSED", "idle"))
         self.assertIn("활성 AP 관측 미측정", widget_text(presentation, paused))
 
+    def test_neutral_collection_keeps_only_fresh_ap_inventory(self):
+        now = 1_700_000_000.0
+        from dataclasses import replace
+        from awqm.tray_status import ACTIVE, FRESHNESS_GRACE_SECONDS
+        dev = _device("fixture", now)
+        base = LocalTraySnapshot(registered_count=1, monitored_ids=("fixture",), devices=(dev,))
+        healthy = derive_tray_presentation(TrayInput(local=base, now=now))
+        active_round = replace(healthy, phase="STARTING", reason_code="collection_in_progress")
+        self.assertIn("활성 AP 관측 3행", widget_text(active_round, base))
+        expired = replace(active_round, checked_at=now + 360 + FRESHNESS_GRACE_SECONDS)
+        self.assertIn("활성 AP 관측 미측정", widget_text(expired, base))
+        nodata = {**dev, "sources": tuple(source for source in dev["sources"] if source["command"]!=ACTIVE)}
+        self.assertIn("활성 AP 관측 미측정", widget_text(active_round, replace(base, devices=(nodata,))))
+        initial = replace(active_round, reason_code="awaiting_first_observation")
+        self.assertIn("활성 AP 관측 미측정", widget_text(initial, base))
+
     @unittest.skipUnless(sys.platform == "win32", "HKCU preference")
     def test_startup_opt_in_never_writes_until_enabled(self):
         import winreg
