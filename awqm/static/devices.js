@@ -383,7 +383,8 @@ const registrationLabels = Object.freeze({
   identified_wlc:"WLC 유형 확인 · 조회 권한 확인 필요",
   role_unknown:"유형 확인 필요", auth_failed:"로그인 거부 · 공통 계정 확인 필요",
   not_attempted:"미시도 대기", trust_required:"SSH 신뢰 확인 필요", role_blocked:"권한 확인 필요",
-  unreachable:"응답 없음", close_failed:"연결 종료 확인 필요", connection_failed:"연결 확인 실패"
+  unreachable:"응답 없음", close_failed:"연결 종료 확인 필요", connection_failed:"연결 확인 실패",
+  start_failed:"수집 시작 실패 · 다시 확인"
 });
 function clearWizardReview(revoke=false) {
   ++wizardGeneration;
@@ -485,7 +486,7 @@ function registrationRows(result, list){
   const startCount=result.retained===verified&&!outcomes.some(row=>row.code==="close_failed")?verified:0;
   const start=startCount?" · 확인된 "+startCount+"대만 수집 시작":"";
   const protection=held?(startCount?" · 계정 보호로 추가 로그인 보류":" · 계정 보호로 신규 수집 보류"):"";
-  const message="연결 확인 "+outcomes.length+"대 · 확인 필요 "+need.length+"대"+start+protection;
+  const message="연결 확인 "+outcomes.length+"대"+(need.length?" · 확인 필요 "+need.length+"대":"")+start+protection;
   return {count:outcomes.length,startCount,message};
 }
 function registrationActionLabel(review){
@@ -499,7 +500,9 @@ function registrationStartResult(result, startCount){
   const scheduled=result?.scheduled;
   if(!Number.isSafeInteger(scheduled)||scheduled<0||scheduled>startCount)
     return "수집 요청 결과를 확인할 수 없습니다.";
-  return scheduled ? scheduled+"대 수집 시작 요청" : "신규 수집 시작 보류";
+  const pending=startCount-scheduled;
+  if(!scheduled)return "신규 수집 시작 보류";
+  return scheduled+"대 수집 시작 요청"+(pending?" · 시작되지 않은 "+pending+"대 확인 필요":"");
 }
 function showWizardReview(result, revision){
   const {count,startCount,message}=registrationRows(result,$("wizard-review-rows"));

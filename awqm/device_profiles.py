@@ -1163,7 +1163,7 @@ class Profiles:
 
     def record_device_batch_review(self, profile, guard, state):
         if state not in {"verified_mm","verified_wlc","role_unknown","auth_failed","trust_required",
-                         "role_blocked","unreachable","connection_failed","close_failed"}:
+                         "role_blocked","unreachable","connection_failed","close_failed","start_failed"}:
             raise ValueError("장비 연결 확인 상태를 확인하세요.")
         with self._lock,self._database() as db:
             db.execute("BEGIN IMMEDIATE")

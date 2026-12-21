@@ -198,7 +198,7 @@ class DesktopRegistrationReview(unittest.TestCase):
             status, result = self.confirm(dict(self.body,start_confirmed=True),review["receipt"])
             self.assertEqual((status,result["registered"],result["scheduled"]),(200,2,0))
             self.assertEqual(sorted(row["state"] for row in self.profiles.device_batch_reviews().values()),
-                             ["auth_failed","verified_wlc"])
+                             ["auth_failed","start_failed"])
             repeated.assert_not_called()
             shell.close.assert_called_once_with()
             self.assertTrue(self.monitor._login_blocked)

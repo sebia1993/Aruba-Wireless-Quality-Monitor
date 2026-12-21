@@ -926,7 +926,14 @@ class DeviceWeb:
                 if (password != intent.password or not self.profiles.admit_device_batch(
                         profile,guard,role,pin,keep_review=True)):
                     continue
-                future = self.monitor.start_reviewed(profile,password,session)
+                try:
+                    future = self.monitor.start_reviewed(profile,password,session)
+                except (ValueError,OSError,RuntimeError,CollectionBusy):
+                    # Keep only this target visible for explicit retry. The
+                    # same queued receipt neither reconnects nor retries it.
+                    if live():
+                        self.profiles.record_device_batch_review(profile,guard,"start_failed")
+                    raise
                 # Ownership passes to the worker immediately, including if
                 # the staged review cannot be finalized.
                 del remaining[host]
