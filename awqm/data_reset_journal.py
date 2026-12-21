@@ -6,7 +6,9 @@ recovery. Native write-through and replay of recovery staging are separate
 qualification gates; this module has no deletion, restore or marker-retire
 entry point.
 """
+from contextlib import ExitStack
 from dataclasses import dataclass, field
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,7 @@ import re
 import secrets
 import stat
 
-from .data_reset import Mode, ResetPlan, StalePlan, preview
+from .data_reset import Mode, ResetPlan, StalePlan, _MIXED_DATABASES, preview
 from .data_reset_fence import RecoveryRequired, require_startup_clear
 from .uninstall_scope import RESET_MARKER, ScopeUnsafe, _directory, _unique_fields, owned_file
 
@@ -148,3 +150,114 @@ def prepare_intent(confirmed, *, backup):
     except OSError:
         raise RecoveryRequired() from None
     return intent
+
+
+@dataclass(frozen=True)
+class StageReceipts:
+    """Volatile evidence bound to one live marker, not an execution permit."""
+    intent: PendingReset = field(repr=False)
+    stage_identity: tuple[int, int] = field(repr=False)
+    records: tuple = field(repr=False)
+
+
+def _version(info):
+    return (*_identity(info), info.st_size, info.st_mtime_ns, info.st_mode)
+
+
+def _locked_source_versions(root, plan):
+    expected = dict(plan.identities)
+    for relative in (*plan.purge_files, *plan.mixed_databases):
+        path = owned_file(root, relative)
+        if path is None or _version(path.stat(follow_symlinks=False)) != expected.get(relative):
+            raise RecoveryRequired()
+    # Mixed DB copies cannot stand in for live SQLite state plus outstanding
+    # sidecars. They must be fully quiesced before receipt capture.
+    for name in plan.mixed_databases:
+        if any(owned_file(root, name + suffix) is not None for suffix in ("-wal", "-shm", "-journal")):
+            raise RecoveryRequired()
+
+
+def _private_replacement(at, directory, uid, volume, files):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(at, flags, dir_fd=directory), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_dev != volume
+                or before.st_nlink != 1 or before.st_mode & 0o077 or _identity(before) in files):
+            raise RecoveryRequired()
+        digest = file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+    current = os.stat(at, dir_fd=directory, follow_symlinks=False)
+    if (_version(before) != _version(after) or _version(before) != _version(current)
+            or before.st_ctime_ns != after.st_ctime_ns or before.st_ctime_ns != current.st_ctime_ns
+            or current.st_nlink != 1 or current.st_uid != uid):
+        raise RecoveryRequired()
+    return _version(current), digest
+
+
+def capture_stage_receipts(plan, intent):
+    """Verify exact staged replacements and all original targets, read-only.
+
+    Caller must hold writer/control quiescence. POSIX receipt testing is not
+    evidence of NTFS ACL, file identity, or power-loss guarantees; native
+    Windows must supply an independently verified adapter before use there.
+    Never open a candidate SQLite DB, trust its content schema, delete or move
+    anything here. These receipts must not be used alone after a restart.
+    """
+    if os.name != "posix" or not all(hasattr(os, name) for name in ("O_DIRECTORY","O_NOFOLLOW","O_NONBLOCK")):
+        raise RecoveryRequired()
+    if (not isinstance(plan, ResetPlan) or not isinstance(intent, PendingReset)
+            or plan.mode is not intent.mode or plan.scope != intent.scope
+            or plan.signature != intent.plan_signature
+            or len(plan.mixed_databases)+len(plan.purge_files) != intent.target_count
+            or len(set(plan.mixed_databases)) != len(plan.mixed_databases)
+            or not set(plan.mixed_databases) <= _MIXED_DATABASES
+            or not _OP_ID.fullmatch(intent.id)):
+        raise RecoveryRequired()
+    stage_name = ".awqm-reset-stage-" + intent.id
+    uid = os.geteuid()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root = _root(plan.root, plan.scope)
+        if read_pending(root, plan.scope) != intent:
+            raise RecoveryRequired()
+        _locked_source_versions(root, plan)
+        with ExitStack() as opened:
+            root_fd = os.open(root, dir_flags)
+            opened.callback(os.close, root_fd)
+            root_info = os.fstat(root_fd)
+            if _identity(root_info) != intent.root_identity or root_info.st_uid != uid or root_info.st_mode & 0o022:
+                raise RecoveryRequired()
+            stage = os.open(stage_name, dir_flags, dir_fd=root_fd)
+            opened.callback(os.close, stage)
+            stage_info = os.fstat(stage)
+            if (stage_info.st_dev != root_info.st_dev or stage_info.st_uid != uid
+                    or stage_info.st_mode & 0o077):
+                raise RecoveryRequired()
+            targets = dict(zip((f"{i:04d}.sqlite" for i in range(1,len(plan.mixed_databases)+1)),
+                               sorted(plan.mixed_databases)))
+            if set(os.listdir(stage)) != targets.keys():
+                raise RecoveryRequired()
+            records = []
+            seen = {version[:2] for _, version in plan.identities}
+            for index, relative in targets.items():
+                version, digest = _private_replacement(index, stage, uid, root_info.st_dev, seen)
+                seen.add(version[:2])
+                records.append((relative, version, digest))
+            if (set(os.listdir(stage)) != targets.keys()
+                    or _version(os.stat(stage_name, dir_fd=root_fd, follow_symlinks=False)) != _version(stage_info)
+                    or _identity(root.stat(follow_symlinks=False)) != intent.root_identity):
+                raise RecoveryRequired()
+            _locked_source_versions(root, plan)
+            if read_pending(root, plan.scope) != intent:
+                raise RecoveryRequired()
+        return StageReceipts(intent,_identity(stage_info),tuple(records))
+    except (OSError, ScopeUnsafe) as exc:
+        if isinstance(exc, RecoveryRequired):
+            raise
+        raise RecoveryRequired() from None
+
+
+def verify_stage_receipts(plan, intent, receipts):
+    """Recheck fresh live evidence against the immutable staged receipts."""
+    if not isinstance(receipts, StageReceipts) or capture_stage_receipts(plan, intent) != receipts:
+        raise RecoveryRequired()
