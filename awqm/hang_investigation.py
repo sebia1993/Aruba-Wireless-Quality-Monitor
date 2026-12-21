@@ -563,6 +563,11 @@ class HangInvestigationManager:
             if inc["state"] == "RECOVERED_CONFIRMED" or inc["service_recovered_at"] is not None:
                 raise ValueError("이미 서비스 복구가 확인된 사건에는 상세 조사를 시작할 수 없습니다.")
             if idempotency_key:
+                if db.execute("SELECT 1 FROM main.sqlite_schema WHERE type='table' "
+                              "AND name='reset_hang_investigation_archive'").fetchone() and db.execute(
+                        "SELECT 1 FROM main.reset_hang_investigation_archive "
+                        "WHERE kind='approval' AND request_key=?", (idempotency_key,)).fetchone():
+                    raise ValueError("초기화 전 승인입니다. 새로 확인하고 요청하세요.")
                 dup = db.execute(
                     "SELECT * FROM hang_investigations WHERE idempotency_key=?",
                     (idempotency_key,),

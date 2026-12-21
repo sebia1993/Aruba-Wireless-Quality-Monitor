@@ -398,3 +398,108 @@ def clear_protected_job_history(db):
         if isinstance(exc, ScopeUnsafe):
             raise
         raise ScopeUnsafe("protected journal cleanup was not safe") from exc
+
+
+_INVESTIGATION_TABLES = {
+    "hang_incidents_v15": """incident_id physical_ap_id ap_name owner_wlc_id owner_wlc_ip origin channel
+        symptom_type suspect_level state ap_up first_auto_utc first_report_utc recorded_at updated_at
+        observed_recovered_at service_recovered_at service_impact_confirmed passive_quality note evidence_json""",
+    "hang_investigations": """job_id approval_id idempotency_key incident_id physical_ap_id ap_name
+        owner_wlc_id owner_wlc_ip commands_json actor state approved_at queue_deadline exec_limit_seconds
+        started_at finished_at reason result_json""",
+    "reset_hang_investigation_archive": "kind ident request_key payload",
+}
+
+
+def clear_hang_investigation_history(db):
+    """Preserve operator reports/recoveries/decisions, not automatic evidence or active jobs."""
+    from .hang_investigation import TERMINAL_JOB_STATES
+
+    if not db.in_transaction or db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise ScopeUnsafe("an offline investigation transaction is required")
+    try:
+        source = {"hang_incidents_v15", "hang_investigations"}
+        archive = "reset_hang_investigation_archive"
+        tables = {r[0] for r in db.execute("SELECT name FROM main.sqlite_schema "
+                                          "WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
+        if (db.execute("PRAGMA main.user_version").fetchone()[0] != 0
+                or not source <= tables or not tables <= set(_INVESTIGATION_TABLES)):
+            raise ScopeUnsafe("unrecognized investigation history store")
+        if db.execute("SELECT 1 FROM main.sqlite_schema WHERE type='trigger' "
+                      "UNION ALL SELECT 1 FROM temp.sqlite_schema WHERE type='trigger'").fetchone():
+            raise ScopeUnsafe("unreviewed investigation history trigger")
+        for table in tables:
+            actual = tuple(tuple(r) for r in db.execute(
+                "SELECT name,hidden FROM pragma_table_xinfo(?, 'main')", (table,)))
+            if (actual != tuple((n,0) for n in _INVESTIGATION_TABLES[table].split())
+                    or db.execute("SELECT 1 FROM pragma_foreign_key_list(?, 'main')", (table,)).fetchone()):
+                raise ScopeUnsafe("unrecognized investigation history columns or references")
+
+        def read(fields, table):
+            return [dict(zip(fields.split(), row, strict=True))
+                    for row in db.execute("SELECT "+",".join(fields.split())+" FROM main."+table)]
+
+        approvals = read("""job_id approval_id idempotency_key incident_id physical_ap_id ap_name
+                         owner_wlc_id commands_json actor state approved_at started_at finished_at reason""",
+                         "hang_investigations")
+        linked = {(j["incident_id"],j["physical_ap_id"]) for j in approvals}
+        saved, incidents = [], set()
+        for row in read("""incident_id physical_ap_id ap_name owner_wlc_id origin channel symptom_type
+                        first_report_utc service_recovered_at note evidence_json""", "hang_incidents_v15"):
+            key = (row["incident_id"],row["physical_ap_id"])
+            incidents.add(key)
+            ev = json.loads(row.pop("evidence_json"))
+            if not isinstance(ev,dict) or row["origin"] not in ("auto","manual"):
+                raise ScopeUnsafe("invalid investigation incident evidence")
+            reports = ev.get("manual_reports",[])
+            if not isinstance(reports,list) or any(not isinstance(v,dict) for v in reports):
+                raise ScopeUnsafe("invalid operator reports")
+            if (row["origin"]=="manual" or reports or row["note"] or row["first_report_utc"] is not None
+                    or row["service_recovered_at"] is not None or key in linked):
+                keys = ("channel","actor","recorded_at","actual_report_utc","note")
+                row["manual_reports"] = [{k: report[k] for k in keys if k in report} for report in reports]
+                saved.append(("incident",key[0],None,json.dumps(row,ensure_ascii=False,allow_nan=False)))
+        if not linked <= incidents or any(job["state"] not in TERMINAL_JOB_STATES for job in approvals):
+            raise ScopeUnsafe("investigation still active or approval is missing its incident")
+        for job in approvals:
+            request = job.pop("idempotency_key")
+            job["commands"] = json.loads(job.pop("commands_json"))
+            if not isinstance(job["commands"],list) or any(not isinstance(c,str) for c in job["commands"]):
+                raise ScopeUnsafe("invalid operator approval details")
+            saved.append(("approval",job["job_id"],request,json.dumps(job,ensure_ascii=False,allow_nan=False)))
+
+        db.execute("SAVEPOINT reset_hang_investigations")
+        try:
+            db.execute("""CREATE TABLE IF NOT EXISTS main.reset_hang_investigation_archive(
+                kind TEXT NOT NULL, ident TEXT NOT NULL, request_key TEXT UNIQUE, payload TEXT NOT NULL,
+                PRIMARY KEY(kind,ident))""")
+            before = db.execute("SELECT COUNT(*) FROM main.reset_hang_investigation_archive").fetchone()[0]
+
+            def allowed(op, name, column, schema, trigger):
+                if not trigger and schema=="main":
+                    if name==archive and op==sqlite3.SQLITE_INSERT:
+                        return sqlite3.SQLITE_OK
+                    if name in source and op==sqlite3.SQLITE_DELETE:
+                        return sqlite3.SQLITE_OK
+                return sqlite3.SQLITE_DENY
+
+            db.set_authorizer(allowed)
+            try:
+                db.executemany("INSERT INTO main.reset_hang_investigation_archive VALUES(?,?,?,?)", saved)
+                db.execute("DELETE FROM main.hang_investigations")
+                db.execute("DELETE FROM main.hang_incidents_v15")
+            finally:
+                db.set_authorizer(None)
+            after = db.execute("SELECT COUNT(*) FROM main.reset_hang_investigation_archive").fetchone()[0]
+            if (after != before+len(saved) or any(db.execute(
+                    "SELECT 1 FROM main."+table+" LIMIT 1").fetchone() for table in source)):
+                raise ScopeUnsafe("investigation history preservation failed")
+        except (ScopeUnsafe,sqlite3.Error):
+            db.execute("ROLLBACK TO reset_hang_investigations")
+            raise
+        finally:
+            db.execute("RELEASE reset_hang_investigations")
+    except (TypeError,ValueError,sqlite3.Error) as exc:
+        if isinstance(exc,ScopeUnsafe):
+            raise
+        raise ScopeUnsafe("investigation history cleanup was not safe") from exc
