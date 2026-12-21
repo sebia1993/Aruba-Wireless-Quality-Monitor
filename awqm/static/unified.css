@@ -55,9 +55,9 @@ main#workspace { padding:0; min-width:0; }
 .workspace-heading h2 { margin:0 auto 0 0; font-size:clamp(23px,2vw,30px); letter-spacing:-.045em; }
 #last-published { font-size:.82rem; color:var(--muted); }
 #global-search { min-width:0; width:100%; max-width:none; display:flex; flex-direction:column; gap:.5rem; background:var(--panel); border:1px solid var(--line); padding:.65rem .85rem; border-radius:8px; margin:0 0 .75rem; }
-#global-search .search-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .65rem; }
-#global-search .global-wlc-field { display:inline-flex; align-items:center; gap:.35rem; font-size:.8rem; color:var(--muted); margin:0; }
-#global-search .global-wlc-field select { min-width:9.5rem; max-width:100%; min-height:32px; }
+#global-search .search-actions { display:flex; flex-wrap:wrap; min-width:0; max-width:100%; align-items:center; gap:.45rem .65rem; }
+#global-search .global-wlc-field { display:inline-flex; align-items:center; min-width:0; max-width:100%; gap:.35rem; font-size:.8rem; color:var(--muted); margin:0; }
+#global-search .global-wlc-field select { min-width:0; max-width:18rem; min-height:32px; }
 #global-search .global-search-advanced { border-top:1px dashed var(--line); padding-top:.4rem; }
 #global-search .global-search-advanced > summary { cursor:pointer; font-size:.8rem; color:var(--muted); font-weight:600; }
 #global-search .global-search-advanced[open] > summary { margin-bottom:.45rem; color:var(--fg); }
@@ -1216,3 +1216,39 @@ div.operator-ap-area-tools{display:flex;gap:.35rem;flex-wrap:wrap;align-items:ce
 div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
 .ap-metadata-filters{border:1px solid var(--line);border-radius:7px;padding:.4rem .6rem;margin-block:.45rem}
 .ap-metadata-filters > summary{cursor:pointer}
+
+/* Desktop management wrappers never change the LC calculation or group sizes. */
+.wlc-management-area{grid-column:1/-1;min-width:0;border:1px solid #167d79;border-radius:.75rem;padding:.8rem;container:management-area / inline-size}
+.wlc-management-heading{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;min-width:0}
+.wlc-management-heading h4{margin:0}
+.wlc-management-toggle{margin-inline-start:auto}
+.wlc-management-summary,.wlc-management-state,.wlc-management-ha-unverified{overflow-wrap:anywhere}
+.wlc-management-body[hidden]{display:none!important}
+.wlc-management-body>.mm-section{margin-bottom:.65rem}
+.wlc-cluster-panel .wlc-management-clusters{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wlc-management-clusters>.wlc-group{grid-column:auto}
+.wlc-management-body>.mm-section[data-size="2"] .wlc-nodes{grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;grid-template-rows:none}
+@media(max-width:900px){.wlc-cluster-panel .wlc-management-clusters{grid-template-columns:minmax(0,1fr)}}
+@container management-area (min-width:235px){
+  .wlc-management-clusters .wlc-group:is([data-type=cluster],[data-type=candidate]) .wlc-nodes{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container management-area (max-width:234px){
+  .wlc-management-body>.mm-section[data-size="2"] .wlc-nodes{grid-template-columns:minmax(0,1fr)}
+}
+.wlc-management-evidence{max-width:100%;margin-block:.5rem}
+.wlc-management-evidence .table-wrap{max-width:100%;overflow:auto}
+
+/* These neutral, noninteractive lines describe containment, not MM HA or LC peers. */
+.wlc-management-bridge{position:relative;height:1.05rem;color:var(--accent);pointer-events:none}
+.wlc-management-bridge::before{content:"";position:absolute;inset-block:0;inset-inline-start:50%;border-inline-start:1px solid currentColor}
+.wlc-management-bridge[data-branches=two]::after{content:"";position:absolute;inset-block:.5rem 0;inset-inline:25%;border:1px solid currentColor;border-bottom:0;border-radius:.25rem .25rem 0 0}
+.wlc-management-bridge[data-branches=two]::before{inset-block-end:.5rem}
+.wlc-management-bridge.is-retained{color:var(--warn)}
+.wlc-management-bridge.is-retained::before,.wlc-management-bridge.is-retained::after{border-style:dashed}
+.wlc-management-bridge.is-retained::after{border-bottom:0}
+.wlc-management-clusters>[data-managed-cluster-tone=first]{border-inline-start:2px solid #428bd5}
+.wlc-management-clusters>[data-managed-cluster-tone=second]{border-inline-start:2px solid #9270d6}
+@media(max-width:900px){
+  .wlc-management-bridge[data-branches=two]::after{content:none}
+  .wlc-management-bridge[data-branches=two]::before{inset-block-end:0}
+}
