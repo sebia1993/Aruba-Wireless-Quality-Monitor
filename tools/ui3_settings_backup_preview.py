@@ -10,12 +10,11 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
+from tools.ui3_routes import open_settings_category
 
 
 def check(page):
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    open_settings_category(page, "데이터 관리")
     panel = page.locator("#operator-backup-preview")
     expect(panel).to_be_visible(timeout=5000)
     requests = []

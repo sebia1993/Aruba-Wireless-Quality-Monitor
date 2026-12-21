@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from awqm.portable_settings_backup import encode_backup
 from tools.desktop_http_fixture import server
+from tools.ui3_routes import open_settings_category
 
 
 def main():
@@ -17,9 +18,7 @@ def main():
         page = browser.new_page()
         page.set_default_timeout(5000)
         page.goto(url + "#settings=" + key)
-        page.locator('#nav [data-view="settings"]').click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-        page.locator('[data-settings-tab="data"]').click()
+        open_settings_category(page, "데이터 관리")
         panel = page.locator("#operator-unified-settings-bundle")
         picker = panel.get_by_label("통합 설정 파일")
         preview = panel.get_by_role("button", name="선택한 설정 미리보기")
