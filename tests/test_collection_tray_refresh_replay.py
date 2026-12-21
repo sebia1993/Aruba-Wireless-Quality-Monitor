@@ -143,6 +143,22 @@ class RefreshReplayTests(unittest.TestCase):
         self.assertEqual([ev.kind for ev in seen.update(snap(cpu,generation=2),mono=14,now=109)],["delay"])
         self.assertFalse(seen.update(snap(valid,generation=3),mono=15,now=110))
 
+    def test_round_view_exposes_only_planned_commands_and_safe_elapsed(self):
+        trace, _, _, clock = collect_fixture(1,0)
+        clock.elapsed=181.25
+        _, state=[entry for entry in trace if entry[0]<=clock.elapsed][-1]
+        projection=DeviceMonitor(lambda: None, interval=60)
+        projection._states["WLC-1"]=state
+        with patch.object(device_monitor,"time",clock):
+            summary=projection.tray_state(("WLC-1",))["devices"][0]["current_round"]
+        self.assertEqual((summary["complete"],summary["planned"],summary["current_command"]), (1,2,RADIO))
+        self.assertEqual(summary["elapsed_seconds"],1)
+        self.assertEqual([r["state"] for r in summary["commands"]],["parsed","collecting"])
+        self.assertEqual([r["command"] for r in summary["commands"]],[CPU,RADIO])
+        self.assertEqual(summary["commands"][0]["elapsed_seconds"],.25)
+        self.assertNotIn("fixture",repr(summary))
+        self.assertNotIn("192.0.2.",repr(summary))
+
     def test_after_hours_keeps_collection_at_120_seconds(self):
         epoch=int(datetime(2026,12,21,20,tzinfo=KST).timestamp())
         _, off_wire, starts, _=collect_fixture(1,0,epoch=epoch)

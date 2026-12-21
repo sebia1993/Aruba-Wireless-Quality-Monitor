@@ -515,6 +515,33 @@ def _login_failure(exc):
 TRAY_PROGRESS_BUDGET = 90  # seconds; current read-only collector round budget
 
 
+def _current_tray_round(started_wall, started_mono, values, outcomes, starts, finishes, sampled_mono):
+    """The native views receive bounded status and timings, never the collector receipt."""
+    if not started_mono <= sampled_mono <= started_mono + 90:
+        return None
+    rows=[]
+    active=None
+    for name,item in values.items():
+        if name not in SOURCE_LABELS and name != MEMORY:
+            continue
+        start, finish = starts.get(name), finishes.get(name)
+        state = outcomes.get(name)
+        if state is None:
+            state = item.display_state(item.scheduled_at, sampled_mono)
+            if state is None:
+                state = "delayed" if sampled_mono > item.expires_mono else "scheduled"
+        if item.executing:
+            active=name
+        endpoint = finish if finish is not None else sampled_mono
+        elapsed = endpoint-start if start is not None and start<=endpoint else None
+        rows.append({"command":name, "state":state, "elapsed_seconds":elapsed})
+    if not rows:
+        return None
+    return {"started_at":started_wall, "current_command":active,
+            "elapsed_seconds":next((r["elapsed_seconds"] for r in rows if r["command"]==active),None),
+            "complete":sum(r["command"] in outcomes for r in rows), "planned":len(rows), "commands":tuple(rows)}
+
+
 class _LoginBlocked(Exception):
     """A different connection already rejected these shared credentials."""
 
@@ -1075,12 +1102,14 @@ class DeviceMonitor:
                     progress = None
                     mono = time.monotonic()
                     if view and row["running"] and not row["stale"] and not self._closed:
-                        owner, session_identity, anchor_wall, anchor_mono, values, issues = view
+                        owner, session_identity, anchor_wall, anchor_mono, values, issues, starts, finishes = view
                         slot = self._slots.get(row["id"])
                         if (not owner.is_set() and (slot is None or
                                 (slot.stopped is owner and id(slot.session) == session_identity))
                                 and abs((now - anchor_wall) - (mono - anchor_mono)) < 1):
                             progress = values
+                            row["current_round"] = _current_tray_round(
+                                anchor_wall, anchor_mono, values, issues, starts, finishes, mono)
                             for source in row["sources"]:
                                 failure = issues.get(source.get("command"))
                                 if failure and failure != "parsed":
@@ -2451,6 +2480,7 @@ class DeviceMonitor:
         tray_round = None
         tray_cutoff = None
         tray_issues = {}
+        tray_finishes = {}
 
         def period(command):
             return factor * local_period_seconds(command, self._interval)
@@ -2510,7 +2540,8 @@ class DeviceMonitor:
                 else:
                     limit = min(expiry, tray_cutoff)
                 values[name] = CommandProgress(scheduled, anchor_mono, admission, limit, name == command)
-            return (stopped, id(session), anchor_wall, anchor_mono, values, dict(tray_issues))
+            return (stopped, id(session), anchor_wall, anchor_mono, values,
+                    dict(tray_issues), dict(started_mono), dict(tray_finishes))
 
         def command_started(command):
             wall = time.time()
@@ -2543,6 +2574,7 @@ class DeviceMonitor:
                     tray_issues.update({name: outcome for name in tray_round[2] if name not in started_mono})
                 else:
                     tray_issues[command] = outcome
+                    tray_finishes[command] = time.monotonic()
                 self._states[profile.id] = dict(state, _tray_round_progress=tray_progress())
 
         while not stopped.is_set():
@@ -2682,6 +2714,7 @@ class DeviceMonitor:
             tray_round = None
             tray_cutoff = None
             tray_issues.clear()
+            tray_finishes.clear()
             if not (once or extra_focus or retry_pending):
                 anchor_wall, anchor_mono = time.time(), time.monotonic()
                 scale = 1.5 if slow_link else 1
