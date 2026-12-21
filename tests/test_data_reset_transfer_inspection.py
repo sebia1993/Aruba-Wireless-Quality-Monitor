@@ -292,3 +292,53 @@ class TransferInspection(unittest.TestCase):
         self.assertFalse(self.original.exists())
         with self.assertRaises(RecoveryRequired):
             require_startup_clear(self.root)
+
+    def test_interrupted_transfer_reacquires_owner_locks_without_opening_fence(self):
+        from awqm.collection_owner import CollectionBusy, local_collection_lease
+        from awqm.data_reset_quiescence import resume_desktop_transfer
+
+        plan, intent = self.plan, self.intent
+        journal.persist_transfer_proof(plan, intent, journal.capture_transfer_proof(plan, intent))
+        self.original.rename(self.old)   # Simulate interruption after the original was held.
+        allowed = [True]
+        with local_collection_lease(), self.assertRaises(CollectionBusy):
+            with resume_desktop_transfer(plan, intent, authorized=lambda: allowed[0]):
+                self.fail("recovery bypassed the collection lease")
+        with resume_desktop_transfer(plan, intent, authorized=lambda: allowed[0]) as revalidate:
+            self.assertIs(revalidate(), True)
+            with self.assertRaises(CollectionBusy), local_collection_lease():
+                self.fail("recovery released the collection lease too early")
+            allowed[0] = False
+            self.assertIs(revalidate(), False)
+            allowed[0] = True
+            self.assertIs(revalidate(), True)
+        self.assertIs(revalidate(), False)
+        self.assertEqual(journal.read_transfer_proof(plan, intent), ("original_held",))
+        self.assertEqual(self.old.read_bytes(), b"old synthetic bytes")
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
+        self.next.write_bytes(b"tampered synthetic stage")
+        with self.assertRaises(RecoveryRequired):
+            with resume_desktop_transfer(plan, intent, authorized=lambda: True):
+                self.fail("unverified stage granted recovery")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-overwrite rename")
+    def test_recovery_can_return_exact_original_but_cannot_retire_startup_fence(self):
+        from awqm.data_reset_quiescence import resume_desktop_transfer
+
+        plan, intent = self.plan, self.intent
+        journal.persist_transfer_proof(plan, intent, journal.capture_transfer_proof(plan, intent))
+        self.original.rename(self.old)
+        with resume_desktop_transfer(plan, intent, authorized=lambda: True) as revalidate:
+            result = journal.move_approved_original(plan, intent, "devices.sqlite3",
+                                                    rollback=True, authorized=revalidate)
+            self.assertEqual(result, "untouched")
+        self.assertEqual(self.original.read_bytes(), b"old synthetic bytes")
+        self.assertEqual(self.next.read_bytes(), b"new synthetic bytes")
+        self.assertFalse(self.old.exists())
+        self.assertEqual(journal.read_pending(self.root, "desktop"), intent)
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
+        with self.assertRaises(RecoveryRequired):
+            journal.move_approved_original(plan, intent, "devices.sqlite3",
+                                           authorized=revalidate)

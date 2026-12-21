@@ -8,7 +8,7 @@ from .collection_owner import CollectionBusy, collection_lease, local_collection
 from .control_ledger import settings_restore_guard
 from .data_reset import ResetPlan, StalePlan, preview
 from .data_reset_fence import RecoveryRequired, require_startup_clear
-from .data_reset_journal import _root, prepare_intent
+from .data_reset_journal import PendingReset, _root, next_transfer_step, prepare_intent, read_pending
 
 
 @contextmanager
@@ -37,6 +37,37 @@ def prepare_desktop_reset(confirmed, *, backup, authorized):
         # preparation write. Changes from the stopped writer invalidate consent.
         yield prepare_intent(confirmed, backup=backup)
 
+
+
+@contextmanager
+def resume_desktop_transfer(confirmed, intent, *, authorized):
+    """Reacquire both owner gates for a marked POSIX recovery rehearsal.
+
+    This is not permission to remove the marker or restart collection. Callers
+    pass the exact prior plan and a new local recovery authorization.
+    """
+    if (os.name != "posix" or type(confirmed) is not ResetPlan or confirmed.scope != "desktop"
+            or type(intent) is not PendingReset or intent.native or intent.scope != "desktop"
+            or not callable(authorized) or authorized() is not True):
+        raise RecoveryRequired()
+    root = _root(confirmed.root, confirmed.scope)
+    with local_collection_lease(), settings_restore_guard(root):
+        active = True
+
+        def revalidate():
+            if not active or authorized() is not True or read_pending(root, confirmed.scope) != intent:
+                return False
+            # Unlike new preparation, a partially transferred active name
+            # cannot reproduce the original inventory. Use its durable proof.
+            next_transfer_step(confirmed, intent, rollback=True)
+            return True
+
+        try:
+            if revalidate() is not True:
+                raise RecoveryRequired()
+            yield revalidate
+        finally:
+            active = False
 
 
 def _is_windows():
