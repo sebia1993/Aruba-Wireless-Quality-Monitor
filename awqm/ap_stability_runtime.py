@@ -440,6 +440,7 @@ class StabilityRuntime:
         self.publish_connection = None
         self.inventory_rechecks = Counter()
         self.desktop_inventory_requests = {}
+        self.desktop_inventory_holds = {}
         self.desktop_inventory_last = {}
         self.service_inventory_requests = {}
         self.inventory_policy_version = None
@@ -453,9 +454,11 @@ class StabilityRuntime:
                 self.inventory_rechecks["scope_cancelled"] += 1
         if scope is None:
             self.desktop_inventory_requests.clear()
+            self.desktop_inventory_holds.clear()
         else:
             for slot in slots:
                 self.desktop_inventory_requests.pop(slot, None)
+                self.desktop_inventory_holds.pop(slot, None)
 
     def suspend_inventory_rechecks(self):
         """Discard optional hints while leaving regular collection untouched."""
@@ -515,6 +518,7 @@ class StabilityRuntime:
                     if pending and pending[2] >= now:
                         self.inventory_rechecks["peer_coalesced"] += 1
                         continue
+                    self.desktop_inventory_holds.pop(slot, None)
                     self.desktop_inventory_requests[slot] = (inv, active, min(now+180, active.due+60))
                     self.inventory_rechecks["peer_accepted"] += 1
                 return "staged"
@@ -531,6 +535,24 @@ class StabilityRuntime:
         for value in results:
             self.inventory_rechecks[f"peer_{value}"] += 1
         return "staged"
+
+    def _record_desktop_hold(self, scope, sources, now, reason):
+        """Publish a bounded, non-runnable status for an initial admission hold."""
+        if reason not in {"protected", "cooldown", "stale", "minimum_gap", "scheduled_soon"}:
+            return
+        ready = (
+            all((worker := self.workers.get(slot)) is not None and worker.desktop_schedule
+                and DB in frame and ACTIVE in frame for slot, frame in sources.items())
+        )
+        if not ready:
+            return
+        # The batch was withheld. Do not let an older hint for a peer survive
+        # the new hold, and never promote this status after CPU recovery.
+        self._cancel_inventory_requests(scope, sources)
+        for slot, frame in sources.items():
+            inventory, active = frame[DB], frame[ACTIVE]
+            self.desktop_inventory_holds[slot] = (
+                (inventory, active, min(now + 60, active.due + 60)), reason)
 
     @staticmethod
     def _desktop_request_current(worker, session, request):
@@ -559,12 +581,18 @@ class StabilityRuntime:
     def desktop_inventory_status(self, worker, now):
         """A safe snapshot of one WLC's pending recheck, without consuming it."""
         request = self.desktop_inventory_requests.get(worker.controller)
+        initial_hold = self.desktop_inventory_holds.get(worker.controller)
+        if request is None and initial_hold:
+            request, initial_reason = initial_hold
+        else:
+            initial_reason = None
         source = getattr(worker.session, "source", None)
         if (not request or not request[0].at <= now < request[2]
                 or not self._desktop_request_current(worker, source, request)):
             return None
         inv, _, deadline = request
-        status = self._desktop_advance_status(worker, now, inv.at, inv.due, inv.interval, deadline)
+        status = initial_reason or self._desktop_advance_status(
+            worker, now, inv.at, inv.due, inv.interval, deadline)
         return {"state":"queued" if status == "accepted" else "held",
                 "reason":"active_gap" if status == "accepted" else status,
                 "scheduled_at":inv.due if now < inv.due <= now + inv.interval else None}
@@ -694,6 +722,9 @@ class StabilityRuntime:
         for name, (expires, revoked) in tuple(self.service_inventory_requests.items()):
             if expires <= now or revoked.is_set():
                 self.service_inventory_requests.pop(name, None)
+        for slot, (request, _) in tuple(self.desktop_inventory_holds.items()):
+            if request[2] <= now:
+                self.desktop_inventory_holds.pop(slot, None)
         groups = []
         for scope in policy["scopes"]:
             sources = {}
@@ -789,7 +820,9 @@ class StabilityRuntime:
             if new_missing:
                 self.inventory_rechecks["observed_ap_requests"] += new_missing
                 self.inventory_rechecks["scope_requests"] += 1
-                self.inventory_rechecks[self._advance_group(scope["scope"], sources, now)] += 1
+                decision = self._advance_group(scope["scope"], sources, now)
+                self._record_desktop_hold(scope["scope"], sources, now, decision)
+                self.inventory_rechecks[decision] += 1
             self.last[scope["scope"]] = signature
         if now >= self.next_dispatch:
             from .ap_stability_actions import dispatch

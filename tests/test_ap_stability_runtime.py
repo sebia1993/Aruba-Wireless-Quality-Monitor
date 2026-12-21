@@ -343,6 +343,54 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(self.runtime.inventory_rechecks["desktop_admitted"], 1)
             self.assertEqual(self.runtime.inventory_rechecks["desktop_unavailable"], 1)
 
+    def test_desktop_initial_cpu_hold_is_visible_but_never_dispatches_later(self):
+        from types import SimpleNamespace
+
+        self.enable(self.store)
+        with patch("awqm.ap_stability_runtime.confirmed_md_strict",
+                   side_effect=lambda s: (s.label, "verified") if s else None):
+            for name in "ab":
+                worker = self.workers[name]
+                worker.session = SimpleNamespace(label=name, source=object())
+                worker.clock = lambda: self.now - T
+                worker.schedule.protection.cpu(24 if name == "a" else 85, 165)
+            self.tick(0, count=20)
+            self.active_only(180)
+            self.assertEqual(self.runtime.inventory_rechecks["protected"], 1)
+            self.assertFalse(self.runtime.desktop_inventory_requests)
+            for name in "ab":
+                worker = self.workers[name]
+                self.assertEqual(self.runtime.desktop_inventory_status(worker, self.now),
+                    {"state": "held", "reason": "protected", "scheduled_at": T + 600})
+                self.assertIsNone(self.runtime.desktop_inventory_status(worker, T + 240))
+                worker.schedule.protection.cpu(24, 181)
+                self.assertFalse(self.runtime.take_desktop_inventory_advance(
+                    worker, worker.session.source, T + 181, T + 600, T, 600))
+            self.active_only(182, visible=True)
+            self.assertIsNone(self.runtime.desktop_inventory_status(self.workers["a"], self.now))
+        with self.store.stability.read() as tx:
+            self.assertFalse(tx.rows("events", kind="STATE_DOWN"))
+
+    def test_desktop_initial_hold_is_removed_after_peer_failure_or_scope_suspension(self):
+        from types import SimpleNamespace
+
+        self.enable(self.store)
+        with patch("awqm.ap_stability_runtime.confirmed_md_strict",
+                   side_effect=lambda s: (s.label, "verified") if s else None):
+            for name in "ab":
+                worker = self.workers[name]
+                worker.session = SimpleNamespace(label=name, source=object())
+                worker.clock = lambda: self.now - T
+                worker.schedule.protection.cpu(85, 165)
+            self.tick(0)
+            self.active_only(180)
+            self.assertIsNotNone(self.runtime.desktop_inventory_status(self.workers["a"], self.now))
+            self.active_only(181, unparsable=True)
+            self.assertIsNone(self.runtime.desktop_inventory_status(self.workers["a"], self.now))
+            self.assertFalse(self.runtime.desktop_inventory_holds)
+            self.runtime.suspend_inventory_rechecks()
+            self.assertFalse(self.runtime.desktop_inventory_holds)
+
     def test_a06_continuous_verified_down_outlasts_radio_cache(self):
         # The seven-day continuity replay models healthy storage. Host temp
         # free space can cross the real 5 GB protection while replaying it;
