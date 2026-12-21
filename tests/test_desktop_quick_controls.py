@@ -113,6 +113,30 @@ class DesktopQuickControls(unittest.TestCase):
         initial = replace(active_round, reason_code="awaiting_first_observation")
         self.assertIn("활성 AP 관측 미측정", widget_text(initial, base))
 
+    def test_tray_device_selection_is_stable_across_names_and_reordering(self):
+        from dataclasses import replace
+        from awqm.desktop_panels import NativeDeviceRows
+        now=1700000000.
+        model=NativeDeviceRows()
+        loaded=(_device("WLC-2",now)|{"hostname":"same"},_device("WLC-3",now)|{"hostname":"same"})
+        initial=LocalTraySnapshot(registered_count=3, monitored_ids=("WLC-2","WLC-3"),
+                        devices=loaded, registered_ids=("WLC-2","WLC-3","WLC-4"))
+        self.assertEqual([r.id for r in model.update(initial,now)],["WLC-2","WLC-3","WLC-4"])
+        self.assertTrue(model.select("WLC-3"))
+        self.assertEqual(model.selected.label,"same")
+        changed=dict(loaded[1],hostname="changed")
+        updated=replace(initial,devices=(changed,loaded[0]),registered_ids=("WLC-3","WLC-4","WLC-2"))
+        self.assertEqual([r.id for r in model.update(updated,now+1)],["WLC-3","WLC-4","WLC-2"])
+        self.assertEqual((model.selected.id,model.selected.label),("WLC-3","changed"))
+        deleted=replace(updated,devices=loaded[:1],registered_ids=("WLC-4","WLC-2"),monitored_ids=("WLC-2",))
+        model.update(deleted,now+2)
+        self.assertIsNone(model.selected)
+        self.assertFalse(model.select("WLC-3"))
+        self.assertIn("현재 목록",model.hint)
+        before=model.rows
+        self.assertEqual(model.update(LocalTraySnapshot(available=False),now+3),before)
+        self.assertEqual(model.update(replace(deleted,closed=True),now+4),())
+
     @unittest.skipUnless(sys.platform == "win32", "HKCU preference")
     def test_startup_opt_in_never_writes_until_enabled(self):
         import winreg

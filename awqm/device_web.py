@@ -515,6 +515,7 @@ class DeviceWeb:
                 ownership=ownership,
                 interval=self.interval,
                 registered_count=len(self._registered_ids),
+                registered_ids=self._registered_ids,
                 monitored_ids=monitored_ids,
                 pending_monitor_ids=pending_monitor_ids,
                 oneshot_activity=oneshot_activity,

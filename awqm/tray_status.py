@@ -87,6 +87,7 @@ class LocalTraySnapshot:
     devices: tuple[dict[str, Any], ...] = ()
     disk_protection: bool = False
     paused: bool = False
+    registered_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

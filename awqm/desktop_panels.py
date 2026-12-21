@@ -5,7 +5,8 @@ from math import isfinite
 import re
 import time
 
-from .tray_status import ACTIVE, COMMAND_LABELS, FRESHNESS_GRACE_SECONDS
+from .controller_identity import valid_hostname
+from .tray_status import ACTIVE, COMMAND_LABELS, FRESHNESS_GRACE_SECONDS, _evaluate_device
 
 
 _RECOVERY_LABELS = {
@@ -90,6 +91,78 @@ class CollectionDelayEvents:
                     events.append(CollectionDelayEvent("delay",slot,command,now))
         self.active = live
         return tuple(events)
+
+
+@dataclass(frozen=True)
+class NativeDeviceRow:
+    id: str
+    label: str
+    role: str
+    verdict: str
+    status: str
+    command: str | None
+    complete: int | None
+    planned: int | None
+    elapsed: float | None
+    next_poll_at: float | None
+
+
+class NativeDeviceRows:
+    """Share row identity and selection between the native mini and log windows."""
+    def __init__(self):
+        self.rows = ()
+        self._selected = None
+        self.hint = ""
+
+    @property
+    def selected(self):
+        return next((row for row in self.rows if row.id == self._selected),None)
+
+    def select(self, slot):
+        found = any(row.id == slot for row in self.rows)
+        self._selected = slot if found else None
+        self.hint = "" if found else "현재 목록에서 장비를 찾을 수 없습니다."
+        return found
+
+    def update(self, snapshot, now):
+        if not snapshot or not snapshot.available:
+            return self.rows  # transient busy read is not inventory deletion
+        by_id = {row.get("id"):row for row in snapshot.devices
+                 if isinstance(row.get("id"),str)}
+        inventory = snapshot.registered_ids or tuple(dict.fromkeys(
+            (*snapshot.monitored_ids,*snapshot.pending_monitor_ids)))
+        pending=set(snapshot.pending_monitor_ids)
+        rows=[]
+        for slot in (() if snapshot.closed else dict.fromkeys(inventory)):
+            if not isinstance(slot,str) or not _EVENT_ID.fullmatch(slot):
+                continue
+            dev=by_id.get(slot)
+            data=dev or {}
+            hostname=data.get("hostname")
+            label=hostname if valid_hostname(hostname) else slot
+            role={"mm":"MM","wlc":"WLC"}.get(data.get("collection_role"),"미확인")
+            if snapshot.handoff_pending or snapshot.paused:
+                verdict,status="held","소유권 이관 중" if snapshot.handoff_pending else "수집 일시정지"
+            elif dev is None and slot not in pending:
+                verdict,status="idle","대기"
+            else:
+                verdict,_,status,_=_evaluate_device(dev,now=now,interval=snapshot.interval,pending=slot in pending)
+            progress=data.get("current_round") or {}
+            command=progress.get("current_command")
+            if not isinstance(command,str) or command not in _EVENT_COMMAND_LABELS:
+                command=None
+            done,total=progress.get("complete"),progress.get("planned")
+            if not (type(done) is int and type(total) is int and 0<=done<=total<=20 and total):
+                done,total=None,None
+            elapsed=progress.get("elapsed_seconds")
+            next_poll=data.get("next_poll_at")
+            rows.append(NativeDeviceRow(slot,label,role,verdict,status,command,done,total,
+                                        elapsed if command and _number(elapsed) else None,
+                                        next_poll if _number(next_poll) else None))
+        self.rows=tuple(rows)
+        if self._selected and self.selected is None:
+            self.select(self._selected)
+        return self.rows
 
 
 def widget_text(pres, snapshot):
