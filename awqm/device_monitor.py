@@ -2208,7 +2208,8 @@ class DeviceMonitor:
                 if registration_probe:
                     result="success"
                     final=dict(status="장비 연결 확인",connection="SSH 인증 성공 · 연결 종료",
-                               cli="수집 미실행",registration_authenticated=True,collection_role="unknown")
+                               cli="수집 미실행",registration_authenticated=True,
+                               registration_fingerprint=key,collection_role="unknown")
                 elif name_status == "transport_error":
                     retry = True
                     final = dict(status="호스트네임 조회 중 CLI 연결 종료", connection="SSH 인증 성공 · 연결 종료",
@@ -2275,7 +2276,8 @@ class DeviceMonitor:
                     # while still refusing an MD collection shell.
                     result="success"
                     final.update(status="장비 연결 확인",connection="SSH 인증 성공 · 연결 종료",
-                                 cli="수집 미실행",registration_authenticated=True)
+                                 cli="수집 미실행",registration_authenticated=True,
+                                 registration_fingerprint=getattr(session,"host_key_fingerprint",None))
             except _LoginBlocked:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")

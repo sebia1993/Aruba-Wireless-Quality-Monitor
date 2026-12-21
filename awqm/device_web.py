@@ -90,6 +90,8 @@ class _LoginBatch:
     preflight: bool = False
     retired: set = field(default_factory=set)
     registration: bool = False
+    registration_autostart: bool = False
+    registration_starting: set = field(default_factory=set)
     review_guards: dict = field(default_factory=dict)
     review_revision: int | None = None
 
@@ -778,7 +780,8 @@ class DeviceWeb:
         begin=getattr(self.monitor,"begin_login_verification",None)
         (begin if callable(begin) else self.monitor.reset_login_block)()
         batch=_LoginBatch(deque(saved[i] for i in ids),True,max_parallel=1,
-                          registration=True,review_revision=data["revision"])
+                          registration=True,registration_autostart=data["action"]=="verify_start_device_batch",
+                          review_revision=data["revision"])
         self._next_login(batch)
         self.batch=batch
         try:
@@ -808,6 +811,27 @@ class DeviceWeb:
         if not self.profiles.record_device_batch_review(profile,guard,outcome):
             return False
         self.checks[slot]=outcome
+        if batch.registration_autostart and outcome in ("verified_mm","verified_wlc"):
+            current_guard,password=self.profiles.device_batch_credential(profile)
+            role=outcome.removeprefix("verified_")
+            if (guard!=current_guard or not self.profiles.admit_device_batch(
+                    profile,guard,role,state.get("registration_fingerprint"))):
+                self.profiles.record_device_batch_review(profile,guard,"trust_required")
+                self.checks[slot]="trust_required"
+                return True
+            # This endpoint is the sole approved set for this start. Do not
+            # call the all-device path or clear a shared-account hold here.
+            self.observation_scope_revision+=1
+            batch.review_revision=self.observation_scope_revision
+            try:
+                future=self.monitor.start(profile,password)
+            except (ValueError,OSError,RuntimeError,CollectionBusy):
+                self.checks[slot]="failed"
+                return True
+            batch.registration_starting.add(slot)
+            batch.active[slot]=future
+            self.monitored.add(slot)
+            self.checks[slot]="testing"
         return outcome not in ("auth_failed","close_failed")
 
     def _next_login(self, batch):
@@ -873,6 +897,16 @@ class DeviceWeb:
                     if dev_id in batch.retired:
                         continue
                     result = fut.result()
+                    if batch.registration and dev_id in batch.registration_starting:
+                        batch.registration_starting.remove(dev_id)
+                        self._save_identity(dev_id,result)
+                        batch.review_revision=self.observation_scope_revision
+                        self.checks[dev_id]=result if result!="cancelled" else "untested"
+                        if result=="success" and dev_id in self.monitored:
+                            self._close_interventions(dev_id)
+                        elif result in ("auth_failed","auth_blocked","close_failed") or getattr(self.monitor,"owner_failed",False):
+                            abort=True
+                        continue
                     if batch.registration:
                         try:
                             proceed=self._record_registration_result(batch,dev_id,result)
@@ -1764,7 +1798,7 @@ class DeviceWeb:
                         or data["revision"] != self.observation_scope_revision):
                     raise ValueError("장비 목록이 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
                 return self.profiles.preview_device_batch(data["raw"])
-            if action=="verify_device_batch":
+            if action in ("verify_device_batch","verify_start_device_batch"):
                 return self._begin_registration(data)
             if action=="stage_device_batch":
                 if (set(data)!={"action","raw","revision"} or type(data["revision"]) is not int

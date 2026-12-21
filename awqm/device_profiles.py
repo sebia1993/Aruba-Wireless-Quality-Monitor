@@ -1030,6 +1030,32 @@ class Profiles:
                 (state,profile.id,profile.host,profile.id,profile.host,*guard,
                  profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
 
+    def admit_device_batch(self, profile, guard, role, authenticated_key):
+        """Persist only a role whose recent shared-account connection is still trusted."""
+        if (role not in ("wlc","mm") or type(authenticated_key) is not str
+                or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}",authenticated_key)):
+            return False
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("""SELECT r.state,p.revision,a.revision,p.username,p.fingerprint,p.known_hosts,
+                    COALESCE(k.fingerprint,'')
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
+                JOIN shared_account a ON a.id=1 AND a.username=p.username
+                LEFT JOIN ssh_host_keys k ON k.host=p.host AND k.port=22
+                WHERE p.id=? AND p.host=?""",(profile.id,profile.host)).fetchone()
+            if (not row or row[0]!="verified_"+role or tuple(row[1:3])!=guard
+                    or tuple(row[3:6])!=(profile.username,profile.fingerprint,profile.known_hosts)
+                    or row[6] and row[6]!=authenticated_key or profile.fingerprint and profile.fingerprint!=authenticated_key):
+                return False
+            if authenticated_key not in self.trusted_role_keys(profile.id,profile.host):
+                return False
+            if role=="mm":
+                db.execute("INSERT OR REPLACE INTO device_roles(host,role) VALUES(?,'mm')",(profile.host,))
+            else:
+                db.execute("DELETE FROM device_roles WHERE host=?",(profile.host,))
+            db.execute("DELETE FROM device_batch_review WHERE slot=? AND host=?",(profile.id,profile.host))
+            return True
+
     def replacement_impact(self, hosts, username):
         """Return roster impact from one read-only snapshot without loading secrets."""
         _validate_username(username)
