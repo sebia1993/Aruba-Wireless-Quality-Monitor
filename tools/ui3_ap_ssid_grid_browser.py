@@ -1,0 +1,90 @@
+"""Exercise the Desktop AP grid through the real localhost API and Chromium."""
+from contextlib import ExitStack
+import os
+import secrets
+from threading import Thread
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.desktop_web import desktop_server
+from test_desktop_ap_focus import DesktopFixture
+from tools.ui3_routes import open_ap_mode
+
+
+def main():
+    with sync_playwright() as pw, ExitStack() as stack:
+        lab = DesktopFixture()
+        lab.configure(stack, approvals=False)
+        lab.start()
+        read = lab.api.desktop_observation_cache
+        live = True
+
+        def snapshot(**kwargs):
+            state = read(**kwargs)
+            state["slots"][lab.profile.id].update(running=True, stale=False, sources=[{
+                "command": "show ap bss-table", "status": "parsed",
+                "last_success_at": lab.now if live else lab.now - 301,
+            }])
+            state["bss_rows"] = [
+                dict(ap_name=lab.shell.ap, controller=lab.profile.id, ssid=ssid,
+                     band=band, channel=channel, bssid=f"02:00:00:00:01:0{index}",
+                     bss_clients=count, assoc_clients=None, bss_at="fixture", assoc_at=None)
+                for index, (ssid, band, channel, count) in enumerate((
+                    ("DEMO-OFFICE", "2.4GHz", "6", 2), ("DEMO-OFFICE", "5GHz", "44", 0),
+                    ("DEMO-GUEST", "5GHz", "44", 4),
+                ), 1)
+            ]
+            return state
+
+        lab.api.desktop_observation_cache = snapshot
+        before = tuple(lab.shell.calls)
+        token = secrets.token_hex(32)
+        srv = stack.enter_context(desktop_server(0, settings_token=token, devices=lab.web))
+        worker = Thread(target=srv.serve_forever, daemon=True)
+        worker.start()
+        stack.callback(worker.join)
+        stack.callback(srv.shutdown)
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
+        stack.callback(browser.close)
+        for width in (1366, 390):
+            page = browser.new_page(viewport={"width": width, "height": 768})
+            page.set_default_timeout(8000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(type(error).__name__))
+            page.goto(f"http://127.0.0.1:{srv.server_port}/#settings={token}")
+            page.locator("#nav [data-view=observations]").click()
+            open_ap_mode(page, "ap")
+            entry = page.locator(f'[data-focus-key="obs-ap-{lab.token}"]')
+            entry.click()
+            page.get_by_role("tab", name="단말·SSID").click()
+            summary = page.get_by_text("SSID별 Radio 관측", exact=True)
+            panel = page.locator("details").filter(has=summary)
+            expect(summary).to_be_visible()
+            expect(panel.locator("table")).not_to_be_visible()
+            summary.focus()
+            page.keyboard.press("Enter")
+            expect(summary).to_be_focused()
+            expect(panel.get_by_role("columnheader")).to_have_text(["SSID", "5GHz · 채널 44", "2.4GHz · 채널 6"])
+            office = panel.get_by_role("row").filter(has_text="DEMO-OFFICE")
+            expect(office.get_by_role("cell")).to_have_text(["DEMO-OFFICE", "BSS 관측 · 연결 0건", "BSS 관측 · 연결 2건"])
+            guest = panel.get_by_role("row").filter(has_text="DEMO-GUEST")
+            expect(guest.get_by_role("cell")).to_have_text(["DEMO-GUEST", "BSS 관측 · 연결 4건", "미측정"])
+            expect(panel).to_contain_text("장애 판정이 아닙니다.")
+            expect(panel).not_to_contain_text("02:00:")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            page.keyboard.press("Space")
+            expect(panel.locator("table")).not_to_be_visible()
+            live = False
+            page.get_by_role("tab", name="현재 상태").click()
+            page.get_by_role("button", name="상세 다시 조회", exact=True).click()
+            page.get_by_role("tab", name="단말·SSID").click()
+            expect(summary).to_have_count(0)
+            live = True
+            assert not errors
+            page.close()
+        assert tuple(lab.shell.calls) == before, "grid caused an extra device command"
+    print("Desktop SSID/Radio grid: 1366/390 px, keyboard, zero/unknown, stale receipt, no extra commands")
+
+
+if __name__ == "__main__":
+    main()
