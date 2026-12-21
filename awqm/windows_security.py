@@ -3,6 +3,11 @@
 The installer does not change ACLs or grant Log on as a service. The operator
 must provision a dedicated non-admin account and protected directories.
 """
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
 def account_sid(name):
     import win32security
     if name.startswith(".\\"):
@@ -146,3 +151,54 @@ def check_reset_stage_handle_acl(handle, owner_sid, *, require_protected=True):
             raise ValueError("unverified reset stage ACL entry")
         if ace[0][0] == 0 and security.ConvertSidToStringSid(ace[2]) not in allowed:
             raise ValueError("unexpected reset stage ACL grant")
+
+
+
+@dataclass(frozen=True, slots=True)
+class ResetStageObject:
+    handle: object = field(repr=False)
+    identity: tuple[int, int] = field(repr=False)
+    size: int
+    modified: object = field(repr=False)
+
+
+@contextmanager
+def hold_reset_stage_object(path, owner_sid, *, directory, volume):
+    """Read native identity and ACL from one handle, without moving any files.
+
+    This is not a path-authorization API. A caller must prove the approved
+    local volume, hold/verify every ancestor, handle reparse points in all
+    ancestors, and retain these handles throughout any validated operation.
+    The helper only holds the final object and rejects final-component links.
+    """
+    import win32con as const
+    import win32file as files
+
+    path = Path(path)
+    if (not path.is_absolute() or ".." in path.parts or type(directory) is not bool
+            or type(volume) is not int or not 0 <= volume < 2**32):
+        raise ValueError("unverified reset staging path or volume")
+    flags = files.FILE_FLAG_OPEN_REPARSE_POINT
+    if directory:
+        flags |= const.FILE_FLAG_BACKUP_SEMANTICS
+    handle = files.CreateFile(str(path), const.GENERIC_READ | const.READ_CONTROL,
+                              const.FILE_SHARE_READ, None, const.OPEN_EXISTING, flags, None)
+    try:
+        info = files.GetFileInformationByHandle(handle)
+        if len(info) != 10:
+            raise ValueError("unverified reset stage handle information")
+        attrs, _, _, modified, serial, size_hi, size_lo, links, index_hi, index_lo = info
+        unsigned = (attrs, serial, size_hi, size_lo, links, index_hi, index_lo)
+        if any(type(n) is not int or not 0 <= n < 2**32 for n in unsigned):
+            raise ValueError("unverified reset stage identity fields")
+        forbidden = (const.FILE_ATTRIBUTE_REPARSE_POINT | const.FILE_ATTRIBUTE_DEVICE
+                     | const.FILE_ATTRIBUTE_OFFLINE)
+        if (attrs & forbidden or bool(attrs & const.FILE_ATTRIBUTE_DIRECTORY) != directory
+                or serial != volume or not (index_hi or index_lo)
+                or (not directory and links != 1)):
+            raise ValueError("unexpected reset stage object")
+        check_reset_stage_handle_acl(handle, owner_sid, require_protected=directory)
+        yield ResetStageObject(handle, (serial, (index_hi << 32) | index_lo),
+                               (size_hi << 32) | size_lo, modified)
+    finally:
+        handle.Close()
