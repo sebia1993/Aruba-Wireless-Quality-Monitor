@@ -871,7 +871,7 @@ class DeviceMonitor:
 
         def report(state):
             with self._changed:
-                if state == "auth_failed" and not stop.is_set():
+                if state == "auth_failed":
                     self._login_blocked = True
                     self._login_verified_generation = None
                 if state == "close_failed":
@@ -904,6 +904,24 @@ class DeviceMonitor:
                 yield stop, report, hold
             finally:
                 hold.close()
+
+    def open_registration_session_hold(self, hosts, *, owner, seconds):
+        """Explicit internal reservation spanning two Desktop HTTP requests."""
+        from .registration_review_hold import DeferredReviewSessionHold
+
+        hosts = tuple(hosts)
+        scope = self.registration_review_window(hosts, reserved_sessions=len(hosts))
+        stop, report = scope.__enter__()
+        try:
+            hold = DeferredReviewSessionHold(
+                owner, seconds=seconds, capacity=len(hosts), hosts=hosts, stop=stop,
+                close_unconfirmed=lambda _: report("close_failed"),
+                release=lambda: scope.__exit__(None, None, None),
+            )
+        except BaseException:
+            scope.__exit__(None, None, None)
+            raise
+        return stop, report, hold
 
     @contextmanager
     def configuration_lease(self):

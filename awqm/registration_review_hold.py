@@ -31,9 +31,12 @@ class ReviewSessionHold:
         self._finished = Event()
         self._stop = stop
         self._hosts = None if hosts is None else frozenset(hosts)
-        self._timer = timer_factory(seconds, self.close)
+        self._timer = timer_factory(seconds, self._expire)
         self._timer.daemon = True
         self._timer.start()
+
+    def _expire(self):
+        self.close()
 
     def retain(self, host, pin, role, session):
         """Accept ownership of one reviewed handle, or leave it with its caller."""
@@ -114,3 +117,58 @@ class ReviewSessionHold:
                 self._unconfirmed(session)
         finally:
             self._finished.set()
+
+
+class DeferredReviewSessionHold(ReviewSessionHold):
+    """Keep the monitor reservation between preview and confirmation requests.
+
+    The request must always call probe_finished() after its last transport
+    attempt returns, even on error. Expiry stops the probes but cannot release
+    the owner while an in-flight transport is still unwinding.
+    """
+    def __init__(self, owner, *, release, stop, **options):
+        self._lease_lock = Lock()
+        self._release = release
+        self._request_drained = False
+        self._hold_closed = False
+        self._claimed = False
+        self._expired = False
+        self._reservation_stop = stop
+        super().__init__(owner, stop=stop, **options)
+
+    def _finish(self, *, probe=False, closed=False):
+        with self._lease_lock:
+            self._request_drained |= probe
+            self._hold_closed |= closed
+            if not (self._request_drained and self._hold_closed):
+                return
+            release, self._release = self._release, None
+        if release is not None:
+            release()
+
+    def probe_finished(self):
+        self._finish(probe=True)
+
+    def close(self):
+        self._reservation_stop.set()
+        try:
+            super().close()
+        finally:
+            self._finish(closed=True)
+
+    def _expire(self):
+        with self._lease_lock:
+            if self._claimed:
+                return
+            self._expired = True
+        self.close()
+
+    def take(self, owner, committed):
+        with self._lease_lock:
+            if not self._request_drained or self._expired:
+                return None
+            # Serialize a late timeout with the exact in-process transfer.
+            sessions = super().take(owner, committed)
+            if sessions is not None:
+                self._claimed = True
+            return sessions
