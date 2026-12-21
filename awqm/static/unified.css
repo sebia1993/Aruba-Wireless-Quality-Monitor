@@ -1191,13 +1191,12 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 #incident-page, .manual-inv-form > * { min-width:0; max-width:100%; }
 
 
-/* AP detail: the heading stays outside the independent tab contents. */
+/* AP summary is the first screen; optional screens have ordinary buttons. */
 .ap-detail-heading { margin-block-end:.75rem; }
-.ap-detail-tablist { display:flex; flex-wrap:wrap; gap:.35rem; margin-block-end:.75rem; }
-.ap-detail-tablist [role="tab"][aria-selected="true"] { border-color:var(--accent); font-weight:700; }
-.ap-detail-tablist [role="tab"]:focus-visible,.ap-detail-tabpanel:focus-visible { outline:2px solid var(--accent); }
-.ap-detail-tabpanel[hidden] { display:none!important; }
-.ap-detail-tabpanel td small { display:block; white-space:normal; }
+.ap-detail-screen[hidden] { display:none!important; }
+.ap-detail-screen h4[tabindex]:focus-visible { outline:2px solid var(--accent); }
+.ap-detail-screen td small { display:block; white-space:normal; }
+.ap-summary-links { display:flex; flex-wrap:wrap; gap:.45rem; margin-block:.7rem; }
 
 /* D-2: keep optional AP actions in a native keyboard-operable disclosure. */
 .ap-secondary-tools { min-width:0; max-width:100%; }

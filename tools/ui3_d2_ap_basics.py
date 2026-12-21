@@ -99,7 +99,7 @@ def check(page, base, token, width):
     expect(ap_rows).to_have_count(5)
     page.get_by_role("button", name="AP-3F-01", exact=True).click()
     detail = page.locator(".ap-detail-heading")
-    expect(detail.get_by_role("heading", name="AP-3F-01 · 물리 AP 상세")).to_be_visible()
+    expect(detail.get_by_role("heading", name="AP-3F-01 · AP 요약")).to_be_visible()
     expect(detail.locator(".operator-rf-brief")).to_be_visible()
     assert detail.evaluate("""e => !!(e.querySelector('.operator-rf-brief')
         .compareDocumentPosition(e.querySelector(':scope > .obs-detail-actions'))

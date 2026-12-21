@@ -4529,11 +4529,14 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     if(ownerMove && !maintenanceActive(d.maintenance_id)){
       invSec.append(ownerMove,el("p","수집에서 확인한 소속 WLC 변경입니다. 실제 서비스 장애 여부나 원인을 확정하지 않습니다.","obs-note"));
     }
-    const currentElements=[currentTools,invSec,radioSec,more];
-    const clientElements=[clientTools,ssidSec,clSec];
+    const summaryTotal=el("p","AP 전체 연결 단말: ","ap-summary-total");
+    summaryTotal.append(dom.apClientTotal(d.operator_reading,{current:d.available===true&&!d.paused,
+      maintained:maintenanceActive(d.maintenance_id)}));
+    const currentElements=[currentTools,invSec,summaryTotal,radioSec,ssidSec,more];
+    const clientElements=[clientTools,clSec];
     const historyElements=[historyTools,histSec,operatorEventTimelinePanel({ap:apToken},current)];
     const heading=el("div",null,"ap-detail-heading");
-    heading.append(el("h3",d.ap_name+" · 물리 AP 상세"),
+    heading.append(el("h3",d.ap_name+" · AP 요약"),
       el("p","담당 WLC: "+(d.controller||"미확인")+" · 마지막 관측: "+
         (d.operator_reading?.oldest_observed_at?kst(d.operator_reading.oldest_observed_at)+" KST":"미확인")+
         " · "+(maintenanceActive(d.maintenance_id)?"계획 점검 중":d.available&&!d.paused?"저장 관측 기준":"현재 관측 미확인"),"obs-note"),
@@ -4613,16 +4616,57 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
         if(editor)heading.append(editor);
       }
     }
-    const tabset=dom.manualDetailTabs([
-      {id:"current",label:"현재 상태",nodes:currentElements},
-      {id:"clients",label:"단말·SSID",nodes:clientElements,onOpen:panel=>{
-        if(desktopHost)clSec.append(clientTablePanel(apToken,d,()=>current()&&!panel.hidden));
-      }},
-      {id:"history",label:"이력·조치",nodes:historyElements,onOpen:panel=>{
-        if(desktopHost)histSec.before(apTrafficEvidencePanel(d,apToken,()=>current()&&!panel.hidden));
-      }},
-    ],current);
-    out.append(tabset);
+    const summary=el("section",null,"ap-detail-screen");
+    summary.setAttribute("aria-label","AP 요약");
+    const links=el("div",null,"obs-detail-actions ap-summary-links");
+    const sub=el("section",null,"ap-detail-screen");
+    sub.hidden=true;
+    const scrollBox=detailRoute?document.scrollingElement:$("detail");
+    let screen=0, origin=null, summaryScroll=0;
+    const back=el("button","AP 요약으로 돌아가기");
+    back.type="button";
+    back.onclick=()=>{
+      if(!current()||sub.hidden)return;
+      ++screen;
+      // Rebuilding only optional output on entry keeps delayed private reads
+      // from resurfacing when the same AP's subpage is opened again.
+      for(const node of sub.querySelectorAll("[data-ap-summary-optional]"))node.remove();
+      sub.replaceChildren();
+      sub.hidden=true;summary.hidden=false;
+      scrollBox.scrollTop=summaryScroll;
+      origin?.focus({preventScroll:true});
+    };
+    function openSection(label,nodes,makeOptional){
+      const button=el("button",label);
+      button.type="button";
+      button.onclick=()=>{
+        if(!current()||summary.hidden)return;
+        const generation=++screen;
+        const heading=el("h4",label);
+        heading.tabIndex=-1;
+        origin=button;summaryScroll=scrollBox.scrollTop;
+        summary.hidden=true;sub.hidden=false;
+        sub.setAttribute("aria-label",label);
+        sub.replaceChildren(back,heading,...nodes);
+        if(makeOptional){
+          const valid=()=>ownerCurrent()&&screen===generation&&!sub.hidden;
+          const optional=makeOptional(valid);
+          optional.dataset.apSummaryOptional="";
+          sub.append(optional);
+        }
+        heading.focus({preventScroll:true});
+        heading.scrollIntoView({block:"nearest"});
+      };
+      links.append(button);
+    }
+    openSection("단말·사용량",clientElements,desktopHost?valid=>{
+      const extra=el("div");
+      extra.append(clientTablePanel(apToken,d,valid),apTrafficEvidencePanel(d,apToken,valid));
+      return extra;
+    }:null);
+    openSection("이력·조치",historyElements);
+    summary.append(...currentElements,links);
+    out.append(summary,sub);
   }catch(e){
     if(current())out.replaceChildren(el("p","물리 AP 상세 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
   }finally{

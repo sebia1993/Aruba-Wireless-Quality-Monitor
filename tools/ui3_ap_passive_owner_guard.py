@@ -119,10 +119,10 @@ def main():
                 expect(memo).to_have_value("Fixture draft retained")
                 assert "담당 WLC 변경" in state["drawer_owner_text"] or not state["drawer_visible"], state
                 expect(out.get_by_role("button",name="소속 WLC 수집 진단")).to_be_disabled()
-                out.get_by_role("tab",name="이력·조치").click()
+                out.get_by_role("button",name="이력·조치",exact=True).click()
                 expect(out.get_by_role("button",name="이 물리 AP 수동 조사")).to_be_disabled()
                 assert out.locator("#v15-manual-hang-panel").get_attribute("inert") is not None
-                out.get_by_role("tab",name="현재 상태").click()
+                out.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
                 with page.expect_response(lambda r: "/api/observations/ap?" in r.url and r.ok):
                     out.get_by_role("button",name="상세 다시 조회").click()
                 expect(out.locator(".ap-detail-heading")).to_contain_text("WLC-B")

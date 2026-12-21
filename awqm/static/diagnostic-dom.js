@@ -606,68 +606,6 @@ window.AwqmDiagnosticDom = (() => {
     if (row && wrap) wrap.scrollTop += row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-anchor.offset;
   }
 
-  function manualDetailTabs(entries, active=()=>true) {
-    const root=el("div",null,"ap-detail-tabset");
-    const list=el("div",null,"ap-detail-tablist");
-    list.setAttribute("role","tablist");
-    list.setAttribute("aria-label","AP 상세");
-    root.append(list);
-    const tabs=[], panels=[], opened=new Set();
-    let selected=0;
-    function moveFocus(index) {
-      tabs.forEach((button,i)=>{button.tabIndex=i===index?0:-1;});
-      tabs[index].focus({preventScroll:true});
-    }
-    function activate(index) {
-      if(!active())return;
-      selected=index;
-      tabs.forEach((button,i)=>{
-        button.setAttribute("aria-selected",String(i===index));
-        button.tabIndex=i===index?0:-1;
-        panels[i].hidden=i!==index;
-      });
-      if(!opened.has(index)){
-        opened.add(index);
-        entries[index].onOpen?.(panels[index]);
-      }
-    }
-    entries.forEach((entry,index)=>{
-      const button=el("button",entry.label);
-      button.type="button";
-      button.id="ap-detail-tab-"+entry.id;
-      button.tabIndex=index? -1 : 0;
-      button.setAttribute("role","tab");
-      button.setAttribute("aria-selected",String(index===0));
-      const panel=el("div",null,"ap-detail-tabpanel");
-      panel.id="ap-detail-panel-"+entry.id;
-      panel.hidden=index!==0;
-      panel.tabIndex=0;
-      panel.setAttribute("role","tabpanel");
-      panel.setAttribute("aria-labelledby",button.id);
-      button.setAttribute("aria-controls",panel.id);
-      panel.append(...entry.nodes);
-      button.onclick=()=>activate(index);
-      button.onkeydown=event=>{
-        if(event.altKey||event.ctrlKey||event.metaKey||!active())return;
-        let next;
-        if(event.key==="ArrowRight")next=(index+1)%entries.length;
-        else if(event.key==="ArrowLeft")next=(index+entries.length-1)%entries.length;
-        else if(event.key==="Home")next=0;
-        else if(event.key==="End")next=entries.length-1;
-        else return; // A native button supplies Enter and Space activation.
-        event.preventDefault();
-        moveFocus(next);
-      };
-      tabs.push(button);panels.push(panel);
-      list.append(button);root.append(panel);
-    });
-    list.addEventListener("focusout",event=>{
-      if(!list.contains(event.relatedTarget))tabs.forEach((button,i)=>{button.tabIndex=i===selected?0:-1;});
-    });
-    opened.add(0);
-    return root;
-  }
-
   // Match live rows and controls by identity before updating their presentation.
   // The source tree is temporary. Scroll containers and keyboard focus stay mounted.
   function refreshKey(node) {
@@ -820,7 +758,7 @@ window.AwqmDiagnosticDom = (() => {
     kst,
     setTabTitle,
     scopeParams,
-    patchChildren, retainedSlot, apClientTotal, apRadioColumns, alignApRadioRows, captureApScrollAnchor, restoreApScrollAnchor, manualDetailTabs,
+    patchChildren, retainedSlot, apClientTotal, apRadioColumns, alignApRadioRows, captureApScrollAnchor, restoreApScrollAnchor,
     el,
     table,
     configureTable, setColumnStore, resetColumns, clearColumnSession, portableColumnSettings, portableColumnsSnapshot, serviceColumnBackup,

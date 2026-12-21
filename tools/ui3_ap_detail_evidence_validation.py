@@ -67,7 +67,7 @@ def verify(base, token, devices, browser):
 
     # The explicit local opt-out disables the AP detail action.
     button.click()
-    page.get_by_role("tab", name="이력·조치").click()
+    page.get_by_role("button", name="단말·사용량",exact=True).click()
     panel=page.locator("#ap-traffic-evidence")
     expect(panel).to_contain_text("상세 수집 비활성 · 로컬 수집 상태와 설정을 확인하세요.")
     expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).not_to_be_visible()
@@ -75,9 +75,9 @@ def verify(base, token, devices, browser):
                       permitted=lambda a,w:a==ap and w==scope.controller)
     devices.ap_detail=LocalAPDetailHost(lambda t:Target(ap,scope.controller,frozenset({radio}))
                                         if t==ap_token else None,cycle)
-    page.get_by_role("tab", name="현재 상태").click()
+    page.get_by_role("button", name="AP 요약으로 돌아가기",exact=True).click()
     page.get_by_role("button",name="상세 다시 조회",exact=True).click()
-    page.get_by_role("tab", name="이력·조치").click()
+    page.get_by_role("button", name="단말·사용량",exact=True).click()
     expect(panel).to_contain_text("상세 수집 전")
     assert calls==[]
     panel.get_by_role("button",name="이 AP 상세 수집 지정").click()
@@ -201,12 +201,12 @@ def verify_desktop_slot(browser):
         page.locator("#nav [data-view=observations]").click()
         open_ap_mode(page, "ap")
         page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
-        page.get_by_role("tab", name="이력·조치").click()
+        page.get_by_role("button", name="단말·사용량",exact=True).click()
         panel=page.locator("#ap-traffic-evidence")
         expect(panel).to_contain_text("상세 수집 전")
         expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).to_be_enabled()
         # Exercise designation from the physical AP, independent of interest pins.
-        page.get_by_role("tab", name="현재 상태").click()
+        page.get_by_role("button", name="AP 요약으로 돌아가기",exact=True).click()
         star=page.locator(f'[data-focus-key="focus-detail-{lab.anchor}"]')
         expect(star).to_have_text("집중 관측 시작")
         assert lab.details()==[]

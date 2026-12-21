@@ -57,7 +57,7 @@ def verify_service_wlc(pw):
             page.locator('#nav [data-view="observations"]').click()
             open_ap_mode(page, "ap")
             page.locator("#content").get_by_role("button", name="TEST-FIRST-AP", exact=True).click()
-            page.locator("#detailBody").get_by_role("tab", name="이력·조치", exact=True).click()
+            page.locator("#detailBody").get_by_role("button", name="이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             context.close()
 
@@ -98,11 +98,10 @@ def verify(browser):
             assert sections["ssids"]["available"], (name, sections["ap_name"],
                 sections["controller"], devices.operations.desktop_observation_cache()["bss_rows"])
             expect(out.locator(".operator-rf-brief")).to_be_visible()
-            out.get_by_role("tab", name="이력·조치", exact=True).click()
+            out.get_by_role("button", name="이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
-            for tab, label, value in (("현재 상태", "AP 이름 복사", name),
-                                      ("단말·SSID", "BSSID 복사", bssid)):
-                out.get_by_role("tab", name=tab, exact=True).click()
+            out.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+            for label, value in (("AP 이름 복사", name),("BSSID 복사", bssid)):
                 copy_field = out.get_by_role("button", name=label, exact=True)
                 expect(copy_field).to_have_count(1)
                 expect(copy_field).to_be_visible()
