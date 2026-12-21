@@ -504,6 +504,40 @@ class RuntimeTests(unittest.TestCase):
                 ["alert", "recovery"],
             )
 
+    def test_t12_same_confirmed_down_does_not_popup_again_when_severity_escalates(self):
+        delivered = []
+        def publish(text):
+            delivered.append(text)
+            return True
+
+        self.store.stability.configure(
+            dict(enabled=True, scopes=self.scopes, shadow=False, tray=True),
+            version=0, now=T-1, actor="fixture", reason="T12 synthetic")
+        self.runtime.publish = publish
+        self.tick(0)
+        self.active_only(120)
+        self.assertEqual(delivered, [])
+        self.tick(600, state="DOWN")
+        self.tick(1200, state="DOWN")
+        self.tick(1380, state="DOWN")
+        self.assertEqual(len(delivered), 1)
+        self.assertIn("DOWN 경고", delivered[0])
+        incident = self.tick(1500, state="DOWN")
+        self.assertEqual(incident["severity"], "urgent")
+        self.assertEqual(len(delivered), 1, "same Down already sent a warning")
+        self.runtime = StabilityRuntime(self.store)
+        self.runtime.publish = publish
+        self.assertEqual(self.tick(1800)["state"], "UP")
+        self.assertEqual(len(delivered), 1, "one Up reading is not stable recovery")
+        for t in (2100,2400,2700,3000):
+            self.tick(t)
+        self.assertEqual(len(delivered), 2)
+        self.assertIn("복구 확정", delivered[-1])
+        with self.store.stability.read() as tx:
+            notices = tx.rows("notifications", uid=UID, state="sent")
+            self.assertCountEqual([r["kind"] for r in notices], ["alert","recovery"])
+            self.assertEqual({r["incident"] for r in notices},{incident["incident"]})
+
     def test_b08_six_controllers_restart_and_incomplete_group(self):
         self.scopes = [scope("first", "abcd"), scope("second", "ef")]
         self.enable(self.store)

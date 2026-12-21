@@ -189,6 +189,15 @@ def _validate(tx, notice, now):
         notice["due"] = work["snooze_until"]
         return "snoozed"
     if kind == "alert":
+        if (not notice.get("common") and notice.get("event_type") == "STATE_DOWN"
+                and notice["level"] >= 3):
+            # Warning -> urgent changes the same outage's visible severity.
+            # A sent or crash-uncertain dispatch already owns its outage popup.
+            # Do not suppress a new incident or the durable stable recovery.
+            if any(a["kind"] == "alert" and a.get("event_type") == "STATE_DOWN"
+                   and a["level"] >= 3 and a["state"] in ("sending", "sent")
+                   for a in tx.rows("notifications", incident=notice["incident"])):
+                return "outage_already_notified"
         if not notice.get("common") and _level(row) != notice["level"]:
             # A brief warning can end while a simultaneous risk promotion
             # still requires review. Never render a stale DOWN message.
