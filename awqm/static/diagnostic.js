@@ -5331,7 +5331,10 @@ async function renderObservationsHub(parent){
     down.onclick=()=>openDownInventory(down);moreBody.append(down);
   }
   const reloadBtn=el("button","새로고침");
-  reloadBtn.addEventListener("click",()=>loadObsTab());
+  reloadBtn.addEventListener("click",()=>{
+    void loadQualityCounts(true);
+    loadObsTab();
+  });
   topTools.append(reloadBtn);
   if(!isClientView)topTools.append(moreTools);
   syncOperatorPageLink();
@@ -5624,6 +5627,54 @@ async function renderObservationsHub(parent){
   const countBar=details?el("div",null,"obs-radio-count"):null;
   let areaTools=null, inventoryDownAvailable=false;
   let statusCards=null, allCard=null, allCount=null;
+  let suspectCount=null,incidentCount=null,headlineRequest=0,headlineKey="",headlineAt=-Infinity;
+  function headlinePath(){
+    const params=applyObservationScope(new URLSearchParams());
+    applyMaintenanceScope(params);
+    return params;
+  }
+  async function loadQualityCounts(force=false){
+    if(!suspectCount||expired||view!=="observations"||!hub.isConnected)return;
+    const scope=headlinePath(), key=sessionGeneration+"|"+scope;
+    const now=performance.now();
+    if(!force&&key===headlineKey&&now-headlineAt<30000)return;
+    headlineKey=key;headlineAt=now;
+    const attempt=++headlineRequest;
+    suspectCount.textContent=incidentCount.textContent="확인 중";
+    const alive=()=>!expired&&view==="observations"&&hub.isConnected&&attempt===headlineRequest&&
+      key===sessionGeneration+"|"+headlinePath();
+    const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
+    const incident=incidentScopeParams(new URLSearchParams({section:"current",kind:"all",impact:"confirmed",
+      page:"1",size:"1",...incidentDateRange("current")}));
+    const update=async (path,node,project)=>{
+      try{
+        const data=await request(path);
+        if(alive())node.textContent=project(data);
+      }catch{
+        if(alive())node.textContent="대수 미확인";
+      }
+    };
+    await Promise.all([
+      update("/api/operations/overview?"+scope,suspectCount,data=>{
+        const rf=data?.rf_candidates, group=rf?.suspected_aps;
+        if(data?.available!==true||data.paused||data.observation_scope?.problem||
+           !rf?.status||rf.status==="unavailable"||!nonnegative(group?.total))return "대수 미확인";
+        const partial=(rf.coverage_status!=="full"||group.unidentified_radios>0||rf.status==="measurement_check_needed");
+        return partial?(group.total?group.total+"대 · 일부 범위":"대수 미확인"):group.total+"대";
+      }),
+      update("/api/incidents/cases?"+incident,incidentCount,data=>
+        data?.complete===true&&data.unidentified===0&&!data.observation_scope?.problem&&nonnegative(data.targets)
+          ?data.targets+"대":"대수 미확인"),
+    ]);
+  }
+  function qualityCount(card,id,label){
+    card.setAttribute("aria-label",label);
+    const count=el("span","대수 미확인","obs-note");
+    count.id=id;count.dataset.qualityCount="";
+    card.setAttribute("aria-describedby",id);
+    card.append(count);
+    return count;
+  }
   if(activeKey==="ap"&&down){
     statusCards=el("div",null,"ap-status-actions");
     statusCards.setAttribute("role","group");
@@ -5640,6 +5691,7 @@ async function renderObservationsHub(parent){
     };
     const suspectCard=el("button","이상 의심 AP");
     suspectCard.type="button";
+    suspectCount=qualityCount(suspectCard,"quality-suspect-count","이상 의심 AP");
     suspectCard.title="무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.";
     suspectCard.onclick=()=>{
       if(expired||!suspectCard.isConnected)return;
@@ -5649,6 +5701,7 @@ async function renderObservationsHub(parent){
     };
     const incidentsCard=el("button","장애 AP");
     incidentsCard.type="button";
+    incidentCount=qualityCount(incidentsCard,"quality-confirmed-count","장애 AP");
     incidentsCard.title="현재 서비스 영향이 확인된 AP 사건 기록을 봅니다. Down 보고만으로는 포함하지 않습니다.";
     incidentsCard.onclick=()=>openCurrentIncidentIndex(true);
     const legacy=el("button","현재 장애 기록");
@@ -6198,6 +6251,7 @@ async function renderObservationsHub(parent){
 
   async function loadObsTab(recoverPage=true,background=false,sorting=false){
     if(expired||!hub.isConnected||obsHubState.debounceTimer)return;
+    void loadQualityCounts();
     if(background&&body.querySelector("[data-ap-selection] dialog[open]"))return;
     const radioGroup=activeKey==="radios"?obsHubState.rfGroup||"":"";
     if(renderedRfGroup!==radioGroup){

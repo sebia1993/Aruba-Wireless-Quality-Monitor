@@ -53,7 +53,9 @@ def check(page, base, token, width):
     assert page.locator(".obs-hub-top").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
     cards = page.get_by_role("group", name="AP 상태별 조회")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_contain_text("5대")
-    expect(cards.get_by_role("button")).to_have_text(["전체 AP5대","이상 의심 AP","장애 AP","관심 AP"])
+    expect(cards.get_by_role("button")).to_have_count(4)
+    for label in ("이상 의심 AP","장애 AP","관심 AP"):
+        expect(cards.get_by_role("button",name=label,exact=True)).to_be_visible()
     down=page.locator("#obs-open-down")
     summary.press("Enter")
     expect(down).not_to_contain_text("0대")

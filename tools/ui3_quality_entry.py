@@ -39,6 +39,39 @@ def exercise(page):
     page.locator("#global-wlc").select_option("WLC-1")
     cards=page.get_by_role("group",name="AP 상태별 조회")
     suspected=cards.get_by_role("button",name="이상 의심 AP",exact=True)
+    rf_count=suspected.locator("[data-quality-count]")
+    impact_count=cards.get_by_role("button",name="장애 AP",exact=True).locator("[data-quality-count]")
+    expect(rf_count).to_have_text("대수 미확인")
+
+    # Probe precise UI projection with a synthetic canonical response.
+    # Everything else (scope navigation, record de-duplication) still uses
+    # the real desktop/HTTPS endpoints, without a collection connection.
+    def headline(route):
+        req=route.request
+        parsed=urlparse(req.url)
+        if parsed.path=="/api/desktop/analysis":
+            parsed=urlparse(req.post_data_json.get("source",""))
+        params=parse_qs(parsed.query)
+        if (parsed.path=="/api/operations/overview" and params.get("controller")==["WLC-1"]
+                and "candidate_page" not in params):
+            route.fulfill(json={"available":True,"paused":False,"rf_candidates":{
+                "status":"candidates_found","coverage_status":"partial",
+                "suspected_aps":{"total":2,"unidentified_radios":0},
+                "candidate_total":5}})
+        else:
+            route.continue_()
+
+    headline_route="**/api/**"
+    page.route(headline_route,headline)
+    reload=page.locator(".obs-hub-top").get_by_role("button",name="새로고침",exact=True)
+    with (patch("awqm.incident_workspace._v15",return_value=()),
+          patch("awqm.incident_workspace._availability",return_value=()),
+          patch("awqm.incident_workspace._rf",return_value=()),
+          patch("awqm.incident_workspace._hang",return_value=())):
+        reload.click()
+        expect(rf_count).to_have_text("2대 · 일부 범위")
+        expect(impact_count).to_have_text("0대")
+    page.unroute(headline_route,headline)
     with page.expect_response(lambda r:scoped_response(
             r,"/api/operations/overview",{"controller":"WLC-1","candidate_page":"1"})) as candidate:
         suspected.click()
@@ -56,13 +89,21 @@ def exercise(page):
     unconfirmed=dict(hit,id="fixture-reported",physical="fixture:02:00:00:00:00:02",
                      impact=False,suspected=True)
     outside=dict(hit,id="fixture-foreign",controller="WLC-2")
-    with patch("awqm.incident_workspace._hang",return_value=[hit,unconfirmed,outside]):
+    duplicate=dict(hit,id="fixture-confirmed-second")
+    with (patch("awqm.incident_workspace._v15",return_value=()),
+          patch("awqm.incident_workspace._availability",return_value=()),
+          patch("awqm.incident_workspace._rf",return_value=()),
+          patch("awqm.incident_workspace._hang",return_value=[hit,unconfirmed,outside,duplicate])):
+        page.locator(".obs-hub-top").get_by_role("button",name="새로고침",exact=True).click()
+        expect(cards.get_by_role("button",name="장애 AP",exact=True).locator("[data-quality-count]")).to_have_text("1대")
         with page.expect_response(lambda r:scoped_response(
                 r,"/api/incidents/cases",{"controller":"WLC-1","section":"current","impact":"confirmed"})) as confirmed:
             cards.get_by_role("button",name="장애 AP",exact=True).click()
-        assert [(r["id"],r["impact"]) for r in confirmed.value.json()["rows"]]==[("fixture-confirmed",True)]
+        result=confirmed.value.json()
+        assert result["targets"]==1 and result["total"]==2
+        assert all(r["impact"] is True for r in result["rows"])
         expect(page.locator("#incident-index")).to_contain_text("장애 AP · 서비스 영향 확인 기록")
-        expect(page.locator("#incident-index tbody tr")).to_have_count(1)
+        expect(page.locator("#incident-index tbody tr")).to_have_count(2)
     expect(quality.get_by_role("button")).to_have_count(2)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
 
