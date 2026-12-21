@@ -54,3 +54,54 @@ class PreviewReceipt(unittest.TestCase):
         self.assertEqual(view["statuses"],["identified_mm","identified_wlc"])
         self.assertNotIn(self.proof,repr(view))
         self.assertEqual(self.book.consume(**self.input,receipt=view["receipt"]),entries)
+
+    def hold(self, owner="owner-context"):
+        from awqm.registration_review_hold import ReviewSessionHold
+        from unittest.mock import Mock
+        release = Mock()
+        held = ReviewSessionHold(owner, seconds=30, capacity=len(self.hosts), close_unconfirmed=release)
+        self.addCleanup(held.close)
+        session = Mock(host_key_fingerprint=self.proof)
+        self.assertTrue(held.retain(self.hosts[0], self.proof, "verified_wlc", session))
+        return held, session
+
+    def test_only_the_exact_receipt_owner_can_transfer_a_bound_review_hold(self):
+        hold, session = self.hold()
+        view = self.book.issue(**self.input, entries=self.entries, hold=hold)
+        self.assertNotIn("hold", view)
+        args = dict(self.input, receipt=view["receipt"])
+        self.assertIsNone(self.book.consume_for_collection(**dict(args, owner="other")))
+        session.close.assert_not_called()
+        self.assertEqual(self.book.consume_for_collection(**args), (self.entries, hold))
+        self.assertIsNone(self.book.consume_for_collection(**args))
+        session.close.assert_not_called()
+
+    def test_expiry_change_cancel_or_legacy_consume_closes_bound_transport_once(self):
+        for reason in ("expired", "changed", "cancelled", "store-only", "superseded"):
+            with self.subTest(reason=reason):
+                self.now = 10
+                hold, session = self.hold()
+                view = self.book.issue(**self.input, entries=self.entries, hold=hold)
+                args = dict(self.input, receipt=view["receipt"])
+                if reason == "expired":
+                    self.now = 50
+                    self.assertIsNone(self.book.consume_for_collection(**args))
+                elif reason == "changed":
+                    self.assertIsNone(self.book.consume_for_collection(**dict(args, revision=5)))
+                elif reason == "cancelled":
+                    self.book.cancel(self.input["owner"])
+                    self.assertIsNone(self.book.consume_for_collection(**args))
+                elif reason == "store-only":
+                    self.assertEqual(self.book.consume(**args), self.entries)
+                else:
+                    self.book.issue(**self.input, entries=self.entries)
+                    self.assertIsNone(self.book.consume_for_collection(**args))
+                session.close.assert_called_once_with()
+
+    def test_hold_with_different_owner_or_role_is_not_receipted(self):
+        hold, _ = self.hold("other-owner")
+        with self.assertRaises(ValueError):
+            self.book.issue(**self.input, entries=self.entries, hold=hold)
+        hold, _ = self.hold()
+        with self.assertRaises(ValueError):
+            self.book.issue(**self.input, entries=(("verified_mm",self.proof),self.entries[1]), hold=hold)

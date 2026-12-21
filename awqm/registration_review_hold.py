@@ -57,20 +57,31 @@ class ReviewSessionHold:
             self._slots[host] = ((host, pin, role), session)
             return True
 
-    def take(self, owner, committed):
-        """One all-or-nothing transfer for the caller's verified committed rows."""
+    def _bindings(self, owner, committed):
         if (owner != self._owner or type(committed) is not tuple
                 or not 1 <= len(committed) <= self._capacity
                 or any(type(e) is not tuple or len(e) != 3
                        or any(type(v) is not str for v in e) for e in committed)):
             return None
         bindings = {entry[0]: entry for entry in committed}
-        if len(bindings) != len(committed):
-            return None
+        return bindings if len(bindings) == len(committed) else None
+
+    def _matches_locked(self, bindings):
+        return (bindings is not None and not self._spent and self._clock() < self._deadline
+                and (self._stop is None or not self._stop.is_set())
+                and bindings == {k: v[0] for k, v in self._slots.items()})
+
+    def matches(self, owner, verified):
+        """Confirm receipt binding without moving ownership or changing the timer."""
+        bindings = self._bindings(owner, verified)
         with self._lock:
-            if (self._spent or (self._stop is not None and self._stop.is_set())
-                    or self._clock() >= self._deadline
-                    or bindings != {k:v[0] for k,v in self._slots.items()}):
+            return self._matches_locked(bindings)
+
+    def take(self, owner, committed):
+        """One all-or-nothing transfer for the caller's verified committed rows."""
+        bindings = self._bindings(owner, committed)
+        with self._lock:
+            if not self._matches_locked(bindings):
                 return None
             self._spent = True
             slots, self._slots = self._slots, {}

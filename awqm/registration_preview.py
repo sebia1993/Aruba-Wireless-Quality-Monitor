@@ -10,6 +10,7 @@ from time import monotonic
 from .collector import DENIED, UNSUPPORTED, HostKeyUnapproved
 from .device_profiles import (DeviceProfile, DeviceShellDisconnected, DeviceShellUnavailable,
                               Profiles, RegistrationInput, _validate_password, open_session)
+from .registration_review_hold import ReviewSessionHold
 
 
 _AUTHENTICATED = {"verified_mm", "verified_wlc", "identified_mm", "identified_wlc", "role_unknown"}
@@ -33,6 +34,7 @@ class _Review:
     receipt: str
     expires: float
     entries: tuple
+    hold: ReviewSessionHold | None
 
 
 class RegistrationPreviewReceipts:
@@ -63,7 +65,7 @@ class RegistrationPreviewReceipts:
                             addresses,username,password,remember),separators=(",",":"))
         return hmac.digest(self._key,payload.encode("utf-8"),"sha256")
 
-    def issue(self, *, owner, revision, account_revision, hosts, username, password, remember, entries):
+    def issue(self, *, owner, revision, account_revision, hosts, username, password, remember, entries, hold=None):
         if not isinstance(owner,str) or not 1<=len(owner)<=256:
             raise ValueError("invalid registration preview owner")
         intent=self._intent(revision,account_revision,hosts,username,password,remember)
@@ -81,39 +83,74 @@ class RegistrationPreviewReceipts:
             elif state not in _OTHER or pin is not None:
                 raise ValueError("invalid registration preview result")
             rows.append((state,pin))
+        if hold is not None:
+            verified = tuple((host, pin, state) for host, (state, pin) in zip(hosts, rows, strict=True)
+                             if state in ("verified_mm", "verified_wlc"))
+            if not isinstance(hold, ReviewSessionHold) or not hold.matches(owner, verified):
+                raise ValueError("registration hold does not match verified targets")
         with self._lock:
-            receipt=secrets.token_hex(24)
-            self._pending=_Review(owner,intent,receipt,self._clock()+self._ttl,tuple(rows))
-        return {"receipt":receipt,"statuses":[state for state,_ in rows]}
+            receipt = secrets.token_hex(24)
+            previous = self._pending
+            if previous is not None and hold is not None and previous.hold is hold:
+                raise ValueError("registration hold is already bound")
+            self._pending = _Review(owner, intent, receipt, self._clock() + self._ttl,
+                                    tuple(rows), hold)
+        self._close(previous)
+        return {"receipt": receipt, "statuses": [state for state, _ in rows]}
 
-    def consume(self, *, owner, receipt, revision, account_revision, hosts, username, password, remember):
+    @staticmethod
+    def _close(review):
+        if review is not None and review.hold is not None:
+            review.hold.close()
+
+    def _claim(self, *, owner, receipt, revision, account_revision, hosts, username, password, remember):
+        claimed = False
         with self._lock:
-            current=self._pending
+            current = self._pending
             if current is None:
                 return None
-            if self._clock()>=current.expires:
-                self._pending=None
+            if self._clock() >= current.expires:
+                self._pending = None
+            elif (current.owner != owner or not isinstance(receipt, str) or not _RECEIPT.fullmatch(receipt)
+                    or not hmac.compare_digest(current.receipt, receipt)):
                 return None
-            if (current.owner!=owner or not isinstance(receipt,str) or not _RECEIPT.fullmatch(receipt)
-                    or not hmac.compare_digest(current.receipt,receipt)):
-                return None
-            # A receipt is spent even when a recognized tab changed its inputs.
-            self._pending=None
-            try:
-                tag=self._intent(revision,account_revision,hosts,username,password,remember)
-            except (ValueError,UnicodeError):
-                return None
-            return current.entries if hmac.compare_digest(current.intent,tag) else None
+            else:
+                # A recognized receipt is one-use even if the submitted input changed.
+                self._pending = None
+                try:
+                    tag = self._intent(revision, account_revision, hosts, username, password, remember)
+                    claimed = hmac.compare_digest(current.intent, tag)
+                except (ValueError, UnicodeError):
+                    pass
+        if not claimed:
+            self._close(current)
+            return None
+        return current
+
+    def consume(self, **bindings):
+        """Storage-only confirmation must not leave an SSH connection parked."""
+        review = self._claim(**bindings)
+        self._close(review)
+        return review.entries if review is not None else None
+
+    def consume_for_collection(self, **bindings):
+        """Exact receipt transfer; caller must close unless normal owner adopts."""
+        review = self._claim(**bindings)
+        return (review.entries, review.hold) if review is not None else None
 
     def cancel(self, owner):
         with self._lock:
-            if self._pending is not None and self._pending.owner==owner:
-                self._pending=None
+            pending = self._pending
+            if pending is None or pending.owner != owner:
+                return
+            self._pending = None
+        self._close(pending)
 
     def invalidate(self):
         """Starting an accepted new review makes every earlier review obsolete."""
         with self._lock:
-            self._pending = None
+            pending, self._pending = self._pending, None
+        self._close(pending)
 
 
 class RegistrationPreviewSequence:
