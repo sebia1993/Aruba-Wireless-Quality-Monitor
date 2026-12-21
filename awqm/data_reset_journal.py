@@ -575,3 +575,97 @@ def inspect_transfer(plan, intent, proof):
             return tuple(result)
     except (OSError, ScopeUnsafe):
         raise RecoveryRequired() from None
+
+
+def _transfer_bytes(proof):
+    value = {"format": 1, "intent": proof.intent.id, "root": proof.intent.root_identity,
+             "scope": proof.intent.scope, "plan": proof.intent.plan_signature,
+             "stage": proof.stage_identity, "holding": proof.holding_identity,
+             "records": proof.records}
+    payload = (json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+    if len(payload) > _LIMIT:
+        raise RecoveryRequired()
+    return payload
+
+
+def persist_transfer_proof(plan, intent, proof):
+    """Seal before-state evidence while all originals are verified untouched."""
+    if not isinstance(proof, TransferProof) or capture_transfer_proof(plan, intent) != proof:
+        raise RecoveryRequired()
+    data = _transfer_bytes(proof)
+    name = ".awqm-reset-transfer-" + intent.id
+    try:
+        with ExitStack() as stack:
+            directory, uid, _ = _open_seal_root(stack, plan, intent)
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                         dir_fd=directory)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(directory)
+            if (_read_stage_seal(directory, name, uid) != data
+                    or capture_transfer_proof(plan, intent) != proof):
+                raise RecoveryRequired()
+    except (OSError, ScopeUnsafe):
+        raise RecoveryRequired() from None
+
+
+def _decode_transfer(data, plan, intent):
+    def fields(value, length):
+        if (type(value) is not list or len(value) != length
+                or any(type(n) is not int or not 0 <= n < 2**64 for n in value)):
+            raise RecoveryRequired()
+        return tuple(value)
+
+    def file(value):
+        if (type(value) is not list or len(value) != 2
+                or type(value[1]) is not str or not _HEX.fullmatch(value[1])):
+            raise RecoveryRequired()
+        return fields(value[0], 5), value[1]
+
+    obj = json.loads(data.decode("ascii"), object_pairs_hook=_unique_fields)
+    if (type(obj) is not dict or obj.keys() != {
+            "format", "intent", "root", "scope", "plan", "stage", "holding", "records"
+        } or type(obj["format"]) is not int or obj["format"] != 1
+            or obj["intent"] != intent.id or obj["scope"] != intent.scope
+            or obj["plan"] != intent.plan_signature or fields(obj["root"], 2) != intent.root_identity
+            or type(obj["records"]) is not list or len(obj["records"]) != len(plan.mixed_databases)):
+        raise RecoveryRequired()
+    records = []
+    identities = dict(plan.identities)
+    for expected, record in zip(sorted(plan.mixed_databases), obj["records"], strict=True):
+        if type(record) is not list or len(record) != 4 or record[0] != expected:
+            raise RecoveryRequired()
+        relative, parent, old, new = record
+        original, replacement = file(old), file(new)
+        if original[0] != identities.get(relative):
+            raise RecoveryRequired()
+        records.append((relative, fields(parent, 2), original, replacement))
+    proof = TransferProof(intent, fields(obj["stage"], 2), fields(obj["holding"], 2), tuple(records))
+    if _transfer_bytes(proof) != data:
+        raise RecoveryRequired()
+    return proof
+
+
+def read_transfer_proof(plan, intent):
+    """Compare durable private receipts and on-disk identities without using a live receipt."""
+    if (os.name != "posix" or not isinstance(plan, ResetPlan) or not isinstance(intent, PendingReset)
+            or plan.mode is not Mode.HISTORY or plan.signature != intent.plan_signature
+            or plan.scope != intent.scope or not _OP_ID.fullmatch(intent.id)):
+        raise RecoveryRequired()
+    try:
+        with ExitStack() as stack:
+            directory, uid, seal = _open_seal_root(stack, plan, intent)
+            payload = _read_stage_seal(directory, ".awqm-reset-transfer-" + intent.id, uid)
+            proof = _decode_transfer(payload, plan, intent)
+            expected_stage = StageReceipts(intent, proof.stage_identity,
+                                            tuple((n, v, sha) for n, _, _, (v, sha) in proof.records))
+            if _read_stage_seal(directory, seal, uid) != _seal_bytes(expected_stage):
+                raise RecoveryRequired()
+            result = inspect_transfer(plan, intent, proof)
+            if _read_stage_seal(directory, ".awqm-reset-transfer-" + intent.id, uid) != payload:
+                raise RecoveryRequired()
+            return result
+    except (OSError, ScopeUnsafe, ValueError, RecursionError):
+        raise RecoveryRequired() from None

@@ -57,3 +57,31 @@ class TransferInspection(unittest.TestCase):
         self.old.symlink_to(self.next)
         with self.assertRaises(RecoveryRequired):
             self.inspect()
+
+    def test_restart_style_read_rechecks_durable_proof_after_original_moved(self):
+        proof = journal.capture_transfer_proof(self.plan, self.intent)
+        journal.persist_transfer_proof(self.plan, self.intent, proof)
+        self.original.rename(self.old)
+        self.assertEqual(journal.read_transfer_proof(self.plan,self.intent), ("original_held",))
+        self.next.rename(self.original)
+        self.assertEqual(journal.read_transfer_proof(self.plan,self.intent), ("replacement_present",))
+        with self.assertRaises(RecoveryRequired):
+            journal.persist_transfer_proof(self.plan, self.intent, proof)
+        self.assertEqual(self.old.read_bytes(), b"old synthetic bytes")
+
+    def test_torn_or_swapped_proof_fails_closed_after_interruption(self):
+        proof = journal.capture_transfer_proof(self.plan, self.intent)
+        journal.persist_transfer_proof(self.plan, self.intent, proof)
+        path = self.root / (".awqm-reset-transfer-" + self.intent.id)
+        old_bytes = path.read_bytes()
+        self.original.rename(self.old)
+        for invalid in (old_bytes[:-2], old_bytes.replace(b'"format":1', b'"format":true')):
+            path.write_bytes(invalid)
+            with self.assertRaises(RecoveryRequired):
+                journal.read_transfer_proof(self.plan,self.intent)
+        path.write_bytes(old_bytes)
+        path.chmod(0o644)
+        with self.assertRaises(RecoveryRequired):
+            journal.read_transfer_proof(self.plan,self.intent)
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
