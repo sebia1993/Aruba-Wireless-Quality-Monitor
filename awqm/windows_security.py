@@ -3,9 +3,10 @@
 The installer does not change ACLs or grant Log on as a service. The operator
 must provision a dedicated non-admin account and protected directories.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 
 
 def account_sid(name):
@@ -171,18 +172,29 @@ def hold_reset_stage_object(path, owner_sid, *, directory, volume):
     ancestors, and retain these handles throughout any validated operation.
     The helper only holds the final object and rejects final-component links.
     """
+    if not isinstance(owner_sid,str) or not owner_sid:
+        raise ValueError("unverified reset stage owner")
+    with _hold_reset_handle(path,directory=directory,volume=volume,acl_owner=owner_sid) as found:
+        yield found
+
+
+@contextmanager
+def _hold_reset_handle(path, *, directory, volume, acl_owner):
     import win32con as const
     import win32file as files
 
-    path = Path(path)
+    path = path if isinstance(path,PureWindowsPath) else Path(path)
     if (not path.is_absolute() or ".." in path.parts or type(directory) is not bool
             or type(volume) is not int or not 0 <= volume < 2**32):
         raise ValueError("unverified reset staging path or volume")
     flags = files.FILE_FLAG_OPEN_REPARSE_POINT
     if directory:
         flags |= const.FILE_FLAG_BACKUP_SEMANTICS
-    handle = files.CreateFile(str(path), const.GENERIC_READ | const.READ_CONTROL,
-                              const.FILE_SHARE_READ, None, const.OPEN_EXISTING, flags, None)
+    # Traversal ancestors need their file attributes, not ACL access; the
+    # protected stage and its contents are checked on the same open handle.
+    access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else const.FILE_READ_ATTRIBUTES
+    handle = files.CreateFile(str(path), access, const.FILE_SHARE_READ, None,
+                              const.OPEN_EXISTING, flags, None)
     try:
         info = files.GetFileInformationByHandle(handle)
         if len(info) != 10:
@@ -197,8 +209,58 @@ def hold_reset_stage_object(path, owner_sid, *, directory, volume):
                 or serial != volume or not (index_hi or index_lo)
                 or (not directory and links != 1)):
             raise ValueError("unexpected reset stage object")
-        check_reset_stage_handle_acl(handle, owner_sid, require_protected=directory)
+        if acl_owner is not None:
+            check_reset_stage_handle_acl(handle,acl_owner,require_protected=directory)
         yield ResetStageObject(handle, (serial, (index_hi << 32) | index_lo),
                                (size_hi << 32) | size_lo, modified)
     finally:
         handle.Close()
+
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ResetStageChain:
+    root: ResetStageObject
+    stage: ResetStageObject
+
+
+@contextmanager
+def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
+    """Hold the entire path to an already-approved reset staging directory.
+
+    The root already has to be matched to the approved installation and
+    authorized scope by the caller. Reject aliases instead of resolving them.
+    No directory creation, repair, deletion or copy is performed here.
+    """
+    import win32api
+    import win32con
+
+    root = PureWindowsPath(approved_root)
+    if (not re.fullmatch(r"[A-Za-z]:\\",root.anchor)
+            or len(root.parts)<3 or len(root.parts)>32
+            or type(stage_name) is not str
+            or not re.fullmatch(r"\.awqm-reset-stage-[0-9a-f]{32}",stage_name)
+            or not isinstance(owner_sid,str) or not owner_sid):
+        raise ValueError("invalid Windows reset staging path")
+    for part in root.parts[1:]:
+        base = part.partition(".")[0].upper()
+        if (part in (".","..") or part[-1] in (" ",".")
+                or any(c in '<>:"|?*' or ord(c)<32 for c in part)
+                or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])",base)):
+            raise ValueError("ambiguous Windows reset staging path")
+    if win32api.GetDriveType(root.anchor) != win32con.DRIVE_FIXED:
+        raise ValueError("reset staging requires an approved fixed drive")
+    volume = win32api.GetVolumeInformation(root.anchor)
+    if len(volume) != 5 or type(volume[1]) is not int or volume[4] != "NTFS":
+        raise ValueError("reset staging requires verified NTFS volume information")
+    serial = volume[1] & 0xFFFFFFFF
+    stage = root / stage_name
+    with ExitStack() as held:
+        for ancestor in reversed(root.parents):
+            held.enter_context(_hold_reset_handle(ancestor,directory=True,volume=serial,acl_owner=None))
+        root_object = held.enter_context(_hold_reset_handle(root,directory=True,volume=serial,acl_owner=None))
+        stage_object = held.enter_context(
+            _hold_reset_handle(stage,directory=True,volume=serial,acl_owner=owner_sid))
+        if root_object.identity == stage_object.identity:
+            raise ValueError("reset stage cannot alias approved root")
+        yield ResetStageChain(root_object,stage_object)
