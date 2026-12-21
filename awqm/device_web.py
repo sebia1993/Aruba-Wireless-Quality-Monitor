@@ -1800,16 +1800,22 @@ class DeviceWeb:
                 return self.profiles.preview_device_batch(data["raw"])
             if action in ("verify_device_batch","verify_start_device_batch"):
                 return self._begin_registration(data)
-            if action=="stage_device_batch":
-                if (set(data)!={"action","raw","revision"} or type(data["revision"]) is not int
+            if action in ("stage_device_batch","stage_first_device_batch"):
+                first=action=="stage_first_device_batch"
+                fields={"action","raw","revision"}
+                if first:
+                    fields.update(("username","password","remember"))
+                if (set(data)!=fields or type(data["revision"]) is not int
                         or data["revision"]!=self.observation_scope_revision):
                     raise ValueError("장비 목록이 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
                 if self.batch or self._exception_probe or not self._registration_available():
                     raise ValueError("진행 중인 연결 작업과 수집 소유권을 확인하세요.")
-                added=self.profiles.stage_shared_devices(data["raw"])
+                added=(self.profiles.stage_first_device_batch(
+                           data["raw"],data["username"],data["password"],data["remember"])
+                       if first else self.profiles.stage_shared_devices(data["raw"]))
                 self._saved()
                 self.observation_scope_revision+=1
-                return {"ok":True,"added":added}
+                return {"ok":True,"added":added,"revision":self.observation_scope_revision}
             if action == "append_devices":
                 if (set(data)!={"action","hosts","revision"} or type(data["revision"]) is not int
                         or data["revision"]!=self.observation_scope_revision):

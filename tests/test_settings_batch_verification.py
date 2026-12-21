@@ -165,3 +165,76 @@ class Staging(unittest.TestCase):
             self.assertEqual([slot for slot in ids if devices.monitor.state(slot).get("running")],ids[:8])
             self.assertEqual([devices.profiles.device_batch_reviews()[slot]["state"] for slot in ids[-2:]],
                              ["role_unknown","auth_failed"])
+
+
+class FirstStaging(unittest.TestCase):
+    def setUp(self):
+        temp=TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        fixture=server(self.root,monitor_factory=ReviewMonitor)
+        _,_,self.device=fixture.__enter__()
+        self.addCleanup(fixture.__exit__,None,None,None)
+        self.command={"action":"stage_first_device_batch","raw":"192.0.2.2, 192.0.2.3",
+                      "revision":self.device.observation_scope_revision,"remember":False,
+                      "username":"fixture","password":"fixture-only-password"}
+
+    def test_account_and_pending_rows_are_registered_together_without_implicit_login(self):
+        try:
+            reply=self.device.dispatch(self.command)
+        except ValueError as exc:
+            self.fail("First-run registration operation did not accept a new valid batch: "+str(exc))
+        self.assertEqual(reply["revision"],self.command["revision"]+1)
+        self.assertEqual({r["state"] for r in reply["added"]},{"not_attempted"})
+        self.assertNotIn(self.command["password"],repr(reply))
+        self.assertFalse(self.device.monitor.requests)
+        rows=self.device.profiles.list()
+        self.assertEqual([p.host for p in rows],["192.0.2.2","192.0.2.3"])
+        self.assertEqual(self.device.profiles.shared_credentials(),("fixture","fixture-only-password",False))
+        disk=Profiles(self.root)
+        self.assertEqual(disk.shared_credentials(),("fixture","",False))
+        self.assertEqual(set(disk.device_batch_reviews()),{p.id for p in rows})
+        self.device.dispatch({"action":"start_all"})
+        self.assertFalse(self.device.monitor.requests)
+        with self.assertRaises(ValueError):
+            self.device.dispatch({**self.command,"revision":self.device.observation_scope_revision,
+                                  "username":"different"})
+        self.assertEqual(self.device.profiles.shared_credentials(),("fixture","fixture-only-password",False))
+
+    def test_invalid_input_service_and_stale_revision_cannot_prepare_account(self):
+        for proposed in ({**self.command,"raw":"192.0.2.2, nowhere"},
+                         {**self.command,"password":""},
+                         {**self.command,"revision":self.command["revision"]+1}):
+            with self.assertRaises(ValueError):
+                self.device.dispatch(proposed)
+        self.device.service_status=lambda:"running"
+        with self.assertRaises(ValueError):
+            self.device.dispatch(self.command)
+        self.assertEqual(self.device.profiles.shared_credentials(),("","",False))
+        self.assertFalse(self.device.profiles.list())
+        self.assertFalse(self.device.monitor.requests)
+
+    def test_credential_protection_failure_cannot_persist_profiles_or_account(self):
+        from awqm import dpapi
+        with patch.object(dpapi,"protect",side_effect=dpapi.DPAPIError("synthetic protection failure")) as protect:
+            with self.assertRaises(dpapi.DPAPIError):
+                self.device.dispatch(dict(self.command,remember=True))
+            self.assertEqual(protect.call_count,1)
+        self.assertEqual(self.device.profiles.shared_credentials(),("","",False))
+        self.assertFalse(self.device.profiles.list())
+        self.assertFalse(self.device.monitor.requests)
+        self.assertEqual(self.device.observation_scope_revision,self.command["revision"])
+
+    def test_failed_device_insert_rolls_back_already_written_account(self):
+
+        with self.device.profiles._database() as db:
+            db.execute("""CREATE TRIGGER reject_fixture BEFORE INSERT ON profiles
+                          WHEN new.host='192.0.2.3'
+                          BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END""")
+        with self.assertRaisesRegex(ValueError,"이미 등록"):
+            self.device.dispatch(self.command)
+        self.assertFalse(self.device.profiles.list())
+        self.assertFalse(self.device.profiles.device_batch_reviews())
+        self.assertEqual(self.device.profiles.shared_credentials(),("","",False))
+        self.assertEqual(self.device.observation_scope_revision,self.command["revision"])
+        self.assertFalse(self.device.monitor.requests)

@@ -986,13 +986,46 @@ class Profiles:
                 raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
             additions=self._new_shared_device_rows(
                 (entry["host"] for entry in plan["entries"] if entry["state"]=="new"),registered,shared[0])
-            db.execute("""CREATE TABLE IF NOT EXISTS device_batch_review(
-                slot TEXT PRIMARY KEY, host TEXT NOT NULL, state TEXT NOT NULL)""")
-            self._prune_device_batch_reviews(db)
-            self._insert_shared_device_rows(db,additions)
-            db.executemany("INSERT INTO device_batch_review VALUES (?,?,'not_attempted')",
-                           [(row[0],row[1]) for row in additions])
+            return self._stage_batch_rows(db, additions)
+
+    def _stage_batch_rows(self, db, additions):
+        db.execute("""CREATE TABLE IF NOT EXISTS device_batch_review(
+            slot TEXT PRIMARY KEY, host TEXT NOT NULL, state TEXT NOT NULL)""")
+        self._prune_device_batch_reviews(db)
+        self._insert_shared_device_rows(db, additions)
+        db.executemany("INSERT INTO device_batch_review VALUES (?,?,'not_attempted')",
+                       [(row[0], row[1]) for row in additions])
         return [{"id":row[0],"host":row[1],"state":"not_attempted"} for row in additions]
+
+    def stage_first_device_batch(self, raw, username, password, remember):
+        # No account update/replacement path: this is only for an empty setup.
+        _validate_username(username)
+        _validate_password(password, required=True)
+        if type(remember) is not bool:
+            raise ValueError("계정 보관 방식을 선택하세요.")
+        plan=self._classify_device_batch(raw, set())
+        if not plan["ready"]:
+            raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
+        with self._lock:
+            revision=secrets.token_bytes(16)
+            with self._database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM profiles UNION ALL SELECT 1 FROM shared_account LIMIT 1").fetchone():
+                    raise ValueError("기존 장비 또는 공통 계정이 있습니다. 최신 목록에서 다시 확인하세요.")
+                additions=self._new_shared_device_rows(
+                    (entry["host"] for entry in plan["entries"] if entry["state"]=="new"), (), username)
+                encrypted=None
+                if remember:
+                    payload={"scope":"shared-controller-account","username":username,
+                             "revision":revision.hex(),"password":password}
+                    encrypted=dpapi.protect(json.dumps(payload,ensure_ascii=False).encode("utf-8"))
+                _store_default_account(db, username, replace=True)
+                db.execute("INSERT INTO shared_account(id,username,revision,credential) VALUES(1,?,?,?)",
+                           (username,revision,encrypted))
+                result=self._stage_batch_rows(db,additions)
+            # Publish a transient password only after the durable transaction committed.
+            self._shared_session=None if remember else (username, revision, password)
+            return result
 
     def device_batch_reviews(self):
         if not (self.root/"devices.sqlite3").exists():
