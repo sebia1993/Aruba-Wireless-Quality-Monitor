@@ -619,6 +619,14 @@ jobs:
         run: python -m tools.observation_stability_validation
       - name: Verify saved cadence, raw retention and the upgrade notice
         run: python -m tools.ui3_settings_draft
+      - name: Verify advanced watch controls, display reset and backup preview
+        run: |
+          python -m tools.settings_ap_watch_mutation_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_display_reset
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_settings_backup_preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify AP availability settings, permissions, workflow and exports
         run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json
       - name: Exercise scheduled collection across both live observation and NOC screens

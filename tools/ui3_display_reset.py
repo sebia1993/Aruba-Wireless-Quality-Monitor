@@ -1,4 +1,5 @@
 """Read-only synthetic evidence that a confirmed display reset preserves operator data."""
+import os
 from tools.ui3_routes import open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,6 +36,27 @@ def exercise(page):
     advanced=page.locator("#v15-display-font")
     expect(font.get_by_role("button")).to_have_count(3)
     expect(page.locator("#v15-display-theme [data-setting-value]")).to_have_count(3)
+    theme=page.locator("#v15-display-theme")
+    for selected in ("dark","light","system"):
+        button=theme.locator(f'[data-setting-value="{selected}"]')
+        button.click()
+        expect(button).to_have_attribute("aria-pressed","true")
+        if selected == "system":
+            assert root.get_attribute("data-theme") is None
+        else:
+            expect(root).to_have_attribute("data-theme",selected)
+    keys=page.locator("#v15-display-shortcuts")
+    off=keys.locator('[data-setting-value="false"]')
+    on=keys.locator('[data-setting-value="true"]')
+    help_dialog=page.get_by_role("dialog",name="키보드 단축키")
+    off.click()
+    page.keyboard.press("?")
+    expect(help_dialog).to_have_count(0)
+    on.click()
+    page.keyboard.press("?")
+    expect(help_dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(help_dialog).to_have_count(0)
     for size in ("sm","lg","md","lg"):
         top=font.locator(f'[data-scale="{size}"]')
         top.focus()
@@ -94,7 +116,7 @@ def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root=Path(tmp)
         view=synthetic_view(root/"records")
-        with server(root/"desktop") as (url,token,devices), pw.chromium.launch() as br:
+        with server(root/"desktop") as (url,token,devices), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as br:
             devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1","192.0.2.2"])
             initial=devices.profiles.list()
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
@@ -104,7 +126,7 @@ def main():
             assert initial==devices.profiles.list()
             assert not devices.monitor.requests
             print("Desktop display-only reset PASS",br.version,flush=True)
-        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(args=[
+        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"), args=[
             "--ignore-certificate-errors-spki-list="+fixture_spki(cert)
         ]) as br:
             page=br.new_page(viewport={"width":1200,"height":850})

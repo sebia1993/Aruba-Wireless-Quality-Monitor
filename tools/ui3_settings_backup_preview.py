@@ -1,4 +1,5 @@
 """Synthetic browser coverage for the read-only settings backup preview."""
+import os
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -249,12 +250,12 @@ def check_service_table_ui(page):
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
-        with server(root/"desktop") as (base, token, devices), pw.chromium.launch() as browser:
+        with server(root/"desktop") as (base, token, devices), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
             page = browser.new_page(viewport={"width": 390, "height": 840})
             page.goto(base+"#settings="+token)
             check(page)
             check_desktop_tables(page,devices)
-        with service_fixture(root/"service", synthetic_view(root/"records")) as (base, cert), pw.chromium.launch(args=[
+        with service_fixture(root/"service", synthetic_view(root/"records")) as (base, cert), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"), args=[
             "--ignore-certificate-errors-spki-list="+fixture_spki(cert)
         ]) as browser:
             for role in ("admin", "operator"):
