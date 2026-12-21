@@ -1,6 +1,7 @@
 """N03: real Desktop board with exact synthetic AP pagination boundaries."""
 import os
 from pathlib import Path
+from datetime import datetime
 from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
@@ -104,6 +105,52 @@ def main():
                 expect(controls).to_be_hidden()
                 publish(13,page)
                 expect(auto).to_have_attribute("aria-pressed","false")
+
+                # For this browser-only projection check, insert the already
+                # verified synthetic API shapes from the separate ledger tests.
+                pinned, unmatched = "a"*32, "b"*32
+                history_route = []
+                def add_connection(route):
+                    response = route.fetch()
+                    body = response.json()
+                    rf = body.get("operator_noc", {}).get("items", ())
+                    if rf:
+                        rf[0]["noc_match"] = pinned
+                        body["ap_availability"] = {"enabled":True,"connection":{"coverage":"partial",
+                            "counts":{"connected":126,"disconnected":1,"checking":0,"unavailable":1},
+                            "attention_total":2,"rows":[
+                                {"ref":"1"*32,"controller":"WLC-1","name":rf[0]["ap_name"],"state":"disconnected","noc_match":pinned},
+                                {"ref":"2"*32,"controller":"WLC-2","name":rf[0]["ap_name"],"state":"unavailable","noc_match":unmatched}]}}
+                    route.fulfill(response=response,json=body)
+
+                def synthetic_reads(route):
+                    from urllib.parse import parse_qs, urlsplit
+                    envelope=route.request.post_data_json
+                    requested=urlsplit(envelope["source"])
+                    if requested.path=="/api/operations/overview":
+                        return add_connection(route)
+                    if requested.path=="/api/ap-availability":
+                        history_route.append((set(envelope),parse_qs(requested.query)))
+                        route.fulfill(json={"timeline":[{"at":epoch,"kind":"STATE_DOWN"}]})
+                    else:
+                        route.continue_()
+
+                publish(1,page)
+                merged_page=browser.new_page(viewport={"width":1366,"height":768})
+                merged_page.clock.install(time=datetime.fromtimestamp(page.evaluate("Date.now()/1000")))
+                merged_page.route("**/api/desktop/analysis",synthetic_reads)
+                merged_page.goto(url+"#settings="+key)
+                merged_page.locator("#noc-mode").click()
+                cards=merged_page.locator(".operator-noc .operator-noc-card")
+                expect(cards).to_have_count(2)
+                expect(cards.first).to_contain_text("AP 끊김")
+                expect(cards.first).to_contain_text("위험 참고")
+                expect(cards.nth(1)).to_contain_text("연결 확인 불가")
+                expect(merged_page.locator("#availability-board")).to_have_count(0)
+                cards.first.get_by_text("최근 24시간 연결 이력", exact=True).press("Enter")
+                expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+                assert history_route == [({"source"},{"view":["detail"],"ref":["1"*32],
+                                                  "expected_controller":["WLC-1"],"window":["24h"]})], history_route
             assert not devices.monitor.requests
     print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink verified")
 

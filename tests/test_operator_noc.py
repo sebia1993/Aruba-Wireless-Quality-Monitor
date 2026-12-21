@@ -89,6 +89,21 @@ assert.equal(f({...composed,ap_availability:{enabled:false}},false,0,2010).summa
 assert.equal(f({...composed,paused:true},false,0,2010).summary.hang,null);
 assert.equal(f(composed,false,0,2180).at,2000);
 assert.equal(f(composed,false,0,2180).summary.rf,null);
+const exact="a".repeat(32), other="b".repeat(32), ref="1".repeat(32);
+const combined={...composed,operator_noc:{candidate_total:2,items:[
+  {...data.operator_noc.items[0],noc_match:exact,ap_name:"공통 이름"},
+  {...data.operator_noc.items[1],noc_match:other,ap_name:"공통 이름"}]},
+  ap_availability:{enabled:true,connection:{...composed.ap_availability.connection,attention_total:2,rows:[
+   {ref,controller:"WLC-1",name:"공통 이름",state:"disconnected",noc_match:exact},
+   {ref:"2".repeat(32),controller:"WLC-2",name:"공통 이름",state:"unavailable"}]}}};
+const joined=f(combined,false,0,2010);
+assert.equal(joined.items.length,3);
+assert.equal(joined.items[0].connection.ref,ref);
+assert.equal(joined.items[0].status,"danger");
+assert.equal(joined.items[1].connection,undefined);
+assert.equal(joined.items[2].connection.state,"unavailable");
+assert.equal(joined.summary.rf,2);
+
 assert.equal(f({...composed,hang_groups:[{observed:0,suspected:0,last_valid_utc:2000}]},false,0,2010).summary.hang,null);
 
 assert.equal(f(clear,true,0,2010).state,"partial");

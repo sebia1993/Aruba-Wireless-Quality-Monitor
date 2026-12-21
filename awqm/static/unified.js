@@ -3089,6 +3089,36 @@ window.AwqmUnified = (() => {
     }
     return result;
   }
+  function nocAttentionRows(rf, connection){
+    const rank={disconnected:0,checking:3,unavailable:4,connected:5};
+    const valid=x=>typeof x==="string"&&/^[a-f0-9]{32}$/.test(x);
+    const seen=new Set();
+    const rows=(Array.isArray(connection?.rows)?connection.rows:[]).filter(row=>{
+      if(!row||!Object.hasOwn(rank,row.state)||!valid(row.ref)||typeof row.controller!=="string"||!row.controller||
+         seen.has(row.ref))return false;
+      seen.add(row.ref);return true;
+    });
+    const counts=items=>{
+      const map=new Map();
+      for(const row of items)if(valid(row.noc_match))map.set(row.noc_match,(map.get(row.noc_match)||0)+1);
+      return map;
+    };
+    const rfCounts=counts(rf), connectionCounts=counts(rows), linked=new Map();
+    for(const row of rows){
+      if(connectionCounts.get(row.noc_match)===1&&rfCounts.get(row.noc_match)===1)linked.set(row.noc_match,row);
+    }
+    const exact=new Set();
+    const merged=rf.map(row=>{
+      const match=linked.get(row.noc_match);
+      if(!match)return row;
+      exact.add(match.ref);return {...row,connection:match};
+    });
+    for(const row of rows)if(!exact.has(row.ref))merged.push({ap_name:row.name,connection:row});
+    const weight=row=>row.connection?.state==="disconnected"?0:row.status==="danger"?1:
+      row.status==="watch"?2:rank[row.connection?.state]??9;
+    return merged.sort((a,b)=>weight(a)-weight(b));
+  }
+
   function operatorNocFrame(data, limited, page=0, now=Date.now()/1000) {
     const PAGE_SIZE = 12;
     const source = data?.operator_noc, at = data?.published_at;
@@ -3098,18 +3128,22 @@ window.AwqmUnified = (() => {
     if (now-at>=180) return blank("stale",at);
     const total = source.candidate_total, summary = operatorOverview(data, limited);
     if (!Number.isSafeInteger(total) || total<0) return blank("unknown");
-    const items = (Array.isArray(source.items)?source.items:[])
+    const rfItems = (Array.isArray(source.items)?source.items:[])
       .filter(item=>item&&["danger","watch"].includes(item.status)&&
         Number.isFinite(item.observed_at)&&item.observed_at<=now&&now-item.observed_at<180);
+    const connection=!limited&&counts.coverage?data.ap_availability?.connection:null;
+    const items=nocAttentionRows(rfItems,connection);
+    const outsideRows=Number.isSafeInteger(connection?.attention_total)&&Array.isArray(connection.rows)
+      ?Math.max(0,connection.attention_total-connection.rows.length):0;
     const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
     page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
     // A filtered, expired or incomplete sample cannot be called clear.
     const oldest=source.clear_observed_at;
     const clear=summary.state==="clear"&&!total&&Number.isFinite(oldest)&&oldest<=now&&now-oldest<180;
     const state=items.length?"candidates":clear?"clear":"partial";
-    return {state,page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),total,danger:items.filter(item=>item.status==="danger").length,
-      watch:items.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,
-      observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(items.length||clear)?items.length:null}};
+    return {state,page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),total,danger:rfItems.filter(item=>item.status==="danger").length,
+      watch:rfItems.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,outsideRows,
+      observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(rfItems.length||clear)?rfItems.length:null}};
   }
   function operatorNocPanel(data, actions) {
     const f=operatorNocFrame(data,actions.limited,actions.nocPage());
@@ -3119,7 +3153,8 @@ window.AwqmUnified = (() => {
     root.dataset.page=f.page;
     root.dataset.listed=f.listed||0;
     const [label,tone]=f.state==="candidates"
-      ? (f.danger>0?["위험 참고 후보","bad"]:["주의 참고 후보","warn"])
+      ? (f.summary.disconnected>0?["연결 끊김 확인","bad"]:
+         f.danger>0?["위험 참고 후보","bad"]:f.watch>0?["주의 참고 후보","warn"]:["연결 상태 확인 필요","muted"])
       : ({clear:["관측 기준 초과 없음","good"],partial:["일부 관측 또는 범위 제한","muted"],
           stale:["관측 자료 오래됨","muted"],unknown:["현재 관측 확인 불가","muted"]}[f.state]);
     const signal=node("div",null,"operator-noc-signal");signal.dataset.tone=tone;
@@ -3159,11 +3194,30 @@ window.AwqmUnified = (() => {
       const clientsText=(value)=>Number.isInteger(value)&&value>=0?value+"대":"미측정";
       for(const row of f.items){
         const card=node("li",null,"operator-noc-card");card.dataset.tone=row.status==="danger"?"bad":"warn";
-        card.append(node("strong",row.ap_name||"이름 미확인"),
-          node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
-          node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
-          node("span","연결 단말 수 "+clientsText(row.clients)),
-          node("span","다음 조치: 서비스 영향 확인"));
+        const link=row.connection;
+        card.append(node("strong",row.ap_name||"이름 미확인"));
+        if(link){
+          const labels={disconnected:"AP 끊김",checking:"연결 확인 중",unavailable:"연결 확인 불가",connected:"최근 반복 연결"};
+          const next={disconnected:"AP 전원과 포트 확인",checking:"다음 수집 결과 확인",
+            unavailable:"수집 상태 확인 (끊김 아님)",connected:"최근 연결 이력 확인"};
+          if(link.state==="disconnected")card.dataset.tone="bad";
+          card.append(node("span",labels[link.state]+" · "+link.controller+
+            (Number.isSafeInteger(link.down_since)?" · "+time(link.down_since):"")),node("span","다음 조치: "+next[link.state]));
+          if(actions.loadNocConnection){
+            const history=node("details"), pane=node("div");
+            history.append(node("summary","최근 24시간 연결 이력"),pane);
+            history.addEventListener("toggle",()=>{
+              if(history.open&&!pane.dataset.loaded)actions.loadNocConnection(pane,link);
+            });
+            card.append(history);
+          }
+        }
+        if(row.status==="danger"||row.status==="watch"){
+          card.append(node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
+            node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
+            node("span","연결 단말 수 "+clientsText(row.clients)),
+            node("span","RF 다음 조치: 서비스 영향 확인"));
+        }
         const current=Date.now()/1000;
         const evidence=Array.isArray(row.radio_evidence)?row.radio_evidence.filter(r=>
           r&&Number.isFinite(r.observed_at)&&0<=current-r.observed_at&&current-r.observed_at<180):[];
@@ -3185,7 +3239,8 @@ window.AwqmUnified = (() => {
       root.append(list);
     }
     const footer=node("div",null,"operator-noc-footer");
-    footer.append(node("span",f.listed?"전체 확인 대상 "+measure(f.listed)+"대"+(f.pages>1?" · 페이지당 12대 표시":""):""));
+    footer.append(node("span",f.listed?"표시한 확인 대상 "+measure(f.listed)+"건"+(f.pages>1?" · 페이지당 12건 표시":""):""));
+    if(f.outsideRows>0)footer.append(node("span","연결 기록 "+f.outsideRows+"건은 관제 상세에서 확인하세요."));
     if (f.pages<=1){ root.append(footer); return root; }
     const controls=node("div",null,"operator-noc-controls");
     const prevBtn=button("이전",()=>actions.prevNocPage?.(),"noc-prev");

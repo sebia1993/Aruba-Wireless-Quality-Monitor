@@ -326,7 +326,7 @@ function scopeRequestPath(path){
   }
   if((primaryScopeSelected()||boardFilters.controller)&&
       (view==="incidents"&&["/api/ap-focus","/api/ap-focus/detail","/api/ap-availability"].includes(base)||
-       view==="overview"&&base==="/api/ap-availability")){
+       (view==="overview"||view==="noc")&&base==="/api/ap-availability")){
     const params=new URLSearchParams(query);
     if(!params.get("controller"))params.delete("controller");
     return route+"?"+applyObservationScope(params);
@@ -11366,6 +11366,31 @@ function apConnectionBoard(data,patching,stateRoot){
   });
 }
 
+async function loadNocConnection(pane,row){
+  if(expired||view!=="noc"||kioskActive||!pane.isConnected)return;
+  const frame=JSON.stringify([sessionGeneration,boardFilters]);
+  const current=()=>!expired&&!kioskActive&&view==="noc"&&pane.isConnected&&
+    frame===JSON.stringify([sessionGeneration,boardFilters]);
+  pane.dataset.loaded="pending";
+  pane.textContent="연결 이력 확인 중";
+  const labels={STATE_DOWN:"끊김 확인",RECOVERED:"복구 확인",OBS_GAP:"관측 공백",UPTIME_RESET:"재시작 근거"};
+  try{
+    const params=new URLSearchParams({view:"detail",ref:row.ref,expected_controller:row.controller,window:"24h"});
+    const d=await request("/api/ap-availability?"+params);
+    if(!current())return;
+    const events=Array.isArray(d.timeline)?d.timeline.filter(e=>Object.hasOwn(labels,e.kind)).slice(0,12):[];
+    pane.replaceChildren(d.history_basis==="membership_unconfirmed"?
+      el("p","당시 담당 장비가 미확인이라 연결 이력을 표시할 수 없습니다."):
+      events.length?table(["시각 (KST)","연결 상태"],events.map(e=>[kst(e.at),labels[e.kind]])):
+      el("p","최근 24시간 안에 확인된 연결 이력이 없습니다."));
+    pane.dataset.loaded="complete";
+  }catch(e){
+    if(!current())return;
+    delete pane.dataset.loaded;
+    pane.textContent="연결 이력을 확인하지 못했습니다. 닫았다가 다시 열어 주세요.";
+  }
+}
+
 function renderBoard(c,patching=false,stateRoot=c) {
   if(kioskActive&&view==="noc")c.dataset.kioskSlide=kioskSlides[kioskSlide];
   else delete c.dataset.kioskSlide;
@@ -11384,6 +11409,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
     if(frame.pages<=1)nocAutoTurn=false;
     unified.renderView(c,view,overviewData,{
       limited:Object.values(boardFilters).some(Boolean),nocDetailed:()=>false,
+      loadNocConnection:kioskActive?null:loadNocConnection,
       nocPage:()=>nocPage,nocPaused:()=>nocPaused,
       nocAutoTurn:()=>nocAutoTurn,
       nocAutoIntervalMs:()=>nocAutoIntervalMs,
@@ -11401,7 +11427,8 @@ function renderBoard(c,patching=false,stateRoot=c) {
       },
       toggleNocPause:()=>{if(kioskActive)stopKioskRotation();nocPaused=!nocPaused;nocNext=performance.now()+nocAutoIntervalMs;render();}
     });
-    if(availability&&overviewData?.ap_availability)c.prepend(apConnectionBoard(overviewData.ap_availability,patching,stateRoot));
+    // The compact NOC never duplicates the availability rows. The detailed
+    // NOC and ordinary overview still expose the existing availability board.
     syncNocClock();
     return;
   }
