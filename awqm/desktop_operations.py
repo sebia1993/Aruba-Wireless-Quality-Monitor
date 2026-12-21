@@ -505,6 +505,10 @@ class DesktopOperations:
         if callable(health):
             result["collector_health"] = health()
         state = self._service_state()
+        if (filters.get("noc_current") == "1" and state in ("stopped", "missing")
+                and not getattr(self.devices, "handoff_pending", False)):
+            result.update(hang_web.noc_current(view,self.root,filters,admin=True,
+                owners={p.id:p.host for p in self.devices.profiles.list()}))
         if getattr(view, "observation_scope", None) is not None:
             # Do not substitute the unscoped delegated ledger in Service mode.
             if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):

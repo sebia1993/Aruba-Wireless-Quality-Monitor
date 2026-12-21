@@ -571,6 +571,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
                                          ap_note_ref=ap_note_ref)
+                        if (filters.get("noc_current") == "1" and expected and service_config is not None
+                                and s.role in ("operator", "admin")):
+                            result.update(hang_web.noc_current(active_view, service_config.root, filters,
+                                base=service_config.hang_detection, admin=s.role=="admin",
+                                owners={t.id:t.ip for t in service_targets or ()}))
                         if getattr(active_view, "observation_scope", None) is not None:
                             if service_config is not None and s.role in ("operator", "admin"):
                                 result.update(hang_web.overview(active_view, service_config.root,

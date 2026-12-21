@@ -2,8 +2,9 @@
 from threading import RLock
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from awqm.hang_web import noc_hang_projection
+from awqm.hang_web import noc_current,noc_hang_projection
 
 
 class NOCHangProjection(unittest.TestCase):
@@ -12,7 +13,7 @@ class NOCHangProjection(unittest.TestCase):
         self.rows = [dict(id=key,controller="WLC-1",ap_name="공통 이름",freshness="observed",observed_at=995)
                      for key in self.phys]
         self.view = SimpleNamespace(lock=RLock(), clock=lambda:1000,
-            meta={"available":True,"published_at":998},rows=self.rows,ap_index=self.phys,
+            meta={"available":True,"published_at":998},rows=self.rows,ap_index=self.phys,store=object(),
             token=lambda key:"opaque-a" if key=="noc-ap-owner\0private-ap-a\0WLC-1" else "opaque-other")
         self.owners = {"WLC-1":"192.0.2.1"}
         self.eligible = {"ap_key":"private-ap-a","owner_wlc_ip":"192.0.2.1","last_valid_utc":992,
@@ -52,3 +53,27 @@ class NOCHangProjection(unittest.TestCase):
         self.assertFalse(self.project(self.eligible))
         self.view.meta.update(paused=False,published_at=979)
         self.assertFalse(self.project(self.eligible))
+
+
+    def test_scoped_outside_collision_is_not_a_positive_current_badge(self):
+        self.view.outside_owner_conflicts = {"private-ap-a"}
+        self.assertFalse(self.project(self.eligible))
+
+    def test_read_needs_opt_in_and_exact_proven_intervals(self):
+        with patch("awqm.service_config.load_hang_policy",return_value=SimpleNamespace(enabled=True)), \
+                patch("awqm.hang_web.HangStore") as store, patch("awqm.observation_scope._history_windows") as paths:
+            def read(filters):
+                return noc_current(self.view,None,filters,owners=self.owners,admin=False)
+            self.assertEqual(read({}),{})
+            self.assertEqual(read({"noc_current":"1","q":"another AP"})["hang_noc"]["state"],"unavailable")
+            self.view.observation_scope = SimpleNamespace(slots={"WLC-1"})
+            paths.return_value = (), "membership_unconfirmed"
+            self.assertEqual(read({"noc_current":"1"})["hang_noc"]["state"],"unavailable")
+            store.assert_not_called()
+            paths.return_value = (("WLC-1",991.5,1100.1),),"confirmed_intervals"
+            query = store.return_value.noc_current_rows
+            query.return_value = [self.eligible]
+            self.assertEqual(read({"noc_current":"1"})["hang_noc"]["rows"][0]["noc_match"],"opaque-a")
+            query.assert_called_once_with(now=1000,owner_windows=[("192.0.2.1",992,1001)])
+            query.return_value = None
+            self.assertEqual(read({"noc_current":"1"})["hang_noc"],{"state":"unavailable","rows":[]})

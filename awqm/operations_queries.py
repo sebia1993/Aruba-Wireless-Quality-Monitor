@@ -263,9 +263,11 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             return 404, {"error": "periods_unavailable"}
         return 200, command_periods()
     if route == "/api/operations/overview":
-        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page", "candidate_mode", "maintenance", "operator_notify", "rf_summary"))
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page", "candidate_mode", "maintenance", "operator_notify", "rf_summary", "noc_current"))
         if query.get("operator_notify", "1") != "1":
             raise ValueError("invalid operator notification setting")
+        if query.get("noc_current", "1") != "1":
+            raise ValueError("invalid NOC current mode")
         if query.get("rf_summary", "omit") != "omit":
             raise ValueError("invalid RF summary mode")
         return 200, overview(view, query)

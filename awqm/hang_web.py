@@ -1,4 +1,5 @@
 """AP incident queries and operator writes shared by the two authenticated hosts."""
+import math
 import sqlite3
 import time
 from urllib.parse import parse_qsl, urlencode
@@ -82,9 +83,10 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
                 or type(stamp) not in (int,float) or not 0 <= now-stamp <= 20):
             return []
         known = {}
+        conflicts = getattr(view, "outside_owner_conflicts", ())
         for row in eligible_rows:
             ap = row.get("ap_key")
-            if (type(ap) is not str or not ap or ap.startswith("service-group:")
+            if (type(ap) is not str or not ap or ap in conflicts or ap.startswith("service-group:")
                     or row.get("stage") not in ("SUSPECTED","SUSTAINED")):
                 continue
             known.setdefault(ap,[]).append(row)
@@ -114,6 +116,53 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
             output.append({"noc_match":token,"state":"hang_suspected","controller":slot,
                            "name":name,"observed_at":at})
         return output
+
+
+def noc_current(view, root, filters, *, owners, admin, base=None):
+    """Optional read for the detailed NOC on an already authorized host."""
+    from .observation_scope import _history_windows
+    from .service_config import load_hang_policy
+
+    unknown = {"hang_noc": {"state":"unavailable","rows":[]}}
+    if filters.get("noc_current") != "1":
+        return {}
+    # Do not reuse a differently filtered aggregate for an AP-level display.
+    if any(filters.get(key) for key in ("q","band","freshness","risk_status","cluster_group","maintenance")):
+        return unknown
+    try:
+        if not load_hang_policy(root, base).enabled or getattr(view, "hang_storage_problem", lambda:False)():
+            return unknown
+        with view.lock:
+            now = int(view.clock())
+            scope = getattr(view, "observation_scope", None)
+            slots = set(scope.slots if scope is not None else owners)
+            if filters.get("controller"):
+                slots &= {filters["controller"]}
+            selected = {slot:owners[slot] for slot in slots if owners.get(slot)}
+            if not 0 < len(slots) <= 128 or set(selected) != slots or len(set(selected.values())) != len(slots):
+                return unknown
+            if scope is None:
+                raw = [(slot,max(0,now-660),now+1) for slot in sorted(slots)]
+            else:
+                raw,basis = _history_windows(view,scope)
+                if basis != "confirmed_intervals":
+                    return unknown
+            windows = []
+            for slot,start,end in raw:
+                if (slot in slots and type(start) in (float,int) and type(end) in (float,int)
+                        and math.isfinite(start) and math.isfinite(end) and start <= now < end):
+                    windows.append((selected[slot],max(math.ceil(start),now-660,0),min(math.ceil(end),now+1)))
+            if len(windows)!=len(slots) or {owner for owner,_,_ in windows} != set(selected.values()):
+                return unknown
+            eligible = HangStore(view.store,readonly=True).noc_current_rows(now=now,owner_windows=windows)
+            if eligible is None:
+                return unknown
+            rows = noc_hang_projection(view,eligible,owner_addresses=selected,admin=admin)
+        # Absence is not complete monitoring. Legacy aggregate coverage still
+        # independently determines all-clear, not this list of proven APs.
+        return {"hang_noc":{"state":"ready","rows":rows}}
+    except (OSError,sqlite3.Error,ValueError,OverflowError,TypeError):
+        return unknown
 
 
 def read_physical_incidents(path, view, manager, *, allowed_owners=None):
