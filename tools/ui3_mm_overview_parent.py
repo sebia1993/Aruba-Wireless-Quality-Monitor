@@ -9,7 +9,11 @@ from time import time
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from awqm.aos8 import merge_association_tables
 from awqm.cli_response import CliReply, ReceiveEvidence
+from awqm.diagnostic_view import DiagnosticView
+from awqm.model import Radio
+from awqm.storage import Store
 from awqm.mm_collection import Grant, SWITCHES, parse_status
 from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_incident_rf_filters import sample_view
@@ -38,14 +42,109 @@ def roster(mm, peer, expected, included, *, standby):
                 states={r["member"]:r["state"] for r in rows if r["member"] in membership["members"]})
 
 
-def publish_clusters(view, groups):
+def publish_clusters(view, groups, *, extra=None, current=()):
     at=int(view.clock())
     view.publish({"cluster":{
         "nodes":[{"controller":d.id,"state":"connected_observed","role":"leader" if i==0 else "member",
                   "observed_at":at} for rows in groups for i,d in enumerate(rows)],
         "links":[{"from":a.id,"to":b.id,"state":"CONNECTED","observed_at":at}
                  for rows in groups for a,b in permutations(rows,2)],
-    }},current=[])
+    },**(extra or {})},current=current)
+
+
+def demo_telemetry(root, groups):
+    """Synthetic work-order-scale publication through Store and the normal read model."""
+    store = Store(root, mode="diagnostic")
+    at = int(time())
+    view = DiagnosticView(store, lambda: at, key=b"mm-layout-telemetry-test")
+    wlcs = tuple(d for cluster in groups for d in cluster)
+    aps_per_wlc = (162, 162, 156, 160, 152, 152, 152, 152)
+    clients_per_wlc = (1162, 1162, 1122, 1162, 560, 560, 557, 557)
+    rows, stations, radio, ap_no, client_no = [], {}, {}, 0, 0
+    for device, ap_count, clients in zip(wlcs, aps_per_wlc, clients_per_wlc, strict=True):
+        stations[device.id] = []
+        for _ in range(ap_count):
+            ap_no += 1
+            suffix = f"{ap_no//256:02x}:{ap_no%256:02x}"
+            ap = "fixture:02:00:00:02:" + suffix
+            for radio_no, (band, channel) in enumerate((("2.4GHz", 6), ("5GHz", 44))):
+                rows.append(Radio(ap+":"+str(radio_no), ap, f"SYNTHETIC-AP-{ap_no}", device.id, band,
+                                  channel, at, 98 if ap_no in {1,325,641} else 20, 2, -95, 1, source="aos8-cli-unvalidated"))
+        for _ in range(clients):
+            client_no += 1
+            mac = f"02:20:00:00:{client_no//256:02x}:{client_no%256:02x}"
+            stations[device.id].append(dict(active=True, client_mac=mac, ap_name=rows[-1].ap_name,
+                                            bssid="02:30:00:00:"+suffix, ssid="synthetic"))
+        result = dict(status="success", last_success_at=at, last_success_generation=1,
+                      generation=1, sample_interval=60, scheduled_interval=60)
+        pipeline = dict(mode="standard", generation=1, connected=True, commands={
+            key: result for key in ("show ap radio-summary", "show ap active", "show ap database")})
+        radio[device.id] = dict(pipeline=pipeline, strict_fresh=True,
+                                identified_count=ap_count*2, last_db_commit_at=at)
+
+    def aggregate(targets):
+        active, conflicts = merge_association_tables(stations[dev.id] for dev in targets)
+        assert not conflicts
+        return len(active)
+
+    assert (aggregate(wlcs), *(aggregate(g) for g in groups)) == (6842, 4608, 2234)
+    stations[wlcs[0].id].append(stations[wlcs[1].id][0])
+    assert sum(len(v) for v in stations.values()) == 6843 and aggregate(wlcs) == 6842
+    cohorts = []
+    for group in groups:
+        members = tuple(sorted(d.id for d in group))
+        cohorts.append(dict(members=members, observed_members=members, active=aggregate(group),
+                            conflicts=0, observed_at=at, newest_at=at))
+    client_count = dict(
+        expected_controllers=8, cohort_controllers=tuple(sorted(d.id for d in wlcs)),
+        cohort_active_clients=aggregate(wlcs), cohort_observed_at=at, cohort_newest_observed_at=at,
+        cluster_cohorts=tuple(cohorts), controllers={
+            d.id: dict(active_clients=aggregate((d,)), snapshot=dict(connected=True,
+                status="success", generation=1, last_success_generation=1, last_success_at=at))
+            for d in wlcs})
+    assert store.save_cycle(rows)==2496
+    publish_clusters(view, groups, extra=dict(coherent_controllers=8, expected_controllers=8,
+        mapped_radios=len(rows), client_count=client_count, radio_observation={"controllers":radio}),
+        current=[(r.radio_id, r.observed_at) for r in rows])
+    return view
+
+
+def verify_demo_telemetry(root, browser):
+    with server(root/"telemetry-host", monitor_factory=OverviewMonitor) as (url, token, devices):
+        p = devices.profiles
+        p.configure_shared("fixture", "fixture-only", False, [f"192.0.2.{n}" for n in range(1,11)])
+        a,b,*w = p.list()
+        groups = (w[:4], w[4:])
+        for mm,peer in ((a,b),(b,a)):
+            p.set_device_role(mm,"mm")
+            assert p.record_management_roster(mm,roster(mm,peer,w,w,standby=mm==b),Event())
+        view = demo_telemetry(root/"real-telemetry", groups)
+        with patch.object(devices.operations.diagnostics, "view", return_value=view):
+            page = browser.new_page(viewport={"width":1366,"height":768})
+            def overview(res):
+                return (res.status==200 and res.url.endswith("/api/desktop/analysis")
+                        and res.request.post_data_json.get("source","").startswith("/api/operations/overview?"))
+            with page.expect_response(overview) as observed:
+                page.goto(url+"#settings="+token)
+            data = observed.value.json()
+            kpis = data["kpis"]
+            assert tuple(kpis[k] for k in ("wlcs", "aps", "radios", "clients")) == (8, 1248, 2496, 6842), kpis
+            expect(page.locator(".wlc-management-area .controller-card")).to_have_count(10)
+            for key,value in zip(("wlc","ap","radios","client"),("8","1,248","2,496","6,842"),strict=True):
+                expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
+            expect(page.locator('[data-focus-key="kpi-incidents"] strong')).to_have_text("3대")
+            expect(page.get_by_text("데모 상황", exact=True)).to_have_count(0)
+            selected = w[2].id
+            with page.expect_response(lambda res: overview(res) and
+                    f"controller={selected}" in res.request.post_data_json["source"]) as observed:
+                page.locator("#global-wlc").select_option(selected)
+            single = observed.value.json()
+            assert (single["kpis"]["aps"], single["kpis"]["radios"],
+                    single["operator_integrated_summary"]["clients"]) == (156,312,1122), single["kpis"]
+            for key,value in (("ap","156"),("radios","312"),("client","1,122"),("incidents","1대")):
+                expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
+            assert not devices.monitor.requests
+            page.close()
 
 
 def verify_transitions(page, area, lc, devices, mms, wlcs):
@@ -316,7 +415,8 @@ def run(output):
                 assert not devices.monitor.requests and not errors, errors
                 page.close()
                 verify_split(root,browser)
-    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, and NOC round trip.")
+                verify_demo_telemetry(root,browser)
+    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, NOC round trip, and exact demo population and deduplicated clients.")
 
 
 if __name__=="__main__":
