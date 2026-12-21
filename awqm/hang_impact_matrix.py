@@ -23,13 +23,17 @@ def summarize_impact(cells, *, context, shared_service=False):
     if not context or type(context) is not str:
         raise ValueError("current evidence context required")
     rows = {}
+    radio_bands = {}
     for row in cells:
-        if type(row) is not ImpactCell or not row.radio or not row.ssid:
+        if (type(row) is not ImpactCell or type(row.radio) is not str or not 0 < len(row.radio) <= 256
+                or type(row.ssid) is not str or not 0 < len(row.ssid) <= 256):
             continue
         key = row.radio, row.ssid
         state = row.state if row.context == context and row.band in ("2.4GHz","5GHz","6GHz") else "unmeasured"
         if state not in ("suspected","normal"):
             state = "unmeasured"
+        else:
+            radio_bands.setdefault(row.radio,set()).add(row.band)
         clients = row.clients if state == "suspected" and type(row.clients) is frozenset and all(
             type(token) is str and token for token in row.clients) else None
         item = (row.radio,row.band,row.ssid,state,clients)
@@ -39,16 +43,21 @@ def summarize_impact(cells, *, context, shared_service=False):
                 item = (row.radio,"",row.ssid,"unmeasured",None)
         rows[key] = item
 
-    bad = [r for r in rows.values() if r[3]=="suspected"]
-    controls = [r for r in rows.values() if r[3]=="normal"]
+    conflicted = {radio for radio,bands in radio_bands.items() if len(bands) != 1}
+    bad = [r for r in rows.values() if r[3]=="suspected" and r[0] not in conflicted]
+    controls = [r for r in rows.values() if r[3]=="normal" and r[0] not in conflicted]
     unknown = len(rows)-len(bad)-len(controls)
     pattern = "insufficient"
     if shared_service:
         pattern = "shared_service"
     elif len(bad)>=2:
         radios, bands, ssids = ({r[index] for r in bad} for index in range(3))
+        healthy_by_radio = {}
+        for control in controls:
+            if control[0] not in radios:
+                healthy_by_radio.setdefault(control[0],set()).add(control[2])
         if (len(radios)==1 and len(bands)==1 and len(ssids)>=2
-                and any(c[0] not in radios and c[2] in ssids for c in controls)):
+                and any(ssids <= healthy for healthy in healthy_by_radio.values())):
             pattern = "radio_multiple_ssids"
         elif (len(ssids)==1 and len(bands)>=2
               and {(r[0],r[1]) for r in bad} <= {(c[0],c[1]) for c in controls if c[2] not in ssids}):
