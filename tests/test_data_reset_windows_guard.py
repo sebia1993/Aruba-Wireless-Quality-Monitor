@@ -63,6 +63,52 @@ class WindowsGuard(unittest.TestCase):
         finally:
             self.events.append("scm closed")
 
+    def test_native_marker_uses_exact_owned_plan_and_roundtrips_without_data_changes(self):
+        from types import SimpleNamespace
+        from awqm import windows_security as native
+        from awqm.data_reset_fence import RecoveryRequired
+        from awqm.data_reset_journal import _decode
+        journal=[]
+        resource=self.desktop/"data"/"association.db"
+        resource.parent.mkdir()
+        resource.write_bytes(b"synthetic original")
+        plan=preview(self.desktop,"desktop",Mode.HISTORY)
+
+        @contextmanager
+        def root(path):
+            self.assertEqual(path,self.desktop)
+            self.assertEqual(self.events[-1],"control acquired")
+            yield path,SimpleNamespace(identity=(19,23))
+
+        def write(path,identity,owner,data,*,authorized):
+            self.assertEqual((path,identity,owner),(self.desktop,(19,23),"fixture-owner"))
+            self.assertIs(authorized(),True)
+            journal.append(data)
+            (path/RESET_MARKER).write_bytes(data)
+
+        with patch.object(native,"_hold_approved_reset_root",side_effect=root), \
+             patch.object(native,"current_sid",return_value="fixture-owner"), \
+             patch.object(native,"_write_held_desktop_reset_marker",side_effect=write) as writer, \
+             patch.object(native,"read_held_windows_reset_marker",side_effect=lambda *a:journal[-1]):
+            intent=gate.prepare_windows_desktop_reset_intent(plan,backup=True,authorized=lambda:self.permitted)
+            with self.assertRaises(RecoveryRequired):
+                gate.prepare_windows_desktop_reset_intent(plan,backup=True,authorized=lambda:self.permitted)
+            writer.assert_called_once()
+        self.assertEqual(intent.root_identity,(19,23))
+        self.assertEqual(intent.plan_signature,plan.signature)
+        self.assertTrue(intent.backup)
+        self.assertEqual(resource.read_bytes(),b"synthetic original")
+        self.assertIn(b'"format":2',journal[0])
+        self.assertNotIn(b"association.db",journal[0])
+        with self.assertRaises(RecoveryRequired):
+            _decode(journal[0],"desktop",SimpleNamespace(st_dev=19,st_ino=23))
+
+    def test_native_marker_for_other_scope_never_takes_ownership(self):
+        plan=preview(self.service,"service",Mode.FULL)
+        with self.assertRaises(StalePlan):
+            gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
+        self.assertEqual(self.events,[])
+
     def test_desktop_refuses_unknown_or_active_service_before_control(self):
         plan = preview(self.desktop, "desktop", Mode.HISTORY)
         for state in ("unknown", "running", "start_pending"):

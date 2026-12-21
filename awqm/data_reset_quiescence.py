@@ -1,5 +1,6 @@
 """Rehearse reset preparation under the application's established owner gates."""
 from contextlib import contextmanager, nullcontext
+from secrets import token_hex
 import os
 from pathlib import Path
 
@@ -120,3 +121,41 @@ def windows_reset_guard(confirmed, *, authorized):
                     raise StalePlan("reset target changed")
             revalidate()
             yield revalidate
+
+
+def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
+    """Arm an isolated current-user NTFS rehearsal without applying a reset.
+
+    Both existing owner gates are held until creation and exact readback.
+    No product route may use this until native recovery qualification.
+    """
+    from .data_reset_journal import PendingReset, _decode_bound
+    from .windows_security import (_hold_approved_reset_root, _write_held_desktop_reset_marker,
+                                   current_sid, read_held_windows_reset_marker)
+
+    if not isinstance(confirmed,ResetPlan) or confirmed.scope!="desktop" or type(backup) is not bool:
+        raise StalePlan("reset confirmation no longer applies")
+    with windows_reset_guard(confirmed,authorized=authorized) as revalidate:
+        root=confirmed.root
+        try:
+            owner=current_sid()
+            with _hold_approved_reset_root(root) as (_,held):
+                root_identity=held.identity
+            intent=PendingReset(token_hex(16),"desktop",confirmed.mode,root_identity,
+                confirmed.signature,len(confirmed.purge_files)+len(confirmed.mixed_databases),backup,native=True)
+            def still_admitted():
+                revalidate()
+                return True
+            _write_held_desktop_reset_marker(root,root_identity,owner,intent.bytes(),authorized=still_admitted)
+            raw=read_held_windows_reset_marker(root,root_identity,owner)
+            if _decode_bound(raw,"desktop",root_identity,native=True)!=intent:
+                raise RecoveryRequired()
+            return intent
+        except (OSError,ValueError) as exc:
+            if isinstance(exc,StalePlan):
+                raise
+            raise RecoveryRequired() from None
+        except Exception as exc:
+            if type(getattr(exc,"winerror",None)) is not int:
+                raise
+            raise RecoveryRequired() from None
