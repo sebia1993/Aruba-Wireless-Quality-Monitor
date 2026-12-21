@@ -455,3 +455,123 @@ def prepare_history_copies(plan, intent):
         return verify_stage_seal(plan, intent)
     except (ScopeUnsafe, OSError, sqlite3.Error):
         raise RecoveryRequired() from None
+
+
+@dataclass(frozen=True, repr=False)
+class TransferProof:
+    """Volatile before-state evidence; inspecting it does not grant a rename."""
+    intent: PendingReset
+    stage_identity: tuple
+    holding_identity: tuple
+    records: tuple
+
+
+def _transfer_dir(stack, root_fd, name, expected=None):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=root_fd)
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    if (info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or info.st_dev != os.fstat(root_fd).st_dev
+            or (expected is not None and _identity(info) != expected)):
+        raise RecoveryRequired()
+    return fd, _identity(info)
+
+
+def _transfer_origin(stack, root_fd, relative):
+    parts = relative.split("/")
+    directory = root_fd
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    for name in parts[:-1]:
+        directory = os.open(name, flags, dir_fd=directory)
+        stack.callback(os.close, directory)
+        info = os.fstat(directory)
+        if (info.st_uid != os.geteuid() or info.st_mode & 0o022
+                or info.st_dev != os.fstat(root_fd).st_dev):
+            raise RecoveryRequired()
+    return directory, parts[-1], _identity(os.fstat(directory))
+
+
+def _transfer_file(folder, name, expected=None):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid()
+                or before.st_dev != os.fstat(folder).st_dev or before.st_nlink != 1
+                or before.st_mode & 0o022
+                or (expected is not None and _version(before) != expected)):
+            raise RecoveryRequired()
+        digest = file_digest(stream, "sha256").hexdigest()
+        for after in (os.fstat(stream.fileno()), os.stat(name, dir_fd=folder, follow_symlinks=False)):
+            if (_version(after) != _version(before) or after.st_ctime_ns != before.st_ctime_ns
+                    or after.st_uid != before.st_uid or after.st_nlink != 1):
+                raise RecoveryRequired()
+    return _version(before), digest
+
+
+def capture_transfer_proof(plan, intent):
+    """Observe originals and sealed replacements while still untouched."""
+    sealed = verify_stage_seal(plan, intent)
+    expected = dict(plan.identities)
+    try:
+        with ExitStack() as stack:
+            root_fd, _, _ = _open_seal_root(stack, plan, intent)
+            holding, holding_id = _transfer_dir(stack, root_fd, ".awqm-reset-originals-" + intent.id)
+            if os.listdir(holding):
+                raise RecoveryRequired()
+            result = []
+            for relative, version, digest in sealed.records:
+                folder, name, folder_id = _transfer_origin(stack, root_fd, relative)
+                original = _transfer_file(folder, name, expected[relative])
+                if original is None:
+                    raise RecoveryRequired()
+                result.append((relative, folder_id, original, (version,digest)))
+            verify_stage_seal(plan, intent)
+            return TransferProof(intent, sealed.stage_identity, holding_id, tuple(result))
+    except (OSError, ScopeUnsafe):
+        raise RecoveryRequired() from None
+
+
+def inspect_transfer(plan, intent, proof):
+    """Classify observable interrupted states without changing paths or the fence."""
+    if (os.name != "posix" or not isinstance(proof, TransferProof)
+            or not isinstance(plan, ResetPlan) or not isinstance(intent, PendingReset)
+            or proof.intent != intent or plan.signature != intent.plan_signature
+            or tuple(row[0] for row in proof.records) != tuple(sorted(plan.mixed_databases))
+            or not set(plan.mixed_databases) <= _MIXED_DATABASES):
+        raise RecoveryRequired()
+    try:
+        with ExitStack() as stack:
+            root_fd, _, _ = _open_seal_root(stack, plan, intent)
+            stage, _ = _transfer_dir(stack, root_fd, ".awqm-reset-stage-" + intent.id, proof.stage_identity)
+            holding, _ = _transfer_dir(stack, root_fd, ".awqm-reset-originals-" + intent.id,
+                                      proof.holding_identity)
+            result, staged, held = [], set(), set()
+            for i, (relative, directory_id, orig, replace) in enumerate(proof.records, 1):
+                folder, name, folder_id = _transfer_origin(stack, root_fd, relative)
+                if folder_id != directory_id:
+                    raise RecoveryRequired()
+                dest, keep = f"{i:04d}.sqlite", f"{i:04d}.original"
+                found = (_transfer_file(folder, name), _transfer_file(holding, keep),
+                         _transfer_file(stage, dest))
+                if found == (orig, None, replace):
+                    result.append("untouched")
+                    staged.add(dest)
+                elif found == (None, orig, replace):
+                    result.append("original_held")
+                    staged.add(dest)
+                    held.add(keep)
+                elif found == (replace, orig, None):
+                    result.append("replacement_present")
+                    held.add(keep)
+                else:
+                    raise RecoveryRequired()
+            if set(os.listdir(stage)) != staged or set(os.listdir(holding)) != held:
+                raise RecoveryRequired()
+            if read_pending(plan.root, plan.scope) != intent:
+                raise RecoveryRequired()
+            return tuple(result)
+    except (OSError, ScopeUnsafe):
+        raise RecoveryRequired() from None
