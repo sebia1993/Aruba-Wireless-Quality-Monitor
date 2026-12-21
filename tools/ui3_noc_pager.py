@@ -14,6 +14,61 @@ from awqm.storage import Store
 from tools.desktop_http_fixture import server
 
 
+def committed_connection(view, at):
+    """One real ledger down, an identically named unknown with different identity, no route stubs."""
+    led = view.store.stability
+    led.configure({"enabled":True,"scopes":[{"site":"test","scope":"east","controllers":["WLC-1"],
+                                          "skew":30,"uptime_verified":False}]},
+                  version=0,actor="fixture",reason="synthetic",now=at-120)
+    with led.write() as tx:
+        tx.put("peers","east",dict(at=at,state="success",scope="east"))
+        for suffix, state in (("00","DOWN"),("ee","UNKNOWN")):
+            uid="test:02:00:00:00:00:"+suffix
+            tx.put("watermarks",uid,dict(uid=uid,site="test",scope="east",controller="WLC-1",
+                name="TEST-AP-00",at=at,state=state,severity="warning" if state=="DOWN" else "normal",
+                risk="R0",metrics={},started_at=at-90,last_valid=at,deadline=at+660,
+                first_down=at-6 if state=="DOWN" else None))
+            if state=="DOWN":
+                tx.add("events","fixture-down",dict(at=at-6,uid=uid,kind="STATE_DOWN",
+                         controller="WLC-1",previous_at=at-66))
+
+
+def verify_committed_connection(browser,url,key,when):
+    from urllib.parse import parse_qs,urlsplit
+
+    page=browser.new_page(viewport={"width":1366,"height":768})
+    page.clock.install(time=datetime.fromtimestamp(when))
+    try:
+        with page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis")
+             and urlsplit(r.request.post_data_json["source"]).path=="/api/operations/overview") as loaded:
+            page.goto(url+"#settings="+key)
+        overview = loaded.value.json()
+        assert "test:02:00:00:00:00:" not in repr(overview), "internal AP identity escaped"
+        connections = overview["ap_availability"]["connection"]
+        rf = overview["operator_noc"]["items"]
+        down, unknown = connections["rows"]
+        assert down["state"] == "disconnected" and unknown["state"] == "unavailable"
+        assert len(rf) == 1 and rf[0]["noc_match"] == down["noc_match"] and "noc_match" not in unknown
+        page.locator("#noc-mode").click()
+        cards=page.locator(".operator-noc .operator-noc-card")
+        expect(cards).to_have_count(2)
+        expect(cards.first).to_contain_text("AP 끊김")
+        expect(cards.first).to_contain_text("위험 참고")
+        expect(cards.nth(1)).to_contain_text("연결 확인 불가")
+        with page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis")
+            and urlsplit(r.request.post_data_json["source"]).path=="/api/ap-availability") as received:
+            cards.first.get_by_text("최근 24시간 연결 이력",exact=True).press("Enter")
+        response=received.value
+        request=response.request.post_data_json
+        assert response.status==200 and set(request)=={"source"}
+        assert parse_qs(urlsplit(request["source"]).query)=={
+            "view":["detail"],"ref":[down["ref"]],"expected_controller":["WLC-1"],"window":["24h"]}
+        assert [e["kind"] for e in response.json()["timeline"]] == ["STATE_DOWN"]
+        expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+    finally:
+        page.close()
+
+
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root=Path(tmp)
@@ -151,8 +206,11 @@ def main():
                 expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
                 assert history_route == [({"source"},{"view":["detail"],"ref":["1"*32],
                                                   "expected_controller":["WLC-1"],"window":["24h"]})], history_route
+                at=epoch+step
+                committed_connection(view,at)
+                verify_committed_connection(browser,url,key,at+1)
             assert not devices.monitor.requests
-    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink verified")
+    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual committed Desktop history verified (zero collector requests)")
 
 
 if __name__=="__main__":
