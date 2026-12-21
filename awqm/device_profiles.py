@@ -662,6 +662,18 @@ class Profiles:
             registered = dict(db.execute("SELECT id,host FROM profiles"))
             return management_areas.read_windows(db, area, slots, registered, now)
 
+    def invalidate_management_roster(self, profile, capture, stopped):
+        """Downgrade the exact failed observation without changing durable history."""
+        with self._lock:
+            cache = getattr(self, "_management_rosters", {})
+            saved = cache.get(profile.id)
+            if (not saved or saved[0] != profile.host or saved[2] is not stopped
+                    or saved[1]["observed_at"] != capture["observed_at"]
+                    or saved[1].get("continuity") is not capture.get("continuity")):
+                return False
+            del cache[profile.id]
+            return True
+
     def record_management_roster(self, profile, capture, stopped, *, now=None):
         """Record authenticated MM evidence from the approved collector only."""
         now = time.time() if now is None else now

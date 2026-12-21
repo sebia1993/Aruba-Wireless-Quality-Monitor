@@ -187,6 +187,7 @@ def verify_demo_telemetry(root, browser, output):
                 stamp = int(view.clock())
                 devices.monitor.states[mm.id] = dict(
                     running=True, status="조회 완료", connection="SSH 인증 성공",
+                    mm_live_area_at=cap["observed_at"],
                     hostname=f"MM-0{idx+1}", hostname_status="confirmed", cpu=(18,12)[idx],
                     memory={"status":"parsed", "data":{"percent":(42,38)[idx]}, "observed_at":stamp},
                     sources=[{"command":"show cpuload", "status":"parsed", "last_success_at":stamp}],
@@ -215,7 +216,9 @@ def verify_demo_telemetry(root, browser, output):
                 page.set_viewport_size({"width":1920,"height":1080})
                 page.screenshot(path=str(output/"demo-matching-telemetry-1920.png"),full_page=True)
                 page.set_viewport_size({"width":1366,"height":768})
-            assert p.record_management_roster(b,roster(b,a,w,w[:-1],standby=True),Event())
+            conflicting = roster(b,a,w,w[:-1],standby=True)
+            assert p.record_management_roster(b,conflicting,Event())
+            devices.monitor.states[b.id]["mm_live_area_at"] = conflicting["observed_at"]
             with page.expect_response(overview) as observed:
                 page.reload()
             conflicted = observed.value.json()
@@ -224,7 +227,18 @@ def verify_demo_telemetry(root, browser, output):
             assert conflicted["load"] == data["load"] and conflicted["kpis"] == kpis
             if output:
                 area.screenshot(path=str(output/"management-area-conflict-1366.png"))
-            assert p.record_management_roster(b,roster(b,a,w,w,standby=True),Event())
+            # Even before the cache invalidation is applied, a changed monitor
+            # witness must downgrade both connected MMs without shrinking either LC.
+            for mm in (a,b):
+                devices.monitor.states[mm.id]["mm_live_area_at"] = None
+            with page.expect_response(overview):
+                page.reload()
+            expect(area.locator(".wlc-management-state")).to_contain_text("마지막 확인")
+            expect(area.locator(".controller-card")).to_have_count(10)
+            for mm,other in ((a,b),(b,a)):
+                recovered = roster(mm,other,w,w,standby=mm==b)
+                assert p.record_management_roster(mm,recovered,Event())
+                devices.monitor.states[mm.id]["mm_live_area_at"] = recovered["observed_at"]
             with page.expect_response(overview):
                 page.reload()
             expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")

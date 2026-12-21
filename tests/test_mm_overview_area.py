@@ -80,6 +80,11 @@ class OverviewArea(unittest.TestCase):
         proof=out["manager_proofs"][0]
         self.assertEqual(proof["wlc_states"],{selected:"up"})
         self.assertEqual(proof["role"],"conductor")
+        [superseded]=project_overview_groups(
+            group,[{**allowed[0],"mm_live_area_at":None},allowed[1]],now=103)
+        self.assertEqual(superseded["state"],"last_confirmed")
+        self.assertEqual(superseded["manager_proofs"][0]["wlc_states"],{})
+        self.assertNotIn("role",superseded["manager_proofs"][0])
         [late]=project_overview_groups(group,allowed,now=120)
         self.assertNotIn("role",late["manager_proofs"][0])
         [narrow]=project_overview_groups(group,allowed[1:],now=103)

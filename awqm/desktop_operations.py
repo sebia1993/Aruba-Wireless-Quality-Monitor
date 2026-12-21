@@ -435,6 +435,8 @@ class DesktopOperations:
                 "id": slot,
                 "device_role": device_role,
                 "mm_details": item.get("mm_details", {}) if device_role == "mm" else {},
+                **({"mm_live_area_at":item["mm_live_area_at"]}
+                   if device_role == "mm" and "mm_live_area_at" in item else {}),
                 "collection_role": "unknown" if device_role == "unknown" else item.get("collection_role"),
                 "status": item.get("status"),
                 "connection": item.get("connection"),

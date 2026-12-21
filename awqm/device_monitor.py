@@ -593,6 +593,7 @@ class DeviceMonitor:
         role_gate=None,
         mm_root=None,
         mm_roster_sink=None,
+        mm_roster_invalidate=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
@@ -614,6 +615,7 @@ class DeviceMonitor:
         self.registration_gate = None
         self._mm_root = mm_root
         self._mm_roster_sink = mm_roster_sink
+        self._mm_roster_invalidate = mm_roster_invalidate
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
         self._continuous_requests = set()
@@ -996,8 +998,10 @@ class DeviceMonitor:
                    if cpu_peak is not None else {}),
                 "cpu_reply_ms": cpu_reply_ms,
                 "cpu_reply_at": cpu_reply_at,
-                **({"mm_details": state.get("mm_details", {})} if include_mm
-                   and state.get("collection_role") == "mm" and state.get("running") else {}),
+                **({"mm_details": state.get("mm_details", {}),
+                    "mm_live_area_at": state.get("mm_live_area_at") if not state.get("stale") else None}
+                   if include_mm and state.get("collection_role") == "mm" and state.get("running")
+                   else {"mm_live_area_at": None} if include_mm else {}),
                 "sources": sources,
             })
         return tuple(items)
@@ -2335,20 +2339,22 @@ class DeviceMonitor:
     def _mm_after_base(self, profile, session, stopped, history, sources, cpu, deadline, *, routine):
         """Never hold or queue for a regular slot. Publish base readings before extra I/O."""
         mm = history.mm
+        previous_roster = mm.area_roster
         config = mm.configure(self._mm_root, session, time.time(),
                               cadence=self._interval * self._collection_factor())
 
         def publish(current=None):
             projected = [*sources, *(dict(src) for src in mm.records.values())]
             role = "unknown" if config == "unverified" or getattr(session, "_passive_only", False) is True else "mm"
+            witness = mm.area_roster if config == "enabled" and role == "mm" else None
             self._publish(profile.id, stopped, current_command=current, sources=projected,
                           mm_config=config, mm_details=dict(mm.details), collection_role=role,
+                          mm_live_area_at=witness["observed_at"] if witness else None,
                           observation=_mm_observation(projected, cpu, role, time.time()))
 
         now = time.monotonic()
         due = mm.due(now)
         lost = False
-        previous_roster = mm.area_roster
         if due is not None:
             reason = None
             if cpu is None or not 0 <= cpu < 70:
@@ -2379,6 +2385,12 @@ class DeviceMonitor:
         config = mm.configure(self._mm_root, session, time.time()) if due and not lost else config
         publish()
         roster = mm.area_roster
+        if (previous_roster and (config != "enabled" or roster is None)
+                and self._mm_roster_invalidate is not None):
+            try:
+                self._mm_roster_invalidate(profile, previous_roster, stopped)
+            except (OSError, RuntimeError, SqliteError, ValueError) as exc:
+                record_suppressed_exception("device_monitor.management_area_invalidate", exc)
         if (config == "enabled" and roster is not None and roster is not previous_roster
                 and self._mm_roster_sink is not None and not stopped.is_set()):
             try:

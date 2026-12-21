@@ -189,10 +189,18 @@ def project_overview_groups(groups, controllers, *, now=None):
             if proof["id"] not in visible_managers:
                 continue
             row=managers[proof["id"]]
-            exposed={"id":proof["id"],"confirmed_at":proof["confirmed_at"],"current":proof["current"],
-                     "observed_at":proof.get("observed_at"),"wlc_states":{
+            observed = proof.get("observed_at")
+            # A live collector publishes its witness in the same status batch.
+            # It must match the exact receipt, including during a failed write
+            # or the small race before the resident Profiles cache is cleared.
+            if "mm_live_area_at" in row and (row["mm_live_area_at"] != observed
+                    or row.get("ssh_connection",{}).get("status") != "connected"):
+                observed = None
+            exposed={"id":proof["id"],"confirmed_at":proof["confirmed_at"],
+                     "current":proof["current"] and observed is not None,
+                     "observed_at":observed,"wlc_states":{
                          slot:state for slot,state in proof.get("wlc_states",{}).items()
-                         if slot in visible_wlcs}}
+                         if observed is not None and slot in visible_wlcs}}
             switches=(row.get("mm_details") or {}).get("show switches",{})
             own=switches.get("self_status") or {}
             at,until=exposed["observed_at"],own.get("valid_until")

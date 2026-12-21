@@ -150,6 +150,50 @@ class OptionalMM(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIsNone(self.history.mm.area_roster)
 
+    def test_live_roster_is_invalidated_when_next_reply_fails_or_approval_is_removed(self):
+        for failure in ("reply","approval"):
+            with self.subTest(failure=failure):
+                profiles=Profiles(self.root / failure)
+                profiles.save(self.profile,"",False)
+                profiles.set_device_role(self.profile,"mm")
+                wlc=DeviceProfile("WLC-2",MANAGED[0],"fixture")
+                profiles.save(wlc,"",False)
+                profiles.save(DeviceProfile("WLC-3",MANAGED[1],"fixture"),"",False)
+                with profiles._database() as db:
+                    db.execute("INSERT INTO ssh_host_keys VALUES(?,22,?)",(IP,KEY))
+                stopped = Event()
+                self.history = dm._ObservationHistory()
+                self.monitor._mm_roster_sink = profiles.record_management_roster
+                self.monitor._mm_roster_invalidate = profiles.invalidate_management_roster
+                self.save()
+                self.wire.bodies[SWITCHES] = "\n".join([
+                    "IP Address          Type          Status","----------          ----          ------",
+                    f"{IP:20}{'conductor':14}up",
+                    f"{MANAGED[0]:20}{'MD':14}up",f"{MANAGED[1]:20}{'MD':14}down","Total Switches: 3",
+                ])
+                def tick():
+                    self.monitor._mm_after_base(self.profile,self.session,stopped,self.history,[],20,
+                                                time.monotonic()+60,routine=True)
+                tick()
+                [before] = profiles.management_overview_groups()
+                self.assertEqual(before["state"],"confirmed")
+                previous_roster = self.history.mm.area_roster
+                self.assertFalse(profiles.invalidate_management_roster(
+                    self.profile,{**previous_roster,"observed_at":0},stopped))
+                self.assertFalse(profiles.invalidate_management_roster(self.profile,previous_roster,Event()))
+                if failure == "approval":
+                    self.save(expires_at=1)
+                else:
+                    self.history.mm.next_mono[SWITCHES] = 0
+                    self.wire.bodies[SWITCHES] += "\nsynthetic malformed footer"
+                tick()
+                self.assertFalse(stopped.is_set())
+                [after] = profiles.management_overview_groups()
+                self.assertEqual(after["state"],"last_confirmed")
+                self.assertEqual(after["confirmed_at"],before["confirmed_at"])
+                self.assertEqual(after["manager_proofs"][0]["wlc_states"],{})
+                self.assertIsNone(self.monitor.overview_metadata([SLOT])[0]["mm_live_area_at"])
+
     def test_one_per_spare_round_availability_and_vrid_states(self):
         self.save()
         self.monitor._poll(self.profile, self.session, _OneRound(), False, self.history)
