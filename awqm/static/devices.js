@@ -419,7 +419,7 @@ function syncAppendRegistration(blocked){
     (needs&&!$("append-device-password").value);
   $("append-confirm-review").hidden=!appendReview;
   $("append-confirm-review").disabled=blocked||edited||!appendReview;
-  $("append-confirm-review").textContent=appendReview?appendReview.count+"대 모두 등록":"모두 등록";
+  $("append-confirm-review").textContent=registrationActionLabel(appendReview);
 }
 function renderRegistrationWizard(wizard) {
   if(wizardReview && wizardReview.revision!==snapshot?.observation_scope_revision)clearWizardReview();
@@ -448,7 +448,7 @@ function renderRegistrationWizard(wizard) {
       !$("username").value.trim())||!($("password").value||snapshot?.account.has_password);
   $("wizard-start").hidden=!reviewing;
   $("wizard-start").disabled=blocked||!reviewing;
-  $("wizard-start").textContent=reviewing?wizardReview.count+"대 모두 등록":"모두 등록";
+  $("wizard-start").textContent=registrationActionLabel(wizardReview);
   $("wizard-review").hidden=!reviewing;
   $("wizard-manual").disabled=busy;
   $("wizard-status").textContent=step===1?"1단계. 줄바꿈, 쉼표, 탭으로 구분한 관리 IP를 붙여넣으세요.":
@@ -480,12 +480,29 @@ function registrationRows(result, list){
   const need=outcomes.filter(row=>!row.verified);
   list.replaceChildren(...[...need,...outcomes.filter(row=>row.verified)].map(row=>
     el("li",row.address+" · "+registrationLabels[row.code])));
-  return {count:outcomes.length,message:"연결 확인 "+outcomes.length+"대 · 확인 필요 "+need.length+"대"};
+  const held=outcomes.some(row=>row.code==="auth_failed"||row.code==="close_failed");
+  const startCount=held?0:outcomes.length-need.length;
+  const message="연결 확인 "+outcomes.length+"대 · 확인 필요 "+need.length+"대"+
+    (held?" · 계정 보호로 신규 수집 보류":startCount?" · 확인된 "+startCount+"대만 수집 시작":"");
+  return {count:outcomes.length,startCount,message};
+}
+function registrationActionLabel(review){
+  if(!review)return "모두 등록";
+  if(!review.startCount)return review.count+"대 모두 등록";
+  if(review.startCount===review.count)return review.count+"대 등록 및 수집 시작";
+  return review.count+"대 등록 · 확인된 "+review.startCount+"대 수집 시작";
+}
+function registrationStartResult(result, startCount){
+  if(!startCount)return "정기 수집은 아직 시작하지 않았습니다.";
+  const scheduled=result?.scheduled;
+  if(!Number.isSafeInteger(scheduled)||scheduled<0||scheduled>startCount)
+    return "수집 요청 결과를 확인할 수 없습니다.";
+  return scheduled ? scheduled+"대 수집 시작 요청" : "신규 수집 시작 보류";
 }
 function showWizardReview(result, revision){
-  const {count,message}=registrationRows(result,$("wizard-review-rows"));
+  const {count,startCount,message}=registrationRows(result,$("wizard-review-rows"));
   $("wizard-review-summary").textContent=message;
-  wizardReview={receipt:result.receipt,revision,count};
+  wizardReview={receipt:result.receipt,revision,count,startCount};
   wizardStep=3;
   renderFirstSetup();
 }
@@ -1415,7 +1432,7 @@ async function act(data, message, after) {
       displayedConfig = "";
     }
     if(after) await after();
-    status(message+(auditIncomplete?" 변경 기록은 저장하지 못했습니다.":""));
+    status((typeof message==="function"?message():message)+(auditIncomplete?" 변경 기록은 저장하지 못했습니다.":""));
   } catch(error) {
     if (error.sessionClosed) discardSession();
     if (!desktopStopping && !error.startReported) status(error.message);
@@ -1994,17 +2011,20 @@ $("wizard-start").addEventListener("click", () => {
   if (!wizardVisible() || $("wizard-start").disabled) return;
   if(unifiedShell){
     if(!wizardReview)return;
-    const {receipt,count}=wizardReview;
+    const {receipt,count,startCount}=wizardReview;
     const payload={...wizardRegistrationPayload("commit_device_registration"),receipt};
+    if(startCount)payload.start_confirmed=true;
+    let stage;
     clearWizardReview();
     act(async()=>{
       try{
         const result=await api(payload);
         if(result.registered!==count)throw Error("등록 결과를 확인할 수 없습니다. 장비 목록을 다시 확인하세요.");
+        stage=registrationStartResult(result,startCount);
         firstSetup=wizardProbed=edited=false;
         displayedConfig="";
       }finally{$("password").value="";}
-    },"장비 "+count+"대를 등록했습니다. 정기 수집은 아직 시작하지 않았습니다.");
+    },()=>"장비 "+count+"대를 등록했습니다. "+stage);
     return;
   }
   act({action:"start_all"}, "등록된 WLC 관제를 시작했습니다.", () => {
@@ -2060,8 +2080,9 @@ function appendRegistrationPayload(action){
 }
 $("append-confirm-review").addEventListener("click",()=>{
   if(!unifiedShell||$("append-confirm-review").disabled||!snapshot||!appendReview)return;
-  const {receipt,count}=appendReview;
+  const {receipt,count,startCount}=appendReview;
   const payload={...appendRegistrationPayload("commit_device_registration"),receipt};
+  if(startCount)payload.start_confirmed=true;
   clearAppendReview();
   act(async()=>{
     const output=$("append-device-result");
@@ -2070,7 +2091,7 @@ $("append-confirm-review").addEventListener("click",()=>{
       if(saved.registered!==count)throw Error("등록 결과를 확인할 수 없습니다. 장비 목록을 다시 확인하세요.");
       $("append-device-hosts").value="";
       batchAddressPreview=null;
-      output.textContent=count+"대 등록 · 기존 장비와 계정 유지 · 신규 수집 시작 전";
+      output.textContent=count+"대 등록 · 기존 장비와 계정 유지 · "+registrationStartResult(saved,startCount);
     }catch(error){
       if(!error.sessionClosed)output.textContent=error.message;
       throw error;
@@ -2091,10 +2112,10 @@ $("append-devices").addEventListener("click",()=>{
         const response=await api(payload);
         if(serial!==appendGeneration||view!=="settings"||currentTab!=="devices"||
            snapshot?.observation_scope_revision!==revision)return;
-        const list=$("append-review-rows"),{count,message}=registrationRows(response,list);
+        const list=$("append-review-rows"),{count,startCount,message}=registrationRows(response,list);
         list.hidden=false;
         result.textContent=message;
-        appendReview={receipt:response.receipt,count,revision};
+        appendReview={receipt:response.receipt,count,revision,startCount};
       }catch(error){
         if(!error.sessionClosed)result.textContent=error.message;
         throw error;

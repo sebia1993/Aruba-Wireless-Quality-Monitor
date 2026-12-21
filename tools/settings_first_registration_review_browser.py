@@ -1,4 +1,5 @@
-"""S01/S03/S04 browser slice. No device connections or automatic starts."""
+"""S01/S03/S04 browser slice using synthetic registration and collection."""
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
@@ -151,10 +152,40 @@ def run_existing(*, missing_session=False):
         expect(result).to_contain_text("연결 확인 1대 · 확인 필요 0대")
         assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
         assert devices.monitor.state(saved.id)["running"]
-        with page.expect_request(lambda r:r.url.endswith("/api/desktop/devices")
-                                and "commit_device_registration" in (r.post_data or "")) as reply:
-            page.get_by_role("button",name="1대 모두 등록").click()
+        scheduled=[]
+        def inspect(profile, password):
+            assert profile.host==candidate and password=="fixture-only"
+            scheduled.append(("verify",profile.id))
+            with devices.monitor._lock:
+                devices.monitor._states[profile.id]=dict(
+                    _initial(profile), profile=profile, registration_authenticated=True,
+                    registration_fingerprint=PIN, role_check={"reason":"verified","observed":"wlc"})
+            result_future=Future()
+            result_future.set_result("success")
+            return result_future
+
+        def start(profile, password):
+            assert profile.host==candidate and password=="fixture-only"
+            scheduled.append(("start",profile.id))
+            with devices.monitor._lock:
+                devices.monitor._states[profile.id]=dict(_initial(profile), profile=profile,
+                    running=True, status="조회 완료", connection="SSH 인증 성공")
+            result_future=Future()
+            result_future.set_result("success")
+            return result_future
+
+        with (patch.object(devices.monitor,"inspect_registration", side_effect=inspect),
+              patch.object(devices.monitor,"start", side_effect=start),
+              page.expect_request(lambda r:r.url.endswith("/api/desktop/devices")
+                                and "commit_device_registration" in (r.post_data or "")) as reply):
+            with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
+                                    and "commit_device_registration" in (r.request.post_data or "")) as saved_request:
+                page.get_by_role("button",name="1대 등록 및 수집 시작").click(timeout=3000)
+            assert saved_request.value.json()["scheduled"]==1
+            expect(result).to_contain_text("1대 수집 시작 요청")
+            expect(page.locator("#test-results tr").filter(has_text=candidate)).to_contain_text("첫 관측 대기")
         payload=reply.value.post_data_json
+        assert payload["start_confirmed"] is True
         assert not {"username","remember"}.intersection(payload)
         assert ("password" in payload) is missing_session
         expect(result).to_contain_text("1대 등록")
@@ -163,7 +194,8 @@ def run_existing(*, missing_session=False):
         assert kept==saved and added.host==candidate
         assert profiles.registration_preview_input("192.0.2.52").account_revision==account
         assert devices.monitor.state(saved.id)["running"]
-        assert not devices.monitor.state(added.id).get("running")
+        assert devices.monitor.state(added.id).get("running")
+        assert scheduled==[("verify",added.id),("start",added.id)]
         page.close()
 
 
