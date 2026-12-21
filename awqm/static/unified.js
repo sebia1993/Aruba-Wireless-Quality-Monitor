@@ -1531,6 +1531,30 @@ window.AwqmUnified = (() => {
     const clusterLabel = new Map();
     if (areas.size) for (const group of wlcGroups)
       if (group.type==="cluster") for(const row of group.rows)clusterLabel.set(row.id,group.name);
+    function foldControl(key,panel,containerClass,label,focusKey,controlClass="") {
+      function reflect(control,body) {
+        const closed=collapsed.has(key), verb=closed?"펼치기":"접기";
+        body.hidden=closed;
+        control.textContent=verb;
+        control.setAttribute("aria-label",label+" "+verb);
+        control.setAttribute("aria-expanded",String(!closed));
+      }
+      const control=button("",event=>{
+        // Refresh transfers handlers from a detached render sample to the live
+        // control. Resolve the paired body from that live control on activation.
+        const live=event.currentTarget;
+        const group=live.closest(containerClass);
+        const panelId=live.getAttribute("aria-controls");
+        const body=group&&[...group.children].find(item=>item.id===panelId);
+        if(!body)return;
+        if(collapsed.has(key))collapsed.delete(key);else collapsed.add(key);
+        reflect(live,body);
+      },focusKey);
+      control.className=controlClass;
+      control.setAttribute("aria-controls",panel.id);
+      reflect(control,panel);
+      return control;
+    }
     function areaBody(id) {
       const item=areas.get(id);
       if(!item)return grid;
@@ -1543,17 +1567,9 @@ window.AwqmUnified = (() => {
       item.summary=node("p",null,"wlc-management-summary");
       heading.append(node("h4",title),node("span",state+(Number.isFinite(stamp)?" · "+time(stamp):""),"wlc-management-state"));
       const key=JSON.stringify(["management-area",id]);
-      const toggle=button("",()=>{if(collapsed.has(key))collapsed.delete(key);else collapsed.add(key);reflect();},"wlc-management-collapse-"+id);
-      toggle.className="wlc-management-toggle";
-      toggle.setAttribute("aria-controls",body.id);
-      function reflect(){
-        const closed=collapsed.has(key);
-        body.hidden=closed;
-        toggle.textContent=closed?"펼치기":"접기";
-        toggle.setAttribute("aria-label",title+" "+toggle.textContent);
-        toggle.setAttribute("aria-expanded",String(!closed));
-      }
-      reflect();heading.append(toggle);
+      const toggle=foldControl(key,body,".wlc-management-area",title,
+        "wlc-management-collapse-"+id,"wlc-management-toggle");
+      heading.append(toggle);
       const proofs=Array.isArray(item.area.manager_proofs)?item.area.manager_proofs.filter(p=>mmArea.get(p.id)===id):[];
       if(roleChanged(item.area,proofs))heading.insertBefore(node("span","역할 전환","wlc-management-role-change"),toggle);
       if (proofs.length) {
@@ -1599,20 +1615,8 @@ window.AwqmUnified = (() => {
       const summary = node("p",null,"wlc-site-totals");
       const inner = node("div",null,"controller-grid wlc-site-grid");
       inner.id = "wlc-site-body-"+sites.size;
-      const control = button("",()=>{
-        if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
-        reflect();
-      },"wlc-site-"+siteKey);
       const key = JSON.stringify(["site",areaId,label]);
-      function reflect() {
-        const closed = collapsed.has(key), verb = closed ? "펼치기" : "접기";
-        inner.hidden = closed;
-        control.textContent = verb;
-        control.setAttribute("aria-expanded",String(!closed));
-        control.setAttribute("aria-label",label+" 지점·건물 "+verb);
-      }
-      control.setAttribute("aria-controls",inner.id);
-      reflect();
+      const control = foldControl(key,inner,".wlc-site",label+" 지점·건물","wlc-site-"+siteKey);
       const heading = node("div",null,"wlc-site-heading");
       heading.append(title,control);
       site.append(heading,summary,inner);
@@ -2002,22 +2006,9 @@ window.AwqmUnified = (() => {
       if (collapsed && (g.displayGroup||areaId&&g.type==="cluster")) {
         // This is only a display control; each topology group and its exact registered members stay intact.
         const key = JSON.stringify([g.displayGroup?.type||"management-cluster",g.displayGroup?.id||g.id,...g.rows.map(r=>r.id).sort()]);
-        const toggle = button("",()=>{
-          if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
-          reflect();
-        },"wlc-collapse-"+g.id);
-        toggle.className = "wlc-group-toggle";
-        const bodyId = "wlc-group-body-"+g.id;
-        body.id = bodyId;
-        toggle.setAttribute("aria-controls",bodyId);
-        function reflect() {
-          const closed = collapsed.has(key);
-          body.hidden = closed;
-          toggle.textContent = closed ? "펼치기" : "접기";
-          toggle.setAttribute("aria-label",g.name+" 카드 "+toggle.textContent);
-          toggle.setAttribute("aria-expanded",String(!closed));
-        }
-        reflect();
+        body.id = "wlc-group-body-"+g.id;
+        const toggle = foldControl(key,body,".wlc-group",g.name+" 카드",
+          "wlc-collapse-"+g.id,"wlc-group-toggle");
         heading.append(toggle);
       }
       if(mapped.size>1)group.insertBefore(node("p","관리 영역 확인 필요 · 기존 구성 유지","obs-note"),body);

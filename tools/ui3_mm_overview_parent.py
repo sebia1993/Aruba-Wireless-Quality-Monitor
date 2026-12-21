@@ -314,6 +314,26 @@ def verify_transitions(page, area, lc, devices, mms, wlcs):
     assert order==area.locator(".controller-card").evaluate_all("nodes=>nodes.map(n=>n.dataset.controller)")
     observe(True);refresh()
     expect(area.locator(".wlc-management-role-change")).to_have_count(0)
+    # Three genuine overview responses must keep independent folds and
+    # identify the same manager from its stable slot even as its name changes.
+    area_fold = area.locator(".wlc-management-toggle")
+    area_fold.click()
+    expect(area_fold).to_have_attribute("aria-expanded", "false")
+    expect(area.locator(".controller-card:visible")).to_have_count(0)
+    for n in range(3):
+        observe(True)
+        devices.monitor.states[b.id].update(
+            hostname=f"Renamed fixture MM {n}", hostname_status="confirmed")
+        refresh()
+        expect(cards[1].locator(".wlc-host-line strong")).to_have_text(f"Renamed fixture MM {n}")
+        expect(area_fold).to_have_attribute("aria-expanded", "false")
+        expect(area_fold).to_be_focused()
+        expect(fold).to_have_attribute("aria-expanded", "false")
+        expect(area.locator(".controller-card:visible")).to_have_count(0)
+    area_fold.press("Enter")
+    expect(area.locator(".controller-card:visible")).to_have_count(6)
+    expect(cards[1].locator(".wlc-host-line strong")).to_be_visible()
+    assert order==area.locator(".controller-card").evaluate_all("nodes=>nodes.map(n=>n.dataset.controller)")
     last=area.locator(".wlc-management-state").inner_text().split(" · ")[-1]
     for mm in mms:
         stops[mm.id].set()
