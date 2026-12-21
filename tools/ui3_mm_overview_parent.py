@@ -5,12 +5,15 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from time import time
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from awqm.aos8 import merge_association_tables
 from awqm.cli_response import CliReply, ReceiveEvidence
+from awqm.cluster import MEMBERSHIP, group_membership
+from awqm.rf_store import RFStore
 from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from awqm.storage import Store
@@ -102,6 +105,23 @@ def demo_telemetry(root, groups):
             d.id: dict(active_clients=aggregate((d,)), snapshot=dict(connected=True,
                 status="success", generation=1, last_success_generation=1, last_success_at=at))
             for d in wlcs})
+    frames = {}
+    for group in groups:
+        for node in group:
+            replies = ["Cluster Info Table","------------------",
+                "Type IPv4 Address Priority Connection-Type STATUS",
+                "---- --------------- -------- --------------- ------",
+                f"self {node.host} 128 N/A CONNECTED (Member)"]
+            replies.extend(f"peer {p.host} 128 L2-Connected CONNECTED (Member)"
+                           for p in group if p != node)
+            frame = SimpleNamespace(observed_at=at, status="success",
+                                    data=group_membership("\n".join(replies)))
+            frames[node.id] = {"readings":{MEMBERSHIP:frame}}
+    rf = RFStore(store)
+    rf.ingest(targets={d.id:d.host for d in wlcs}, instances={d.id:d.id+"-fixture" for d in wlcs},
+              now=at, frames=frames, snapshots=[], site="synthetic")
+    assert {frozenset(r["member_slots"]) for r in rf.current_rosters()} == {
+        frozenset(d.id for d in group) for group in groups}
     assert store.save_cycle(rows)==2496
     publish_clusters(view, groups, extra=dict(coherent_controllers=8, expected_controllers=8,
         mapped_radios=len(rows), client_count=client_count, radio_observation={"controllers":radio}),
@@ -134,6 +154,27 @@ def verify_demo_telemetry(root, browser):
                 expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
             expect(page.locator('[data-focus-key="kpi-incidents"] strong')).to_have_text("3대")
             expect(page.get_by_text("데모 상황", exact=True)).to_have_count(0)
+            rosters = {frozenset(r["member_slots"]): r["group"] for r in RFStore(view.store).current_rosters()}
+            scope = page.locator("#global-cluster-scope")
+            for members, counts in zip(groups, ((640,1280,4608,2), (608,1216,2234,1)), strict=True):
+                ids = frozenset(d.id for d in members)
+                group_id = rosters[ids]
+                expect(scope.locator(f'option[value="rf:{group_id}"]')).to_have_count(1)
+                with page.expect_response(lambda res: overview(res) and
+                        f"rf_group={group_id}" in res.request.post_data_json["source"]) as observed:
+                    scope.select_option("rf:"+group_id)
+                group = observed.value.json()
+                assert {row["id"] for row in group["controllers"]} == ids
+                actual = (group["kpis"]["aps"], group["kpis"]["radios"],
+                          group["client_count"]["full"]["active_clients"], group["rf_candidates"]["suspected_aps"]["total"])
+                assert actual == counts, actual
+                for key, value in zip(("ap","radios","client","incidents"),
+                                      (f"{counts[0]:,}",f"{counts[1]:,}",f"{counts[2]:,}",f"{counts[3]}대"),strict=True):
+                    expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
+            with page.expect_response(lambda res: overview(res) and
+                    "rf_group=" not in res.request.post_data_json["source"]):
+                scope.select_option("all")
+            expect(page.locator('[data-focus-key="kpi-client"] strong')).to_have_text("6,842")
             selected = w[2].id
             with page.expect_response(lambda res: overview(res) and
                     f"controller={selected}" in res.request.post_data_json["source"]) as observed:
@@ -416,7 +457,7 @@ def run(output):
                 page.close()
                 verify_split(root,browser)
                 verify_demo_telemetry(root,browser)
-    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, NOC round trip, and exact demo population and deduplicated clients.")
+    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, NOC round trip, and exact total, LC 4+4, and single-WLC demo counts with deduplicated clients.")
 
 
 if __name__=="__main__":
