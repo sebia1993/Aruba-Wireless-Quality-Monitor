@@ -6,7 +6,7 @@ registration receipt and the durable registration result. Capacity must be
 reserved before opening a transport; release the monitor lease only after
 every transport is adopted or confirmed closed.
 """
-from threading import Lock, Timer
+from threading import Event, Lock, Timer
 from time import monotonic
 
 from .device_profiles import DeviceProfile
@@ -14,7 +14,7 @@ from .device_profiles import DeviceProfile
 
 class ReviewSessionHold:
     def __init__(self, owner, *, seconds, capacity, close_unconfirmed,
-                 clock=monotonic, timer_factory=Timer):
+                 clock=monotonic, timer_factory=Timer, stop=None, hosts=None):
         if (not isinstance(owner, str) or not 1 <= len(owner) <= 256
                 or type(seconds) not in (int, float) or not 0 < seconds <= 120
                 or type(capacity) is not int or not 1 <= capacity <= 20
@@ -28,6 +28,9 @@ class ReviewSessionHold:
         self._unconfirmed = close_unconfirmed
         self._slots = {}
         self._spent = False
+        self._finished = Event()
+        self._stop = stop
+        self._hosts = None if hosts is None else frozenset(hosts)
         self._timer = timer_factory(seconds, self.close)
         self._timer.daemon = True
         self._timer.start()
@@ -45,7 +48,9 @@ class ReviewSessionHold:
         if profile.host != host:
             return False
         with self._lock:
-            if (self._spent or self._clock() >= self._deadline or host in self._slots
+            if (self._spent or (self._stop is not None and self._stop.is_set())
+                    or self._clock() >= self._deadline or host in self._slots
+                    or (self._hosts is not None and host not in self._hosts)
                     or len(self._slots) >= self._capacity
                     or any(x[1] is session for x in self._slots.values())):
                 return False
@@ -63,28 +68,38 @@ class ReviewSessionHold:
         if len(bindings) != len(committed):
             return None
         with self._lock:
-            if (self._spent or self._clock() >= self._deadline
+            if (self._spent or (self._stop is not None and self._stop.is_set())
+                    or self._clock() >= self._deadline
                     or bindings != {k:v[0] for k,v in self._slots.items()}):
                 return None
             self._spent = True
             slots, self._slots = self._slots, {}
         self._timer.cancel()
+        self._finished.set()
         return {host: session for host, (_, session) in slots.items()}
 
     def close(self):
         """Close untransferred sessions and report uncertain closes to the owner."""
         with self._lock:
             if self._spent:
-                return
-            self._spent = True
-            slots, self._slots = self._slots, {}
-        self._timer.cancel()
-        uncertain = []
-        for _, session in slots.values():
-            try:
-                session.close()
-            except Exception:
-                # The enclosing monitor must not release an unproven owner.
-                uncertain.append(session)
-        for session in uncertain:
-            self._unconfirmed(session)
+                slots = None
+            else:
+                self._spent = True
+                slots, self._slots = self._slots, {}
+        if slots is None:
+            # Expiry may be closing on its timer thread. Do not let the
+            # enclosing monitor release its owner before close/report ends.
+            self._finished.wait()
+            return
+        try:
+            self._timer.cancel()
+            uncertain = []
+            for _, session in slots.values():
+                try:
+                    session.close()
+                except Exception:
+                    uncertain.append(session)
+            for session in uncertain:
+                self._unconfirmed(session)
+        finally:
+            self._finished.set()

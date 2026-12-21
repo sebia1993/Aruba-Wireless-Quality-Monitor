@@ -82,3 +82,33 @@ class ReviewHold(unittest.TestCase):
         self.assertFalse(held.retain(*TWO, two))
         held.close()
         self.assertEqual((one.closed, two.closed), (1, 0))
+
+    def test_cancel_waits_for_expiry_close_and_owner_failure_report(self):
+        from threading import Event, Thread
+        entered, may_finish, cancelled = Event(), Event(), Event()
+
+        class Stalled(Transport):
+            def close(self):
+                entered.set()
+                if not may_finish.wait(2):
+                    raise AssertionError("fixture was not released")
+                super().close()
+
+        held = self.hold()
+        self.assertTrue(held.retain(*ONE, Stalled(PINS[0], fail=True)))
+        expiry = Thread(target=self.timers[0].callback, daemon=True)
+        expiry.start()
+        self.assertTrue(entered.wait(2))
+        def cancel():
+            held.close()
+            cancelled.set()
+        thread = Thread(target=cancel, daemon=True)
+        thread.start()
+        try:
+            self.assertFalse(cancelled.wait(0.1), "cancel released owner mid-close")
+        finally:
+            may_finish.set()
+            expiry.join(2)
+            thread.join(2)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(len(self.failures), 1)

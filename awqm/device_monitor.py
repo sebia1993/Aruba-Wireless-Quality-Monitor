@@ -887,6 +887,25 @@ class DeviceMonitor:
                 self._changed.notify_all()
 
     @contextmanager
+    def registration_session_hold(self, hosts, *, owner, seconds):
+        """Bind held transports to reserved capacity and the machine owner.
+
+        The caller must adopt any taken transports under this same owner
+        before leaving. This helper does not admit profiles or open SSH.
+        """
+        from .registration_review_hold import ReviewSessionHold
+
+        hosts = tuple(hosts)
+        with self.registration_review_window(hosts, reserved_sessions=len(hosts)) as (stop, report):
+            hold = ReviewSessionHold(owner, seconds=seconds, capacity=len(hosts),
+                                     stop=stop, hosts=hosts,
+                                     close_unconfirmed=lambda _: report("close_failed"))
+            try:
+                yield stop, report, hold
+            finally:
+                hold.close()
+
+    @contextmanager
     def configuration_lease(self):
         # Keep an existing desktop lease alive throughout a settings change.
         with self._lock:
