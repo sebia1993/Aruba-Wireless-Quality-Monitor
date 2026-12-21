@@ -120,7 +120,9 @@ class SsidSummaryTests(unittest.TestCase):
     def row(self, client, bss, ssid):
         return dict(ap_name=self.ap["name"], client_mac=client, bssid=bss, ssid=ssid, active=True)
 
-    def summary(self, bsses, associations, *, radios=(), source="desktop", available=True):
+    def summary(self, bsses, associations, *, radios=None, source="desktop", available=True):
+        if radios is None:
+            radios=[dict(band="5GHz",controller="wlc",freshness="observed",display_fresh=True)]
         aggregate = unique_ssid_counts(
             [self.ap], [self.ap], bsses, merge_association_tables([associations]), 100,
         )
@@ -148,6 +150,24 @@ class SsidSummaryTests(unittest.TestCase):
         self.assertNotIn("dup", repr(result))
         self.assertEqual(self.summary(bsses, assoc, source="service")["ssids"], [])
         self.assertTrue(all(r["clients"] is None for r in self.summary(bsses, assoc, available=False)["ssids"]))
+
+    def test_same_name_ssid_new_bssid_or_unverified_owner_does_not_reuse_count(self):
+        row=self.row
+        bsses=[row(None,"old-bss","Staff")]
+        aggregate=unique_ssid_counts([self.ap],[self.ap],bsses,
+                                     merge_association_tables([[row("hidden-client","old-bss","Staff")]]),100)
+        radio=dict(band="5GHz",controller="wlc",freshness="observed",display_fresh=True)
+        target=dict(id="a"*32,physical_id="site:"+self.ap["mac"],ap_name=self.ap["name"],controller="wlc",
+                    _radios=[radio],_bsses=[dict(bsses[0],controller="wlc",bss_at="fixture")])
+        cache={"ssid_counts":{"wlc":aggregate},"slots":{"wlc":{"running":True,"sources":[
+            {"command":"show ap bss-table","status":"parsed","last_success_at":100}]}}}
+        def count(**updates):
+            return ap_summary(dict(target,**updates),{"published_at":100},
+                              source="desktop",available=True,cache=cache,now=105)["ssids"][0]["clients"]
+        self.assertEqual(count(),1)
+        self.assertIsNone(count(_bsses=[dict(target["_bsses"][0],bssid="new-bss")]))
+        self.assertIsNone(count(_radios=[]))
+        self.assertIsNone(count(_client_owner_conflict=True))
 
     def test_four_bss_two_ssid_counts_and_two_independent_radios(self):
         bands = (("5GHz", 44, 94, 5), ("2.4GHz", 6, 24, 2))

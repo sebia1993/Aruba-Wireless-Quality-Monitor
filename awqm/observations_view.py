@@ -1992,7 +1992,11 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
               for row in target["_radios"]]
     bsses = target["_bsses"]
     if source == "desktop":
+        from .ap_client_usage import ap_summary
+        group_summary = ap_summary(target,meta,source=source,cache=effective_cache,now=now,
+            available=available and maintenance_id(view,physical) not in maintenance_ids(maintenance))
         ssid_section = {
+            "groups": group_summary["ssids"],
             "available": bool(bsses),
             "reason": "ok" if bsses else "no_cached_bss_for_ap",
             "scope": "desktop_cached_bss_and_association",

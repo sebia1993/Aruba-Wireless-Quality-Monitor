@@ -86,12 +86,21 @@ def verify(browser):
             ap = p.locator("button[data-focus-key^='obs-ap-']").first
             name = ap.inner_text()
             bssid = "02:BB:00:11:22:33"
-            devices.monitor.states["WLC-1"] = {"tables":{
-                "SSID / BSSID": (("AP", "SSID", "BSSID", "Band"), (
-                    (name, "synthetic", bssid, "5GHz"), (name, "unidentified", "미확인", "5GHz"),
-                )),
-            }}
-            with page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis") and
+            ap_token=ap.get_attribute("data-focus-key").removeprefix("obs-ap-")
+            physical=next(value for value in view.ap_index.values() if view.token("obs-ap\0"+value)==ap_token)
+            wired=":".join(physical.split(":")[-6:]).lower()
+            observed=int(view.clock())
+            devices.monitor.states["WLC-1"] = {"running":True,
+                "sources":[{"command":"show ap bss-table","status":"parsed","last_success_at":observed}],
+                "tables":{"SSID / BSSID": (("AP", "SSID", "BSSID", "Band"), (
+                    (name, "synthetic", bssid, "5GHz", "44", 18, 17, "fixture observed"),
+                    (name, "unidentified", "미확인", "5GHz"),
+                    (name, "empty-network", "02:BB:00:11:22:44", "5GHz", "44", 2, 2, "fixture observed"),
+                ))}}
+            counts={wired:{"ap_name":name,"at":observed,"counts":{"synthetic":13,"empty-network":0},
+                           "bssid_roster":{"synthetic":(bssid,),"empty-network":("02:BB:00:11:22:44",)}}}
+            with patch.object(devices.monitor,"ap_ssid_counts",return_value=counts,create=True), \
+                 page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis") and
                                       r.request.post_data_json["source"].startswith("/api/observations/ap?")) as detail:
                 ap.click()
             sections = detail.value.json()
@@ -101,6 +110,14 @@ def verify(browser):
             out.get_by_role("button", name="이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             out.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+            ssid=out.locator(".ap-ssid-group > summary").filter(has_text="synthetic")
+            expect(ssid).to_contain_text("고유 단말 13대")
+            expect(out.locator(".ap-ssid-group > summary").filter(has_text="empty-network")).to_contain_text("고유 단말 0대")
+            expect(out.locator(".ap-ssid-group > summary").filter(has_text="unidentified")).to_contain_text("고유 단말 미확인")
+            expect(out.get_by_role("button",name="BSSID 복사",exact=True)).not_to_be_visible()
+            ssid.click()
+            group=ssid.locator("xpath=..")
+            expect(group.get_by_role("cell",name="18",exact=True)).to_be_visible()
             for label, value in (("AP 이름 복사", name),("BSSID 복사", bssid)):
                 copy_field = out.get_by_role("button", name=label, exact=True)
                 expect(copy_field).to_have_count(1)
@@ -108,7 +125,7 @@ def verify(browser):
                 copy_field.click()
                 expect(copy_field).to_have_text("✓")
                 assert page.evaluate("navigator.clipboard.readText()") == value
-            expect(out.locator(".operator-field-copy-button")).to_have_count(2)
+            expect(out.locator(".operator-field-copy-button:visible")).to_have_count(2)
             expect(page.locator("#operator-current-page-link")).to_have_count(0)
             page.evaluate("""() => {
                 const native=navigator.clipboard.writeText.bind(navigator.clipboard);

@@ -4444,13 +4444,37 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     }
 
     const ssidSec=el("section",null,"obs-detail-section");
-    ssidSec.append(el("h4","3. SSID / BSSID"));
+    ssidSec.append(el("h4","3. SSID별 연결"));
     if(d.ssids?.available && d.ssids.rows?.length){
-      ssidSec.append(table(["SSID","BSSID","대역","채널","BSS 연결 수","연관 단말","관측 시각"],
-        d.ssids.rows.map(b=>[b.ssid===""?"(빈 SSID)":b.ssid,
-          desktopHost&&d.source==="desktop"?operatorCopyField("bssid",b.bssid,()=>selected===ticket):b.bssid,
-          b.band||"미확인",b.channel??"미확인",
-          b.bss_clients==null?"미측정":String(b.bss_clients),b.assoc_clients==null?"미측정":String(b.assoc_clients),b.bss_at||"—"])));
+      const sources=new Map(), proof=new Map();
+      const ssidKey=(kind,name)=>JSON.stringify([kind,name]);
+      for(const item of d.ssids.groups||[]){
+        if((item.kind==="hidden"&&item.name===null)||(item.kind==="named"&&typeof item.name==="string"))
+          proof.set(ssidKey(item.kind,item.name),item);
+      }
+      for(const row of d.ssids.rows){
+        const [kind,name]=row.ssid===""?["hidden",null]:
+          typeof row.ssid==="string"?["named",row.ssid]:["unknown",null];
+        const key=ssidKey(kind,name);
+        if(!sources.has(key))sources.set(key,{kind,name,rows:[]});
+        sources.get(key).rows.push(row);
+      }
+      for(const [key,group] of sources){
+        const counts=proof.get(key), label=group.kind==="hidden"?"(빈 SSID)":group.name??"SSID 미확인";
+        const observation={observed:"최근 관측",partial:"일부 관측",unavailable:"관측 확인 불가"}[counts?.status]||"관측 확인 불가";
+        const counted=Number.isSafeInteger(counts?.clients)&&counts.clients>=0;
+        const held=Number.isSafeInteger(counts?.uncertain)&&counts.uncertain>0;
+        const count=held?((counted?"확인 단말 "+counts.clients+"대 · ":"")+"단말 "+counts.uncertain+"대 판정 보류"):
+          counted?"고유 단말 "+counts.clients+"대":"고유 단말 미확인";
+        const row=el("details",null,"ap-ssid-group");
+        row.append(el("summary",label+" · "+observation+" · "+count),
+          table(["BSSID","대역","채널","BSS 연결 수","연관 단말","관측 시각"],
+            group.rows.map(b=>[
+              desktopHost&&d.source==="desktop"?operatorCopyField("bssid",b.bssid,()=>selected===ticket):b.bssid,
+              b.band||"미확인",b.channel??"미확인",b.bss_clients==null?"미측정":String(b.bss_clients),
+              b.assoc_clients==null?"미측정":String(b.assoc_clients),b.bss_at||"—"])));
+        ssidSec.append(row);
+      }
     }else{
       ssidSec.append(el("p",unified?.radioReasonLabel?unified.radioReasonLabel(d.ssids?.reason):d.ssids?.reason||"표시할 SSID/BSSID 자료가 없습니다."));
     }
