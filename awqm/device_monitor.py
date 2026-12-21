@@ -1993,6 +1993,17 @@ class DeviceMonitor:
             self._login_verified_generation = None
             self._changed.notify_all()
 
+    def begin_reviewed_login_verification(self):
+        """Open the serial review stage without ever clearing a common AAA hold."""
+        with self._changed:
+            if (self._closed or self._owner_failed or self._isolated_slots
+                    or self._login_blocked or self._login_busy or self._login_inflight
+                    or self._registration_review is not None):
+                return False
+            self._login_verified_generation = None
+            self._changed.notify_all()
+            return True
+
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 

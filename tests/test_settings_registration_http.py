@@ -102,6 +102,53 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertNotEqual(self.confirm(request,result["receipt"])[0],200)
             self.assertEqual(len(self.profiles.list()),10)
 
+    def test_optional_start_uses_only_verified_rows_and_does_not_clear_a_hold(self):
+        def inspect(_profiles, host, *args, **kwargs):
+            self.pin(host)
+            return ("verified_mm" if host.endswith(".1") else "role_unknown"), PIN
+        with patch("awqm.device_web.inspect_unregistered_connection", side_effect=inspect):
+            status, result = self.post(self.body)
+        self.assertEqual(status, 200)
+        with patch.object(self.web, "_begin_registration", return_value={"scheduled":1}) as api:
+            status, out = self.confirm({**self.body, "start_confirmed":True}, result["receipt"])
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["registered"], 2)
+        self.assertEqual(out["scheduled"], 1)
+        payload = api.call_args.args[0]
+        first = next(r for r in out["added"] if r["state"] == "verified_mm")
+        self.assertEqual(payload,{"action":"verify_start_device_batch","ids":[first["id"]],
+                                  "revision":out["revision"]})
+        self.assertTrue(api.call_args.kwargs["authorized"]())
+
+    def test_optional_start_registers_but_does_not_open_a_session_after_aaa_refusal(self):
+        def inspect(_profiles, host, *args, **kwargs):
+            if host.endswith(".2"):
+                return "auth_failed", None
+            self.pin(host)
+            return "verified_wlc", PIN
+        with patch("awqm.device_web.inspect_unregistered_connection", side_effect=inspect):
+            _, result = self.post(self.body)
+        with patch.object(self.web, "_begin_registration") as api:
+            status, out = self.confirm({**self.body, "start_confirmed":True}, result["receipt"])
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["registered"], 2)
+        self.assertEqual(out["scheduled"], 0)
+        self.assertTrue(self.monitor._login_blocked)
+        api.assert_not_called()
+
+    def test_nonreset_login_verification_refuses_hold_without_advancing_generation(self):
+        self.monitor._login_blocked = True
+        generation = self.monitor._login_generation
+        self.assertFalse(self.monitor.begin_reviewed_login_verification())
+        self.assertTrue(self.monitor._login_blocked)
+        self.assertEqual(self.monitor._login_generation, generation)
+        self.monitor._login_blocked = False
+        self.monitor._login_busy = True
+        self.assertFalse(self.monitor.begin_reviewed_login_verification())
+        self.monitor._login_busy = False
+        self.assertTrue(self.monitor.begin_reviewed_login_verification())
+        self.assertEqual(self.monitor._login_generation, generation)
+
     def test_confirm_changed_pin_rolls_back_everything_and_spends_receipt(self):
         def inspect(_profiles,host,*args,**kwargs):
             self.pin(host)
