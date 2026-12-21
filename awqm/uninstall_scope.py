@@ -89,7 +89,7 @@ def owned_file(root, relative):
 _DATABASE_FILES=frozenset("""
 devices.sqlite3 config/operations.db config/ap-areas.sqlite3 control/control-ledger.db
 controller-roles.sqlite3 data/core.db data/interests.db data/ap-focus.db data/association.db
-data/hang-investigations.sqlite3 data/controller-roles.sqlite3 data/user-interventions.db logs/web-audit.db
+data/hang-investigations.sqlite3 data/hourly-rf-v2.db data/controller-roles.sqlite3 data/user-interventions.db logs/web-audit.db
 """.split())
 _PLAIN_FILES=frozenset("""
 .awqm-reset-pending.json config/analysis-settings.json config/ap-anchor-validation.json config/ap-focus.json

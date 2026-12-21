@@ -16,10 +16,76 @@ from . import data_reset_history as history
 from .uninstall_scope import ScopeUnsafe, owned_file
 
 
+# Derived from authenticated samples, not the configured management areas,
+# operator aliases or durable device generation/retirement safety fences.
+_RF_COMPLETE = {
+    "rf_membership_v1": "controller group_id start_at end_at",
+    "rf_group_v1": "id label last_at",
+    "rf_raw_v1": "group_id radio controller band channel epoch metric value sample_at sample_key cycle expected_interval source conflict",
+    "rf_interference_v1": "radio sample_key value group_id band sample_at conflict",
+    "rf_rollup_v1": "group_id band bucket_at step size events profile",
+    "rf_rollup_summary_v1": "group_id band bucket_at step size summary",
+    "rf_client_cohort_v1": "group_id roster observed_at newest_at clients conflict",
+    "rf_discovery_state_v1": "slot state reason unregistered_peers observed_at updated_at",
+    "rf_radio_catalog_v1": "group_id radio ap_id ap_name radio_slot last_controller last_at",
+    "rf_controller_catalog_v1": "generation slot first_at last_at",
+    "selected_detail_pending": "controller receipt_id command received_at payload payload_bytes",
+    "selected_detail_receipts": "receipt_id controller command received_at payload payload_bytes",
+    "cl02_comparison_receipts": "digest current_end captured_at payload",
+}
+_RF_FENCES = {"rf_generations_v1", "rf_retired_generations_v1", "rf_retired_raw_v1"}
+_RF_TRIGGERS = {
+    "rf_prune_interference_v1": {"rf_interference_v1"},
+    "rf_rollup_invalidate_delete_v1": {"rf_rollup_v1", "rf_rollup_summary_v1"},
+    "rf_rollup_invalidate_update_v1": set(),
+    "rf_rollup_invalidate_insert_v1": set(),
+}
+
+
+def _clear_cluster_and_detail_history(db, names):
+    targets = names.intersection(_RF_COMPLETE)
+    for table in targets:
+        columns = tuple((row[0], row[1]) for row in db.execute(
+            "SELECT name, hidden FROM pragma_table_xinfo(?, 'main')", (table,)
+        ))
+        if columns != tuple((name, 0) for name in _RF_COMPLETE[table].split()):
+            raise ScopeUnsafe("unrecognized cluster or detail history columns")
+    for table in names:
+        parents = {tuple(row) for row in db.execute(
+            """SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?, 'main')""",
+            (table,),
+        ) if row[0].casefold() in targets}
+        if parents and (table != "rf_membership_v1"
+                        or parents != {("rf_group_v1", "group_id", "id", "NO ACTION")}):
+            raise ScopeUnsafe("unreviewed dependency on cluster or detail history")
+    for trigger, table in db.execute(
+        "SELECT name,tbl_name FROM main.sqlite_schema WHERE type='trigger'"
+    ):
+        if table in targets and (table != "rf_raw_v1" or trigger not in _RF_TRIGGERS):
+            raise ScopeUnsafe("unreviewed trigger in cluster or detail history")
+
+    def allowed(op, table, column, schema, trigger):
+        if op == sqlite3.SQLITE_SELECT or op == sqlite3.SQLITE_READ and schema == "main":
+            return sqlite3.SQLITE_OK
+        if op == sqlite3.SQLITE_DELETE and schema == "main" and table in targets:
+            if not trigger or table in _RF_TRIGGERS.get(trigger, ()):
+                return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    db.set_authorizer(allowed)
+    try:
+        for table in _RF_COMPLETE:  # membership before its referenced group
+            if table in targets:
+                db.execute(f"DELETE FROM {table}")
+    finally:
+        db.set_authorizer(None)
+
+
 _CORE_TABLES = frozenset(
     set(history._CORE_RADIO_COLUMNS)
     | set(history._CORE_HANG_COLUMNS)
     | set(history._CORE_RF_COLUMNS)
+    | _RF_COMPLETE.keys() | _RF_FENCES
     | {"ap_stability_" + suffix for suffix in AP_STABILITY_TABLES}
     | {
         "metadata", "protected_jobs", "protected_job_requests",
@@ -34,6 +100,7 @@ def _clear_core(db):
     )}
     if not names <= _CORE_TABLES:
         raise ScopeUnsafe("core contains an unclassified history store")
+    _clear_cluster_and_detail_history(db, names)
     history.clear_core_radio_history(db)
     history.clear_core_hang_history(db)
     history.clear_core_rf_history(db)

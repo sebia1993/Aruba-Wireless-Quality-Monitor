@@ -64,6 +64,72 @@ class StagedHistory(unittest.TestCase):
         self.assertEqual(self.core.execute("SELECT COUNT(*) FROM latest").fetchone(), (1,))
         self.assertEqual(self.focus.execute("SELECT COUNT(*) FROM episode").fetchone(), (2,))
 
+    def test_cluster_rf_and_hourly_history_without_losing_identity_or_policy(self):
+        from awqm.hourly_rf_store import HourlyRFStore
+        from awqm.rf_store import RFStore
+        from awqm.selected_history import SelectedHistory
+        from awqm.cluster_transition_archive import ClusterTransitionArchive
+
+        data = self.root / "data"
+        with closing(Store(data, recover=False, mode="diagnostic")) as store:
+            RFStore(store).initialize()
+            SelectedHistory(store)
+            ClusterTransitionArchive(store)
+        HourlyRFStore(data)
+        self.core.executescript("""
+            INSERT INTO rf_generations_v1 VALUES ('slot','proof','generation');
+            INSERT INTO rf_retired_generations_v1 VALUES ('old','slot',30);
+            INSERT INTO rf_group_v1 VALUES ('group','Synthetic group',120);
+            INSERT INTO rf_membership_v1 VALUES ('generation','group',30,NULL);
+            INSERT INTO rf_discovery_state_v1 VALUES ('slot','known','fixture',0,120,120);
+            INSERT INTO rf_controller_catalog_v1 VALUES ('generation','slot',30,120);
+            INSERT INTO rf_radio_catalog_v1 VALUES ('group','r1','ap','Synthetic AP',1,'generation',120);
+            INSERT INTO rf_raw_v1 VALUES ('group','r1','generation','5GHz',36,'epoch',
+                'utilization',55,120,'sample',NULL,60,'fixture',0);
+            INSERT INTO rf_interference_v1 VALUES ('r1','sample',33,'group','5GHz',120,0);
+            INSERT INTO rf_client_cohort_v1 VALUES ('group','roster',120,120,17,0);
+            INSERT INTO rf_rollup_v1 VALUES ('group','5GHz',0,300,1,X'7B7D','fixture');
+            INSERT INTO rf_rollup_summary_v1 VALUES ('group','5GHz',0,300,1,X'7B7D');
+            INSERT INTO rf_retired_raw_v1 VALUES ('group','5GHz',20);
+            INSERT INTO selected_detail_pending VALUES ('slot','pending','show fixture',120,'{}',2);
+            INSERT INTO selected_detail_receipts VALUES ('receipt','slot','show fixture',120,'{}',2);
+            INSERT INTO cl02_comparison_receipts VALUES ('comparison',100,120,'{}');
+        """)
+        plan = self.approve_and_lock()
+        self.assertIn("data/hourly-rf-v2.db", plan.purge_files)
+        self.assertEqual(data_reset_stage.stage_mixed_history(plan, self.db), 2)
+        for table in ("rf_group_v1", "rf_membership_v1", "rf_discovery_state_v1",
+                      "rf_controller_catalog_v1", "rf_radio_catalog_v1", "rf_raw_v1",
+                      "rf_interference_v1", "rf_client_cohort_v1", "rf_rollup_v1",
+                      "rf_rollup_summary_v1", "selected_detail_pending", "selected_detail_receipts",
+                      "cl02_comparison_receipts"):
+            self.assertIsNone(self.core.execute(f"SELECT 1 FROM {table}").fetchone(), table)
+        self.assertEqual(self.core.execute("SELECT generation FROM rf_generations_v1").fetchone(),
+                         ("generation",))
+        self.assertEqual(self.core.execute("SELECT generation FROM rf_retired_generations_v1").fetchone(),
+                         ("old",))
+        self.assertEqual(self.core.execute("SELECT retired_before FROM rf_retired_raw_v1").fetchone(),
+                         (20,))
+        self.assertEqual(self.core.execute("SELECT value FROM metadata WHERE key='operator-setting'").fetchone(),
+                         ("keep",))
+        self.assertTrue((data / "hourly-rf-v2.db").is_file())  # staged code never removes files
+
+    def test_rf_unknown_trigger_rejects_entire_stage(self):
+        from awqm.rf_store import RFStore
+        with closing(Store(self.root / "data", recover=False)) as store:
+            RFStore(store).initialize()
+        self.core.executescript("""
+            INSERT INTO rf_group_v1 VALUES ('group','Synthetic group',120);
+            CREATE TRIGGER unexpected_rf AFTER DELETE ON rf_group_v1
+            BEGIN DELETE FROM metadata; END;
+        """)
+        plan = self.approve_and_lock()
+        with self.assertRaises(ScopeUnsafe):
+            data_reset_stage.stage_mixed_history(plan, self.db)
+        self.assertTrue(self.core.execute("SELECT 1 FROM latest").fetchone())
+        self.assertEqual(self.core.execute("SELECT label FROM rf_group_v1").fetchone(),
+                         ("Synthetic group",))
+
     def test_late_schema_failure_rolls_back_earlier_staged_store_only(self):
         self.focus.execute("CREATE TRIGGER unexpected AFTER DELETE ON episode BEGIN DELETE FROM note; END")
         self.focus.commit()
