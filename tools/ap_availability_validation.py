@@ -56,6 +56,15 @@ def populate(root, site="fixture"):
         tx.put("incidents", "case", dict(at=now, uid=uid, incident="case", state="open",
                                          controller="WLC-1", started_at=now-60))
         tx.add("events", "event", dict(at=now - 60, uid=uid, kind="STATE_UP", incident="case"))
+        for index, (kind, info) in enumerate((
+            ("ACTIVE_MISSING", {}),
+            ("ACTIVE_RETURN", {}),
+            ("RESET_CLUE", dict(before=300, after=90, source="active_uptime", weight=0)),
+            ("UPTIME_RESET", dict(before=600, after=30, source="database_status", weight=1)),
+            ("GAP", dict(reason="PEER_MISSING")),
+        )):
+            tx.add("events", f"u2-{index}", dict(at=now-600+index*30, uid=uid,
+                kind=kind, incident="case", scope="east", controller="WLC-1", **info))
     return view
 
 
@@ -86,6 +95,11 @@ def exercise(page, role):
     assert not row.evaluate("node => node.open")
     row.locator(":scope > summary").press("Enter")
     expect(row.get_by_text("연결 확인", exact=True)).to_be_visible()
+    expect(row.get_by_text("활성 목록에서 처음 빠짐", exact=True)).to_be_visible()
+    expect(row.get_by_text("다시 감지됨", exact=True)).to_be_visible()
+    expect(row.get_by_text("재시작 단서 · 미확인", exact=False)).to_be_visible()
+    expect(row.get_by_text("검증된 가동시간 감소 · 재시작 근거", exact=False)).to_be_visible()
+    expect(row.get_by_text("끊김 확인 0회 · 재시작 근거 1회 · 미확인 단서 1건", exact=False)).to_be_visible()
     expect(page.locator("#availability-list")).to_have_count(0)
     if role == "desktop":
         summary = row.locator(":scope > summary")
@@ -159,7 +173,7 @@ def exercise(page, role):
             assert "B07-test" not in data
     first_ap.click()
     details = page.locator("#availability-detail")
-    expect(details).to_contain_text("STATE_UP")
+    expect(details.get_by_role("cell", name="연결 확인", exact=True)).to_be_visible()
     focus = details.get_by_role("button", name="AP 전체 분석·집중 관측")
     if role == "desktop":
         expect(focus).to_have_count(0)

@@ -70,11 +70,26 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     unavailable:"수집 상태 확인",connected:"반복 이력 확인"};
   const connectionEvents={ACTIVE_MISSING:"활성 목록에서 처음 빠짐",ACTIVE_RETURN:"다시 감지됨",
     STATE_DOWN:"끊김 확인",BASELINE_DOWN:"처음 관측했을 때 이미 끊김",STATE_UP:"연결 확인",
-    RECOVERED:"안정 복구",OWNER_MOVED:"담당 장비 변경",GAP:"수집 공백"};
+    RECOVERED:"안정 복구",RECOVERY:"안정 복구",UPTIME_RESET:"가동시간 감소",RESET_CLUE:"재시작 단서",OWNER_MOVED:"담당 장비 변경",GAP:"수집 공백"};
   const connectionReasons={ACTIVE_CONFIRMATION_EXPIRED:"자동 확인 기한이 지났습니다.",
     STALE:"최근 수집 자료가 오래됐습니다.",PEER_MISSING:"일부 장비의 응답이 없습니다.",
     parse_error:"수집 결과를 해석하지 못했습니다.",IDENTITY_UNRESOLVED:"장비 정보가 일치하지 않습니다.",
     OWNER_CONFLICT:"담당 장비 정보가 충돌합니다."};
+  function connectionEventLabel(event){
+    const evidence=event.restart;
+    if(evidence){
+      const label=evidence.verified?"검증된 가동시간 감소 · 재시작 근거":"재시작 단서 · 미확인";
+      const source={database_status:"인벤토리",active_uptime:"활성 목록"}[evidence.source];
+      return label+(source&&Number.isFinite(evidence.before_seconds)&&Number.isFinite(evidence.after_seconds)?
+        " ("+source+" "+evidence.before_seconds+"초 → "+evidence.after_seconds+"초)":"");
+    }
+    return connectionEvents[event.kind]||event.kind;
+  }
+  function connectionEvidenceText(summary){
+    return (summary.partial?"표시된 최근 사건 기준 · ":"")+"끊김 확인 "+summary.observed_down+
+      "회 · 재시작 근거 "+summary.restart_evidence+"회 · 미확인 단서 "+summary.restart_clue+
+      "건 (수집 공백은 끊김에 포함하지 않음)";
+  }
   function connectionBoard(box,data,scopeKey,liveRows,retain){
     const compact=data.connection;
     if(connectionScope!==scopeKey){
@@ -151,8 +166,11 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           pane.replaceChildren(help("최근 유효 확인 "+stamp(row.last_valid)),
             help(connectionReasons[row.reason]||connectionActions[row.state]||connectionActions.unavailable));
           if(d.history_basis==="membership_unconfirmed")pane.append(help("당시 담당 장비를 확인하지 못해 이력을 표시하지 않습니다."));
-          else if(events.length)pane.append(table(["확인 시각","연결 이력"],
-            events.slice(0,12).map(event=>[stamp(event.at),connectionEvents[event.kind]])));
+          else if(events.length){
+            if(d.connection_evidence)pane.append(help(connectionEvidenceText(d.connection_evidence)));
+            pane.append(table(["확인 시각","연결 이력"],
+              events.slice(0,12).map(event=>[stamp(event.at),connectionEventLabel(event)])));
+          }
           else pane.append(help("최근 24시간 안에 확인된 연결 이력이 없습니다."));
           pane.append(button("장애 관리에서 자세히 보기",()=>{entry={ref:row.ref,snapshot:data.snapshot};show();}));
           pane.dataset.loaded="complete";
@@ -409,8 +427,9 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         d.evidence.map(e=>[stamp(e.at),e.command||e.kind,e.reboots,e.bootstraps,e.hard,e.soft,e.crash,
           (e.requested??"—")+" / "+(e.supplied??"—"),e.port_status||e.port_change,e.lldp_present])));
       box.append(el("h4",periods[windowSize]+" 타임라인 · 관측 범위 (KST)"+(d.truncated?" · 최근 200건":"")),
+        d.connection_evidence?help(connectionEvidenceText(d.connection_evidence)):help(""),
         d.timeline.length?table(["이전 확인","관측","담당","구분","상태","근거·제외"],
-          d.timeline.map(e=>[stamp(e.previous_at),stamp(e.at),e.controller,e.kind,e.state,e.reason||e.exclusion||"—"])):help("기간 내 사건이 없습니다."));
+          d.timeline.map(e=>[stamp(e.previous_at),stamp(e.at),e.controller,connectionEventLabel(e),e.state,e.reason||e.exclusion||"—"])):help("기간 내 사건이 없습니다."));
       box.scrollIntoView({block:"start"});
     }catch(e){if(valid(box))status.textContent=error(e);}
   }

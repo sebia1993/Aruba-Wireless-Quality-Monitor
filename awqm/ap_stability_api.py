@@ -208,6 +208,24 @@ def _configured_target(settings, row):
     )
 
 
+def _timeline_event(event, admin):
+    item = _pick(event, "at kind state severity risk exclusion controller weight "
+                 "previous_at first_down last_down first_up recovered_at"
+                 + (" reason" if admin or event["kind"] == "GAP" else ""))
+    if event["kind"] in ("UPTIME_RESET", "RESET_CLUE"):
+        before, after = event.get("before"), event.get("after")
+        source = event.get("source")
+        observed = (source in ("database_status", "active_uptime")
+                    and all(type(n) is int and 0 <= n <= 2**32-1 for n in (before, after)))
+        evidence = {"verified": bool(observed and event["kind"] == "UPTIME_RESET"
+                                     and before > after and type(event.get("weight")) is int
+                                     and event["weight"] == 1)}
+        if observed:
+            evidence.update(before_seconds=before, after_seconds=after, source=source)
+        item["restart"] = evidence
+    return item
+
+
 def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     from .ap_stability_cli import causes
 
@@ -233,18 +251,19 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     hints = causes(row, matching[0] if matching else None)
     if latest and (latest.get("evidence_expired") or not matching):
         hints = _job(latest)["summary"]
+    timeline = [_timeline_event(event, admin) for event in events[:200]]
+    connection_evidence = {
+        "observed_down": sum(e["kind"] == "STATE_DOWN" and type(e.get("weight")) is int
+                             and e["weight"] == 1 for e in timeline),
+        "restart_evidence": sum(e.get("restart", {}).get("verified") is True for e in timeline),
+        "restart_clue": sum(e.get("restart", {}).get("verified") is False for e in timeline),
+        "partial": len(events) > 200,
+    }
     result = {
         "item": _project(row, task, version, admin, token, rf_pairs),
         "configured": _configured_target(tx.settings(), row),
-        "timeline": [
-            _pick(
-                event,
-                "at kind state severity risk exclusion controller weight "
-                "previous_at first_down last_down first_up recovered_at"
-                + (" reason" if admin or event["kind"] == "GAP" else ""),
-            )
-            for event in events[:200]
-        ],
+        "timeline": timeline,
+        "connection_evidence": connection_evidence,
         "truncated": len(events) > 200,
         "jobs": [_job(job) for job in jobs],
         "evidence": [

@@ -501,6 +501,38 @@ class AvailabilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read(**q)
 
+    def test_connection_timeline_keeps_restart_evidence_separate_from_down_and_gaps(self):
+        DAY = 86400
+
+        events = (
+            ("ACTIVE_MISSING", {}),
+            ("ACTIVE_RETURN", {}),
+            ("RESET_CLUE", dict(before=300, after=40, source="active_uptime", weight=0)),
+            ("STATE_DOWN", dict(weight=1)),
+            ("BASELINE_DOWN", dict(weight=0)),
+            ("GAP", dict(reason="PEER_MISSING")),
+            ("UPTIME_RESET", dict(before=900, after=30, source="database_status", weight=1)),
+            ("UPTIME_RESET", dict(before=900, after=30, source="192.0.2.9 raw fixture", weight=1)),
+        )
+        with self.s.write() as tx:
+            for i, (kind, details) in enumerate(events):
+                tx.add("events", "u2"+str(i), dict(at=NOW-(len(events)-i)*60, uid=UID,
+                    incident="incident", kind=kind, scope="east", controller="ctrl", **details))
+            tx.add("events", "old", dict(at=NOW-DAY-10, uid=UID, kind="STATE_DOWN",
+                weight=1, scope="east", controller="ctrl"))
+        ref = self.read(False, filter="repeat")["rows"][0]["ref"]
+        data = self.read(False, view="detail", ref=ref, window="24h")
+        self.assertEqual(data["connection_evidence"], {"observed_down": 1, "restart_evidence": 1,
+                                                       "restart_clue": 2, "partial": False})
+        resets = [e["restart"] for e in data["timeline"] if "restart" in e]
+        self.assertIn(dict(verified=True, before_seconds=900, after_seconds=30,
+                           source="database_status"), resets)
+        self.assertIn(dict(verified=False, before_seconds=300, after_seconds=40,
+                           source="active_uptime"), resets)
+        self.assertIn({"verified": False}, resets)
+        self.assertNotIn("192.0.2.9", json.dumps(data))
+        self.assertEqual(data["item"]["state"], "UP")
+
     def test_same_snapshot_safe_csv_markdown_and_stale_refresh(self):
         d = self.read(filter="repeat")
         p = dict(filter="repeat", snapshot=d["snapshot"])
