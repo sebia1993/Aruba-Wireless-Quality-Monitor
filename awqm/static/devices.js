@@ -531,11 +531,13 @@ function renderSettingsDraft() {
     (intervalEdited || alertsEdited || quietEdited);
   $("settings-draft-actions").hidden = !snapshot || wizardVisible() || !(config || collection);
   $("settings-draft-revert").disabled = busy;
+  $("save-alerts").disabled = $("cancel-alerts").disabled = busy || !snapshot || !alertsEdited;
   $("settings-draft-save").disabled = busy || !snapshot || (config && snapshot.handoff_pending) ||
     (collection && intervalEdited && !intervalInRange());
 }
 function discardSettingsDraft() {
   edited = intervalEdited = alertsEdited = quietEdited = false;
+  $("alerts-save-state").textContent = "";
   if (snapshot) {
     fill();
     render();
@@ -1292,6 +1294,7 @@ function discardSession() {
   selected = null;
   displayedConfig = "";
   edited = intervalEdited = alertsEdited = quietEdited = false;
+  $("alerts-save-state").textContent = "";
   for (const id of ["password", "username", "hosts","wlc-exception-user","wlc-exception-password"]) if($(id))$(id).value = "";
   $("remember").checked = false;
   $("append-device-hosts").value="";
@@ -1458,7 +1461,7 @@ async function act(data, message, after) {
   auditIncomplete=false;
   ++sequence;
   clearTimeout(pollTimer);
-  const controls = ["interval","alerts-enabled","save-interval","save-alerts","quiet-collection","save-quiet-collection","slot","observed-slot","prepare-handoff","enable-local","open-service-dashboard"];
+  const controls = ["interval","alerts-enabled","save-interval","save-alerts","cancel-alerts","quiet-collection","save-quiet-collection","slot","observed-slot","prepare-handoff","enable-local","open-service-dashboard"];
   for(const id of controls) $(id).disabled = true;
   const cadencePresets = document.querySelectorAll("[data-poll-seconds]");
   for(const preset of cadencePresets) preset.disabled = true;
@@ -2210,6 +2213,7 @@ $("cancel-interval").addEventListener("click",()=>{
 $("alerts-enabled").addEventListener("change",()=>{
   if (!snapshot) return;
   alertsEdited = $("alerts-enabled").checked !== Boolean(snapshot.alerts_enabled);
+  $("alerts-save-state").textContent = alertsEdited ? "저장하지 않은 변경입니다." : "";
   renderSettingsDraft();
 });
 $("quiet-collection").addEventListener("change",()=>{
@@ -2233,17 +2237,37 @@ $("settings-draft-save").addEventListener("click",()=>{
       await api({action:"interval",seconds:interval});
       intervalEdited = false;
     }
-    if (alertsEdited) {
-      await api({action:"alerts",enabled:alerts});
-      alertsEdited = false;
-    }
+    if (alertsEdited) await saveWindowsAlerts(alerts);
     if (quietEdited) {
       await api({action:"quiet_collection",enabled:quiet});
       quietEdited = false;
     }
   },"수집 설정을 저장했습니다.");
 });
-$("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"이 PC의 AWQM 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
+async function saveWindowsAlerts(enabled) {
+  const outcome = $("alerts-save-state");
+  outcome.textContent = "알림 설정 저장 중입니다.";
+  try {
+    await api({action:"alerts",enabled});
+  } catch(error) {
+    outcome.textContent = "저장 확인 불가 · 현재 적용 상태를 확인하고 다시 시도하거나 변경을 취소하세요.";
+    throw error;
+  }
+  alertsEdited = false;
+  outcome.textContent = "이 PC의 AWQM 알림 설정을 저장했습니다.";
+}
+$("cancel-alerts").addEventListener("click",()=>{
+  if (busy||!snapshot||!alertsEdited) return;
+  alertsEdited=false;
+  $("alerts-enabled").checked=Boolean(snapshot.alerts_enabled);
+  $("alerts-save-state").textContent="알림 변경 취소 · 화면에 마지막 확인값을 표시합니다.";
+  renderSettingsDraft();
+});
+$("save-alerts").addEventListener("click",()=>{
+  if (!alertsEdited) return;
+  const enabled=$("alerts-enabled").checked;
+  act(()=>saveWindowsAlerts(enabled),"이 PC의 AWQM 알림 설정을 저장했습니다.");
+});
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
 function syncRawHistoryChoices(){
   const field=$("raw-history-days");

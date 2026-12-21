@@ -216,7 +216,7 @@
 <p>아래 값은 로컬 수집기의 목표 간격입니다. 명령 응답 제한 시간과 실제 실행 시각은 별개입니다.</p>
 <p id="local-period-preview" role="status"></p>
 <div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">변경 미리보기</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
-</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 트레이 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p id="ap-popup-readiness" role="status">AP 가용성 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 가용성 팝업은 별도 조건을 따르며 Windows 알림 정책에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 트레이 알림 사용</label><button type="button" id="save-alerts" disabled>알림 설정 적용</button><button type="button" id="cancel-alerts" disabled>알림 변경 취소</button><p id="alerts-save-state" role="status"></p><p id="ap-popup-readiness" role="status">AP 가용성 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 가용성 팝업은 별도 조건을 따르며 Windows 알림 정책에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
 <div id="advanced-settings">
 <h3>PC 로그오프 후에도 계속 수집하기</h3>
 <p id="local-ownership" role="status">현재 수집 방식 확인 중</p>
