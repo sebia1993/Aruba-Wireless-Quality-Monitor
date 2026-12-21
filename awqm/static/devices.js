@@ -26,6 +26,7 @@ if (unifiedShell) window.awqmTakeInitialLocalCollection = () => {
   return current;
 };
 let firstSetup = false, wizardStep = 1, wizardProbed = false;
+let wizardReview = null, wizardGeneration = 0, wizardCancel = null;
 function wizardVisible() {
   return firstSetup && view === "settings" && currentTab === "devices";
 }
@@ -202,7 +203,7 @@ async function api(data, client=false) {
   // These are read actions carried in POST envelopes. Mutation handling is unchanged.
   if(["read","search"].includes(data.action))return window.AwqmUnified.guardRead("devices:"+body,send);
   const writes=data.action.startsWith("set_")||["configure","configure_start","remove","raw_history_days",
-    "restore_observation_columns"].includes(data.action);
+    "restore_observation_columns","commit_device_registration"].includes(data.action);
   return writes?window.AwqmUnified.trackDesktopWrite(data.action,send):send();
 }
 const apPopupLabels={
@@ -270,6 +271,7 @@ $("command-browser").addEventListener("click",()=>setCommandBrowser($("observati
 function showDevicePanel(name, tab = "devices") {
   const popupVisibleBefore=Boolean($("ap-popup-readiness")&&!$("ap-popup-readiness").closest("[hidden]"));
   if(view === "observations" && name !== view) window.localCapture?.clear();
+  if(unifiedShell && wizardVisible() && (name !== "settings" || tab !== "devices"))clearWizardReview(true);
   view=name;
   currentTab=tab;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name || (unifiedShell && key==="overview");
@@ -339,6 +341,7 @@ function renderFirstSetup() {
   $("device-configuration-heading").hidden = visible;
   $("device-configuration").classList.toggle("first-controller-active",visible);
   if (!visible) return;
+  if(unifiedShell) {renderRegistrationWizard(wizard);return;}
   const slots = snapshot?.slots || [];
   const ready = wizardProbed && !edited && !snapshot?.testing &&
     slots.length > 0 && slots.every(s => s.test_status === "success" && s.can_start);
@@ -370,7 +373,93 @@ function renderFirstSetup() {
     "2단계. 조회 계정을 입력하세요. 테스트만으로는 수집을 시작하지 않습니다.";
   if ($("wizard-status").textContent !== message) $("wizard-status").textContent = message;
 }
+const registrationLabels = Object.freeze({
+  verified_mm:"MM · 조회 확인", verified_wlc:"WLC · 조회 확인",
+  identified_mm:"MM 유형 확인 · 조회 권한 확인 필요",
+  identified_wlc:"WLC 유형 확인 · 조회 권한 확인 필요",
+  role_unknown:"유형 확인 필요", auth_failed:"로그인 거부 · 공통 계정 확인 필요",
+  not_attempted:"미시도 대기", trust_required:"SSH 신뢰 확인 필요", role_blocked:"권한 확인 필요",
+  unreachable:"응답 없음", close_failed:"연결 종료 확인 필요", connection_failed:"연결 확인 실패"
+});
+function clearWizardReview(revoke=false) {
+  ++wizardGeneration;
+  const previous=wizardReview;
+  wizardReview=null;
+  if(revoke && previous && !wizardCancel && !desktopStopping){
+    wizardCancel=api({action:"cancel_device_registration_review"}).catch(()=>{}).finally(()=>{wizardCancel=null;});
+  }
+  if(unifiedShell && wizardStep===3)wizardStep=2;
+  $("wizard-review-rows").replaceChildren();
+  $("wizard-review").hidden=true;
+  $("wizard-review-summary").textContent="";
+}
+function renderRegistrationWizard(wizard) {
+  if(wizardReview && wizardReview.revision!==snapshot?.observation_scope_revision)clearWizardReview();
+  const step=wizardReview?3:wizardStep, reviewing=Boolean(wizardReview);
+  const blocked=busy||!snapshot||snapshot.handoff_pending||snapshot.testing;
+  const existing=Boolean(snapshot?.account.username);
+  wizard.dataset.step=String(step);
+  $("wizard-title").textContent="첫 장비 연결";
+  $("wizard-step-2").textContent="계정과 연결 확인";
+  $("wizard-step-3").textContent="결과 확인 및 등록";
+  for(let n=1;n<=3;n++){
+    const indicator=$("wizard-step-"+n);
+    if(n===step)indicator.setAttribute("aria-current","step");else indicator.removeAttribute("aria-current");
+  }
+  $("host-inputs").hidden=step!==1;
+  $("account-inputs").hidden=step===1;
+  $("device-health").hidden=true;
+  $("wizard-next").hidden=step!==1;
+  $("wizard-next").disabled=blocked||!$("hosts").value.trim();
+  $("wizard-back").hidden=step===1;
+  $("wizard-back").disabled=blocked;
+  $("wizard-test").textContent="연결 확인";
+  $("wizard-test").hidden=step!==2;
+  $("wizard-test").disabled=blocked||!$("hosts").value.trim()||
+    (existing ? $("username").value.trim()!==snapshot.account.username :
+      !$("username").value.trim())||!($("password").value||snapshot?.account.has_password);
+  $("wizard-start").hidden=!reviewing;
+  $("wizard-start").disabled=blocked||!reviewing;
+  $("wizard-start").textContent=reviewing?wizardReview.count+"대 모두 등록":"모두 등록";
+  $("wizard-review").hidden=!reviewing;
+  $("wizard-manual").disabled=busy;
+  $("wizard-status").textContent=step===1?"1단계. 줄바꿈, 쉼표, 탭으로 구분한 관리 IP를 붙여넣으세요.":
+    step===3?"3단계. 결과를 확인하고 등록하세요. 연결 확인만으로는 장비가 등록되지 않습니다.":
+    busy?"2단계. 신규 장비의 연결 응답을 확인 중입니다.":
+    "2단계. 공통 조회 계정으로 연결을 확인합니다. 아직 정기 수집은 시작하지 않습니다.";
+}
+function wizardRegistrationPayload(action){
+  const result={action,raw:$("hosts").value,revision:snapshot.observation_scope_revision};
+  if(!snapshot.account.username){
+    result.username=$("username").value.trim();
+    result.password=$("password").value;
+    result.remember=$("remember").checked;
+  }else if(!snapshot.account.has_password){
+    result.password=$("password").value;
+  }
+  return result;
+}
+function showWizardReview(result, revision){
+  if(!Array.isArray(result.targets)||!Array.isArray(result.statuses)||result.targets.length!==result.statuses.length||
+     result.targets.length<1||result.targets.length>20||!/^[0-9a-f]{48}$/.test(result.receipt||"")||
+     result.statuses.some(code=>!Object.hasOwn(registrationLabels,code))||
+     result.targets.some(value=>typeof value!=="string"||value.length>45))
+    throw Error("연결 확인 결과를 다시 확인하세요.");
+  const outcomes=result.targets.map((address,i)=>{
+    const code=result.statuses[i];
+    return {address,code,verified:code==="verified_mm"||code==="verified_wlc"};
+  });
+  const need=outcomes.filter(row=>!row.verified);
+  const list=$("wizard-review-rows");
+  list.replaceChildren(...[...need,...outcomes.filter(row=>row.verified)].map(row=>
+    el("li",row.address+" · "+registrationLabels[row.code])));
+  $("wizard-review-summary").textContent="연결 확인 "+outcomes.length+"대 · 확인 필요 "+need.length+"대";
+  wizardReview={receipt:result.receipt,revision,count:outcomes.length};
+  wizardStep=3;
+  renderFirstSetup();
+}
 function noteEdit() {
+  if (unifiedShell && wizardVisible())clearWizardReview(true);
   if (!snapshot) return;
   const stored = snapshot.slots.filter(s => s.profile).map(s => s.profile.host);
   const hosts = hostLines();
@@ -653,6 +742,12 @@ function renderTestResults() {
     slots.sort((a,b)=>sign*deviceTableCollator.compare(deviceName(a),deviceName(b)) ||
       deviceTableCollator.compare(a.id,b.id));
   }
+  const checkNeeded=slot=>{
+    const state=slot.registration_review?.state;
+    return state!=null && state!=="verified_mm" && state!=="verified_wlc";
+  };
+  // Stable partition: keep the user's secondary order within each section.
+  if(unifiedShell)slots.sort((a,b)=>Number(checkNeeded(b))-Number(checkNeeded(a)));
   rows.replaceChildren();
   if (!slots.length) {
     const row = el("tr"), cell = el("td", "등록된 WLC가 없습니다.");
@@ -672,7 +767,13 @@ function renderTestResults() {
     const session=slot.ssh_session, close=session?.last_close;
     const occupancy=session?.limit===1&&[0,1].includes(session.active)?" · SSH "+session.active+"/1":"";
     const lastClose=close==="closed"?" · 직전 정상 종료":close==="unconfirmed"?" · 종료 미확인":"";
-    for (const value of [deviceName(slot), identityStatus(slot), connection+occupancy+lastClose, observationText(slot)])
+    const registration=unifiedShell?slot.registration_review?.state:null;
+    const awaiting=registration!=null;
+    if(awaiting) row.dataset.registrationReview=checkNeeded(slot)?"needs-confirmation":"verified";
+    const reviewLabel=awaiting?
+      (Object.hasOwn(registrationLabels,registration)?registrationLabels[registration]:"연결 확인 필요"):null;
+    const observation=awaiting?(checkNeeded(slot)?"확인 필요":"수집 시작 전"):observationText(slot);
+    for (const value of [deviceName(slot), identityStatus(slot), (reviewLabel??connection)+occupancy+lastClose, observation])
       row.append(el("td",value));
     const editSite=el("button","지점·건물 표시명 편집");
     editSite.type="button";
@@ -684,6 +785,9 @@ function renderTestResults() {
   }
   let summary = slots.length ? "점검할 장비가 준비되었습니다." : "";
   if (snapshot.testing) summary = "장비를 차례로 연결하고 있습니다.";
+  else if (unifiedShell && slots.some(slot=>slot.registration_review))
+    summary = "등록 "+slots.length+"대 · 수집 중 "+slots.filter(slot=>slot.running).length+
+      "대 · 확인 필요 "+slots.filter(checkNeeded).length+"대";
   else if (slots.some(slot => ["auth_failed","auth_blocked"].includes(slot.test_status)))
     summary = "공통 계정 인증이 거부되어 새 연결을 보류했습니다. 계정 확인 후 점검 시작을 누르세요.";
   else if (slots.some(slot => slot.running))
@@ -1086,6 +1190,7 @@ function discardSession() {
   renderStorageWarning();
   firstSetup = wizardProbed = false;
   wizardStep = 1;
+  clearWizardReview();
   renderConnectionChecks(null);
   groupEditor.reset();
   siteEditor.reset();
@@ -1812,6 +1917,7 @@ $("wizard-back").addEventListener("click", () => {
   if (!wizardVisible() || $("wizard-back").disabled) return;
   wizardStep = 1;
   wizardProbed = false;
+  if(unifiedShell){clearWizardReview(true);$("password").value="";}
   renderFirstSetup();
   $("hosts").focus();
 });
@@ -1840,10 +1946,33 @@ $("preflight").addEventListener("click",()=>runSavedCheck("preflight_all"));
 $("wizard-test").addEventListener("click", () => {
   if (!wizardVisible() || $("wizard-test").disabled) return;
   wizardProbed = false;
-  preflightDevices(true);
+  if(!unifiedShell){preflightDevices(true);return;}
+  clearWizardReview();
+  const generation=wizardGeneration, payload=wizardRegistrationPayload("precheck_device_registration");
+  act(async()=>{
+    if(wizardCancel)await wizardCancel;
+    const result=await api(payload);
+    if(wizardVisible()&&generation===wizardGeneration&&snapshot.observation_scope_revision===payload.revision)
+      showWizardReview(result,payload.revision);
+  },"장비별 연결 확인 결과를 표시했습니다. 장비는 아직 등록되지 않았습니다.");
 });
 $("wizard-start").addEventListener("click", () => {
   if (!wizardVisible() || $("wizard-start").disabled) return;
+  if(unifiedShell){
+    if(!wizardReview)return;
+    const {receipt,count}=wizardReview;
+    const payload={...wizardRegistrationPayload("commit_device_registration"),receipt};
+    clearWizardReview();
+    act(async()=>{
+      try{
+        const result=await api(payload);
+        if(result.registered!==count)throw Error("등록 결과를 확인할 수 없습니다. 장비 목록을 다시 확인하세요.");
+        firstSetup=wizardProbed=edited=false;
+        displayedConfig="";
+      }finally{$("password").value="";}
+    },"장비 "+count+"대를 등록했습니다. 정기 수집은 아직 시작하지 않았습니다.");
+    return;
+  }
   act({action:"start_all"}, "등록된 WLC 관제를 시작했습니다.", () => {
     firstSetup = wizardProbed = false;
     show("overview");
@@ -1851,6 +1980,7 @@ $("wizard-start").addEventListener("click", () => {
 });
 $("wizard-manual").addEventListener("click", () => {
   firstSetup = wizardProbed = false;
+  clearWizardReview(true);
   syncSettingsVisibility();
   renderControls();
   $("hosts").focus();

@@ -845,7 +845,9 @@ class DeviceWeb:
                     or intent != self.profiles.registration_preview_input(data["raw"],**registration)):
                 self.cancel_registration_review(owner)
                 raise CollectionBusy("registration context changed")
-            return result
+            # Local owner only: canonical submitted addresses in exactly the
+            # same order as the statuses, never key material or credentials.
+            return {**result,"targets":list(intent.hosts)}
 
     def _begin_registration(self, data):
         ids=data.get("ids")

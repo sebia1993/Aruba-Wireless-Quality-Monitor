@@ -547,6 +547,8 @@ jobs:
         run: |
           python -m tools.ui3_settings_three_tabs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_first_registration_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.offline_analysis_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.offline_create_browser
