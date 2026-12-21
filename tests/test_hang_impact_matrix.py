@@ -42,3 +42,35 @@ class ImpactMatrixTest(unittest.TestCase):
         shared=matrix.summarize_impact((a,b,c),context="round-a",shared_service=True)
         self.assertEqual(shared["pattern"],"shared_service")
         self.assertIsNone(shared["affected_clients"])
+
+    def test_exact_receipts_do_not_import_other_ap_owner_or_stale_rows(self):
+        now = 1000
+        origin = matrix.ImpactReceipt("ap-a", "wlc-a", "current-source", 11, 995)
+        cell = self.cell("r1", "5GHz", "Office", "suspected", "client-fixture")
+        rows = [matrix.ReceivedCell(origin, cell),
+                matrix.ReceivedCell(origin, replace(cell, ssid="Guest"))]
+        control = replace(cell, radio="r2", band="2.4GHz", state="normal", clients=None)
+        for alternate in (replace(origin, owner="wlc-b"), replace(origin, physical_ap="ap-b"),
+                          replace(origin, generation=10), replace(origin, at=700),
+                          replace(origin, at=1001), replace(origin, source="prior-source")):
+            result = matrix.summarize_received_impact(
+                [*rows, matrix.ReceivedCell(alternate, control)], receipt=origin, now=now, max_age=30)
+            self.assertEqual(result["pattern"], "insufficient")
+            self.assertEqual(result["unknown_cells"], 1)
+            self.assertIsNone(result["affected_clients"])
+        exact = matrix.summarize_received_impact(
+            [*rows, matrix.ReceivedCell(origin, control)], receipt=origin, now=now, max_age=30)
+        self.assertEqual(exact["pattern"], "radio_multiple_ssids")
+        self.assertEqual(exact["affected_clients"], 1)
+        self.assertNotIn("client-fixture", repr(exact))
+
+    def test_measurement_only_malformed_receipt_and_expired_frame_stay_unknown(self):
+        receipt = matrix.ImpactReceipt("ap-a", "wlc-a", "collection", 3, 100)
+        observation = matrix.ReceivedCell(receipt, self.cell("r1", "5GHz", "Office", "observed"))
+        valid = matrix.summarize_received_impact([observation], receipt=receipt, now=101, max_age=30)
+        self.assertEqual((valid["pattern"], valid["unknown_cells"]), ("insufficient", 1))
+        for now, age in ((99, 30), (131, 30), (101, True), (101, 0), (101, 301)):
+            state = matrix.summarize_received_impact([observation], receipt=receipt, now=now, max_age=age)
+            self.assertEqual(state["pattern"], "insufficient")
+            self.assertEqual(state["suspected_cells"], 0)
+            self.assertIsNone(state["affected_clients"])

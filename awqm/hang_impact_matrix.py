@@ -58,3 +58,55 @@ def summarize_impact(cells, *, context, shared_service=False):
         affected = len(frozenset().union(*(r[4] for r in bad)))
     return {"pattern":pattern,"affected_clients":affected,"suspected_cells":len(bad),
             "normal_cells":len(controls),"unknown_cells":unknown}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ImpactReceipt:
+    physical_ap: str
+    owner: str
+    source: str
+    generation: int
+    at: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReceivedCell:
+    receipt: ImpactReceipt
+    observation: ImpactCell
+
+
+def summarize_received_impact(rows, *, receipt, now, max_age, shared_service=False):
+    """Adapt exact validated collection receipts, not a BSS counter or UI label.
+
+    The caller must obtain receipts from its own observation store. A different
+    receipt may mark a cell unmeasured, but can never prove a healthy control.
+    A missing/stale target receipt cannot publish an impact classification.
+    """
+    def valid(r):
+        return (type(r) is ImpactReceipt
+                and all(type(key) is str and 0 < len(key) <= 256
+                        for key in (r.physical_ap, r.owner, r.source))
+                and type(r.generation) is int and r.generation > 0
+                and type(r.at) is int and r.at > 0)
+
+    context = "selected-receipt"
+    if (not valid(receipt) or type(now) is not int or type(max_age) is not int
+            or not 1 <= max_age <= 300 or not 0 <= now - receipt.at <= max_age
+            or type(rows) not in (list, tuple) or len(rows) > 1024):
+        return summarize_impact((), context=context)
+
+    matched = []
+    comparable = False
+    for row in rows:
+        if type(row) is not ReceivedCell or type(row.observation) is not ImpactCell:
+            continue
+        if valid(row.receipt) and row.receipt == receipt:
+            item = row.observation
+            state = item.state if item.context else "unmeasured"
+            comparable |= state in ("suspected", "normal")
+            matched.append(ImpactCell(item.radio, item.band, item.ssid, state, item.clients, context))
+        else:
+            item = row.observation
+            matched.append(ImpactCell(item.radio, item.band, item.ssid, "unmeasured", None, context))
+    return summarize_impact(matched, context=context,
+                            shared_service=shared_service is True and comparable)
