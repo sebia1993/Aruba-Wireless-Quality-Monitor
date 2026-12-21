@@ -12,7 +12,8 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 from awqm.aos8 import merge_association_tables
 from awqm.cli_response import CliReply, ReceiveEvidence
-from awqm.cluster import MEMBERSHIP, group_membership
+from awqm.cluster import ClusterMonitor
+from tests.test_cluster_load_distribution import make_cluster_frame
 from awqm.rf_store import RFStore
 from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
@@ -106,38 +107,41 @@ def demo_telemetry(root, groups):
                 status="success", generation=1, last_success_generation=1, last_success_at=at))
             for d in wlcs})
     frames = {}
+    ap_counts = dict(zip((d.id for d in wlcs), aps_per_wlc, strict=True))
     for group in groups:
-        for node in group:
-            replies = ["Cluster Info Table","------------------",
-                "Type IPv4 Address Priority Connection-Type STATUS",
-                "---- --------------- -------- --------------- ------",
-                f"self {node.host} 128 N/A CONNECTED (Member)"]
-            replies.extend(f"peer {p.host} 128 L2-Connected CONNECTED (Member)"
-                           for p in group if p != node)
-            frame = SimpleNamespace(observed_at=at, status="success",
-                                    data=group_membership("\n".join(replies)))
-            frames[node.id] = {"readings":{MEMBERSHIP:frame}}
+        addresses = {d.id: d.host for d in group}
+        loads = {
+            "ap_counts": {d.id: (ap_counts[d.id], ap_counts[group[(idx+1)%4].id])
+                          for idx, d in enumerate(group)},
+            "client_counts": {
+                d.id: (len(stations[d.id]), len(stations[group[(idx+1)%4].id]))
+                for idx, d in enumerate(group)},
+        }
+        for idx, node in enumerate(group):
+            frames[node.id] = make_cluster_frame(node.id, addresses, at, **(loads if idx == 0 else {}))
+    monitor = ClusterMonitor({d.id: d.host for d in wlcs})
+    monitor.choose(frames, at)
+    cluster = monitor.report(frames, at)
     rf = RFStore(store)
     rf.ingest(targets={d.id:d.host for d in wlcs}, instances={d.id:d.id+"-fixture" for d in wlcs},
               now=at, frames=frames, snapshots=[], site="synthetic")
     assert {frozenset(r["member_slots"]) for r in rf.current_rosters()} == {
         frozenset(d.id for d in group) for group in groups}
     assert store.save_cycle(rows)==2496
-    publish_clusters(view, groups, extra=dict(coherent_controllers=8, expected_controllers=8,
+    view.publish(dict(cluster=cluster, coherent_controllers=8, expected_controllers=8,
         mapped_radios=len(rows), client_count=client_count, radio_observation={"controllers":radio}),
         current=[(r.radio_id, r.observed_at) for r in rows])
     return view
 
 
-def verify_demo_telemetry(root, browser):
+def verify_demo_telemetry(root, browser, output):
     with server(root/"telemetry-host", monitor_factory=OverviewMonitor) as (url, token, devices):
         p = devices.profiles
         p.configure_shared("fixture", "fixture-only", False, [f"192.0.2.{n}" for n in range(1,11)])
         a,b,*w = p.list()
         groups = (w[:4], w[4:])
-        for mm,peer in ((a,b),(b,a)):
+        for mm in (a,b):
             p.set_device_role(mm,"mm")
-            assert p.record_management_roster(mm,roster(mm,peer,w,w,standby=mm==b),Event())
         view = demo_telemetry(root/"real-telemetry", groups)
         with patch.object(devices.operations.diagnostics, "view", return_value=view):
             page = browser.new_page(viewport={"width":1366,"height":768})
@@ -146,14 +150,79 @@ def verify_demo_telemetry(root, browser):
                         and res.request.post_data_json.get("source","").startswith("/api/operations/overview?"))
             with page.expect_response(overview) as observed:
                 page.goto(url+"#settings="+token)
+            before = observed.value.json()
+            expect(page.locator(".wlc-management-area")).to_have_count(0)
+
+            def capture_load(groups_locator):
+                expect(groups_locator).to_have_count(2)
+                result = {}
+                for i in range(2):
+                    card = groups_locator.nth(i)
+                    expect(card.locator(".wlc-summary")).to_contain_text("피어 확인 6/6")
+                    section = card.locator(".group-load-details")
+                    section.locator("summary").click()
+                    expect(section.locator("tbody tr")).to_have_count(4)
+                    rows = section.locator("tbody tr").evaluate_all(
+                        "rows=>rows.map(r=>Array.from(r.cells,c=>c.textContent.trim()))")
+                    result[frozenset(r[0] for r in rows)] = (
+                        section.locator("small").inner_text(), rows)
+                    section.locator("summary").click()
+                return result
+
+            baseline_load = capture_load(page.locator('.wlc-cluster-panel [data-type="cluster"]'))
+            assert set(baseline_load) == {frozenset(d.id for d in group) for group in groups}
+            for group, totals in zip(groups, ((640, 4609), (608, 2234)), strict=True):
+                summary, rows = baseline_load[frozenset(d.id for d in group)]
+                assert f"AP Active 분모 {totals[0]:,}대 / Standby 분모 {totals[0]:,}대" in summary, summary
+                assert f"단말 Active 분모 {totals[1]:,}대 / Standby 분모 {totals[1]:,}대" in summary, summary
+                assert all("미측정" not in cell for row in rows for cell in row[1:]), rows
+            for idx,(mm,peer) in enumerate(((a,b),(b,a))):
+                cap = roster(mm,peer,w,w,standby=mm==b)
+                assert p.record_management_roster(mm,cap,Event())
+                stamp = int(view.clock())
+                devices.monitor.states[mm.id] = dict(
+                    running=True, status="조회 완료", connection="SSH 인증 성공",
+                    hostname=f"MM-0{idx+1}", hostname_status="confirmed", cpu=(18,12)[idx],
+                    memory={"status":"parsed", "data":{"percent":(42,38)[idx]}, "observed_at":stamp},
+                    sources=[{"command":"show cpuload", "status":"parsed", "last_success_at":stamp}],
+                    mm_details={SWITCHES:{"observed_at":cap["observed_at"],"self_status":{
+                        **cap["self_status"],"valid_until":cap["valid_until"]}}})
+            with page.expect_response(overview) as observed:
+                page.reload()
             data = observed.value.json()
+            assert data["load"] == before["load"]
+            assert data["topology"]["links"] == before["topology"]["links"]
+            assert capture_load(page.locator('.wlc-management-area [data-type="cluster"]')) == baseline_load
+            assert "192.0.2." not in str(data["load"])
             kpis = data["kpis"]
             assert tuple(kpis[k] for k in ("wlcs", "aps", "radios", "clients")) == (8, 1248, 2496, 6842), kpis
-            expect(page.locator(".wlc-management-area .controller-card")).to_have_count(10)
+            area = page.locator(".wlc-management-area")
+            expect(area.locator(".controller-card")).to_have_count(10)
+            expect(area.locator(".is-mm-card .wlc-role")).to_have_text(["Conductor","Standby"])
+            expect(area.locator(".is-mm-card .wlc-values")).to_have_text(["CPU 18% · MEM 42%","CPU 12% · MEM 38%"])
             for key,value in zip(("wlc","ap","radios","client"),("8","1,248","2,496","6,842"),strict=True):
                 expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
             expect(page.locator('[data-focus-key="kpi-incidents"] strong')).to_have_text("3대")
             expect(page.get_by_text("데모 상황", exact=True)).to_have_count(0)
+            if output:
+                page.screenshot(path=str(output/"demo-matching-telemetry-1366.png"),full_page=True)
+                area.screenshot(path=str(output/"management-area-normal-1366.png"))
+                page.set_viewport_size({"width":1920,"height":1080})
+                page.screenshot(path=str(output/"demo-matching-telemetry-1920.png"),full_page=True)
+                page.set_viewport_size({"width":1366,"height":768})
+            assert p.record_management_roster(b,roster(b,a,w,w[:-1],standby=True),Event())
+            with page.expect_response(overview) as observed:
+                page.reload()
+            conflicted = observed.value.json()
+            expect(area.locator(".wlc-management-state")).to_contain_text("목록 충돌")
+            expect(area.locator(".controller-card")).to_have_count(10)
+            assert conflicted["load"] == data["load"] and conflicted["kpis"] == kpis
+            if output:
+                area.screenshot(path=str(output/"management-area-conflict-1366.png"))
+            assert p.record_management_roster(b,roster(b,a,w,w,standby=True),Event())
+            with page.expect_response(overview):
+                page.reload()
+            expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")
             rosters = {frozenset(r["member_slots"]): r["group"] for r in RFStore(view.store).current_rosters()}
             scope = page.locator("#global-cluster-scope")
             for members, counts in zip(groups, ((640,1280,4608,2), (608,1216,2234,1)), strict=True):
@@ -412,6 +481,24 @@ def run(output):
                 expect(area.locator(".controller-card:visible")).to_have_count(6)
                 unfold.click()
                 expect(area.locator(".controller-card:visible")).to_have_count(10)
+                untrusted = "SYNTHETIC-" + "LongName"*12 + '<img data-mm-probe src=x>'
+                for device in (a,w[-1]):
+                    devices.monitor.states.setdefault(device.id,{}).update(
+                        hostname=untrusted, hostname_status="confirmed")
+                page.reload()
+                labels = area.locator(".wlc-host-line strong", has_text=untrusted)
+                expect(labels).to_have_count(2)
+                expect(area.locator("[data-mm-probe]")).to_have_count(0)
+
+                def names_fit():
+                    return labels.evaluate_all("""names=>names.every(n=>{
+                        const r=document.createRange();r.selectNodeContents(n);
+                        const bounds=n.closest('.controller-card').getBoundingClientRect();
+                        return Array.from(r.getClientRects()).every(t=>
+                            t.left>=bounds.left-1 && t.right<=bounds.right+1 &&
+                            t.top>=bounds.top-1 && t.bottom<=bounds.bottom+1);
+                    })""")
+
                 for width,height in ((1366,768),(1920,1080),(800,1280),(390,844)):
                     page.set_viewport_size({"width":width,"height":height})
                     expect(area).to_be_visible()
@@ -419,7 +506,11 @@ def run(output):
                         const [a,b]=nodes.map(n=>n.getBoundingClientRect());
                         return [document.documentElement.scrollWidth<=innerWidth+1,a.right<=b.left,a.bottom<=b.top];
                     }""")
-                    assert fits[0] and fits[1 if width>900 else 2], (width,fits)
+                    assert fits[0] and fits[1 if width>900 else 2], (width, fits, page.evaluate(
+                        """Array.from(document.querySelectorAll('body *')).filter(n=>n.checkVisibility()
+                            && n.getBoundingClientRect().right>innerWidth+2).slice(0,20)
+                            .map(n=>[n.tagName,n.id,String(n.className),Math.round(n.getBoundingClientRect().right)])"""))
+                    assert names_fit(), width
                     if output:page.screenshot(path=str(output/f"desktop-{width}.png"),full_page=True)
                 theme=page.locator("#theme-toggle")
                 if theme.get_attribute("data-effective-theme")!="light":
@@ -428,10 +519,13 @@ def run(output):
                 page.get_by_role("button",name="글자 크게",exact=True).click()
                 expect(area.locator(".controller-card:visible")).to_have_count(10)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+                assert names_fit()
                 if output:page.screenshot(path=str(output/"desktop-light-large-390.png"),full_page=True)
                 page.get_by_role("button",name="글자 보통",exact=True).click()
                 theme.click()
                 expect(theme).to_have_attribute("data-effective-theme","dark")
+                for device in (a,w[-1]):
+                    devices.monitor.states[device.id].pop("hostname")
                 assert p.record_management_roster(b,roster(b,a,w,w[:-1],standby=True),Event())
                 page.reload()
                 expect(area.locator(".wlc-management-state")).to_contain_text("목록 충돌")
@@ -456,8 +550,8 @@ def run(output):
                 assert not devices.monitor.requests and not errors, errors
                 page.close()
                 verify_split(root,browser)
-                verify_demo_telemetry(root,browser)
-    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, NOC round trip, and exact total, LC 4+4, and single-WLC demo counts with deduplicated clients.")
+                verify_demo_telemetry(root,browser,output)
+    print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, NOC round trip, and exact total, LC 4+4, and single-WLC demo counts with deduplicated clients, unchanged official LC load, and safe long names.")
 
 
 if __name__=="__main__":
