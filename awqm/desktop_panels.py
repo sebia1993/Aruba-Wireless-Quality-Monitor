@@ -257,6 +257,8 @@ class DesktopPanels:
         self.device_rows = NativeDeviceRows()
         self.detail_control = None
         self.widget_caption = ""
+        self.summary_caption = ""
+        self.show_all_events = False
         self.last_sample = None
         self.recovery_seq = 0
         self.collection_delays = CollectionDelayEvents()
@@ -294,6 +296,11 @@ class DesktopPanels:
                     if kind == "widget":
                         g.SetFocus(self.lists["log"])
                 return 0
+        if (msg == c.WM_COMMAND and (wparam & 0xffff) == 7 and hwnd == self.windows.get("log")
+                and lparam == self.controls.get("log-toggle")):
+            self.show_all_events = not self.show_all_events
+            self._show_events()
+            return 0
         return g.DefWindowProc(hwnd, msg, wparam, lparam)
 
     def show(self, kind):
@@ -323,14 +330,20 @@ class DesktopPanels:
                 pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 242, 90, 25, 2)
                 g.SendMessage(pin, c.BM_SETCHECK, c.BST_CHECKED, 0)
             else:
-                self.lists[kind] = child("LISTBOX", "", list_style, 8, 8, 685, 155, 4)
+                self.controls["log-summary"] = child("STATIC", self.summary_caption, 0, 8, 8, 685, 32, 8)
+                self.lists[kind] = child("LISTBOX", "", list_style, 8, 46, 685, 123, 4)
                 read_only = (c.ES_MULTILINE | c.ES_READONLY | c.WS_VSCROLL
                              | c.ES_AUTOVSCROLL | c.WS_TABSTOP | c.WS_BORDER)
-                self.detail_control = child("EDIT", "", read_only, 8, 171, 685, 127, 5)
-                child("STATIC", "최근 로그", 0, 8, 305, 110, 18, 6)
-                self.controls[kind] = child("EDIT", "\r\n".join(self.log), read_only, 8, 326, 685, 126, 3)
+                self.detail_control = child("EDIT", "", read_only, 8, 177, 685, 116, 5)
+                self.controls["log-title"] = child("STATIC", "최근 로그", 0, 8, 306, 475, 21, 6)
+                self.controls["log-toggle"] = child("BUTTON", "전체 보기", c.WS_TABSTOP, 577, 299, 116, 26, 7)
+                self.controls[kind] = child("EDIT", "", read_only, 8, 332, 685, 120, 3)
         if kind == "widget" and g.GetWindowText(self.controls[kind]) != self.widget_caption:
             g.SetWindowText(self.controls[kind], self.widget_caption)
+        if kind == "log":
+            if g.GetWindowText(self.controls["log-summary"]) != self.summary_caption:
+                g.SetWindowText(self.controls["log-summary"], self.summary_caption)
+            self._show_events()
         self._render_rows(kind)
         g.ShowWindow(self.windows[kind], c.SW_SHOWNORMAL)
         try:
@@ -359,14 +372,21 @@ class DesktopPanels:
             g.SendMessage(control, c.WM_SETREDRAW, 0, 0)
             try:
                 g.SendMessage(control, c.LB_RESETCONTENT, 0, 0)
-                for line in lines:
-                    g.SendMessage(control, c.LB_ADDSTRING, 0, line)
-                g.SendMessage(control, c.LB_SETHORIZONTALEXTENT, max((len(line) for line in lines), default=0)*12, 0)
-                self.list_ids[kind], self.list_lines[kind] = ids, lines
-                g.SendMessage(control, c.LB_SETCURSEL, index, 0)
-                if ids and not reveal:
-                    top = ids.index(top_id) if top_id in ids else min(max(saved_top, 0), len(ids)-1)
-                    g.SendMessage(control, c.LB_SETTOPINDEX, top, 0)
+                # If Windows cannot insert an entry, the offsets are no longer
+                # reliable. Clear the entire visible mapping rather than route
+                # a click to the wrong device.
+                for pos, line in enumerate(lines):
+                    if g.SendMessage(control, c.LB_ADDSTRING, 0, line) != pos:
+                        g.SendMessage(control, c.LB_RESETCONTENT, 0, 0)
+                        self.list_ids[kind], self.list_lines[kind] = (), ()
+                        break
+                else:
+                    g.SendMessage(control, c.LB_SETHORIZONTALEXTENT, max((len(line) for line in lines), default=0)*12, 0)
+                    self.list_ids[kind], self.list_lines[kind] = ids, lines
+                    g.SendMessage(control, c.LB_SETCURSEL, index, 0)
+                    if ids and not reveal:
+                        top = ids.index(top_id) if top_id in ids else min(max(saved_top, 0), len(ids)-1)
+                        g.SendMessage(control, c.LB_SETTOPINDEX, top, 0)
             finally:
                 g.SendMessage(control, c.WM_SETREDRAW, 1, 0)
                 g.InvalidateRect(control, None, True)
@@ -401,10 +421,24 @@ class DesktopPanels:
         return next((window for window in self.windows.values()
                      if hwnd == window or (hwnd and g.IsChild(window, hwnd))), None)
 
+    def _show_events(self):
+        if "log" not in self.controls:
+            return
+        full = self.show_all_events
+        rows = list(self.log) if full else list(self.log)[-12:]
+        self._update_text(self.controls["log"], "\r\n".join(rows), follow_end=True)
+        if "log-toggle" in self.controls:
+            import win32gui as g
+            for key, text in (
+                ("log-toggle", "접기" if full else "전체 보기"),
+                ("log-title", f"{'전체' if full else '최근'} 로그 · {len(rows)}/{len(self.log)}건"),
+            ):
+                if g.GetWindowText(self.controls[key]) != text:
+                    g.SetWindowText(self.controls[key], text)
+
     def record(self, message, at=None):
         self.log.append(_clock_text(time.time() if at is None else at) + "  " + message)
-        if "log" in self.controls:
-            self._update_text(self.controls["log"], "\r\n".join(self.log), follow_end=True)
+        self._show_events()
 
     def recovery(self, events):
         for event in events:
@@ -427,7 +461,19 @@ class DesktopPanels:
                 self.record(event.label(), event.at)
         if signature != self.last_sample:
             self.last_sample = signature
-            has_scoped_sources = any(dev.get("collection_generation") for dev in snapshot.devices) if snapshot else False
+            has_scoped_sources = bool(scoped_log and scoped_log.active)
+            if has_scoped_sources and snapshot:
+                known = set(scoped_log.active)
+                # Never let another healthy or tracked device obscure a
+                # stale device for which there is no scoped event.
+                for dev in snapshot.devices:
+                    key = (dev.get("id"), dev.get("collection_generation"))
+                    candidates = [(*key, source.get("command")) for source in dev.get("sources", ())
+                                  if source.get("display_state") == "delayed"]
+                    if (dev.get("stale") and not any(item[:2] == key for item in known)
+                            or any(item not in known for item in candidates)):
+                        has_scoped_sources = False
+                        break
             if (pres.reason_code != "collection_in_progress"
                     and not (pres.reason_code == "command_stale" and scoped_log and has_scoped_sources)):
                 self.record(pres.tooltip)
@@ -436,14 +482,18 @@ class DesktopPanels:
             model.update(snapshot, pres.checked_at)
             counts = {state: sum(row.verdict == state for row in model.rows)
                       for state in ("ok", "starting", "warning", "error", "idle", "held")}
-            self.widget_caption = (widget_text(pres, snapshot) + "\r\n"
-                                   + f"정상 {counts['ok']} · 수집/첫 관측 {counts['starting']} · "
-                                     f"이상 {counts['warning']+counts['error']} · 대기/보류 {counts['idle']+counts['held']} "
-                                   + " · " + _clock_text(pres.checked_at))
+            self.summary_caption = (
+                f"등록 장비 {snapshot.registered_count}대 · 정상 {counts['ok']} · 수집/첫 관측 {counts['starting']} · "
+                f"이상 {counts['warning']+counts['error']} · 대기/보류 {counts['idle']+counts['held']}"
+                if snapshot and snapshot.available and not snapshot.closed else "장비 상태 미확인"
+            ) + "\r\n갱신 " + _clock_text(pres.checked_at)
+            self.widget_caption = widget_text(pres, snapshot) + "\r\n" + self.summary_caption
             for kind, hwnd in self.windows.items():
                 if g.IsWindowVisible(hwnd):
-                    if kind == "widget" and g.GetWindowText(self.controls[kind]) != self.widget_caption:
-                        g.SetWindowText(self.controls[kind], self.widget_caption)
+                    key, caption = (("widget", self.widget_caption) if kind == "widget" else
+                                    ("log-summary", self.summary_caption))
+                    if g.GetWindowText(self.controls[key]) != caption:
+                        g.SetWindowText(self.controls[key], caption)
                     self._render_rows(kind)
 
     def close(self):

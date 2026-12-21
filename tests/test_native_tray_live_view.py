@@ -95,6 +95,17 @@ class NativeTrayCommands(unittest.TestCase):
             log = panel.windows["log"]
             self.assertEqual(panel.device_rows.selected.id, "WLC-02")
             self.assertTrue(g.IsWindowVisible(log))
+            toggle = panel.controls["log-toggle"]
+            for n in range(20):
+                panel.record(f"synthetic-log-{n:02}", at=now)
+            self.assertNotIn("synthetic-log-00", g.GetWindowText(panel.controls["log"]))
+            g.SetFocus(toggle)
+            g.SendMessage(toggle, c.BM_CLICK, 0, 0)
+            self.assertEqual(g.GetFocus(), toggle)
+            self.assertIn("synthetic-log-00", g.GetWindowText(panel.controls["log"]))
+            self.assertEqual(g.GetWindowText(toggle), "접기")
+            g.SendMessage(toggle, c.BM_CLICK, 0, 0)
+            self.assertNotIn("synthetic-log-00", g.GetWindowText(panel.controls["log"]))
             changed = replace(snapshot, registered_ids=("WLC-02", "WLC-01"),
                               devices=(devices[0], devices[1] | {"hostname":"changed-name"}))
             panel.update(derive_tray_presentation(TrayInput(local=changed, now=now)), changed)
@@ -109,3 +120,41 @@ class NativeTrayCommands(unittest.TestCase):
             self.assertTrue(g.IsWindowVisible(log))
         finally:
             panel.close()
+
+
+class NativeTrayLogHistory(unittest.TestCase):
+    def test_recent_toggle_preserves_bounded_history(self):
+        from collections import deque
+        from unittest.mock import Mock
+        panel = desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.log = deque(maxlen=200)
+        panel.controls = {"log": 25}
+        panel.show_all_events = False
+        panel._update_text = Mock()
+        for n in range(245):
+            panel.record(f"synthetic event {n:03}", 1700000000)
+        recent = panel._update_text.call_args.args[1].splitlines()
+        self.assertEqual(len(recent), 12)
+        self.assertTrue(recent[-1].endswith("244"))
+        panel.show_all_events = True
+        panel.record("final synthetic event", 1700000000)
+        all_rows = panel._update_text.call_args.args[1].splitlines()
+        self.assertEqual(len(all_rows), 200)
+        self.assertTrue(all_rows[0].endswith("046"))
+        self.assertTrue(all_rows[-1].endswith("final synthetic event"))
+
+    def test_legacy_staleness_without_a_scoped_delay_stays_visible(self):
+        from unittest.mock import Mock, patch
+        from awqm.tray_status import TrayInput, derive_tray_presentation
+        now = 1700000000.
+        older = _device("WLC-01", now-3600) | {"collection_generation":1, "stale":True}
+        snap = LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-01",), devices=(older,), interval=60)
+        presentation = derive_tray_presentation(TrayInput(local=snap, now=now))
+        self.assertEqual(presentation.reason_code, "command_stale")
+        panel = desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.last_sample = None
+        panel.collection_delays = desktop_panels.CollectionDelayEvents()
+        panel.record = Mock()
+        with patch.dict(sys.modules, {"win32gui": Mock()}):
+            panel.update(presentation, snap)
+        panel.record.assert_called_once_with(presentation.tooltip)
