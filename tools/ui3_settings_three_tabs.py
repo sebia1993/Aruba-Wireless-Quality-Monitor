@@ -1,7 +1,7 @@
 """S02: the real local settings entry opens device management in one step.
 
 The existing Windows browser job invokes this entry point. Keep the original
-S02 journey and run the additional S14/S15 browser probes afterwards.
+S02 journey and run the additional S05/S10/S14/S15 browser probes afterwards.
 All devices, credentials and HTTPS material are isolated fixtures.
 """
 import os
@@ -50,9 +50,13 @@ def run():
 
 
 if __name__ == "__main__":
+    from tools.settings_collection_presets_browser import main as check_cadence
+    from tools.settings_registration_start_edges_browser import run as check_start_edges
     from tools.settings_narrow_input_browser import run as check_inputs
     from tools.settings_role_session_browser import run as check_roles
 
     run()
+    check_start_edges()
+    check_cadence()
     check_inputs()
     check_roles()

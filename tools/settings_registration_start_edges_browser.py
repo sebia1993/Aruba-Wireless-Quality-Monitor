@@ -104,7 +104,11 @@ def scenario(pw, case):
         print("S05:",case,"passed",flush=True)
 
 
-if __name__ == "__main__":
+def run():
     with sync_playwright() as playwright:
         for mode in ("none","first-refused","all","one-start-failed"):
             scenario(playwright,mode)
+
+
+if __name__ == "__main__":
+    run()
