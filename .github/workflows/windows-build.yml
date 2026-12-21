@@ -8,6 +8,7 @@ on:
       - 'feature/unified-launcher'
       - 'feature/awqm-integrated-field-preview'
       - 'feature/awqm-cluster-rf-analysis'
+      - 'feature/mm-wlc-overview-area'
   workflow_dispatch:
 permissions:
   contents: read
