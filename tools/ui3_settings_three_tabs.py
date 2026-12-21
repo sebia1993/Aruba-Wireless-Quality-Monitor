@@ -1,9 +1,8 @@
 """S02: the real local settings entry opens device management in one step.
 
-Run explicitly while developing the settings redesign. The pre-change shell
-is expected to fail; connect it to Windows browser CI after implementation.
-Only synthetic registered devices are used, with collection mocked by the
-same isolated server as other desktop browser acceptance probes.
+The existing Windows browser job invokes this entry point. Keep the original
+S02 journey and run the additional S14/S15 browser probes afterwards.
+All devices, credentials and HTTPS material are isolated fixtures.
 """
 import os
 from pathlib import Path
@@ -51,4 +50,9 @@ def run():
 
 
 if __name__ == "__main__":
+    from tools.settings_narrow_input_browser import run as check_inputs
+    from tools.settings_role_session_browser import run as check_roles
+
     run()
+    check_inputs()
+    check_roles()
