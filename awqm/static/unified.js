@@ -3137,13 +3137,17 @@ window.AwqmUnified = (() => {
       ?Math.max(0,connection.attention_total-connection.rows.length):0;
     const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
     page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
-    // A filtered, expired or incomplete sample cannot be called clear.
+    // An RF-only zero is not proof that the connection and Hang lanes are clear.
     const oldest=source.clear_observed_at;
-    const clear=summary.state==="clear"&&!total&&Number.isFinite(oldest)&&oldest<=now&&now-oldest<180;
+    const rfClear=summary.state==="clear"&&!total&&Number.isFinite(oldest)&&oldest<=now&&now-oldest<180;
+    const lastConnection=connection?.last_valid;
+    const clear=rfClear&&!limited&&counts.coverage==="observed"&&Number.isFinite(lastConnection)
+      &&0<=now-lastConnection&&now-lastConnection<=660&&counts.disconnected===0&&counts.checking===0
+      &&counts.unavailable===0&&counts.hang===0&&connection.attention_total===0;
     const state=items.length?"candidates":clear?"clear":"partial";
     return {state,page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),total,danger:rfItems.filter(item=>item.status==="danger").length,
       watch:rfItems.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,outsideRows,
-      observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(rfItems.length||clear)?rfItems.length:null}};
+      observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(rfItems.length||rfClear)?rfItems.length:null}};
   }
   function operatorNocPanel(data, actions) {
     const f=operatorNocFrame(data,actions.limited,actions.nocPage());
@@ -3204,12 +3208,22 @@ window.AwqmUnified = (() => {
           card.append(node("span",labels[link.state]+" · "+link.controller+
             (Number.isSafeInteger(link.down_since)?" · "+time(link.down_since):"")),node("span","다음 조치: "+next[link.state]));
           if(actions.loadNocConnection){
-            const history=node("details"), pane=node("div");
-            history.append(node("summary","최근 24시간 연결 이력"),pane);
-            history.addEventListener("toggle",()=>{
-              if(history.open&&!pane.dataset.loaded)actions.loadNocConnection(pane,link);
-            });
-            card.append(history);
+            const key=JSON.stringify([actions.nocHistoryScope,link.controller,link.ref]);
+            card.awqmRowKey="noc-connection:"+key;
+            const retained=actions.retainNocHistory?.(key);
+            if(retained)card.append(retained);
+            else{
+              const history=node("details"), pane=node("div");
+              history.dataset.nocConnectionHistory="";
+              history.awqmRowKey=key;
+              const heading=node("summary","최근 24시간 연결 이력");
+              heading.dataset.focusKey="noc-history:"+key;
+              history.append(heading,pane);
+              history.addEventListener("toggle",()=>{
+                if(history.open&&!pane.dataset.loaded)actions.loadNocConnection(pane,link);
+              });
+              card.append(history);
+            }
           }
         }
         if(row.status==="danger"||row.status==="watch"){

@@ -39,9 +39,15 @@ def verify_committed_connection(browser,url,key,when):
     page=browser.new_page(viewport={"width":1366,"height":768})
     page.clock.install(time=datetime.fromtimestamp(when))
     try:
+        page.goto(url+"#settings="+key)
+        page.locator("#noc-mode").click()
+        expect(page.locator(".operator-noc")).to_be_visible()
+        # Initial overview may be cached/deferred. Request a real refresh in
+        # the ready board, optionally after the browser finishes its first load.
+        page.wait_for_function("() => typeof window.awqmRefreshOverview === 'function'")
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis")
              and urlsplit(r.request.post_data_json["source"]).path=="/api/operations/overview") as loaded:
-            page.goto(url+"#settings="+key)
+            page.evaluate("() => window.awqmRefreshOverview()")
         overview = loaded.value.json()
         assert "test:02:00:00:00:00:" not in repr(overview), "internal AP identity escaped"
         connections = overview["ap_availability"]["connection"]
@@ -49,7 +55,6 @@ def verify_committed_connection(browser,url,key,when):
         down, unknown = connections["rows"]
         assert down["state"] == "disconnected" and unknown["state"] == "unavailable"
         assert len(rf) == 1 and rf[0]["noc_match"] == down["noc_match"] and "noc_match" not in unknown
-        page.locator("#noc-mode").click()
         cards=page.locator(".operator-noc .operator-noc-card")
         expect(cards).to_have_count(2)
         expect(cards.first).to_contain_text("AP 끊김")
@@ -240,8 +245,12 @@ def main():
                 expect(cards.first).to_contain_text("위험 참고")
                 expect(cards.nth(1)).to_contain_text("연결 확인 불가")
                 expect(merged_page.locator("#availability-board")).to_have_count(0)
-                cards.first.get_by_text("최근 24시간 연결 이력", exact=True).press("Enter")
+                heading=cards.first.get_by_text("최근 24시간 연결 이력", exact=True)
+                heading.press("Enter")
                 expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+                merged_page.evaluate("() => window.awqmRefreshOverview()")
+                expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+                expect(heading).to_be_focused()
                 assert history_route == [({"source"},{"view":["detail"],"ref":["1"*32],
                                                   "expected_controller":["WLC-1"],"window":["24h"]})], history_route
                 at=epoch+step

@@ -71,8 +71,24 @@ assert.equal(f(data,false,99,2010).page,1);
 assert.equal(f(data,false,0,2180).state,"stale");
 assert.equal(f(data,false,0,2180).items.length,0);
 assert.equal(f({...data,paused:true},false,0,2010).state,"unknown");
-const clear={...data,rf_candidates:{...data.rf_candidates,candidate_total:0},operator_noc:{candidate_total:0,clear_observed_at:2000,items:[]}};
+const clear={...data,rf_candidates:{...data.rf_candidates,candidate_total:0},operator_noc:{candidate_total:0,clear_observed_at:2000,items:[]},
+  ap_availability:{enabled:true,connection:{coverage:"observed",last_valid:2000,attention_total:0,rows:[],
+    counts:{connected:126,disconnected:0,checking:0,unavailable:0}}},
+  hang_groups:[{observed:126,suspected:0,last_valid_utc:2000}]};
 assert.equal(f(clear,false,0,2010).state,"clear");
+const noConnection=f({...clear,ap_availability:undefined},false,0,2010);
+assert.equal(noConnection.state,"partial");
+assert.equal(noConnection.summary.rf,0);
+assert.equal(noConnection.summary.connected,null);
+assert.equal(f({...clear,hang_groups:[]},false,0,2010).state,"partial");
+assert.equal(f({...clear,hang_groups:[{observed:126,suspected:1,last_valid_utc:2000}]},false,0,2010).state,"partial");
+const con=clear.ap_availability.connection;
+for(const partial of [{...con,coverage:"partial"},{...con,last_valid:1000},{...con,attention_total:1},
+    {...con,counts:{...con.counts,checking:1}},{...con,counts:{...con.counts,disconnected:1}}]){
+  assert.equal(f({...clear,ap_availability:{enabled:true,connection:partial}},false,0,2010).state,"partial");
+}
+assert.equal(f(clear,false,0,2179).state,"clear");
+assert.equal(f(clear,false,0,2180).state,"stale");
 const composed={...data,ap_availability:{enabled:true,connection:{coverage:"partial",last_valid:2000,
     counts:{connected:126,checking:0,disconnected:1,unavailable:1}}},
   hang_groups:[{cluster_group:"G-1",observed:126,suspected:1,last_valid_utc:2000}]};

@@ -11410,6 +11410,12 @@ function renderBoard(c,patching=false,stateRoot=c) {
     unified.renderView(c,view,overviewData,{
       limited:Object.values(boardFilters).some(Boolean),nocDetailed:()=>false,
       loadNocConnection:kioskActive?null:loadNocConnection,
+      nocHistoryScope:scope,
+      retainNocHistory:patching?key=>{
+        const history=[...stateRoot.querySelectorAll("details[data-noc-connection-history]")]
+          .find(node=>node.awqmRowKey===key);
+        return history?dom.retainedSlot(history):null;
+      }:null,
       nocPage:()=>nocPage,nocPaused:()=>nocPaused,
       nocAutoTurn:()=>nocAutoTurn,
       nocAutoIntervalMs:()=>nocAutoIntervalMs,
@@ -11577,7 +11583,11 @@ function renderContent(){
   if(expired||awaitBookmarkScope())return;
   const c=$("content");
   c.removeAttribute("data-operator-refreshing");delete c.dataset.kioskSlide;$("heading").textContent=names[view];
-  if(unified && boardView(view)){renderBoard(c);return;}
+  if(unified && boardView(view)){
+    if(view==="noc"&&!nocDetailed&&!kioskActive&&c.querySelector(".operator-noc"))updateBoard(c);
+    else renderBoard(c);
+    return;
+  }
   c.replaceChildren();
   if(view==="observations"){return renderObservationsHub(c);}
   if(view==="diagnostics")return renderDiagnostics(diagScope);
