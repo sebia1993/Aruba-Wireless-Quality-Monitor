@@ -143,7 +143,7 @@ function tickNoc(){
   if(!root)return;
   const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
   let next=f.page;
-  if(nocAutoTurn&&!nocPaused&&f.pages>1&&now>=nocNext){
+  if(nocAutoTurn&&!nocPaused&&!root.querySelector("details[open]")&&f.pages>1&&now>=nocNext){
     nocNext=now+nocAutoIntervalMs;
     next=(f.page+1)%f.pages;
   }

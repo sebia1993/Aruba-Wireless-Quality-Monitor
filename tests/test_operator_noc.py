@@ -26,6 +26,22 @@ class OperatorNocTests(unittest.TestCase):
         ], available=True, now=2010)
         self.assertEqual((limited["candidate_total"], len(limited["items"])), (115, 115))
 
+    def test_exact_ap_retains_distinct_radio_evidence_without_name_join(self):
+        row = dict(ap_name="Same label", band="5GHz", channel=36, utilization=90,
+                   interference=2, observed_at=2000)
+        candidate = dict(status="danger", candidate=True)
+        payload = operations_overview.operator_noc_candidates([
+            ("private-a", row, candidate),
+            ("private-a", row, candidate),
+            ("private-a", row | {"band": "2.4GHz", "channel": 6, "utilization": 75}, candidate),
+            ("private-b", row, candidate),
+        ], available=True, now=2010)
+        self.assertEqual(payload["candidate_total"], 2)
+        self.assertEqual(sorted(len(card["radio_evidence"]) for card in payload["items"]), [1, 2])
+        self.assertNotIn("private-", repr(payload))
+        entries = next(x["radio_evidence"] for x in payload["items"] if len(x["radio_evidence"]) == 2)
+        self.assertEqual({(x["band"], x["channel"]) for x in entries}, {("5GHz", 36), ("2.4GHz", 6)})
+
     @unittest.skipUnless(shutil.which("node"), "Node required")
     def test_page_and_clear_are_based_on_current_proven_evidence(self):
         js = Path(__file__).resolve().parents[1]/"awqm/static/unified.js"

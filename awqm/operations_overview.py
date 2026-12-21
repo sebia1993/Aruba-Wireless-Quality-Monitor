@@ -242,6 +242,7 @@ def operator_noc_candidates(records, *, available, now):
     if not available:
         return {"candidate_total": None, "danger_count": None, "watch_count": None, "items": []}
     best = {}
+    radio_by_ap = {}
     oldest = None
     covered = True
 
@@ -276,12 +277,22 @@ def operator_noc_candidates(records, *, available, now):
                 "band": row.get("band") or "", "channel": row.get("channel"),
                 "observed_at": row["observed_at"], "status": status, **values}
         score = rank(card)
+        # Join only within the already-scoped physical identifier, never by AP name.
+        radio_key = row.get("id") or (card["band"], card["channel"])
+        radios = radio_by_ap.setdefault(physical, {})
+        former = radios.get(radio_key)
+        if former is None or score < former[0]:
+            radios[radio_key] = (score, {key: value for key, value in card.items() if key != "ap_name"})
         if physical not in best or score < best[physical][0]:
             best[physical] = (score, card)
     danger = sum(card["status"] == "danger" for _, card in best.values())
+    items = []
+    for physical, (_, card) in sorted(best.items(), key=lambda item: item[1][0]):
+        radios = sorted(radio_by_ap[physical].values(), key=lambda entry: entry[0])
+        items.append(dict(card, radio_evidence=[record for _, record in radios[:16]],
+                          radio_evidence_omitted=max(0, len(radios) - 16)))
     return {"candidate_total": len(best), "danger_count": danger, "watch_count": len(best) - danger,
-            "clear_observed_at": oldest if covered else None,
-            "items": [card for _, card in sorted(best.values(), key=lambda value: value[0])]}
+            "clear_observed_at": oldest if covered else None, "items": items}
 
 
 def _wlc_site_summaries(roster, registered, scope, *, inventory, now, eligible,

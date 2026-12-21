@@ -3162,7 +3162,24 @@ window.AwqmUnified = (() => {
         card.append(node("strong",row.ap_name||"이름 미확인"),
           node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
           node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
-          node("span","연결 단말 수 "+clientsText(row.clients)));
+          node("span","연결 단말 수 "+clientsText(row.clients)),
+          node("span","다음 조치: 서비스 영향 확인"));
+        const current=Date.now()/1000;
+        const evidence=Array.isArray(row.radio_evidence)?row.radio_evidence.filter(r=>
+          r&&Number.isFinite(r.observed_at)&&0<=current-r.observed_at&&current-r.observed_at<180):[];
+        if(evidence.length){
+          const detail=node("details"), radios=node("ul");
+          detail.append(node("summary","Radio 관측 근거 "+evidence.length+"건"));
+          for(const item of evidence){
+            radios.append(node("li",(item.status==="danger"?"위험":"주의")+" 참고 · "+
+              (item.band||"대역 미확인")+" / CH "+measure(item.channel)+
+              " · 사용 "+metric(item.utilization)+" · 간섭 "+metric(item.interference)+
+              " · 관측 "+time(item.observed_at)));
+          }
+          detail.append(radios);
+          if(row.radio_evidence_omitted>0)detail.append(node("small","추가 관측은 기존 RF 상세에서 확인하세요."));
+          card.append(detail);
+        }
         list.append(card);
       }
       root.append(list);
