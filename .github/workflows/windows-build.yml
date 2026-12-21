@@ -549,6 +549,14 @@ jobs:
         run: python -m tools.ui2_browser_validation --output browser-unified
       - name: Check UI 3 controller geometry and untrusted labels
         run: python -m tools.ui3_topology_validation --output browser-unified/topology
+      - name: Check settings tabs and collection data import placement
+        run: |
+          python -m tools.ui3_settings_three_tabs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.offline_analysis_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.offline_create_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check UI 3 navigation, expiry and profile isolation
         run: |
           python -m tools.ui3_navigation

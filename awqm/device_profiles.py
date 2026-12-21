@@ -880,8 +880,6 @@ class Profiles:
 
     def preview_device_batch(self, raw):
         """Validate a bounded paste without provisioning accounts or connecting."""
-        if not isinstance(raw, str) or len(raw) > 12_000:
-            raise ValueError("붙여넣은 주소가 너무 깁니다. 한 번에 20대씩 나눠 입력하세요.")
         with self._lock:
             path = self.root / "devices.sqlite3"
             known = set()
@@ -892,6 +890,12 @@ class Profiles:
                         known = {row[0] for row in db.execute("SELECT host FROM profiles")}
                 except sqlite3.Error as exc:
                     raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
+        return self._classify_device_batch(raw, known)
+
+    @staticmethod
+    def _classify_device_batch(raw, known):
+        if not isinstance(raw, str) or len(raw) > 12_000:
+            raise ValueError("붙여넣은 주소가 너무 깁니다. 한 번에 20대씩 나눠 입력하세요.")
         entries, seen = [], set()
         counts = dict.fromkeys(("new", "registered", "duplicate", "invalid"), 0)
         for row, line in enumerate(raw.splitlines(), 1):
@@ -926,29 +930,105 @@ class Profiles:
             registered = db.execute("SELECT id,host FROM profiles").fetchall()
             if not shared or not registered:
                 raise ValueError("공통 조회 계정과 장비를 먼저 등록하세요.")
-            username = shared[0]
-            ids = {row[0] for row in registered}
-            addresses = {row[1] for row in registered}
-            free = (f"WLC-{n}" for n in count(1) if f"WLC-{n}" not in ids)
-            additions, errors = [], []
-            for line, host in enumerate(hosts, 1):
-                try:
-                    if type(host) is not str or len(host)>45:
-                        raise ValueError
-                    address = DeviceProfile("WLC-1",host,username).host
-                except ValueError:
-                    errors.append(f"{line}번: 올바른 관리 IP가 아닙니다.")
-                    continue
-                if address in addresses:
-                    errors.append(f"{line}번: 이미 등록됐거나 입력이 중복됐습니다.")
-                    continue
-                addresses.add(address)
-                additions.append((next(free),address,username,"","",secrets.token_bytes(16),None))
-            if errors:
-                raise ValueError(" ".join(errors))
-            db.executemany("""INSERT INTO profiles
-                (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
+            additions=self._new_shared_device_rows(hosts,registered,shared[0])
+            self._prune_device_batch_reviews(db)
+            self._insert_shared_device_rows(db, additions)
         return len(additions)
+
+    @staticmethod
+    def _new_shared_device_rows(hosts, registered, username):
+        ids = {row[0] for row in registered}
+        addresses = {row[1] for row in registered}
+        free = (f"WLC-{n}" for n in count(1) if f"WLC-{n}" not in ids)
+        additions, errors = [], []
+        for line, host in enumerate(hosts, 1):
+            try:
+                if type(host) is not str or len(host)>45:
+                    raise ValueError
+                address = DeviceProfile("WLC-1",host,username).host
+            except ValueError:
+                errors.append(f"{line}번: 올바른 관리 IP가 아닙니다.")
+                continue
+            if address in addresses:
+                errors.append(f"{line}번: 이미 등록됐거나 입력이 중복됐습니다.")
+                continue
+            addresses.add(address)
+            additions.append((next(free),address,username,"","",secrets.token_bytes(16),None))
+        if errors:
+            raise ValueError(" ".join(errors))
+        return additions
+
+    @staticmethod
+    def _insert_shared_device_rows(db, additions):
+        db.executemany("""INSERT INTO profiles
+            (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
+
+    @staticmethod
+    def _has_device_batch_reviews(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='device_batch_review'").fetchone()
+
+    @classmethod
+    def _prune_device_batch_reviews(cls, db):
+        if cls._has_device_batch_reviews(db):
+            db.execute("""DELETE FROM device_batch_review AS r WHERE NOT EXISTS
+                          (SELECT 1 FROM profiles p WHERE p.id=r.slot AND p.host=r.host)""")
+
+    def stage_shared_devices(self, raw):
+        """Persist the batch before login; new rows remain ineligible for collection."""
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            shared=db.execute("SELECT username FROM shared_account WHERE id=1").fetchone()
+            if not shared:
+                raise ValueError("공통 조회 계정을 먼저 준비하세요.")
+            registered=db.execute("SELECT id,host FROM profiles").fetchall()
+            plan=self._classify_device_batch(raw,{host for _,host in registered})
+            if not plan["ready"]:
+                raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
+            additions=self._new_shared_device_rows(
+                (entry["host"] for entry in plan["entries"] if entry["state"]=="new"),registered,shared[0])
+            db.execute("""CREATE TABLE IF NOT EXISTS device_batch_review(
+                slot TEXT PRIMARY KEY, host TEXT NOT NULL, state TEXT NOT NULL)""")
+            self._prune_device_batch_reviews(db)
+            self._insert_shared_device_rows(db,additions)
+            db.executemany("INSERT INTO device_batch_review VALUES (?,?,'not_attempted')",
+                           [(row[0],row[1]) for row in additions])
+        return [{"id":row[0],"host":row[1],"state":"not_attempted"} for row in additions]
+
+    def device_batch_reviews(self):
+        if not (self.root/"devices.sqlite3").exists():
+            return {}
+        with self._lock,self._database() as db:
+            if not self._has_device_batch_reviews(db):
+                return {}
+            return {slot:{"state":state} for slot,state in db.execute("""SELECT r.slot,r.state
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host""")}
+
+    def device_batch_credential(self, profile):
+        with self._lock,self._database() as db:
+            db.execute("BEGIN")
+            row=db.execute("""SELECT p.revision,a.revision,p.username,p.fingerprint,p.known_hosts
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
+                JOIN shared_account a ON a.id=1 AND a.username=p.username
+                WHERE p.id=? AND p.host=?""",(profile.id,profile.host)).fetchone()
+            username,password,_=self._read_shared(db)
+            if (not row or tuple(row[2:])!=(profile.username,profile.fingerprint,profile.known_hosts)
+                    or username!=profile.username or not password):
+                raise ValueError("최신 장비 목록에서 공통 계정을 확인하세요.")
+            return tuple(row[:2]),password
+
+    def record_device_batch_review(self, profile, guard, state):
+        if state not in {"verified_mm","verified_wlc","role_unknown","auth_failed","trust_required",
+                         "role_blocked","unreachable","connection_failed","close_failed"}:
+            raise ValueError("장비 연결 확인 상태를 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return db.execute("""UPDATE device_batch_review SET state=?
+                WHERE slot=? AND host=? AND EXISTS (
+                    SELECT 1 FROM profiles p JOIN shared_account a ON a.id=1 AND a.username=p.username
+                    WHERE p.id=? AND p.host=? AND p.revision=? AND a.revision=?
+                      AND p.username=? AND p.fingerprint=? AND p.known_hosts=?)""",
+                (state,profile.id,profile.host,profile.id,profile.host,*guard,
+                 profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
 
     def replacement_impact(self, hosts, username):
         """Return roster impact from one read-only snapshot without loading secrets."""
@@ -1028,6 +1108,9 @@ class Profiles:
                 db.execute("DELETE FROM wan_slow_links WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM paused_collection WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM device_roles WHERE host NOT IN (SELECT host FROM profiles)")
+                self._prune_device_batch_reviews(db)
+                if self._has_device_batch_reviews(db):
+                    db.execute("UPDATE device_batch_review SET state='not_attempted'")
                 _store_default_account(db, username, replace=True)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)
@@ -1205,6 +1288,7 @@ class Profiles:
                 db.execute("DELETE FROM paused_collection WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
                 db.execute("DELETE FROM device_roles WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
+                self._prune_device_batch_reviews(db)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)
             self._transient.pop(id, None)

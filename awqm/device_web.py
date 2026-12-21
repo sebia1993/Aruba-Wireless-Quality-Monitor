@@ -89,6 +89,9 @@ class _LoginBatch:
     epoch: float = 0.0
     preflight: bool = False
     retired: set = field(default_factory=set)
+    registration: bool = False
+    review_guards: dict = field(default_factory=dict)
+    review_revision: int | None = None
 
 
 class DeviceWeb:
@@ -531,6 +534,7 @@ class DeviceWeb:
         username, password, remember = self.profiles.shared_credentials()
         exception_map=getattr(self.profiles,"exception_metadata",lambda:{})()
         paused_hosts=self._paused_hosts()
+        review=getattr(self.profiles,"device_batch_reviews",lambda:{})()
         entries = []
         states = {}
         names = {}
@@ -582,7 +586,8 @@ class DeviceWeb:
                     preflight[name]=value if isinstance(value,str) and value in _PREFLIGHT_STATUS else "not_run"
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
-                "device_role": getattr(self.profiles, "device_role", lambda _: "wlc")(p),
+                "device_role":None if slot in review else getattr(self.profiles,"device_role",lambda _:"wlc")(p),
+                "registration_review":review.get(slot),
                 "role_check": state.get("role_check") if observed and observed.host == p.host else None,
                 "mm_config": state.get("mm_config") if observed and observed.host == p.host and (
                     state.get("collection_role") == "mm" or state.get("mm_config") == "unverified") else None,
@@ -590,7 +595,7 @@ class DeviceWeb:
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
                 "preflight": preflight,
-                "can_start": p.host not in paused_hosts and not state.get("running") and
+                "can_start": slot not in review and p.host not in paused_hosts and not state.get("running") and
                     (exception_map[slot]["has_password"] if slot in exception_map else bool(password)),
                 "collection_paused": p.host in paused_hosts,
                 "ssh_session": state.get("ssh_session"),
@@ -745,9 +750,79 @@ class DeviceWeb:
             for p in batch.remaining:
                 self.checks[p.id] = "skipped"
 
+    def _registration_available(self):
+        try:
+            return (not self.closed and not self.handoff_pending and not self._paused_targets and
+                    (self.service_status is None or self.service_status() in ("stopped","missing")))
+        except (OSError,RuntimeError):
+            return False
+
+    def _begin_registration(self, data):
+        ids=data.get("ids")
+        if (set(data)!={"action","ids","revision"} or type(data["revision"]) is not int
+                or data["revision"]!=self.observation_scope_revision or type(ids) is not list
+                or not 1<=len(ids)<=20 or any(type(i) is not str or not ID.fullmatch(i) for i in ids)
+                or len(set(ids))!=len(ids)):
+            raise ValueError("최신 장비 목록에서 확인할 장비를 선택하세요.")
+        if self.batch or self._exception_probe or not self._registration_available():
+            raise ValueError("진행 중인 연결 작업과 수집 소유권을 확인하세요.")
+        saved=self._saved()
+        pending=self.profiles.device_batch_reviews()
+        paused=self._paused_hosts()
+        if any(i not in pending or i not in saved or saved[i].host in paused
+               or self.monitor.state(i).get("running") for i in ids):
+            raise ValueError("등록 확인이 필요한 활성 장비를 다시 선택하세요.")
+        if not callable(getattr(self.monitor,"inspect_registration",None)):
+            raise ValueError("장비 유형 확인을 사용할 수 없습니다.")
+        self.profiles.device_batch_credential(saved[ids[0]])
+        begin=getattr(self.monitor,"begin_login_verification",None)
+        (begin if callable(begin) else self.monitor.reset_login_block)()
+        batch=_LoginBatch(deque(saved[i] for i in ids),True,max_parallel=1,
+                          registration=True,review_revision=data["revision"])
+        self._next_login(batch)
+        self.batch=batch
+        try:
+            Thread(target=self._finish_sequence,args=(batch,),name="AWQM-registration-review",daemon=True).start()
+        except RuntimeError:
+            self._cancel_batch()
+            raise
+        return {"ok":True,"scheduled":len(ids)}
+
+    def _record_registration_result(self, batch, slot, result):
+        profile,guard=batch.review_guards.pop(slot)
+        if (not self._registration_available() or batch.review_revision!=self.observation_scope_revision
+                or self._saved().get(slot)!=profile or profile.host in self._paused_hosts()
+                or result in ("cancelled","auth_blocked")):
+            return False
+        state=self.monitor.state(slot)
+        role=state.get("role_check") or {}
+        if result=="success" and state.get("registration_authenticated") and state.get("profile")==profile:
+            observed=role.get("observed") if role.get("reason")=="verified" else None
+            outcome={"mm":"verified_mm","wlc":"verified_wlc"}.get(observed,"role_unknown")
+        elif result=="role_held" and role.get("reason") in ("key_changed","trust_required"):
+            outcome="trust_required"
+        else:
+            outcome={"auth_failed":"auth_failed","key_changed":"trust_required",
+                     "role_held":"role_blocked","unreachable":"unreachable",
+                     "close_failed":"close_failed"}.get(result,"connection_failed")
+        if not self.profiles.record_device_batch_review(profile,guard,outcome):
+            return False
+        self.checks[slot]=outcome
+        return outcome not in ("auth_failed","close_failed")
+
     def _next_login(self, batch):
         profile = batch.remaining.popleft()
         batch.current = profile.id
+        if batch.registration:
+            if (not self._registration_available() or batch.review_revision!=self.observation_scope_revision
+                    or profile.host in self._paused_hosts()):
+                raise ValueError("신규 장비 유형 확인이 중지되었습니다.")
+            guard,password=self.profiles.device_batch_credential(profile)
+            login=self.monitor.inspect_registration(profile,password)
+            batch.review_guards[profile.id]=(profile,guard)
+            batch.active[profile.id]=login
+            self.checks[profile.id]="testing"
+            return login
         options = ({"start_not_before": batch.epoch + batch.start_offsets[profile.id]}
                    if profile.id in batch.start_offsets else {})
         if batch.preflight:
@@ -798,6 +873,17 @@ class DeviceWeb:
                     if dev_id in batch.retired:
                         continue
                     result = fut.result()
+                    if batch.registration:
+                        try:
+                            proceed=self._record_registration_result(batch,dev_id,result)
+                        except (ValueError,OSError,RuntimeError,sqlite3.Error) as exc:
+                            record_suppressed_exception("device_web.save_registration_review",exc)
+                            proceed=False
+                        if not proceed or getattr(self.monitor,"owner_failed",False):
+                            if self.checks.get(dev_id)=="testing":
+                                self.checks.pop(dev_id,None)
+                            abort=True
+                        continue
                     self._save_identity(dev_id, result)
                     self.checks[dev_id] = result if result != "cancelled" else "untested"
                     if result == "success" and not batch.probe and dev_id in self.monitored:
@@ -821,7 +907,7 @@ class DeviceWeb:
                         next_id = batch.remaining[0].id
                         try:
                             self._next_login(batch)
-                        except (ValueError, OSError, RuntimeError, CollectionBusy):
+                        except (ValueError, OSError, RuntimeError, sqlite3.Error, CollectionBusy):
                             self.checks[next_id] = "failed"
                             for p in batch.remaining:
                                 self.checks[p.id] = "skipped"
@@ -878,6 +964,12 @@ class DeviceWeb:
             raise ValueError("등록된 WLC를 선택하세요.")
         if targets is None:
             targets = [saved[id]] if single else list(saved.values())
+        review=getattr(self.profiles,"device_batch_reviews",lambda:{})()
+        if single and id in review:
+            raise ValueError("새 장비의 연결과 장비 유형을 먼저 확인하세요.")
+        targets=[p for p in targets if p.id not in review]
+        if action=="start_all" and not targets and review:
+            return {"ok":True,"start_state":"registration_review_pending"}
         if action == "start_all":
             disposition = self._start_all_disposition(targets)
             if disposition is not None:
@@ -1192,7 +1284,8 @@ class DeviceWeb:
                     paused_hosts = self._paused_hosts()
                     if action == "test_one" and targets[0].host in paused_hosts:
                         raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
-                    targets = [t for t in targets if t.host not in paused_hosts]
+                    review=getattr(self.profiles,"device_batch_reviews",lambda:{})()
+                    targets=[t for t in targets if t.host not in paused_hosts and t.id not in review]
                     if not targets:
                         raise ValueError("연결 시험을 하려면 등록된 WLC의 일시정지를 먼저 해제하세요.")
                     result, payload = service_request("POST","/api/hang/probe",{
@@ -1585,6 +1678,8 @@ class DeviceWeb:
                 if profile is None:
                     raise ValueError("현재 등록된 WLC를 선택하세요.")
                 if action=="test_wlc_exception" and set(data)=={"action","id","username","password","remember"}:
+                    if id in getattr(self.profiles,"device_batch_reviews",lambda:{})():
+                        raise ValueError("새 장비는 장비 연결 확인 화면에서 먼저 확인하세요.")
                     if profile.host in self._paused_hosts():
                         raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
                     return self._verify_exception(data,profile)
@@ -1614,6 +1709,8 @@ class DeviceWeb:
                 profile = self._saved().get(id)
                 if profile is None or data.get("host", profile.host) != profile.host:
                     raise ValueError("현재 등록된 장비를 확인하세요.")
+                if id in getattr(self.profiles,"device_batch_reviews",lambda:{})():
+                    raise ValueError("신규 장비의 연결 확인과 유형 선택을 먼저 마치세요.")
                 if self.profiles.device_role(profile) == role:
                     return {"ok": True, "id": id, "role": role}
                 if self._exception_probe is not None and self._exception_probe[0] == id:
@@ -1667,6 +1764,18 @@ class DeviceWeb:
                         or data["revision"] != self.observation_scope_revision):
                     raise ValueError("장비 목록이 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
                 return self.profiles.preview_device_batch(data["raw"])
+            if action=="verify_device_batch":
+                return self._begin_registration(data)
+            if action=="stage_device_batch":
+                if (set(data)!={"action","raw","revision"} or type(data["revision"]) is not int
+                        or data["revision"]!=self.observation_scope_revision):
+                    raise ValueError("장비 목록이 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
+                if self.batch or self._exception_probe or not self._registration_available():
+                    raise ValueError("진행 중인 연결 작업과 수집 소유권을 확인하세요.")
+                added=self.profiles.stage_shared_devices(data["raw"])
+                self._saved()
+                self.observation_scope_revision+=1
+                return {"ok":True,"added":added}
             if action == "append_devices":
                 if (set(data)!={"action","hosts","revision"} or type(data["revision"]) is not int
                         or data["revision"]!=self.observation_scope_revision):
@@ -1684,6 +1793,8 @@ class DeviceWeb:
                 profile=self._saved().get(id)
                 if profile is None:
                     raise ValueError("등록된 WLC를 선택하세요.")
+                if id in getattr(self.profiles,"device_batch_reviews",lambda:{})():
+                    raise ValueError("신규 장비의 연결 확인과 유형 선택을 먼저 마치세요.")
                 if profile.host in self._paused_hosts():
                     raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
                 state = self.monitor.state(id)

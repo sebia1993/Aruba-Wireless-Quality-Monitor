@@ -741,7 +741,9 @@ class DeviceMonitor:
             "next_transition_at": next_transition_at(now_wall, replace(effective_policy, differentiated=True)) if enabled else None,
         }
 
-    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False, start_not_before=None, preflight=False):
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False, start_not_before=None, preflight=False, _registration_probe=False):
+        if _registration_probe and (not once or not probe or isolated_account or preflight or capture is not None or detail is not None or start_not_before is not None):
+            raise ValueError("새 장비의 연결 확인은 수집과 함께 실행할 수 없습니다.")
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
@@ -759,6 +761,8 @@ class DeviceMonitor:
             if self._owner_failed:
                 raise CollectionBusy("previous SSH close was not confirmed", reason="close_unconfirmed")
             slot = self._slots.get(profile.id)
+            if _registration_probe and (slot is not None or profile.id in self._isolated_slots):
+                raise CollectionBusy(reason="slot_busy")
             if slot is None and len(self._slots) >= self._max_sessions:
                 raise CollectionBusy("maximum concurrent device sessions reached", reason="session_limit")
             if self._owner is None:
@@ -792,7 +796,7 @@ class DeviceMonitor:
                 self._continuous_requests.add((profile.id,profile.host))
             login = Future()
             request_token = secrets.token_hex(16)
-            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account, start_not_before, preflight)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account, start_not_before, preflight, _registration_probe)
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
@@ -817,6 +821,12 @@ class DeviceMonitor:
         if superseded_token is not None and self.captures is not None:
             self.captures.cancel_owner_runs(profile.id, superseded_token)
         return login
+
+    def inspect_registration(self, profile, password):
+        """Authenticate an isolated staged device; do not grant a collection role."""
+        if self.role_gate is None and self.registration_gate is None:
+            raise ValueError("등록 장비의 SSH 신뢰와 역할 확인을 사용할 수 없습니다.")
+        return self.start(profile,password,once=True,probe=True,_registration_probe=True)
 
     @contextmanager
     def configuration_lease(self):
@@ -2082,7 +2092,7 @@ class DeviceMonitor:
                 self._resume_stalled_locked(id, slot, request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False, registration_probe=False):
         id = profile.id
         # Recheck on the owning worker: a previous attempt can enter isolation
         # after this request was enqueued. Never discard it until close succeeds.
@@ -2114,8 +2124,10 @@ class DeviceMonitor:
             session, retry, ticket = None, False, None
             result, final = "failed", {}
             gate = self.role_gate or self.registration_gate
-            registered = self._collection_role(profile)
+            registered = None if registration_probe else self._collection_role(profile)
             try:
+                if registration_probe and gate is None:
+                    raise RoleHeld(UNTRUSTED,"trust_required")
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
                 if gate is not None:
@@ -2186,12 +2198,18 @@ class DeviceMonitor:
                         history.display_clock_errors.clear()
                 if identity_changed and self.captures is not None:
                     self.captures.invalidate_owner(id)
-                verified_key = key
-                hostname, name_status = lookup_hostname(session)
-                self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
-                              hostname_checked_at=time.time() if hostname else None,
-                              host_key_fingerprint=key, _routine_cpu=None)
-                if name_status == "transport_error":
+                name_status = None
+                if not registration_probe:
+                    verified_key = key
+                    hostname, name_status = lookup_hostname(session)
+                    self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
+                                  hostname_checked_at=time.time() if hostname else None,
+                                  host_key_fingerprint=key, _routine_cpu=None)
+                if registration_probe:
+                    result="success"
+                    final=dict(status="장비 연결 확인",connection="SSH 인증 성공 · 연결 종료",
+                               cli="수집 미실행",registration_authenticated=True,collection_role="unknown")
+                elif name_status == "transport_error":
                     retry = True
                     final = dict(status="호스트네임 조회 중 CLI 연결 종료", connection="SSH 인증 성공 · 연결 종료",
                                  cli="CLI 열림 · 호스트네임 응답 미수신",last_transport_failure_at=time.time())
@@ -2251,6 +2269,13 @@ class DeviceMonitor:
                              observation="역할 미확인 · 무선 관측 보류", collection_role="unknown",
                              role_check=registration_check(registered, status),
                              device_role=exc.role, role_reason=exc.reason)
+                if (registration_probe and session is not None and status.get("reason")=="verified"
+                        and final["role_check"]["observed"]=="wlc"):
+                    # The role gate has confirmed MD on the current socket
+                    # while still refusing an MD collection shell.
+                    result="success"
+                    final.update(status="장비 연결 확인",connection="SSH 인증 성공 · 연결 종료",
+                                 cli="수집 미실행",registration_authenticated=True)
             except _LoginBlocked:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
@@ -2282,7 +2307,7 @@ class DeviceMonitor:
                     slot.healthy_rounds = 0
                 if session is not None:
                     self._close_session(id, slot, session)
-                    if self.diagnostics is not None:
+                    if self.diagnostics is not None and not registration_probe:
                         self.diagnostics.disconnect(id, session)
 
             if stopped.is_set():
@@ -2307,7 +2332,7 @@ class DeviceMonitor:
                 if self.captures is not None:
                     self.captures.invalidate_owner(id)
                 reset_peaks = getattr(self.diagnostics,"reset_operator_daily_peaks",None)
-                if callable(reset_peaks):
+                if not registration_probe and callable(reset_peaks):
                     reset_peaks()
                 final = _initial(profile) | final
             elif self.state(id)["observed_at"] is not None and result != "success":
