@@ -4,10 +4,10 @@ import hmac
 import json
 import re
 import secrets
-from threading import RLock
+from threading import Event, RLock
 from time import monotonic
 
-from .device_profiles import DeviceProfile, _validate_password
+from .device_profiles import DeviceProfile, RegistrationInput, _validate_password
 
 
 _AUTHENTICATED = {"verified_mm", "verified_wlc", "role_unknown"}
@@ -99,3 +99,84 @@ class RegistrationPreviewReceipts:
         with self._lock:
             if self._pending is not None and self._pending.owner==owner:
                 self._pending=None
+
+    def invalidate(self):
+        """Starting an accepted new review makes every earlier review obsolete."""
+        with self._lock:
+            self._pending = None
+
+
+class RegistrationPreviewSequence:
+    """Run one isolated pre-save review at a time.
+
+    The caller admits an authenticated Desktop owner. The trusted transport must
+    honor timeout/stop, close before returning, and only return a fingerprint
+    after verified host key and authentication. It must not persist a profile,
+    retain login state, or start collection. A cancelled operation retains the
+    exclusive review slot until the transport actually returns.
+    """
+    def __init__(self, receipts, *, clock=monotonic, budget=90, attempt_limit=8):
+        if not 0 < attempt_limit <= budget <= 180:
+            raise ValueError("invalid registration review timing")
+        self._clock = clock
+        self._budget = budget
+        self._attempt_limit = attempt_limit
+        self._receipts = receipts
+        self._lock = RLock()
+        self._active = None
+
+    def review(self, owner, revision, intent, *, probe, available):
+        if not isinstance(intent, RegistrationInput) or not isinstance(owner, str) or not 1 <= len(owner) <= 256:
+            raise ValueError("invalid registration scope")
+        bindings = dict(owner=owner, revision=revision, account_revision=intent.account_revision,
+                        hosts=intent.hosts, username=intent.username, password=intent.password,
+                        remember=intent.remember)
+        self._receipts._intent(**{k: v for k, v in bindings.items() if k != "owner"})
+        with self._lock:
+            if self._active is not None or not available():
+                raise ValueError("진행 중인 연결 확인 또는 수집 소유권을 확인하세요.")
+            stop = Event()
+            self._receipts.invalidate()
+            self._active = (owner, stop)
+        entries = [("not_attempted", None)] * len(intent.hosts)
+        deadline = self._clock() + self._budget
+        try:
+            for index, host in enumerate(intent.hosts):
+                if stop.is_set() or not available():
+                    return None
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    break
+                try:
+                    state, pin = probe(host, intent.username, intent.password,
+                                       stop=stop, timeout=min(remaining, self._attempt_limit))
+                except (ValueError, OSError, RuntimeError):
+                    # Without a normal transport return we lack a closed-session
+                    # proof. Do not release a credential to another target.
+                    state, pin = "close_failed", None
+                if (state in _AUTHENTICATED and self._clock() >= deadline):
+                    state, pin = "unreachable", None
+                if state in _AUTHENTICATED:
+                    DeviceProfile("WLC-1", host, intent.username, fingerprint=pin)
+                    if not pin:
+                        raise ValueError("authenticated registration proof is missing")
+                elif state not in _OTHER or pin is not None:
+                    raise ValueError("invalid registration transport outcome")
+                entries[index] = (state, pin)
+                if state in ("auth_failed", "close_failed"):
+                    break
+            with self._lock:
+                if stop.is_set() or not available():
+                    return None
+                return self._receipts.issue(**bindings, entries=entries)
+        finally:
+            with self._lock:
+                self._active = None
+
+    def cancel(self, owner):
+        with self._lock:
+            self._receipts.cancel(owner)
+            if self._active is None or self._active[0] != owner:
+                return False
+            self._active[1].set()
+            return True
