@@ -1237,3 +1237,18 @@ div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:
 }
 .wlc-management-evidence{max-width:100%;margin-block:.5rem}
 .wlc-management-evidence .table-wrap{max-width:100%;overflow:auto}
+
+/* These neutral, noninteractive lines describe containment, not MM HA or LC peers. */
+.wlc-management-bridge{position:relative;height:1.05rem;color:var(--accent);pointer-events:none}
+.wlc-management-bridge::before{content:"";position:absolute;inset-block:0;inset-inline-start:50%;border-inline-start:1px solid currentColor}
+.wlc-management-bridge[data-branches=two]::after{content:"";position:absolute;inset-block:.5rem 0;inset-inline:25%;border:1px solid currentColor;border-bottom:0;border-radius:.25rem .25rem 0 0}
+.wlc-management-bridge[data-branches=two]::before{inset-block-end:.5rem}
+.wlc-management-bridge.is-retained{color:var(--warn)}
+.wlc-management-bridge.is-retained::before,.wlc-management-bridge.is-retained::after{border-style:dashed}
+.wlc-management-bridge.is-retained::after{border-bottom:0}
+.wlc-management-clusters>[data-managed-cluster-tone=first]{border-inline-start:2px solid #428bd5}
+.wlc-management-clusters>[data-managed-cluster-tone=second]{border-inline-start:2px solid #9270d6}
+@media(max-width:900px){
+  .wlc-management-bridge[data-branches=two]::after{content:none}
+  .wlc-management-bridge[data-branches=two]::before{inset-block-end:0}
+}

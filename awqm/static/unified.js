@@ -2043,8 +2043,22 @@ window.AwqmUnified = (() => {
         parent.append(group);
       }
     }
-    for(const info of areas.values())if(info.summary)info.summary.textContent=
-      "MM "+info.managers+"대 · WLC "+info.members+"대 · LC "+info.groups+"개";
+    for(const info of areas.values()){
+      if(!info.summary)continue;
+      info.summary.textContent="MM "+info.managers+"대 · WLC "+info.members+"대 · LC "+info.groups+"개";
+      // A shared roster proves management membership, not a peer link or HA.
+      // Draw a neutral connector only over the complete directly placed LC units.
+      const direct=[...info.clusters.children];
+      if(info.managers&&direct.length===info.groups&&
+          (direct.length===1||direct.length===2)&&direct.every(g=>g.dataset.type==="cluster")){
+        const bridge=node("div",null,"wlc-management-bridge");
+        bridge.setAttribute("aria-hidden","true");
+        bridge.dataset.branches=direct.length===2?"two":"one";
+        if(info.area.state!=="confirmed")bridge.classList.add("is-retained");
+        for(const group of direct)group.dataset.managedClusterTone=group===direct[0]?"first":"second";
+        info.body.insertBefore(bridge,info.clusters);
+      }
+    }
     for (const {label,summary,slots} of sites.values()) {
       const counted = siteTotals.get(label);
       const exact = Array.isArray(counted?.slots) && counted.slots.length===slots.length &&
