@@ -2,7 +2,20 @@
 
 
 def open_settings_category(page, label):
-    """Enter through the visible Settings hub, not hidden compatibility tabs."""
+    """Enter through the visible Desktop tabs or the unchanged Service hub."""
+    if page.locator('body[data-host="desktop"]').count():
+        tabs = {"장비 관리":"devices", "모니터링":"collection", "데이터 관리":"data", "고급 설정":"collection"}
+        if label not in tabs:
+            raise ValueError("unknown Desktop settings category")
+        target = page.locator(f'#settings-tabs [data-settings-tab="{tabs[label]}"]')
+        if not target.is_visible():
+            page.locator("#nav [data-view=settings]").click()
+        target.click()
+        if label=="고급 설정":
+            panel = page.locator("#settings-collection-quality")
+            if not panel.evaluate("node=>node.open"):
+                panel.locator(":scope > summary").click()
+        return
     menu = page.get_by_role("navigation", name="설정 바로가기", exact=True)
     if not menu.is_visible():
         back = page.get_by_role("button", name="설정으로 돌아가기", exact=True)
@@ -14,10 +27,7 @@ def open_settings_category(page, label):
 
 
 def expand_advanced_settings(page):
-    if not page.locator("#settings-tabs").is_visible():
-        page.locator("#nav [data-view=settings]").click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="collection"]').click()
+    open_settings_category(page,"모니터링")
 
 
 def open_secondary(page, view):
@@ -58,8 +68,7 @@ def open_interest(page, pinned=False):
 
 def open_display_options(page):
     if not page.locator("#settings-tabs").is_visible():
-        page.locator("#nav [data-view=settings]").click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
+        open_settings_category(page,"장비 관리")
     panel = page.locator("#operator-display-settings")
     if not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()

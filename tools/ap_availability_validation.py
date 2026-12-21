@@ -177,8 +177,9 @@ def exercise(page, role):
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()
     open_settings_category(page, "고급 설정")
-    page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
-        "button", name="RF·장애 판정 기준", exact=True).click()
+    if role != "desktop":
+        page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
+            "button", name="RF·장애 판정 기준", exact=True).click()
     settings = page.locator("#availability-settings")
     expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
     if role == "admin":
