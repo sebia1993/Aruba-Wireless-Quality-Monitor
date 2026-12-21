@@ -149,7 +149,9 @@ class DesktopRegistrationReview(unittest.TestCase):
             return {**data,"id":profile.id,"host":profile.host,
                     "revision":self.web.observation_scope_revision,**options}
 
-        with patch.object(self.monitor,"inspect_registration",side_effect=outcome) as probe:
+        collection=Future()
+        with (patch.object(self.monitor,"inspect_registration",side_effect=outcome) as probe,
+              patch.object(self.monitor,"start",return_value=collection) as collect):
             self.assertNotEqual(self.post(data)[0],200)
             self.assertNotEqual(self.post(bound(rejected,revision=-1))[0],200)
             self.assertNotEqual(self.post(bound(untouched))[0],200)
@@ -164,8 +166,15 @@ class DesktopRegistrationReview(unittest.TestCase):
             wait_state(rejected.id,"role_held")
             self.assertEqual(self.profiles.exception_metadata(),{})
             self.assertEqual(self.post(bound(rejected))[0],200)
-            wait_state(rejected.id,"collect_waiting")
+            wait_state(rejected.id,"collect_starting")
             self.assertEqual(probe.call_count,3)
+            collect.assert_called_once_with(replace(rejected,username=data["username"]),
+                                           "fixture-only",isolated_account=True)
+            self.assertIn(rejected.id,self.web.monitored)
+            self.assertNotIn(untouched.id,self.web.monitored)
+            collection.set_result("failed")
+            wait_state(rejected.id,"collect_failed")
+            self.assertNotIn(rejected.id,self.web.monitored)
         self.assertEqual(self.profiles.account_override(rejected)[0].username,data["username"])
         self.assertIsNone(self.profiles.account_override(untouched))
         self.assertEqual(self.profiles.device_role(rejected),"mm")
@@ -183,6 +192,26 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertTrue(self.monitor._login_blocked)
 
 
+
+    def test_verified_exception_never_auto_starts_stopped_paused_or_handoff_target(self):
+        from dataclasses import replace
+
+        self.profiles.configure_shared("fixture","fixture-password",False,["192.0.2.1"])
+        profile = self.profiles.list()[0]
+        candidate, revision = self.profiles.exception_candidate(profile,"fixture-alt","fixture-only")
+        self.profiles.save_verified_exception(profile,candidate,"fixture-only",False,revision)
+        with patch.object(self.monitor,"start") as start:
+            self.web._explicit_collection_stops.add(profile.id)
+            self.assertEqual(self.web._start_staged_exception(profile,candidate,"fixture-only"),"collect_waiting")
+            self.web._explicit_collection_stops.clear()
+            self.profiles.set_collection_paused(profile,True)
+            self.assertEqual(self.web._start_staged_exception(profile,candidate,"fixture-only"),"collect_waiting")
+            self.profiles.set_collection_paused(profile,False)
+            self.web.handoff_pending=True
+            self.assertEqual(self.web._start_staged_exception(profile,candidate,"fixture-only"),"collect_waiting")
+            self.web.handoff_pending=False
+            self.assertEqual(self.web._start_staged_exception(profile,candidate,"other-fixture"),"collect_waiting")
+            start.assert_not_called()
 
     def test_without_held_transport_start_registers_only_and_never_reauthenticates(self):
         def inspect(_profiles, host, *args, **kwargs):

@@ -204,6 +204,7 @@ class DeviceWeb:
         self.checks = {}
         self._exception_probe = None
         self._exception_status = {}
+        self._explicit_collection_stops = set()
         self.unsaved_names = set()
         self.invalid_names = set()
         self._registered_ids = tuple(p.id for p in self.profiles.list())
@@ -1119,6 +1120,14 @@ class DeviceWeb:
                         self._save_identity(dev_id,result)
                         batch.review_revision=self.observation_scope_revision
                         self.checks[dev_id]=result if result!="cancelled" else "untested"
+                        if dev_id in batch.exception_ids:
+                            self._exception_status[dev_id] = {
+                                "success":"collect_started", "cancelled":"collect_waiting",
+                                "auth_failed":"auth_failed", "key_changed":"key_changed",
+                                "close_failed":"close_failed", "role_held":"role_held",
+                            }.get(result,"collect_failed")
+                            if result!="success" and not self.monitor.state(dev_id).get("running"):
+                                self.monitored.discard(dev_id)
                         if result=="success" and dev_id in self.monitored:
                             self._close_interventions(dev_id)
                         elif result in ("auth_failed","auth_blocked","close_failed") or getattr(self.monitor,"owner_failed",False):
@@ -1271,6 +1280,46 @@ class DeviceWeb:
             self._exception_status[token[0]]="cancelled"
             self.monitor.stop(token[0])
 
+    def _start_staged_exception(self, profile, candidate, password):
+        """Only a newly admitted exact exception is eligible for automatic collection."""
+        slot = profile.id
+        if (not self._registration_available() or profile.host in self._paused_hosts()
+                or slot in self._explicit_collection_stops or self.batch is not None
+                or self.monitor.state(slot).get("running") or self._saved().get(slot)!=profile):
+            return "collect_waiting"
+        try:
+            store = getattr(self.operations, "interventions", None)
+            if store is not None and any(
+                    event["ongoing"] for kind in ("stop_wlc","stop_all","pause_wlc")
+                    for event in store.list_events(controller=slot,kind=kind,limit=1)):
+                return "collect_waiting"
+            override = self.profiles.account_override(profile)
+            if override is None or override[:2] != (candidate,password):
+                return "collect_waiting"
+            future = self.monitor.start(candidate,password,isolated_account=True)
+        except (ValueError,OSError,RuntimeError,sqlite3.Error,CollectionBusy) as exc:
+            record_suppressed_exception("device_web.exception_collection_start",exc)
+            return "collect_failed"
+        batch = _LoginBatch(deque(),False,registration=True,
+                            review_revision=self.observation_scope_revision)
+        batch.current = slot
+        batch.active[slot] = future
+        batch.registration_starting.add(slot)
+        batch.exception_ids.add(slot)
+        self.monitored.add(slot)
+        self._oneshot_kinds.pop(slot,None)
+        self.unsaved_names.discard(slot)
+        self.alert_conditions.pop(slot,None)
+        self.batch = batch
+        try:
+            Thread(target=self._finish_sequence,args=(batch,),daemon=True,
+                   name="AWQM-single-exception-collection").start()
+        except RuntimeError:
+            self._cancel_batch()
+            self.monitored.discard(slot)
+            return "collect_failed"
+        return "collect_starting"
+
     def _verify_exception(self, data, profile):
         if self.batch is not None or self._exception_probe is not None or self.monitor.state(profile.id).get("running"):
             raise ValueError("해당 장비의 기존 연결 작업을 마친 뒤 확인하세요.")
@@ -1291,6 +1340,7 @@ class DeviceWeb:
                if staged is not None else
                self.monitor.start(candidate,data["password"],probe=True,isolated_account=True))
         ticket=(profile.id,object())
+        scope_revision=self.observation_scope_revision
         self._exception_probe=ticket
         self._exception_status[profile.id]="testing"
         self.checks[profile.id]="testing"
@@ -1309,6 +1359,7 @@ class DeviceWeb:
                         gate=state.get("role_check") or {}
                         role=gate.get("observed")
                         if (not self._registration_available() or profile.host in self._paused_hosts()
+                                or scope_revision!=self.observation_scope_revision
                                 or state.get("profile")!=candidate or not state.get("registration_authenticated")
                                 or gate.get("reason")!="verified" or role not in ("mm","wlc")):
                             result="role_held"
@@ -1324,8 +1375,11 @@ class DeviceWeb:
                         except (ValueError,RuntimeError,OSError,sqlite3.Error):
                             result="unsaved"
                 self._save_identity(profile.id,result)
-                self._exception_status[profile.id]="collect_waiting" if result=="success" else result
-                self.checks[profile.id]=result
+                status=("collect_waiting" if staged is None else
+                        self._start_staged_exception(profile,candidate,data["password"])) if result=="success" else result
+                self._exception_status[profile.id]=status
+                self.checks[profile.id]=("testing" if status=="collect_starting" else
+                                         "failed" if status=="collect_failed" else result)
         try:
             Thread(target=finish,name="AWQM-single-WLC-auth",daemon=True).start()
         except BaseException:
@@ -1784,6 +1838,7 @@ class DeviceWeb:
                     active.update(p.id for p in self.batch.remaining)
                 active_ids = sorted(active)
                 interrupted = self._running_commands_for(active_ids)
+                self._explicit_collection_stops.update(getattr(self.profiles,"device_batch_reviews",lambda:{})())
                 self._paused_targets = ()
                 self._cancel_batch()
                 self._cancel_exception_probe()
@@ -1824,6 +1879,8 @@ class DeviceWeb:
                 self._oneshot_kinds.pop(id, None)
                 self.alert_conditions.pop(id, None)
                 if action == "stop":
+                    if id in getattr(self.profiles,"device_batch_reviews",lambda:{})():
+                        self._explicit_collection_stops.add(id)
                     self.captures.stop_device(id)
                     self.monitor.stop(id)
                     if not getattr(self, "_suppress_stop_intervention", False):
@@ -1843,6 +1900,7 @@ class DeviceWeb:
                     if callable(forget_rf):
                         forget_rf(id)
                     self.profiles.remove(id)
+                    self._explicit_collection_stops.discard(id)
                     self._close_interventions(id, removed=True)
                     self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)

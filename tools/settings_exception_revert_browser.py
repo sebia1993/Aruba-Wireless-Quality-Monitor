@@ -41,11 +41,18 @@ def exercise():
             future.set_result("success")
         return future
 
+    def start(watch,profile,password,*,isolated_account):
+        assert isolated_account and profile.host==HOSTS[0] and profile.username=="fixture-alt"
+        assert password=="fixture-valid"
+        future=Future(); future.set_result("failed")
+        return future
+
     with (TemporaryDirectory() as root,sync_playwright() as pw,
           server(Path(root),monitor_factory=lambda _:DeviceMonitor(session_factory=never)) as (base,token,devices),
           pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser,
           patch("awqm.device_web.inspect_unregistered_connection",side_effect=review),
-          patch.object(DeviceMonitor,"inspect_registration",check)):
+          patch.object(DeviceMonitor,"inspect_registration",check),
+          patch.object(DeviceMonitor,"start",start)):
         page=browser.new_page(viewport={"width":960,"height":1000})
         page.goto(base+"#settings="+token)
         verify(page)
@@ -75,7 +82,7 @@ def exercise():
         assert devices.profiles.exception_metadata()=={}
         panel.locator("#wlc-exception-password").fill("fixture-valid")
         panel.locator("#wlc-exception-apply").click()
-        expect(status).to_contain_text("인증 성공 · 수집 대기")
+        expect(status).to_contain_text("인증 성공 · 수집 시작 실패")
         assert devices.profiles.account_override(selected)[0].username=="fixture-alt"
         expect(panel.locator("#wlc-exception-revert")).to_be_enabled()
         panel.locator("#wlc-exception-revert").click()

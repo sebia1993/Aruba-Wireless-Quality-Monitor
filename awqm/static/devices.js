@@ -691,6 +691,8 @@ function renderExceptionControls(blocked){
   const override=slot?.account_exception;
   const state=slot?.exception_status;
   const labels={testing:"선택 WLC 인증 확인 중",collect_waiting:"인증 성공 · 수집 대기",
+    collect_starting:"인증 성공 · 수집 시작 중",collect_started:"수집 연결 확인 · 첫 관측 대기",
+    collect_failed:"인증 성공 · 수집 시작 실패",
     auth_failed:"인증 실패 · 기존 설정 유지",key_changed:"SSH 키 변경 · 기존 설정 유지",
     close_failed:"SSH 세션 종료 미확인",role_held:"장비 유형·조회 권한 확인 필요",
     unsaved:"새 계정을 저장하지 못했습니다",cancelled:"인증 확인 취소"};
