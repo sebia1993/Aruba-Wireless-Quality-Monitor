@@ -21,7 +21,7 @@ class HandleFixture(unittest.TestCase):
             GetFileInformationByHandle=Mock(return_value=self.file_info),
         )
         self.win32con = SimpleNamespace(
-            GENERIC_READ=0x80000000, READ_CONTROL=0x20000, FILE_SHARE_READ=1,
+            GENERIC_READ=0x80000000, READ_CONTROL=0x20000, FILE_SHARE_READ=1, FILE_SHARE_WRITE=2,
             OPEN_EXISTING=3, FILE_FLAG_BACKUP_SEMANTICS=0x02000000,
             FILE_ATTRIBUTE_DIRECTORY=0x10, FILE_ATTRIBUTE_REPARSE_POINT=0x400,
             FILE_ATTRIBUTE_DEVICE=0x40, FILE_ATTRIBUTE_OFFLINE=0x1000,
@@ -54,7 +54,7 @@ class HandleFixture(unittest.TestCase):
         with windows_security._hold_reset_move_endpoint(
                 self.root, expected_identity=(43, 33), directory=True, owner_sid=None):
             self.win32file.CreateFile.assert_called_once_with(
-                str(self.root), 0xA0, 1, None, 3, 0x2200000, None)
+                str(self.root), 0xA0, 3, None, 3, 0x2200000, None)
 
     def test_bad_attribute_wrong_volume_wrong_type_or_file_link_count_rejected(self):
         for edit in ({0:0x400}, {0:0x40}, {0:0x1000}, {0:0x10}, {4:99}, {7:2}, {8:-1}, {9:0}):

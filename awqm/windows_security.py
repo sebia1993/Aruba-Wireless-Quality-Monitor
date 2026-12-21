@@ -197,13 +197,18 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None):
     # Traversal ancestors need their file attributes, not ACL access; the
     # protected stage and its contents are checked on the same open handle.
     access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else FILE_READ_ATTRIBUTES
+    share = const.FILE_SHARE_READ
     if move == "source" and not directory:
         access |= const.GENERIC_READ | DELETE
     elif move == "destination" and directory:
         access |= FILE_TRAVERSE
+        # The NTFS target insertion opens the held directory for a write.
+        # Permit that directory share only; no FILE_SHARE_DELETE, and the
+        # source file still refuses write sharing. No access right is added.
+        share |= const.FILE_SHARE_WRITE
     elif move is not None:
         raise ValueError("invalid reset move access")
-    handle = files.CreateFile(str(path), access, const.FILE_SHARE_READ, None,
+    handle = files.CreateFile(str(path), access, share, None,
                               const.OPEN_EXISTING, flags, None)
     try:
         found = _reset_handle_metadata(handle, directory=directory, volume=volume)
@@ -218,9 +223,10 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None):
 def _hold_reset_move_endpoint(path, *, expected_identity, directory, owner_sid):
     """Open an exact move endpoint while the caller holds its approved ancestors.
 
-    A file receives DELETE access, a directory only traversal in addition
-    to its verification rights. Neither shares write or delete access.
-    This helper does not prove the scope, grant consent, or move a file.
+    A file receives DELETE access, a directory traversal in addition to its
+    verification rights. Only the destination directory shares writes for
+    native insertion; neither endpoint shares deletion. This helper does
+    not prove the scope, grant consent, or move a file.
     """
     if (type(directory) is not bool or type(expected_identity) is not tuple
             or len(expected_identity) != 2
