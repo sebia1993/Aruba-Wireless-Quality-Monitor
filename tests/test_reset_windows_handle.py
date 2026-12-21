@@ -27,7 +27,8 @@ class HandleFixture(unittest.TestCase):
             FILE_ATTRIBUTE_DEVICE=0x40, FILE_ATTRIBUTE_OFFLINE=0x1000,
         )
         self.enterContext(patch.dict(sys.modules, win32con=self.win32con, win32file=self.win32file,
-                                     ntsecuritycon=SimpleNamespace(FILE_READ_ATTRIBUTES=0x80)))
+                                     ntsecuritycon=SimpleNamespace(FILE_READ_ATTRIBUTES=0x80,
+                                                                    FILE_TRAVERSE=0x20, DELETE=0x10000)))
         self.verify_acl = self.enterContext(patch.object(windows_security, "check_reset_stage_handle_acl"))
         self.sid = "S-1-5-21-123-456-789-1001"
 
@@ -41,6 +42,19 @@ class HandleFixture(unittest.TestCase):
             self.handle.Close.assert_not_called()
         self.handle.Close.assert_called_once()
         self.win32file.CreateFile.assert_called_once_with(str(leaf), 0x80020000, 1, None, 3, 0x200000, None)
+
+    def test_move_access_remains_narrow_and_no_follow(self):
+        leaf = self.root / "0001.sqlite"
+        with windows_security._hold_reset_move_endpoint(
+                leaf, expected_identity=(43, 42), directory=False, owner_sid=self.sid):
+            self.win32file.CreateFile.assert_called_once_with(
+                str(leaf), 0x80030000, 1, None, 3, 0x200000, None)
+        self.win32file.CreateFile.reset_mock()
+        self.win32file.GetFileInformationByHandle.return_value = (0x10,10,20,30,43,0,0,1,0,33)
+        with windows_security._hold_reset_move_endpoint(
+                self.root, expected_identity=(43, 33), directory=True, owner_sid=None):
+            self.win32file.CreateFile.assert_called_once_with(
+                str(self.root), 0xA0, 1, None, 3, 0x2200000, None)
 
     def test_bad_attribute_wrong_volume_wrong_type_or_file_link_count_rejected(self):
         for edit in ({0:0x400}, {0:0x40}, {0:0x1000}, {0:0x10}, {4:99}, {7:2}, {8:-1}, {9:0}):

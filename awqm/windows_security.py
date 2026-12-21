@@ -182,8 +182,8 @@ def hold_reset_stage_object(path, owner_sid, *, directory, volume):
 
 
 @contextmanager
-def _hold_reset_handle(path, *, directory, volume, acl_owner):
-    from ntsecuritycon import FILE_READ_ATTRIBUTES
+def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None):
+    from ntsecuritycon import DELETE, FILE_READ_ATTRIBUTES, FILE_TRAVERSE
     import win32con as const
     import win32file as files
 
@@ -197,6 +197,12 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner):
     # Traversal ancestors need their file attributes, not ACL access; the
     # protected stage and its contents are checked on the same open handle.
     access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else FILE_READ_ATTRIBUTES
+    if move == "source" and not directory:
+        access |= const.GENERIC_READ | DELETE
+    elif move == "destination" and directory:
+        access |= FILE_TRAVERSE
+    elif move is not None:
+        raise ValueError("invalid reset move access")
     handle = files.CreateFile(str(path), access, const.FILE_SHARE_READ, None,
                               const.OPEN_EXISTING, flags, None)
     try:
@@ -206,6 +212,28 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner):
         yield found
     finally:
         handle.Close()
+
+
+@contextmanager
+def _hold_reset_move_endpoint(path, *, expected_identity, directory, owner_sid):
+    """Open an exact move endpoint while the caller holds its approved ancestors.
+
+    A file receives DELETE access, a directory only traversal in addition
+    to its verification rights. Neither shares write or delete access.
+    This helper does not prove the scope, grant consent, or move a file.
+    """
+    if (type(directory) is not bool or type(expected_identity) is not tuple
+            or len(expected_identity) != 2
+            or any(type(value) is not int for value in expected_identity)
+            or not 0 <= expected_identity[0] < 2**32
+            or not 0 < expected_identity[1] < 2**64
+            or (owner_sid is not None and (type(owner_sid) is not str or not owner_sid))):
+        raise ValueError("invalid reset move endpoint proof")
+    with _hold_reset_handle(path, directory=directory, volume=expected_identity[0],
+                            acl_owner=owner_sid, move="destination" if directory else "source") as found:
+        if found.identity != expected_identity:
+            raise ValueError("reset move endpoint identity changed")
+        yield found
 
 
 def _reset_handle_metadata(handle, *, directory, volume):

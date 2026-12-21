@@ -76,10 +76,7 @@ class NativeResetRenameContract(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
-        from ntsecuritycon import DELETE, FILE_READ_ATTRIBUTES, FILE_TRAVERSE
         import win32api
-        import win32con
-        import win32file
 
         if ctypes.sizeof(ctypes.c_void_p) != 8:
             self.skipTest("requires the 64-bit Windows ABI")
@@ -94,25 +91,67 @@ class NativeResetRenameContract(unittest.TestCase):
         reserved = holding/"0001.original"
         reserved.write_bytes(b"keep synthetic collision")
 
+        volume = win32api.GetVolumeInformation(root.anchor)[1] & 0xffffffff
         with ExitStack() as handles:
-            destination = win32file.CreateFile(
-                str(holding),FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
-                win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,None,
-                win32con.OPEN_EXISTING,win32con.FILE_FLAG_BACKUP_SEMANTICS
-                | win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
-            handles.callback(destination.Close)
-            original = win32file.CreateFile(
-                str(source),win32con.GENERIC_READ | DELETE,
-                win32con.FILE_SHARE_READ,None,win32con.OPEN_EXISTING,
-                win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
-            handles.callback(original.Close)
-            volume=win32file.GetFileInformationByHandle(original)[4] & 0xffffffff
-            before=windows_security._reset_handle_metadata(original,directory=False,volume=volume)
-            parent=windows_security._reset_handle_metadata(destination,directory=True,volume=volume)
+            # Obtain expected identities from read-only handles, then open
+            # them through the same move-role code the coordinator will use.
+            with windows_security._hold_reset_handle(
+                    holding, directory=True, volume=volume, acl_owner=None) as obj:
+                hold_id = obj.identity
+            with windows_security._hold_reset_handle(
+                    source, directory=False, volume=volume, acl_owner=None) as obj:
+                source_id = obj.identity
+            parent = handles.enter_context(windows_security._hold_reset_move_endpoint(
+                holding, expected_identity=hold_id, directory=True, owner_sid=None))
+            before = handles.enter_context(windows_security._hold_reset_move_endpoint(
+                source, expected_identity=source_id, directory=False, owner_sid=None))
             with self.assertRaises(FileExistsError):
                 windows_security.rename_held_reset_object(before,parent,"0001.original")
             windows_security.rename_held_reset_object(before,parent,"0002.original")
-            self.assertEqual(windows_security._reset_handle_metadata(original,directory=False,volume=volume),before)
+            self.assertEqual(windows_security._reset_handle_metadata(
+                before.handle,directory=False,volume=volume),before)
         self.assertFalse(source.exists())
         self.assertEqual(reserved.read_bytes(),b"keep synthetic collision")
         self.assertEqual((holding/"0002.original").read_bytes(),b"original synthetic payload")
+
+
+class HeldMoveOpener(unittest.TestCase):
+    def test_source_and_directory_have_distinct_bounded_rights(self):
+        from contextlib import contextmanager
+        from pathlib import PureWindowsPath
+        from unittest.mock import patch
+
+        path = PureWindowsPath(r"C:\Fixture\AWQM\desktop\data\core.db")
+        old = windows_security.ResetStageObject(object(), (7, 42), 12, 50)
+        destination = windows_security.ResetStageObject(object(), (7, 43), 0, 60)
+
+        @contextmanager
+        def hold(*args, **kwargs):
+            yield destination if kwargs["directory"] else old
+
+        with patch.object(windows_security, "_hold_reset_handle", side_effect=hold) as opened:
+            with windows_security._hold_reset_move_endpoint(
+                    path, expected_identity=old.identity, directory=False, owner_sid=None) as found:
+                self.assertIs(found, old)
+            with windows_security._hold_reset_move_endpoint(
+                    path.parent, expected_identity=destination.identity, directory=True,
+                    owner_sid="fixture-owner") as found:
+                self.assertIs(found, destination)
+            with self.assertRaisesRegex(ValueError, "identity changed"), \
+                    windows_security._hold_reset_move_endpoint(
+                        path, expected_identity=(7, 44), directory=False, owner_sid=None):
+                self.fail("different file identity was admitted")
+        self.assertEqual([c.kwargs["move"] for c in opened.call_args_list],
+                         ["source", "destination", "source"])
+        self.assertEqual(opened.call_args_list[1].kwargs["acl_owner"], "fixture-owner")
+
+    def test_invalid_identity_does_not_touch_filesystem(self):
+        from unittest.mock import patch
+
+        with patch.object(windows_security, "_hold_reset_handle") as opened:
+            for evidence in ((7, 0), (True, 42), (7, -1), (2**32, 42), [7, 42], None):
+                with self.subTest(evidence=evidence), self.assertRaises(ValueError), \
+                        windows_security._hold_reset_move_endpoint(
+                            "fixture", expected_identity=evidence, directory=False, owner_sid=None):
+                    self.fail("invalid move endpoint proof was admitted")
+            opened.assert_not_called()
