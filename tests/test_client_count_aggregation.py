@@ -380,15 +380,31 @@ class ClientCountAggregationTests(unittest.TestCase):
             offset = 601
             self.assertEqual(mon.request_poll(p.id),"requested")
             until(lambda: diag.view().page()["client_count"]["mode"] == "full")
+            # Wait for the same completed poll in the public monitor snapshot.
+            def association_source():
+                return next((source for source in mon.state(p.id).get("sources", ())
+                             if source["command"] == "show ap association"
+                             and source["status"] == "parsed"
+                             and source["scheduled_at"] is not None), None)
+            until(association_source)
+            nominal = association_source()["period_seconds"]
         page = diag.view().page()
         cc = page["client_count"]
         expected_active = len({r["client_mac"] for r in associations(shell.responses["show ap association"]) if r["active"]})
         self.assertEqual(cc["full"]["active_clients"], expected_active)
         self.assertGreater(expected_active, 0)
         self.assertEqual(len(cc["controllers"]), 1)
-        self.assertEqual(cc["controllers"][0]["scheduled_interval"], 3000)
-        self.assertEqual(cc["controllers"][0]["freshness_window_seconds"], 3030)
-        self.assertIsNotNone(cc["controllers"][0]["next_due_at"])
+        controller = cc["controllers"][0]
+        self.assertEqual(nominal, 3000)
+        self.assertIsNotNone(controller["next_due_at"])
+        # The configured period is exact. The real next slot is anchored to
+        # round start, while the observation is timestamped at reply completion.
+        # Their integer timestamps may straddle a second even with fast replay.
+        assigned_interval = controller["next_due_at"] - controller["last_success_at"]
+        self.assertIn(assigned_interval, (2999, 3000))
+        self.assertEqual(controller["scheduled_interval"], assigned_interval)
+        self.assertEqual(controller["freshness_window_seconds"],
+                         assigned_interval + ASSOCIATION_DISPLAY_GRACE_SECONDS)
         mon.stop(p.id)
         until(lambda: mon.ownership_state() == "idle")
 
