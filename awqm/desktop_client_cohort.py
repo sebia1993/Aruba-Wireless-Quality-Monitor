@@ -232,7 +232,7 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
         if ap_site != site or mac not in scopes:
             continue
         (name, address, roster), active_count = scopes[mac]
-        if name in conflicted or not 0 < len(payloads) == len(roster) <= 32:
+        if not 0 < len(payloads) == len(roster) <= 32:
             continue
         source_rows = by_ap_address.get((name,address), ())
         if len(source_rows) != len(payloads):
@@ -272,6 +272,10 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
                 continue
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
-        confirmed[ap_id] = ("confirmed", len(roster), active_count, radio.at) if associated[name] == active_count else (
-            "mismatch", len(roster), None, radio.at)
+        if name in conflicted:
+            confirmed[ap_id] = ("association_conflict", len(roster), None, radio.at)
+        elif associated[name] != active_count:
+            confirmed[ap_id] = ("mismatch", len(roster), None, radio.at)
+        else:
+            confirmed[ap_id] = ("confirmed", len(roster), active_count, radio.at)
     return confirmed

@@ -129,7 +129,7 @@ class APClientCountEvidenceTests(unittest.TestCase):
 
 
 class QualityListFallbackRegression(unittest.TestCase):
-    def publication(self, values=(12,4), n=16, proof=True):
+    def publication(self, values=(12,4), n=16, proof=True, *, conflict=False):
         from tempfile import TemporaryDirectory
         from awqm.aos8 import ControllerSnapshot, active_details, inventory, merge_radios, radio_summary
         from awqm.diagnostic_view import DiagnosticView
@@ -160,8 +160,9 @@ class QualityListFallbackRegression(unittest.TestCase):
         store.save_batch(rows)
         ids = [r.radio_id for r in rows]
         hashes = store.snapshot(radio_hashes_for=ids)["radio_hashes"]
-        envelope = {rows[0].ap_id:(owner[0],(evidence["state"],evidence["expected_radios"],
-                     evidence["total_clients"],2000),tuple((rid, hashes[rid]) for rid in ids))}
+        published = (("association_conflict", 2, None, 2000) if conflict else
+                     (evidence["state"], evidence["expected_radios"], evidence["total_clients"], 2000))
+        envelope = {rows[0].ap_id:(owner[0],published,tuple((rid, hashes[rid]) for rid in ids))}
         view = DiagnosticView(store,lambda:2002)
         kwargs = {"desktop_ap_clients":envelope} if proof else {}
         view.publish({},[(rid,2000) for rid in ids],**kwargs)
@@ -191,6 +192,19 @@ class QualityListFallbackRegression(unittest.TestCase):
             view.meta["paused"] = True
         paused = ap_detail(view,listing["id"],source="desktop",role="admin",summary_only=True)
         self.assertIsNone(paused["operator_reading"]["total_clients"])
+
+    def test_conflicting_associations_withhold_all_three_current_ap_totals(self):
+        from awqm.observations_view import ap_detail, summarize_aps
+        view, _ = self.publication(conflict=True)
+        [listing] = summarize_aps(view, source="desktop", band="5GHz")["rows"]
+        projections = [listing, ap_detail(view, listing["id"], source="desktop", role="admin"),
+                       ap_detail(view, listing["id"], source="desktop", role="admin", summary_only=True)]
+        for projection in projections:
+            reading = projection["operator_reading"]
+            self.assertIsNone(reading["total_clients"])
+            self.assertEqual(reading["client_total"]["state"], "withheld")
+            self.assertEqual(reading["client_total"]["reason"], "association_conflict")
+            self.assertNotIn("02:01:02:03:04", repr(projection))
 
     def test_confirmed_zero_and_unproven_fallback_are_not_the_same(self):
         from awqm.observations_view import summarize_aps

@@ -463,7 +463,20 @@ window.AwqmDiagnosticDom = (() => {
         (count(reading.partial_clients)?" · 확인분 "+reading.partial_clients+"대":"");
       hint="일부 Radio만 확인되어 AP 전체 단말 수는 알 수 없습니다.";
     }else if(meta?.state==="delayed")text="갱신 지연";
-    else if(meta?.state==="withheld")text="합계 보류";
+    else if(meta?.state==="withheld"){
+      const labels={
+        association_conflict:"단말 소속 충돌",
+        association_mismatch:"Radio와 단말 목록 수 불일치",
+        different_rounds:"수집 시점 불일치",
+        unconfirmed_owner:"소속 장비 미확인",
+        conflicting_radio:"Radio 기록 충돌",
+        scope_conflict:"Radio 범위 충돌",
+        unconfirmed_radio_identity:"Radio 식별 미확인",
+      };
+      const reason=Object.hasOwn(labels,meta.reason)?labels[meta.reason]:null;
+      text="합계 보류"+(reason?" · "+reason:"");
+      hint=reason?"근거가 일치하지 않아 현재 AP 전체 단말 수를 표시하지 않습니다.":hint;
+    }
     const node=el("span",text);
     node.title=hint;
     return node;

@@ -655,6 +655,8 @@ def _client_total(ap):
                                   for r in fresh))
             if expected is not None and len(fresh) > expected:
                 state, reason = "withheld", "scope_conflict"
+            elif full_proof and proof[0] == "association_conflict":
+                state, reason = "withheld", "association_conflict"
             elif full_proof and proof[0] == "mismatch":
                 state, reason = "withheld", "association_mismatch"
             elif full_proof and proof[0] == "confirmed":

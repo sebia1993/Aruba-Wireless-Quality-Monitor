@@ -133,6 +133,22 @@ class DesktopClientCohortTests(unittest.TestCase):
             self.assertEqual(verify_corroborated_batch(
                 self.scope,inventory,attempts,{self.scope.ap_id:(self.encode(wrong),)},site="fixture",now=703),{})
 
+    def test_same_round_duplicate_is_not_a_conflicting_association(self):
+        producer = APClientSurgeSourceTests()
+        active, association, radio = self.attempts
+        rows = association.source.rows
+        for extra, state, count in (
+            (dict(rows[0]), "confirmed", 2),
+            (dict(rows[0], ap_name="LAB-OTHER"), "association_conflict", None),
+        ):
+            with self.subTest(state=state):
+                source = producer.source("association", [*rows, extra], association.source.at)
+                result = self.verify(attempts=(active, replace(association, source=source), radio))
+                self.assertEqual(result, {
+                    "state": state, "expected_radios": 1, "total_clients": count,
+                    "observed_at": 701,
+                })
+
     def test_publication_rechecks_exact_payload_and_complete_ap_set(self):
         from hashlib import sha256
         from awqm.diagnostic_view import DiagnosticView
