@@ -774,10 +774,13 @@ class DeviceWeb:
         if data == {"action":"cancel_device_registration_review"}:
             self.cancel_registration_review(owner)
             return {"ok":True}
-        mandatory = {"action","raw","revision"}
+        if type(data) is not dict:
+            raise ValueError("장비 연결 확인 입력을 다시 확인하세요.")
+        confirm = data.get("action") == "commit_device_registration"
+        mandatory = {"action","raw","revision"} | ({"receipt"} if confirm else set())
         optional = {"username","password","remember"}
-        if (type(data) is not dict or not mandatory <= data.keys() <= mandatory | optional
-                or data.get("action") != "precheck_device_registration"
+        if (not mandatory <= data.keys() <= mandatory | optional
+                or (not confirm and data.get("action") != "precheck_device_registration")
                 or type(data.get("revision")) is not int):
             raise ValueError("장비 연결 확인 입력을 다시 확인하세요.")
         revision = data["revision"]
@@ -798,6 +801,16 @@ class DeviceWeb:
             if not available():
                 raise CollectionBusy("registration context changed")
             intent = self.profiles.registration_preview_input(data["raw"],**registration)
+            if confirm:
+                entries = self._registration_receipts.consume(
+                    owner=owner,receipt=data["receipt"],revision=revision,account_revision=intent.account_revision,
+                    hosts=intent.hosts,username=intent.username,password=intent.password,remember=intent.remember)
+                if entries is None:
+                    raise ValueError("연결 확인이 만료됐거나 입력이 바뀌었습니다. 다시 확인하세요.")
+                with self.monitor.configuration_lease():
+                    added = self.profiles.commit_registration_review(intent,entries,authorized=available)
+                    self.observation_scope_revision += 1
+                return {"registered":len(added),"added":added,"revision":self.observation_scope_revision}
             reserve = getattr(self.monitor,"registration_review_window",None)
             if not callable(reserve):
                 raise ValueError("이 환경에서는 사전 연결 확인을 사용할 수 없습니다.")

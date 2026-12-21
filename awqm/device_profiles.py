@@ -1077,6 +1077,68 @@ class Profiles:
             self._shared_session=None if remember else (username, revision, password)
             return result
 
+    def commit_registration_review(self, intent, entries, *, authorized):
+        """Add reviewed addresses without replacing an account or enabling a collector."""
+        # The caller holds the Desktop mutation lock and supplies consumed
+        # server-side receipts only. Never accept statuses or keys over HTTP.
+        from .registration_preview import _AUTHENTICATED, _OTHER
+
+        if (not isinstance(intent, RegistrationInput) or not 1 <= len(intent.hosts) <= 20
+                or len(entries) != len(intent.hosts)):
+            raise ValueError("검토한 장비 목록을 다시 확인하세요.")
+        new_session = None
+        with self._lock:
+            with self._database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                account = db.execute("SELECT username,revision,credential IS NOT NULL "
+                                     "FROM shared_account WHERE id=1").fetchone()
+                registered = db.execute("SELECT id,host FROM profiles").fetchall()
+                if intent.account_revision is None:
+                    if account or registered:
+                        raise ValueError("공통 조회 계정 또는 장비 목록이 바뀌었습니다.")
+                else:
+                    expected = (intent.username,intent.account_revision,int(intent.remember))
+                    if account != expected:
+                        raise ValueError("공통 조회 계정이 바뀌었습니다. 다시 확인하세요.")
+                    _, password, _ = self._read_shared(db)
+                    if ((password and password != intent.password) or (intent.remember and not password)):
+                        raise ValueError("공통 조회 계정의 인증정보를 다시 확인하세요.")
+                    if not password:
+                        new_session = (intent.username,intent.account_revision,intent.password)
+                additions = self._new_shared_device_rows(intent.hosts,registered,intent.username)
+                for host,(state,pin) in zip(intent.hosts,entries,strict=True):
+                    if state in _AUTHENTICATED:
+                        pinned = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",
+                                            (host,)).fetchone()
+                        if not isinstance(pin,str) or not pin or pinned != (pin,):
+                            raise ValueError("검토 이후 장비 신뢰 정보가 바뀌었습니다. 다시 확인하세요.")
+                    elif state not in _OTHER or pin is not None:
+                        raise ValueError("장비 확인 결과를 다시 확인하세요.")
+                if not authorized():
+                    raise ValueError("연결 확인 이후 작업 범위가 바뀌었습니다.")
+                if account is None:
+                    revision = secrets.token_bytes(16)
+                    credential = None
+                    if intent.remember:
+                        payload = {"scope":"shared-controller-account","username":intent.username,
+                                   "revision":revision.hex(),"password":intent.password}
+                        credential = dpapi.protect(json.dumps(payload,ensure_ascii=False).encode("utf-8"))
+                    else:
+                        new_session = (intent.username,revision,intent.password)
+                    _store_default_account(db,intent.username,replace=True)
+                    db.execute("INSERT INTO shared_account(id,username,revision,credential) VALUES(1,?,?,?)",
+                               (intent.username,revision,credential))
+                added = self._stage_batch_rows(db,additions)
+                for row,(state,_) in zip(added,entries,strict=True):
+                    db.execute("UPDATE device_batch_review SET state=? WHERE slot=? AND host=?",
+                               (state,row["id"],row["host"]))
+                    row["state"] = state
+                if not authorized():
+                    raise ValueError("장비 저장 중 작업 범위가 바뀌었습니다.")
+            if new_session is not None:
+                self._shared_session = new_session
+        return added
+
     def device_batch_reviews(self):
         if not (self.root/"devices.sqlite3").exists():
             return {}

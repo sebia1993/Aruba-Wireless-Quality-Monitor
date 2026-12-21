@@ -66,6 +66,94 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertEqual(self.post(self.body)[0],409)
             self.assertEqual(probe.call_count,2)
 
+    def confirm(self, data, receipt, **kwargs):
+        return self.post({**data,"action":"commit_device_registration","receipt":receipt},**kwargs)
+
+    def pin(self, host, fingerprint=PIN):
+        with self.profiles._database() as db:
+            db.execute("INSERT OR REPLACE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)",
+                       (host,fingerprint))
+
+    def test_confirm_persists_exact_roster_with_statuses_and_no_collection_yet(self):
+        request={**self.body,"raw":"\n".join(f"192.0.2.{i}" for i in range(1,11))}
+        def inspect(_profiles,host,*args,**kwargs):
+            i=int(host.split(".")[-1])
+            if i==9:
+                return "auth_failed",None
+            self.pin(host)
+            return ("verified_mm" if i<=2 else "verified_wlc"),PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect) as probe:
+            status,result=self.post(request)
+            self.assertEqual(status,200,result)
+            self.assertEqual(probe.call_count,9)
+            self.assertEqual(self.profiles.list(),[])
+            self.assertEqual(self.confirm(request,result["receipt"],token="wrong")[0],403)
+            status,stored=self.confirm(request,result["receipt"])
+            self.assertEqual(status,200,stored)
+            self.assertEqual(stored["registered"],10)
+            actual={p.host:self.profiles.device_batch_reviews()[p.id]["state"] for p in self.profiles.list()}
+            self.assertEqual(list(actual.values()),["verified_mm"]*2+["verified_wlc"]*6+
+                             ["auth_failed","not_attempted"])
+            self.assertTrue(self.monitor._login_blocked)
+            self.assertEqual(self.monitor.ownership_state(),"idle")
+            self.assertEqual(probe.call_count,9)
+            self.assertNotIn(PIN,repr(stored))
+            self.assertNotIn(request["password"],repr(stored))
+            self.assertNotEqual(self.confirm(request,result["receipt"])[0],200)
+            self.assertEqual(len(self.profiles.list()),10)
+
+    def test_confirm_changed_pin_rolls_back_everything_and_spends_receipt(self):
+        def inspect(_profiles,host,*args,**kwargs):
+            self.pin(host)
+            return "role_unknown",PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect):
+            _,result=self.post(self.body)
+        self.pin("192.0.2.2","SHA256:"+"B"*43)
+        self.assertNotEqual(self.confirm(self.body,result["receipt"])[0],200)
+        self.assertEqual(self.profiles.list(),[])
+        self.assertEqual(self.profiles.default_username(),"")
+        self.pin("192.0.2.2")
+        self.assertNotEqual(self.confirm(self.body,result["receipt"])[0],200)
+        self.assertEqual(self.profiles.list(),[])
+
+    def test_changed_order_and_owner_cannot_use_approval(self):
+        def inspect(_profiles,host,*args,**kwargs):
+            self.pin(host)
+            return "identified_wlc",PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect):
+            _,first=self.post(self.body)
+            changed={**self.body,"raw":"192.0.2.2\n192.0.2.1"}
+            self.assertEqual(self.confirm(changed,first["receipt"])[0],400)
+            self.assertEqual(self.confirm(self.body,first["receipt"])[0],400)
+            _,second=self.post(self.body)
+        self.server.client_owner="replacement"
+        self.assertEqual(self.confirm(self.body,second["receipt"])[0],400)
+        self.assertEqual(self.profiles.list(),[])
+        self.assertEqual(self.profiles.default_username(),"")
+
+    def test_confirm_existing_roster_adds_only_new_and_preserves_account_revision(self):
+        existing="192.0.2.50"
+        self.profiles.configure_shared("fixture","fixture-password",False,[existing])
+        [original]=self.profiles.list()
+        username,password,remember=self.profiles.shared_credentials()
+        snapshot=self.profiles.registration_preview_input("192.0.2.1")
+        request={k:v for k,v in self.body.items() if k not in ("username","password","remember")}
+        request["raw"]=f"{existing}\n192.0.2.1"
+        def inspect(_profiles,host,*args,**kwargs):
+            self.assertEqual(host,"192.0.2.1")
+            self.pin(host)
+            return "identified_wlc",PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect):
+            _,result=self.post(request)
+        status,stored=self.confirm(request,result["receipt"])
+        self.assertEqual(status,200,stored)
+        updated,new=self.profiles.list()
+        self.assertEqual(updated,original)
+        self.assertEqual(self.profiles.device_batch_reviews(),{new.id:{"state":"identified_wlc"}})
+        self.assertEqual(self.profiles.shared_credentials(),(username,password,remember))
+        self.assertEqual(self.profiles.registration_preview_input("192.0.2.2").account_revision,
+                         snapshot.account_revision)
+
     def test_only_one_review_and_cancellation_holds_owner_until_close(self):
         entered, release = Event(), Event()
         def inspect(*args,stop,**kwargs):

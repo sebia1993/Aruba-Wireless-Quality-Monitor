@@ -336,7 +336,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             if backup_route:
                 return self._json(200, self.server.devices.wlc_metadata_backup(request))
             if (self.path == "/api/desktop/devices" and isinstance(request,dict)
-                    and request.get("action") in ("precheck_device_registration","cancel_device_registration_review")):
+                    and request.get("action") in ("precheck_device_registration","cancel_device_registration_review","commit_device_registration")):
                 server, owner = self.server, self.server.client_owner
                 def authorize_registration():
                     return (bool(owner) and owner == server.client_owner and server.lifecycle() == "running"
