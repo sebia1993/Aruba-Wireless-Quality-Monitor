@@ -127,7 +127,8 @@ class DesktopPanels:
         signature = (pres.phase, pres.reason_code, pres.target_count, pres.healthy_count, observed)
         if signature != self.last_sample:
             self.last_sample = signature
-            self.record(pres.tooltip)
+            if pres.reason_code != "collection_in_progress":
+                self.record(pres.tooltip)
         if "widget" in self.controls and g.IsWindowVisible(self.windows["widget"]):
             caption = widget_text(pres, snapshot)
             if g.GetWindowText(self.controls["widget"]) != caption:

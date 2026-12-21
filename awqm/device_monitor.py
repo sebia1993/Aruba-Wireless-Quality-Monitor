@@ -30,7 +30,7 @@ from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_d
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .mm_collection import MMCollection, TIMEOUT as MM_TIMEOUT
-from .command_status import TIMING_FIELDS, command_summary, policy_display_due
+from .command_status import CommandProgress, TIMING_FIELDS, command_summary, policy_display_due
 from .collection_owner import CollectionBusy, local_collection_lease
 from .collection_policy import (
     CollectionPolicy,
@@ -1066,7 +1066,23 @@ class DeviceMonitor:
                 if row.get("collection_role"):
                     for source in row["sources"]:
                         source.pop("run_id", None)
-                    row["sources"], row["command_summary"] = command_summary(row["sources"], now)
+                    view = self._states[row["id"]].get("_tray_round_progress")
+                    progress = None
+                    mono = time.monotonic()
+                    if view and row["running"] and not row["stale"] and not self._closed:
+                        owner, session_identity, anchor_wall, anchor_mono, values, issues = view
+                        slot = self._slots.get(row["id"])
+                        if (not owner.is_set() and (slot is None or
+                                (slot.stopped is owner and id(slot.session) == session_identity))
+                                and abs((now - anchor_wall) - (mono - anchor_mono)) < 1):
+                            progress = values
+                            for source in row["sources"]:
+                                failure = issues.get(source.get("command"))
+                                if failure:
+                                    source["status"] = failure
+                                    source["success_in_run"] = False
+                    row["sources"], row["command_summary"] = command_summary(
+                        row["sources"], now, progress=progress, sampled_mono=mono)
             return {
                 "devices": devices,
                 "ownership": self._ownership_state_locked(),
@@ -1089,6 +1105,7 @@ class DeviceMonitor:
         at = state["observed_at"]
         if at is not None and time.time() - at > 2 * interval + 30:
             state["stale"] = True
+        state.pop("_tray_round_progress", None)
         state.pop("_ap_down_publication", None)
         state.pop("_down_inventory", None)
         state.pop("_ap_idle_publication", None)
@@ -2421,6 +2438,9 @@ class DeviceMonitor:
         interval = self._interval
         regular_due = 0.0
         focus_interval = 0.0
+        tray_round = None
+        tray_cutoff = None
+        tray_issues = {}
 
         def period(command):
             return factor * local_period_seconds(command, self._interval)
@@ -2478,7 +2498,34 @@ class DeviceMonitor:
                     history.last_regular_start[command] = started_mono[command]
                     if self._planned_maintenance_remaining_locked(profile, started_mono[command]):
                         planned_attempts.add(command)
-            self._publish(profile.id, stopped, current_command=command, next_poll_at=None)
+            tray_view = None
+            if tray_round is not None and command in tray_round[2]:
+                anchor_wall, anchor_mono, plan = tray_round
+                if tray_cutoff is not None:
+                    values = {
+                        name: CommandProgress(scheduled, anchor_mono, admission,
+                                              min(expiry, tray_cutoff), name == command)
+                        for name, (scheduled, admission, expiry) in plan.items()
+                    }
+                    tray_view = (stopped, id(session), anchor_wall, anchor_mono, values, dict(tray_issues))
+            self._publish(profile.id, stopped, current_command=command, next_poll_at=None,
+                          _tray_round_progress=tray_view)
+
+        def command_issue(command, outcome):
+            # The already-received semantic result only; no payload, arguments
+            # or session data can flow into the tray sources.
+            if tray_round is None:
+                return
+            with self._lock:
+                state = self._states.get(profile.id, {})
+                view = state.get("_tray_round_progress")
+                if not view or view[0] is not stopped or stopped.is_set():
+                    return
+                if command == "remaining":
+                    tray_issues.update({name: outcome for name in tray_round[2] if name not in started_mono})
+                else:
+                    tray_issues[command] = outcome
+                self._states[profile.id] = dict(state, _tray_round_progress=(*view[:5], dict(tray_issues)))
 
         while not stopped.is_set():
             factor = 1 if once else self._collection_factor()
@@ -2611,11 +2658,33 @@ class DeviceMonitor:
                                 wall + last_inventory - mono, period(INVENTORY)) is True:
                     commands = (*commands, next(c for c in COMMANDS if c[0] == INVENTORY))
                     advanced_inventory = True
+            # Freeze the tray-only plan from the same admitted command batch as
+            # the real collector. This preserves all scheduler and transport
+            # deadlines. A capacity wait or a new manual run cannot extend it.
+            tray_round = None
+            tray_cutoff = None
+            tray_issues.clear()
+            if not (once or extra_focus or retry_pending):
+                anchor_wall, anchor_mono = time.time(), time.monotonic()
+                scale = 1.5 if slow_link else 1
+                plan = {}
+                cumulative = 0.
+                for name, _, limit in commands:
+                    cumulative += limit * scale
+                    scheduled = history.display_due.get(name)
+                    if type(scheduled) in (float, int) and math.isfinite(scheduled):
+                        expected = anchor_mono + (scheduled - anchor_wall)
+                        plan[name] = (scheduled, expected + 1,
+                                      expected + min(90, cumulative))
+                if plan:
+                    tray_round = (anchor_wall, anchor_mono, plan)
+                    tray_cutoff = anchor_mono + 90
             try:
                 readings, at, attempted = collect_readings(
                     session, commands=commands, continue_on_denied=True,
                     stopped=stopped, on_command_start=command_started,
                     capture=round_capture, detail=detail if wireless else None,
+                    on_command_issue=command_issue,
                     **({"wan_slow_link": True} if slow_link else {}),
                 )
             except BaseException:
@@ -3031,6 +3100,7 @@ class DeviceMonitor:
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
                           observation=observation, collection_role=display_role,
                           current_command=None, next_poll_at=next_poll, sources=sources,
+                          _tray_round_progress=None,
                           tables=tables, row_filter_keys=row_filter_keys)
             if not once:
                 key = getattr(session, "host_key_fingerprint", None)

@@ -1,4 +1,5 @@
 """Read-only presentation of command evidence. Never changes the poll schedule."""
+from dataclasses import dataclass
 from math import isfinite
 
 # Explicit snapshots only. In particular, do not copy diagnostics, capture grants,
@@ -14,7 +15,32 @@ def _number(value):
     return type(value) in (int, float) and isfinite(value) and value >= 0
 
 
-def _classify(item, now):
+@dataclass(frozen=True)
+class CommandProgress:
+    """An internal, immutable receipt for an eligible command in a started round.
+
+    Caller owns verification of the current session and round. Comparing the
+    admitted deadline and sampling on the monotonic clock prevents UI reads,
+    wall-clock edits, or retransmits from extending the admitted window.
+    """
+    scheduled_at: float
+    started_mono: float
+    admit_by_mono: float
+    expires_mono: float
+    executing: bool
+
+    def display_state(self, scheduled_at, sampled_mono):
+        if (not all(_number(x) for x in (scheduled_at, sampled_mono, self.scheduled_at,
+                                        self.started_mono, self.admit_by_mono, self.expires_mono))
+                or scheduled_at != self.scheduled_at
+                or self.started_mono > self.admit_by_mono
+                or not self.started_mono <= sampled_mono <= self.expires_mono
+                or type(self.executing) is not bool):
+            return None
+        return "collecting" if self.executing else "waiting_in_round"
+
+
+def _classify(item, now, *, progress=None, sampled_mono=None):
     raw = item.get("status", "not_run")
     due = item.get("scheduled_at")
     period = item.get("period_seconds")
@@ -35,8 +61,11 @@ def _classify(item, now):
         state = "held"
     elif bad_clock:
         state = "clock"
-    elif old or late:
+    elif old:
         state = "delayed"
+    elif late:
+        state = ((progress.display_state(due, sampled_mono) if isinstance(progress, CommandProgress) else None)
+                 or "delayed")
     elif valid:
         state = "ok"
     elif not attempted and _number(due):
@@ -56,10 +85,13 @@ def policy_display_due(item, previous_poll, policy_due):
     return due
 
 
-def command_summary(sources, now, *, stopped=False):
+def command_summary(sources, now, *, stopped=False, progress=None, sampled_mono=None):
     """Keep wire outcomes intact. Compute the modal and counts at one instant."""
-    items = [_classify(src, now) for src in sources]
-    counts = dict.fromkeys(("ok", "scheduled", "unknown", "delayed", "held", "failed", "disabled", "clock"), 0)
+    eligible = progress if progress and not stopped else {}
+    items = [_classify(src, now, progress=eligible.get(src.get("command")),
+                       sampled_mono=sampled_mono) for src in sources]
+    counts = dict.fromkeys(("ok", "scheduled", "unknown", "delayed", "held", "failed",
+                            "disabled", "clock", "collecting", "waiting_in_round"), 0)
     for item in items:
         counts[item["display_state"]] += 1
     return items, {**counts, "active": len(items) - counts["disabled"], "stopped": stopped}

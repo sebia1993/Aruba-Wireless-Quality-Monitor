@@ -72,7 +72,7 @@ class Result:
 
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
                      commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None,
-                     capture=None,detail=None,wan_slow_link=False):
+                     capture=None,detail=None,wan_slow_link=False,on_command_issue=None):
     """One CPU-gated, bounded round. Each successful command is independent evidence."""
     if not commands or commands[0] != COMMANDS[0] or any(cmd not in (*COMMANDS,LOCAL_MEMORY_POLL) for cmd in commands):
         raise ValueError("CPU must precede supported read-only commands")
@@ -96,6 +96,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
         remaining=budget-(clock()-start)
         if remaining<1:
             out.append({"command":name,"status":"budget_deferred"})
+            if on_command_issue is not None:
+                on_command_issue(name, "budget_deferred")
             continue
         if on_command_start is not None:
             on_command_start(name)
@@ -118,6 +120,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
             if structure is not None:
                 structure["trace"]["run_id"] = run_id
             out.append(entry)
+            if on_command_issue is not None and entry["status"] != "parsed":
+                on_command_issue(name, entry["status"])
             if capture is not None:
                 if passive_capture:
                     try:
@@ -226,6 +230,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
             continue
         if name=="show cpuload" and (value is None or value>=70):
             out.append({"command":"remaining","status":"cpu_protection"})
+            if on_command_issue is not None:
+                on_command_issue("remaining", "cpu_protection")
             break
     return results,at,out
 
