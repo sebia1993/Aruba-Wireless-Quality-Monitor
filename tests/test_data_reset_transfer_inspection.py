@@ -127,13 +127,24 @@ class TransferInspection(unittest.TestCase):
         step(True,"data/core.db","original")
         self.assertIsNone(journal.next_transfer_step(plan,intent,rollback=True))
         self.assertEqual(tuple(p.read_bytes() for p in absolute),(b"original 1",b"original 2"))
-        # Each file is independently recognizable, but this vector could
-        # not result from an ordered transfer and must not be auto-repaired.
-        journal.move_approved_original(plan,intent,"devices.sqlite3",authorized=lambda:True)
-        for direction in (True, False):
+        # The mover itself enforces ordering, even if the caller skipped
+        # the screen or independently asked for a valid later database.
+        with self.assertRaises(RecoveryRequired):
+            journal.move_approved_original(plan,intent,"devices.sqlite3",authorized=lambda:True)
+        self.assertTrue(absolute[1].exists())
+        self.assertEqual(journal.next_transfer_step(plan,intent,rollback=False),("data/core.db","original"))
+        # A manually constructed impossible crash state may be recognized
+        # per-file, but neither direction can attempt an automatic repair.
+        out_of_order=root/(".awqm-reset-originals-"+intent.id)/"0002.original"
+        absolute[1].rename(out_of_order)
+        for direction in (True,False):
             with self.assertRaises(RecoveryRequired):
                 journal.next_transfer_step(plan,intent,rollback=direction)
-        journal.move_approved_original(plan,intent,"devices.sqlite3",authorized=lambda:True,rollback=True)
+            with self.assertRaises(RecoveryRequired):
+                journal.move_approved_original(plan,intent,"devices.sqlite3",
+                                               authorized=lambda:True,rollback=direction)
+        self.assertEqual(out_of_order.read_bytes(),b"original 2")
+        out_of_order.rename(absolute[1])
         for path in ("data/core.db","devices.sqlite3"):
             for op in ("original","replacement"):
                 step(False,path,op)

@@ -698,8 +698,15 @@ def next_transfer_step(plan, intent, *, rollback):
     if type(rollback) is not bool:
         raise RecoveryRequired()
     proof, states = _read_transfer_status(plan, intent)
-    progressed = tuple({"untouched": 0, "original_held": 1,
-                        "replacement_present": 2}[state] for state in states)
+    return _ordered_transfer(proof, states, rollback=rollback)
+
+
+def _ordered_transfer(proof, states, *, rollback):
+    phases={"untouched":0,"original_held":1,"replacement_present":2}
+    if (type(rollback) is not bool or len(states)!=len(proof.records)
+            or any(state not in phases for state in states)):
+        raise RecoveryRequired()
+    progressed=tuple(phases[state] for state in states)
     if (progressed.count(1) > 1
             or any(prior < following for prior, following in zip(progressed, progressed[1:]))):
         raise RecoveryRequired()
@@ -755,6 +762,7 @@ def _move_approved_transfer(plan, intent, relative, *, authorized, rollback, rep
             or relative not in plan.mixed_databases):
         raise RecoveryRequired()
     proof, states = _read_transfer_status(plan, intent)
+    next_operation = _ordered_transfer(proof,states,rollback=rollback)
     index = tuple(r[0] for r in proof.records).index(relative)
     record = proof.records[index]
     before, after = ("original_held", "replacement_present") if replacement else ("untouched", "original_held")
@@ -762,7 +770,8 @@ def _move_approved_transfer(plan, intent, relative, *, authorized, rollback, rep
         before, after = after, before
     if states[index] == after:
         return "already_in_place"
-    if states[index] != before:
+    operation = "replacement" if replacement else "original"
+    if states[index] != before or next_operation != (relative,operation):
         raise RecoveryRequired()
     try:
         with ExitStack() as stack:
@@ -792,7 +801,8 @@ def _move_approved_transfer(plan, intent, relative, *, authorized, rollback, rep
             # Re-check the exact live name for SQLite companions after the
             # final authorization check and before the atomic namespace change.
             _require_no_live_companions(folder, leaf)
-            if read_pending(plan.root,plan.scope) != intent:
+            if (read_pending(plan.root,plan.scope) != intent
+                    or _read_transfer_status(plan,intent) != (proof,states)):
                 raise RecoveryRequired()
             _rename_no_replacement(*args)
             os.fsync(args[0])
