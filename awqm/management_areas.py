@@ -121,3 +121,84 @@ def read_windows(db, area, slots, registered, now):
     return tuple((slot, lo, min(hi, now + 1)) for slot, host, lo, hi in db.execute(
         "SELECT slot,host,lo,hi FROM management_area_windows WHERE area=? AND lo<=? AND hi>=? ORDER BY slot,lo",
         (area, now, now - 30*86400)) if slot in slots and registered.get(slot) == host)
+
+
+def save_overview_manager(db, *, area, slot, identity, members, observed_at, valid_until):
+    """Record only a confirmed presentation relation in the existing write transaction."""
+    import json
+    if not db.in_transaction:
+        raise ValueError("manager relation requires an assignment transaction")
+    db.execute("""CREATE TABLE IF NOT EXISTS management_overview_managers (
+        slot TEXT PRIMARY KEY, area TEXT NOT NULL, identity TEXT NOT NULL,
+        members TEXT NOT NULL, observed_at REAL NOT NULL, valid_until REAL NOT NULL)""")
+    db.execute("""INSERT INTO management_overview_managers VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(slot) DO UPDATE SET area=excluded.area, identity=excluded.identity,
+        members=excluded.members, observed_at=excluded.observed_at, valid_until=excluded.valid_until
+        WHERE excluded.identity <> management_overview_managers.identity
+           OR excluded.observed_at > management_overview_managers.observed_at""",
+               (slot, area, identity, json.dumps(sorted(members.items())), observed_at, valid_until))
+
+
+def read_overview_managers(db, identities, assignments):
+    import json
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='table' AND name='management_overview_managers'""").fetchone():
+        return ()
+    records = []
+    for slot,area,identity,members,at,until in db.execute("""SELECT slot,area,identity,members,observed_at,valid_until
+                        FROM management_overview_managers ORDER BY slot"""):
+        if identities.get(slot) != ("mm",identity):
+            continue
+        try:
+            expected=sorted((m,identities[m][1]) for m in assignments.get(area,()) if identities[m][0]=="wlc")
+            stored=[tuple(row) for row in json.loads(members)]
+        except (ValueError,TypeError,KeyError):
+            continue
+        if expected and stored==expected and at<until:
+            records.append((slot,area,identity,at,until))
+    return tuple(records)
+
+
+def overview_evidence_state(proofs):
+    listed,omitted=set(),set()
+    for proof in proofs:
+        for slot,state in proof.get("wlc_states",{}).items():
+            (omitted if state=="omitted" else listed).add(slot)
+    if listed & omitted:
+        return "conflict"
+    return "confirmed" if any(proof["current"] for proof in proofs) else "last_confirmed"
+
+
+def project_overview_groups(groups, controllers, *, now=None):
+    """Expose only controller scope already allowed by the finished Desktop response."""
+    from time import time
+    now=time() if now is None else now
+    managers={row["id"]:row for row in controllers if row.get("device_role")=="mm"}
+    wlcs={row["id"] for row in controllers if row.get("device_role")=="wlc"}
+    output=[]
+    for group in groups:
+        visible_wlcs=sorted(wlcs.intersection(group["wlc_ids"]))
+        if not visible_wlcs:
+            continue
+        visible_managers=managers.keys() & group["manager_ids"]
+        proofs=[]
+        for proof in group["manager_proofs"]:
+            if proof["id"] not in visible_managers:
+                continue
+            row=managers[proof["id"]]
+            exposed={"id":proof["id"],"confirmed_at":proof["confirmed_at"],"current":proof["current"],
+                     "observed_at":proof.get("observed_at"),"wlc_states":{
+                         slot:state for slot,state in proof.get("wlc_states",{}).items()
+                         if slot in visible_wlcs}}
+            switches=(row.get("mm_details") or {}).get("show switches",{})
+            own=switches.get("self_status") or {}
+            at,until=exposed["observed_at"],own.get("valid_until")
+            if (exposed["current"] and switches.get("observed_at")==at
+                    and row.get("ssh_connection",{}).get("status")=="connected"
+                    and type(at) in (int,float) and type(until) in (int,float)
+                    and at<=now<until and own.get("role") in ("conductor","standby")):
+                exposed.update(role=own["role"],role_valid_until=until)
+            proofs.append(exposed)
+        output.append({"id":group["id"],"wlc_ids":visible_wlcs,"manager_ids":sorted(visible_managers),
+                       "manager_proofs":proofs,"confirmed_at":max((p["confirmed_at"] for p in proofs),default=None),
+                       "state":overview_evidence_state(proofs)})
+    return output

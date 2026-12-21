@@ -609,6 +609,53 @@ class Profiles:
             return {slot: area for area, slots in management_areas.read_assignments(db, registered).items()
                     for slot in slots}
 
+    @staticmethod
+    def _management_overview_identities(db):
+        """Bind stored topology to the exact registration and enrolled SSH key."""
+        return {slot:(role, sha256(json.dumps([host, username, revision.hex(), fingerprint,
+                                              known_hosts, enrolled, role],
+                                             separators=(",",":")).encode()).hexdigest())
+                for slot,host,username,revision,fingerprint,known_hosts,enrolled,role in db.execute("""
+                SELECT p.id,p.host,p.username,p.revision,p.fingerprint,p.known_hosts,
+                       k.fingerprint,COALESCE(d.role,'wlc')
+                FROM profiles p LEFT JOIN device_roles d ON p.host=d.host
+                LEFT JOIN ssh_host_keys k ON p.host=k.host AND k.port=22""")}
+
+    def management_overview_groups(self, *, now=None):
+        """Read existing relations without inferring managers from area IDs."""
+        now = time.time() if now is None else now
+        with self._lock, self._database() as db:
+            db.execute("BEGIN")
+            ids=self._management_overview_identities(db)
+            registered = dict(db.execute("""SELECT p.id,p.host FROM profiles p LEFT JOIN device_roles d
+                          ON p.host=d.host WHERE COALESCE(d.role,'wlc')='wlc'"""))
+            assigned=management_areas.read_assignments(db,registered)
+            groups={}
+            for slot,area,identity,at,until in management_areas.read_overview_managers(db,ids,assigned):
+                group=groups.setdefault(area,{"id":area,"manager_ids":[],"wlc_ids":sorted(assigned[area]),
+                                               "confirmed_at":at,"manager_proofs":[]})
+                current=getattr(self,"_management_rosters",{}).get(slot)
+                snapshot=current[1] if (current and not current[2].is_set() and current[1].get("identity")==identity
+                         and current[1]["observed_at"]<=now<current[1]["valid_until"]) else None
+                fresh=bool(snapshot and current[3]==area and snapshot["observed_at"]==at and at<=now<until)
+                states={}
+                if snapshot:
+                    observed=set(snapshot["members"])
+                    approved=set(snapshot.get("approved",()))
+                    for wlc in assigned[area]:
+                        host=registered[wlc]
+                        if host in observed:
+                            states[wlc]={"UP":"up","DOWN":"down"}.get(snapshot.get("states",{}).get(host),"listed")
+                        elif host in approved:
+                            states[wlc]="omitted"
+                group["manager_ids"].append(slot)
+                group["confirmed_at"]=max(at,group["confirmed_at"])
+                group["manager_proofs"].append({"id":slot,"confirmed_at":at,"current":fresh,
+                    "observed_at":snapshot["observed_at"] if snapshot else None,"wlc_states":states})
+            for group in groups.values():
+                group["state"]=management_areas.overview_evidence_state(group["manager_proofs"])
+            return tuple(groups[area] for area in sorted(groups))
+
     def management_area_windows(self, area, slots, now):
         """No historical reassignment from current mappings or recycled slots."""
         with self._lock, self._database() as db:
@@ -624,14 +671,18 @@ class Profiles:
             db.execute("BEGIN IMMEDIATE")
             roles = {i: (host, role) for i, host, role in db.execute("""SELECT p.id,p.host,
                 COALESCE(d.role,'wlc') FROM profiles p LEFT JOIN device_roles d ON p.host=d.host""")}
-            if stopped.is_set() or roles.get(profile.id) != (profile.host, "mm"):
+            registration=db.execute(f"SELECT {_COLUMNS} FROM profiles WHERE id=?",(profile.id,)).fetchone()
+            if (stopped.is_set() or roles.get(profile.id) != (profile.host,"mm")
+                    or not registration or DeviceProfile(*registration)!=profile):
                 return False
+            ids=self._management_overview_identities(db)
+            capture={**capture,"identity":ids[profile.id][1]}
             registered = {i: host for i, (host, role) in roles.items() if role == "wlc"}
             prior = management_areas.read_assignments(db, registered)
             roster_cache = getattr(self, "_management_rosters", {})
             roster_cache = {i: (host, data, flag, old_area)
                             for i, (host, data, flag, old_area) in roster_cache.items()
-                            if roles.get(i) == (host, "mm") and not flag.is_set()
+                            if roles.get(i) == (host, "mm") and ids.get(i) == ("mm",data.get("identity")) and not flag.is_set()
                             and now < data["valid_until"]}
             previous_capture = roster_cache.get(profile.id)
             if previous_capture and previous_capture[1]["observed_at"] >= capture["observed_at"]:
@@ -666,10 +717,14 @@ class Profiles:
                         from math import ceil, floor
                         management_areas.add_windows(db, area, members, registered,
                                                      ceil(old["observed_at"]), floor(capture["observed_at"]))
-                roster_cache[profile.id] = (profile.host, dict(capture), stopped, area)
+                management_areas.save_overview_manager(db, area=area, slot=profile.id,
+                    identity=capture["identity"], members={i:ids[i][1] for i in members},
+                    observed_at=capture["observed_at"], valid_until=capture["valid_until"])
+                roster_cache[profile.id] = (profile.host,dict(capture),stopped,area)
             if stopped.is_set():
                 db.rollback()
                 return False
+            db.commit()
             self._management_rosters = roster_cache
             return True
 

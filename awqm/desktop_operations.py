@@ -25,6 +25,7 @@ from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
+from .management_areas import project_overview_groups
 from .operations_queries import (
     AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, local_path, note_identity_payload, previous_rf_query, query_fields, read_query,
     target_id, ap_capacity_response, ap_stability_response, floor_client_response, ap_asof_response, ap_weekday_response, operator_timeline_response, weekly_rf_response, wlc_daily_collection_scope, wlc_pin_identity_payload,
@@ -353,6 +354,12 @@ class DesktopOperations:
                     management = self.devices.profiles.management_areas()
                 except (OSError, RuntimeError, SqliteError, ValueError):
                     management = {}  # Optional projection cannot interrupt monitoring.
+            management_overview = ()
+            if management and hasattr(self.devices.profiles, "management_overview_groups"):
+                try:
+                    management_overview = self.devices.profiles.management_overview_groups()
+                except (OSError, RuntimeError, SqliteError, ValueError):
+                    pass  # Optional evidence must not interrupt the ordinary overview.
             scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
         if profiles_list:
             ordered_ids = tuple(p.id for p in profiles_list)
@@ -485,6 +492,13 @@ class DesktopOperations:
         )
         if management_scope is not None and management_scope.management_area and filters.get("controller"):
             result.pop("management_area_summaries", None)  # A member is not an area total.
+        if management_overview:
+            allowed = result.get("controllers", ())
+            if result.get("topology", {}).get("filter_active"):
+                allowed = [row for row in allowed if row.get("matches_filter") is True]
+            groups = project_overview_groups(management_overview, allowed)
+            if groups:
+                result["management_area_groups"] = groups
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
