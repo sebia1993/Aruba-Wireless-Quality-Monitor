@@ -878,6 +878,44 @@ class Profiles:
             self._transient.clear()
             self._exception_session.clear()
 
+    def preview_device_batch(self, raw):
+        """Validate a bounded paste without provisioning accounts or connecting."""
+        if not isinstance(raw, str) or len(raw) > 12_000:
+            raise ValueError("붙여넣은 주소가 너무 깁니다. 한 번에 20대씩 나눠 입력하세요.")
+        with self._lock:
+            path = self.root / "devices.sqlite3"
+            known = set()
+            if path.exists():
+                try:
+                    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
+                                                 uri=True, timeout=1)) as db:
+                        known = {row[0] for row in db.execute("SELECT host FROM profiles")}
+                except sqlite3.Error as exc:
+                    raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
+        entries, seen = [], set()
+        counts = dict.fromkeys(("new", "registered", "duplicate", "invalid"), 0)
+        for row, line in enumerate(raw.splitlines(), 1):
+            for column, word in enumerate(re.findall(r"[^\s,]+", line), 1):
+                if len(entries) >= 256:
+                    raise ValueError("붙여넣은 주소가 너무 많습니다. 한 번에 20대씩 나눠 입력하세요.")
+                item = {"row": row, "column": column}
+                try:
+                    if len(word) > 45:
+                        raise ValueError()
+                    # Reuse normal IPv4/IPv6 validation without user credentials.
+                    address = DeviceProfile("WLC-1", word, "preview").host
+                except ValueError:
+                    state = "invalid"
+                else:
+                    state = "duplicate" if address in seen else "registered" if address in known else "new"
+                    item["host"] = address
+                    seen.add(address)
+                counts[state] += 1
+                entries.append({**item, "state": state})
+        over = counts["new"] > 20
+        return {"entries": entries, **{k + "_count": v for k, v in counts.items()},
+                "over_limit": over, "ready": 0 < counts["new"] <= 20 and counts["invalid"] == 0}
+
     def append_shared_devices(self, hosts):
         """Add saved addresses without replacing existing profiles or account material."""
         if type(hosts) is not list or not 1 <= len(hosts) <= 20:

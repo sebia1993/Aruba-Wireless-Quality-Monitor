@@ -1662,6 +1662,11 @@ class DeviceWeb:
                         "batch_cancelled_if_applied": changed and self.batch is not None,
                         "probe_cancelled_if_applied": changed and self._exception_probe is not None,
                         "ap_watch_impact": "unverified"}
+            if action == "preview_device_batch":
+                if (set(data) != {"action", "raw", "revision"} or type(data["revision"]) is not int
+                        or data["revision"] != self.observation_scope_revision):
+                    raise ValueError("장비 목록이 바뀌었습니다. 최신 목록에서 다시 확인하세요.")
+                return self.profiles.preview_device_batch(data["raw"])
             if action == "append_devices":
                 if (set(data)!={"action","hosts","revision"} or type(data["revision"]) is not int
                         or data["revision"]!=self.observation_scope_revision):

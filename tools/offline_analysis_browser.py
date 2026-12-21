@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from awqm.offline_analysis_package import RAW_RADIO_UNIT, encode_package
 from tools.browser_device_validation import server
+from tools.ui3_routes import open_data_management
 
 
 def package(name, password=None):
@@ -40,7 +41,7 @@ def main():
             page=browser.new_page()
             page.set_default_timeout(7000)
             page.goto(url+"#settings="+token)
-            initial=page.locator(".workspace-heading [data-open-offline-analysis]")
+            initial=open_data_management(page)
             initial.click()
             dialog=page.get_by_role("dialog",name="오프라인 분석 모드")
             expect(dialog).to_be_visible()
@@ -48,6 +49,9 @@ def main():
             select(dialog,package("첫 번째", "시험"))
             opener.click()
             expect(dialog.get_by_role("status")).to_contain_text("파일 암호")
+            dialog.get_by_label("파일 암호").fill("잘못된 암호")
+            opener.click()
+            expect(dialog.get_by_role("status")).to_contain_text("암호가 맞지 않거나")
             dialog.get_by_label("파일 암호").fill("시험")
             opener.click()
             expect(dialog.get_by_role("cell",name="첫 번째")).to_be_visible()
@@ -120,10 +124,7 @@ def main():
             expect(dialog).not_to_be_visible()
             expect(initial).to_be_focused()
 
-            page.locator('#nav [data-view="settings"]').click()
-            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-            page.locator('[data-settings-tab="data"]').click()
-            settings=page.locator("#content [data-open-offline-analysis]")
+            settings=open_data_management(page)
             restore=page.locator("#operator-unified-settings-bundle")
             presets=page.locator("#settings-tabs")
             data_tab=presets.get_by_role("tab",name="데이터 관리")
@@ -132,8 +133,8 @@ def main():
             expect(presets.get_by_role("tab",name="장비 및 계정")).to_be_focused()
             expect(presets.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
             page.keyboard.press("ArrowRight")
-            expect(presets.get_by_role("tab",name="수집 관리")).to_be_focused()
-            expect(presets.get_by_role("tab",name="수집 관리")).to_have_attribute("aria-selected","true")
+            expect(presets.get_by_role("tab",name="수집 및 알림")).to_be_focused()
+            expect(presets.get_by_role("tab",name="수집 및 알림")).to_have_attribute("aria-selected","true")
             page.keyboard.press("End")
             expect(data_tab).to_be_focused()
             expect(data_tab).to_have_attribute("aria-selected","true")

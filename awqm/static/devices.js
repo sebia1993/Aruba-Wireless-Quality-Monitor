@@ -1863,17 +1863,51 @@ $("remove").addEventListener("click",()=>{
   if(confirm(deviceName(slot)+" ("+host+") 장비 등록을 삭제할까요?"))
     act({action:"remove",id,host,revision},"장비 등록을 삭제했습니다.");
 });
+let batchAddressPreview = null;
+$("append-device-hosts").addEventListener("input",()=>{
+  batchAddressPreview = null;
+  $("append-device-result").textContent = "";
+});
+$("preview-device-batch").addEventListener("click",async()=>{
+  if(!snapshot||busy||edited||snapshot.handoff_pending||!snapshot.slots.length)return;
+  const field=$("append-device-hosts"), result=$("append-device-result"), trigger=$("preview-device-batch");
+  const raw=field.value, revision=snapshot.observation_scope_revision;
+  if(!raw.trim()){ result.textContent="추가할 관리 IP를 입력하세요."; return; }
+  trigger.disabled=true;
+  try{
+    const plan=await api({action:"preview_device_batch",raw,revision});
+    if(field.value!==raw||snapshot?.observation_scope_revision!==revision)return;
+    batchAddressPreview={raw,revision,plan};
+    const summary=["신규 "+plan.new_count+"대","이미 등록 "+plan.registered_count+"건","입력 중복 "+plan.duplicate_count+"건"];
+    if(plan.invalid_count)summary.push("형식 오류 "+plan.invalid_count+"건: "+
+      plan.entries.filter(entry=>entry.state==="invalid").map(entry=>entry.row+"행 "+entry.column+"번째").join(", "));
+    if(plan.over_limit)summary.push("신규 주소를 한 번에 20대씩 나눠 주세요.");
+    result.textContent=summary.join(" · ");
+  }catch(error){
+    if(!error.sessionClosed&&field.value===raw)result.textContent=error.message;
+  }finally{trigger.disabled=false;}
+});
 $("append-devices").addEventListener("click",()=>{
   if(!snapshot||busy||edited||snapshot.handoff_pending||!snapshot.slots.length)return;
   const field=$("append-device-hosts"),result=$("append-device-result");
-  const hosts=field.value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
-  if(!hosts.length||hosts.length>20){result.textContent="추가할 관리 IP를 1개에서 20개까지 입력하세요.";return;}
   const revision=snapshot.observation_scope_revision;
+  let hosts;
+  if(batchAddressPreview?.raw===field.value && batchAddressPreview.revision===revision){
+    if(!batchAddressPreview.plan.ready){result.textContent="주소 확인 결과의 오류를 먼저 수정하세요.";return;}
+    hosts=batchAddressPreview.plan.entries.filter(entry=>entry.state==="new").map(entry=>entry.host);
+  }else{
+    hosts=field.value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+    if(hosts.some(value=>/[\s,]/.test(value))){
+      result.textContent="여러 구분자가 있는 주소는 ‘주소 먼저 확인’을 눌러 주세요.";return;
+    }
+  }
+  if(!hosts.length||hosts.length>20){result.textContent="추가할 관리 IP를 1개에서 20개까지 입력하세요.";return;}
   act(async()=>{
     try{
       const reply=await api({action:"append_devices",hosts,revision});
       if(reply.added!==hosts.length)throw Error("등록 결과를 확인하지 못했습니다. 최신 목록을 다시 확인하세요.");
       field.value="";
+      batchAddressPreview=null;
       result.textContent=reply.added+"대 추가 확인 · 기존 장비와 계정 유지 · 점검 시작 안 함";
     }catch(error){
       if(!error.sessionClosed)result.textContent=error.message;

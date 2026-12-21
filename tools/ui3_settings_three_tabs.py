@@ -34,6 +34,16 @@ def run():
                 page = browser.new_page(viewport={"width": 1366, "height": 768})
                 page.goto(base + "#settings=" + token)
                 verify(page)
+                field = page.locator("#append-device-hosts")
+                field.fill("192.0.2.10,192.0.2.11\t2001:db8::12\n192.0.2.11 invalid")
+                page.get_by_role("button", name="주소 먼저 확인").click()
+                summary = page.locator("#append-device-result")
+                expect(summary).to_contain_text("신규 2대 · 이미 등록 1건 · 입력 중복 1건")
+                expect(summary).to_contain_text("형식 오류 1건: 2행 2번째")
+                field.fill("192.0.2.10,192.0.2.11\t2001:db8::12")
+                expect(summary).to_be_empty()
+                page.get_by_role("button", name="주소 먼저 확인").click()
+                expect(summary).to_contain_text("신규 2대 · 이미 등록 1건 · 입력 중복 0건")
                 assert len(devices.profiles.list()) == 1
                 assert not devices.monitor.requests
             finally:

@@ -8942,6 +8942,8 @@ let settingsTab="home", diagScope="", restoring=false;
 const isSettings=v=>["settings","admin","operations"].includes(v);
 function normalizeSettingsTab(tab){
   const mapped=legacySettingsTabMap[tab]||tab;
+  if(desktopHost&&mapped==="home")return "devices";
+  if(desktopHost&&mapped==="quality")return "collection";
   return settingsKeys.includes(mapped)?mapped:null;
 }
 function syncSettingsTabs(){
@@ -8951,8 +8953,9 @@ function syncSettingsTabs(){
   settingsTab=activeTab;
   for(const b of settingsControls()){
     const key=b.dataset.settingsTab;
-    b.hidden=false;
-    const active=key===settingsTab;
+    b.hidden=desktopHost&&key==="quality";
+    if(key==="collection")b.textContent=desktopHost?"수집 및 알림":"수집 관리";
+    const active=!b.hidden&&key===settingsTab;
     if(b.getAttribute("role")==="tab"){
       b.setAttribute("aria-selected",String(active));
       b.tabIndex=active||!bar.querySelector('[data-settings-tab="'+settingsTab+'"]')&&key==="devices"?0:-1;
@@ -10567,6 +10570,13 @@ function showSettings(c){
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
   settingsTab=tab;
+  function appendQualitySettings(target){
+    if(window.AwqmV15Panels?.qualityPolicyPanel){
+      target.append(window.AwqmV15Panels.qualityPolicyPanel({canEdit:desktopHost||admin}));
+    }
+    if(availability)target.append(availability.settings());
+    target.append(referenceThresholdSettings());
+  }
 
   if(tab==="home"){
     const menu=el("nav",null,"settings-shortcut-grid");
@@ -10663,15 +10673,18 @@ function showSettings(c){
     }
     c.append(wlcPerDeviceCollectionSettingsPanel());
     c.append(hangAdvancedDetails(desktopHost||admin));
+    if(desktopHost){
+      const advanced=el("details",null,"panel");
+      advanced.id="settings-collection-quality";
+      advanced.append(el("summary","고급 · RF 및 장애 판단 기준"));
+      appendQualitySettings(advanced);
+      c.append(advanced);
+    }
     return;
   }
 
   if(tab==="quality"){
-    if(window.AwqmV15Panels?.qualityPolicyPanel){
-      c.append(window.AwqmV15Panels.qualityPolicyPanel({canEdit:desktopHost||admin}));
-    }
-    if(availability)c.append(availability.settings());
-    c.append(referenceThresholdSettings());
+    appendQualitySettings(c);
     return;
   }
 
@@ -11598,8 +11611,9 @@ function setLocation(v){
     if($("scope-note"))$("scope-note").textContent="";
     updateScopeBar();
     $("restore-target").hidden=!viewContext.get(v)?.target;
+    settingsTab=normalizeSettingsTab(settingsTab)||"devices";
     $("settings-tabs").hidden=!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
-    $("settings-home-back").hidden=!isSettings(v)||settingsTab==="home";
+    $("settings-home-back").hidden=!isSettings(v)||(desktopHost?settingsTab==="devices":settingsTab==="home");
     const displayOptions=$("operator-display-settings");
     displayOptions.hidden=expired||!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
     if(displayOptions.hidden)displayOptions.open=false;
@@ -13225,7 +13239,12 @@ else{
   if(invalidPrivateBookmark(own))bookmarkFailure="저장된 조회 범위를 복원할 수 없습니다. 개인 북마크 형식을 확인하세요.";
   if(admitted||bookmarkFailure)kioskActive=false;
   const first=trayHangTarget?"incidents":bookmarkFailure?"overview":kioskActive?"noc":initial;
-  if(first==="settings"&&desktopHost&&location.pathname==="/devices")selectSettings("devices",false);
+  if(first==="settings"&&desktopHost){
+    // History state is tab-local, contains no device data, and is only used
+    // after the local shell has admitted this settings route.
+    const previousTab=history.state?.awqm==="settings"?normalizeSettingsTab(history.state.tab):null;
+    selectSettings(previousTab||"devices",false);
+  }
   else if(first!=="overview")navigate(first,false);
   else{if(unified)setLocation(view);render();refresh();}
   rememberRoute(true);

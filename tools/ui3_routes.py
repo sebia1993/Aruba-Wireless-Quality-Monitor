@@ -85,3 +85,15 @@ def expand_ap_filters(page):
     active = page.locator('#ap-mode-ap[aria-pressed="true"]')
     if active.count() and panel.count() and not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()
+
+
+def open_data_management(page):
+    """Use the visible settings route and return the body-only import control."""
+    tab = page.locator('#settings-tabs [data-settings-tab="data"]')
+    if not tab.is_visible():
+        page.locator('#nav [data-view="settings"]').click()
+    tab.click()
+    tab.wait_for()
+    entry = page.locator("#content [data-open-offline-analysis]")
+    entry.wait_for()
+    return entry
