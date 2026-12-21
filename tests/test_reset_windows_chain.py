@@ -220,6 +220,8 @@ class WindowsMarkerCreateNative(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
+        import pywintypes
+        import win32file
         import win32security
         from awqm import data_reset_quiescence as gate
         from awqm.data_reset import Mode, preview
@@ -240,12 +242,13 @@ class WindowsMarkerCreateNative(unittest.TestCase):
              patch.object(gate,"_desktop_scm_state",return_value="stopped"):
             intent = gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
             hold = root / (".awqm-reset-originals-" + intent.id)
-            hold.mkdir()
-            desc = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-                f"D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
-            win32security.SetNamedSecurityInfo(str(hold),win32security.SE_FILE_OBJECT,
-                win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
-                None,None,desc.GetSecurityDescriptorDacl(),None)
+            # Elevated runner tokens may default to Administrators as owner.
+            # Set the expected current SID at creation, like the real marker.
+            security = pywintypes.SECURITY_ATTRIBUTES()
+            security.bInheritHandle = False
+            security.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                f"O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
+            win32file.CreateDirectory(str(hold),security)
             target = hold / "0001.original"
             with gate.read_windows_desktop_recovery_intent(plan,intent,authorized=lambda:True) as admitted:
                 volume = intent.root_identity[0]
