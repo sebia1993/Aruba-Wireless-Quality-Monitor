@@ -37,7 +37,9 @@ class FixtureInterface(paramiko.ServerInterface):
         self.shell_requests+=1;self.shell_ready.set();return True
 
 @contextmanager
-def server(key, *, commands=(("no paging", ""), ("show cpuload", CPU)), banner=None):
+def server(key, *, commands=None, banner=None):
+    if commands is None:
+        commands = (("no paging", ""), ("show cpuload", CPU))
     listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
     listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(5)
     interface=FixtureInterface();stop=threading.Event();state={}
