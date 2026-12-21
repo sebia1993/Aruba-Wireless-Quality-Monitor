@@ -11,6 +11,7 @@ import webbrowser
 
 from . import __version__
 from .desktop_endpoint import approved_endpoint
+from .data_reset_fence import RecoveryRequired, require_startup_clear
 from .desktop_browser import DesktopBrowser
 from .desktop_panels import DesktopPanels
 from . import desktop_preferences
@@ -131,6 +132,7 @@ class Dashboard:
             try:
                 from .device_web import DeviceWeb
                 profiles = self.profiles
+                require_startup_clear(profiles.root)
                 port = profiles.dashboard_port()
                 with ExitStack() as startup:
                     server = startup.enter_context(desktop_server(
@@ -1280,12 +1282,17 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             return
         from .device_profiles import Profiles
         try:
-            with install_runtime_crash_guards(Profiles().root / "logs"), Dashboard() as dashboard:
+            root = Profiles().root
+            require_startup_clear(root)
+            with install_runtime_crash_guards(root / "logs"), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=installed_program(portable))
                 try:
                     window.run(start_in_tray=start_in_tray, show_log=show_log)
                 finally:
                     window.close()
+        except RecoveryRequired as exc:
+            g.MessageBox(0, str(exc), TITLE, c.MB_OK | c.MB_ICONWARNING)
+            raise SystemExit(1) from None
         except Exception:
             raise SystemExit("AWQM desktop stopped. See its local diagnostic log.") from None
     finally:

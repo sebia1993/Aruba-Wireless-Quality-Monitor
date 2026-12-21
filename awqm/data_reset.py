@@ -8,7 +8,8 @@ import secrets
 from threading import Lock
 from time import monotonic
 
-from .uninstall_scope import RESET_MARKER, _DB_END, _RADIO, owned_file, plan_owned_files
+from .data_reset_fence import require_startup_clear
+from .uninstall_scope import _DB_END, _RADIO, owned_file, plan_owned_files
 
 
 class Mode(str, Enum):
@@ -57,12 +58,11 @@ def preview(root, scope, mode):
     if not isinstance(mode,Mode) or scope not in ("desktop","service"):
         raise ValueError("unsupported reset mode or scope")
     root=Path(root)
+    require_startup_clear(root)
     inventory=plan_owned_files(root,scope)
     purge,mixed,receipts=[],[],[]
     size=0
     for name in inventory.owned:
-        if name==RESET_MARKER:
-            continue
         path=owned_file(root,name)
         if path is None:
             raise StalePlan("target changed while reading the plan")
@@ -74,6 +74,7 @@ def preview(root, scope, mode):
             size+=evidence[2]
         elif stem in _MIXED_DATABASES and stem==name:
             mixed.append(name)
+    require_startup_clear(root)
     identity=_identity(root)[:2] if root.is_dir() else ()
     raw=json.dumps([str(root),identity,scope,mode.value,receipts,inventory.unclassified],
                    ensure_ascii=True,separators=(",",":")).encode("ascii")
