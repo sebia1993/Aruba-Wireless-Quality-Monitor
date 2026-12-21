@@ -549,6 +549,8 @@ jobs:
         run: python -m tools.ui2_browser_validation --output browser-unified
       - name: Check UI 3 controller geometry and untrusted labels
         run: python -m tools.ui3_topology_validation --output browser-unified/topology
+      - name: Compare Desktop MM and LC layout using isolated synthetic inventory
+        run: python -m tools.ui3_mm_overview_parent --output browser-unified/mm-overview
       - name: Check UI 3 navigation, expiry and profile isolation
         run: |
           python -m tools.ui3_navigation

@@ -1491,9 +1491,88 @@ window.AwqmUnified = (() => {
       box.append(details);
     }
     const sites = new Map(), collapsed = loadOptions?.collapsedGroups;
+    const integrated = desktop && loadOptions?.managementOverview && collapsed;
+    const areaData = integrated && Array.isArray(data.management_area_groups) ? data.management_area_groups : [];
+    const areas = new Map(), mmArea = new Map(), wlcArea = new Map();
+    for (const area of areaData) {
+      if (!area || typeof area.id !== "string" || areas.has(area.id) ||
+          !Array.isArray(area.manager_ids) || !Array.isArray(area.wlc_ids)) continue;
+      const eligible=area.wlc_ids.filter(id=>index.rows.has(id) && index.rows.get(id).device_role!=="mm" && !wlcArea.has(id));
+      if (!eligible.length) continue;
+      areas.set(area.id,{area,body:null,managers:0,groups:0,members:0});
+      for (const id of eligible) wlcArea.set(id,area.id);
+      for (const id of area.manager_ids)
+        if(index.rows.get(id)?.device_role==="mm" && !mmArea.has(id))mmArea.set(id,area.id);
+    }
+    const wlcRows = new Map([...index.rows].filter(([,row]) => row.device_role !== "mm"));
+    const wlcIndex = {rows:wlcRows,edges:index.edges.filter(edge => wlcRows.has(edge.from) && wlcRows.has(edge.to))};
+    const wlcGroups = controllerGroups(data,wlcIndex);
+    const clusterLabel = new Map();
+    if (areas.size) for (const group of wlcGroups)
+      if (group.type==="cluster") for(const row of group.rows)clusterLabel.set(row.id,group.name);
+    function areaBody(id) {
+      const item=areas.get(id);
+      if(!item)return grid;
+      if(item.body)return item.body;
+      const section=node("section",null,"wlc-management-area"), heading=node("div",null,"wlc-management-heading");
+      const body=node("div",null,"wlc-management-body"), title="관리 영역 "+(Array.from(areas.keys()).indexOf(id)+1);
+      body.id="wlc-management-body-"+id;
+      const state={confirmed:"소속 확인",conflict:"목록 충돌 · 마지막 확인 유지"}[item.area.state]||"마지막 확인";
+      const stamp=item.area.confirmed_at;
+      item.summary=node("p",null,"wlc-management-summary");
+      heading.append(node("h4",title),node("span",state+(Number.isFinite(stamp)?" · "+time(stamp):""),"wlc-management-state"));
+      const key=JSON.stringify(["management-area",id]);
+      const toggle=button("",()=>{if(collapsed.has(key))collapsed.delete(key);else collapsed.add(key);reflect();},"wlc-management-collapse-"+id);
+      toggle.className="wlc-management-toggle";
+      toggle.setAttribute("aria-controls",body.id);
+      function reflect(){
+        const closed=collapsed.has(key);
+        body.hidden=closed;
+        toggle.textContent=closed?"펼치기":"접기";
+        toggle.setAttribute("aria-label",title+" "+toggle.textContent);
+        toggle.setAttribute("aria-expanded",String(!closed));
+      }
+      reflect();heading.append(toggle);
+      const proofs=Array.isArray(item.area.manager_proofs)?item.area.manager_proofs.filter(p=>mmArea.get(p.id)===id):[];
+      if (proofs.length) {
+        const evidence=node("details",null,"wlc-management-evidence"), summary=node("summary","show switches 소속 대조");
+        const disclosure=JSON.stringify(["management-evidence",id]);
+        evidence.open=collapsed.has(disclosure);
+        evidence.addEventListener("toggle",()=>{if(evidence.open)collapsed.add(disclosure);else collapsed.delete(disclosure);});
+        summary.dataset.focusKey="management-evidence-"+id;
+        evidence.append(summary,node("p","승인 목록을 비교합니다. 목록 누락과 조회 실패는 다릅니다. 새 명령을 실행하지 않습니다.","obs-note"));
+        const label=slot=>index.rows.get(slot)?.hostname||slot;
+        const table=node("table"),head=table.createTHead().insertRow();
+        for(const title of ["등록 WLC","LC 클러스터",...proofs.map(p=>label(p.id))]){
+          const cell=node("th",title);cell.scope="col";head.append(cell);
+        }
+        const rows=table.createTBody();
+        for(const slot of item.area.wlc_ids.filter(slot=>wlcArea.get(slot)===id)){
+          const line=rows.insertRow(),name=node("th",label(slot));
+          name.scope="row";line.append(name,node("td",clusterLabel.get(slot)||"미확인"));
+          for(const proof of proofs){
+            const state=proof.wlc_states?.[slot];
+            const text={up:"목록에 있음 · Up",down:"목록에 있음 · Down",listed:"목록에 있음 · 상태 미확인",
+                        omitted:"승인 범위의 완전한 목록에 없음"}[state]||"현재 자료 없음";
+            const cell=node("td",text);
+            if(Number.isFinite(proof.observed_at))cell.append(node("small"," · 관측 "+time(proof.observed_at)));
+            if(Number.isFinite(proof.confirmed_at)&&proof.confirmed_at!==proof.observed_at)
+              cell.append(node("small"," · 마지막 확정 "+time(proof.confirmed_at)));
+            line.append(cell);
+          }
+        }
+        const scroll=node("div",null,"table-wrap");
+        scroll.append(table);evidence.append(scroll);body.append(evidence);
+      }
+      const clusters=node("div",null,"controller-grid wlc-management-clusters");
+      body.append(clusters);section.append(heading,item.summary,body);
+      item.body=body;item.clusters=clusters;grid.append(section);
+      return body;
+    }
     const siteTotals = new Map((data.wlc_site_summaries || []).map(t=>[t.name,t]));
-    function siteGrid(label) {
-      if (sites.has(label)) return sites.get(label);
+    function siteGrid(label, areaId, destination) {
+      const siteKey=JSON.stringify([areaId,label]);
+      if(sites.has(siteKey))return sites.get(siteKey);
       const site = node("section",null,"wlc-site"), title = node("h4",label);
       const summary = node("p",null,"wlc-site-totals");
       const inner = node("div",null,"controller-grid wlc-site-grid");
@@ -1501,8 +1580,8 @@ window.AwqmUnified = (() => {
       const control = button("",()=>{
         if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
         reflect();
-      },"wlc-site-"+label);
-      const key = JSON.stringify(["site",label]);
+      },"wlc-site-"+siteKey);
+      const key = JSON.stringify(["site",areaId,label]);
       function reflect() {
         const closed = collapsed.has(key), verb = closed ? "펼치기" : "접기";
         inner.hidden = closed;
@@ -1515,9 +1594,9 @@ window.AwqmUnified = (() => {
       const heading = node("div",null,"wlc-site-heading");
       heading.append(title,control);
       site.append(heading,summary,inner);
-      grid.append(site);
-      const entry = {inner, summary, slots:[]};
-      sites.set(label,entry);
+      destination.append(site);
+      const entry = {label,inner,summary,slots:[]};
+      sites.set(siteKey,entry);
       return entry;
     }
     function roleBadgeTone(roleText, isMm) {
@@ -1838,32 +1917,45 @@ window.AwqmUnified = (() => {
       }
       return card;
     }
-    // #6: Dedicated MM (상위 관리) top section when >= 1 MM is registered
-    if (mmNodes.length) {
+    const managersByArea=new Map();
+    for(const row of mmNodes){
+      const areaId=mmArea.get(row.id)||null;
+      if(!managersByArea.has(areaId))managersByArea.set(areaId,[]);
+      managersByArea.get(areaId).push(row);
+    }
+    for(const [areaId,managers] of managersByArea){
+      const target=areaBody(areaId);
+      if(areaId)areas.get(areaId).managers=managers.length;
       const mmSec = node("div", null, "wlc-group mm-section");
       mmSec.dataset.type = "mm";
-      mmSec.dataset.size = mmNodes.length;
+      mmSec.dataset.size = managers.length;
       const mmHeading = node("h4");
-      mmHeading.append(node("span", "MM (상위 관리)"), node("small", mmNodes.length + "대"));
+      mmHeading.append(node("span", "MM (상위 관리)"), node("small", managers.length + "대"));
       const mmSummary = node("p", "Mobility Master 상위 관리 장비 · 연결·호스트네임·CPU/메모리만 점검하며 WLC/AP/단말 집계에서 제외됩니다.", "wlc-summary");
       const mmNodesWrap = node("div", null, "wlc-nodes");
       const mmDiag = node("div", null, "panel-tools collection-links");
       const mmGroupStub = {type:"mm", retained:null};
-      for (const row of mmNodes) {
+      for (const row of managers) {
         mmNodesWrap.append(renderDeviceCard(row, mmGroupStub, mmSummary.textContent, mmDiag));
       }
       const mmBody = node("div", null, "wlc-group-body");
       mmBody.append(mmNodesWrap);
       if (mmDiag.children.length) mmBody.append(mmDiag);
       mmSec.append(mmHeading, mmSummary, mmBody);
-      grid.append(mmSec);
+      if(!areaId&&integrated&&!topo.filter_active)
+        mmBody.prepend(node("p","관리 영역 확인 대기 · 명령 수집 진단에서 show switches를 확인하세요.","obs-note"));
+      if(areaId)target.prepend(mmSec);else target.append(mmSec);
     }
-    const wlcRows = new Map([...index.rows].filter(([,row]) => row.device_role !== "mm"));
-    const wlcIndex = {
-      rows:wlcRows,
-      edges:index.edges.filter(edge => wlcRows.has(edge.from) && wlcRows.has(edge.to)),
-    };
-    for (const g of controllerGroups(data,wlcIndex)) {
+    for(const g of wlcGroups){
+      const mapped=new Set(g.rows.map(row=>wlcArea.get(row.id)||null));
+      const areaId=mapped.size===1?mapped.values().next().value:null;
+      areaBody(areaId);
+      const parent=areaId?areas.get(areaId).clusters:grid;
+      if(areaId){
+        const item=areas.get(areaId);
+        item.members+=g.rows.length;
+        if(g.type==="cluster")item.groups++;
+      }
       const group = node("div",null,"wlc-group"), nodes = node("div",null,"wlc-nodes");
       group.dataset.type = g.type;
       group.dataset.review = String(g.review);
@@ -1882,9 +1974,9 @@ window.AwqmUnified = (() => {
       const body = node("div",null,"wlc-group-body");
       body.append(nodes);
       group.append(body);
-      if (collapsed && g.displayGroup) {
+      if (collapsed && (g.displayGroup||areaId&&g.type==="cluster")) {
         // This is only a display control; each topology group and its exact registered members stay intact.
-        const key = JSON.stringify([g.displayGroup.type,g.displayGroup.id,...g.rows.map(r=>r.id).sort()]);
+        const key = JSON.stringify([g.displayGroup?.type||"management-cluster",g.displayGroup?.id||g.id,...g.rows.map(r=>r.id).sort()]);
         const toggle = button("",()=>{
           if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
           reflect();
@@ -1903,6 +1995,7 @@ window.AwqmUnified = (() => {
         reflect();
         heading.append(toggle);
       }
+      if(mapped.size>1)group.insertBefore(node("p","관리 영역 확인 필요 · 기존 구성 유지","obs-note"),body);
       const diagnostics=node("div",null,"panel-tools collection-links");
       if(loadOptions&&g.rows.length){
         const slots=g.rows.map(r=>r.id);
@@ -1916,16 +2009,18 @@ window.AwqmUnified = (() => {
       const labels = new Set(g.rows.map(row=>row.group_name || ""));
       const [label] = labels;
       if (collapsed && labels.size===1 && label) {
-        const site=siteGrid(label);
+        const site=siteGrid(label,areaId,parent);
         site.inner.append(group);
         site.slots.push(...g.rows.map(row=>row.id));
       }
       else {
         if (labels.size>1) group.insertBefore(node("p","지점·건물 혼합 · 기존 구성 유지","obs-note"),body);
-        grid.append(group);
+        parent.append(group);
       }
     }
-    for (const [label, {summary, slots}] of sites) {
+    for(const info of areas.values())if(info.summary)info.summary.textContent=
+      "MM "+info.managers+"대 · WLC "+info.members+"대 · LC "+info.groups+"개";
+    for (const {label,summary,slots} of sites.values()) {
       const counted = siteTotals.get(label);
       const exact = Array.isArray(counted?.slots) && counted.slots.length===slots.length &&
         slots.slice().sort().every((id,i)=>counted.slots[i]===id);
@@ -3444,7 +3539,7 @@ window.AwqmUnified = (() => {
         : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
       summary.append(node("p",statusText,"notice"));
     }
-    const cards=controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor});
+    const cards=controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor,managementOverview:v==="overview"});
     if(overview)cards.firstElementChild.after(wlcCoverage(data,actions));
     wlcs.append(cards);
     if(overview){

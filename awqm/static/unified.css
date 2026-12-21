@@ -1216,3 +1216,24 @@ div.operator-ap-area-tools{display:flex;gap:.35rem;flex-wrap:wrap;align-items:ce
 div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
 .ap-metadata-filters{border:1px solid var(--line);border-radius:7px;padding:.4rem .6rem;margin-block:.45rem}
 .ap-metadata-filters > summary{cursor:pointer}
+
+/* Desktop management wrappers never change the LC calculation or group sizes. */
+.wlc-management-area{grid-column:1/-1;min-width:0;border:1px solid #167d79;border-radius:.75rem;padding:.8rem;container:management-area / inline-size}
+.wlc-management-heading{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;min-width:0}
+.wlc-management-heading h4{margin:0}
+.wlc-management-toggle{margin-inline-start:auto}
+.wlc-management-summary,.wlc-management-state{overflow-wrap:anywhere}
+.wlc-management-body[hidden]{display:none!important}
+.wlc-management-body>.mm-section{margin-bottom:.65rem}
+.wlc-cluster-panel .wlc-management-clusters{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wlc-management-clusters>.wlc-group{grid-column:auto}
+.wlc-management-body>.mm-section[data-size="2"] .wlc-nodes{grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;grid-template-rows:none}
+@media(max-width:900px){.wlc-cluster-panel .wlc-management-clusters{grid-template-columns:minmax(0,1fr)}}
+@container management-area (min-width:235px){
+  .wlc-management-clusters .wlc-group:is([data-type=cluster],[data-type=candidate]) .wlc-nodes{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container management-area (max-width:234px){
+  .wlc-management-body>.mm-section[data-size="2"] .wlc-nodes{grid-template-columns:minmax(0,1fr)}
+}
+.wlc-management-evidence{max-width:100%;margin-block:.5rem}
+.wlc-management-evidence .table-wrap{max-width:100%;overflow:auto}
