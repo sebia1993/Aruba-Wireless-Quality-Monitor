@@ -11727,7 +11727,15 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   if(listView(view)){incidentsHubState.serial++;incidentsHubState.targetId="";incidentsHubState.autoRun=false;renderIncidentsHub($("content"));return;}
   if(!deviceSection(view)){render();if(boardView(view))refresh(true);}
 };
-$("nav").addEventListener("click",e=>{const v=e.target.closest?.("button[data-view]")?.dataset.view || e.target.dataset.view;if(v==="diagnostics")openDiagnostics($("global-wlc").value);else if(v)navigate(v);});
+$("nav").addEventListener("click",e=>{
+  const v=e.target.closest?.("button[data-view]")?.dataset.view || e.target.dataset.view;
+  if(v==="diagnostics")openDiagnostics($("global-wlc").value);
+  else if(v==="observations"&&unified&&(obsHubState.tab!=="ap"||obsHubState.apSubView!=="physical")){
+    // Only general menu entry defaults to the AP list. Explicit incident
+    // links, searches, and history keep using their requested target route.
+    window.awqmSwitchQualityTab("ap");
+  }else if(v)navigate(v);
+});
 window.addEventListener("pagehide",()=>{closeIncidentApSummary();clearPrivateClients();interestTargets.clear();window.AwqmV15Panels?.clearCollectionDraft?.();});
 window.addEventListener("pageshow",event=>{if(event.persisted)location.reload();});
 if($("role").textContent.trim()==="권한: admin"){
