@@ -200,3 +200,61 @@ class DesktopHangAlertPath(TestCase):
         new = dict(payload,session_gen="new-owner:5",run_id="another-run",observed_utc=now+1)
         with patch("awqm.hang_roles.confirmed_md_strict", return_value=proof):
             self.assertEqual(monitor._connection_links([new],new_worker,proof,now+1),{})
+
+    def test_t13_preceding_hang_evidence_links_only_to_the_confirmed_same_edge(self):
+        from awqm.ap_stability_detector import evaluate
+        from awqm.ap_stability_store import digest
+        from test_ap_stability_detector import sample
+
+        directory = self.enterContext(TemporaryDirectory())
+        store = self.enterContext(Store(Path(directory)/"observations", recover=False))
+        t = 1_800_000_000
+        proof = (OWNER, "synthetic-trusted-fingerprint")
+        generation, epoch = "mock:4", digest(list(proof))
+        worker = SimpleNamespace(instance_id="mock",generation=4,controller="C",
+                                 session=object(),wall=lambda:t+30)
+        up = sample(0, "UP", epoch=epoch, generation=generation, trusted=True, service="service")
+        uid = up["uid"]
+        edge = "d"*64
+        store.stability.configure(dict(enabled=True, scopes=[
+            dict(site="lab",scope="alpha",controllers=["C"],skew=30,uptime_verified=False),
+        ]), version=0, actor="fixture", now=t-500, reason="synthetic")
+        with store.stability.write() as tx:
+            evaluate(tx,[up],t)
+            mark = tx.get("watermarks", uid)
+            tx.put("watermarks", uid, dict(mark,active_edge=dict(at=t+18,last=t+18,
+                incident=edge,closed=False,expires=t+80,binding=["C",generation,epoch])))
+            tx.add("events",digest([edge,"ACTIVE_MISSING"]),dict(uid=uid,at=t+18,kind="ACTIVE_MISSING",
+                site="lab",scope="alpha",controller="C",incident=edge,coverage_id="synthetic-active"))
+            from awqm.ap_stability_detector import _matching_open_edge
+            current = tx.get("watermarks",uid)
+            self.assertIsNone(_matching_open_edge(tx,current,t+81))
+            self.assertIsNone(_matching_open_edge(tx,dict(current,generation="different"),t+22))
+            self.assertIsNone(_matching_open_edge(tx,dict(current,scope="other"),t+22))
+        payload = dict(ap_key=uid,owner_wlc_ip=OWNER,session_gen=generation,source_cmd="AP_RADIO",
+                       run_id="synthetic-radio-before",observed_utc=t+22,observation_quality="OBSERVED",
+                       entry_reason="H02_RADIO_BSSID_MISSING",stage="SUSTAINED",
+                       snapshot={"ap_name":"synthetic"},evidence={})
+        monitor = PassiveMonitor(store,{"C":OWNER},lambda: HangPolicy(enabled=True, mode="alert"))
+        monitor.alert_publish = Mock(return_value=True)
+        with patch("awqm.hang_roles.confirmed_md_strict", return_value=proof):
+            monitor._commit([dict(payload, observed_utc=t+10, run_id="older"), payload, payload],
+                            worker,proof,t+30)
+        case = store.hang.list_incidents(ap_key=uid)[0]["incident_id"]
+        with store.stability.write() as tx:
+            self.assertEqual(tx.rows("events",kind="HANG_EVIDENCE_LINK"), [])
+            self.assertEqual(len(tx.rows("receipts",incident=edge)),1)
+            self.assertEqual(tx.get("watermarks",uid)["state"],"UP")
+            other = sample(35,"DOWN",n=2,epoch=epoch,generation=generation,trusted=True,service="service")
+            evaluate(tx,[other],t+35)
+            self.assertEqual(tx.rows("events",kind="HANG_EVIDENCE_LINK"), [])
+            down = sample(40,"DOWN",epoch=epoch,generation=generation,trusted=True,service="service")
+            evaluate(tx,[down],t+40)
+            evaluate(tx,[sample(25,"UP",epoch=epoch,generation=generation,trusted=True,service="service"),
+                         down],t+41)
+            links = tx.rows("events",kind="HANG_EVIDENCE_LINK")
+            self.assertEqual(len(links),1)
+            self.assertEqual((links[0]["uid"],links[0]["hang_incident"],links[0]["connection_episode"]),
+                             (uid,case,edge))
+            self.assertEqual(links[0]["incident"],tx.get("watermarks",uid)["incident"])
+            self.assertEqual(links[0]["at"],t+40)

@@ -527,6 +527,48 @@ class PassiveMonitor:
             return {}
         return links
 
+    def _remember_hang_edges(self, rows, ids, worker, proof, now):
+        """Save exact work already evidenced by Hang; never change alert admission."""
+        from .ap_stability_detector import _matching_open_edge
+        from .ap_stability_store import digest
+        from .hang_roles import confirmed_md_strict
+
+        ledger = getattr(self.store, "stability", None)
+        generation = f"{worker.instance_id}:{worker.generation}"
+        candidates = [(row, incident) for row, incident in zip(rows, ids)
+                      if incident and row.get("entry_reason") == "H02_RADIO_BSSID_MISSING"
+                      and row.get("observation_quality") == "OBSERVED"
+                      and row.get("stage") in ("SUSPECTED", "SUSTAINED")
+                      and row.get("session_gen") == generation
+                      and type(row.get("observed_utc")) is int
+                      and 0 <= now - row["observed_utc"] <= 150]
+        if (not ledger or not ledger.enabled or not candidates or not proof
+                or confirmed_md_strict(worker.session) != proof):
+            return
+        expected = [worker.controller, generation, digest(list(proof))]
+        try:
+            with ledger.write() as tx:
+                settings = tx.settings()
+                if not settings["enabled"]:
+                    return
+                for row, incident in candidates:
+                    if row.get("owner_wlc_ip") != proof[0]:
+                        continue
+                    uid, when = row["ap_key"], row["observed_utc"]
+                    mark = tx.get("watermarks", uid, {})
+                    edge = _matching_open_edge(tx, mark, when)
+                    if (not edge or expected != edge["binding"]
+                            or not settings.get("analysis_since",0) <= edge["at"] <= when <= now <= edge["expires"]
+                            or not any(scope["site"] == mark["site"] and scope["scope"] == mark["scope"]
+                                       and worker.controller in scope["controllers"] for scope in settings["scopes"])):
+                        continue
+                    tx.add("receipts", digest(["hang-active-edge", edge["incident"], incident]),
+                           dict(kind="HANG_EDGE_CANDIDATE", at=when, uid=uid, incident=edge["incident"],
+                                hang_incident=incident, site=mark["site"], scope=mark["scope"], binding=expected))
+        except (OSError, sqlite3.Error):
+            # A failed secondary association must not replace a real Hang alert.
+            return
+
     def _commit(self, rows, worker, proof, mono):
         now = int(worker.wall())
         links = self._connection_links(rows, worker, proof, now)
@@ -535,6 +577,7 @@ class PassiveMonitor:
             if i in links else row for i, row in enumerate(rows)
         ]
         ids = self.store.hang.record_observations(linked)
+        self._remember_hang_edges(rows, ids, worker, proof, now)
         if self.optional:
             for index, (row, incident) in enumerate(zip(rows, ids)):
                 if index not in links:
