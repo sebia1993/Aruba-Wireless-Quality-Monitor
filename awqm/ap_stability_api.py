@@ -549,6 +549,52 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
     return base
 
 
+def link_current_connection_rows(view, rows):
+    """Attach an existing opaque AP token only when one fresh owner matches.
+
+    Connection rows are already projected under the caller's ledger scope.
+    Do not link by display name or expose the ledger/RF internal identity.
+    """
+    if not rows:
+        return rows
+    refs = {row["ref"] for row in rows}
+    with view.lock:
+        now = int(view.clock())
+        stamp = view.meta.get("published_at")
+        if (view.meta.get("available") is not True or view.meta.get("paused")
+                or type(stamp) not in (int, float) or not 0 <= now - stamp <= 20):
+            return rows
+        refs_by_physical = {}
+        bindings = {}
+        for observed in view.rows:
+            physical = view.ap_index.get(observed.get("id"))
+            if not physical or observed.get("freshness") != "observed":
+                continue
+            if physical not in refs_by_physical:
+                refs_by_physical[physical] = _ref(physical)
+            ref = refs_by_physical[physical]
+            if ref not in refs:
+                continue
+            binding = bindings.setdefault(ref, {"identities": set(), "owners": set(), "fresh": set()})
+            binding["identities"].add(physical)
+            owner = observed.get("controller")
+            binding["owners"].add(owner)
+            at = observed.get("observed_at")
+            if type(at) in (int, float) and 0 <= now - at < 180:
+                binding["fresh"].add(owner)
+        output = []
+        for row in rows:
+            binding = bindings.get(row["ref"])
+            owner = row.get("controller")
+            if (binding is not None and owner and binding["owners"] == binding["fresh"] == {owner}
+                    and len(binding["identities"]) == 1):
+                token = view.token("obs-ap\0" + next(iter(binding["identities"])))
+                output.append(dict(row, ap_token=token))
+            else:
+                output.append(row)
+        return output
+
+
 def overview(view, filters, *, admin, controllers=(), writable=False, tray_consent=None):
     """A feature storage fault never makes the RF dashboard unavailable."""
     try:
@@ -562,6 +608,9 @@ def overview(view, filters, *, admin, controllers=(), writable=False, tray_conse
             quick_context=dict(controllers=controllers, writable=writable, tray_consent=tray_consent),
         )
         if info["enabled"] or info["problem"] or "connection" in info:
+            connection = info.get("connection")
+            if connection and connection.get("rows"):
+                connection["rows"] = link_current_connection_rows(view, connection["rows"])
             return {"ap_availability": info}
     except (OSError, sqlite3.Error, ValueError, RuntimeError, AttributeError):
         return {"ap_availability": {"problem": "storage_unavailable"}}

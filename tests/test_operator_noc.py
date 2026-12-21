@@ -86,3 +86,28 @@ assert.equal(f({...clear,coherent_controllers:1},false,0,2010).state,"partial");
 assert.equal(f({...clear,rf_candidates:{...clear.rf_candidates,maintenance_excluded:1}},false,0,2010).state,"partial");
 """,str(js)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_connection_links_require_exact_unique_current_rf_owner(self):
+        from threading import RLock
+        from types import SimpleNamespace
+        from awqm.ap_stability_api import _ref, link_current_connection_rows
+
+        first, second = "fixture:02:00:00:00:00:01", "fixture:02:00:00:00:00:02"
+        view = SimpleNamespace(lock=RLock(), clock=lambda:2010, meta={"available":True,"published_at":2000},
+            ap_index={"r1":first,"r2":first,"r3":second},
+            rows=[{"id":"r1","controller":"WLC-1","freshness":"observed","observed_at":2000},
+                  {"id":"r2","controller":"WLC-2","freshness":"observed","observed_at":2000},
+                  {"id":"r3","controller":"WLC-2","freshness":"observed","observed_at":2000}],
+            token=lambda value: "confirmed-token" if value=="obs-ap\0"+second else "wrong")
+        physical = {"ref":_ref(first),"name":"Same label","controller":"WLC-1","state":"disconnected"}
+        verified = {"ref":_ref(second),"name":"Same label","controller":"WLC-2","state":"unavailable"}
+        stale_or_wrong_owner = {"ref":_ref(second),"name":"Same label","controller":"WLC-3","state":"disconnected"}
+        source = [physical,verified,stale_or_wrong_owner]
+        result = link_current_connection_rows(view, source)
+        self.assertNotIn("ap_token", result[0])
+        self.assertEqual(result[1]["ap_token"],"confirmed-token")
+        self.assertNotIn("ap_token", result[2])
+        self.assertNotIn("ap_token", verified)
+        self.assertNotIn(second, repr(result))
+        view.meta["published_at"] = 1989
+        self.assertEqual(link_current_connection_rows(view, source),source)
