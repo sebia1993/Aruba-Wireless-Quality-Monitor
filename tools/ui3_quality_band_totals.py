@@ -1,5 +1,5 @@
 """C01/D01: exact AP, band and SSID totals in the real Desktop UI."""
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
@@ -42,7 +42,7 @@ def main():
                 with patch.object(devices.operations.diagnostics,"view",return_value=view), \
                      patch.object(devices.monitor,"ap_ssid_counts",return_value=counts,create=True):
                     page=b.new_page(viewport={"width":1366,"height":768})
-                    page.clock.install(time=datetime.fromtimestamp(2002))
+                    page.clock.install(time=datetime.fromtimestamp(2002, tz=timezone.utc))
                     page.goto(url+"#settings="+key)
                     page.locator("#nav [data-view=observations]").click()
                     row=page.locator('table[data-column-schema="obs-ap"] tbody tr')
