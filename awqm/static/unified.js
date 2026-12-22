@@ -1666,16 +1666,32 @@ window.AwqmUnified = (() => {
     }
     function matchingSource(row, src) {
       // A newer snapshot of the same command cannot serve as evidence for this row.
-      if (!desktop || !src.run_id || !src.capture?.snapshot_id || !window.localCapture?.openDiagnosticCapture) return null;
+      if (!desktop || src.status === "permission_denied" || !src.run_id ||
+          !src.capture?.snapshot_id || !window.localCapture?.openDiagnosticCapture) return null;
       const snap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
       if (!snap || snap.handoff_pending) return null;
       const slot = snap.slots.find(s => s.id === row.id);
-      const current = slot?.sources?.find(s => s.command === src.command && s.run_id === src.run_id);
+      if (!slot || slot.hostname_status === "key_changed") return null;
+      const current = slot.sources?.find(s => s.command === src.command && s.run_id === src.run_id);
       const cap = current?.capture;
+      if (current?.status === "permission_denied") return null;
       return cap?.availability === "available" && cap.relation === "same_attempt" &&
         src.capture.availability === "available" && src.capture.relation === "same_attempt" &&
         src.capture.run_id === src.run_id &&
         cap.run_id === src.run_id && cap.snapshot_id === src.capture.snapshot_id ? {slot, current} : null;
+    }
+    function captureUnavailable(src) {
+      if (!desktop) return "로컬에서만 열람";
+      const capture = src.capture;
+      if (src.status === "permission_denied") return "조회 권한 없음";
+      if (capture?.availability === "revoked") return "원문 열람 불가 · 세션 또는 설정 변경";
+      if (capture?.availability === "collecting") return "수집 중 · 원문 대기";
+      if (capture?.availability === "evicted") return "원문 만료 · 보관 한도";
+      if (capture?.availability === "capacity_limited") return "원문 미보관 · 용량 한도";
+      if (capture?.availability === "unattributable") return "해당 명령의 원문인지 미확인";
+      if (capture?.relation === "previous_attempt") return "다른 회차 · 열람 불가";
+      if (capture?.availability === "available") return "해당 회차 원문 만료 또는 접근 불가";
+      return "원문 미보관";
     }
     function openCommandDiagModal(row, opener) {
       let dlg = document.getElementById("awqm-cmd-diag-modal");
@@ -1777,16 +1793,19 @@ window.AwqmUnified = (() => {
             const rawBtn = button("원문 보기", () => {
               const match = matchingSource(row, src);
               if (!match) {
-                tdRaw.textContent = "해당 회차 원문 만료";
+                rawBtn.disabled = true;
+                state.textContent = "해당 회차 원문 만료 또는 접근 불가";
                 return;
               }
               dlg.close();
               window.localCapture.openDiagnosticCapture(match.slot.id, src.command, src);
             });
             rawBtn.className = "cmd-diag-raw";
-            tdRaw.append(rawBtn);
+            const state = node("span", "", "obs-note");
+            state.setAttribute("role", "status");
+            tdRaw.append(rawBtn, state);
           } else {
-            tdRaw.textContent = "—";
+            tdRaw.append(node("span", captureUnavailable(src), "obs-note"));
           }
           tr.append(
             node("td", src.label || src.command || "—"),

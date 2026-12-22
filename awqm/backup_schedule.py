@@ -5,6 +5,7 @@ A durable runner must reserve the returned slot under the shared owner lock
 before copying; this module never claims slots or creates/delete backups.
 """
 from dataclasses import dataclass
+from threading import RLock
 
 _KST_OFFSET = 9 * 3600
 _DAY = 86400
@@ -61,3 +62,148 @@ def schedule_window(policy, now, *, last_claimed=None):
     due = latest if latest>lower else None
     next_at = anchor + ((max(now,lower)-anchor)//period + 1)*period
     return due,next_at if _timestamp(next_at) else None
+
+
+@dataclass(frozen=True, slots=True)
+class BackupScheduleRecord:
+    """Private persisted policy and its most recent reserved slot.
+
+    Reserving is deliberately side-effect free. A caller must persist the
+    new record under the shared coordinator's owner lock before starting a
+    backup. An interrupted reservation is not a successful backup.
+    """
+    policy: BackupSchedule = BackupSchedule()
+    last_claimed: int | None = None
+    approval_floor: int | None = None
+
+    def __post_init__(self):
+        if type(self.policy) is not BackupSchedule:
+            raise ValueError("unverified backup policy")
+        if self.approval_floor is not None and (not _timestamp(self.approval_floor)
+                or self.policy.enabled and self.policy.enabled_at <= self.approval_floor):
+            raise ValueError("invalid prior backup approval boundary")
+        if self.last_claimed is not None:
+            if not self.policy.enabled or not _timestamp(self.last_claimed):
+                raise ValueError("invalid backup reservation")
+            due, _ = schedule_window(self.policy, self.last_claimed)
+            if due != self.last_claimed:
+                raise ValueError("reservation is outside its backup calendar")
+
+    def change(self, policy, *, approved):
+        if approved is not True or type(policy) is not BackupSchedule:
+            raise ValueError("explicit backup policy approval required")
+        if policy == self.policy:
+            return self
+        prior = [stamp for stamp in (self.approval_floor,self.policy.enabled_at,self.last_claimed)
+                 if stamp is not None]
+        floor = max(prior) if prior else None
+        if policy.enabled and floor is not None and policy.enabled_at <= floor:
+            raise ValueError("backup policy change needs a fresh approval time")
+        return BackupScheduleRecord(policy,approval_floor=floor)
+
+    def reserve(self, now):
+        due, _ = schedule_window(self.policy, now, last_claimed=self.last_claimed)
+        return None if due is None else BackupScheduleRecord(self.policy, due, self.approval_floor)
+
+    def encode(self):
+        from dataclasses import asdict
+        import json
+        return json.dumps({"format":1,"policy":asdict(self.policy),"last_claimed":self.last_claimed,"approval_floor":self.approval_floor},
+                          sort_keys=True,separators=(",",":"),allow_nan=False).encode("ascii")
+
+
+def decode_record(payload):
+    """Admit only the exact bounded versioned record, never legacy timestamps."""
+    import json
+    if type(payload) is not bytes or not 0 < len(payload) <= 1024:
+        raise ValueError("invalid backup policy record")
+    try:
+        value = json.loads(payload.decode("ascii"))
+        if (type(value) is not dict or value.keys() != {"format","policy","last_claimed","approval_floor"}
+                or type(value["format"]) is not int or value["format"] != 1
+                or type(value["policy"]) is not dict):
+            raise ValueError("invalid backup policy record")
+        record = BackupScheduleRecord(BackupSchedule(**value["policy"]),value["last_claimed"],value["approval_floor"])
+        if record.encode() != payload:
+            raise ValueError("noncanonical backup policy record")
+        return record
+    except (TypeError, ValueError, RecursionError, OverflowError) as exc:
+        raise ValueError("invalid backup policy record") from exc
+
+
+_RECORD_LOCK=RLock()
+
+
+class BackupScheduleStore:
+    """Durable private record in an already approved local state root.
+
+    The caller holds the same cross-process owner/control gate for every
+    write and keeps it until the reserved backup begins. The authorization
+    callback verifies that gate and, for configuration, the explicit current
+    operator action. This class is not a scheduler or an authority provider.
+    """
+    def __init__(self,root):
+        from .service_config import fixed_local
+        self.root=fixed_local(root)
+
+    def _path(self):
+        from .service_config import safe_path
+        return safe_path(self.root,"config/backup-schedule.json")
+
+    def read(self):
+        import os,stat
+        with _RECORD_LOCK:
+            path=self._path()
+            try:
+                before=path.lstat()
+            except FileNotFoundError:
+                return BackupScheduleRecord()
+            def identity(info):
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                        or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise ValueError("unverified backup policy file")
+                return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns
+            expected=identity(before)
+            fd=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0))
+            with os.fdopen(fd,"rb") as stream:
+                if identity(os.fstat(stream.fileno()))!=expected:
+                    raise ValueError("backup policy file changed")
+                payload=stream.read(1025)
+                if identity(os.fstat(stream.fileno()))!=expected or identity(self._path().lstat())!=expected:
+                    raise ValueError("backup policy file changed")
+            return decode_record(payload)
+
+    def _publish(self,expected,updated,authorized):
+        from .fs_safe import atomic_write_bytes
+        if authorized() is not True or self.read()!=expected:
+            raise ValueError("backup policy approval changed")
+        path=self._path()
+        path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if authorized() is not True or self.read()!=expected:
+            raise ValueError("backup policy approval changed")
+        atomic_write_bytes(self._path(),updated.encode())
+        if self.read()!=updated or authorized() is not True:
+            raise ValueError("backup policy write not admitted")
+        return updated
+
+    def configure(self,expected,policy,*,authorized):
+        """Change only the explicitly confirmed record; refuse stale previews."""
+        with _RECORD_LOCK:
+            if (type(expected) is not BackupScheduleRecord or type(policy) is not BackupSchedule
+                    or not callable(authorized) or authorized() is not True or self.read()!=expected):
+                raise ValueError("explicit backup policy approval required")
+            updated=expected.change(policy,approved=True)
+            if updated==expected:
+                return expected
+            return self._publish(expected,updated,authorized)
+
+    def reserve(self,now,*,authorized):
+        """Return a reservation only after exclusive owner-gated write/readback."""
+        with _RECORD_LOCK:
+            if not callable(authorized) or authorized() is not True:
+                return None
+            expected=self.read()
+            updated=expected.reserve(now)
+            if updated is None:
+                return None
+            return self._publish(expected,updated,authorized)
