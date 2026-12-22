@@ -556,6 +556,102 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     return proof if live else upgrade()
 
 
+def verify_packaged_reset_restart(app, local, username, progress):
+    """Exercise FULL only in the hosted disposable standard user's AWQM profile."""
+    if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.IGNORECASE):
+        raise RuntimeError("Reset qualification requires the disposable hosted user")
+    root = local / "AWQM" / "desktop"
+    marker = root / ".awqm-reset-pending.json"
+    if marker.exists() or not root.resolve().is_relative_to(local.resolve()):
+        raise RuntimeError("Unexpected preexisting reset state or profile scope")
+    before_exe = hashlib.sha256(app.read_bytes()).hexdigest()
+    proof = {}
+
+    def check(opener, base, token, _):
+        check_live_dashboard(opener, base, token, None)
+        desktop_api(opener, base, token)({"action": "configure", "username": "ci-reset-only",
+            "password": secrets.token_urlsafe(18), "remember": False, "hosts": ["192.0.2.11"]})
+        proof.update(opener=opener, base=base, token=token)
+
+    def run_reset(running):
+        old_pid, process = running
+        user32 = ctypes.windll.user32
+        kernel = ctypes.windll.kernel32
+        user32.FindWindowW.restype = wintypes.HWND
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        opener, base, token = (proof[key] for key in ("opener", "base", "token"))
+        captured = Path(os.environ["AWQM_CAPTURE_FILE"])
+        captured.unlink()
+        def request(fields):
+            body = {"source": "/api/operations/data-reset-review", "fields": {"payload": json.dumps(fields)}}
+            req = Request(base + "/api/desktop/analysis", data=json.dumps(body).encode(), method="POST",
+                          headers={"Origin": base, "X-AWQM-Settings": token, "Content-Type": "application/json"})
+            with opener.open(req, timeout=10) as reply:
+                return reply.status, json.load(reply)
+
+        code, preview = request({"action": "preview", "mode": "full", "backup": False})
+        if code != 200 or preview.get("can_queue") is not True or not Path(preview["local_folder"]).samefile(root):
+            raise RuntimeError("Packaged FULL not admitted for the synthetic standard-user data")
+        code, queued = request({"action": "execute", "mode": "full", "backup": False,
+                                "receipt": preview["receipt"], "confirmation": "전체 초기화"})
+        if code != 202 or queued.get("status") != "queued_for_explicit_exit":
+            raise RuntimeError("Packaged FULL did not queue for explicit exit")
+        def get_window():
+            handle = user32.FindWindowW("AWQM.Desktop", "Aruba Wireless Quality Monitor")
+            pid = wintypes.DWORD()
+            if handle and user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(pid)):
+                return handle, pid.value
+            return (0, 0)
+        hwnd, pid = get_window()
+        if pid != old_pid or not user32.PostMessageW(wintypes.HWND(hwnd), 0x0111, 105, 0):
+            raise RuntimeError("Could not ask the exact old Desktop to exit")
+        new_handle = None
+        try:
+            if kernel.WaitForSingleObject(wintypes.HANDLE(process), 60000) != 0:
+                raise RuntimeError("The pre-reset Desktop did not exit")
+            code = wintypes.DWORD()
+            if not kernel.GetExitCodeProcess(wintypes.HANDLE(process), ctypes.byref(code)) or code.value:
+                raise RuntimeError("The pre-reset Desktop did not exit cleanly")
+            def fresh_window():
+                pair = get_window()
+                return pair if pair[1] not in (0, old_pid) else None
+            new_hwnd, new_pid = wait_for("A new Desktop did not relaunch by itself", fresh_window)
+            new_handle = kernel.OpenProcess(0x00101000, False, new_pid)
+            if not new_handle:
+                raise ctypes.WinError()
+            image = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(image))
+            if (not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(new_handle), 0, image, ctypes.byref(size))
+                    or not Path(image.value).samefile(app)):
+                raise RuntimeError("Reset relaunched an unexpected executable")
+            address = wait_for("Relaunched Desktop never requested its first screen",
+                               lambda: captured.read_text(encoding="utf-8").strip() if captured.exists() else None)
+            url = urlsplit(address)
+            if url.scheme != "http" or url.hostname != "127.0.0.1" or url.path != "/devices":
+                raise RuntimeError("FULL did not reopen the first-run device setup screen")
+            check_live_dashboard(opener, f"http://127.0.0.1:{url.port}", parse_qs(url.fragment)["settings"][0], None)
+            closeouts = tuple(root.glob(".awqm-reset-closeout-*"))
+            if marker.exists() or len(closeouts) != 1 or json.loads(closeouts[0].read_bytes())["disposition"] != "commit":
+                raise RuntimeError("FULL did not retire the marker after a committed closeout")
+            if hashlib.sha256(app.read_bytes()).hexdigest() != before_exe:
+                raise RuntimeError("Reset changed the installed executable")
+            time.sleep(1.5)
+            if get_window() != (new_hwnd,new_pid):
+                raise RuntimeError("The restarted Desktop instance was not stable")
+            return {"old_pid": old_pid, "new_pid": new_pid, "first_run": True,
+                    "collection_idle": True, "marker_retired": True, "exe_unchanged": True}
+        finally:
+            if new_handle:
+                if get_window() == (new_hwnd,new_pid):
+                    user32.PostMessageW(wintypes.HWND(new_hwnd), 0x0111, 105, 0)
+                    if kernel.WaitForSingleObject(wintypes.HANDLE(new_handle), 20000) != 0:
+                        raise RuntimeError("Could not close the disposable relaunched Desktop")
+                kernel.CloseHandle(wintypes.HANDLE(new_handle))
+
+    progress("qualifying installed FULL reset, exact process exit and automatic relaunch")
+    return validate(app, app, progress=progress, check_dashboard=check, while_running=run_reset)
+
+
 def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,
                         operations_manifest=None, unresponsive=False):
     record = {"passed": False}
@@ -619,6 +715,7 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         progress("application exited cleanly")
         record["first_install"] = True
         if full:
+            record["packaged_full_reset_restart"] = verify_packaged_reset_restart(app, local, username, progress)
             # Exercise the exact public EXE twice after the initial install,
             # including the duplicate-process/window restoration assertion.
             validate(installer.resolve(strict=True), app, installer=True, repeat=True, progress=progress)
