@@ -227,3 +227,33 @@ class PackagedResetExitEvidenceTests(unittest.TestCase):
             self.assertEqual(packaged_reset_exit_evidence(root, ((42, "#32770", ("foreign",)),), 41)["notices"], [])
             self.assertEqual(packaged_reset_exit_evidence(root, ((41, "#32770", ("not allowlisted",)),),
                                                            41)["notices"], ["other_dialog"])
+
+class UninstallTransportEvidenceTests(unittest.TestCase):
+    def test_reports_only_fixed_native_evidence_and_never_grants_permission(self):
+        from tools.installed_app_validation import uninstall_transport_evidence
+
+        result = uninstall_transport_evidence(
+            original_registered=True, clone_parent=True, same_token=True, clone_temporary=True,
+            clone_content_matches=True, desktop_fence_before=False, desktop_fence_during=False,
+            desktop_fence_after=False, cancelled_without_removal=True)
+        self.assertEqual(result["clone_chain"], "matched")
+        self.assertEqual(result["desktop_fence"], "missing_during_confirmation")
+        self.assertEqual(result["current_user_token"], "matched")
+        self.assertEqual(result["b_c_activation"], "disabled")
+        for key in ("clone_content_matches", "clone_parent", "clone_temporary", "same_token"):
+            source = dict(original_registered=True, clone_parent=True, same_token=True,
+                          clone_temporary=True, clone_content_matches=True, desktop_fence_before=False,
+                          desktop_fence_during=True, desktop_fence_after=False, cancelled_without_removal=True)
+            source[key] = False
+            evidence = uninstall_transport_evidence(**source)
+            self.assertEqual(evidence["b_c_activation"], "disabled")
+            self.assertTrue(evidence["clone_chain"] != "matched"
+                            or evidence["current_user_token"] != "matched")
+
+    def test_full_pre_marker_diagnostic_only_exposes_allowlisted_category(self):
+        from tools.installed_app_validation import _reset_notice_code
+        prefix = "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.\r\n"
+        self.assertEqual(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]"),
+                         "capture_file.access_denied")
+        self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.C:\\private]"))
+        self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]\nextra"))

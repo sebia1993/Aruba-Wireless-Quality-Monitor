@@ -34,3 +34,45 @@ def reset_startup_fence(root):
     """Recheck after the caller has acquired the existing owner locks."""
     require_startup_clear(root)
     yield
+
+
+_RESET_ADMISSION_STAGES = frozenset((
+    "capture_root", "capture_parent", "capture_file", "capture_identity",
+    "capture_read", "capture_revalidate", "prepare_root", "prepare_plan", "prepare_marker",
+))
+_RESET_ADMISSION_CAUSES = {
+    2: "missing", 3: "missing", 5: "access_denied", 32: "sharing",
+    33: "sharing", 80: "already_exists", 183: "already_exists",
+}
+
+
+class ResetAdmissionFailure(RecoveryRequired):
+    """Pre-commit failure with a fixed categorical, non-sensitive support code."""
+
+    def __init__(self, stage, cause):
+        super().__init__()
+        if (stage not in _RESET_ADMISSION_STAGES
+                or cause not in {*_RESET_ADMISSION_CAUSES.values(), "attestation"}):
+            raise ValueError("invalid reset admission diagnostic")
+        self.diagnostic = f"{stage}.{cause}"
+
+    def __str__(self):
+        return f"{super().__str__()}\n[AWQM reset: {self.diagnostic}]"
+
+
+@contextmanager
+def classify_reset_admission(stage):
+    """Classify only bounded native/review errors without exposing messages or paths."""
+    from .data_reset import StalePlan
+
+    if stage not in _RESET_ADMISSION_STAGES:
+        raise ValueError("invalid reset admission stage")
+    try:
+        yield
+    except (StalePlan, ResetAdmissionFailure):
+        raise
+    except Exception as exc:
+        code = getattr(exc, "winerror", None)
+        if type(code) is not int and not isinstance(exc, (ValueError, OSError)):
+            raise
+        raise ResetAdmissionFailure(stage, _RESET_ADMISSION_CAUSES.get(code, "attestation")) from None

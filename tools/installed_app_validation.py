@@ -417,6 +417,194 @@ def verified_uninstaller(registered, uninstaller, app, local):
     return uninstaller
 
 
+def uninstall_transport_evidence(*, original_registered, clone_parent, same_token, clone_temporary,
+                                 clone_content_matches, desktop_fence_before, desktop_fence_during,
+                                 desktop_fence_after, cancelled_without_removal):
+    """Categorical evidence is never permission to activate data removal."""
+    return {
+        "clone_chain": ("matched" if all(x is True for x in (
+            original_registered, clone_parent, clone_temporary, clone_content_matches)) else "unverified"),
+        "current_user_token": "matched" if same_token is True else "unverified",
+        "desktop_fence": (
+            "observed_during_confirmation_only" if (desktop_fence_before, desktop_fence_during,
+                                                     desktop_fence_after) == (False, True, False)
+            else "missing_during_confirmation" if desktop_fence_during is False else "unverified"
+        ),
+        "cancelled_without_removal": cancelled_without_removal is True,
+        "b_c_activation": "disabled",
+    }
+
+
+def _probe_uninstall_native():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    for name, signature, output in (
+        ("OpenProcess", (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), wintypes.HANDLE),
+        ("OpenMutexW", (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR), wintypes.HANDLE),
+        ("CloseHandle", (wintypes.HANDLE,), wintypes.BOOL),
+        ("GetCurrentProcess", (), wintypes.HANDLE),
+        ("CreateToolhelp32Snapshot", (wintypes.DWORD, wintypes.DWORD), wintypes.HANDLE),
+        ("QueryFullProcessImageNameW", (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                        ctypes.POINTER(wintypes.DWORD)), wintypes.BOOL),
+    ):
+        fn = getattr(kernel, name)
+        fn.argtypes, fn.restype = signature, output
+    security.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                         ctypes.POINTER(wintypes.HANDLE))
+    security.GetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                             wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    security.ConvertSidToStringSidW.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR))
+    kernel.LocalFree.argtypes = (ctypes.c_void_p,)
+    kernel.LocalFree.restype = ctypes.c_void_p
+    user.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user.FindWindowW.restype = wintypes.HWND
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                    ("executable", wintypes.WCHAR * 260)]
+
+    for name in ("Process32FirstW", "Process32NextW"):
+        getattr(kernel, name).argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+
+    def parents():
+        snap = kernel.CreateToolhelp32Snapshot(2, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            raise OSError("process ancestry unavailable")
+        try:
+            row = ProcessEntry()
+            row.size = ctypes.sizeof(row)
+            ok, result = kernel.Process32FirstW(snap, ctypes.byref(row)), {}
+            while ok:
+                result[row.pid] = row.parent
+                ok = kernel.Process32NextW(snap, ctypes.byref(row))
+            return result
+        finally:
+            kernel.CloseHandle(snap)
+
+    def token(handle):
+        opened = wintypes.HANDLE()
+        if not security.OpenProcessToken(handle, 8, ctypes.byref(opened)):
+            raise OSError("process token unavailable")
+        try:
+            output = {}
+            for name, code in (("user", 1), ("session", 12), ("elevated", 20)):
+                required = wintypes.DWORD()
+                security.GetTokenInformation(opened, code, None, 0, ctypes.byref(required))
+                if not 1 <= required.value <= 4096:
+                    raise OSError("token shape unavailable")
+                data = ctypes.create_string_buffer(required.value)
+                if not security.GetTokenInformation(opened, code, data, len(data), ctypes.byref(required)):
+                    raise OSError("token metadata unavailable")
+                if name == "user":
+                    sid = ctypes.c_void_p.from_buffer(data)
+                    buf = wintypes.LPWSTR()
+                    if not security.ConvertSidToStringSidW(sid, ctypes.byref(buf)):
+                        raise OSError("token owner unavailable")
+                    try:
+                        output[name] = buf.value
+                    finally:
+                        kernel.LocalFree(ctypes.cast(buf, ctypes.c_void_p))
+                else:
+                    output[name] = wintypes.DWORD.from_buffer(data).value
+            return output
+        finally:
+            kernel.CloseHandle(opened)
+
+    def inspect(pid):
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            raise OSError("process image unavailable")
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            n = wintypes.DWORD(len(buf))
+            if not kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(n)):
+                raise OSError("process image unavailable")
+            return Path(buf.value), token(handle)
+        finally:
+            kernel.CloseHandle(handle)
+
+    return kernel, user, parents, token, inspect
+
+
+def probe_registered_uninstaller_cancel(app, local, shortcut, username):
+    """Observe the installed original→clone chain; cancel, never select removal."""
+    import winreg
+
+    if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.IGNORECASE):
+        raise RuntimeError("Uninstaller identity probe requires a disposable account")
+    registration = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registration) as key:
+        registered = Path(winreg.QueryValueEx(key, "InstallLocation")[0])
+        uninstaller = verified_uninstaller(registered,
+            Path(winreg.QueryValueEx(key, "UninstallString")[0].strip('"')), app, local)
+    if app.resolve(strict=True) != (local / "Programs" / "AWQM" / "AWQM.exe"):
+        raise RuntimeError("Uninstaller identity probe expected the exact current-user member")
+    kernel, user, parents, token, inspect = _probe_uninstall_native()
+    own = token(kernel.GetCurrentProcess())
+    if own["session"] <= 0 or own["elevated"] != 0:
+        raise RuntimeError("Uninstaller identity probe needs non-elevated Windows session")
+    fence = "Local\\AWQM.Desktop." + own["user"]
+
+    def fence_visible():
+        ctypes.set_last_error(0)
+        handle = kernel.OpenMutexW(0x00100000, False, fence)
+        if not handle:
+            return False if ctypes.get_last_error() == 2 else None
+        kernel.CloseHandle(handle)
+        return True
+
+    def modal():
+        hwnd = user.FindWindowW(None, "어디까지 제거할까요?")
+        pid = wintypes.DWORD()
+        if hwnd and user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+            if tree.poll() is None and parents().get(pid.value) == tree.pid:
+                return hwnd, pid.value
+        return None
+
+    before = fence_visible()
+    before_hash = hashlib.sha256(app.read_bytes()).digest()
+    tree = subprocess.Popen([str(uninstaller)])
+    observed = None
+    try:
+        hwnd, clone_pid = wait_for("Disposable uninstaller clone did not show its cancelable form", modal, timeout=12)
+        original_file, original_token = inspect(tree.pid)
+        clone_file, clone_token = inspect(clone_pid)
+        temp = Path(tempfile.gettempdir()).resolve(strict=True)
+        clone_safe = (temp.is_relative_to(local.resolve(strict=True))
+                      and clone_file.resolve(strict=True) == clone_file
+                      and clone_file.is_relative_to(temp) and not clone_file.samefile(uninstaller))
+        content_matches = False
+        if clone_safe and clone_file.stat().st_size == uninstaller.stat().st_size <= 16 * 1024 * 1024:
+            content_matches = hashlib.sha256(clone_file.read_bytes()).digest() == hashlib.sha256(
+                uninstaller.read_bytes()).digest()
+        observed = (original_file.samefile(uninstaller), clone_safe, content_matches,
+                    original_token == clone_token == own, fence_visible())
+    finally:
+        # Never send Enter or a default action. Re-resolve exact owned clone
+        # immediately before closing its existing confirmation form.
+        pair = modal()
+        if not pair or not user.PostMessageW(pair[0], 0x0010, 0, 0):
+            raise RuntimeError("Could not safely cancel the disposable uninstaller form")
+        tree.wait(timeout=20)
+    if observed is None:
+        raise RuntimeError("Disposable uninstaller identity was not observed")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registration):
+        still_installed = (app.is_file() and shortcut.is_file() and uninstaller.is_file()
+                           and hashlib.sha256(app.read_bytes()).digest() == before_hash)
+    if not still_installed:
+        raise RuntimeError("Cancelling the disposable uninstaller changed the installation")
+    exact, clone_safe, contents, matches_token, during = observed
+    return uninstall_transport_evidence(
+        original_registered=exact, clone_parent=True, same_token=matches_token, clone_temporary=clone_safe,
+        clone_content_matches=contents, desktop_fence_before=before, desktop_fence_during=during,
+        desktop_fence_after=fence_visible(), cancelled_without_removal=still_installed)
+
+
 def uninstall_current_user(app, local, shortcut):
     import winreg
     registration = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
@@ -600,6 +788,21 @@ _RESET_NOTICE_CODES = {
     ("초기화 처리는 완료됐지만 AWQM을 자동으로 다시 열지 못했습니다. "
      "초기화를 반복하지 말고 AWQM만 다시 실행하세요."): "relaunch_aborted",
 }
+# The clone UI is not a trusted diagnostic channel. Match only the exact
+# product text and bounded pre-marker category syntax, and publish no raw text.
+_RESET_ADMISSION_NOTICE = re.compile(
+    r"이전 초기화의 완료를 확인할 수 없습니다\. 수집을 시작하지 않았습니다\.\n"
+    r"\[AWQM reset: ((?:capture_(?:root|parent|file|identity|read|revalidate)|"
+    r"prepare_(?:root|plan|marker))\.(?:missing|access_denied|sharing|already_exists|attestation))\]"
+)
+
+
+def _reset_notice_code(text):
+    if match := _RESET_ADMISSION_NOTICE.fullmatch(text.replace("\r\n", "\n")):
+        return match[1]
+    return _RESET_NOTICE_CODES.get(text)
+
+
 _RESET_PROOF_NAMES = re.compile(
     r"\.awqm-reset-(original-plan|full-purge|full-custody|terminal|closeout)-[0-9a-f]{32}"
 )
@@ -613,7 +816,7 @@ def packaged_reset_exit_evidence(root, windows, owner):
             continue
         main |= kind == "AWQM.Desktop"
         if kind == "#32770":
-            notices.update({_RESET_NOTICE_CODES[text] for text in texts if text in _RESET_NOTICE_CODES}
+            notices.update({code for text in texts if (code := _reset_notice_code(text)) is not None}
                            or {"other_dialog"})
     proofs = set()
     try:
@@ -667,7 +870,7 @@ def _owned_reset_windows(owner):
                     count = ctypes.c_size_t()
                     if user.SendMessageTimeoutW(control, 0x000D, len(value), ctypes.addressof(value),
                                                 0x0002, 40, ctypes.byref(count)):
-                        if value.value in _RESET_NOTICE_CODES:
+                        if _reset_notice_code(value.value) is not None:
                             texts.append(value.value)
                 return True
             user.EnumChildWindows(hwnd, child, 0)
@@ -846,6 +1049,9 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         progress("application exited cleanly")
         record["first_install"] = True
         if full:
+            progress("observing candidate uninstaller clone and cancelling without removal")
+            record["uninstall_transport_observation"] = probe_registered_uninstaller_cancel(
+                app, local, programs / "Aruba Wireless Quality Monitor.lnk", username)
             record["packaged_full_reset_restart"] = verify_packaged_reset_restart(app, local, username, progress)
             # Exercise the exact public EXE twice after the initial install,
             # including the duplicate-process/window restoration assertion.

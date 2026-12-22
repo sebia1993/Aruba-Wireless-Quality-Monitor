@@ -506,3 +506,28 @@ class FullResetBeforeState(unittest.TestCase):
                 self.assertEqual(inspect.call_count, 1)
                 self.assertEqual(move.call_count, 1)
             self.assertEqual(path.read_bytes(), b"fixture")
+
+class FullResetAdmissionEvidenceTests(unittest.TestCase):
+    def test_native_errors_preserve_categorical_stage_without_exposing_file_or_message(self):
+        import errno
+        from awqm.data_reset_fence import ResetAdmissionFailure, classify_reset_admission
+        from awqm.windows_full_reset import _capture_full
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        @contextmanager
+        def blocked(*args, **kwargs):
+            error = PermissionError(errno.EACCES, "private fixture path")
+            error.winerror = 5
+            raise error
+            yield
+
+        with patch("awqm.windows_full_reset._hold_approved_reset_root", blocked):
+            plan = type("Plan", (), {"identities": (), "root": "ignored"})()
+            with self.assertRaises(ResetAdmissionFailure) as caught:
+                _capture_full(plan, (), "S-1-5-21-1", lambda: True)
+        self.assertEqual(caught.exception.diagnostic, "capture_root.access_denied")
+        self.assertNotIn("private fixture path", str(caught.exception))
+        with self.assertRaises(ValueError):
+            with classify_reset_admission("arbitrary private path"):
+                raise OSError("never reached")

@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from .data_reset import Mode, ResetPlan
-from .data_reset_fence import RecoveryRequired
+from .data_reset_fence import RecoveryRequired, classify_reset_admission
 from .data_reset_journal import PendingReset, _locked_source_versions
 from .data_reset_quiescence import (prepare_windows_desktop_reset_intent,
     read_windows_desktop_recovery_intent, windows_reset_guard)
@@ -106,7 +106,9 @@ def _capture_full(confirmed, sources, owner, authorized, *, expected_root=None):
     if type(owner) is not str or not owner:
         raise RecoveryRequired()
     reviewed_identities = dict(confirmed.identities)
-    with _hold_approved_reset_root(confirmed.root) as (root, held), ExitStack() as parents:
+    with ExitStack() as parents:
+        with classify_reset_admission("capture_root"):
+            root, held = parents.enter_context(_hold_approved_reset_root(confirmed.root))
         if expected_root is not None and held.identity != expected_root:
             raise RecoveryRequired()
         volume = held.identity[0]
@@ -119,33 +121,39 @@ def _capture_full(confirmed, sources, owner, authorized, *, expected_root=None):
             pieces = relative.split("/")
             directory = pieces[0] if len(pieces) == 2 else ""
             if directory not in directory_objects:
-                folder = parents.enter_context(_hold_reset_handle(root / directory,
-                    directory=True, volume=volume, acl_owner=None))
+                with classify_reset_admission("capture_parent"):
+                    folder = parents.enter_context(_hold_reset_handle(root / directory,
+                        directory=True, volume=volume, acl_owner=None))
                 if folder.identity in seen:
                     raise RecoveryRequired()
                 directory_objects[directory] = folder
                 seen.add(folder.identity)
             folder = directory_objects[directory]
             candidate = root.joinpath(*pieces)
-            with _hold_reset_handle(candidate, directory=False, volume=volume,
-                                    acl_owner=owner, read_content=True) as source:
-                reviewed = reviewed_identities[relative]
-                metadata = Path(candidate).stat(follow_symlinks=False)
-                if (source.identity in seen or source.size != size or
-                        (metadata.st_dev, metadata.st_ino, metadata.st_size,
-                         metadata.st_mtime_ns, metadata.st_mode) != reviewed):
-                    raise RecoveryRequired()
-                seen.add(source.identity)
-                receipt = _read_reset_content_receipt(source, volume=volume)
+            with ExitStack() as opened:
+                with classify_reset_admission("capture_file"):
+                    source = opened.enter_context(_hold_reset_handle(
+                        candidate, directory=False, volume=volume, acl_owner=owner, read_content=True))
+                with classify_reset_admission("capture_identity"):
+                    reviewed = reviewed_identities[relative]
+                    metadata = Path(candidate).stat(follow_symlinks=False)
+                    if (source.identity in seen or source.size != size or
+                            (metadata.st_dev, metadata.st_ino, metadata.st_size,
+                             metadata.st_mtime_ns, metadata.st_mode) != reviewed):
+                        raise RecoveryRequired()
+                    seen.add(source.identity)
+                with classify_reset_admission("capture_read"):
+                    receipt = _read_reset_content_receipt(source, volume=volume)
                 if authorized() is not True:
                     raise RecoveryRequired()
                 rows.append((relative, folder.identity, receipt))
-        for folder in directory_objects.values():
-            if _reset_handle_metadata(folder.handle, directory=True,
-                                      volume=volume).identity != folder.identity:
+        with classify_reset_admission("capture_revalidate"):
+            for folder in directory_objects.values():
+                if _reset_handle_metadata(folder.handle, directory=True,
+                                          volume=volume).identity != folder.identity:
+                    raise RecoveryRequired()
+            if current_sid() != owner:
                 raise RecoveryRequired()
-        if current_sid() != owner:
-            raise RecoveryRequired()
         return WindowsFullResetBeforeState(confirmed, held.identity, owner, tuple(rows))
 
 

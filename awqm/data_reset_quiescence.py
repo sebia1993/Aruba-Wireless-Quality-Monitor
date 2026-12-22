@@ -162,6 +162,7 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
     """
     from .data_reset import _identity as stat_identity
     from .data_reset_journal import PendingReset, _decode_bound
+    from .data_reset_fence import classify_reset_admission
     from .windows_reset_plan import encode_windows_reset_plan, persist_original_windows_reset_plan
     from .windows_security import (_hold_approved_reset_root, _write_held_desktop_reset_marker,
                                    current_sid, read_held_windows_reset_marker)
@@ -171,19 +172,22 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
     with windows_reset_guard(confirmed,authorized=authorized) as revalidate:
         root=confirmed.root
         try:
-            owner=current_sid()
-            with _hold_approved_reset_root(root) as (_,held):
-                root_identity=held.identity
-                original_stat_root=stat_identity(root)[:2]
+            with classify_reset_admission("prepare_root"):
+                owner=current_sid()
+                with _hold_approved_reset_root(root) as (_,held):
+                    root_identity=held.identity
+                    original_stat_root=stat_identity(root)[:2]
             intent=PendingReset(token_hex(16),"desktop",confirmed.mode,root_identity,
                 confirmed.signature,len(confirmed.purge_files)+len(confirmed.mixed_databases),backup,native=True)
             # Reject an unrepresentable plan before creating the startup fence.
-            encode_windows_reset_plan(confirmed,intent,owner,stat_root=original_stat_root)
+            with classify_reset_admission("prepare_plan"):
+                encode_windows_reset_plan(confirmed,intent,owner,stat_root=original_stat_root)
 
             def still_admitted():
                 revalidate()
                 return True
-            _write_held_desktop_reset_marker(root,root_identity,owner,intent.bytes(),authorized=still_admitted)
+            with classify_reset_admission("prepare_marker"):
+                _write_held_desktop_reset_marker(root,root_identity,owner,intent.bytes(),authorized=still_admitted)
             def still_fenced():
                 # The original owner and settings locks remain held. After
                 # marker creation a normal preview would (correctly) refuse.
@@ -201,7 +205,7 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
                 raise RecoveryRequired()
             return intent
         except (OSError,ValueError) as exc:
-            if isinstance(exc,StalePlan):
+            if isinstance(exc,(StalePlan,RecoveryRequired)):
                 raise
             raise RecoveryRequired() from None
         except Exception as exc:
