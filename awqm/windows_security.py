@@ -935,3 +935,32 @@ def move_windows_mixed_reset_step(plan,intent,owner,payload,phases,*,rollback,au
         if type(getattr(exc,"winerror",None)) is not int:
             raise
         raise RecoveryRequired() from None
+
+
+def capture_windows_history_purge_group(plan, intent, owner_sid):
+    """Read exact approved history files while holding root/data ancestry.
+
+    Read-only. No caller-supplied paths independent of the reviewed plan,
+    no traversal of unclassified directories, and no mutation on success.
+    """
+    from .windows_history_purge import history_purge_paths
+    from .data_reset_fence import RecoveryRequired
+
+    paths=history_purge_paths(plan)
+    with _hold_approved_reset_root(plan.root) as (root,root_object):
+        if root_object.identity!=intent.root_identity:
+            raise RecoveryRequired()
+        if not paths:
+            return ()
+        volume=root_object.identity[0]
+        with _hold_reset_handle(root/"data",directory=True,volume=volume,acl_owner=None) as folder:
+            receipts=[]
+            for path in paths:
+                leaf=PureWindowsPath(path).name
+                with _hold_reset_handle(root/"data"/leaf,directory=False,volume=volume,
+                                        acl_owner=owner_sid,read_content=True) as obj:
+                    receipts.append((path,folder.identity,_read_reset_content_receipt(obj,volume=volume)))
+            if (_reset_handle_metadata(folder.handle,directory=True,volume=volume).identity!=folder.identity
+                    or _reset_handle_metadata(root_object.handle,directory=True,volume=volume).identity!=root_object.identity):
+                raise RecoveryRequired()
+        return tuple(receipts)

@@ -376,3 +376,38 @@ def advance_windows_desktop_mixed_recovery(confirmed,intent,*,rollback,authorize
         if type(getattr(exc,"winerror",None)) is not int:
             raise
         raise RecoveryRequired() from None
+
+
+def capture_windows_desktop_history_purge(confirmed,intent,*,authorized):
+    """Capture and repeat a private read-only history purge proof before moving anything.
+
+    Both current owner gates and the exact pending marker stay required.
+    This proof is volatile and may not admit deletion or marker retirement.
+    """
+    from .data_reset_journal import _locked_source_versions
+    from .windows_history_purge import WindowsHistoryPurgeProof, decode_history_purge, history_purge_paths
+    from .windows_security import current_sid, capture_windows_history_purge_group
+
+    history_purge_paths(confirmed)
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+            owner=current_sid()
+            def capture():
+                if revalidate() is not True:raise RecoveryRequired()
+                _locked_source_versions(confirmed.root,confirmed)
+                rows=capture_windows_history_purge_group(confirmed,intent,owner)
+                _locked_source_versions(confirmed.root,confirmed)
+                if revalidate() is not True:raise RecoveryRequired()
+                return rows
+
+            rows=capture()
+            proof=WindowsHistoryPurgeProof(intent,owner,rows)
+            approved=decode_history_purge(proof.bytes(),confirmed,intent,owner)
+            if capture()!=rows:raise RecoveryRequired()
+            return approved
+    except (OSError,ValueError) as exc:
+        if isinstance(exc,RecoveryRequired):raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:raise
+        raise RecoveryRequired() from None
