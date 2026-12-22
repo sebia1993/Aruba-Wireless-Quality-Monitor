@@ -62,8 +62,21 @@ def verify():
                     else:
                         errors.append("unexpected console error")
                 page.on("console", console)
+                startup_started = time.monotonic()
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
-                           "js_errors": 0, "asset_failures": 0, "device_failures": 0}
+                           "js_errors": 0, "asset_failures": 0, "device_failures": 0,
+                           "requests": {}, "finished": {}}
+
+                def observe_request(request):
+                    path = urlsplit(request.url).path
+                    if path in ("/api/desktop/devices", "/api/overview", "/static/diagnostic.js",
+                                "/static/unified.js") and path not in startup["requests"]:
+                        startup["requests"][path] = round((time.monotonic()-startup_started)*1000)
+
+                def observe_finished(request):
+                    path = urlsplit(request.url).path
+                    if path in startup["requests"] and path not in startup["finished"]:
+                        startup["finished"][path] = round((time.monotonic()-startup_started)*1000)
                 def observe_response(response):
                     path = urlsplit(response.url).path
                     key = {"/api/desktop/devices":"device_http", "/api/overview":"overview_http"}.get(path)
@@ -79,6 +92,8 @@ def verify():
                         startup["asset_failures"] += 1
                 def observe_error(_):
                     startup["js_errors"] += 1
+                page.on("request", observe_request)
+                page.on("requestfinished", observe_finished)
                 page.on("response", observe_response)
                 page.on("requestfailed", observe_failed)
                 page.on("pageerror", observe_error)
@@ -88,12 +103,20 @@ def verify():
                 try:
                     expect(cards).to_have_count(4)
                 except AssertionError:
+                    init = page.evaluate("""() => ({
+                        ready: document.readyState,
+                        refresh_devices: typeof window.awqmRefreshDevices === "function",
+                        refresh_overview: typeof window.awqmRefreshOverview === "function",
+                        settings_fragment_present: location.hash.startsWith("#settings="),
+                    })""")
                     print("Startup fixture evidence:", json.dumps({
-                        **startup, "cards": cards.count(), "content": page.locator("#content").count(),
+                        **startup, **init, "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
                     }), flush=True)
                     raise
                 finally:
+                    page.remove_listener("request", observe_request)
+                    page.remove_listener("requestfinished", observe_finished)
                     page.remove_listener("response", observe_response)
                     page.remove_listener("requestfailed", observe_failed)
                     page.remove_listener("pageerror", observe_error)
