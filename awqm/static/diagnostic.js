@@ -10565,6 +10565,70 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function localBackupSchedulePanel(){
+  const panel=el("section");panel.id="local-backup-schedule";
+  const route="/api/operations/backup-schedule", epoch=sessionGeneration;
+  panel.append(el("h3","수집 데이터 예약 백업"));
+  const result=el("p","예약 설정 확인 중");result.setAttribute("role","status");
+  const form=el("form"),enabled=el("input"),mode=el("select"),hours=el("input"),
+    anchor=el("input"),weekday=el("select");
+  enabled.type="checkbox";hours.type="number";hours.min="1";hours.max="24";hours.step="1";
+  anchor.type="time";anchor.required=true;
+  for(const [value,label] of [["interval","시간 간격"],["daily","매일"],["weekly","매주"]]){
+    const o=el("option",label);o.value=value;mode.append(o);
+  }
+  ["월","화","수","목","금","토","일"].forEach((day,i)=>{const o=el("option",day);o.value=i;weekday.append(o);});
+  const labeled=(label,input)=>{const l=el("label",label+" ");l.append(input);return l;};
+  const save=el("button","예약 설정 저장"),next=el("p"),refresh=el("button","현재 예약 다시 확인");
+  save.type="submit";refresh.type="button";
+  form.append(labeled("자동 백업 활성화",enabled),labeled("주기",mode),
+    labeled("간격(시간)",hours),labeled("기준 시각(KST)",anchor),labeled("요일",weekday),save);
+  panel.append(el("p","처음에는 꺼져 있습니다. 활성화 후 직접 저장해야 실행됩니다. 기존 백업을 자동 삭제하지 않습니다.","obs-note"),form,next,result,refresh);
+  let current=null,busy=false;
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  function controls(){
+    for(const control of [enabled,mode,hours,anchor,weekday,save])control.disabled=busy||!current;
+    if(current&&!busy){
+      hours.disabled=mode.value!=="interval";
+      weekday.disabled=mode.value!=="weekly";
+    }
+    refresh.disabled=busy;
+  }
+  function render(value){
+    current=value;enabled.checked=value.enabled===true;mode.value=value.mode;hours.value=value.hours;
+    anchor.value=String(Math.floor(value.anchor_minutes/60)).padStart(2,"0")+":"+String(value.anchor_minutes%60).padStart(2,"0");
+    weekday.value=String(value.weekday);
+    next.textContent=value.enabled?"다음 예약: "+(value.next_at==null?"확인 불가":kst(value.next_at)):"예약 꺼짐 · 수동 실행과 독립";
+    controls();
+  }
+  async function load(){
+    current=null;busy=true;controls();result.textContent="예약 설정 확인 중";
+    try{
+      const value=await request(route);
+      if(active()){render(value);result.textContent="현재 저장된 예약 설정";}
+    }catch{if(active())result.textContent="로컬 예약 설정을 확인할 수 없습니다. 서비스 운영 중에는 해당 호스트 관리자만 변경할 수 있습니다.";}
+    finally{busy=false;if(active())controls();}
+  }
+  refresh.addEventListener("click",load);mode.addEventListener("change",controls);
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(!active()||busy||!current||!form.reportValidity())return;
+    const [h,m]=anchor.value.split(":").map(Number);
+    const payload={revision:current.revision,confirmed:true,enabled:enabled.checked,
+      mode:mode.value,hours:Number(hours.value),anchor_minutes:h*60+m,weekday:Number(weekday.value)};
+    if(!confirm(payload.enabled?"이 예약으로 자동 백업을 실행하도록 승인할까요?":"자동 백업 예약을 끄시겠습니까? 기존 백업은 보존됩니다."))return;
+    busy=true;controls();
+    try{
+      const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(payload)})});
+      if(!response.ok)throw Error("backup_schedule_not_saved");
+      const value=await response.json();
+      if(active()){render(value);result.textContent="예약 설정 저장 완료";}
+    }catch{if(active()){current=null;result.textContent="설정 결과를 확인하지 못했습니다. 다시 확인 후 저장하세요.";}}
+    finally{busy=false;if(active())controls();}
+  });
+  controls();queueMicrotask(()=>{if(active())load();});return panel;
+}
+
 function showSettings(c){
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
@@ -10701,6 +10765,7 @@ function showSettings(c){
         unified.storage(info);
         $("storage-policy").replaceChildren(maintenancePanel(info,true,true),settingsAudit);
       };
+      obsHost.append(localBackupSchedulePanel());
       showStorage(null);
       request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
     }else{

@@ -822,12 +822,80 @@ class DesktopOperations:
                 return 202, {"queued": True}
         raise ValueError("unknown hang route")
 
+    def _backup_schedule_settings(self, request, owner, authorize):
+        """Only the authenticated local owner may configure its own schedule.
+
+        The same control mutex serializes config changes with a reservation
+        and the currently executing backup; stale revisions cannot replay.
+        """
+        from dataclasses import asdict
+        import hashlib
+        import json
+        import time
+        from .backup_schedule import BackupSchedule, BackupScheduleStore, schedule_window
+        from .control_ledger import settings_restore_guard
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+        def admitted():
+            authorize()
+            return (not self.devices.closed and not self.devices.handoff_pending
+                    and self._service_state() in ("missing", "stopped"))
+        def revision(record):
+            return hashlib.sha256(record.encode()).hexdigest()
+        def describe(record, now):
+            value=asdict(record.policy)
+            value.pop("enabled_at")
+            _,next_at=schedule_window(record.policy, now, last_claimed=record.last_claimed)
+            return {"revision":revision(record), **value, "next_at":next_at}
+        if not admitted():
+            return 409, {"error":"local_backup_owner_required"}
+        store=BackupScheduleStore(self.root)
+        fields=request.get("fields")
+        if "fields" not in request:
+            return 200, describe(store.read(), int(time.time()))
+        if type(fields) is dict and fields.keys()=={"payload"}:
+            from .offline_analysis_http import _unique_keys
+            try:
+                if type(fields["payload"]) is not str or len(fields["payload"])>1024:
+                    raise ValueError
+                fields=json.loads(fields["payload"],object_pairs_hook=_unique_keys)
+            except (ValueError,RecursionError):
+                return 400, {"error":"invalid_backup_schedule"}
+        if (type(fields) is not dict or fields.keys()!={"revision","confirmed","enabled","hours",
+                "mode","anchor_minutes","weekday"} or fields["confirmed"] is not True
+                or type(fields["revision"]) is not str or len(fields["revision"])!=64
+                or type(fields["enabled"]) is not bool):
+            return 400, {"error":"explicit_backup_schedule_confirmation_required"}
+        with settings_restore_guard(self.root):
+            if not admitted():
+                return 409, {"error":"local_backup_owner_required"}
+            previous=store.read()
+            if fields["revision"]!=revision(previous):
+                return 409, {"error":"backup_schedule_changed"}
+            now=int(time.time())
+            try:
+                settings={key:fields[key] for key in ("enabled","hours","mode","anchor_minutes","weekday")}
+                old=asdict(previous.policy)
+                old.pop("enabled_at")
+                policy=BackupSchedule(**settings,enabled_at=now if settings["enabled"] else None)
+                if settings==old:
+                    updated=previous
+                else:
+                    updated=store.configure(previous,policy,authorized=admitted)
+            except ValueError:
+                return 409, {"error":"backup_schedule_not_admitted"}
+            return 200, describe(updated, now)
+
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path == "/api/operations/backup-schedule":
+            if path.query:
+                raise ValueError("invalid backup schedule route")
+            return self._backup_schedule_settings(request,restore_owner,authorize_restore)
         if path.path == ap_stability_api.ROUTE:
             if self._service_state() not in ("missing", "stopped") or self.devices.handoff_pending:
                 return 503, {"error":"service_owner_required"}
