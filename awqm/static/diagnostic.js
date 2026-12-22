@@ -8347,7 +8347,9 @@ function incidentIndex(section,openPanel){
           if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id,{readOnly:primaryScopeSelected()||Boolean(boardFilters.controller)})));
           if(r.source==="availability"&&r.ref&&r.controller&&!(history&&state.end))
             details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d",r.controller)));
-          if(r.source==="hang_v15"&&r.target&&r.can_open)details.append(button("AP 상세·조사",()=>openApDetail(r.target,0,r.controller)));
+          // A current AP summary is linked only when the projected physical AP
+          // and owner are verified, never by a similar name or a saved old event.
+          if(r.target&&r.can_open&&r.controller)details.append(button("현재 AP 요약",()=>openApDetail(r.target,0,r.controller)));
           if(r.target&&r.started&&r.owner_basis!=="current_radio")details.append(button("전후 비교",()=>openV15Comparison({
             scope:"ap",physical_ap_id:r.target,target_label:r.name,t_utc:Math.floor(r.started),
             controller:r.controller,band:r.source==="rf"?r.reason:undefined
