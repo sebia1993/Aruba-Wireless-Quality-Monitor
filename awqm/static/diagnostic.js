@@ -56,6 +56,7 @@ const {kst, scopeParams, el, table, metric, radioBoundaryLabel, portBoundaryLabe
 let boardFilters={}, overviewError="", overviewSource=null, refreshPaused=false, trendCache=null, boardTrendElement=null;
 const expandedLoadGroups=new Set();
 const collapsedWlcGroups=new Set();
+const mmRoleHistory=new Map();
 let boardRfBand="5GHz", overviewRfDetail=null;
 const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"AP 장애 분석",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상",pinned:"내 관심 장비"};
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
@@ -229,7 +230,7 @@ function invalidate(){
   resetOperatorMaintenance(false);
   resetOperatorNotifications(true);
   syncOperatorNotificationButton();
-  clearObservationContext();resetRfViewState();expandedLoadGroups.clear();collapsedWlcGroups.clear();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
+  clearObservationContext();resetRfViewState();expandedLoadGroups.clear();collapsedWlcGroups.clear();mmRoleHistory.clear();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
   clusterScopeCatalog=null;clusterScopeCatalogAt=0;clusterScopeCatalogRequest=null;
   knownServerUnloaded=0;boardFilters={};diagScope="";diagCache=null;diagStatusFilter="all";registeredWlcCatalog=[];deviceWlcCatalog=[];overviewWlcCatalog=[];
   resetOperatorDisplay();
@@ -2525,7 +2526,8 @@ function updateScopeBar(){
   paintGlobalClusterScope();
   loadGlobalClusterScope();
   const selectedWlc=boardFilters.controller||"";
-  const totalCount=overviewData?.controller_count??registeredWlcCatalog.length;
+  const totalCount=(desktopHost?overviewData?.registered_wlc_count:null)
+    ??overviewData?.controller_count??registeredWlcCatalog.length;
   const totalText=totalCount?totalCount+"대":"등록 WLC";
   if(boardView(view)){
     const group=overviewData?.service_ap_monitoring?.cluster_groups?.find(x=>x.id===boardFilters.cluster_group);
@@ -9075,7 +9077,7 @@ function confirmOperatorDisplayReset(opener){
       obsHubState.tab="ap";obsHubState.apSubView="physical";
       syncControllerScope("",false);resetRfViewState();resetIncidentRFReview();
       $("global-search").reset();submittedSearch="";submittedFilters={};
-      incidentPage=1;incidentCutoff=null;wlcExceptionsOnly=false;expandedLoadGroups.clear();collapsedWlcGroups.clear();
+      incidentPage=1;incidentCutoff=null;wlcExceptionsOnly=false;expandedLoadGroups.clear();collapsedWlcGroups.clear();mmRoleHistory.clear();
       boardRfBand="5GHz";recentRecoveryScope=null;viewContext.clear();overviewData=null;overviewRfDetail=null;
       trendHours=1;resizeDrawer(420);applyRowDensity();
       applyCollapse(false);resetOperatorDisplay();
@@ -11332,7 +11334,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
       overviewSparklines.set(key,pane);
       return patching?dom.retainedSlot(pane):pane;
     },
-    expandedLoad:expandedLoadGroups,collapsedWlcGroups,paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
+    expandedLoad:expandedLoadGroups,collapsedWlcGroups,mmRoleHistory,paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
     controller:(id,row,data)=>openWlcDetail(row,data),
     controllerFilter:boardFilters.controller||"",
     openComparison:openV15Comparison,

@@ -106,6 +106,7 @@ class DeviceWeb:
             self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
                                          mm_root=self.profiles.root,
                                          mm_roster_sink=getattr(self.profiles, "record_management_roster", None),
+                                         mm_roster_invalidate=getattr(self.profiles, "invalidate_management_roster", None),
                                          memory_policy=getattr(self.profiles, "memory_enabled", None),
                                          wan_policy=getattr(self.profiles, "wan_slow_link", None),
                                          role_policy=getattr(self.profiles, "device_role", None))
