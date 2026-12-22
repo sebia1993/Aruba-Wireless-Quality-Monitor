@@ -95,12 +95,14 @@ class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
     def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None, ap_detail=None, core_only=None):
         self.profiles = profiles if profiles is not None else Profiles()
+        from .storage_locations import resolve_runtime_storage_locations
+        self.storage_paths=resolve_runtime_storage_locations(self.profiles.root,owner="desktop")
         self.core_only = core_only_enabled(self.profiles.root) if core_only is None else bool(core_only)
         from .desktop_operations import DesktopOperations
         from .local_diagnostics import LocalDiagnostics
         diagnostics = getattr(monitor, "diagnostics", None)
         if diagnostics is None:
-            diagnostics = LocalDiagnostics(self.profiles.root / "data", profiles=self.profiles.list, core_only=self.core_only)
+            diagnostics = LocalDiagnostics(self.storage_paths.collection, profiles=self.profiles.list, core_only=self.core_only)
         if monitor is None:
             self.captures = CaptureStore()
             self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,

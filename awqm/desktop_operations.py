@@ -47,7 +47,9 @@ class DesktopOperations:
         self.diagnostics = diagnostics
         self.root = devices.profiles.root
         self._lock = RLock()
-        self.capacity = Capacity(self.root / "data")
+        from .storage_locations import resolve_runtime_storage_locations
+        self.storage_paths=resolve_runtime_storage_locations(self.root,owner="desktop")
+        self.capacity = Capacity(self.storage_paths.collection)
         self._audit = None
         self._offline_receipt = None
         self._manual_backup_offer=None
@@ -65,7 +67,7 @@ class DesktopOperations:
         with self._lock:
             if self._v15 is None:
                 from .v15_api import V15Services
-                self._v15 = V15Services(self.root, self.root / "data", owner="desktop")
+                self._v15 = V15Services(self.root, self.storage_paths.collection, owner="desktop")
             return self._v15
 
     def close(self):

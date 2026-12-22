@@ -200,7 +200,7 @@ class V15Services:
     def self_diag(self) -> SelfDiagnosticsStore:
         with self._lock:
             if self._self_diag is None:
-                self._self_diag = SelfDiagnosticsStore(self.root, owner=self.owner, clock=self.clock)
+                self._self_diag = SelfDiagnosticsStore(self.root, collection_root=self.data_dir, owner=self.owner, clock=self.clock)
             return self._self_diag
 
     @property

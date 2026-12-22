@@ -432,6 +432,10 @@ class LocalDiagnostics:
 
     def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None):
         self.root = _safe_user_root(root)
+        from .storage_locations import resolve_runtime_storage_locations
+        self.storage_paths=resolve_runtime_storage_locations(self.root.parent,owner="desktop")
+        if self.root!=self.storage_paths.collection:
+            raise ValueError("desktop diagnostics do not match approved storage")
         self.core_only = core_only_enabled(self.root.parent) if core_only is None else bool(core_only)
         self._profiles = profiles
         self._usage = usage

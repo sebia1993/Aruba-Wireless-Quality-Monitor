@@ -429,6 +429,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
                              rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False,
                              backup_owner_authorized=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
+    from .storage_locations import resolve_runtime_storage_locations
+    storage_paths=resolve_runtime_storage_locations(cfg.root,owner="desktop" if desktop else "service")
     if core_only is None:
         core_only=core_only_enabled(cfg.root)
     profile=load_profile(cfg)
@@ -490,7 +492,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
             load_cause_input_approvals(cfg, approvals)
     if before_store:
         before_store()
-    store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic",pooled=True)
+    store=(store_factory or Store)(storage_paths.collection,mode="diagnostic",pooled=True)
     resources.callback(store.close)
     # Nominal service radio period; the worker still owns effective intervals.
     offsets = stagger_offsets(len(cfg.targets), 60)
@@ -499,7 +501,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     from .v15_api import V15Services
     collection_policy = load_collection_policy(cfg.root)
     maintenance_store = PersistentMaintenanceStore(cfg.root)
-    v15_services = V15Services(cfg.root, safe_path(cfg.root, "data"), owner="desktop" if cfg.site == "desktop" else "service")
+    v15_services = V15Services(cfg.root, storage_paths.collection, owner="desktop" if cfg.site == "desktop" else "service")
     resources.callback(v15_services.close)
     store.on_radio_recovered = lambda samples: v15_services.ingest_radios(samples, maintenance_store=maintenance_store)
     effective_mode = profile if (safe_path(cfg.root, "config/collection.json").exists()) else collection_policy.cadence_profile
@@ -551,7 +553,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
                   normalized_cause_inputs=cause_input_provider,
                   rf_collector=rf_collector)
     resources.callback(engine.close)
-    backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
+    backup_root=storage_paths.backup;audit_path=safe_path(cfg.root,"logs/web-audit.db")
     maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
         retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
         audit_path=audit_path,archive_days=archive_days,
@@ -565,13 +567,17 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
 
 def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
-    check_identity(cfg.account);check_layout(cfg)
+    sid=check_identity(cfg.account);check_layout(cfg)
+    from .storage_locations import resolve_runtime_storage_locations
+    from .windows_security import check_acl
+    storage_paths=resolve_runtime_storage_locations(cfg.root,owner="service",
+                                                     check_service_acl=lambda path:check_acl(path,sid))
     status_path = safe_path(cfg.root,"logs/service-status.json")
     with (exclusive(cfg.root), collection_lease(),
           install_runtime_crash_guards(status_path.parent),
           service_lifetime(stop, status_path, time.time) as resources):
         web=load_web_config(cfg)
-        data_path = safe_path(cfg.root, "data")
+        data_path = storage_paths.collection
         mount = data_path if data_path.exists() else cfg.root
         space = shutil.disk_usage(mount)
         if disk_level(space.free, space.total) == "critical":

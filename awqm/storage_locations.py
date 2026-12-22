@@ -778,3 +778,85 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
 
 from threading import RLock
 _SELECTION_LOCK=RLock()
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class RuntimeStorageLocations:
+    state: Path
+    collection: Path
+    backup: Path
+    revision: int=0
+
+
+def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
+    """Read and validate storage intent; never create data or perform fallbacks.
+
+    Legacy defaults are allowed only when the canonical record is truly
+    absent. A returned custom candidate is not runtime activation authority.
+    """
+    from .service_config import safe_path
+    if owner not in ("desktop","service"):
+        raise ValueError("unknown storage owner")
+    state=Path(state_root).absolute()
+    for path in (*reversed(state.parents),state):
+        try:_identity(path)
+        except FileNotFoundError:continue
+    defaults=RuntimeStorageLocations(state,safe_path(state,"data"),safe_path(state,"backup"))
+    record=safe_path(state,"config/storage-locations.json")
+    try:_data_stat(record.lstat())
+    except FileNotFoundError:return defaults
+
+    selection=LocationSelectionStore(state).read()
+    if selection.revision==0:
+        raise ValueError("location selection disappeared during inspection")
+    boundaries=tuple(Path(p).resolve() for p in (*_system_protected_roots(),*protected_roots))
+    if sys.platform=="win32":
+        import os
+        if owner=="desktop":
+            from .service_config import default_root
+            boundaries+=(default_root().resolve(),)
+        else:
+            local=os.environ.get("LOCALAPPDATA")
+            if local:boundaries+=((Path(local)/"AWQM"/"desktop").resolve(),)
+    relocated=[]
+    for path,default,name in ((selection.collection,defaults.collection,"AWQM-data"),
+                              (selection.backup,defaults.backup,"AWQM-backup")):
+        if path==default:continue
+        if (path.name!=name or _synced(path) or _overlaps(path,state)
+                or any(_overlaps(path,boundary) for boundary in boundaries)):
+            raise ValueError("selected storage is outside its protected owner scope")
+        relocated.append(path)
+    if owner=="service":
+        if not callable(check_service_acl):
+            raise PermissionError("protected service storage ACL verification required")
+        check_service_acl(record)
+        checked=0
+        for root in relocated:
+            # Protect the selected root from broader parent replacement et al.
+            check_service_acl(root.parent)
+            stack=[root]
+            while stack:
+                path=stack.pop()
+                checked+=1
+                if checked>20000:raise ValueError("selected service storage ACL inventory exceeds bound")
+                st=path.lstat()
+                if stat.S_ISDIR(st.st_mode):
+                    _directory(path)
+                    for child in path.iterdir():
+                        if len(stack)+checked>=20000:
+                            raise ValueError("selected service storage ACL inventory exceeds bound")
+                        stack.append(child)
+                else:_data_stat(st)
+                check_service_acl(path)
+    if LocationSelectionStore(state).read()!=selection:
+        raise ValueError("selected storage changed during inspection")
+    return RuntimeStorageLocations(state,selection.collection,selection.backup,selection.revision)
+
+
+def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
+    """Fail closed before opening consumers which do not yet share custom roots."""
+    result=inspect_runtime_storage_locations(state_root,owner=owner,protected_roots=protected_roots,
+                                             check_service_acl=check_service_acl)
+    if result.revision:
+        raise ValueError("selected storage not enabled for all runtime consumers")
+    return result
