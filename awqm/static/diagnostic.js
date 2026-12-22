@@ -7280,6 +7280,18 @@ async function renderObservationsHub(parent){
           let clientDisplay=dom.apClientTotal(op,{
             current:data.available===true&&data.paused===false,maintained
           });
+          const selectedBand=obsHubState.band;
+          const bandClients=op.clients_by_band?.[selectedBand];
+          if(data.available===true&&data.paused===false&&!maintained&&
+             ["2.4GHz","5GHz","6GHz"].includes(selectedBand)&&
+             ["confirmed","radio_sum"].includes(op.client_total?.state)&&
+             Number.isSafeInteger(bandClients)&&bandClients>=0&&
+             Number.isSafeInteger(op.total_clients)&&bandClients<=op.total_clients){
+            const wrap=el("div",null,"ap-client-cell");
+            const bandLabel=el("small",selectedBand+" "+bandClients+"대");
+            bandLabel.title="선택 대역 전체 Radio 합산, AP 전체는 위의 값입니다.";
+            wrap.append(clientDisplay,bandLabel);clientDisplay=wrap;
+          }
           const margin=unified.apClientHeadroom(op.client_reference,data,maintained,undefined,uiViewPrefs.referenceThresholds);
           if(margin){
             const badge=el("span",margin.text,"ap-client-alert-badge");

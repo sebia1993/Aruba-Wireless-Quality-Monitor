@@ -684,7 +684,15 @@ def _client_total(ap):
                 reason = "radio_count_unaligned"
         elif rows and any(r.get("observed_at") for r in rows):
             state, reason = "delayed", "no_current_count"
+    # Derive per-band subtotals only from the very same fully admitted Radio
+    # cohort, never the display-filtered maximum or missing/conflicting rows.
+    clients_by_band = {}
+    if state in ("confirmed", "radio_sum") and len(values) == len(rows) and rows:
+        if all(row.get("band") in _READING_BANDS for row in rows):
+            for row in rows:
+                clients_by_band[row["band"]] = clients_by_band.get(row["band"], 0) + row["clients"]
     return {"total_clients": sum(values) if state in ("confirmed", "radio_sum") else None,
+            "clients_by_band": clients_by_band,
             "partial_clients": sum(values) if state == "partial" else None,
             "client_total": {"state": state, "reason": reason, "valid_radios": len(values),
                              "expected_radios": expected, "observed_at": at}}

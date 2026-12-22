@@ -176,6 +176,7 @@ class QualityListFallbackRegression(unittest.TestCase):
         reading = listing["operator_reading"]
         self.assertEqual(reading["total_clients"],16)
         self.assertEqual(reading["concurrent_clients"],12)
+        self.assertEqual(reading["clients_by_band"],{"5GHz":12,"2.4GHz":4})
         detail = ap_detail(view,listing["id"],source="desktop",role="admin")
         self.assertEqual(detail["operator_reading"]["total_clients"],16)
 
@@ -205,6 +206,7 @@ class QualityListFallbackRegression(unittest.TestCase):
                 self.assertEqual(reading["total_clients"],16)
                 self.assertEqual(reading["concurrent_clients"],12)
                 self.assertEqual(reading["client_total"]["state"],"radio_sum")
+                self.assertEqual(reading["clients_by_band"],{"5GHz":12,"2.4GHz":4})
 
     def test_incident_ap_summary_uses_same_sanitized_count_as_current_ap_list(self):
         from awqm.observations_view import ap_detail,summarize_aps
@@ -231,6 +233,7 @@ class QualityListFallbackRegression(unittest.TestCase):
             self.assertIsNone(reading["total_clients"])
             self.assertEqual(reading["client_total"]["state"], "withheld")
             self.assertEqual(reading["client_total"]["reason"], "association_conflict")
+            self.assertEqual(reading["clients_by_band"], {})
             self.assertNotIn("02:01:02:03:04", repr(projection))
 
     def test_confirmed_zero_and_unproven_fallback_are_not_the_same(self):

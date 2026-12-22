@@ -590,6 +590,8 @@ jobs:
         run: python -m tools.ui3_read_actions
       - name: Verify Cluster RF 4+2 flow, NOC pinning, 2-track chart and XLSX/HTML parity
         run: python -m tools.ui3_rf_cluster_validation
+      - name: Verify AP total and selected-band subtotal through real Desktop
+        run: python -m tools.ui3_quality_band_totals
       - name: Verify NOC unified 128-AP fixture, paging and scoped evidence
         run: python -m tools.ui3_noc_pager
       - name: Actual local device settings browser validation
