@@ -918,7 +918,9 @@ class OptionalRuntime:
                 checker=getattr(type(self.adapter),"packet_incident_transition",None)
                 changed=False
                 if callable(checker):
-                    if self.adapter.packet_incident_transition(owner,target,session,previous_incident,incident) is not True:
+                    local_unresolved=any(key[:2]==(owner,target) for key in self.packets.open)
+                    if self.adapter.packet_incident_transition(owner,target,session,previous_incident,incident,
+                            require_operator_close=local_unresolved) is not True:
                         return None
                     changed=previous_incident is not None and previous_incident!=incident
                 if (owner,target) not in self.packet_rosters and len(self.packet_rosters)>=32768:

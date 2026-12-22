@@ -298,3 +298,16 @@ class ImpactMatrixTest(unittest.TestCase):
         self.assertEqual(feed(7,new_incident=True),[])
         self.assertFalse(tracker.open)
         self.assertEqual(len(tracker.samples),1)
+
+    def test_expired_shared_markers_do_not_starve_fresh_local_cohort(self):
+        from awqm.hang_packets import PacketCohort,PacketSample,PacketStalls
+        tracker=PacketStalls()
+        tracker.shared={("owner","old-ap","r",str(i)):None for i in range(32768)}
+        table=PacketSample("owner","session","ap","r","new","epoch","first",2000,2000,
+            {("a","attachment"):(10,10)},True,True)
+        result=tracker.observe_cohort(PacketCohort("owner","session","ap","first",2000,2000,(table,)),
+            frozenset({("r","new")}),1,radio_error=lambda _:False,data_failure=lambda _:False)
+        self.assertEqual(result,[])
+        self.assertFalse(tracker.shared)
+        self.assertFalse(tracker.open)
+        self.assertIn(("owner","ap","r","new"),tracker.samples)

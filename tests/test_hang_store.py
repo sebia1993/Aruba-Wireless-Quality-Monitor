@@ -216,6 +216,17 @@ class HangStorageTests(unittest.TestCase):
         self.assertTrue(check(owner,AP,"1",first,second))
         self.assertFalse(check(owner,AP,"1","absent",second))
 
+    def test_natural_packet_recovery_allows_next_clean_incident_not_remap_veto(self):
+        first=self.ledger.record_observation(sample())
+        self.ledger.record_observation(sample("recovered",130,stage="RECOVERED",close_reason="RECOVERED_OBSERVED"))
+        self.assertIsNotNone(self.ledger.detail(first)["closed_utc"])
+        self.now=170
+        second=self.ledger.record_observation(sample("next",160))
+        check=self.ledger.packet_incident_transition
+        self.assertTrue(check("192.0.2.4",AP,"1",first,second,require_operator_close=False))
+        self.assertFalse(check("192.0.2.4",AP,"1",first,second,require_operator_close=True))
+        self.assertFalse(check("192.0.2.4",AP,"wrong-session",first,second,require_operator_close=False))
+
     def test_raw_pruning_capacity_and_atomic_batch(self):
         open_id, closed_id = self.ledger.record_observations([
             sample(evidence={"raw":"local text", "before":5}),

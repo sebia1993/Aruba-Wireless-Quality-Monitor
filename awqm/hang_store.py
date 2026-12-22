@@ -535,13 +535,15 @@ class HangStore:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
-    def packet_incident_transition(self, owner, ap, session, previous, current):
+    def packet_incident_transition(self, owner, ap, session, previous, current, *, require_operator_close=True):
         """Authorize resetting local packet evidence only after a durable close.
 
         An absent target, owner transfer or stale session is not a close.
+        Natural recovery may start a new episode only when the caller has
+        no unresolved local packet history. A remap veto needs operator CLOSE.
         """
         with self._read() as db:
-            if db is None or not current:
+            if db is None or not current or type(require_operator_close) is not bool:
                 return False
             row = _one(db, """SELECT i.incident_id FROM hang_ap_state s
                 JOIN hang_incidents i ON i.incident_id=s.active_incident_id
@@ -552,6 +554,13 @@ class HangStore:
             if row is None:
                 return False
             if previous is None or previous == current:
+                return True
+            if not require_operator_close and db.execute("""SELECT 1 FROM hang_incidents
+                WHERE incident_id=? AND ap_key=? AND owner_wlc_ip=? AND closed_utc IS NOT NULL
+                  AND close_reason='RECOVERED_OBSERVED' AND stage='RECOVERED'
+                  AND recovered_utc IS NOT NULL
+                  AND (symptom_flags='[]' OR service_impact='RECOVERY_CONFIRMED') LIMIT 1""",
+                    (previous,ap,owner)).fetchone() is not None:
                 return True
             return db.execute("""SELECT 1 FROM hang_incidents i
                 JOIN hang_operator_actions a ON a.incident_id=i.incident_id

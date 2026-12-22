@@ -204,6 +204,14 @@ class PacketStalls:
                 self.open[key]["normal"] = []
             return None
         if previous is None and key not in self.open and len(self.samples) + len(self.open) + len(self.shared) >= 32768:
+            # Shared-only evidence never opened a durable local incident.
+            # Reclaim expired suppressed scopes (even pending shared stalls)
+            # without manufacturing a local recovery or promoting old samples.
+            for stale in list(self.shared):
+                sample=self.samples.get(stale)
+                if stale not in self.open and (sample is None or sample[1].utc+900<table.utc):
+                    self.shared.pop(stale,None)
+                    self.samples.pop(stale,None);self.controls.pop(stale,None)
             # Only stale, unresolved-evidence-free samples may be evicted.
             # Never evict an open scope to manufacture a recovery.
             for stale, (_, sample, _) in list(self.samples.items()):
