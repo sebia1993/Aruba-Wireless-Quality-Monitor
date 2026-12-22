@@ -191,3 +191,55 @@ class NativeStageContent(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     with win.hold_verified_reset_stage(root, stage_name, "fixture-owner", manifest):
                         self.fail("incorrect native file content accepted")
+
+    def test_native_three_slots_classify_interruption_and_restored_original(self):
+        from contextlib import ExitStack
+
+        iid = "c"*32
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "AWQM" / "desktop"
+            stage = root / (".awqm-reset-stage-" + iid)
+            holding = root / (".awqm-reset-originals-" + iid)
+            stage.mkdir(parents=True)
+            holding.mkdir()
+            live = root / "devices.sqlite3"
+            sealed = stage / "0001.sqlite"
+            kept = holding / "0001.original"
+            live.write_bytes(b"synthetic live original")
+            sealed.write_bytes(b"synthetic staged replacement")
+            # This fixture proves real file handles and state transitions only;
+            # the separate native gate fixture proves ACL and startup fence.
+            with patch.object(win, "check_reset_stage_handle_acl"), ExitStack() as stack:
+                _, bound = stack.enter_context(win._hold_approved_reset_root(root,inserting_child=True))
+                volume = bound.identity[0]
+                dst_stage = stack.enter_context(win._hold_reset_handle(
+                    stage,directory=True,volume=volume,acl_owner=None,move="destination"))
+                dst_hold = stack.enter_context(win._hold_reset_handle(
+                    holding,directory=True,volume=volume,acl_owner=None,move="destination"))
+                owner = "fixture-owner"
+                with win._hold_reset_file_slot(root,live.name,volume=volume) as original:
+                    self.assertIsNotNone(original)
+                with win._hold_reset_file_slot(stage,sealed.name,volume=volume,owner_sid=owner) as replacement:
+                    self.assertIsNotNone(replacement)
+
+                def inspect():
+                    return win.inspect_locked_windows_reset_file(root,iid,live.name,1,
+                       original=original,replacement=replacement,volume=volume,owner_sid=owner)
+
+                def move(path, identity, dest, leaf):
+                    with win._hold_reset_move_endpoint(path,expected_identity=identity,
+                                                       directory=False,owner_sid=None) as obj:
+                        win.rename_held_reset_object(obj,dest,leaf)
+
+                self.assertEqual(inspect(),"untouched")
+                move(live,original[0],dst_hold,kept.name)
+                self.assertEqual(inspect(),"original_held")
+                move(sealed,replacement[0],bound,live.name)
+                self.assertEqual(inspect(),"replacement_present")
+                move(live,replacement[0],dst_stage,sealed.name)
+                self.assertEqual(inspect(),"original_held")
+                move(kept,original[0],bound,live.name)
+                self.assertEqual(inspect(),"untouched")
+            self.assertEqual(live.read_bytes(),b"synthetic live original")
+            self.assertEqual(sealed.read_bytes(),b"synthetic staged replacement")
+            self.assertFalse(kept.exists())
