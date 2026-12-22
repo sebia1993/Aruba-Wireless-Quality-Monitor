@@ -102,6 +102,17 @@ class Confirmations:
             self._by_token[token]=(owner,plan,backup,now+self._ttl)
         return token
 
+    def cancel(self,owner,token):
+        """Cancel only the local owner's exact pending preview without mutation."""
+        if type(token) is not str or len(token)!=32:
+            return False
+        with self._lock:
+            entry=self._by_token.get(token)
+            if not entry or entry[0]!=owner:
+                return False
+            self._by_token.pop(token)
+            return entry[3]>self._clock()
+
     def consume(self,owner,token,*,mode,scope,backup):
         if type(token) is not str or len(token)!=32 or type(backup) is not bool:
             raise StalePlan("reset confirmation no longer applies")

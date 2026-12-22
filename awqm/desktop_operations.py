@@ -56,6 +56,8 @@ class DesktopOperations:
         self._focus_handles = {}
         self._focus_epoch = token_hex(16)
         self._v15 = None
+        from .data_reset import Confirmations
+        self._reset_confirmations=Confirmations()
 
     @property
     def v15(self):
@@ -806,12 +808,59 @@ class DesktopOperations:
                 return 202, {"queued": True}
         raise ValueError("unknown hang route")
 
+    def _desktop_reset_review(self,path,request,owner,authorize):
+        """Local preview only; execution is not admitted by this boundary."""
+        from .data_reset import Mode,preview
+        from .data_reset_fence import RecoveryRequired
+        from .data_reset_journal import _root
+        from .data_reset_quiescence import _is_windows,_native_scope_root
+        import json
+        if not owner or not callable(authorize):
+            raise ExportDenied("local session changed")
+        authorize()
+        if path.query or self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+            return 409,{"error":"reset_local_scope_unavailable"}
+        fields=request.get("fields")
+        if type(fields) is dict and fields.keys()=={"payload"}:
+            from .offline_analysis_http import _unique_keys
+            try:
+                if type(fields["payload"]) is not str or len(fields["payload"])>1024:
+                    raise ValueError
+                fields=json.loads(fields["payload"],object_pairs_hook=_unique_keys)
+            except (ValueError,RecursionError):
+                return 400,{"error":"invalid_reset_review"}
+        if type(fields) is not dict:
+            return 400,{"error":"invalid_reset_review"}
+        if fields.keys()=={"action","receipt"} and fields["action"]=="cancel":
+            authorize()
+            if not self._reset_confirmations.cancel(owner,fields["receipt"]):
+                return 409,{"error":"reset_preview_changed"}
+            return 200,{"cancelled":True}
+        if (fields.keys()!={"action","mode","backup"} or fields["action"]!="preview"
+                or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
+                or type(fields["backup"]) is not bool):
+            return 400,{"error":"invalid_reset_review"}
+        try:
+            root=_root(self.root,"desktop")
+            if _is_windows() and root!=_native_scope_root("desktop"):
+                return 409,{"error":"reset_local_scope_unavailable"}
+            plan=preview(root,"desktop",Mode(fields["mode"]))
+            authorize()
+            if self.devices.closed or self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+                return 409,{"error":"reset_local_scope_unavailable"}
+            receipt=self._reset_confirmations.issue(owner,plan,backup=fields["backup"])
+            return 200,{"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],"local_folder":str(root)}
+        except (OSError,ValueError,RecoveryRequired):
+            return 409,{"error":"reset_preview_unavailable"}
+
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path=="/api/operations/data-reset-review":
+            return self._desktop_reset_review(path,request,restore_owner,authorize_restore)
         if path.path == ap_stability_api.ROUTE:
             if self._service_state() not in ("missing", "stopped") or self.devices.handoff_pending:
                 return 503, {"error":"service_owner_required"}

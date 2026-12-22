@@ -10563,6 +10563,63 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function desktopResetReviewPanel(){
+  const panel=el("section");panel.id="desktop-reset-review";
+  panel.append(el("h3","초기화"),el("p","초기화 범위와 백업 선택을 먼저 확인합니다. 미리보기는 데이터를 변경하지 않습니다.","obs-note"));
+  const action=el("select"),backup=el("select"),preview=el("button","초기화 미리보기"),status=el("p");
+  status.setAttribute("role","status");
+  for(const [value,label] of [["","초기화 범위 선택"],["history","수집 이력 초기화"],["full","전체 초기화"]]){
+    const option=el("option",label);option.value=value;action.append(option);
+  }
+  for(const [value,label] of [["","백업 여부 선택"],["yes","백업 후 초기화"],["no","백업 없이 초기화"]]){
+    const option=el("option",label);option.value=value;backup.append(option);
+  }
+  const label=(name,node)=>{const item=el("label",name+" ");item.append(node);return item;};
+  panel.append(label("초기화 범위",action),label("백업 여부",backup),preview,status);
+  const route="/api/operations/data-reset-review",epoch=sessionGeneration;
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  const post=async payload=>{
+    const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(payload)})});
+    if(!response.ok)throw Error("reset review unavailable");
+    return await response.json();
+  };
+  let busy=false;
+  const controls=()=>{
+    preview.disabled=busy||!action.value||!backup.value;
+    action.disabled=backup.disabled=busy;
+  };
+  async function cancel(receipt){if(receipt)try{await post({action:"cancel",receipt});}catch{}}
+  action.addEventListener("change",controls);backup.addEventListener("change",controls);
+  preview.addEventListener("click",async()=>{
+    if(!active()||busy||!action.value||!backup.value)return;
+    busy=true;controls();status.textContent="초기화 대상 확인 중";
+    let review=null;
+    try{
+      review=await post({action:"preview",mode:action.value,backup:backup.value==="yes"});
+      if(!active()){await cancel(review.receipt);return;}
+      const plan=review.plan,dialog=el("dialog");dialog.setAttribute("aria-label","초기화 범위 확인");
+      const title=el("h3",plan.mode==="history"?"수집 이력 초기화":"전체 초기화");
+      const scope=el("p","현재 Windows 사용자의 Desktop 전용 저장 범위 · "+review.local_folder);
+      const counts=el("p","삭제 대상 파일 "+plan.file_count+"개 · 일부 행 초기화 DB "+plan.mixed_database_count+"개");
+      const capacity=el("p","파일 기준 예상 확보 용량 "+plan.reclaim_bytes.toLocaleString("ko-KR")+" 바이트"+
+        (plan.mixed_reclaim_unknown?" · DB 일부 행 확보 용량 산정 불가":""));
+      const keep=el("p","보존: "+plan.retain.join(" · "));
+      const consent=el("p",review.backup?"백업 후 초기화 선택 · 일반 백업은 저장 비밀번호와 개인 키를 보존하지 않습니다.":"백업 없이 초기화 선택");
+      const exit=el("button","취소");exit.type="button";exit.autofocus=true;
+      dialog.append(title,scope,counts,capacity,keep,consent,
+        el("p","현재 단계는 미리보기만 지원합니다. 실제 초기화 실행은 아직 준비되지 않았습니다.","obs-note"),exit);
+      dialog.addEventListener("close",()=>{
+        dialog.remove();cancel(review.receipt);if(active()){preview.focus({preventScroll:true});status.textContent="미리보기 취소 · 데이터 변경 없음";}
+      },{once:true});
+      exit.addEventListener("click",()=>dialog.close());
+      document.body.append(dialog);dialog.showModal();exit.focus();
+      status.textContent="미리보기 확인 완료";
+    }catch{if(review?.receipt)await cancel(review.receipt);if(active())status.textContent="초기화 범위를 확인할 수 없습니다. 수집 및 서비스 상태를 확인하세요.";}
+    finally{busy=false;if(active())controls();}
+  });
+  controls();return panel;
+}
+
 function showSettings(c){
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
@@ -10677,6 +10734,7 @@ function showSettings(c){
 
   if(tab==="data"){
     if(desktopHost){
+      c.append(desktopResetReviewPanel());
       const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
       receipt.setAttribute("aria-label","보관 정책 저장 결과");
       for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
