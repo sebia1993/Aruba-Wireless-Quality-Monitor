@@ -131,3 +131,36 @@ class WindowsManifest(unittest.TestCase):
             journal.append(b'corrupt')
             with self.assertRaises(RecoveryRequired):guard.persist_windows_desktop_mixed_manifest(self.plan,self.intent,**args)
         self.assertEqual(active,[])
+
+    def test_exact_next_move_for_forward_and_rollback_keeps_all_originals(self):
+        from awqm.windows_reset_manifest import plan_windows_mixed_move
+        from pathlib import PureWindowsPath
+        root=PureWindowsPath(self.plan.root)
+        stage=root/(".awqm-reset-stage-"+self.intent.id)
+        hold=root/(".awqm-reset-originals-"+self.intent.id)
+        cases=[
+          (("untouched","untouched"),False,root/"data/core.db",hold/"0001.original",self.manifest.records[0][2],("original_held","untouched")),
+          (("original_held","untouched"),False,stage/"0001.sqlite",root/"data/core.db",self.manifest.records[0][3],("replacement_present","untouched")),
+          (("replacement_present","untouched"),False,root/"devices.sqlite3",hold/"0002.original",self.manifest.records[1][2],("replacement_present","original_held")),
+          (("replacement_present","replacement_present"),True,root/"devices.sqlite3",stage/"0002.sqlite",self.manifest.records[1][3],("replacement_present","original_held")),
+          (("replacement_present","original_held"),True,hold/"0002.original",root/"devices.sqlite3",self.manifest.records[1][2],("replacement_present","untouched")),
+        ]
+        for phases,rollback,source,target,receipt,after in cases:
+            with self.subTest(phases=phases,rollback=rollback):
+                step=plan_windows_mixed_move(self.plan,self.intent,self.owner,self.payload,phases,rollback=rollback)
+                self.assertEqual((step.source,step.target,step.receipt,step.after),(source,target,receipt,after))
+                self.assertEqual(step.original_index,0 if source.name in ("core.db","0001.sqlite") else 1)
+                self.assertEqual(step.destination_parent,self.manifest.holding if target.parent==hold else self.manifest.stage if target.parent==stage else self.manifest.records[step.original_index][1])
+                self.assertEqual(step.source_owner,self.owner)
+                self.assertEqual(step.destination_owner,self.owner if target.parent in (stage,hold) else None)
+        self.assertIsNone(plan_windows_mixed_move(self.plan,self.intent,self.owner,self.payload,("replacement_present",)*2,rollback=False))
+        self.assertIsNone(plan_windows_mixed_move(self.plan,self.intent,self.owner,self.payload,("untouched",)*2,rollback=True))
+
+    def test_mixed_move_never_accepts_unordered_unknown_or_unbound_evidence(self):
+        from awqm.windows_reset_manifest import plan_windows_mixed_move
+        for phases in (("untouched","original_held"),("original_held","original_held"),("unknown","untouched"),("untouched",),["untouched","untouched"]):
+            with self.subTest(phases=phases),self.assertRaises(RecoveryRequired):
+                plan_windows_mixed_move(self.plan,self.intent,self.owner,self.payload,phases,rollback=False)
+        for payload,rollback in ((self.payload+b" ",False),(self.payload,1)):
+            with self.assertRaises(RecoveryRequired):
+                plan_windows_mixed_move(self.plan,self.intent,self.owner,payload,("untouched","untouched"),rollback=rollback)

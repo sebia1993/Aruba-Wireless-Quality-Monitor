@@ -126,3 +126,64 @@ def decode_windows_transfer(payload, plan, intent, owner):
         return value
     except (TypeError,ValueError,IndexError,RecursionError,OverflowError):
         raise RecoveryRequired() from None
+
+
+@dataclass(frozen=True, repr=False)
+class WindowsMixedStep:
+    """One reversible move, derived only from validated evidence.
+
+    This is a descriptor, never a permission or a filesystem operation.
+    """
+    original_index: int
+    source: object
+    target: object
+    receipt: tuple
+    destination_parent: tuple
+    source_owner: str
+    destination_owner: str | None
+    after: tuple
+
+
+def plan_windows_mixed_move(plan,intent,owner,payload,phases,*,rollback):
+    """Select only the next ordered, no-overwrite mixed-database move.
+
+    Originals are never deleted. Re-observe all slots under the existing
+    owner gates before using a descriptor and after any native action.
+    """
+    from pathlib import PureWindowsPath
+    from .data_reset_journal import _ordered_transfer
+
+    if type(rollback) is not bool or type(phases) is not tuple:
+        raise RecoveryRequired()
+    manifest=decode_windows_transfer(payload,plan,intent,owner)
+    operation=_ordered_transfer(manifest,phases,rollback=rollback)
+    if operation is None:
+        return None
+    relative,kind=operation
+    index=tuple(row[0] for row in manifest.records).index(relative)
+    _,parent,original,replacement=manifest.records[index]
+    root=PureWindowsPath(plan.root)
+    live=root/relative
+    stage=root/(".awqm-reset-stage-"+intent.id)/f"{index+1:04d}.sqlite"
+    holding=root/(".awqm-reset-originals-"+intent.id)/f"{index+1:04d}.original"
+    if kind=="original":
+        source,target=live,holding
+        receipt=original
+        destination=manifest.holding
+        before,after="untouched","original_held"
+    else:
+        source,target=stage,live
+        receipt=replacement
+        destination=parent
+        before,after="original_held","replacement_present"
+    if rollback:
+        source,target=target,source
+        destination=parent if kind=="original" else manifest.stage
+        before,after=after,before
+    if phases[index]!=before:
+        raise RecoveryRequired()
+    # A source moving into private custody must already have the permitted
+    # user/SYSTEM/Administrators ACL; never copy broad rights into the hold.
+    private=target.parent in (stage.parent,holding.parent)
+    return WindowsMixedStep(index,source,target,receipt,destination,owner,
+                            owner if private else None,(*phases[:index],after,*phases[index+1:]))
