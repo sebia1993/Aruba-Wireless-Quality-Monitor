@@ -206,4 +206,4 @@ class ArchiveRetentionTests(unittest.TestCase):
             result = tick(2)
             self.assertEqual(result["status"], "ok")
             self.assertNotIn("last_backup", result)
-        self.assertEqual({p for p in self.archives.iterdir() if p.is_dir()}, {legacy, tracked})
+        self.assertEqual({p.resolve() for p in self.archives.iterdir() if p.is_dir()}, {legacy.resolve(), tracked.resolve()})

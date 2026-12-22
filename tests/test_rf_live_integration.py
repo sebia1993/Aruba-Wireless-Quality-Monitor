@@ -434,7 +434,7 @@ class RFLiveIntegrationTests(unittest.TestCase):
                 self.assertEqual(gcp["max"], 55)
                 self.assertEqual(gcp["at"], base + 120)
 
-    def test_7d_raw_retirement_via_maintenance_and_retention_preserves_30d_and_restore(self):
+    def test_7d_raw_is_retained_without_approval_and_rollups_restore(self):
         day0 = 1700006400  # aligned to 86400
         now = day0 + 10 * 86400 + 3600  # 10 days later -> day0 is >7d old
         with tempfile.TemporaryDirectory() as td:
@@ -458,16 +458,19 @@ class RFLiveIntegrationTests(unittest.TestCase):
                 held_res = ret.run(now)
                 self.assertEqual(held_res["rf_cluster_retention"]["status"], "verified_backup_required")
 
-                # Maintenance builds 5m/1h/1d rollups and creates verified backup before retention
+                # The new operator-consent contract keeps scheduled rollups
+                # independent from any automatic deletion or backup.
                 maint = Maintenance(store, bak_root, clock=lambda: now, usage=NORMAL_DISK, retention=ret)
                 m_state = maint.tick(force=True)
                 self.assertEqual(m_state["status"], "ok")
-                self.assertGreater(m_state["retention"]["rf_cluster_retention"]["raw_deleted"], 0)
+                self.assertEqual(m_state["retention"],"manual_approval_required")
+                self.assertNotIn("last_backup",m_state)
+                self.assertEqual(list(bak_root.iterdir()),[])
 
-                # Confirm raw for day0 was deleted while 30d rollup query still returns exact 92% / 33 clients!
+                # Day0 raw remains without per-action consent; 30d rollups still compute the exact 92% / 33 clients.
                 with store._db(rf.path) as db:
                     raw_left = db.execute("SELECT COUNT(*) FROM rf_raw_v1 WHERE sample_at<?", (day0 + 86400,)).fetchone()[0]
-                self.assertEqual(raw_left, 0)
+                self.assertGreater(raw_left,0)
 
                 view = DiagnosticView(store, lambda: now)
                 post = query_rf_rankings(view, group=gid, band="5GHz", preset="30d")

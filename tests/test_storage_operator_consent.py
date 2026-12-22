@@ -66,7 +66,7 @@ class StorageOperatorConsent(unittest.TestCase):
             store=Store(root/"data")
             backup=root/"backup"
             def usage(target):
-                if Path(target)==backup:
+                if Path(target).resolve()==backup.resolve():
                     raise OSError("fixture disconnected volume")
                 return SimpleNamespace(total=1000*10**9,free=120*10**9)
             worker=Maintenance(store,backup,clock=lambda:day_start("20261221"),
@@ -90,7 +90,7 @@ class StorageOperatorConsent(unittest.TestCase):
             root=Path(tmp)
             store=Store(root/"data")
             def usage(target):
-                if Path(target)==store.root:
+                if Path(target).resolve()==store.root.resolve():
                     raise OSError("fixture disconnected collection volume")
                 return SimpleNamespace(total=60*10**9,free=40*10**9)
             worker=Maintenance(store,root/"backup",clock=lambda:day_start("20261221"),

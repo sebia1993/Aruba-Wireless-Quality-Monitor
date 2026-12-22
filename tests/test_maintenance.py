@@ -33,7 +33,7 @@ class MaintenanceTests(unittest.TestCase):
             now[0]+=86400
             daily=m.tick()
             self.assertNotIn("last_backup",daily)
-            self.assertEqual(list((p/"backups").iterdir()),[b])
+            self.assertEqual([child.resolve() for child in (p/"backups").iterdir()],[b.resolve()])
             self.assertTrue((s.root/"radio_20261101.db").exists())
     def test_core_only_preserves_history_without_rollups_or_audit_backups(self):
         with tempfile.TemporaryDirectory() as root:
