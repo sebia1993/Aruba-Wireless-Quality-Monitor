@@ -42,3 +42,18 @@ class StorageOperatorConsent(unittest.TestCase):
                                  "desktop_archive" if desktop else "service_archive":archive.call_count})
         self.assertEqual({k:v for k,v in observed.items() if v}, {},
                          "A01: a periodic maintenance tick must not dispatch deletions")
+
+    def test_old_backup_timestamps_do_not_opt_into_new_schedule_on_restart(self):
+        volumes = SimpleNamespace(total=10**12, free=12*10**10)
+        for desktop in (True, False):
+            with self.subTest(desktop=desktop), TemporaryDirectory() as tmp:
+                profile = Path(tmp)
+                store = Store(profile/"data")
+                clock = [day_start("20261221")]
+                with patch("awqm.maintenance.verified_backup", return_value=Path("fixture")) as backup:
+                    for elapsed in (0, 6*3600, 8*86400):
+                        m = Maintenance(store, profile/"backup", clock=lambda:clock[0]+elapsed,
+                                        usage=lambda _:volumes, core_only=desktop, desktop=desktop)
+                        m.state.update(last_core_backup=1, last_aggregate_backup=1)
+                        self.assertEqual(m.tick()["status"], "ok")
+                    backup.assert_not_called()

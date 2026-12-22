@@ -199,13 +199,11 @@ class ArchiveRetentionTests(unittest.TestCase):
         def tick(days):
             scheduler = Maintenance(self.store, self.archives, clock=lambda: now[0], usage=normal_space, archive_days=days)
             return scheduler.tick(force=True)
-        legacy = tick(None)["last_backup"]
-        enrolled = []
+        legacy = self.archive("aggregate", 20, register=False)
+        tracked = self.archive("core", 15)
         for week in range(1, 4):
             now[0] = self.now + week*7*86400
             result = tick(2)
             self.assertEqual(result["status"], "ok")
-            enrolled.append(result["last_backup"])
-        self.assertTrue((self.archives / legacy).is_dir())
-        for name in enrolled:
-            self.assertTrue((self.archives / name).is_dir())
+            self.assertNotIn("last_backup", result)
+        self.assertEqual({p for p in self.archives.iterdir() if p.is_dir()}, {legacy, tracked})

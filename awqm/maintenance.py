@@ -393,8 +393,8 @@ class BackgroundMaintenance:
             "disk_level": level("disk_level"), "backup_disk_level": level("backup_disk_level"),
             "database_bytes": byte_count("database_bytes"), "data_free_bytes": byte_count("data_free_bytes"),
             "backup_free_bytes": byte_count("backup_free_bytes"),
-            "core_backup_interval_days": None if core_only else 1,
-            "aggregate_backup_interval_days": None if core_only else 7,
+            "core_backup_interval_days": None,
+            "aggregate_backup_interval_days": None,
             "core_only": core_only,
             "retention_enabled": bool(raw_days in (7, 14, 30) or retention_enabled and not core_only),
             "retention_days": retention_days,
@@ -540,7 +540,7 @@ class Maintenance:
                 return "retired" if self.store.prune_raw(now, [day], days=days) else "held"
 
     def tick(self,force=False):
-        """One closed-day rebuild per run; daily core / weekly aggregate backup.
+        """Run non-destructive measurement and aggregation maintenance.
 
         Periodic work never dispatches a retention deletion. A stored
         retention window can inform review, but does not authorize removal.
@@ -613,16 +613,9 @@ class Maintenance:
             rf_rollups=RFStore(self.store).maintain_rollups(now,max_buckets=64,cancel=self.stop_requested)
             if any(rf_rollups.values()):
                 self.state["rf_rollups"]=rf_rollups
-            weekly=now-self.state.get("last_aggregate_backup",-10**12)>=7*86400
-            daily=now-self.state.get("last_core_backup",-10**12)>=86400
-            if (weekly or daily) and backup_level not in ("limited","critical"):
-                name=("aggregate-" if weekly else "core-")+str(now)+"-"+uuid4().hex[:8]
-                dst=verified_backup(self.store,self.backup_root/name,include_aggregates=weekly,audit_path=self.audit_path,usage=self.usage)
-                self.state.update(last_core_backup=now,last_backup=dst.name)
-                if weekly:self.state.update(last_aggregate_backup=now,last_aggregate_backup_name=dst.name)
-                if self.archive_retention is not None:
-                    self.archive_retention.register(dst.name)
-            self.state["status"]="backup_deferred_disk" if (weekly or daily) and backup_level in ("limited","critical") else "ok"
+            # Legacy daily/weekly timestamps are historical records, not
+            # permission to start the new explicitly enabled backup schedule.
+            self.state["status"]="ok"
         except AggregateRevisionChanged:
             # New observations invalidated this pass. The next tick rebuilds the day.
             self.state.update(status="revision_changed",error=None)

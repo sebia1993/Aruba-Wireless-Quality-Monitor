@@ -862,18 +862,20 @@ class ClusterTransitionReviewTests(unittest.TestCase):
             self.assertNotIn("cl02_receipt_retirement", st_default["retention"])
             self.assertEqual(count(), 1)
 
-            # Authorized Maintenance(retire_cl02=True) retires aged receipt cleanly after verified backup.
+            # A legacy retention flag cannot authorize the current deletion.
             maint_auth = Maintenance(
                 maint_store, backup_root, clock=lambda: cutoff + 86400, usage=ok_usage,
                 retention=Retention(maint_store, backup_root), retire_cl02=True,
             )
             st_auth = maint_auth.tick(force=True)
             self.assertEqual(st_auth["status"], "ok", st_auth)
-            self.assertEqual(st_auth["retention"]["cl02_receipt_retirement"], {"retired": 1, "held": {}})
-            self.assertEqual(count(), 0)
+            self.assertEqual(st_auth["retention"], "manual_approval_required")
+            self.assertEqual(count(), 1)
 
-            # Restoring the earlier verified backup still contains the retired receipt cleanly.
-            restored = restore_new(backup_root / st_default["last_backup"], p / "restored-from-maint")
+            # Explicit backup and restore still preserve the protected receipt.
+            from awqm.maintenance import verified_backup
+            protected = verified_backup(maint_store,backup_root/"operator-request")
+            restored = restore_new(protected, p / "restored-from-maint")
             with maint_store._db(restored / "core.db") as copy:
                 validate_restore_receipts(copy)
                 self.assertEqual(copy.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0], 1)
