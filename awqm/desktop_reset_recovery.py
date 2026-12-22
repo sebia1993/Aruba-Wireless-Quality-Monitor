@@ -106,6 +106,9 @@ def offer_native_reset_recovery(*, background=False):
         g.MessageBox(0, "최종 정리를 확인하지 못했습니다. AWQM 수집은 시작하지 않았습니다. "
                      "보호된 복구 기록은 그대로 두세요.", title, warning)
         return False
-    g.MessageBox(0, "기존 작업의 최종 정리를 확인했습니다. AWQM을 다시 실행하세요.",
+    # Caller owns the singleton and handles the one-shot launch after closing it.
+    if result.status == "completed":
+        return True
+    g.MessageBox(0, "기존 작업의 최종 정리는 이미 완료됐습니다. AWQM을 다시 실행하세요.",
                  title, c.MB_OK | c.MB_ICONINFORMATION)
-    return True
+    return False

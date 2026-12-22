@@ -1294,7 +1294,11 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
     import win32gui as g
     import win32process
     from .windows_security import current_sid
-    mutex = win32event.CreateMutex(None, False, "Local\\AWQM.Desktop." + current_sid())
+    from .desktop_reset_restart import DesktopResetRestart, capture_desktop_executable
+    owner = current_sid()
+    mutex = win32event.CreateMutex(None, False, "Local\\AWQM.Desktop." + owner)
+    restart = None
+    restart_status = None
     duplicate = win32api.GetLastError() == 183
     try:
         hide_own_console()
@@ -1314,13 +1318,15 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
         from .device_profiles import Profiles
         try:
             root = Profiles().root
+            restart = DesktopResetRestart(root, owner, capture_desktop_executable())
             try:
                 require_startup_clear(root)
             except RecoveryRequired:
                 from .desktop_reset_recovery import offer_native_reset_recovery
                 # Keep the current-SID Desktop singleton and never create a
                 # Dashboard in the process that handles recovery consent.
-                offer_native_reset_recovery(background=start_in_tray)
+                if offer_native_reset_recovery(background=start_in_tray):
+                    restart_status = "completed"
                 return
             with install_runtime_crash_guards(root / "logs"), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=installed_program(portable))
@@ -1332,8 +1338,7 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             # Keep the Desktop singleton through the reset and final notice.
             status = dashboard.finish_pending_reset()
             if status == "completed":
-                g.MessageBox(0, "초기화를 완료했습니다. AWQM을 다시 실행하세요.",
-                             TITLE, c.MB_OK | c.MB_ICONINFORMATION)
+                restart_status = status
             elif status in ("not_started", "unconfirmed"):
                 g.MessageBox(0, ("초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요."
                     if status == "not_started" else "초기화 결과를 확인하지 못했습니다."),
@@ -1345,6 +1350,12 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             raise SystemExit("AWQM desktop stopped. See its local diagnostic log.") from None
     finally:
         mutex.Close()
+        # Child launcher uses normal startup and independently checks the
+        # same-SID singleton and reset fence; don't race our own handle.
+        if restart_status == "completed" and not restart.launch_completed(restart_status):
+            g.MessageBox(0, "초기화 처리는 완료됐지만 AWQM을 자동으로 다시 열지 못했습니다. "
+                         "초기화를 반복하지 말고 AWQM만 다시 실행하세요.",
+                         TITLE, c.MB_OK | c.MB_ICONWARNING)
 
 
 def desktop_smoke():
