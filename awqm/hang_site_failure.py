@@ -263,6 +263,35 @@ class SiteFailureAdapter:
     def current_bssids(self, worker):
         return {(ap,radio,bss):True for ap,v in self._bss(worker).items() for radio,bss in v.members}
 
+    def packet_impact_bindings(self,worker,ap):
+        """Existing BSS evidence only; stock adapter does not enable packet reads."""
+        from .hang_observations import ACTIVE,INVENTORY
+        generation=worker.generation
+        frames=tuple(worker.outcomes.get(cmd) for cmd in (BSS,ACTIVE,INVENTORY))
+        if any(frame is None for frame in frames):
+            return ()
+        entry=self._bss(worker).get(ap)
+        if entry is None or not entry.members:
+            return ()
+        axes={radio:(band,channel) for radio,band,channel in entry.radios}
+        pairs={}
+        for row in frames[0].data:
+            if row.get("ap_name")!=entry.name or row.get("service") is not True:
+                continue
+            bssid=row.get("bssid");ssid=row.get("ssid")
+            matches=[radio for radio,mac in entry.members if mac==bssid]
+            if len(matches)!=1 or type(ssid) is not str or not ssid:
+                continue
+            radio=matches[0];axis=axes.get(radio)
+            if axis!=(row.get("band"),row.get("channel")) or bssid in pairs:
+                return ()
+            pairs[bssid]=(radio,axis[0],ssid,bssid,axis[1])
+        if (worker.generation!=generation or any(worker.outcomes.get(cmd) is not frame
+                for cmd,frame in zip((BSS,ACTIVE,INVENTORY),frames,strict=True))
+                or set(pairs)!={mac for _,mac in entry.members}):
+            return ()
+        return tuple(pairs.values())
+
     def bulk_scope_ready(self,worker):
         return bool(self._bss(worker))
 

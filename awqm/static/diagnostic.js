@@ -4454,9 +4454,12 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       panel.append(el("summary","SSID별 Radio 관측"),
         el("p","관측은 연결 성공이나 장애 판정이 아닙니다. 미측정은 0이 아닙니다.","obs-note"),
         table(["SSID",...cross.radios.map(r=>r.band+" · 채널 "+r.channel)],
-          cross.rows.map(r=>[r.ssid===""?"(빈 SSID)":r.ssid,...r.cells.map(c=>
-            c.status!=="observed"?"미측정":c.connections==null?
-              "BSS "+c.bss_count+"개 관측 · 연결 수 미측정":"BSS 관측 · 연결 "+c.connections+"건")])));
+          cross.rows.map(r=>[r.ssid===""?"(빈 SSID)":r.ssid,...r.cells.map(c=>{
+            const base=c.status!=="observed"?"미측정":c.connections==null?
+              "BSS "+c.bss_count+"개 관측 · 연결 수 미측정":"BSS 관측 · 연결 "+c.connections+"건";
+            const packet={suspected:"송수신 정체 의심",normal:"양방향 증가 대조군",unmeasured:"통신 미측정"}[c.packet_state];
+            return packet?base+" · "+packet:base;
+          })])));
       const impact=cross.impact;
       if(impact?.status==="unconfirmed"&&impact.reason==="measurement_only"){
         const status=el("p","부분 장애 미확인 · 영향 단말 미확인 · 정상 대조군 미확인","obs-note");
@@ -4466,6 +4469,16 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
           status.append(" · 관측 "+impact.observed_cells+"칸 · 미측정 "+impact.unmeasured_cells+"칸");
         }
         panel.append(status);
+      }
+      if(impact?.reason==="verified_packet_comparison"){
+        const patterns={radio_multiple_ssids:"한 Radio의 여러 SSID 정체 의심",
+          ssid_multiple_bands:"한 SSID의 여러 대역 정체 의심",
+          shared_service:"공통 서비스 단서 · 부분 장애 판정 보류",insufficient:"부분 장애 범위 판정 보류"};
+        const summary=el("p",(patterns[impact.pattern]||patterns.insufficient)+
+          " · 영향 의심 단말 "+(Number.isSafeInteger(impact.affected_clients)?impact.affected_clients+"대":"미확인")+
+          " · 양방향 증가 대조군 "+impact.normal_controls+"칸 · 통신 미측정 "+impact.packet_unmeasured_cells+"칸","obs-note");
+        summary.setAttribute("role","note");summary.setAttribute("aria-label","부분 장애 판정 근거");
+        panel.append(summary,el("p","동일 수집 회차에서 확인한 통신 표본입니다. 실제 서비스 장애나 복구를 확정하지 않습니다.","obs-note"));
       }
       ssidSec.append(panel);
     }

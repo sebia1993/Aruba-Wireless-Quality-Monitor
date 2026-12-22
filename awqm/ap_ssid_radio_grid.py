@@ -100,3 +100,56 @@ def ssid_radio_grid(radios, bsses, slots, *, owner, source, current, now):
                   observed_cells=observed, unmeasured_cells=len(rows)*len(descriptors)-observed,
                   normal_controls=None, affected_clients=None)
     return dict(radios=[dict(id=i,band=a[0],channel=a[1]) for i,a in descriptors],rows=rows,impact=impact)
+
+
+def attach_packet_impact(grid, evidence, *, now, bss_at):
+    """Attach only a matching private current packet cohort to the Desktop grid.
+
+    The caller has already verified the physical AP, exact source receipt and
+    current local owner. Reject differences rather than upgrade cached BSS rows.
+    """
+    if (type(grid) is not dict or type(evidence) is not dict or type(now) not in (int,float)
+            or type(evidence.get("at")) is not int or not 0<=now-evidence["at"]<=150
+            or type(bss_at) not in (int,float) or abs(bss_at-evidence["at"])>150):
+        return grid
+    rows=evidence.get("cells"); summary=evidence.get("impact")
+    if type(rows) is not list or not 0<len(rows)<=256 or type(summary) is not dict:
+        return grid
+    known={}
+    for row in rows:
+        if type(row) is not dict or row.keys()!={"band","channel","ssid","state"}:
+            return grid
+        key=(row["band"],row["channel"],row["ssid"])
+        if (row["band"] not in ("2.4GHz","5GHz","6GHz")
+                or type(row["channel"]) is not int or type(row["ssid"]) is not str
+                or row["state"] not in ("suspected","normal","unmeasured") or key in known):
+            return grid
+        known[key]=row["state"]
+    observed={}
+    for row in grid["rows"]:
+        for radio,cell in zip(grid["radios"],row["cells"],strict=True):
+            key=(radio["band"],radio["channel"],row["ssid"])
+            if cell["status"]=="observed":
+                if key in observed:return grid
+                observed[key]=cell
+    if set(known)!=set(observed):
+        return grid
+    normal=sum(s=="normal" for s in known.values())
+    suspected=sum(s=="suspected" for s in known.values())
+    unknown=len(known)-normal-suspected
+    if (summary.get("normal_cells")!=normal or summary.get("suspected_cells")!=suspected
+            or summary.get("unknown_cells")!=unknown or normal+suspected==0):
+        return grid
+    pattern=summary.get("pattern")
+    if pattern not in ("radio_multiple_ssids","ssid_multiple_bands","insufficient","shared_service"):
+        return grid
+    affected=summary.get("affected_clients")
+    if affected is not None and (type(affected) is not int or not 0<affected<=2560000
+            or pattern not in ("radio_multiple_ssids","ssid_multiple_bands")):
+        return grid
+    for key,cell in observed.items():
+        cell["packet_state"]=known[key]
+    grid["impact"].update(status="suspected" if affected is not None else "unconfirmed",
+        reason="verified_packet_comparison",pattern=pattern,normal_controls=normal,
+        affected_clients=affected, packet_unmeasured_cells=unknown)
+    return grid

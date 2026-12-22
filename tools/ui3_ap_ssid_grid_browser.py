@@ -3,11 +3,14 @@ from contextlib import ExitStack
 from datetime import datetime
 import os
 import secrets
+import sys
+from pathlib import Path
 from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.desktop_web import desktop_server
+sys.path.append(str(Path(__file__).resolve().parents[1]/"tests"))
 from test_desktop_ap_focus import DesktopFixture
 from tools.ui3_routes import open_ap_mode
 
@@ -21,6 +24,25 @@ def main():
         live = True
         old_office_row = False
         recheck_state = "queued"
+        packet_comparison = False
+        from awqm.hang_packets import PacketSample,PacketStalls
+        from awqm.hang_impact_matrix import packet_impact_projection
+        tracker=PacketStalls()
+        bindings=(("r24","2.4GHz","DEMO-OFFICE","b1",6),("r5","5GHz","DEMO-OFFICE","b2",44),
+                  ("r5","5GHz","DEMO-GUEST","b3",44),("r24","2.4GHz","DEMO-GUEST","b4",6))
+        for i in range(5):
+            for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
+                count=100+10*(min(i,1) if band=="5GHz" else i)
+                tracker.observe(PacketSample("fixture","session","ap",radio,bss,"epoch",str(i),
+                    int(lab.now)-240+i*60,i*60,{(f"opaque-{j}-{k}","attach"):(count,count) for k in range(4)},True,True),
+                    2,independent_radio_error=True)
+        comparison=packet_impact_projection(tracker,tuple(row[:4] for row in bindings),
+            owner="fixture",ap="ap",session="session",run="4",at=int(lab.now),now=int(lab.now),minimum=2)
+        assert comparison["impact"]["affected_clients"]==8
+        axes={(row[0],row[1]):row[4] for row in bindings}
+        comparison={"impact":comparison["impact"],"cells":[dict(band=row["band"],
+            channel=axes[row["radio"],row["band"]],ssid=row["ssid"],state=row["state"])
+            for row in comparison["cells"]],"at":int(lab.now)}
 
         def snapshot(**kwargs):
             state = read(**kwargs)
@@ -39,6 +61,10 @@ def main():
                     ("DEMO-GUEST", "5GHz", "44", 4),
                 ), 1)
             ]
+            if packet_comparison:
+                state["bss_rows"].append(dict(state["bss_rows"][0],ssid="DEMO-GUEST",
+                    bssid="02:00:00:00:01:04",bss_clients=4))
+                state["hang_packet_impact"]=lambda slot,physical: comparison if slot==lab.profile.id else None
             state["desktop_inventory_status"] = lambda slot, now: (
                 {"state":recheck_state, "reason":"active_gap" if recheck_state == "queued" else "protected",
                  "scheduled_at":now+600} if slot == lab.profile.id else None)
@@ -88,6 +114,17 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             page.keyboard.press("Space")
             expect(panel.locator("table")).not_to_be_visible()
+            packet_comparison=True
+            page.get_by_role("tab", name="현재 상태").click()
+            page.get_by_role("button", name="상세 다시 조회", exact=True).click()
+            page.get_by_role("tab", name="단말·SSID").click()
+            summary.click()
+            expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("한 Radio의 여러 SSID 정체 의심")
+            expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("영향 의심 단말 8대")
+            expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("양방향 증가 대조군 2칸")
+            expect(office).to_contain_text("송수신 정체 의심")
+            expect(guest).to_contain_text("양방향 증가 대조군")
+            packet_comparison=False
             old_office_row = True
             page.get_by_role("tab", name="현재 상태").click()
             page.get_by_role("button", name="상세 다시 조회", exact=True).click()
@@ -109,7 +146,7 @@ def main():
             assert not errors
             page.close()
         assert tuple(lab.shell.calls) == before, "grid caused an extra device command"
-    print("Desktop SSID/Radio grid: 1366/390 px, keyboard, zero/unknown, stale row and receipt, WLC recheck reason and due, no extra commands")
+    print("Desktop SSID/Radio grid: 1366/390 px, keyboard, real synthetic packet comparison 8 affected / 2 controls, zero/unknown, stale row and receipt, WLC recheck reason and due, no extra commands")
 
 
 if __name__ == "__main__":

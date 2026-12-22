@@ -119,3 +119,59 @@ def summarize_received_impact(rows, *, receipt, now, max_age, shared_service=Fal
             matched.append(ImpactCell(item.radio, item.band, item.ssid, "unmeasured", None, context))
     return summarize_impact(matched, context=context,
                             shared_service=shared_service is True and comparable)
+
+
+def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, now, minimum):
+    """Project one exact, already approved packet cohort onto an attested BSS roster.
+
+    Call only under the optional runtime's result lock after current approval
+    and BSS scope checks. Same run/time/session is required across cells.
+    A positive comparator requires every measured attachment in the complete
+    cell to show bilateral activity, not merely a BSS count or an idle client.
+    No raw BSSID, packet counter, client token or session leaves this result.
+    """
+    from .hang_packets import PacketSample,PacketStalls
+    if (type(tracker) is not PacketStalls or type(bindings) not in (tuple,list)
+            or not 0<len(bindings)<=256 or any(type(x) is not str or not 0<len(x)<=256
+                for x in (owner,ap,session,run)) or type(at) is not int or type(now) is not int
+            or not 0<=now-at<=150 or type(minimum) is not int or not 1<=minimum<=10000):
+        return None
+    roster={};by_cell={}
+    for binding in bindings:
+        if (type(binding) is not tuple or len(binding)!=4
+                or any(type(x) is not str or not 0<len(x)<=256 for x in binding)):
+            return None
+        radio,band,ssid,bssid=binding
+        if band not in ("2.4GHz","5GHz","6GHz") or bssid in roster:
+            return None
+        roster[bssid]=(radio,band,ssid)
+        by_cell.setdefault((radio,band,ssid),[]).append(bssid)
+    rows=[]
+    for (radio,band,ssid),bssids in sorted(by_cell.items()):
+        states=[];affected=set()
+        for bssid in bssids:
+            key=(owner,ap,radio,bssid)
+            cached=tracker.samples.get(key)
+            if cached is None:
+                states.append("unmeasured");continue
+            _,table,qualified=cached
+            if (type(table) is not PacketSample or table.session!=session or table.run!=run or table.utc!=at
+                    or table.verified is not True or table.complete is not True
+                    or (table.owner,table.ap,table.radio,table.bssid)!=key):
+                states.append("unmeasured");continue
+            current=tracker.open.get(key)
+            stopped={client for client,(intervals,first) in qualified.items()
+                     if intervals>=3 and table.mono-first>=180}
+            if (current is not None and current["context"]==(session,bssid,table.counter_epoch)
+                    and len(stopped)>=minimum and stopped<=current["clients"]):
+                states.append("suspected")
+                affected.update(client for client,_ in stopped)
+            elif current is None and table.totals and tracker.activity_control(table,now=now)==len(table.totals):
+                states.append("normal")
+            else:
+                states.append("unmeasured")
+        state=("unmeasured" if "unmeasured" in states else "suspected" if "suspected" in states else "normal")
+        rows.append(ImpactCell(radio,band,ssid,state,frozenset(affected) if state=="suspected" else None,"packet"))
+    summary=summarize_impact(rows,context="packet")
+    return {"impact":summary,"cells":[{"radio":r.radio,"band":r.band,"ssid":r.ssid,"state":r.state}
+                                      for r in rows]}

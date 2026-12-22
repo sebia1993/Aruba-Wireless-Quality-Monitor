@@ -586,6 +586,8 @@ jobs:
           python -m tools.ui3_incident_workspace
       - name: Verify AP incident evidence and operator actions in Desktop and authenticated Service
         run: python -m tools.ui3_hang_validation --output browser-unified/ap-hang.json
+      - name: Verify AP SSID Radio packet evidence and positive comparator
+        run: python -m tools.ui3_ap_ssid_grid_browser
       - name: Verify CLI stages and downloads without initiating SSH
         run: python -m tools.ui3_read_actions
       - name: Verify Cluster RF 4+2 flow, NOC pinning, 2-track chart and XLSX/HTML parity

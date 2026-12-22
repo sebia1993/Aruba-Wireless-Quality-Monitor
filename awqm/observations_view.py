@@ -11,7 +11,7 @@ import sqlite3
 from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
 from .ap_stability import down_identity
-from .ap_ssid_radio_grid import ssid_radio_grid
+from .ap_ssid_radio_grid import ssid_radio_grid, attach_packet_impact
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
@@ -1985,6 +1985,13 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             owner=target["controller"],source=source,now=now,current=bool(available and unique_name
                 and not meta.get("paused") and not target["_client_owner_conflict"]
                 and maintenance_id(view,physical) not in maintenance_ids(maintenance)))
+        impact_lookup=(effective_cache or {}).get("hang_packet_impact")
+        if grid is not None and callable(impact_lookup):
+            evidence=impact_lookup(target["controller"],physical)
+            sources=(effective_cache or {}).get("slots",{}).get(target["controller"],{}).get("sources",())
+            receipt=[item for item in sources if item.get("command")=="show ap bss-table"]
+            if len(receipt)==1:
+                grid=attach_packet_impact(grid,evidence,now=now,bss_at=receipt[0].get("last_success_at"))
         ssid_section = {
             **({"radio_grid":grid} if grid is not None else {}),
             "available": bool(bsses),

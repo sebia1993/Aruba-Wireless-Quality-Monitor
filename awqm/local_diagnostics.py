@@ -1175,6 +1175,18 @@ class LocalDiagnostics:
                 return self._manual.cancel("desktop-user",fields["epoch"],fields["receipt_id"])
             raise ValueError("invalid reservation action")
 
+    def current_hang_packet_impact(self,slot,physical):
+        """Bounded read of an existing exact optional packet cohort, never SSH."""
+        with self._lock:
+            if self._runtime is None or self._error or self._stop.is_set():
+                return None
+            engine=self._runtime.engine
+            monitor=engine.hang_detector
+            worker=engine.workers.get(slot)
+            if not monitor or not monitor.optional or worker is None:
+                return None
+            return monitor.optional.current_packet_impact(worker,physical)
+
     def record_hang_action(self, fields, audit):
         from .collection_owner import local_collection_lease
         from .hang_web import record_action

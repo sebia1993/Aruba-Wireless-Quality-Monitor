@@ -87,3 +87,69 @@ class ImpactMatrixTest(unittest.TestCase):
             self.assertEqual(state["pattern"], "insufficient")
             self.assertEqual(state["suspected_cells"], 0)
             self.assertIsNone(state["affected_clients"])
+
+    def test_real_packet_stalls_exact_four_bss_and_normal_controls(self):
+        from awqm.hang_packets import PacketSample,PacketStalls
+        tracker=PacketStalls()
+        bindings=(("r5","5GHz","Office","b1"),("r5","5GHz","Guest","b2"),
+                  ("r24","2.4GHz","Office","b3"),("r24","2.4GHz","Guest","b4"))
+        for i in range(5):
+            for j,(radio,band,ssid,bss) in enumerate(bindings):
+                totals={(f"opaque-{j}-{k}","attached"):(100+10*(min(i,1) if j<2 else i),)*2 for k in range(4)}
+                tracker.observe(PacketSample("owner","session","ap",radio,bss,"epoch",f"run-{i}",1000+i*60,i*60,totals,True,True),
+                                2,independent_radio_error=True)
+        args=dict(owner="owner",ap="ap",session="session",run="run-4",at=1240,now=1241,minimum=2)
+        result=matrix.packet_impact_projection(tracker,bindings,**args)
+        self.assertEqual(result["impact"]["pattern"],"radio_multiple_ssids")
+        self.assertEqual(result["impact"]["affected_clients"],8)
+        self.assertEqual(result["impact"]["normal_cells"],2)
+        self.assertNotIn("opaque-",repr(result));self.assertNotIn("b1",repr(result))
+        self.assertIsNone(matrix.packet_impact_projection(tracker,bindings,**{**args,"now":1391}))
+        drift=matrix.packet_impact_projection(tracker,bindings,**{**args,"session":"reconnected"})
+        self.assertEqual(drift["impact"]["pattern"],"insufficient")
+        self.assertIsNone(drift["impact"]["affected_clients"])
+
+    def test_runtime_projection_to_current_grid_and_scope_revocation(self):
+        from unittest.mock import Mock,patch
+        from awqm.hang_optional import OptionalRuntime,Approval
+        from awqm.hang_packets import PacketSample
+        from awqm.ap_ssid_radio_grid import attach_packet_impact
+        from awqm.service_config import HangPolicy
+        from test_ap_ssid_radio_grid import Grid
+        bindings=(("r5","5GHz","Office","b1",44),("r5","5GHz","Guest","b2",44),
+                  ("r24","2.4GHz","Office","b3",6),("r24","2.4GHz","Guest","b4",6))
+        class Adapter:
+            def is_demoted(self,*args):return False
+            def demote(self,*args):raise AssertionError("no dispatch")
+            def supported_steps(self,approval):return {"client_table"}
+            def packet_impact_bindings(self,worker,ap):return bindings
+        runtime=OptionalRuntime(Adapter(),lambda:HangPolicy(enabled=True,h03_min_active_clients=2))
+        approval=Approval("owner","key","build","scope","rev",2000,targeted=True,
+                          target_opt_in=True,approved_target_aps=("ap",))
+        runtime.bindings["owner"]=approval.binding()
+        worker=Mock(instance_id="worker",generation=1)
+        worker.wall.return_value=1020
+        for i in range(5):
+            for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
+                stalled=ssid=="Office"
+                totals={(f"opaque-{j}-{k}","attached"):(100+10*(min(i,1) if stalled else i),)*2 for k in range(4)}
+                runtime.packets.observe(PacketSample("owner","worker:1","ap",radio,bss,"epoch",f"run-{i}",760+i*60,i*60,totals,True,True),
+                                        2,independent_radio_error=True)
+        with patch("awqm.hang_roles.confirmed_md_strict",return_value=("owner","key")), \
+             patch.object(runtime,"target_approval",return_value=approval), \
+             patch.object(runtime,"still_allowed",return_value=True):
+            projection=runtime.current_packet_impact(worker,"ap")
+            self.assertEqual(projection["impact"]["pattern"],"ssid_multiple_bands")
+            self.assertEqual(projection["impact"]["affected_clients"],8)
+            g=Grid();g.setUp()
+            g.bsses.append(dict(g.base,ssid="Guest",band="2.4GHz",channel="6",bssid="02:00:00:00:00:04"))
+            grid=attach_packet_impact(g.grid(),projection,now=1020,bss_at=1000)
+            self.assertEqual(grid["impact"]["affected_clients"],8)
+            self.assertEqual(grid["impact"]["pattern"],"ssid_multiple_bands")
+            self.assertNotIn("opaque-",repr(grid))
+            stale=attach_packet_impact(g.grid(),projection,now=1151,bss_at=1000)
+            self.assertEqual(stale["impact"]["reason"],"measurement_only")
+            with patch.object(runtime,"target_approval",return_value=None):
+                self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
+            with patch.object(runtime.adapter,"supported_steps",return_value=set()):
+                self.assertIsNone(runtime.current_packet_impact(worker,"ap"))

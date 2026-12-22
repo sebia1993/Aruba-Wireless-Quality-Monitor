@@ -671,6 +671,54 @@ class OptionalRuntime:
                 and (not callable(getattr(type(self.adapter),"target_result_permits",None))
                      or self.adapter.target_result_permits(worker,target)))
 
+    def current_packet_impact(self,worker,ap):
+        """Local read model only; never enqueue or perform an optional query."""
+        from .hang_roles import confirmed_md_strict
+        from .hang_impact_matrix import packet_impact_projection
+        proof=confirmed_md_strict(worker.session)
+        if not proof or type(ap) is not str:
+            return None
+        try:
+            approval=self.target_approval(worker,proof)
+            mapping=getattr(type(self.adapter),"packet_impact_bindings",None)
+            if (approval is None or ap not in approval.approved_target_aps or not callable(mapping)
+                    or "client_table" not in self.adapter.supported_steps(approval)):
+                return None
+            binding=approval.binding()
+            scope=(binding,"client_table",ap)
+            if not self.still_allowed(worker,scope):
+                return None
+            session=f"{worker.instance_id}:{worker.generation}"
+            now=int(worker.wall())
+            with self.results_lock:
+                if self.bindings.get(proof[0])!=binding:
+                    return None
+                roster=self.adapter.packet_impact_bindings(worker,ap)
+                if type(roster) is not tuple or not 0<len(roster)<=256:
+                    return None
+                if any(type(row) is not tuple or len(row)!=5 for row in roster):
+                    return None
+                latest=[value[1] for key,value in self.packets.samples.items() if key[:2]==(proof[0],ap)
+                        and value[1].session==session and 0<=now-value[1].utc<=150]
+                at=max((sample.utc for sample in latest),default=None)
+                if at is None:
+                    return None
+                runs={sample.run for sample in latest if sample.utc==at}
+                if len(runs)!=1:
+                    return None
+                result=packet_impact_projection(self.packets,tuple(row[:4] for row in roster),
+                    owner=proof[0],ap=ap,session=session,run=next(iter(runs)),at=at,
+                    now=now,minimum=self.policy().h03_min_active_clients)
+                if (result is None or self.adapter.packet_impact_bindings(worker,ap)!=roster
+                        or not self.still_allowed(worker,scope) or session!=f"{worker.instance_id}:{worker.generation}"):
+                    return None
+                axes={(row[0],row[1]):row[4] for row in roster}
+                return {"impact":result["impact"],"cells":[{"band":row["band"],
+                    "channel":axes[row["radio"],row["band"]],"ssid":row["ssid"],"state":row["state"]}
+                    for row in result["cells"]],"at":at}
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return None
+
     def passive_hold_reason(self,worker,proof,ap):
         # A new observation may precede the creation of an incident/queue.
         # Use only the real adapter's non-dispatching reason projection.
