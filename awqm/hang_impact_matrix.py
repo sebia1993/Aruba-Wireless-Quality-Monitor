@@ -160,6 +160,8 @@ def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, 
                     or (table.owner,table.ap,table.radio,table.bssid)!=key):
                 states.append("unmeasured");continue
             current=tracker.open.get(key)
+            if current is None and ssid in shared_ssids:
+                current=tracker.shared.get(key)
             stopped={client for client,(intervals,first) in qualified.items()
                      if intervals>=3 and table.mono-first>=180}
             if (current is not None and not current.get("invalidated") and current["context"]==(session,bssid,table.counter_epoch)

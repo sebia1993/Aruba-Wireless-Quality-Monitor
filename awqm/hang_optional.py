@@ -522,6 +522,7 @@ class OptionalRuntime:
         self.timeouts = {}
         self.bindings = {}
         self.packet_rosters = {}
+        self.packet_incidents = {}
         self.report_cursors = {}
         self.crash_runs = {}
 
@@ -810,8 +811,13 @@ class OptionalRuntime:
             return (approval.targeted and approval.target_opt_in and policy.allow_targeted_detail
                     and self.adapter.target_permits(worker, job.incident, job.ap, step, session))
         reservation = self.slots.reserve(owner, session, approval.binding(), now, prot, permits, hold_until_reply=True)
+        incident = None
         if reservation:
             target, step, timeout = reservation
+            with self.slots.lock:
+                pending = self.slots.reading.get(owner)
+                if pending is not None:
+                    incident = pending[0].incident
         elif mode == PATH_A:
             if not self.adapter.bulk_scope_ready(worker):
                 return None
@@ -877,7 +883,7 @@ class OptionalRuntime:
         with self.results_lock:
             if self.bindings.get(owner) != scope[0]:
                 self.bindings[owner] = scope[0]
-                for cache in (self.failures.tables,self.failures.common_impacts,self.packets.samples,self.packets.open,self.packets.controls,self.packets.cohorts,self.packet_rosters,self.support.last):
+                for cache in (self.failures.tables,self.failures.common_impacts,self.packets.samples,self.packets.open,self.packets.shared,self.packets.controls,self.packets.cohorts,self.packet_rosters,self.packet_incidents,self.support.last):
                     for key in [k for k in cache if k[0] == owner]:
                         del cache[key]
             if isinstance(table, FailureTable):
@@ -903,10 +909,25 @@ class OptionalRuntime:
                 if (len(expected)!=len(roster) or any(current.get((target,radio,bss)) is not True for radio,bss in expected)
                         or self.adapter.packet_impact_bindings(worker,target)!=roster or not self.still_allowed(worker,scope)):
                     return None
+                shared={r[2] for r in roster if approval.bulk_opt_in and policy.allow_bulk_assoc_failure
+                        and not self.adapter.is_demoted(owner,approval.revision)
+                        and self.failures.common_impact(owner,target,session,scope[0],
+                            {r[2]},at=table.utc,now=int(worker.wall()))}
+                shared_scopes=frozenset((r[0],r[3]) for r in roster if r[2] in shared)
+                previous_incident=self.packet_incidents.get((owner,target))
+                checker=getattr(type(self.adapter),"packet_incident_transition",None)
+                changed=False
+                if callable(checker):
+                    if self.adapter.packet_incident_transition(owner,target,session,previous_incident,incident) is not True:
+                        return None
+                    changed=previous_incident is not None and previous_incident!=incident
+                if (owner,target) not in self.packet_rosters and len(self.packet_rosters)>=32768:
+                    return None
                 events=self.packets.observe_cohort(table,expected,policy.h03_min_active_clients,
                         radio_error=self.adapter.has_verified_radio_error,
-                        data_failure=self.adapter.has_confirmed_data_failure,
-                        reset_history=previous_roster is not None and previous_roster!=(scope[0],session,roster))
+                        data_failure=self.adapter.has_confirmed_data_failure,shared_scopes=shared_scopes,new_incident=changed,
+                        reset_history=(previous_roster is not None and previous_roster!=(scope[0],session,roster))
+                        or (previous_roster is None and any(key[:2]==(owner,target) for key in self.packets.samples)))
                 if events is None:return None
                 # A label/channel remap with the same BSSID cannot relabel a
                 # prior packet cohort. Keep the exact admitted chart roster.
@@ -914,31 +935,15 @@ class OptionalRuntime:
                     self.packets.cohorts.pop((owner,target),None)
                     return None
                 self.packet_rosters[owner,target]=(scope[0],session,roster)
-                if approval.bulk_opt_in and policy.allow_bulk_assoc_failure and not self.adapter.is_demoted(owner,approval.revision):
-                    shared={r[2] for r in roster if self.failures.common_impact(owner,target,session,scope[0],
-                                {r[2]},at=table.utc,now=int(worker.wall()))}
-                    scoped={(r[0],r[3]):r[2] for r in roster}
-                    filtered=[]
-                    for event in events:
-                        if event["stage"] not in ("WATCH","SUSPECTED"):
-                            filtered.append(event);continue
-                        local=[]
-                        for sample in table.samples:
-                            if sample.radio!=event["radio_id"] or scoped[sample.radio,sample.bssid] in shared:
-                                continue
-                            _,cached,qualified=self.packets.samples[owner,target,sample.radio,sample.bssid]
-                            stopped={c[0] for c,(n,first) in qualified.items() if n>=3 and cached.mono-first>=180}
-                            if len(stopped)>=policy.h03_min_active_clients:
-                                local.append((sample,stopped,min(qualified[c][0] for c in qualified if c[0] in stopped)))
-                        if local:
-                            radio_error=any(self.adapter.has_verified_radio_error(s) is True for s,_,_ in local)
-                            data_error=any(self.adapter.has_confirmed_data_failure(s) is True for s,_,_ in local)
-                            filtered.append({**event,"stage":"SUSPECTED" if radio_error or data_error else "WATCH",
-                                "evidence":{**event["evidence"],"distinct_clients":len(set().union(*(cs for _,cs,_ in local))),
-                                  "consecutive_intervals":min(n for _,_,n in local),"independent_radio_error":radio_error,
-                                  "confirmed_data_failure":data_error}})
-                    events=filtered
+                if callable(checker):self.packet_incidents[owner,target]=incident
             elif isinstance(table, PacketSample) and step == "client_table" and table.ap == target:
+                # A cohort-capable adapter must prove the entire current chart.
+                # Reject singleton output without dropping the last valid roster
+                # or changing its baselines. A later remap still resets evidence.
+                if (callable(getattr(type(self.adapter),"packet_impact_bindings",None))
+                        or (owner,target) in self.packet_rosters):
+                    self.packets.cohorts.pop((owner,target),None)
+                    return None
                 confirmation = self.adapter.current_bssids(worker).get((table.ap, table.radio, table.bssid))
                 if not confirmation:
                     return None

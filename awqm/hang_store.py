@@ -535,6 +535,30 @@ class HangStore:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
+    def packet_incident_transition(self, owner, ap, session, previous, current):
+        """Authorize resetting local packet evidence only after a durable close.
+
+        An absent target, owner transfer or stale session is not a close.
+        """
+        with self._read() as db:
+            if db is None or not current:
+                return False
+            row = _one(db, """SELECT i.incident_id FROM hang_ap_state s
+                JOIN hang_incidents i ON i.incident_id=s.active_incident_id
+                WHERE s.ap_key=? AND s.owner_wlc_ip=? AND s.session_gen=?
+                  AND s.observation_quality='OBSERVED' AND i.closed_utc IS NULL
+                  AND i.incident_id=? AND i.ap_key=? AND i.owner_wlc_ip=?""",
+                (ap,owner,session,current,ap,owner))
+            if row is None:
+                return False
+            if previous is None or previous == current:
+                return True
+            return db.execute("""SELECT 1 FROM hang_incidents i
+                JOIN hang_operator_actions a ON a.incident_id=i.incident_id
+                WHERE i.incident_id=? AND i.ap_key=? AND i.owner_wlc_ip=?
+                  AND i.closed_utc IS NOT NULL AND i.close_reason='OPERATOR_CLOSED'
+                  AND a.action_type='CLOSE' LIMIT 1""",(previous,ap,owner)).fetchone() is not None
+
     def record_observation(self, payload):
         return self.record_observations((payload,))[0]
 

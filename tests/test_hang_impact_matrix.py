@@ -231,6 +231,16 @@ class ImpactMatrixTest(unittest.TestCase):
             suppressed=runtime.current_packet_impact(worker,"ap")
             self.assertEqual(suppressed["impact"]["pattern"],"shared_service")
             self.assertIsNone(suppressed["impact"]["affected_clients"])
+            # A partial singleton from a cohort-capable adapter must not mutate
+            # stored baselines or erase the roster which detects a later remap.
+            prior_roster=runtime.packet_rosters["owner","ap"]
+            prior_samples=dict(runtime.packets.samples)
+            envelope[0]=receipt(5).samples[0]
+            worker.schedule.protection.cpu(10,now[0])
+            self.assertIsNone(runtime.idle_turn(worker))
+            self.assertEqual(runtime.packet_rosters["owner","ap"],prior_roster)
+            self.assertEqual(runtime.packets.samples,prior_samples)
+            now[0]+=61
             # Same physical BSSID under a changed SSID or channel is not a
             # current comparable receipt and must not relabel old evidence.
             moved=tuple((*r[:4],45) if i==0 else r for i,r in enumerate(bindings))
@@ -249,3 +259,42 @@ class ImpactMatrixTest(unittest.TestCase):
             self.assertEqual(runtime.packets.samples,before)
             self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
             self.assertNotIn("opaque-",repr(result))
+
+    def test_shared_only_scopes_never_block_local_incident_recovery(self):
+        from awqm.hang_packets import PacketCohort, PacketSample, PacketStalls
+        tracker=PacketStalls();expected=frozenset({('r1','local'),('r2','shared')})
+        shared=frozenset({('r2','shared')})
+        def feed(i):
+            at=1000+i*60
+            rows=tuple(PacketSample('owner','session','ap',radio,bss,'epoch',str(i),at,i*60,
+                {(f'{bss}-{n}','attach'):(value,value) for n in range(3)},True,True)
+                for radio,bss,value in (('r1','local',min(i,1) if i<5 else i),('r2','shared',min(i,1))))
+            return tracker.observe_cohort(PacketCohort('owner','session','ap',str(i),at,i*60,rows),
+                 expected,3,radio_error=lambda _:True,data_failure=lambda _:False,shared_scopes=shared)
+        for i in range(4):self.assertEqual(feed(i),[])
+        events=feed(4);self.assertEqual([(e['radio_id'],e['stage']) for e in events],[('r1','SUSPECTED')])
+        self.assertNotIn(('owner','ap','r2','shared'),tracker.open)
+        self.assertIn(('owner','ap','r2','shared'),tracker.shared)
+        for i in (5,6,7):self.assertEqual([e['stage'] for e in feed(i)],['RECOVERING'])
+        self.assertEqual([e['stage'] for e in feed(8)],['RECOVERED'])
+        self.assertFalse(tracker.open)
+
+
+    def test_remap_veto_survives_until_verified_new_incident(self):
+        from awqm.hang_packets import PacketCohort,PacketSample,PacketStalls
+        tracker=PacketStalls()
+        expected=frozenset({("r","b")})
+        def feed(i,**kw):
+            row=PacketSample("owner","session","ap","r","b","epoch",str(i),1000+i*61,i*61,
+                             {(str(n),"assoc"):(100+min(i,1),100+min(i,1)) for n in range(3)},True,True)
+            return tracker.observe_cohort(PacketCohort("owner","session","ap",row.run,row.utc,row.mono,(row,)),
+                expected,3,radio_error=lambda _:True,data_failure=lambda _:False,**kw)
+        for i in range(5):feed(i)
+        self.assertTrue(tracker.open)
+        feed(5,reset_history=True)
+        self.assertTrue(next(iter(tracker.open.values()))["invalidated"])
+        feed(6)
+        self.assertTrue(tracker.open)
+        self.assertEqual(feed(7,new_incident=True),[])
+        self.assertFalse(tracker.open)
+        self.assertEqual(len(tracker.samples),1)

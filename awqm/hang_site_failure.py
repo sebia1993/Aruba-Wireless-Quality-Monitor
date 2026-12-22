@@ -295,6 +295,9 @@ class SiteFailureAdapter:
     def bulk_scope_ready(self,worker):
         return bool(self._bss(worker))
 
+    def packet_incident_transition(self, owner, ap, session, previous, current):
+        return self.store.hang.packet_incident_transition(owner,ap,session,previous,current)
+
     def open_targets(self, owner):
         return {s["ap_key"] for s in self.store.hang.open_states() if s["owner_wlc_ip"] == owner}
 

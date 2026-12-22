@@ -201,6 +201,21 @@ class HangStorageTests(unittest.TestCase):
         self.operator("late-old","MITIGATION",incident=old)
         self.assertEqual(self.ledger.ap_summary(AP)["active_incident_id"], second)
 
+    def test_packet_history_transition_requires_explicit_durable_close(self):
+        first=self.ledger.record_observation(sample())
+        check=self.ledger.packet_incident_transition
+        owner="192.0.2.4"
+        self.assertTrue(check(owner,AP,"1",None,first))
+        self.assertFalse(check(owner,AP,"2",None,first))
+        self.assertFalse(check(owner,OTHER,"1",None,first))
+        self.operator("close-packet","CLOSE",incident=self.ledger.detail(first))
+        self.assertFalse(check(owner,AP,"1",first,first))
+        self.now=170
+        second=self.ledger.record_observation(sample("second",160))
+        self.assertNotEqual(first,second)
+        self.assertTrue(check(owner,AP,"1",first,second))
+        self.assertFalse(check(owner,AP,"1","absent",second))
+
     def test_raw_pruning_capacity_and_atomic_batch(self):
         open_id, closed_id = self.ledger.record_observations([
             sample(evidence={"raw":"local text", "before":5}),
