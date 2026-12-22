@@ -17,6 +17,8 @@ from html.parser import HTMLParser
 from ipaddress import IPv4Network
 from pathlib import Path
 import re
+import json
+from urllib.parse import urlsplit
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -315,11 +317,47 @@ def _verify_desktop(pw):
             p.set_default_timeout(8000)
             errors = []
             p.on("pageerror", lambda e: errors.append(f"{type(e).__name__}: {e}"))
-            p.goto(base + "#settings=" + token)
+            startup={"scripts":[],"failed":[],"requests":[],"responses":[],"document_status":None}
+            started=time.monotonic()
+            def request_trace(request):
+                path=urlsplit(request.url).path
+                if (path.startswith("/api/") or path.endswith(".js")) and len(startup["requests"])<50:
+                    startup["requests"].append((path,request.method,round((time.monotonic()-started)*1000)))
+            def response_trace(response):
+                path=urlsplit(response.url).path
+                if path.endswith(".js") and len(startup["scripts"])<40:
+                    startup["scripts"].append((path,response.status))
+                elif path.startswith("/api/") and len(startup["responses"])<40:
+                    startup["responses"].append((path,response.status,round((time.monotonic()-started)*1000)))
+            def failure_trace(request):
+                path=urlsplit(request.url).path
+                if len(startup["failed"])<40 and (path.endswith(".js") or path.startswith("/api/")):
+                    startup["failed"].append(path)
+            p.on("request",request_trace)
+            p.on("response",response_trace)
+            p.on("requestfailed",failure_trace)
+            document=p.goto(base + "#settings=" + token)
+            startup["document_status"]=document.status if document else None
 
             # Overview: 3 nav buttons, 5 KPI cards, 2 RF cluster cards + 3 unconfirmed WLCs
-            expect(p.locator("#nav button")).to_have_count(3)
-            expect(p.locator("#content .ui-kpi")).to_have_count(5)
+            try:
+                expect(p.locator("#nav button")).to_have_count(3)
+                expect(p.locator("#content .ui-kpi")).to_have_count(5)
+            except AssertionError:
+                print("Cluster RF startup fixture evidence:",json.dumps({
+                    **startup,"error_count":len(errors),
+                    "browser":p.evaluate("""()=>({ready:document.readyState,unified:!!window.AwqmUnified,
+                        diagnostic:!!window.AwqmDiagnosticDom,refresh:typeof window.awqmRefreshDevices,
+                        nav:document.querySelectorAll('#nav button').length,
+                        kpis:document.querySelectorAll('#content .ui-kpi').length,
+                        scriptResources:performance.getEntriesByType('resource').filter(r=>r.initiatorType==='script')
+                          .slice(0,40).map(r=>({path:new URL(r.name).pathname,duration:Math.round(r.duration),transfer:r.transferSize}))})""")
+                    }),flush=True)
+                raise
+            finally:
+                p.remove_listener("request",request_trace)
+                p.remove_listener("response",response_trace)
+                p.remove_listener("requestfailed",failure_trace)
             expect(p.locator(".operator-summary")).to_have_count(0)
             expect(p.locator(".wlc-cluster-panel .wlc-coverage")).to_contain_text("관측")
             expect(p.locator(".wlc-coverage")).to_contain_text("마지막 게시")

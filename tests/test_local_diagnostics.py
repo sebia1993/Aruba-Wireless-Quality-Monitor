@@ -142,14 +142,25 @@ class LocalDiagnosticsTests(unittest.TestCase):
                     db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
                 lock = sqlite3.connect(store.root / "core.db", check_same_thread=False)
                 lock.execute("BEGIN IMMEDIATE")
-                timer = threading.Timer(0.10, lock.rollback)
+                release_times=[]
+                fixture_started=time.monotonic()
+                def release_fixture_lock():
+                    release_times.append(("enter",time.monotonic()-fixture_started))
+                    lock.rollback()
+                    release_times.append(("done",time.monotonic()-fixture_started))
+                timer = threading.Timer(0.10, release_fixture_lock)
                 if release_during_close:
                     timer.start()
                 try:
                     start = time.monotonic()
                     with patch("awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5):
                         if release_during_close:
-                            self.diag.close_writer()
+                            try:
+                                self.diag.close_writer()
+                            except (sqlite3.OperationalError,TimeoutError):
+                                print("Shutdown fixture timing:",{"close_elapsed":time.monotonic()-start,
+                                    "timer":release_times[:],"timer_alive":timer.is_alive()},flush=True)
+                                raise
                         else:
                             with self.assertRaises((sqlite3.OperationalError, TimeoutError)):
                                 self.diag.close_writer()
@@ -361,8 +372,18 @@ class LocalDiagnosticsTests(unittest.TestCase):
         shell.responses["show lc-cluster group-membership"] = "Invalid input"
         monitor = DeviceMonitor(lambda *args,**kwargs:shell,diagnostics=self.diag)
         self.addCleanup(monitor.close)
+        started=time.monotonic()
         monitor.start(profile(),"fixture")
-        until(lambda:monitor.state(profile().id)["observed_at"] is not None)
+        try:
+            until(lambda:monitor.state(profile().id)["observed_at"] is not None)
+        except AssertionError:
+            state=monitor.state(profile().id)
+            print("Disconnect fixture timing:",{"elapsed":time.monotonic()-started,
+                "ownership":monitor.ownership_state(),"wire_calls":len(shell.calls),
+                "observed":state.get("observed_at") is not None,
+                "writer_active":self.diag.status().get("writer_active"),
+                "storage_error":self.diag.status().get("storage_error")},flush=True)
+            raise
         worker = self.diag._runtime.engine.workers[profile().id]
         with patch.object(worker,"quiesce_collection",side_effect=sqlite3.OperationalError("synthetic journal error")):
             self.diag.disconnect(profile().id,shell)
