@@ -187,7 +187,21 @@ def exercise(pw, root, desktop):
                     page.clock.fast_forward(10500 - stepped)
             page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
         for tick in range(1, 6):
+            if tick == 3:
+                # As in detailed NOC, a status reflow after the synchronous
+                # board patch must not compete with explicit scroll restoration.
+                page.evaluate("""() => {
+                    const stamp=document.getElementById('last-published');
+                    const observer=new MutationObserver(() => {
+                        observer.disconnect();
+                        document.getElementById('notice').style.marginBottom='52px';
+                    });
+                    observer.observe(stamp,{childList:true,subtree:true});
+                }""")
             board_publication(tick)
+            if tick == 3:
+                expect(page.locator("#notice")).to_have_css("margin-bottom", "52px")
+            page.clock.run_for(100)
             actual=page.evaluate("""() => [fixtureBoard.map(n=>n.isConnected),
               fixtureBoard[1].open,document.activeElement===fixtureBoard[2],scrollY]""")
             assert actual==[[True,True,True],True,True,overview_scroll],(tick,actual,hourly_reads,page.evaluate("""()=>{
@@ -196,6 +210,7 @@ def exercise(pw, root, desktop):
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];
             }"""))
         assert len(hourly_reads)==1, hourly_reads
+        page.locator("#notice").evaluate("node=>node.style.removeProperty('margin-bottom')")
         # Also preserve focus inside the async-owned disclosure itself.
         mini.locator("summary").focus()
         board_publication(6)
