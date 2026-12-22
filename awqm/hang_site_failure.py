@@ -186,11 +186,23 @@ class SiteFailureAdapter:
         self.local_demotion = set()
 
     def approval(self, owner):
+        # Invalid optional configuration revokes optional admission, never
+        # interrupts passive collection or exposes the malformed contents.
+        try:
+            return self._approval(owner)
+        except (OSError,ValueError):
+            return None
+
+    def _approval(self, owner):
         with LOCK:
             p = _profiles(self.root).get(owner)
             if not p or not p["approved_utc"] <= time.time() < p["expires_utc"]:
                 return None
             s = _options(self.root,p)
+            # Unreadable demotion evidence cannot grant optional dispatch.
+            latch = _read(self.root,LATCHES).get(owner)
+            if latch is not None and not isinstance(latch,dict):
+                raise ValueError("HANG_SITE_DEMOTION_INVALID")
             return Approval(owner, p["fingerprint"], p["build"], p["scope"], _tag(p), p["expires_utc"],
                             bool(p["bulk_syntax"]),bool(p["targeted_syntax"] and p.get("approved_target_aps")),s.get("bulk") is True,
                             bool(p.get("approved_target_aps") and s.get("targeted") is True),p["idle_recurrence"],p["count_recurrence"],
@@ -209,14 +221,22 @@ class SiteFailureAdapter:
 
     def is_demoted(self, owner, rev):
         with LOCK:
-            return ((owner,rev) in self.local_demotion or
-                    (_read(self.root,LATCHES).get(owner) or {}).get("tag") == rev)
+            try:
+                row=_read(self.root,LATCHES).get(owner)
+                if row is not None and not isinstance(row,dict):
+                    return True
+                return (owner,rev) in self.local_demotion or (row or {}).get("tag")==rev
+            except (OSError,ValueError):
+                return True
 
     def verified_build(self, worker):
         proof = confirmed_md(worker.session)
         if not proof:
             return None
-        row = _profiles(self.root).get(proof[0])
+        try:
+            row = _profiles(self.root).get(proof[0])
+        except (OSError,ValueError):
+            return None
         if row is None or row["fingerprint"] != proof[1]:
             return None
         shell = getattr(worker.session,"source",worker.session)
@@ -325,7 +345,10 @@ class SiteFailureAdapter:
             return "INVESTIGATION_DISABLED"
         if not proof or len(proof)!=2 or proof[0]!=self.targets[worker.controller]:
             return "TARGET_SCOPE_UNVERIFIED"
-        approval=self.approval(proof[0])
+        try:
+            approval=self._approval(proof[0])
+        except (OSError,ValueError):
+            return "TARGET_SCOPE_UNVERIFIED"
         if not approval or ap not in approval.approved_target_aps:
             return "TARGET_AP_APPROVAL_REQUIRED"
         if not approval.targeted or not approval.targeted_syntax or not approval.target_opt_in:
@@ -363,7 +386,11 @@ class SiteFailureAdapter:
     def read_verified(self, worker, step, target, timeout, *, wire_command):
         from .ssh_shell import DispatchedProbeTimeout, ShellError
         owner = self.targets[worker.controller]
-        proof, p = confirmed_md(worker.session), _profiles(self.root).get(owner)
+        proof=confirmed_md(worker.session)
+        try:
+            p = _profiles(self.root).get(owner)
+        except (OSError,ValueError):
+            raise EligibilityLost("HANG_SITE_APPROVAL_REQUIRED") from None
         approval = self.approval(owner)
         bulk = step == "bulk_failure"
         if not p or not approval or _tag(p) != approval.revision or step not in {"bulk_failure","targeted_failure"}:

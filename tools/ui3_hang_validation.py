@@ -149,7 +149,7 @@ def exercise(page, store):
     with page.expect_download() as saved:
         panel.get_by_role("button", name="마스킹한 근거 내려받기", exact=True).click()
     download = saved.value
-    assert download.suggested_filename == "AWQM-AP-incident.json" and download.failure() is None
+    assert download.suggested_filename == "AWQM-AP-incident.json" and download.failure() is None, (download.suggested_filename, download.failure())
     serialized = Path(download.path()).read_text(encoding="utf8")
     exported = json.loads(serialized)
     assert exported["masked"] is True and exported["current_revision"] == 7
@@ -161,6 +161,108 @@ def exercise(page, store):
                     "fixture-local-capture","fixture-private-field-note"):
         assert private not in serialized
     return {"report_revision":2, "revision":7, "masked_download":"pass", "source":"synthetic", "result":"pass"}
+
+
+def passive_review_fixture(root,view):
+    """Persist real normalized H1 evidence and H4 scoped hold reasons (no transport)."""
+    from unittest.mock import Mock,patch
+    from awqm.hang_optional import FailureEvidence,FailureRow,FailureTable,OptionalRuntime
+    from awqm.hang_site_failure import CHECKS,MANIFEST,SiteFailureAdapter,set_node_opt_in
+    from awqm.hang_observations import AP
+    owner="192.0.2.2";fingerprint="SHA256:"+"A"*43
+    approved="fixture:02:00:00:00:00:10";unapproved="fixture:02:00:00:00:00:20"
+    now=int(time.time())
+    policy=HangPolicy(enabled=True,allow_bulk_assoc_failure=True,allow_targeted_detail=True)
+    manifest=dict(owner=owner,fingerprint=fingerprint,account="fixture_reader",model="fixture",build="8.0.0.1",
+        approved_target_aps=[approved],scope="synthetic-scope",revision="review-1",
+        approved_utc=now-60,expires_utc=now+3600,checks=dict.fromkeys(CHECKS,True),physical_aps_compared=2,
+        bulk_syntax="show ap debug association-failure",targeted_syntax="show ap debug association-failure",
+        mac_syntax=False,quoted_names=False,idle_recurrence=False,count_recurrence=False,
+        title="Synthetic failures",footer_label="Synthetic rows:",columns=dict(ap_name="AP",bssid="BSS",
+        client_mac="Client",reason="Reason",ssid="SSID"),reasons={"Synthetic timeout":"AP_TIMEOUT"})
+    (root/"config").mkdir(exist_ok=True)
+    (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[manifest]}),encoding="utf8")
+    set_node_opt_in(root,owner,bulk=True,targeted=True)
+    adapter=SiteFailureAdapter(root,view.store,"fixture",{"WLC-1":owner},lambda:policy)
+    runtime=OptionalRuntime(adapter,lambda:policy)
+    transport=Mock()
+    worker=SimpleNamespace(controller="WLC-1",instance_id="fixture",generation=3,session=transport,wall=lambda:now)
+    aps={approved:AP(members=frozenset({("0","02:00:00:00:00:11")}),name="FIXTURE-APPROVED"),
+         unapproved:AP(members=frozenset({("0","02:00:00:00:00:21")}),name="FIXTURE-UNAPPROVED")}
+    proof=(owner,fingerprint)
+    with patch("awqm.hang_site_failure.confirmed_md",return_value=proof), \
+         patch.object(adapter,"verified_build",return_value=manifest["build"]),patch.object(adapter,"_bss",return_value=aps):
+        reasons={ap:runtime.passive_hold_reason(worker,proof,ap) for ap in aps}
+        assert reasons=={approved:None,unapproved:"TARGET_AP_APPROVAL_REQUIRED"},reasons
+        decoder=FailureEvidence(lambda *_:False,lambda *_:None)
+        approval=adapter.approval(owner)
+        def sample(at,rows):
+            data=FailureTable(owner,"fixture:3",approval.scope,str(at),at,2,100,len(rows),tuple(rows))
+            current={(r.ap,r.radio,r.bssid):True for r in rows}
+            return decoder.ingest(approval,policy,proof,manifest["build"],data,current,set(aps))
+        assert not sample(now-10,[])
+        rows=[FailureRow(ap,"0",f"fixture-private-bssid-{i}",f"fixture-private-client-{i}","fixture-private-ssid",
+            "AP_TIMEOUT",stable_id=f"fixture-private-event-{i}") for ap,count in ((approved,65),(unapproved,2)) for i in range(count)]
+        events=sample(now,rows)
+        assert len(events)==2
+        for e in events:
+            ap=e["ap_key"]
+            e["snapshot"]={**e.get("snapshot",{}),"ap_name":aps[ap].name,"investigation_wait_reason":reasons[ap]}
+        ids=view.store.hang.record_observations(events)
+        transport.run_response.assert_not_called()
+    return {e["ap_key"]:(identifier,reasons[e["ap_key"]],e["evidence"]) for e,identifier in zip(events,ids)}
+
+
+def verify_passive_evidence(page,records,*,desktop_url=None,token=None,require_download=True):
+    """Use the real Hang panel/GET/export rather than a DOM or API stub."""
+    from urllib.parse import parse_qs,urlsplit
+    for ap,(identifier,reason,expected) in records.items():
+        if desktop_url:
+            page.goto(desktop_url+"#settings="+token+"&hang_incident="+identifier)
+        else:
+            # Reopen the actual list so each case is separately selected.
+            open_secondary(page,"incidents")
+            page.locator("[data-case-kind=hang]").click()
+            row=page.get_by_role("row").filter(has_text="AP 사건 "+identifier[:8])
+            row.get_by_role("button",name="근거 보기",exact=True).click()
+        panel=page.locator("#incidents-hub .obs-detail-section")
+        expect(panel.get_by_role("region",name="AP 상태 요약")).to_be_visible()
+        technical=panel.locator("details").filter(has=page.locator("summary",has_text="기술 근거"))
+        technical.locator(":scope > summary").press("Enter")
+        expect(technical).to_contain_text("해당 AP의 별도 조회 승인 없음" if reason else "기록 없음")
+        if expected.get("attachment_counts_incomplete"):
+            expect(technical).to_contain_text("실패 관측 BSSID 수 65")
+            expect(technical).to_contain_text("실패 관측 고유 단말 65")
+            expect(technical).to_contain_text("BSSID별 근거 상한 초과 · 상세 일부 미제공")
+            expect(technical).not_to_contain_text("이 관측의 BSSID별(익명)")
+        else:
+            expect(technical).to_contain_text("이 관측의 BSSID별(익명)")
+            expect(technical).not_to_contain_text("BSSID별 근거 상한 초과")
+        def exported(response):
+            if desktop_url:
+                if not response.url.endswith("/api/desktop/analysis"):return False
+                try:requested=urlsplit(response.request.post_data_json["source"])
+                except (KeyError,TypeError):return False
+            else:
+                requested=urlsplit(response.url)
+            return requested.path=="/api/hang/export" and parse_qs(requested.query).get("id")==[identifier]
+        with page.expect_response(exported) as result, page.expect_download() as received:
+            technical.get_by_role("button",name="마스킹한 근거 내려받기",exact=True).click()
+        assert result.value.status==200
+        body=result.value.json()
+        raw=json.dumps(body,ensure_ascii=False)
+        if require_download:
+            assert received.value.failure() is None,received.value.failure()
+            assert json.loads(Path(received.value.path()).read_text("utf8"))==body
+        assert body["masked"] is True
+        event=body["events"][0]["evidence"]
+        for k,v in expected.items():
+            if k in ("distinct_clients","observed_bssid_count","attachment_counts","attachment_counts_incomplete"):
+                assert event[k]==v,(k,event.get(k))
+        if expected.get("attachment_counts_incomplete"):assert "attachment_counts" not in event
+        for secret in ("fixture-private-bssid","fixture-private-client","fixture-private-ssid","fixture-private-event",ap):
+            assert secret not in raw
+    return {"mixed_scope":True,"bssid_overflow":True,"masked_export":True,"masked_download":require_download}
 
 
 def run():
@@ -205,8 +307,16 @@ def run():
         # The navigation markup is visible before the dashboard binds its handlers.
         expect(page.locator("body")).to_have_attribute("data-screen", "overview")
         service_result = exercise(page,service_view.store)
+        desktop_review=passive_review_fixture(local,view)
+        service_review=passive_review_fixture(remote,service_view)
+        desk=browser.new_page()
+        desk.on("pageerror",lambda err:errors.append(type(err).__name__))
+        desk_result=verify_passive_evidence(desk,desktop_review,desktop_url=base,token=token)
+        remote_result=verify_passive_evidence(page,service_review)
         assert not errors, errors
-        return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0}
+        assert not devices.monitor.requests
+        return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0,
+                "passive_review_desktop":desk_result,"passive_review_service":remote_result}
 
 
 if __name__ == "__main__":
