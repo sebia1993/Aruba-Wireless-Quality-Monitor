@@ -911,13 +911,20 @@ def read_restore_pointer_receipt(state):
             if _data_stat(os.fstat(f.fileno()))!=before or _data_stat(path.lstat())!=before:
                 raise ValueError
         d=json.loads(raw)
-        keys={"version","operation","phase","binding","old","new"}
+        keys={"version","operation","phase","binding","old","new","ledger","old_inventory","new_inventory"}
         if (type(d) is not dict or d.keys()!=keys or type(d["version"]) is not int
-                or d["version"]!=1 or not re.fullmatch(r"[0-9a-f]{32}",d["operation"])
+                or d["version"]!=2 or not re.fullmatch(r"[0-9a-f]{32}",d["operation"])
                 or d["phase"] not in ("in_progress","ready","closed")
                 or type(d["binding"]) is not list or len(d["binding"])!=3
+                or type(d["ledger"]) is not list or len(d["ledger"])!=3
+                or type(d["ledger"][0]) is not str or len(d["ledger"][0])<16
+                or type(d["ledger"][1]) is not int or d["ledger"][1]<0
+                or not re.fullmatch(r"(?:GENESIS|[0-9a-f]{64})",d["ledger"][2])
                 or not re.fullmatch(r"[0-9a-f]{64}",d["old"])
                 or (d["new"] is not None and not re.fullmatch(r"[0-9a-f]{64}",d["new"]))
+                or not re.fullmatch(r"[0-9a-f]{64}",d["old_inventory"])
+                or ((d["new"] is None)!=(d["new_inventory"] is None))
+                or (d["new_inventory"] is not None and not re.fullmatch(r"[0-9a-f]{64}",d["new_inventory"]))
                 or (d["phase"]=="ready" and d["new"] is None)
                 or raw!=json.dumps(d,sort_keys=True,separators=(",",":")).encode("utf-8")):
             raise ValueError

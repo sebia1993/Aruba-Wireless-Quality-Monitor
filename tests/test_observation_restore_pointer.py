@@ -76,7 +76,7 @@ class ObservationRestorePointer(unittest.TestCase):
     def test_current_change_or_active_control_fails_before_staging(self):
         from awqm.control_ledger import ControlRestoreBlocked
         approved=self.prepare()
-        with patch("awqm.observation_restore_pointer.ControlLedger.begin_restore_fence",
+        with patch("awqm.observation_restore_pointer._begin_operation_fence",
                    side_effect=ControlRestoreBlocked("synthetic active operation")):
             with self.assertRaises(ControlRestoreBlocked):self.apply(approved)
         self.assertEqual(list(self.target.iterdir()),[])
@@ -99,7 +99,7 @@ class ObservationRestorePointer(unittest.TestCase):
         from awqm.observation_restore_pointer import inspect_observation_restore_recovery
         from awqm.storage_locations import resolve_runtime_storage_locations,StorageRestoreRecoveryRequired
         approved=self.prepare()
-        with patch("awqm.observation_restore_pointer.ControlLedger.end_restore_fence",
+        with patch("awqm.observation_restore_pointer._resolve_operation_fence",
                    side_effect=OSError("synthetic interrupted release")):
             with self.assertRaises(OSError):self.apply(approved)
         self.assertEqual(inspect_observation_restore_recovery(self.selection),"verified_copy_selected")
@@ -107,3 +107,42 @@ class ObservationRestorePointer(unittest.TestCase):
         with self.assertRaises(StorageRestoreRecoveryRequired):
             resolve_runtime_storage_locations(self.state,owner="desktop")
         self.assertTrue((self.data/"core.db").exists())
+
+    def test_explicit_recovery_only_releases_the_exact_same_operation(self):
+        from awqm.control_ledger import ControlLedger
+        from awqm.observation_restore_pointer import reconcile_observation_restore
+        approved=self.prepare()
+        with patch("awqm.observation_restore_pointer._resolve_operation_fence",
+                   side_effect=OSError("synthetic crash before completion")):
+            with self.assertRaises(OSError):self.apply(approved)
+        ledger=ControlLedger(self.state)
+        self.assertTrue(ledger.continuity_info()["restore_pending"])
+        with self.assertRaises(PermissionError):
+            reconcile_observation_restore(self.selection,authorized=lambda *_:False,quiescent=self.allow)
+        self.assertTrue(ledger.continuity_info()["restore_pending"])
+        state=reconcile_observation_restore(self.selection,authorized=lambda *_:True,quiescent=self.allow)
+        self.assertEqual(state,"verified_copy_selected")
+        self.assertFalse(ledger.continuity_info()["restore_pending"])
+        self.assertTrue((self.data/"core.db").exists())
+
+    def test_recovery_refuses_foreign_fence_or_tampered_restored_data(self):
+        from awqm.control_ledger import ControlLedger
+        from awqm.observation_restore_pointer import reconcile_observation_restore
+        from awqm.storage_locations import StorageRestoreRecoveryRequired
+        approved=self.prepare()
+        with patch("awqm.observation_restore_pointer._resolve_operation_fence",
+                   side_effect=OSError("synthetic interrupted release")):
+            with self.assertRaises(OSError):self.apply(approved)
+        selected=self.selection.read().collection/"core.db"
+        intact=selected.read_bytes()
+        selected.write_bytes(b"tampered")
+        with self.assertRaises(StorageRestoreRecoveryRequired):
+            reconcile_observation_restore(self.selection,authorized=lambda *_:True,quiescent=self.allow)
+        selected.write_bytes(intact)
+        ledger=ControlLedger(self.state)
+        self.assertTrue(ledger.continuity_info()["restore_pending"])
+        ledger.end_restore_fence(actor="foreign")
+        ledger.begin_restore_fence(actor="foreign",reason="foreign")
+        with self.assertRaises(StorageRestoreRecoveryRequired):
+            reconcile_observation_restore(self.selection,authorized=lambda *_:True,quiescent=self.allow)
+        self.assertTrue(ledger.continuity_info()["restore_pending"])

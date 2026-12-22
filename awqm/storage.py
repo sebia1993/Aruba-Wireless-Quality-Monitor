@@ -598,7 +598,14 @@ class Store:
 
     def observation_writes_allowed(self):
         with self.lock:
-            usage = shutil.disk_usage(self.root)
+            try:
+                usage = shutil.disk_usage(self.root)
+            except OSError as exc:
+                # An unmeasurable collection volume is not safe to write.
+                # Use the same latch so recovery still requires both margins.
+                self._observation_disk_level = "critical"
+                record_suppressed_exception("storage.observation_disk_probe", exc)
+                return False
             self._observation_disk_level = disk_level_with_recovery(
                 self._observation_disk_level, usage.free, usage.total)
             return self._observation_disk_level != "critical"
