@@ -417,3 +417,119 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
         raise ValueError("source or staged collection changed")
     check()
     return VerifiedCollectionStage(manifest,stage,stage_id,tuple(copied))
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class LocationSelection:
+    collection: Path
+    backup: Path
+    identities: tuple
+    revision: int=0
+
+    def encode(self):
+        import json
+        return json.dumps({"version":1,"collection":str(self.collection),
+            "backup":str(self.backup),"identities":self.identities,"revision":self.revision},
+            sort_keys=True,separators=(",",":")).encode("utf-8")
+
+
+class LocationSelectionStore:
+    """Durable independent root selection under the caller's exclusive owner gate.
+
+    The runtime must resolve this record before opening either store. It may
+    never default to an old root after a corrupt/inaccessible selection.
+    """
+    def __init__(self,state_root):
+        self.root,self.identity=_directory(state_root)
+
+    def _path(self):
+        from .service_config import safe_path
+        if _directory(self.root)[1]!=self.identity:
+            raise ValueError("storage state root changed")
+        return safe_path(self.root,"config/storage-locations.json")
+
+    def read(self):
+        import json,os
+        p=self._path()
+        try:before=_data_stat(p.lstat())
+        except FileNotFoundError:
+            data,di=_directory(self.root/"data");backup,bi=_directory(self.root/"backup")
+            return LocationSelection(data,backup,(di,bi))
+        if not 0<before[1]<=16384:raise ValueError("invalid location selection")
+        with os.fdopen(os.open(p,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0)),"rb") as stream:
+            if _data_stat(os.fstat(stream.fileno()))!=before:raise ValueError("location selection changed")
+            raw=stream.read(16385)
+            if _data_stat(os.fstat(stream.fileno()))!=before or _data_stat(self._path().lstat())!=before:
+                raise ValueError("location selection changed")
+        try:
+            d=json.loads(raw)
+            if (type(d) is not dict or d.keys()!={"version","collection","backup","identities","revision"}
+                    or type(d["version"]) is not int or d["version"]!=1
+                    or type(d["revision"]) is not int or not 1<=d["revision"]<2**63
+                    or type(d["collection"]) is not str or type(d["backup"]) is not str):
+                raise ValueError("invalid location selection")
+            data,di=_directory(d["collection"]);backup,bi=_directory(d["backup"])
+            result=LocationSelection(data,backup,(di,bi),d["revision"])
+            if _overlaps(data,backup) or result.encode()!=raw:
+                raise ValueError("location selection does not match directory identities")
+            return result
+        except (TypeError,ValueError,RecursionError) as exc:
+            raise ValueError("invalid or unavailable location selection") from exc
+
+    def select_collection(self,expected,stage,*,authorized,quiescent,usage=shutil.disk_usage):
+        """Revalidate all receipts; publish a copied child without replacement.
+
+        The verified AWQM-data child is the effective collection root. Only
+        after its publication and second verification is the state record
+        atomically replaced. An interruption leaves the old selection intact
+        and a recoverable, unselected copy. No original is removed.
+        """
+        from .fs_safe import atomic_write_bytes,publish_new_directory
+        from .maintenance import _validate_restored_incident_links
+        if type(expected) is not LocationSelection or type(stage) is not VerifiedCollectionStage:
+            raise ValueError("exact location and copy receipts required")
+        loc=stage.manifest.location
+        def allowed():
+            return callable(authorized) and authorized() is True and callable(quiescent) and quiescent() is True
+        def check(path):
+            if not allowed():raise PermissionError("storage approval or quiescence changed")
+            if self.read()!=expected or (loc.source,loc.other)!=(expected.collection,expected.backup):
+                raise ValueError("current location changed")
+            for directory,identity in ((loc.source,loc.identities[0]),(loc.other,loc.identities[1]),
+                    (loc.target,loc.identities[2]),(self.root,loc.identities[3]),(path,stage.identity)):
+                if _directory(directory)[1]!=identity:raise ValueError("storage identity changed")
+            if tuple(loc.target.iterdir())!=(path,):raise ValueError("target no longer exclusive")
+            space=usage(loc.target)
+            if (type(space.total) is not int or type(space.free) is not int
+                    or space.total!=loc.target_total or not 0<=space.free<=space.total
+                    or space.free<=stop_floor_bytes(space.total)):
+                raise ValueError("destination protection floor violated")
+            names=tuple(f.name for f in stage.manifest.files)
+            if (tuple(sorted(p.name for p in loc.source.iterdir()))!=names
+                    or tuple(sorted(p.name for p in path.iterdir()))!=names
+                    or tuple(_collection_file_proof(loc.source/name,quiescent=allowed) for name in names)!=stage.manifest.files
+                    or tuple(_collection_file_proof(path/name,quiescent=allowed) for name in names)!=stage.copied
+                    or tuple((f.name,f.size,f.sha256) for f in stage.copied)!=
+                       tuple((f.name,f.size,f.sha256) for f in stage.manifest.files)):
+                raise ValueError("verified source or copy changed")
+            _validate_restored_incident_links(path/"core.db")
+            if not allowed() or self.read()!=expected:raise PermissionError("storage approval changed")
+        if (loc.kind!="collection" or stage.path.parent!=loc.target
+                or not stage.path.name.startswith(".awqm-relocation-") or not stage.path.name.endswith(".partial")):
+            raise ValueError("invalid staged collection path")
+        with _SELECTION_LOCK:
+            check(stage.path)
+            destination=loc.target/"AWQM-data"
+            if not allowed():raise PermissionError("storage approval changed")
+            publish_new_directory(stage.path,destination)
+            check(destination)
+            updated=LocationSelection(destination,expected.backup,(stage.identity,expected.identities[1]),expected.revision+1)
+            p=self._path();p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            if not allowed() or self.read()!=expected:raise PermissionError("storage approval changed")
+            atomic_write_bytes(self._path(),updated.encode())
+            if self.read()!=updated:raise ValueError("location selection publication not verified")
+            return updated
+
+
+from threading import RLock
+_SELECTION_LOCK=RLock()

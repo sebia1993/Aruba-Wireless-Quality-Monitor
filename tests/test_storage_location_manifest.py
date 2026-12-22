@@ -98,3 +98,78 @@ class ClosedLocationManifest(unittest.TestCase):
         self.assertEqual({p.name:p.read_bytes() for p in self.data.iterdir()},before)
         self.assertFalse((self.target/"core.db").exists())
         self.assertTrue(all(p.name.endswith(".partial") for p in self.target.iterdir()))
+
+    def test_verified_copy_publishes_only_approved_location(self):
+        from awqm.storage_locations import LocationSelectionStore,stage_closed_collection
+        selection=LocationSelectionStore(self.state)
+        before=selection.read()
+        manifest=self.capture()
+        original={f.name:(self.data/f.name).read_bytes() for f in manifest.files}
+        stage=stage_closed_collection(manifest,state_root=self.state,authorized=lambda:True,
+                                      quiescent=lambda:True,usage=self.usage)
+        updated=selection.select_collection(before,stage,authorized=lambda:True,
+                                            quiescent=lambda:True,usage=self.usage)
+        self.assertEqual(selection.read(),updated)
+        self.assertEqual(updated.collection,self.target/"AWQM-data")
+        self.assertEqual(updated.backup,self.backup)
+        self.assertEqual({f.name:(updated.collection/f.name).read_bytes() for f in manifest.files},original)
+        self.assertEqual({f.name:(self.data/f.name).read_bytes() for f in manifest.files},original)
+
+    def test_selection_refuses_modified_copy_and_revoked_approval(self):
+        from awqm.storage_locations import LocationSelectionStore,stage_closed_collection
+        selection=LocationSelectionStore(self.state)
+        before=selection.read()
+        stage=stage_closed_collection(self.capture(),state_root=self.state,authorized=lambda:True,
+                                      quiescent=lambda:True,usage=self.usage)
+        with self.assertRaises(PermissionError):
+            selection.select_collection(before,stage,authorized=lambda:False,quiescent=lambda:True,usage=self.usage)
+        self.assertEqual(selection.read(),before)
+        (stage.path/"core.db").write_bytes(b"tampered")
+        with self.assertRaises(ValueError):
+            selection.select_collection(before,stage,authorized=lambda:True,quiescent=lambda:True,usage=self.usage)
+        self.assertEqual(selection.read(),before)
+        self.assertFalse((self.target/"AWQM-data").exists())
+
+    def test_revocation_after_folder_publish_leaves_original_selected(self):
+        from awqm.storage_locations import LocationSelectionStore,stage_closed_collection
+        selection=LocationSelectionStore(self.state)
+        before=selection.read()
+        stage=stage_closed_collection(self.capture(),state_root=self.state,authorized=lambda:True,
+                                      quiescent=lambda:True,usage=self.usage)
+        def gate():return not (self.target/"AWQM-data").exists()
+        with self.assertRaises(PermissionError):
+            selection.select_collection(before,stage,authorized=gate,quiescent=lambda:True,usage=self.usage)
+        self.assertEqual(selection.read(),before)
+        self.assertTrue((self.data/"core.db").exists())
+        self.assertTrue((self.target/"AWQM-data"/"core.db").exists())
+
+    def test_persisted_selection_rejects_replaced_directory_and_corruption(self):
+        from awqm.storage_locations import LocationSelectionStore,stage_closed_collection
+        selection=LocationSelectionStore(self.state)
+        before=selection.read()
+        stage=stage_closed_collection(self.capture(),state_root=self.state,authorized=lambda:True,
+                                      quiescent=lambda:True,usage=self.usage)
+        updated=selection.select_collection(before,stage,authorized=lambda:True,
+                                            quiescent=lambda:True,usage=self.usage)
+        with self.assertRaises(ValueError):
+            selection.select_collection(before,stage,authorized=lambda:True,quiescent=lambda:True,usage=self.usage)
+        self.assertEqual(selection.read(),updated)
+        updated.collection.rename(self.target/"original-copy")
+        updated.collection.mkdir()
+        with self.assertRaises(ValueError):selection.read()
+        self.assertTrue((self.data/"core.db").exists())
+        (self.state/"config"/"storage-locations.json").write_text("{}")
+        with self.assertRaises(ValueError):selection.read()
+
+    def test_existing_destination_never_overwritten(self):
+        from awqm.storage_locations import LocationSelectionStore,stage_closed_collection
+        selection=LocationSelectionStore(self.state)
+        before=selection.read()
+        stage=stage_closed_collection(self.capture(),state_root=self.state,authorized=lambda:True,
+                                      quiescent=lambda:True,usage=self.usage)
+        destination=self.target/"AWQM-data";destination.mkdir()
+        (destination/"keep").write_text("existing")
+        with self.assertRaises(ValueError):
+            selection.select_collection(before,stage,authorized=lambda:True,quiescent=lambda:True,usage=self.usage)
+        self.assertEqual((destination/"keep").read_text(),"existing")
+        self.assertEqual(selection.read(),before)
