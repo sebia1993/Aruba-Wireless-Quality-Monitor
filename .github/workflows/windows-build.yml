@@ -621,6 +621,8 @@ jobs:
         run: python -m tools.ui3_settings_draft
       - name: Verify advanced watch controls, display reset and backup preview
         run: |
+          python -m tools.settings_hang_advanced_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.settings_ap_watch_mutation_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_display_reset
