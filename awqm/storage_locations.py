@@ -426,12 +426,14 @@ class LocationSelection:
     backup: Path
     identities: tuple
     revision: int=0
+    binding: tuple=()
 
     def encode(self):
         import json
-        return json.dumps({"version":1,"collection":str(self.collection),
-            "backup":str(self.backup),"identities":self.identities,"revision":self.revision},
-            sort_keys=True,separators=(",",":")).encode("utf-8")
+        fields={"version":2 if self.binding else 1,"collection":str(self.collection),
+                "backup":str(self.backup),"identities":self.identities,"revision":self.revision}
+        if self.binding:fields["binding"]=self.binding
+        return json.dumps(fields,sort_keys=True,separators=(",",":")).encode("utf-8")
 
 
 class LocationSelectionStore:
@@ -440,8 +442,25 @@ class LocationSelectionStore:
     The runtime must resolve this record before opening either store. It may
     never default to an old root after a corrupt/inaccessible selection.
     """
-    def __init__(self,state_root):
+    def __init__(self,state_root,*,owner=None):
         self.root,self.identity=_directory(state_root)
+        if owner not in (None,"desktop","service"):
+            raise ValueError("unknown storage owner")
+        self.owner=owner
+
+    def _binding(self):
+        if self.owner is None:return ()
+        if sys.platform=="win32":
+            from .windows_security import current_sid
+            principal=current_sid()
+        else:
+            import os
+            principal=f"uid:{os.getuid()}"
+        if not principal:raise ValueError("unverified storage owner")
+        return self.owner,principal,self.identity
+
+    def bound_selection(self,collection,backup,identities,revision):
+        return LocationSelection(collection,backup,identities,revision,self._binding())
 
     def _path(self):
         from .service_config import safe_path
@@ -464,13 +483,17 @@ class LocationSelectionStore:
                 raise ValueError("location selection changed")
         try:
             d=json.loads(raw)
-            if (type(d) is not dict or d.keys()!={"version","collection","backup","identities","revision"}
-                    or type(d["version"]) is not int or d["version"]!=1
+            fields={"version","collection","backup","identities","revision"}
+            if (type(d) is not dict or type(d.get("version")) is not int or d["version"] not in (1,2)
+                    or d.keys()!=(fields if d["version"]==1 else fields|{"binding"})
                     or type(d["revision"]) is not int or not 1<=d["revision"]<2**63
                     or type(d["collection"]) is not str or type(d["backup"]) is not str):
                 raise ValueError("invalid location selection")
             data,di=_directory(d["collection"]);backup,bi=_directory(d["backup"])
-            result=LocationSelection(data,backup,(di,bi),d["revision"])
+            if d["version"]==2 and self.owner is None:
+                raise ValueError("owner-scoped location reader required")
+            result=(self.bound_selection(data,backup,(di,bi),d["revision"]) if d["version"]==2
+                    else LocationSelection(data,backup,(di,bi),d["revision"]))
             if _overlaps(data,backup) or result.encode()!=raw:
                 raise ValueError("location selection does not match directory identities")
             return result
@@ -524,7 +547,7 @@ class LocationSelectionStore:
             if not allowed():raise PermissionError("storage approval changed")
             publish_new_directory(stage.path,destination)
             check(destination)
-            updated=LocationSelection(destination,expected.backup,(stage.identity,expected.identities[1]),expected.revision+1)
+            updated=self.bound_selection(destination,expected.backup,(stage.identity,expected.identities[1]),expected.revision+1)
             p=self._path();p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             if not allowed() or self.read()!=expected:raise PermissionError("storage approval changed")
             atomic_write_bytes(self._path(),updated.encode())
@@ -562,7 +585,7 @@ class LocationSelectionStore:
             destination=loc.target/"AWQM-backup"
             publish_new_directory(stage.path,destination)
             check(destination)
-            updated=LocationSelection(expected.collection,destination,
+            updated=self.bound_selection(expected.collection,destination,
                                       (expected.identities[0],stage.identity),expected.revision+1)
             p=self._path()
             p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -801,12 +824,18 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     for path in (*reversed(state.parents),state):
         try:_identity(path)
         except FileNotFoundError:continue
+    restore=read_restore_pointer_receipt(state)
+    if restore is not None:
+        import json
+        scope=json.loads(json.dumps(LocationSelectionStore(state,owner=owner)._binding()))
+        if restore["phase"]!="closed" or restore["binding"]!=scope:
+            raise StorageRestoreRecoveryRequired("observation restore needs owner reconciliation")
     defaults=RuntimeStorageLocations(state,safe_path(state,"data"),safe_path(state,"backup"))
     record=safe_path(state,"config/storage-locations.json")
     try:_data_stat(record.lstat())
     except FileNotFoundError:return defaults
 
-    selection=LocationSelectionStore(state).read()
+    selection=LocationSelectionStore(state,owner=owner).read()
     if selection.revision==0:
         raise ValueError("location selection disappeared during inspection")
     boundaries=tuple(Path(p).resolve() for p in (*_system_protected_roots(),*protected_roots))
@@ -848,7 +877,7 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
                         stack.append(child)
                 else:_data_stat(st)
                 check_service_acl(path)
-    if LocationSelectionStore(state).read()!=selection:
+    if LocationSelectionStore(state,owner=owner).read()!=selection:
         raise ValueError("selected storage changed during inspection")
     return RuntimeStorageLocations(state,selection.collection,selection.backup,selection.revision)
 
@@ -860,3 +889,38 @@ def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     if result.revision:
         raise ValueError("selected storage not enabled for all runtime consumers")
     return result
+
+
+class StorageRestoreRecoveryRequired(ValueError):
+    """An interrupted restore requires explicit owner reconciliation."""
+
+
+def read_restore_pointer_receipt(state):
+    """Read a bounded canonical restore receipt without opening any store."""
+    import json,os,re
+    from .service_config import safe_path
+    path=safe_path(state,"config/observation-restore-pointer.json")
+    try:before=_data_stat(path.lstat())
+    except FileNotFoundError:return None
+    if not 0<before[1]<=16384:raise StorageRestoreRecoveryRequired("invalid restore pointer receipt")
+    try:
+        with os.fdopen(os.open(path,os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)),"rb") as f:
+            if _data_stat(os.fstat(f.fileno()))!=before:
+                raise ValueError
+            raw=f.read(16385)
+            if _data_stat(os.fstat(f.fileno()))!=before or _data_stat(path.lstat())!=before:
+                raise ValueError
+        d=json.loads(raw)
+        keys={"version","operation","phase","binding","old","new"}
+        if (type(d) is not dict or d.keys()!=keys or type(d["version"]) is not int
+                or d["version"]!=1 or not re.fullmatch(r"[0-9a-f]{32}",d["operation"])
+                or d["phase"] not in ("in_progress","ready","closed")
+                or type(d["binding"]) is not list or len(d["binding"])!=3
+                or not re.fullmatch(r"[0-9a-f]{64}",d["old"])
+                or (d["new"] is not None and not re.fullmatch(r"[0-9a-f]{64}",d["new"]))
+                or (d["phase"]=="ready" and d["new"] is None)
+                or raw!=json.dumps(d,sort_keys=True,separators=(",",":")).encode("utf-8")):
+            raise ValueError
+        return d
+    except (OSError,ValueError,TypeError,RecursionError) as exc:
+        raise StorageRestoreRecoveryRequired("invalid restore pointer receipt") from exc

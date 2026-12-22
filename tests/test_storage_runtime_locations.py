@@ -85,3 +85,19 @@ class RuntimeStorageLocations(unittest.TestCase):
         self.assertEqual(result["breakdown"]["core"],6)
         self.assertEqual(result["breakdown"]["audit"],5)
         self.assertEqual(result["total_bytes"],11)
+
+    def test_bound_record_cannot_be_copied_to_another_profile_or_role(self):
+        import shutil
+        external=self._write_selected()
+        owner_store=locations.LocationSelectionStore(self.state,owner="desktop")
+        current=locations.LocationSelectionStore(self.state).read()
+        self.record.write_bytes(owner_store.bound_selection(current.collection,current.backup,
+                               current.identities,current.revision).encode())
+        self.assertEqual(owner_store.read().backup,external)
+        with self.assertRaises(ValueError):
+            locations.LocationSelectionStore(self.state,owner="service").read()
+        other=self.root/"other-owner"
+        (other/"config").mkdir(parents=True)
+        shutil.copyfile(self.record,other/"config"/self.record.name)
+        with self.assertRaises(ValueError):
+            locations.LocationSelectionStore(other,owner="desktop").read()

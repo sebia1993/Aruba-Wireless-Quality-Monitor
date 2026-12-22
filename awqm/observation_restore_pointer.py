@@ -7,6 +7,8 @@ The control fence is acquired here. This is not a route or activation API.
 from dataclasses import dataclass
 from contextlib import closing
 from pathlib import Path
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -17,7 +19,8 @@ from .maintenance import _validate_restored_incident_links
 from .storage import DAY,MONTH
 from .storage_locations import (LocationPreview,LocationSelection,LocationSelectionStore,
     _SELECTION_LOCK,_backup_inventory,_backup_space,_collection_file_proof,_data_stat,
-    _directory,capture_closed_collection,prove_location_writable)
+    _directory,capture_closed_collection,prove_location_writable,read_restore_pointer_receipt,
+    StorageRestoreRecoveryRequired)
 
 
 @dataclass(frozen=True,slots=True,repr=False)
@@ -71,11 +74,33 @@ def _verify_restorable(directory,files):
                 raise ValueError("backup has an active partition without raw history")
 
 
+
+def _selection_receipt(selection):
+    return hashlib.sha256(selection.encode()).hexdigest()
+
+
+def inspect_observation_restore_recovery(store):
+    """Report exactly which pointer survived; do not release any fence."""
+    if type(store) is not LocationSelectionStore or store.owner is None:
+        raise StorageRestoreRecoveryRequired("exact owner scope required")
+    receipt=read_restore_pointer_receipt(store.root)
+    if receipt is None:return "none"
+    binding=json.loads(json.dumps(store._binding()))
+    if receipt["binding"]!=binding:
+        raise StorageRestoreRecoveryRequired("restore receipt belongs to another owner")
+    if receipt["phase"]=="closed":return "closed"
+    saved=_selection_receipt(store.read())
+    if saved==receipt["old"]:return "original_selected"
+    if receipt["phase"]=="ready" and saved==receipt["new"]:return "verified_copy_selected"
+    raise StorageRestoreRecoveryRequired("restore pointer outcome is ambiguous")
+
 def apply_observation_restore(store,approved,*,authorized,quiescent,
                               usage=shutil.disk_usage,protected_roots=()):
     """Publish under exact approval after full readback, preserve all originals."""
     from .fs_safe import atomic_write_bytes,publish_new_directory
-    if type(store) is not LocationSelectionStore or type(approved) is not ObservationRestorePreview:
+    from .service_config import safe_path
+    if (type(store) is not LocationSelectionStore or store.owner is None
+            or type(approved) is not ObservationRestorePreview):
         raise ValueError("exact restore request required")
     loc=approved.location
 
@@ -93,10 +118,27 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
         if refreshed!=approved:
             raise ValueError("approved restore inventory changed")
         require()
+        if inspect_observation_restore_recovery(store) not in ("none","closed"):
+            raise StorageRestoreRecoveryRequired("an earlier restore is unresolved")
         ledger=ControlLedger(store.root)
-        ledger.begin_restore_fence(actor="storage_restore")
+        if ledger.verify_continuity()["restore_pending"]:
+            raise StorageRestoreRecoveryRequired("an earlier control fence is unresolved")
+        operation=uuid4().hex
+        journal={"version":1,"operation":operation,"phase":"in_progress","binding":store._binding(),
+                 "old":_selection_receipt(approved.selection),"new":None}
+        receipt_path=safe_path(store.root,"config/observation-restore-pointer.json")
+        receipt_path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        def persist():
+            atomic_write_bytes(receipt_path,json.dumps(journal,sort_keys=True,separators=(",",":")).encode("utf-8"))
+            if read_restore_pointer_receipt(store.root)!=json.loads(json.dumps(journal)):
+                raise StorageRestoreRecoveryRequired("restore receipt could not be verified")
+        require()
+        persist()
+        armed=False
         outcome="failed"
         try:
+            ledger.begin_restore_fence(actor="storage_restore",reason="storage_pointer_"+operation)
+            armed=True
             current=prove_location_writable(loc,state_root=store.root,authorized=allowed,
                                             usage=usage,protected_roots=protected_roots)
             refreshed=preview_observation_restore(current,approved.snapshot.name,approved.selection,quiescent=allowed)
@@ -168,10 +210,12 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             destination=loc.target/"AWQM-data"
             publish_new_directory(stage,destination)
             verify_copy(destination)
-            updated=LocationSelection(destination,approved.selection.backup,
+            updated=store.bound_selection(destination,approved.selection.backup,
                 (stage_id,approved.selection.identities[1]),approved.selection.revision+1)
             config=store._path()
             config.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            journal.update(phase="ready",new=_selection_receipt(updated))
+            persist()
             anchor(destination)
             atomic_write_bytes(store._path(),updated.encode())
             if store.read()!=updated:
@@ -181,4 +225,12 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
         finally:
             # Never touch an original, failed copy or partial snapshot. An
             # interruption cannot publish through the old directory name.
-            ledger.end_restore_fence(actor="storage_restore",outcome=outcome)
+            actual=inspect_observation_restore_recovery(store)
+            if (armed and ((outcome=="completed" and actual=="verified_copy_selected")
+                    or (outcome=="failed" and actual=="original_selected"))):
+                ledger.end_restore_fence(actor="storage_restore",outcome=outcome)
+                journal["phase"]="closed"
+                persist()
+            elif not armed and actual=="original_selected" and not ledger.verify_continuity()["restore_pending"]:
+                journal["phase"]="closed"
+                persist()

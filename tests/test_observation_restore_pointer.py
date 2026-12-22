@@ -30,7 +30,7 @@ class ObservationRestorePointer(unittest.TestCase):
         with closing(sqlite3.connect(self.data/"core.db")) as db, db:
             db.execute("CREATE TABLE current_only(value)")
             db.execute("INSERT INTO current_only VALUES (1)")
-        self.selection=LocationSelectionStore(self.state)
+        self.selection=LocationSelectionStore(self.state,owner="desktop")
         self.location=preview_location("collection",self.data,self.backup,self.target,
                          state_root=self.state,copy_bytes=10**9,usage=self.usage)
 
@@ -62,7 +62,11 @@ class ObservationRestorePointer(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.apply(approved,authorized=lambda _:False)
         self.assertEqual(list(self.target.iterdir()),[])
-        with patch("awqm.fs_safe.atomic_write_bytes",side_effect=OSError("synthetic disk error")):
+        from awqm.fs_safe import atomic_write_bytes
+        def fail_selection(path,raw):
+            if path.name=="storage-locations.json":raise OSError("synthetic disk error")
+            return atomic_write_bytes(path,raw)
+        with patch("awqm.fs_safe.atomic_write_bytes",side_effect=fail_selection):
             with self.assertRaises(OSError):self.apply(approved)
         self.assertEqual(self.selection.read(),baseline)
         self.assertTrue((self.data/"core.db").exists())
@@ -89,3 +93,17 @@ class ObservationRestorePointer(unittest.TestCase):
             self.prepare()
         self.assertEqual((self.data/"maintenance.json").read_bytes(),b"operator state")
         self.assertEqual(list(self.target.iterdir()),[])
+
+    def test_interrupted_after_pointer_is_classified_without_releasing_fence(self):
+        from awqm.control_ledger import ControlLedger
+        from awqm.observation_restore_pointer import inspect_observation_restore_recovery
+        from awqm.storage_locations import resolve_runtime_storage_locations,StorageRestoreRecoveryRequired
+        approved=self.prepare()
+        with patch("awqm.observation_restore_pointer.ControlLedger.end_restore_fence",
+                   side_effect=OSError("synthetic interrupted release")):
+            with self.assertRaises(OSError):self.apply(approved)
+        self.assertEqual(inspect_observation_restore_recovery(self.selection),"verified_copy_selected")
+        self.assertTrue(ControlLedger(self.state).continuity_info()["restore_pending"])
+        with self.assertRaises(StorageRestoreRecoveryRequired):
+            resolve_runtime_storage_locations(self.state,owner="desktop")
+        self.assertTrue((self.data/"core.db").exists())
