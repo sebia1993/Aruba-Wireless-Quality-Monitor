@@ -1,6 +1,8 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
 from tools.ui3_routes import expand_advanced_settings, open_secondary
 from pathlib import Path
+import os
+import re
 from tempfile import TemporaryDirectory
 import time
 from unittest.mock import Mock
@@ -84,7 +86,7 @@ def verify():
         profile = {"action":"configure", "username":"fixture", "password":"fixture-only", "remember":False,
                    "hosts":["192.0.2.11", "192.0.2.12"]}
         devices.dispatch(profile)
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
         try:
             p = browser.new_page(viewport={"width":1366, "height":768}, color_scheme="light")
             p.set_default_timeout(5000)
@@ -155,7 +157,24 @@ def verify():
             p.locator("#nav [data-view=settings]").click()
             expand_advanced_settings(p)
             p.locator("[data-settings-tab=data]").click()
-            expect(p.locator("#desktop-storage dd")).to_have_count(5)
+            storage = p.locator("#desktop-storage")
+            # Keep the five legacy fields and exactly the five added volume /
+            # protection fields. Wait for the data rather than the initial
+            # unavailable placeholder, which intentionally has only five.
+            expect(storage.locator("dt")).to_have_text([
+                "진단 이력 저장 위치", "현재 파일 사용량", "남은 디스크",
+                "수집 볼륨", "현재 수집 저장 상태", "보호 중지 기준", "용량 재개 조건",
+                "백업 볼륨", "예상 Radio 이력 용량", "산정 기준",
+            ])
+            expect(storage.locator("dd")).to_have_count(10)
+            for label in ("수집 볼륨", "백업 볼륨"):
+                measurement = storage.get_by_text(label, exact=True).locator("xpath=following-sibling::*[1]")
+                expect(measurement).to_have_text(re.compile(r"^전체 .+ GB · 사용 .+ GB · 여유 .+ GB \(.+%\) · .+$"))
+            expect(storage.get_by_text("보호 중지 기준", exact=True).locator(
+                "xpath=following-sibling::*[1]")).to_have_text(re.compile(r"^여유 .+ GB 이하$"))
+            expect(storage.get_by_text("용량 재개 조건", exact=True).locator(
+                "xpath=following-sibling::*[1]")).to_have_text(
+                    re.compile(r"^여유 .+ GB 초과 · 저장소와 쓰기 상태 별도 확인$"))
             p.route("**/api/desktop/devices", lambda r: r.fulfill(status=403, json={"error":"expired"}))
             p.evaluate("window.awqmRefreshDevices()")
             expect(p.locator("#desktop-storage")).to_be_hidden()

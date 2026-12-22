@@ -14,20 +14,24 @@ REFERENCE_BYTES = 42_933_936_128
 
 
 class Capacity:
-    def __init__(self, root, clock=time.monotonic, *, backup_root=None, usage=shutil.disk_usage):
+    def __init__(self, root, clock=time.monotonic, *, backup_root=None, backup_selection=None, usage=shutil.disk_usage):
         self.root = Path(root)
         self.backup_root = Path(backup_root) if backup_root is not None else None
+        self.backup_selection = backup_selection
+        self.cached_selection = None
         self.usage = usage
         self.clock = clock
         self.lock = Lock()
         self.next_check = 0
         self.cached = {}
 
-    def _volume(self, root):
+    def _volume(self, root, *, exact=False):
         if root is None:
             return {"state":"unavailable"}
         try:
-            mount = next(p for p in (root, *root.parents) if p.exists())
+            mount = root if exact else next(p for p in (root, *root.parents) if p.exists())
+            if exact and (not mount.is_dir() or mount.is_symlink()):
+                return {"state":"unavailable"}
             space = self.usage(mount)
             total, free = space.total, space.free
             if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**63 or not total:
@@ -42,10 +46,16 @@ class Capacity:
     def report(self, observed_radios, *, show_path):
         with self.lock:
             now = self.clock()
-            if not self.cached or now >= self.next_check:
+            selected = (self.backup_selection() if show_path and self.backup_selection is not None
+                        else (self.backup_root, False, 0) if self.backup_selection is None else None)
+            if not self.cached or now >= self.next_check or self.cached_selection != selected:
                 collection = self._volume(self.root)
+                backup = self._volume(selected[0], exact=selected[1]) if selected is not None else {"state":"unavailable"}
+                if selected is not None and selected[1] and self.backup_selection() != selected:
+                    backup = {"state":"unavailable"}
+                    selected = None
                 result = {"used_bytes":None, "free_bytes":collection.get("free_bytes"),
-                          "volumes":{"collection":collection,"backup":self._volume(self.backup_root)}}
+                          "volumes":{"collection":collection,"backup":backup}}
                 try:
                     if self.root.is_dir():
                         # The Store keeps the core, SQLite partitions and journals directly in this path.
@@ -58,11 +68,12 @@ class Capacity:
                 except OSError:
                     pass
                 self.cached = result
+                self.cached_selection = selected
                 self.next_check = now + 60
             data = self.cached.copy()
         if not show_path:
             data.pop("volumes", None)
-        elif self.backup_root is None:
+        elif self.backup_root is None and self.backup_selection is None:
             data.pop("volumes", None)
         estimated = (round(observed_radios * REFERENCE_BYTES / REFERENCE_RADIOS)
                      if type(observed_radios) is int and observed_radios > 0 else None)

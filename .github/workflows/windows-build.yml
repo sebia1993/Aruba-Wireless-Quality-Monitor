@@ -622,6 +622,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.desktop_storage_capacity_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_restore_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify AP availability settings, permissions, workflow and exports
         run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json
       - name: Exercise scheduled collection across both live observation and NOC screens

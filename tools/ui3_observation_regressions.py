@@ -2,6 +2,7 @@
 from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -78,9 +79,23 @@ def check_desktop(browser, root, view):
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(base + "devices#settings=" + token)
-        page.locator("#start").click()
+        finished=Event()
+        finish=devices._finish_sequence
+        def signal_finish(*args, **kwargs):
+            try:
+                finish(*args, **kwargs)
+            finally:
+                finished.set()
+        with patch.object(devices, "_finish_sequence", side_effect=signal_finish):
+            page.locator("#start").click()
+            assert finished.wait(5), "synthetic WLC start batch did not finish"
+        # Acknowledgment/navigation can precede publication of the very
+        # fast synthetic batch. Read once after completion, do not add a
+        # device start or depend on the next background poll.
+        page.evaluate("window.awqmRefreshDevices()")
         expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 1 / 1대")
         calls = list(devices.monitor.requests)
+        assert calls == [("WLC-1", False)], calls
         state = devices.monitor.states["WLC-1"]
         state["tables"]["AP"] = (("AP", "IP", "그룹", "모델", "상태", "활성"), [
             ("LAB-AP-X", "192.0.2.1", "LAB", "LAB", "OK", "YES"),

@@ -92,6 +92,26 @@ class LocalDiagnosticsTests(unittest.TestCase):
             until(lambda: monitor.ownership_state() == "idle")
         self.assertFalse(orphan.exists())
 
+    def test_backup_selection_must_match_startup_owner_even_after_collector_restart(self):
+        from dataclasses import replace
+        startup=self.diag.storage_paths
+        offline=replace(startup,backup_available=False)
+        selected=replace(startup,backup=startup.state.parent/"protected"/"AWQM-backup",revision=1)
+        self.diag._stop=threading.Event()
+        with patch("awqm.storage_locations.resolve_runtime_storage_locations",return_value=startup):
+            self.assertTrue(self.diag._current_backup_owner())
+        for changed in (selected,offline):
+            # A new collection session is not a new Desktop application.
+            self.diag._stop=threading.Event()
+            with patch("awqm.storage_locations.resolve_runtime_storage_locations",return_value=changed):
+                self.assertFalse(self.diag._current_backup_owner())
+        # Simulate the separately approved normal app startup.
+        self.diag.storage_paths=selected
+        with patch("awqm.storage_locations.resolve_runtime_storage_locations",return_value=selected):
+            self.assertTrue(self.diag._current_backup_owner())
+            self.diag._stop.set()
+            self.assertFalse(self.diag._current_backup_owner())
+
     def test_critical_disk_prevents_ssh_and_database_creation(self):
         self.diag = LocalDiagnostics(self.root, profiles=lambda: [profile()],
                                      usage=lambda _: SimpleNamespace(free=1,total=100))

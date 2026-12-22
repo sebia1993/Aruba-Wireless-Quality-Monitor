@@ -52,7 +52,7 @@ class DesktopOperations:
         self._lock = RLock()
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.root,owner="desktop")
-        self.capacity = Capacity(self.storage_paths.collection, backup_root=self.storage_paths.backup)
+        self.capacity = Capacity(self.storage_paths.collection, backup_selection=self._backup_capacity_selection)
         self._backup_location=DesktopBackupLocation(self.root)
         self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection),
                                                   state_root=self.root if self.storage_paths.revision==0 else None)
@@ -966,6 +966,19 @@ class DesktopOperations:
         return self._manual_history.request(request.get("fields"),owner=owner,
                                             authorized=authorized,quiescent=quiescent)
 
+    def _current_storage_paths(self):
+        from .storage_locations import resolve_runtime_storage_locations
+        return resolve_runtime_storage_locations(self.root,owner="desktop")
+
+    def _backup_capacity_selection(self):
+        try:
+            selected=self._current_storage_paths()
+            if selected.backup_available:
+                return selected.backup,bool(selected.revision),selected.revision
+        except (OSError,ValueError):
+            pass
+        return None
+
     def _desktop_backup_location(self,request,owner,authorize):
         import json
         from .offline_analysis_http import _unique_keys
@@ -974,8 +987,17 @@ class DesktopOperations:
         authorize()
         fields=request.get("fields")
         if fields is None:
-            try:return 200,self._backup_location.current()
-            except LocationRejected:return 409,{"state":"location_review_unavailable"}
+            try:
+                from dataclasses import replace
+                selected=self._current_storage_paths()
+                matches=replace(selected,backup_available=True)==replace(self.storage_paths,backup_available=True)
+                return 200,{"collection":str(selected.collection),"backup":str(selected.backup),
+                            "backup_available":selected.backup_available,"collection_change_available":False,
+                            "activation":"unavailable" if not selected.backup_available else
+                                "current_startup_selection" if matches else "restart_required",
+                            "restart_required":not matches}
+            except (OSError,ValueError):
+                return 409,{"state":"location_review_unavailable"}
         try:
             if type(fields) is not dict or fields.keys()!={"payload"}:
                 raise ValueError
@@ -1029,6 +1051,26 @@ class DesktopOperations:
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path=="/api/operations/observation-restore-review":
+            from .desktop_restore_review import review_restore_point, RestoreReviewUnavailable
+            if path.query or not restore_owner or not callable(authorize_restore):
+                raise ExportDenied("Local session changed")
+            authorize_restore()
+            fields=request.get("fields")
+            if type(fields) is not dict or fields.keys()!={"requested_at"} or type(fields["requested_at"]) is not str:
+                return 400,{"error":"invalid_restore_review"}
+            stamp=fields["requested_at"]
+            if not stamp.isascii() or not stamp.isdecimal() or len(stamp)>12:
+                return 400,{"error":"invalid_restore_review"}
+            def review_authorized():
+                authorize_restore()
+                return not self.devices.closed and not self.devices.handoff_pending
+            try:
+                result=review_restore_point(self._current_storage_paths,int(stamp),authorized=review_authorized)
+                authorize_restore()
+                return 200,result
+            except RestoreReviewUnavailable:
+                return 409,{"state":"restore_review_unavailable","activation_available":False}
         if path.path=="/api/operations/backup-location":
             if path.query:raise ValueError("invalid backup location route")
             return self._desktop_backup_location(request,restore_owner,authorize_restore)

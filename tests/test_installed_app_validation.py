@@ -88,8 +88,23 @@ class InstalledLoopbackTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "win32", "Windows shortcut verifier")
 class DesktopShortcutTests(unittest.TestCase):
     def test_shell_resolves_only_the_explicit_matching_ico(self):
-        import shutil
+        from concurrent.futures import ThreadPoolExecutor
         import pythoncom
+
+        def check():
+            # CoInitialize is per-thread; importing pywin32 is not evidence
+            # that the shared unittest thread still owns an apartment.
+            pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+            try:
+                self._check_shell_shortcut(pythoncom)
+            finally:
+                pythoncom.CoUninitialize()
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(check).result()
+
+    def _check_shell_shortcut(self, pythoncom):
+        import shutil
         from win32com.shell import shell
         from tools.installed_app_validation import verify_desktop_shortcut
 
@@ -108,23 +123,28 @@ class DesktopShortcutTests(unittest.TestCase):
                 shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink)
             shell_link.SetPath(str(app))
             shell_link.SetWorkingDirectory(str(app.parent))
-            persist_file = shell_link.QueryInterface(pythoncom.IID_IPersistFile)
-            persist_file.Save(str(link), 0)
-            with self.assertRaisesRegex(RuntimeError, "icon location"):
-                verify_desktop_shortcut(desktop, app, icon)
-            shell_link.SetIconLocation(str(asset), 1)
-            persist_file.Save(str(link), 0)
-            with self.assertRaisesRegex(RuntimeError, "icon location"):
-                verify_desktop_shortcut(desktop, app, icon)
-            shell_link.SetIconLocation(str(asset), 0)
-            persist_file.Save(str(link), 0)
-            evidence = verify_desktop_shortcut(desktop, app, icon)
-            self.assertEqual(evidence["icon_sha256"], hashlib.sha256(icon.read_bytes()).hexdigest())
-            self.assertEqual(evidence["frame_sizes"], [16, 20, 24, 32, 48, 64, 128, 256])
-            self.assertTrue(evidence["source_icon_verified"])
-            shutil.copyfile(link, desktop / "Aruba Wireless Quality Monitor (2).lnk")
-            with self.assertRaisesRegex(RuntimeError, "exactly one"):
-                verify_desktop_shortcut(desktop, app, icon)
+            persist_file = None
+            try:
+                persist_file = shell_link.QueryInterface(pythoncom.IID_IPersistFile)
+                persist_file.Save(str(link), 0)
+                with self.assertRaisesRegex(RuntimeError, "icon location"):
+                    verify_desktop_shortcut(desktop, app, icon)
+                shell_link.SetIconLocation(str(asset), 1)
+                persist_file.Save(str(link), 0)
+                with self.assertRaisesRegex(RuntimeError, "icon location"):
+                    verify_desktop_shortcut(desktop, app, icon)
+                shell_link.SetIconLocation(str(asset), 0)
+                persist_file.Save(str(link), 0)
+                evidence = verify_desktop_shortcut(desktop, app, icon)
+                self.assertEqual(evidence["icon_sha256"], hashlib.sha256(icon.read_bytes()).hexdigest())
+                self.assertEqual(evidence["frame_sizes"], [16, 20, 24, 32, 48, 64, 128, 256])
+                self.assertTrue(evidence["source_icon_verified"])
+                shutil.copyfile(link, desktop / "Aruba Wireless Quality Monitor (2).lnk")
+                with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                    verify_desktop_shortcut(desktop, app, icon)
+            finally:
+                # Release both native interfaces before unwinding the STA.
+                persist_file = shell_link = None
 
 
 class RegisteredUninstallerTests(unittest.TestCase):

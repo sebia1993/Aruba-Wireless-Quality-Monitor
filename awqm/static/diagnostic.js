@@ -10565,7 +10565,7 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
-function desktopBackupLocationPanel(){
+function desktopBackupLocationPanel(onSelectionChanged){
   const section=el("section");section.id="desktop-backup-location";
   const route="/api/operations/backup-location",epoch=sessionGeneration;
   const collection=el("p","수집 위치 확인 중"),backup=el("p","백업 위치 확인 중"),result=el("p");
@@ -10588,7 +10588,10 @@ function desktopBackupLocationPanel(){
   const format=value=>Number.isSafeInteger(value)?value.toLocaleString("ko-KR"):"미확인";
   function show(current){
     collection.textContent="수집 데이터: "+current.collection+" (변경되지 않음)";
-    backup.textContent="백업 데이터: "+current.backup+(current.backup_available===false?" · 볼륨 사용 불가":"");
+    const state=current.activation==="unavailable"?" · 선택한 볼륨 사용 불가 (이전 위치로 돌아가지 않음)":
+      current.activation==="restart_required"?" · 앱을 다시 열어야 백업에 적용됩니다":
+      current.activation==="current_startup_selection"?" · 현재 실행 기준 선택 위치 사용":"";
+    backup.textContent="백업 데이터: "+current.backup+state;
   }
   async function send(fields){
     const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(fields)})});
@@ -10629,12 +10632,14 @@ function desktopBackupLocationPanel(){
       }
       busy=false;update();
       if(value.state==="verified"){
-        show({...value,backup_available:true});
-        result.textContent="검증 후 백업 위치를 변경했습니다. 이전 백업과 수집 위치는 그대로입니다.";
+        result.textContent="검증 후 백업 위치를 선택했습니다. 이전 백업과 수집 위치는 그대로입니다.";
+        await refresh();
+        if(active())onSelectionChanged?.();
       }else{
         result.textContent=value.state==="unconfirmed"?"전환 여부를 다시 확인하세요. 이전 원본은 보존했습니다.":
           "복사 또는 검증을 완료하지 못했습니다. 이전 원본은 보존했습니다.";
-        refresh();
+        await refresh();
+        if(active())onSelectionChanged?.();
       }
     }catch{if(active()){busy=false;update();result.textContent="응답을 확인할 수 없습니다. 변경을 다시 누르기 전에 현재 위치를 확인하세요.";refresh();}}
   }
@@ -10647,6 +10652,40 @@ function desktopBackupLocationPanel(){
     }catch{if(active()){busy=false;update();result.textContent="승인이 만료됐거나 조건이 바뀌었습니다. 위치를 다시 확인하세요.";}}
   });
   update();queueMicrotask(refresh);return section;
+}
+
+function desktopRestoreReviewPanel(){
+  const panel=el("section");panel.id="desktop-restore-review";
+  const epoch=sessionGeneration, input=el("input"), label=el("label","희망 복원 시각 (한국 시간) ");
+  input.type="datetime-local";input.required=true;label.append(input);
+  const button=el("button","검증된 백업 시점 확인"),out=el("p");button.type="button";
+  out.setAttribute("role","status");out.setAttribute("aria-label","백업 시점 검토 결과");
+  let generation=0;
+  panel.append(el("h3","시점 복원 검토"),label,button,out,
+    el("p","관측 이력 백업만 읽어 확인합니다. 파일 무결성 검토이며, 설치본 귀속이나 실제 전환 가능 여부는 확인하지 않습니다. 설정·자격 증명·제어 기록은 이 검토 범위가 아닙니다.","obs-note"));
+  input.addEventListener("input",()=>{++generation;button.disabled=false;out.textContent="";});
+  button.addEventListener("click",async()=>{
+    const value=input.value;
+    if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)){input.reportValidity();return;}
+    const requested=Math.floor(Date.parse(value+"+09:00")/1000);
+    if(!Number.isSafeInteger(requested)||requested<=0){out.textContent="한국 시간 기준으로 유효한 날짜를 선택하세요.";return;}
+    const current=++generation, alive=()=>!expired&&panel.isConnected&&sessionGeneration===epoch&&generation===current;
+    button.disabled=true;out.textContent="백업 무결성과 포함 범위를 확인 중입니다.";
+    try{
+      const response=await hostFetch("/api/operations/observation-restore-review",{method:"POST",
+        body:new URLSearchParams({requested_at:String(requested)})});
+      if(!response.ok)throw Error("restore review unavailable");
+      const result=await response.json();
+      if(!alive())return;
+      const point=result.candidate;
+      const tag=` · 제한 보호본 ${result.protected_only}개 · 확인 실패 ${result.verification_failed}개`;
+      out.textContent=point
+        ? `요청 시각 이전의 검증된 관측 백업: ${kst(point.created_at)} · 요청보다 ${Math.floor(result.difference_seconds/60)}분 이전 · 원시 이력 파일 ${point.raw_partitions}개`+tag
+        : "요청 시각 이전에 확인된 전체 관측 이력 백업이 없습니다."+tag;
+    }catch{if(alive())out.textContent="백업을 확인할 수 없습니다. 현재 선택한 백업 위치와 검토 범위를 확인하세요.";}
+    finally{if(alive())button.disabled=false;}
+  });
+  return panel;
 }
 
 function localManualHistoryPanel(){
@@ -11040,9 +11079,15 @@ function showSettings(c){
         unified.storage(info);
         $("storage-policy").replaceChildren(maintenancePanel(info,true,true),settingsAudit);
       };
-      obsHost.append(desktopBackupLocationPanel(),localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel());
+      let capacityRequest=0;
+      const refreshCapacity=()=>{
+        const revision=++capacityRequest;
+        request("/api/operations/overview").then(d=>{if(revision===capacityRequest)showStorage(d.storage);})
+          .catch(()=>{if(revision===capacityRequest)showStorage(null);});
+      };
+      obsHost.append(desktopBackupLocationPanel(refreshCapacity),localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel(),desktopRestoreReviewPanel());
       showStorage(null);
-      request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
+      refreshCapacity();
     }else{
       obsHost.append(el("p","서비스 저장 경로는 호스트에서 보호합니다. 복구는 관리자가 수집을 중지하고 검증한 백업을 복원한 뒤 확인합니다.","obs-note"));
       if(admin){

@@ -632,6 +632,17 @@ class LocalDiagnostics:
                 record_suppressed_exception("local_diagnostics.check_ready", exc)
                 raise DesktopStorageUnavailable("storage_io_error", "진단 저장소 접근 실패") from None
 
+    def _current_backup_owner(self):
+        from dataclasses import replace
+        from .storage_locations import resolve_runtime_storage_locations
+        if self._stop is None or self._stop.is_set():
+            return False
+        try:
+            selected=resolve_runtime_storage_locations(self.root.parent,owner="desktop")
+            return selected.backup_available and selected==replace(self.storage_paths,backup_available=True)
+        except (OSError,ValueError):
+            return False
+
     def _build_runtime(self, cfg, setup, proof):
         # Keep the collection lease while retrying only the storage setup.
         # The failed stack drains before the retry. No password is rewritten
@@ -642,7 +653,7 @@ class LocalDiagnostics:
                     runtime = build_diagnostic_runtime(
                         cfg, resources, _no_connection, self._stop, store_factory=_LocalStore,
                         rf_proof_provider=proof, core_only=self.core_only, desktop=True,
-                        backup_owner_authorized=lambda:not self._stop.is_set(),
+                        backup_owner_authorized=self._current_backup_owner,
                     )
                     setup.enter_context(resources.pop_all())
                     return runtime
