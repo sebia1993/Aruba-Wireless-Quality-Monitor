@@ -634,6 +634,8 @@ jobs:
         run: python -m tools.ui3_settings_draft
       - name: Verify AP availability settings, permissions, workflow and exports
         run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json
+      - name: Verify the four quality and NOC screens add no scheduled collector commands
+        run: python -m tools.ui3_quality_active_wire
       - name: Exercise scheduled collection across both live observation and NOC screens
         run: |
           python -m tools.ui3_performance --cycles 120 --soak-seconds 130 | Tee-Object -FilePath browser-unified/soak.json
