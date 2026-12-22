@@ -15,12 +15,12 @@ const requests = [], publications = [], noticeFrames = [];
 const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
   awaitBookmarkScope:()=>false, primaryScopeSelected:()=>false,
-  view:"noc", nocDetailed:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
+  view:"noc", desktopHost:true, nocDetailed:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
   operatorNotificationEpoch:0, operatorNotificationsReady:()=>false,
   resetOperatorNotifications(){}, checkOperatorNotifications(data){noticeFrames.push(data.published_at);},
-  unified:{}, $:id=>id==="content"?el:null, boardView:v=>v==="noc"||v==="overview",
+  unified:{}, roleLabel:"권한: operator", $:id=>id==="content"?el:id==="role"?{textContent:page.roleLabel}:null, boardView:v=>v==="noc"||v==="overview",
   listView:()=>false, deviceSection:()=>false, scopeParams: filters=>new URLSearchParams(filters),
   render:()=>publications.push(page.overviewData.published_at), notice(){}, syncGlobalWlcOptions(){}, updateScopeBar(){},
   request:key=>new Promise(resolve=>requests.push({key,resolve})),
@@ -37,6 +37,7 @@ vm.runInContext(source.slice(start,end),page);
   const query=new URL(requests[1].key,"https://example.invalid").searchParams;
   assert.strictEqual(query.get("controller"),"fixture-wlc");
   assert.strictEqual(query.get("rf_summary"),"omit");
+  assert.strictEqual(query.get("noc_current"),"1");
   requests[1].resolve({available:true,published_at:200});
   await scoped;
   requests[0].resolve({available:true,published_at:100});
@@ -80,6 +81,7 @@ vm.runInContext(source.slice(start,end),page);
     page.nocDetailed=mode==="detail";
     const updated=page.refresh(true);
     assert(!requests.at(-1).key.includes("rf_summary=omit"),mode+" needs RF cluster data");
+    assert(!requests.at(-1).key.includes("noc_current="),mode+" does not request simple NOC evidence");
     requests.at(-1).resolve({available:true,published_at:900});
     await updated;
   }
@@ -88,6 +90,18 @@ vm.runInContext(source.slice(start,end),page);
   requests.at(-1).resolve({available:true,published_at:1000});
   await oldScope;
   assert.strictEqual(publications.at(-1),900,"manual reads cannot survive a scope change");
+  page.kioskActive=false;
+  page.nocDetailed=false;
+  page.desktopHost=false;
+  for(const [role,visible] of [["viewer",false],["operator",true],["admin",true],["anonymous",false]]){
+    page.roleLabel="권한: "+role;
+    const checked=page.refresh(true);
+    const req=requests.at(-1);
+    assert.strictEqual(new URL(req.key,"https://example.invalid").searchParams.has("noc_current"),
+      visible,role+" current evidence request");
+    req.resolve({available:true,published_at:1100});
+    await checked;
+  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
 
