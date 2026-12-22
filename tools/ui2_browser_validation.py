@@ -1,6 +1,6 @@
 """Exercise the unified desktop HTTP shell at physical Windows display sizes using synthetic stores."""
 from tools.ui3_routes import open_ap_mode, open_interest
-from tools.ui3_routes import open_secondary, open_settings_category
+from tools.ui3_routes import open_secondary, open_settings_category, expand_incident_tools
 import argparse
 import base64
 import math
@@ -109,6 +109,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
                     "현재 장애", "지난 장애 · 이력 조사"])
                 expect(page.locator('[data-inc-tab="current"]')).to_have_attribute("aria-selected", "true")
+                expand_incident_tools(page)
                 expect(page.locator('[data-inc-panel="focus"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
             if view not in ("overview", "noc"):
@@ -167,8 +168,21 @@ def states_and_exports(browser, url):
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
         expect(page.locator("#overview-optional-details")).to_have_count(0)
         open_secondary(page, "incidents")
-        page.locator('[data-inc-tab="history"]').click()
-        page.locator("#incidents-hub").get_by_role("button", name="DEMO-BROWSER-0102").first.click(timeout=5000)
+        page.get_by_role("tab", name="지난 장애 · 이력 조사", exact=True).click()
+        history = page.locator("#incidents-history-host")
+        expect(history).to_be_hidden()
+        def history_read(reply):
+            request = reply.request
+            if request.method == "GET":
+                return "/api/incidents?" in reply.url
+            return (request.method == "POST" and reply.url.endswith("/api/desktop/analysis")
+                    and request.post_data_json.get("source","").startswith("/api/incidents?"))
+        with page.expect_response(history_read) as captured:
+            expand_incident_tools(page)
+        assert captured.value.ok, "past RF evidence request failed"
+        fixture_episode = history.get_by_role("button", name="DEMO-BROWSER-0102", exact=True)
+        expect(fixture_episode).to_be_visible()
+        fixture_episode.click()
         drawer = page.locator("#detail")
         expect(drawer).to_be_visible()
         drawer.get_by_role("button", name="장애 이력 상세", exact=True).click()

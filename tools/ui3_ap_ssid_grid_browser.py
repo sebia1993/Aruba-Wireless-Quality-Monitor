@@ -93,7 +93,8 @@ def main():
             expect(page.get_by_text("같은 WLC의 인벤토리", exact=False)).to_contain_text(
                 "활성 목록 누락으로 우선 확인 대기")
             expect(page.get_by_text("같은 WLC의 인벤토리", exact=False)).to_contain_text("정기 예정")
-            page.get_by_role("tab", name="단말·SSID").click()
+            expect(page.locator(".ap-detail-heading h3")).to_contain_text("AP 요약")
+            expect(page.get_by_role("tab", name="단말·SSID")).to_have_count(0)
             summary = page.get_by_text("SSID별 Radio 관측", exact=True)
             panel = page.locator("details").filter(has=summary)
             expect(summary).to_be_visible()
@@ -115,9 +116,7 @@ def main():
             page.keyboard.press("Space")
             expect(panel.locator("table")).not_to_be_visible()
             packet_comparison=True
-            page.get_by_role("tab", name="현재 상태").click()
             page.get_by_role("button", name="상세 다시 조회", exact=True).click()
-            page.get_by_role("tab", name="단말·SSID").click()
             summary.click()
             expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("한 Radio의 여러 SSID 정체 의심")
             expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("영향 의심 단말 8대")
@@ -126,20 +125,16 @@ def main():
             expect(guest).to_contain_text("양방향 증가 대조군")
             packet_comparison=False
             old_office_row = True
-            page.get_by_role("tab", name="현재 상태").click()
             page.get_by_role("button", name="상세 다시 조회", exact=True).click()
-            page.get_by_role("tab", name="단말·SSID").click()
             summary.click()
             expect(office.get_by_role("cell")).to_have_text(["DEMO-OFFICE", "미측정", "BSS 관측 · 연결 2건"])
             expect(guest.get_by_role("cell")).to_have_text(["DEMO-GUEST", "BSS 관측 · 연결 4건", "미측정"])
             old_office_row = False
             live = False
             recheck_state = "held"
-            page.get_by_role("tab", name="현재 상태").click()
             page.get_by_role("button", name="상세 다시 조회", exact=True).click()
             expect(page.get_by_text("같은 WLC의 인벤토리", exact=False)).to_contain_text("우선 확인 보류: 장비 보호 중")
             expect(page.get_by_text("같은 WLC의 인벤토리", exact=False)).to_contain_text("AP 끊김 확정 아님")
-            page.get_by_role("tab", name="단말·SSID").click()
             expect(summary).to_have_count(0)
             live = True
             recheck_state = "queued"

@@ -138,8 +138,11 @@ def check_desktop(browser, root, view):
         expect(page.locator("tr.row-selected")).to_have_count(0)
         other = context.new_page()
         other.goto(base + "#settings=" + token)
-        other.locator('#nav [data-view="observations"]').click()
+        # Let startup restore the saved view on its own. Clicking the menu
+        # before startup finishes can open the default AP view and overwrite
+        # the saved route, so it would not measure persistence.
         expect(other.locator('#ap-mode-radios')).to_have_attribute("aria-pressed", "true")
+        expect(other.locator('table[data-column-schema="obs-radios"]')).to_be_visible()
         # The second session edits the AP schema; actually open AP from the persisted Radio tab.
         open_ap_mode(other, "ap")
         expect(other.locator('.column-settings[data-schema="obs-ap"]')).to_be_enabled()

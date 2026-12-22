@@ -4,7 +4,7 @@ Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
 from tools.ui3_routes import open_ap_mode, open_interest, expand_ap_secondary
-from tools.ui3_routes import expand_advanced_settings, open_display_options, open_secondary
+from tools.ui3_routes import expand_advanced_settings, expand_incident_tools, open_display_options, open_secondary
 import argparse
 import base64
 import csv
@@ -724,10 +724,14 @@ def browser_test(output, display_channels=()):
                                 "현재 장애", "지난 장애 · 이력 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
+                            cutoff_field = page.get_by_label("조회 기준 시각 KST",exact=True)
+                            expect(cutoff_field).to_be_hidden()
+                            expand_incident_tools(page)
+                            expect(cutoff_field).to_be_visible()
                             # At this cutoff only the previous fixture episode existed.
                             cutoff=int(view.clock())-650
                             when=datetime.fromtimestamp(cutoff,timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M:%S")
-                            page.get_by_label("조회 기준 시각 KST").fill(when)
+                            cutoff_field.fill(when)
                             with page.expect_response(lambda r: "/api/incidents/as-of?" in r.url) as cutoff_read:
                                 page.get_by_role("button",name="과거 시점 조회",exact=True).click()
                             require(cutoff_read.value.status==200,"historical incident lookup failed")

@@ -490,7 +490,7 @@ class DesktopOperations:
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
-            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref,
+            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref, noc_link_allowed=True,
         )
         if management_scope is not None and management_scope.management_area and filters.get("controller"):
             result.pop("management_area_summaries", None)  # A member is not an area total.
@@ -505,6 +505,10 @@ class DesktopOperations:
         if callable(health):
             result["collector_health"] = health()
         state = self._service_state()
+        if (filters.get("noc_current") == "1" and state in ("stopped", "missing")
+                and not getattr(self.devices, "handoff_pending", False)):
+            result.update(hang_web.noc_current(view,self.root,filters,admin=True,
+                owners={p.id:p.host for p in self.devices.profiles.list()}))
         if getattr(view, "observation_scope", None) is not None:
             # Do not substitute the unscoped delegated ledger in Service mode.
             if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
@@ -1101,7 +1105,7 @@ class DesktopOperations:
                     include_ap_down=True, include_ap_idle=True, include_ap_area_loss=True,
                     include_ap_models="model_chips=1" in path.query.split("&"),
                 )
-            elif path.path == "/api/observations/ap" and "summary=1" in path.query.split("&"):
+            elif path.path == "/api/observations/ap":
                 cache=lambda: self.desktop_observation_cache(include_ap_summary=True)
             elif path.path.startswith("/api/observations/"):
                 cache = self.desktop_observation_cache

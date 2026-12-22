@@ -18,7 +18,7 @@ from awqm.service_config import HangPolicy, set_hang_pilot
 from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server as desktop_server
 from tools.browser_validation import PASSWORD, ROLES, certificate, fixture, fixture_spki, login
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 
 
 def populate(root):
@@ -122,7 +122,8 @@ def open_joined_tray_case(page, devices, base, token, incident):
 
 def exercise(page, store):
     open_secondary(page, "incidents")
-    page.locator("[data-case-kind=hang]").click()
+    expand_incident_tools(page)
+    page.locator("[data-inc-panel=hang]").click()
     page.get_by_role("button", name="근거 보기", exact=True).click()
     panel = page.locator("#incidents-hub .obs-detail-section")
     quick = panel.get_by_role("region", name="AP 상태 요약")

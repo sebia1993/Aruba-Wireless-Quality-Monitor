@@ -1,4 +1,5 @@
 """Inspect saved-observation summaries, opt-in guidance and actual A4 PDF output."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 import re
 import shutil
@@ -78,6 +79,7 @@ def exercise(pw, output):
                 expect(guide).to_be_focused()
                 expect(page.locator(".operator-tour-target")).to_have_count(0)
                 # A printed page never copies over a private note or control surface.
+                open_ap_equipment(page)
                 page.locator(".operator-ap-note-editor input").fill("PRINT-FIXTURE-PRIVATE")
                 page.emulate_media(media="print")
                 page.evaluate('window.dispatchEvent(new Event("beforeprint"))')

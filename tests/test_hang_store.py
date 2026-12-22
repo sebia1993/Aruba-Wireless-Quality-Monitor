@@ -67,6 +67,28 @@ class HangStorageTests(unittest.TestCase):
         selected = self.ledger.summary(owner_windows=[("192.0.2.4", 100, 150)])
         self.assertEqual([r["cluster_group"] for r in selected], ["left"])
 
+    def test_noc_read_is_scoped_and_uses_the_established_badge_gate(self):
+        self.ledger.record_observation(sample(at=100,stage="SUSTAINED",entry_reason="H01_AP_MISSING"))
+        self.ledger.record_observation(sample("other",at=110,ap_key=OTHER,
+                                              owner_wlc_ip="192.0.2.5",stage="SUSPECTED"))
+        reader = HangStore(self.base,readonly=True)
+        self.assertEqual(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",100,130)]),[
+            {"ap_key":AP,"owner_wlc_ip":"192.0.2.4","stage":"SUSTAINED","last_valid_utc":100,
+             "active_incident_id":reader.list_incidents(ap_key=AP)[0]["incident_id"]}])
+        self.assertEqual(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",101,130)]),[])
+        self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",0,120)]))
+        self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[]))
+        self.assertEqual(reader.noc_current_rows(now=761,owner_windows=[("192.0.2.4",0,1000)]),[])
+
+    def test_partial_results_and_ambiguous_owner_windows_are_not_current_counts(self):
+        for n in range(129):
+            ap=f"lab:02:00:00:00:00:{n:02x}"
+            self.ledger.record_observation(sample(str(n),at=100,ap_key=ap,stage="SUSPECTED"))
+        reader = HangStore(self.base,readonly=True)
+        self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",0,130)]))
+        self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[
+            ("192.0.2.4",100,130),("192.0.2.4",40,140)]))
+
     def test_migration_backup_rollback_and_legacy_data(self):
         # Both snapshots survive and still open with the previous Store schema.
         backup = self.base.root / "core.db.pre-v1.5.bak"

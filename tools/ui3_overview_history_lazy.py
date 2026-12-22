@@ -59,6 +59,7 @@ def exercise(page, paths):
     # RF trend moved to AP detail. Keep the real initial and six-hour history requests.
     page.locator("#nav [data-view=observations]").click()
     page.locator("[data-physical-ap]").first.click()
+    page.locator("#detailBody").get_by_text("더보기",exact=True).press("Enter")
     trend=page.locator("#detailBody .operator-mini-trend").first
     with page.expect_response(lambda r: path_of(r.request)=="/api/history"):
         trend.locator("summary").click()

@@ -9,6 +9,30 @@ from unittest.mock import patch
 from tools.installed_app_validation import verified_uninstaller
 
 
+class ImmediatePriorUpgradeTests(unittest.TestCase):
+    def test_v062_uses_live_path_only_when_candidate_is_newer(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+
+        expected_digest = "5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5"
+        previous = SimpleNamespace(read_bytes=lambda: b"dummy payload; only the digest lookup is mocked")
+        proof = object()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256", return_value=SimpleNamespace(
+                    hexdigest=lambda: expected_digest)), patch(
+                "tools.installed_app_validation.validate", return_value=proof) as validate:
+            root = Path(tmp)
+            for version in ("1.0.61", "1.0.62"):
+                with self.subTest(version=version), self.assertRaisesRegex(RuntimeError, "must be newer"):
+                    verify_previous_rc_upgrade(previous, root / "new.exe", root / "app.exe", root / "core.db",
+                                               version, lambda _: None, root)
+            validate.assert_not_called()
+            self.assertIs(verify_previous_rc_upgrade(previous, root / "new.exe", root / "app.exe",
+                                                     root / "core.db", "1.0.63", lambda _: None, root), proof)
+            validate.assert_called_once()
+            self.assertIs(validate.call_args.args[0], previous)
+            self.assertTrue(callable(validate.call_args.kwargs["while_running"]))
+
+
 class InstalledLoopbackTests(unittest.TestCase):
     def test_supplemental_commands_are_exact_and_do_not_expand_probe_or_collect_once(self):
         from awqm.collector import UNSUPPORTED

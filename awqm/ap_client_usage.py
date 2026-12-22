@@ -38,6 +38,7 @@ def ap_summary(target, meta, *, source, available, cache, now):
             "status": "current" if fresh else "unavailable",
         })
     ssids = {}
+    bssid_roster = {}
     if source == "desktop":
         for row in target["_bsses"]:
             ssid = row.get("ssid")
@@ -55,23 +56,32 @@ def ap_summary(target, meta, *, source, available, cache, now):
                      and type(at) in (int,float) and 0 <= now-at <= 300
                      and row.get("bss_at") and "이전 값" not in row["bss_at"])
             ssids.setdefault(key,set()).add(bool(fresh))
+            bssid_roster.setdefault(key,set()).add(row.get("bssid"))
     wired=":".join(target["physical_id"].split(":")[-6:]).lower()
     counts=(cache or {}).get("ssid_counts",{}).get(target["controller"],{}).get(wired,{})
     current_owners={r.get("controller") for r in target["_radios"]
                     if r.get("freshness")=="observed" and r.get("display_fresh")}
-    if (current_owners-{target["controller"]} or counts.get("ap_name")!=target["ap_name"]
-            or not 0<=now-counts.get("at",0)<=300):
+    stamp=counts.get("at")
+    if (current_owners!={target["controller"]} or target.get("_client_owner_conflict")
+            or counts.get("ap_name")!=target["ap_name"] or type(stamp) is not int
+            or not 0<=now-stamp<=300):
         counts={}
+    groups=[]
+    for (kind,name), flags in ssids.items():
+        label="" if kind=="hidden" else name
+        live=flags=={True}
+        proof=counts.get("bssid_roster",{}).get(label)
+        complete=live and proof is not None and bssid_roster[(kind,name)]==set(proof)
+        groups.append({"kind":kind,"name":name,
+                       "clients":counts.get("counts",{}).get(label) if complete else None,
+                       "uncertain":counts.get("uncertain",{}).get(label) if complete else None,
+                       "status":"observed" if live else "partial" if True in flags else "unavailable"})
     return {
         "id": target["id"], "summary": True, "source": source,
         "ap_name": target["ap_name"], "controller": target["controller"],
         "status": "current" if current else "unavailable", "identity_verified": True,
         "published_at": meta.get("published_at"), "radios": radios,
-        "ssids": [{"kind":kind,"name":name,"clients":counts.get("counts",{}).get("" if kind=="hidden" else name)
-                   if flags=={True} else None,
-                   "uncertain":counts.get("uncertain",{}).get("" if kind=="hidden" else name) if flags=={True} else None,
-                   "status":"observed" if flags=={True} else "partial" if True in flags else "unavailable"}
-                  for (kind,name),flags in ssids.items()],
+        "ssids": groups,
     }
 
 
@@ -119,5 +129,7 @@ def unique_ssid_counts(inventory, active_aps, bsses, resolved, at):
                         uncertain[name][label].add(device)
     return {issued[name]: {"ap_name":name,"at":at,
                           "counts":{ssid:None if not n and uncertain[name][ssid] else n for ssid,n in values.items()},
-                          "uncertain":{ssid:len(keys) for ssid,keys in uncertain[name].items() if keys}}
+                          "uncertain":{ssid:len(keys) for ssid,keys in uncertain[name].items() if keys},
+                          "bssid_roster":{ssid:tuple(sorted(key for key,label in bss_keys[name] if label==ssid))
+                                          for ssid in values}}
             for name,values in counts.items()}
