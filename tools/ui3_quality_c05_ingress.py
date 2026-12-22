@@ -116,7 +116,7 @@ def published(root, mode, direct):
         required = (ACTIVE,ASSOCIATION,RADIO)
         assert captures.matches_routine_receipt(run,installed,required) == (mode in ("expired_budget","current"))
         extras = deliver(result,run,installed,elapsed=elapsed)
-        assert (SLOT in diag._desktop_current_clients) == (mode=="current")
+        assert (SLOT in diag._desktop_current_clients) == (mode!="expired_budget")
         if mode=="expired_budget":
             assert extras == ()
         assert not any("debug" in call or call in {RADIO, ACTIVE, ASSOCIATION, INVENTORY} for call in extras), extras
@@ -128,7 +128,7 @@ def published(root, mode, direct):
         diag.close_writer()
 
 
-def check_reads(get, ap, expected, confirmed):
+def check_reads(get, ap, expected, confirmed, mode):
     for uri in (
         "/api/observations/aps",
         "/api/observations/ap?"+urlencode({"id":ap,"controller":SLOT}),
@@ -143,17 +143,21 @@ def check_reads(get, ap, expected, confirmed):
         assert reading["total_clients"]==expected, reading
         assert reading["client_total"]["reason"] == ("association_cross_check" if confirmed else
                                                       "same_round_observed_radios" if expected is not None
-                                                      else "radio_count_unaligned"), reading
-        assert "association_different_owner" not in repr(reading)
+                                                      else {"owner":"association_different_owner",
+                                                            "expired_budget":"radio_count_unaligned"}.get(
+                                                                mode,"association_unverified")), reading
+        if expected is not None:assert "association_different_owner" not in repr(reading)
         assert "02:00:00:01:00:01" not in repr(data)
 
 
-def check_ui(page, expected):
+def check_ui(page, expected, mode):
     page.locator("#nav [data-view=observations]").click()
     page.get_by_role("button",name=NAME,exact=True).click()
     total = page.locator(".ap-summary-total")
-    expect(total).to_contain_text("8대" if expected is not None else "미측정")
-    expect(total).not_to_contain_text("담당 불일치")
+    expect(total).to_contain_text("8대" if expected is not None else
+                                  "담당 불일치" if mode=="owner" else
+                                  "미측정" if mode=="expired_budget" else "미검증")
+    if expected is not None:expect(total).not_to_contain_text("담당 불일치")
 
 
 def json_response(opener, req):
@@ -202,19 +206,19 @@ def matrix(root, browser=None):
                 expected=8 if direct or mode=="current" else None
                 with server(case/"desktop") as (url,key,devices), patch.object(
                         devices.operations.diagnostics,"view",return_value=view):
-                    check_reads(desktop_reader(url,key),ap,expected,mode=="current")
+                    check_reads(desktop_reader(url,key),ap,expected,mode=="current",mode)
                     if browser:
                         page=browser.new_page()
                         page.goto(url+"#settings="+key)
-                        check_ui(page,expected)
+                        check_ui(page,expected,mode)
                         page.close()
                     assert not devices.monitor.requests
                 with service_fixture(case/"service",view,service_targets=[SimpleNamespace(id=SLOT,ip=HOST)]) as (url,cert):
-                    check_reads(service_reader(url,cert),ap,expected,mode=="current")
+                    check_reads(service_reader(url,cert),ap,expected,mode=="current",mode)
                     if browser:
                         page=browser.new_page(ignore_https_errors=True)
                         login(page,url,"operator")
-                        check_ui(page,expected)
+                        check_ui(page,expected,mode)
                         page.close()
                 assert (tuple(calls),tuple(peer_calls))==snapshot, "read paths issued CLI"
             print(f"C05 {mode}, {'direct' if direct else 'fallback'}: Desktop and HTTPS expected={expected}")

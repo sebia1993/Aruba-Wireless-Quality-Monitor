@@ -975,32 +975,60 @@ class CaptureStore:
         return {} if aborted else published
 
     def matches_routine_receipt(self, run, installed, commands):
-        """Attest that the actual routine publish handles are still current.
+        """Attest that actual routine publish handles are still current."""
+        return self.routine_receipt_reason(run, installed, commands) == "current"
 
-        Metadata lookup cannot certify a controller login or durable samples;
-        callers must establish both separately. This returns no capture data.
+    def routine_receipt_reason(self, run, installed, commands, *, max_age=None):
+        """Return only a local provenance category; never return rejected metadata.
+
+        A foreign owner is reported only for an exact still-current handle
+        issued by this store, indexed by its underlying snapshot. Guessed,
+        reconstructed or superseded handles provide no such evidence.
         """
         if (not isinstance(run, RecentCaptureRun) or run._store is not self or run.mode != "routine"
                 or type(installed) is not dict or type(commands) is not tuple
                 or not 1 <= len(commands) <= 3
                 or any(not isinstance(command,str) for command in commands)
-                or len(set(commands)) != len(commands)):
-            return False
+                or len(set(commands)) != len(commands)
+                or (max_age is not None and (type(max_age) is not int or max_age < 0))):
+            return "unverified"
         with self._lock:
             self._prune_expired_grants_locked()
             current_epoch=max(self._min_epoch,self._owner_epochs.get(run.owner,0))
             if (self._closed or run._cancelled or run.identity_epoch != current_epoch
                     or run.request_token in self._cancelled_tokens):
-                return False
+                return "unverified"
+            categories=set()
+            stamps=[]
             for command in commands:
                 meta=installed.get(command)
-                if (not isinstance(meta,CaptureMetadata) or self._latest_meta.get((run.owner,command)) is not meta
-                        or meta.command != command or meta.run_id != run.run_id or meta.mode != "routine"
-                        or meta.availability != "available" or meta.relation != "same_attempt"
-                        or meta.transport_status != "complete" or meta.parse_status != "parsed"
-                        or meta.truncated or meta.snapshot_id is None):
-                    return False
-            return True
+                if meta is None:
+                    categories.add("missing")
+                    continue
+                if (type(meta) is not CaptureMetadata or meta.command != command
+                        or meta.mode != "routine" or meta.availability != "available"
+                        or meta.relation != "same_attempt" or meta.transport_status != "complete"
+                        or meta.parse_status != "parsed" or meta.truncated or type(meta.snapshot_id) is not str):
+                    categories.add("unverified")
+                    continue
+                snap=self._snapshots.get(meta.snapshot_id)
+                if (snap is None or snap.command!=command
+                        or self._latest_meta.get((snap.owner,command)) is not meta):
+                    categories.add("unverified")
+                    continue
+                if snap.owner!=run.owner:
+                    categories.add("foreign_owner")
+                elif meta.run_id!=run.run_id:
+                    categories.add("different_round")
+                elif type(meta.captured_at) is int:
+                    stamps.append(meta.captured_at)
+            if categories:
+                return next(iter(categories)) if len(categories)==1 else "unverified"
+            if max_age is not None:
+                if len(stamps)!=len(commands):return "unverified"
+                now=int(self._wall())
+                if any(not 0<=now-stamp<=max_age for stamp in stamps):return "time_window"
+            return "current"
 
     def recent_metadata(self, owner, command):
         with self._lock:

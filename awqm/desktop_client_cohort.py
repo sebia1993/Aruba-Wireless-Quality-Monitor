@@ -25,6 +25,7 @@ _HEX = re.compile(r"[a-f0-9]{32}")
 _FRESH = 150
 INCOMPATIBLE_MEASUREMENT = frozenset((
     "association_stale", "association_different_round", "association_different_owner",
+    "association_unverified",
 ))
 
 

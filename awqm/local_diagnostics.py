@@ -752,23 +752,25 @@ class LocalDiagnostics:
         if current_radio is None:
             result = engine.pulse(external_frames=frames, desktop_history=history_sample)
         else:
-            scope, at, captures, run, installed, still_owned, identity, attempts = current_radio
+            scope, at, captures, run, installed, still_owned, identity, attempts, rejection = current_radio
+            required=(RADIO,) if rejection else (RADIO,ACTIVE,ASSOCIATION)
             with engine.store.capture_radio_stage(at) as stage:
                 result = engine.pulse(external_frames=frames, desktop_history=history_sample)
                 if (not engine.error and still_owned()
-                        and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
+                        and captures.matches_routine_receipt(run, installed, required)):
                     payloads = {}
                     proven = engine.store.corroborated_site_round(engine.site, at, stage, payloads=payloads)
                     published = set(engine.published_radios)
                     proven = {ap: rows for ap, rows in proven.items()
                               if all((rid, at) in published for rid, _ in rows)}
                     if (proven and still_owned()
-                            and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
+                            and captures.matches_routine_receipt(run, installed, required)):
                         now = int(time.time())
                         inventory = identity.current_receipt(scope, now)
-                        verified = verify_corroborated_batch(scope, inventory, attempts,
-                            {ap: payloads[ap] for ap in proven}, site=engine.site, now=now)
-                        if still_owned() and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION)):
+                        verified = ({ap:(rejection,None,None,at) for ap in proven}
+                                    if rejection else verify_corroborated_batch(scope, inventory, attempts,
+                                        {ap: payloads[ap] for ap in proven}, site=engine.site, now=now))
+                        if still_owned() and captures.matches_routine_receipt(run, installed, required):
                             self._desktop_current_radio[scope.owner[0]] = (scope, at, MappingProxyType(proven))
                             if verified:
                                 self._desktop_current_clients[scope.owner[0]] = (
@@ -872,9 +874,16 @@ class LocalDiagnostics:
         if not 0 <= stamp <= 253402300799 or not still_owned():
             return None
         measurements = desktop_round_attempts(scope, scope, captures, run, installed, readings, at, attempted)
+        rejection=None
         if not measurements:
-            return None
-        return scope, stamp, captures, run, installed, still_owned, identity, measurements
+            if not captures.matches_routine_receipt(run,installed,(RADIO,)):
+                return None
+            rejection="association_unverified"
+            if captures.matches_routine_receipt(run,installed,(RADIO,ACTIVE)):
+                reason=captures.routine_receipt_reason(run,installed,(ASSOCIATION,))
+                rejection={"foreign_owner":"association_different_owner",
+                           "different_round":"association_different_round"}.get(reason,rejection)
+        return scope, stamp, captures, run, installed, still_owned, identity, measurements, rejection
 
     def take_desktop_inventory_advance(self, slot_id, session, now, due, last, interval):
         if not self._lock.acquire(blocking=False):
