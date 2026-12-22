@@ -13,7 +13,7 @@ class FinalizingReset:
     phase: str = "closeout"
 
 
-def inspect_finalizing_reset():
+def inspect_finalizing_reset(*, allow_backed_history=False, allow_backed_full=False):
     """Discover only a fully sealed terminal closeout, without changing files."""
     from . import data_reset_quiescence as native
     from .data_reset_journal import _decode_bound, _root
@@ -39,20 +39,53 @@ def inspect_finalizing_reset():
         def inspect_authorized(id_, _):
             return id_ == intent.id and current_sid() == owner
 
+        # Deny unqualified backup mode from the authenticated local marker
+        # before opening an original plan or hashing any external backup.
+        if intent.backup and not ((intent.mode is Mode.HISTORY and allow_backed_history is True)
+                                  or (intent.mode is Mode.FULL and allow_backed_full is True)):
+            raise RecoveryRequired()
         plan, loaded = load_original_windows_reset_plan(authorize=inspect_authorized, operation_id=intent.id,
                                                         disposition="commit")
         if loaded != intent:
             raise RecoveryRequired()
+        if intent.backup:
+            enabled = ((plan.mode is Mode.HISTORY and allow_backed_history is True)
+                       or (plan.mode is Mode.FULL and allow_backed_full is True))
+            if not enabled or plan.mixed_databases:
+                raise RecoveryRequired()
+            from .uninstall_scope import owned_file
+            approved_read = lambda: inspect_authorized(intent.id, None)
+            if owned_file(root, ".awqm-reset-closeout-" + intent.id) is None:
+                if owned_file(root, ".awqm-reset-terminal-" + intent.id) is None:
+                    if plan.mode is Mode.FULL:
+                        from .windows_full_reset import inspect_windows_desktop_full_custody
+                        phase = inspect_windows_desktop_full_custody(plan,intent,authorized=approved_read)
+                    else:
+                        phase = native.inspect_windows_desktop_history_custody(plan,intent,authorized=approved_read)
+                    if type(phase) is not tuple or not phase:
+                        raise RecoveryRequired()
+                    return FinalizingReset(intent.id,plan.mode,"rollback",phase="sealed")
+                for choice in ("commit","rollback"):
+                    try:
+                        native.classify_windows_desktop_terminal_cleanup(plan,intent,disposition=choice,
+                                                                        authorized=approved_read)
+                    except RecoveryRequired:
+                        continue
+                    return FinalizingReset(intent.id,plan.mode,choice,phase="terminal")
+                raise RecoveryRequired()
         with native.read_windows_desktop_recovery_intent(
-                plan, intent, authorized=lambda: inspect_authorized(intent.id, None)) as revalidate:
+                plan, intent, authorized=lambda: inspect_authorized(intent.id, None),
+                **({"allow_backed_history":allow_backed_history,"allow_backed_full":allow_backed_full}
+                   if intent.backup else {})) as revalidate:
             leaf = ".awqm-reset-closeout-" + intent.id
             with _hold_windows_reset_evidence(root, leaf, intent.root_identity, owner,
                                               include_identity=True) as (identity, payload):
-                for choice in ("commit", "rollback"):
+                for choice in ("commit","rollback"):
                     try:
                         controls, inventory = decode_terminal_closeout(payload, plan, intent, owner, choice)
                     except RecoveryRequired:
                         continue
+                    native._check_backed_control_records(plan,intent,owner,controls,revalidate)
                     if (identity in {row[1] for row in controls}
                             or observe_windows_terminal_cleanup(plan, intent, owner, inventory,
                                                                 directories=True) is not None):
@@ -81,7 +114,10 @@ def offer_native_reset_recovery(*, background=False):
     title = "AWQM 초기화 복구"
     warning = c.MB_OK | c.MB_ICONWARNING
     try:
-        candidate = inspect_finalizing_reset()
+        from .desktop_reset_handoff import BACKED_RESET_NATIVE_QUALIFIED
+        capability = ({"allow_backed_history":True,"allow_backed_full":True}
+                      if BACKED_RESET_NATIVE_QUALIFIED else {})
+        candidate = inspect_finalizing_reset(**capability)
     except RecoveryRequired:
         g.MessageBox(0, "중단된 초기화의 마지막 검증 기록을 확인할 수 없습니다. "
                      "이번 확인에서는 수집을 시작하거나 데이터를 변경하지 않았습니다. "
@@ -89,9 +125,10 @@ def offer_native_reset_recovery(*, background=False):
         return False
     mode = "수집 이력 초기화" if candidate.mode is Mode.HISTORY else "전체 초기화"
     outcome = "기존 초기화 완료 처리" if candidate.disposition == "commit" else "기존 원복 완료 처리"
+    phase = {"sealed":"보관된 원본 원복", "terminal":"검증된 정리", "closeout":"최종 정리"}[candidate.phase]
     if g.MessageBox(0, f"작업 ID: {candidate.operation_id}\n유형: {mode}\n"
-                      f"단계: 최종 정리\n처리: {outcome}\n\n"
-                      "검증된 마지막 정리 단계만 계속할까요? "
+                      f"단계: {phase}\n처리: {outcome}\n\n"
+                      "표시된 복구 단계만 계속할까요? "
                       "아니요를 누르면 복구 기록과 시작 차단 상태를 유지합니다.",
                       title, c.MB_YESNO | c.MB_DEFBUTTON2 | c.MB_ICONWARNING) != c.IDYES:
         return False

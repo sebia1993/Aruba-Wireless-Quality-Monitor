@@ -54,7 +54,7 @@ class DesktopResetBackupReviewTest(TestCase):
 
     def test_unsupported_scope_no_destination_access_and_cancel_revokes(self):
         (self.root/"data/core.db").touch()
-        plan=preview(self.root,"desktop",Mode.HISTORY)
+        plan=preview(self.root,"desktop",Mode.FULL)
         outcome=self.review.review(plan,self.destination,owner="one",reset_receipt="r"*32,
                                    authorized=lambda:True)
         self.assertFalse(outcome["destination_verified"])
@@ -142,6 +142,56 @@ class DesktopResetBackupReviewTest(TestCase):
         copies.assert_called_once()
         self.assertEqual((self.root/"data/radio_5m_202612.db").read_bytes(),b"fixture-only")
         self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+        # Explicit test opt-in only. The release default was exercised above.
+        from awqm.desktop_reset_handoff import DesktopResetHandoff
+        retained = self.root/"data/radio_5m_202612.db"
+        sid = self.enterContext(patch("awqm.desktop_reset_handoff.current_sid",return_value=self.native.owner))
+        runner = self.enterContext(patch("awqm.windows_history_reset.run_windows_desktop_backed_history_reset"))
+        runner.side_effect = lambda plan,receipt,*,authorized: SimpleNamespace(
+            status="completed" if authorized() and receipt.review.owner==sid.return_value
+            and receipt.review.plan_signature==plan.signature else "unconfirmed")
+        verify = Mock(side_effect=AssertionError("native re-open must not run while listener owns runtime"))
+        ops._reset_backup_review._verify=verify
+
+        def queue_candidate():
+            handoff = ops.reset_handoff = DesktopResetHandoff(backed_enabled=True)
+            status,p = call({"action":"preview","mode":"history","backup":True})
+            self.assertEqual(status,200)
+            self.assertTrue(p["can_queue_verified_backup"])
+            self.assertFalse(p["can_queue"])
+            fields = {"mode":"history","receipt":p["receipt"]}
+            status,d = call({**fields,"action":"backup_destination_review","destination":r"D:\backup\outside"})
+            self.assertEqual(status,200)
+            status,job = call({**fields,"action":"backup_create_only","backup_receipt":d["backup_receipt"],
+                               "acknowledged":True})
+            self.assertEqual(status,202)
+            ops._reset_backup_review._job_thread.join(2)
+            self.assertEqual(call({"action":"backup_only_status","job":job["job"]})[1]["state"],"verified")
+            final = {**fields,"action":"execute","backup":True,"confirmation":"수집 이력 초기화",
+                     "backup_job":job["job"]}
+            self.assertEqual(call(final,token="unapproved")[0],403)
+            self.assertEqual(call(final)[0],202)
+            self.assertEqual(call(final)[0],409)
+            self.assertEqual(retained.read_bytes(),b"fixture-only")
+            self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+            return handoff, fields
+
+        canceled, fields = queue_candidate()
+        self.assertEqual(call({"action":"cancel_pending","receipt":fields["receipt"]}),(200,{"cancelled":True}))
+        canceled.explicit_exit()
+        self.assertIsNone(canceled.finish(drained=True))
+        undrained, _ = queue_candidate()
+        undrained.explicit_exit()
+        self.assertEqual(undrained.finish(drained=False),"not_started")
+        drained, _ = queue_candidate()
+        runner.assert_not_called()
+        verify.assert_not_called()
+        drained.explicit_exit()
+        self.assertEqual(drained.finish(drained=True),"completed")
+        self.assertIsNone(drained.finish(drained=True))
+        runner.assert_called_once()
+        self.assertEqual(retained.read_bytes(),b"fixture-only")
 
     def test_separate_backup_job_starts_once_and_cannot_mark_a_reset_queued(self):
         from threading import Event

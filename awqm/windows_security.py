@@ -382,8 +382,11 @@ def _reset_evidence_limit(leaf):
     from .uninstall_scope import RESET_MARKER
     if type(leaf) is not str:
         raise ValueError("invalid native reset evidence name")
-    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal)-[0-9a-f]{32}",leaf):
+    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal|backup-arm)-[0-9a-f]{32}",leaf):
         return 4096
+    if re.fullmatch(r"\.awqm-reset-backup-seal-[0-9a-f]{32}",leaf):
+        from .windows_reset_backup_seal import MAX_SEAL_BYTES
+        return MAX_SEAL_BYTES
     if re.fullmatch(r"\.awqm-reset-original-plan-[0-9a-f]{32}",leaf):
         from .windows_reset_plan import MAX_PLAN_BYTES
         return MAX_PLAN_BYTES
@@ -860,7 +863,7 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
         yield tuple(verified)
 
 
-def _reset_rename_request(directory_handle, leaf, *, full_target=None):
+def _reset_rename_request(directory_handle, leaf, *, full_target=None, backed_arm=False):
     """Build only the Win64 FILE_RENAME_INFORMATION no-overwrite request.
 
     RootDirectory binds the target to an already held folder. The caller
@@ -877,7 +880,13 @@ def _reset_rename_request(directory_handle, leaf, *, full_target=None):
     live_names = {file.rsplit("/",1)[-1] for file in _MIXED_DATABASES}
     from .windows_history_purge import is_history_leaf
     history_slot=re.fullmatch(r"(?:0[0-9]{4}|10000)\.history-original",leaf)
-    if full_target is not None:
+    if backed_arm is True:
+        from .uninstall_scope import RESET_MARKER
+        if full_target is not None or leaf!=RESET_MARKER:
+            raise ValueError("unsupported reset fence publication target")
+    elif backed_arm is not False:
+        raise ValueError("unsupported reset fence publication request")
+    elif full_target is not None:
         from .windows_full_reset import _full_transfer_leaf
         if _full_transfer_leaf(full_target) != leaf:
             raise ValueError("unsupported FULL reset move target")
@@ -944,6 +953,47 @@ def rename_held_reset_object(source, target_directory, leaf, *, full_target=None
     check_file()
     check_directory()
 
+
+
+def promote_windows_backed_reset_marker(approved_root,intent,staged_identity,owner,*,authorized):
+    """Publish one exact, flushed backed marker via held no-replace NTFS rename.
+
+    Caller holds the reset locks and both verified control/source proofs.
+    Neither failed nor uncertain operations fall back to writing the marker
+    by path. The private unarmed file alone is never a startup fence.
+    """
+    from .data_reset_fence import RecoveryRequired, require_startup_clear
+    from .data_reset_journal import PendingReset
+    from .uninstall_scope import RESET_MARKER
+    from .windows_reset_backup_seal import _arm_leaf_for
+
+    if (type(intent) is not PendingReset or intent.backup is not True or intent.native is not True
+            or intent.scope!="desktop" or not callable(authorized) or authorized() is not True
+            or current_sid()!=owner):
+        raise RecoveryRequired()
+    with _hold_approved_reset_root(approved_root,inserting_child=True) as (root,target):
+        if target.identity!=intent.root_identity:
+            raise RecoveryRequired()
+        leaf=_arm_leaf_for(intent)
+        with _hold_reset_move_endpoint(root/leaf,expected_identity=staged_identity,directory=False,
+                                       owner_sid=owner) as source:
+            check_reset_stage_handle_acl(source.handle,owner,require_protected=True)
+            raw=intent.bytes()
+            _, size, _, digest = _read_reset_content_receipt(source,volume=target.identity[0])
+            if (size,digest)!= (
+                    len(raw),sha256(raw).hexdigest()):
+                raise RecoveryRequired()
+            require_startup_clear(Path(root))
+            if authorized() is not True or current_sid()!=owner:
+                raise RecoveryRequired()
+            request=_reset_rename_request(int(target.handle),RESET_MARKER,backed_arm=True)
+            if _nt_reset_rename(int(source.handle),request)!=0:
+                raise RecoveryRequired()
+            if (_reset_handle_metadata(source.handle,directory=False,volume=target.identity[0])!=source
+                    or _reset_handle_metadata(target.handle,directory=True,volume=target.identity[0]).identity!=target.identity):
+                raise RecoveryRequired()
+    if current_sid()!=owner or read_held_windows_reset_marker(approved_root,intent.root_identity,owner)!=intent.bytes():
+        raise RecoveryRequired()
 
 def move_windows_mixed_reset_step(plan,intent,owner,payload,phases,*,rollback,authorized):
     """Move one proven file atomically under the caller's durable owner gates.

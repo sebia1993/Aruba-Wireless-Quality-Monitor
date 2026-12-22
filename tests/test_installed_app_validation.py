@@ -257,3 +257,18 @@ class UninstallTransportEvidenceTests(unittest.TestCase):
                          "capture_file.access_denied")
         self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.C:\\private]"))
         self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]\nextra"))
+
+    def test_redacted_native_caption_identifies_untagged_admission_catch(self):
+        from awqm.data_reset_fence import RecoveryRequired, require_startup_clear, reset_failure_dialog_title
+        from tools.installed_app_validation import _reset_notice_code
+        try:
+            with patch("pathlib.Path.lstat", side_effect=PermissionError("fixture/private/path")):
+                require_startup_clear(Path("/fixture"))
+        except RecoveryRequired as exc:
+            title = reset_failure_dialog_title(exc)
+        else:
+            self.fail("expected recovery failure")
+        self.assertRegex(title, r"^AWQM 초기화 \[fence:[0-9]{1,4}\]$")
+        self.assertRegex(_reset_notice_code(title), r"^support\.fence\.[0-9]{1,4}$")
+        self.assertNotIn("fixture", title)
+        self.assertIsNone(_reset_notice_code(title.replace("fence", "private")))

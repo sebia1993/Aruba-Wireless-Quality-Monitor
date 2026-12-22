@@ -839,6 +839,31 @@ class DesktopOperations:
         if type(fields) is not dict:
             return 400,{"error":"invalid_reset_review"}
         action=fields.get("action")
+        if action=="retained_operator_records":
+            if fields.keys()!={"action","group"} or fields["group"]!="actions":
+                return 400,{"error":"invalid_retained_operator_review"}
+            from .retained_history_review import retained_history,RetainedHistoryUnavailable
+            from .collection_owner import local_collection_lease,CollectionBusy
+            from .control_ledger import settings_restore_guard,ControlLedgerError
+            try:
+                root=_root(self.root,"desktop")
+                if _is_windows() and root!=_native_scope_root("desktop"):
+                    return 409,{"error":"retained_operator_records_unavailable"}
+                def admitted():
+                    authorize()
+                    return self._reset_runtime_idle()
+                with self.devices.lock,self.diagnostics._lock:
+                    if not admitted():
+                        return 409,{"error":"retained_operator_records_unavailable"}
+                    # The same cross-session collection and control fences
+                    # protect a stopped Desktop read from reset/restart/SSH.
+                    with local_collection_lease(),settings_restore_guard(root,strict_global=True):
+                        result=retained_history(root,fields["group"],authorized=admitted)
+                        if not admitted():
+                            return 409,{"error":"retained_operator_records_unavailable"}
+                        return 200,result
+            except (OSError,ValueError,CollectionBusy,ControlLedgerError,RetainedHistoryUnavailable):
+                return 409,{"error":"retained_operator_records_unavailable"}
         if action in ("cancel","cancel_pending"):
             if fields.keys()!={"action","receipt"} or type(fields["receipt"]) is not str:
                 return 400,{"error":"invalid_reset_review"}
@@ -901,14 +926,20 @@ class DesktopOperations:
             except (OSError,ValueError,RecoveryRequired):
                 return 409,{"error":"reset_backup_destination_unavailable"}
         if fields.get("action") == "execute":
-            if (fields.keys() != {"action","receipt","mode","backup","confirmation"}
+            required = {"action","receipt","mode","backup","confirmation"}
+            if fields.get("backup") is True and "backup_job" in fields:
+                required.add("backup_job")
+            if (fields.keys() != required
                     or type(fields["receipt"]) is not str or type(fields["mode"]) is not str
                     or fields["mode"] not in ("history","full") or type(fields["backup"]) is not bool
                     or type(fields["confirmation"]) is not str
                     or fields["confirmation"] != RESET_CONFIRMATION[Mode(fields["mode"])]):
                 return 400,{"error":"invalid_reset_review"}
-            if fields["backup"]:
+            if fields["backup"] and (self.reset_handoff is None
+                                     or getattr(self.reset_handoff,"backed_enabled",False) is not True):
                 return 409,{"error":"reset_backup_not_verified"}
+            if fields["backup"] and type(fields.get("backup_job")) is not str:
+                return 400,{"error":"invalid_reset_backup_review"}
             if self._reset_backup_review.running():
                 return 409,{"error":"reset_backup_running"}
             if not _is_windows() or self.reset_handoff is None:
@@ -925,8 +956,18 @@ class DesktopOperations:
                     return 409,{"error":"reset_preview_changed"}
                 validate_reset_plan_support(plan,backup=fields["backup"])
                 authorize()
-                if not self._reset_runtime_idle() or not self.reset_handoff.queue(
-                        plan,session=owner,receipt=fields["receipt"]):
+                def admitted():
+                    authorize()
+                    return self._reset_runtime_idle()
+                if not admitted():
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                evidence = {}
+                if fields["backup"]:
+                    evidence["backup_evidence"] = self._reset_backup_review.take_verified_for_drained_handoff(
+                        plan,owner=owner,reset_receipt=fields["receipt"],job=fields["backup_job"],
+                        final_confirmed=True,authorized=admitted)
+                if not admitted() or not self.reset_handoff.queue(
+                        plan,session=owner,receipt=fields["receipt"],**evidence):
                     return 409,{"error":"reset_local_scope_unavailable"}
                 return 202,{"status":"queued_for_explicit_exit","expires_in_seconds":180}
             except StalePlan:
@@ -957,6 +998,13 @@ class DesktopOperations:
                     "local_folder":str(root),"can_queue":runnable}
             if fields["backup"]:
                 public["backup_coverage"]=review_reset_backup_coverage(plan).public()
+                if (_is_windows() and getattr(self.reset_handoff,"backed_enabled",False) is True
+                        and self._reset_runtime_idle()):
+                    try:
+                        validate_reset_plan_support(plan,backup=True)
+                        public["can_queue_verified_backup"]=True
+                    except RecoveryRequired:
+                        pass
             return 200,public
         except (OSError,ValueError,RecoveryRequired):
             return 409,{"error":"reset_preview_unavailable"}

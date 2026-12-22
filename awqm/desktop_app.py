@@ -11,7 +11,7 @@ import webbrowser
 
 from . import __version__
 from .desktop_endpoint import approved_endpoint
-from .data_reset_fence import RecoveryRequired, require_startup_clear
+from .data_reset_fence import RecoveryRequired, require_startup_clear, reset_failure_dialog_title
 from .desktop_browser import DesktopBrowser
 from .desktop_panels import DesktopPanels
 from . import desktop_preferences
@@ -1344,7 +1344,7 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
                     if status == "not_started" else "초기화 결과를 확인하지 못했습니다."),
                     TITLE,c.MB_OK | c.MB_ICONWARNING)
         except RecoveryRequired as exc:
-            g.MessageBox(0, str(exc), TITLE, c.MB_OK | c.MB_ICONWARNING)
+            g.MessageBox(0, str(exc), reset_failure_dialog_title(exc), c.MB_OK | c.MB_ICONWARNING)
             raise SystemExit(1) from None
         except Exception:
             raise SystemExit("AWQM desktop stopped. See its local diagnostic log.") from None

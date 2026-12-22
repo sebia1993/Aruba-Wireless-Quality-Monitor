@@ -225,3 +225,72 @@ class DesktopReview(unittest.TestCase):
         with self.assertRaises(RecoveryRequired):
             require_startup_clear(self.root)
         self.assertEqual(marker.read_bytes(),b"synthetic interrupted fixture")
+
+    def test_retained_record_read_requires_owner_and_closed_idle_scope(self):
+        from contextlib import closing
+        from threading import RLock,Thread
+        import json,sqlite3
+        from urllib.error import HTTPError
+        from urllib.request import Request,urlopen
+        from awqm.desktop_web import desktop_server
+        from awqm.collection_owner import local_collection_lease
+        from awqm.data_reset_history import clear_core_hang_history
+        from awqm.hang_store import HangStore
+        from awqm.storage import Store
+        from test_hang_store import AP,sample
+        self.ops.devices.lock=RLock()
+        self.ops.diagnostics._lock=RLock()
+        self.ops.devices.batch=None
+        self.ops.devices._exception_probe=None
+        self.ops.devices._ownership.return_value="idle"
+        self.ops.diagnostics.status.return_value={"writer_active":False}
+        self.ops.devices.operations=self.ops
+        core=self.root/"data"/"core.db"
+        with closing(Store(core.parent,recover=False)) as store:
+            hang=HangStore(store,clock=lambda:150)
+            hang.record_observation(sample())
+            hang.operator_action(dict(request_id="fixture-private-review",action_type="REPORT",ap_key=AP,
+                                      symptom_type="DATA_STALL",note="private-canary",
+                                      last_ok_step="private-command",action_utc=101),actor="private-actor")
+        with closing(sqlite3.connect(core)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            clear_core_hang_history(db)
+            db.commit()
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            db.execute("PRAGMA journal_mode=DELETE")
+        before=core.read_bytes()
+        with desktop_server(0,settings_token="fixture",devices=self.ops.devices) as server:
+            thread=Thread(target=server.serve_forever,kwargs={"poll_interval":0.01})
+            thread.start()
+            try:
+                origin=f"http://127.0.0.1:{server.server_port}"
+                def call(fields, token="fixture"):
+                    req=Request(origin+"/api/desktop/analysis",method="POST",
+                        data=json.dumps({"source":PATH,"fields":{"payload":json.dumps(fields)}}).encode(),
+                        headers={"Origin":origin,"X-AWQM-Settings":token,"Content-Type":"application/json"})
+                    try:
+                        with urlopen(req,timeout=5) as resp:
+                            return resp.status,json.load(resp)
+                    except HTTPError as exc:
+                        with exc:
+                            return exc.code,json.load(exc)
+                action={"action":"retained_operator_records","group":"actions"}
+                code,answer=call(action)
+                self.assertEqual(code,200)
+                self.assertEqual(answer,{"records":[{"kind":"hang_action","category":"REPORT","at":150}],"more":False})
+                self.assertNotIn("private-",json.dumps(answer))
+                self.assertEqual(call(action,"wrong")[0],403)
+                self.assertEqual(call({**action,"file":"secrets/control-cred-desktop.json"})[0],400)
+                self.ops.diagnostics.status.return_value={"writer_active":True}
+                self.assertEqual(call(action)[0],409)
+                self.ops.diagnostics.status.return_value={"writer_active":False}
+                with local_collection_lease():
+                    self.assertEqual(call(action)[0],409)
+                self.assertEqual(call(action)[0],200)
+                (self.root/".awqm-reset-pending.json").write_text("{}")
+                self.assertEqual(call(action)[0],409)
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+        self.assertEqual(core.read_bytes(),before)

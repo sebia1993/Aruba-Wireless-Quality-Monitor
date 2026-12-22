@@ -10584,6 +10584,41 @@ function desktopResetReviewPanel(){
     if(!response.ok)throw Error(String(result?.error || "reset_review_unavailable"));
     return result;
   };
+  const retained=el("details");
+  retained.append(el("summary","초기화 이후 보존된 기록"),
+    el("p","수집을 중지한 상태에서 보존된 조치 유형과 기록 시각을 확인합니다. 메모 원문은 이 화면에 표시하지 않습니다.","obs-note"));
+  const retainedButton=el("button","보존된 조치 기록 보기");
+  retainedButton.type="button";
+  const retainedOutput=el("div");
+  retainedOutput.dataset.retainedOperatorRecords="";
+  retainedOutput.setAttribute("role","status");
+  retained.append(retainedButton,retainedOutput);
+  panel.append(retained);
+  const retainedKind={hang_action:"Hang 운영자 조치",rf_review:"RF 운영자 검토"};
+  const retainedCategory={REPORT:"신고",CONFIRM_IMPACT:"영향 확인",MITIGATION:"완화 조치",RETEST:"재검사",CLOSE:"종료",
+    supported:"근거 확인",not_supported:"근거 부족",inconclusive:"판정 보류"};
+  let retainedRequest=0;
+  retainedButton.addEventListener("click",async()=>{
+    if(!active()||retainedButton.disabled)return;
+    retained.open=true;
+    const request=++retainedRequest;
+    retainedButton.disabled=true;
+    retainedOutput.replaceChildren(el("p","보존 기록 조회 중"));
+    try{
+      const answer=await post({action:"retained_operator_records",group:"actions"});
+      if(!active()||request!==retainedRequest)return;
+      const records=Array.isArray(answer.records)?answer.records.slice(0,50):[];
+      const rows=records.filter(row=>row&&Object.hasOwn(retainedKind,row.kind)).map(row=>[
+        retainedKind[row.kind],Object.hasOwn(retainedCategory,row.category)?retainedCategory[row.category]:"미분류",
+        Number.isSafeInteger(row.at)&&row.at>0?kst(row.at):"미확인"]);
+      retainedOutput.replaceChildren(rows.length?table(["유형","조치","기록 시각 (KST)"],rows):el("p","보존된 조치 기록이 없습니다."));
+      if(answer.more===true)retainedOutput.append(el("p","최근 50개만 표시합니다.","obs-note"));
+    }catch{
+      if(active()&&request===retainedRequest)retainedOutput.replaceChildren(el("p","현재 보존 기록을 조회할 수 없습니다. 수집 중지와 초기화 완료 상태를 확인해 주세요."));
+    }finally{
+      if(active()&&request===retainedRequest)retainedButton.disabled=false;
+    }
+  });
   let busy=false;
   const controls=()=>{
     preview.disabled=busy||!action.value||!backup.value;
@@ -10607,17 +10642,38 @@ function desktopResetReviewPanel(){
       const keep=el("p","보존: "+plan.retain.join(" · "));
       const consent=el("p",review.backup?"백업 후 초기화 선택 · 일반 백업은 저장 비밀번호와 개인 키를 보존하지 않습니다.":"백업 없이 초기화 선택");
       const exit=el("button","취소");exit.type="button";exit.autofocus=true;
-      let queued=false,submitting=false,failed=false;
+      let queued=false,submitting=false,failed=false,verifiedBackupJob=null;
+      let updateResetQueue=()=>{};
       dialog.append(title,scope,counts,capacity,keep,consent);
       if(review.backup){
         const coverage=review.backup_coverage||{};
         const labelCount=key=>Number.isSafeInteger(coverage[key])&&coverage[key]>=0?coverage[key].toLocaleString("ko-KR"):"미확인";
+        const managementCapsule=coverage.included_management_continuity===1
+          &&coverage.management_continuity_restore==="offline_review_only"
+          &&coverage.management_continuity_excludes_registry===true;
+        const focusCapsule=coverage.included_focus_observations===1
+          &&coverage.focus_observations_restore==="offline_review_only"
+          &&coverage.focus_observations_exclude_notes===true;
+        const coreTimingCapsule=coverage.included_core_radio_timing_review_only===1;
+        const hangTimingCapsule=coverage.included_hang_timing_relations_review_only===1;
         const unsupported=coverage.excluded_unsupported!==0||coverage.excluded_credentials!==0
-          ||!(coverage.included_radio>0||coverage.included_collection_policy>0);
+          ||!(coverage.included_radio>0||coverage.included_collection_policy>0||managementCapsule||focusCapsule||coreTimingCapsule||hangTimingCapsule);
         dialog.append(el("p",
           "백업 범위: 월별 Radio 집계 "+labelCount("included_radio")+"개 · 가져올 수 있는 수집 정책 "+labelCount("included_collection_policy")+
           "개 · 자격 증명 포함 가능으로 제외 "+labelCount("excluded_credentials")+"개 · 복구 미지원 "+labelCount("excluded_unsupported")+
           "개 · 초기화에서 보존 "+labelCount("kept_by_reset")+"개. 수집 정책 백업만으로 수집 이력은 복구되지 않습니다.","obs-note"));
+        if(managementCapsule){
+          dialog.append(el("p","관리 영역 관측 구간은 익명 검토용입니다. 장비 주소·등록 정보·계정·SSH 신뢰 정보는 내보내지 않으며, 이 파일을 AWQM에 다시 불러올 수 없습니다.","obs-note"));
+        }
+        if(focusCapsule){
+          dialog.append(el("p","집중 AP 관측은 검토용이며 저장된 메모·위치·장비 식별자를 내보내지 않습니다. 이 파일을 AWQM에 다시 불러올 수 없습니다.","obs-note"));
+        }
+        if(coreTimingCapsule){
+          dialog.append(el("p","Core DB에서는 최신·대기 Radio 관측 시각과 임시 번호만 백업합니다. 원시 수집값, 품질·장애 이력, 설정 및 운영자 기록은 포함되지 않으며 AWQM으로 복구할 수 없습니다.","obs-note"));
+        }
+        if(hangTimingCapsule){
+          dialog.append(el("p","Hang DB에서는 자동 관측 시각과 조사 시작·종료 시각, 임시 번호 연결만 백업합니다. 수집 원문, 판정, 운영자 메모, 실행 명령 및 조사 결과는 포함되지 않으며 AWQM으로 복구할 수 없습니다.","obs-note"));
+        }
         if(!unsupported){
           const destination=el("input");destination.type="text";destination.maxLength=260;destination.autocomplete="off";
           const verify=el("button","선택한 저장 위치 확인");verify.type="button";verify.disabled=true;
@@ -10666,7 +10722,12 @@ function desktopResetReviewPanel(){
               status.textContent=text;
               if(dialog.open)result.textContent=text;
               if(state.state==="running")setTimeout(()=>loadBackupOnly(job,attempts+1),1000);
-              else if(dialog.open){jobStarted=false;updateBackup();}
+              else if(dialog.open){
+                if(state.state==="verified"&&review.can_queue_verified_backup===true){
+                  verifiedBackupJob=job;updateResetQueue();
+                }else jobStarted=false;
+                updateBackup();
+              }
             }catch{
               if(active())status.textContent="백업 결과 미확인 · 초기화는 예약하지 않았습니다.";
             }
@@ -10687,21 +10748,23 @@ function desktopResetReviewPanel(){
           });
         }
       }
-      if(review.can_queue){
+      if(review.can_queue||review.can_queue_verified_backup===true){
         const phrase=plan.mode==="full"?"전체 초기화":"수집 이력 초기화";
         const input=el("input");input.type="text";input.autocomplete="off";
         const queue=el("button","종료 시 초기화 예약");queue.type="button";queue.disabled=true;
         const feedback=el("p");feedback.setAttribute("role","status");
         dialog.append(el("p","예약 후 3분 안에 트레이에서 AWQM 종료를 선택하면 앱이 모든 수집·저장 작업을 닫은 뒤 초기화합니다. 브라우저를 닫거나 Windows를 종료하는 경우에는 실행하지 않습니다.","obs-note"),
           label("확인 문구 입력: "+phrase,input),queue,feedback);
-        input.addEventListener("input",()=>{queue.disabled=submitting||input.value!==phrase;});
+        updateResetQueue=()=>{queue.disabled=submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob);};
+        input.addEventListener("input",updateResetQueue);
         dialog.addEventListener("cancel",event=>{if(submitting)event.preventDefault();});
         queue.addEventListener("click",async()=>{
-          if(!active()||submitting||input.value!==phrase)return;
+          if(!active()||submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob))return;
           submitting=true;queue.disabled=exit.disabled=input.disabled=true;
           try{
             const answer=await post({action:"execute",receipt:review.receipt,mode:plan.mode,
-              backup:review.backup,confirmation:input.value});
+              backup:review.backup,confirmation:input.value,
+              ...(review.backup?{backup_job:verifiedBackupJob}:{})});
             if(answer.status!=="queued_for_explicit_exit")throw Error("reset_review_unavailable");
             queued=true;
             if(!active()){

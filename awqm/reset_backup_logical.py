@@ -14,6 +14,9 @@ from .data_reset import Mode, ResetPlan, StalePlan
 from .data_reset_fence import RecoveryRequired
 from .portable_settings_backup import decode_device_policy_bundle, encode_device_policy_bundle
 from .uninstall_scope import _RADIO, _known_root_file, _unique_fields
+from .reset_management_capsule import REGISTRY_HISTORY
+from .reset_focus_capsule import FOCUS_HISTORY
+from .reset_core_hang_capsule import CORE_HISTORY, HANG_HISTORY
 
 
 def radio_aggregate(name):
@@ -33,7 +36,17 @@ class ResetBackupCoverage:
                 "included_collection_policy": int(POLICY_FILE in self.selected),
                 "excluded_credentials": len(self.credentials),
                 "excluded_unsupported": len(self.unsupported),
-                "kept_by_reset": self.retained_count}
+                "kept_by_reset": self.retained_count,
+                **({"included_management_continuity": 1,
+                    "management_continuity_restore": "offline_review_only",
+                    "management_continuity_excludes_registry": True}
+                    if REGISTRY_HISTORY in self.selected else {}),
+                **({"included_focus_observations": 1,
+                    "focus_observations_restore": "offline_review_only",
+                    "focus_observations_exclude_notes": True}
+                    if FOCUS_HISTORY in self.selected else {}),
+                **({"included_core_radio_timing_review_only": 1} if CORE_HISTORY in self.selected else {}),
+                **({"included_hang_timing_relations_review_only": 1} if HANG_HISTORY in self.selected else {})}
 
 
 def review_reset_backup_coverage(plan):
@@ -52,7 +65,8 @@ def review_reset_backup_coverage(plan):
         if (name in plan.purge_files and (name.startswith("secrets/")
                 or name in ("devices.sqlite3", "config/service.json") or name.endswith(".dpapi"))):
             credentials.append(name)
-        elif name == POLICY_FILE or radio_aggregate(name):
+        elif (name == POLICY_FILE or radio_aggregate(name)
+              or (plan.mode is Mode.HISTORY and name in (REGISTRY_HISTORY,FOCUS_HISTORY,CORE_HISTORY,HANG_HISTORY) and name in plan.mixed_databases)):
             selected.append(name)
         else:
             unsupported.append(name)

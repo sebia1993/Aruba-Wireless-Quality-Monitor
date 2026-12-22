@@ -76,3 +76,34 @@ def classify_reset_admission(stage):
         if type(code) is not int and not isinstance(exc, (ValueError, OSError)):
             raise
         raise ResetAdmissionFailure(stage, _RESET_ADMISSION_CAUSES.get(code, "attestation")) from None
+
+
+# Caption-only support IDs let support distinguish a native recovery gate from
+# an OS dialog that has no readable body, without recording any native strings.
+_RESET_SUPPORT_MODULES = {
+    "awqm.data_reset_fence": "fence",
+    "awqm.data_reset_journal": "journal",
+    "awqm.data_reset_quiescence": "guard",
+    "awqm.windows_full_reset": "full",
+    "awqm.windows_history_reset": "history",
+    "awqm.windows_reset_plan": "plan",
+    "awqm.windows_reset_terminal": "terminal",
+    "awqm.windows_security": "native",
+    "awqm.desktop_reset_handoff": "handoff",
+}
+
+
+def reset_failure_dialog_title(error):
+    """Return the deepest bounded product support location, never a path or error text."""
+    if not isinstance(error, RecoveryRequired):
+        return "AWQM 초기화"
+    frame = error.__traceback__
+    selected = None
+    for _ in range(64):
+        if frame is None:
+            break
+        label = _RESET_SUPPORT_MODULES.get(frame.tb_frame.f_globals.get("__name__"))
+        if label is not None and 0 < frame.tb_lineno < 10_000:
+            selected = f"{label}:{frame.tb_lineno}"
+        frame = frame.tb_next
+    return f"AWQM 초기화 [{selected}]" if selected else "AWQM 초기화"

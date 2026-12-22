@@ -193,6 +193,11 @@ def load_original_windows_reset_plan(*, authorize, operation_id, disposition):
                     plan = decode_windows_reset_plan(payload, root, intent, owner)
                     if not admitted() or read_held_windows_reset_marker(root, root_identity, owner) != marker:
                         raise RecoveryRequired()
+                    if intent.backup:
+                        from .windows_reset_backup_seal import hold_windows_reset_backup_seal
+                        with hold_windows_reset_backup_seal(plan,intent,owner,authorized=admitted):
+                            if read_held_windows_reset_marker(root,root_identity,owner) != marker:
+                                raise RecoveryRequired()
                     return plan, intent
     except (OSError, ValueError, native.CollectionBusy):
         raise RecoveryRequired() from None
@@ -217,8 +222,15 @@ def resume_original_windows_reset(*, authorize, operation_id, phase, disposition
     plan, intent = load_original_windows_reset_plan(authorize=requested, operation_id=operation_id,
                                                    disposition=disposition)
     if plan.mode is Mode.HISTORY:
-        from .windows_history_reset import resume_windows_desktop_history_reset as resume
+        if intent.backup:
+            from .windows_history_reset import resume_windows_desktop_backed_history_reset as resume
+        else:
+            from .windows_history_reset import resume_windows_desktop_history_reset as resume
     elif plan.mode is Mode.FULL:
+        if intent.backup:
+            from .windows_full_reset import resume_windows_desktop_backed_full_reset as resume
+            return resume(plan,intent,phase=phase,disposition=disposition,
+                          authorized=lambda: requested(operation_id,disposition))
         from .windows_full_reset import resume_windows_desktop_full_reset as resume
     else:
         raise RecoveryRequired()

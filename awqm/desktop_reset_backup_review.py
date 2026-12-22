@@ -167,13 +167,7 @@ class DesktopResetBackupReview:
                 raise RecoveryRequired() from None
             return {"state":"running","job":job,"reset_queued":False}
 
-    def consume_verified_backup(self, plan, *, owner, reset_receipt, job, final_confirmed, authorized):
-        """Return reverified native bytes evidence, never permission to reset.
-
-        No HTTP action calls this. A future native execution coordinator must
-        independently prove exact current scope, hold the source and destination
-        through first mutation, and seal that proof durably before proceeding.
-        """
+    def _take_verified_backup(self, plan, *, owner, reset_receipt, job, final_confirmed, authorized):
         self._key(owner,reset_receipt)
         self._key(owner,job)
         if final_confirmed is not True or not callable(authorized) or authorized() is not True:
@@ -187,11 +181,23 @@ class DesktopResetBackupReview:
         coverage=review_reset_backup_coverage(plan)
         if (not coverage.selected or coverage.credentials or coverage.unsupported
                 or proof.receipt.review!=proof.offer.native
-                or len(proof.receipt.rows)!=len(coverage.selected)
-                or self._verify(plan,proof.offer.native,proof.receipt,authorized=authorized)!=proof.receipt
+                or len(proof.receipt.rows)!=len(coverage.selected) or authorized() is not True):
+            raise RecoveryRequired()
+        return proof
+
+    def consume_verified_backup(self, plan, *, owner, reset_receipt, job, final_confirmed, authorized):
+        """Return live reverified evidence without granting reset permission."""
+        proof = self._take_verified_backup(plan,owner=owner,reset_receipt=reset_receipt,job=job,
+                                           final_confirmed=final_confirmed,authorized=authorized)
+        if (self._verify(plan,proof.offer.native,proof.receipt,authorized=authorized)!=proof.receipt
                 or authorized() is not True):
             raise RecoveryRequired()
         return proof.receipt
+
+    def take_verified_for_drained_handoff(self, plan, *, owner, reset_receipt, job, final_confirmed, authorized):
+        """Consume only memory evidence; the drained native runner reopens all proof."""
+        return self._take_verified_backup(plan,owner=owner,reset_receipt=reset_receipt,job=job,
+                                          final_confirmed=final_confirmed,authorized=authorized).receipt
 
     def running(self):
         with self._lock:

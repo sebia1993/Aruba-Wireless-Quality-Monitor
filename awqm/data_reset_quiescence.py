@@ -215,7 +215,7 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
 
 
 @contextmanager
-def read_windows_desktop_recovery_intent(confirmed, intent, *, authorized):
+def read_windows_desktop_recovery_intent(confirmed, intent, *, authorized, allow_backed_history=False, allow_backed_full=False):
     """Verify a pending native intent under stopped Desktop ownership.
 
     This read-only boundary does not re-plan partly moved data, reopen
@@ -257,7 +257,24 @@ def read_windows_desktop_recovery_intent(confirmed, intent, *, authorized):
         try:
             if revalidate() is not True:
                 raise RecoveryRequired()
-            yield revalidate
+            if intent.backup:
+                from .data_reset import Mode
+                from .windows_reset_backup_seal import hold_windows_reset_backup_seal
+                allowed_mode = ((confirmed.mode is Mode.HISTORY and allow_backed_history is True)
+                                or (confirmed.mode is Mode.FULL and allow_backed_full is True))
+                if not allowed_mode or confirmed.mixed_databases:
+                    raise RecoveryRequired()
+                with hold_windows_reset_backup_seal(confirmed,intent,owner,authorized=revalidate,
+                                                    with_revalidate=True) as (receipt,held):
+                    def backed_gate():
+                        held()
+                        return revalidate()
+                    backed_gate.backup_receipt = receipt
+                    if backed_gate() is not True:
+                        raise RecoveryRequired()
+                    yield backed_gate
+            else:
+                yield revalidate
         finally:
             active = False
 
@@ -417,6 +434,12 @@ def persist_windows_desktop_history_purge(confirmed,intent,*,authorized):
     return _windows_desktop_history_purge(confirmed,intent,authorized=authorized,durable=True)
 
 
+def _check_history_backup_binding(intent, gate, records):
+    if intent.backup:
+        from .windows_reset_backup_seal import require_backed_history_matches_custody
+        require_backed_history_matches_custody(getattr(gate,"backup_receipt",None),records)
+
+
 def _windows_desktop_history_purge(confirmed,intent,*,authorized,durable):
     from .data_reset_journal import _locked_source_versions
     from .windows_history_purge import WindowsHistoryPurgeProof, decode_history_purge, history_purge_paths
@@ -425,13 +448,14 @@ def _windows_desktop_history_purge(confirmed,intent,*,authorized,durable):
 
     history_purge_paths(confirmed)
     try:
-        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True} if getattr(intent,"backup",False) else {})) as revalidate:
             owner=current_sid()
             def capture():
                 if revalidate() is not True:raise RecoveryRequired()
                 _locked_source_versions(confirmed.root,confirmed)
                 rows=capture_windows_history_purge_group(confirmed,intent,owner)
                 _locked_source_versions(confirmed.root,confirmed)
+                _check_history_backup_binding(intent,revalidate,rows)
                 if revalidate() is not True:raise RecoveryRequired()
                 return rows
 
@@ -474,11 +498,13 @@ def prepare_windows_desktop_history_custody(confirmed,intent,*,authorized):
         observe_windows_history_custody,write_held_windows_history_custody,hold_windows_history_custody)
 
     try:
-        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True} if getattr(intent,"backup",False) else {})) as revalidate:
             owner=current_sid()
             def read_proof():
                 with hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner) as raw:
-                    return decode_history_purge(raw,confirmed,intent,owner)
+                    proof=decode_history_purge(raw,confirmed,intent,owner)
+                    _check_history_backup_binding(intent,revalidate,proof.records)
+                    return proof
             if revalidate() is not True:raise RecoveryRequired()
             proof=read_proof()
             if not proof.records:raise RecoveryRequired()
@@ -516,16 +542,26 @@ def prepare_windows_desktop_history_custody(confirmed,intent,*,authorized):
 
 
 def advance_windows_desktop_history_custody(confirmed,intent,*,rollback,authorized):
+    return _windows_desktop_history_custody(confirmed,intent,rollback=rollback,authorized=authorized,observe_only=False)
+
+
+def inspect_windows_desktop_history_custody(confirmed,intent,*,authorized):
+    return _windows_desktop_history_custody(confirmed,intent,rollback=True,authorized=authorized,observe_only=True)
+
+
+def _windows_desktop_history_custody(confirmed,intent,*,rollback,authorized,observe_only):
     """Resume a single reversible move under private sealed receipts and owner gates."""
     from .windows_history_purge import decode_history_purge,decode_history_custody
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
         hold_windows_history_custody,observe_windows_history_custody,move_windows_history_custody_step,require_windows_reset_terminal_absent)
-    if type(rollback) is not bool:raise RecoveryRequired()
+    if type(rollback) is not bool:
+        raise RecoveryRequired()
     try:
-        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True} if getattr(intent,"backup",False) else {})) as revalidate:
             owner=current_sid()
             with hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner) as raw:
                 proof=decode_history_purge(raw,confirmed,intent,owner)
+                _check_history_backup_binding(intent,revalidate,proof.records)
                 with hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner) as payload:
                     seal=decode_history_custody(payload,proof)
                     def movable():
@@ -533,6 +569,9 @@ def advance_windows_desktop_history_custody(confirmed,intent,*,rollback,authoriz
                         return require_windows_reset_terminal_absent(confirmed.root,intent.id,intent.root_identity,owner) is True
                     if movable() is not True:raise RecoveryRequired()
                     phases=observe_windows_history_custody(confirmed,intent,owner,seal)
+                    if observe_only:
+                        if movable() is not True:raise RecoveryRequired()
+                        return phases
                     return move_windows_history_custody_step(confirmed,intent,owner,seal,phases,
                                                             rollback=rollback,authorized=movable)
     except (OSError,ValueError) as exc:
@@ -592,7 +631,7 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
         require_windows_reset_terminal_absent,write_held_windows_reset_terminal,hold_windows_reset_terminal,
         _hold_windows_reset_evidence)
     try:
-        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True,"allow_backed_full":True} if getattr(intent,"backup",False) else {})) as revalidate, ExitStack() as stack:
             owner=current_sid()
             hraw=craw=mraw=seal=mixed=None
             if revalidate() is not True:raise RecoveryRequired()
@@ -600,17 +639,19 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
                 raise RecoveryRequired()
             insertion={"inserting_child":True} if durable else {}
             if confirmed.mode is Mode.FULL:
-                from .windows_full_reset import _full_reset_sources
-                _full_reset_sources(confirmed, backup=intent.backup)
+                from .windows_full_reset import _full_reset_sources_for_intent
+                _full_reset_sources_for_intent(confirmed,intent)
                 before_leaf,custody_leaf,_ = _whole_leaves(confirmed,intent)
                 hraw=stack.enter_context(_hold_windows_reset_evidence(
                     confirmed.root,before_leaf,intent.root_identity,owner,**insertion))
                 craw=stack.enter_context(_hold_windows_reset_evidence(
                     confirmed.root,custody_leaf,intent.root_identity,owner,**insertion))
-                _,seal=_whole_proof(confirmed,intent,owner,hraw,craw)
+                proof,seal=_whole_proof(confirmed,intent,owner,hraw,craw)
+                _check_history_backup_binding(intent,revalidate,proof.records)
             elif confirmed.purge_files:
                 hraw=stack.enter_context(hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
                 proof=decode_history_purge(hraw,confirmed,intent,owner)
+                _check_history_backup_binding(intent,revalidate,proof.records)
                 craw=stack.enter_context(hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
                 seal=decode_history_custody(craw,proof)
             if confirmed.mixed_databases:
@@ -683,7 +724,7 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
         hold_windows_history_custody,hold_windows_reset_transfer_manifest,
         hold_windows_reset_terminal,observe_windows_terminal_cleanup,_hold_windows_reset_evidence)
     try:
-        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True,"allow_backed_full":True} if getattr(intent,"backup",False) else {})) as revalidate, ExitStack() as stack:
             owner=current_sid()
             def held(reader):
                 return stack.enter_context(reader(confirmed.root,intent.id,intent.root_identity,owner))
@@ -691,8 +732,8 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
                 raise RecoveryRequired()
             terminal=held(hold_windows_reset_terminal)
             if confirmed.mode is Mode.FULL:
-                from .windows_full_reset import _full_reset_sources
-                _full_reset_sources(confirmed, backup=intent.backup)
+                from .windows_full_reset import _full_reset_sources_for_intent
+                _full_reset_sources_for_intent(confirmed,intent)
                 before_leaf,custody_leaf,_ = _whole_leaves(confirmed,intent)
                 def full_receipt(leaf):
                     return stack.enter_context(_hold_windows_reset_evidence(
@@ -702,6 +743,10 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
                 hraw=held(hold_windows_history_purge_proof) if confirmed.purge_files else None
                 craw=held(hold_windows_history_custody) if confirmed.purge_files else None
             mraw=held(hold_windows_reset_transfer_manifest) if confirmed.mixed_databases else None
+            if intent.backup:
+                from .windows_reset_terminal import _whole_proof
+                proof,_=_whole_proof(confirmed,intent,owner,hraw,craw)
+                _check_history_backup_binding(intent,revalidate,proof.records)
             inventory=terminal_cleanup_inventory(confirmed,intent,owner,history_raw=hraw,
                 custody_raw=craw,mixed_raw=mraw,terminal_raw=terminal,disposition=disposition)
             options=({"directories":True} if directories else {"classify":True} if classify else {})
@@ -740,7 +785,7 @@ def persist_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,aut
                                          decode_terminal_closeout)
     from .windows_security import (current_sid,_hold_windows_reset_evidence,
                                    _write_held_desktop_reset_evidence,observe_windows_terminal_cleanup)
-    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
+    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True,"allow_backed_full":True} if getattr(intent,"backup",False) else {})) as revalidate, ExitStack() as stack:
         try:
             owner=current_sid()
             def identity_payload(leaf):
@@ -749,6 +794,7 @@ def persist_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,aut
                     inserting_child=True,include_identity=True))
             controls=tuple((name,*identity_payload(name)) for name in terminal_control_leaves(confirmed,intent))
             payload,inventory=terminal_closeout_bytes(confirmed,intent,owner,disposition,controls)
+            _check_backed_control_records(confirmed,intent,owner,controls,revalidate)
             def admit_write():
                 _check_terminal_retained_paths(confirmed)
                 return (revalidate() is True
@@ -778,13 +824,14 @@ def advance_windows_desktop_terminal_control_cleanup(confirmed,intent,*,disposit
     from .windows_reset_terminal import decode_terminal_closeout
     from .windows_security import (current_sid,_hold_windows_reset_evidence,
         observe_windows_terminal_cleanup,observe_windows_terminal_control_cleanup)
-    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,**({"allow_backed_history":True,"allow_backed_full":True} if getattr(intent,"backup",False) else {})) as revalidate:
         try:
             owner=current_sid()
             leaf=".awqm-reset-closeout-"+intent.id
             with _hold_windows_reset_evidence(confirmed.root,leaf,intent.root_identity,owner,
                                               include_identity=True) as (identity,payload):
                 controls,inventory=decode_terminal_closeout(payload,confirmed,intent,owner,disposition)
+                _check_backed_control_records(confirmed,intent,owner,controls,revalidate)
                 if identity in {row[1] for row in controls}:
                     raise RecoveryRequired()
 
@@ -821,6 +868,20 @@ def advance_windows_desktop_terminal_control_cleanup(confirmed,intent,*,disposit
             raise RecoveryRequired() from None
 
 
+def _check_backed_control_records(plan,intent,owner,controls,gate):
+    if not intent.backup:
+        return
+    from .data_reset import Mode
+    from .windows_reset_terminal import _whole_leaves, _whole_proof
+    if plan.mode not in (Mode.HISTORY,Mode.FULL) or plan.mixed_databases:
+        raise RecoveryRequired()
+    before,custody,_ = _whole_leaves(plan,intent)
+    if len(controls) < 2 or (controls[0][0],controls[1][0]) != (before,custody):
+        raise RecoveryRequired()
+    proof,_ = _whole_proof(plan,intent,owner,controls[0][2],controls[1][2])
+    _check_history_backup_binding(intent,gate,proof.records)
+
+
 def finish_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,authorized):
     """Finalize the exact transaction; retain immutable closeout for crash recovery.
 
@@ -828,6 +889,8 @@ def finish_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,auth
     marker. Normal startup remains fenced solely by the marker; the private
     closeout is intentionally retained and never adopted for another intent.
     """
+    from contextlib import ExitStack
+    from .data_reset import Mode
     from .windows_reset_terminal import decode_terminal_closeout
     from .windows_security import (current_sid,_hold_windows_reset_evidence,
         observe_windows_terminal_cleanup,observe_windows_terminal_marker_completion)
@@ -842,7 +905,7 @@ def finish_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,auth
     owner=current_sid()
     if not owner or _native_scope_root("desktop")!=root:
         raise RecoveryRequired()
-    with collection_lease(), settings_restore_guard(root,strict_global=True):
+    with collection_lease(), settings_restore_guard(root,strict_global=True), ExitStack() as stack:
         try:
             def still_owner():
                 return (authorized() is True and current_sid()==owner
@@ -850,16 +913,27 @@ def finish_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,auth
                         and _desktop_scm_state() in ("stopped","missing"))
             if not still_owner():
                 raise RecoveryRequired()
+            gate=still_owner
+            if intent.backup:
+                from .windows_reset_backup_seal import hold_windows_reset_backup_seal
+                if confirmed.mode not in (Mode.HISTORY,Mode.FULL) or confirmed.mixed_databases:
+                    raise RecoveryRequired()
+                receipt,held=stack.enter_context(hold_windows_reset_backup_seal(
+                    confirmed,intent,owner,authorized=still_owner,with_revalidate=True))
+                def gate():
+                    return held() is True and still_owner()
+                gate.backup_receipt=receipt
             leaf=".awqm-reset-closeout-"+intent.id
             with _hold_windows_reset_evidence(root,leaf,intent.root_identity,owner,
                                                include_identity=True) as (identity,payload):
                 controls,inventory=decode_terminal_closeout(payload,confirmed,intent,owner,disposition)
+                _check_backed_control_records(confirmed,intent,owner,controls,gate)
                 if identity in {row[1] for row in controls}:
                     raise RecoveryRequired()
 
                 def still_closed():
                     _check_terminal_retained_paths(confirmed)
-                    return (still_owner()
+                    return (gate()
                             and observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,
                                                                  directories=True) is None)
 

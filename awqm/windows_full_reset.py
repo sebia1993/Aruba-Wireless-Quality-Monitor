@@ -77,6 +77,24 @@ def _full_reset_sources(plan, *, backup):
     return tuple((name, sizes[name]) for name in sorted(paths))
 
 
+def _full_reset_sources_for_intent(plan, intent):
+    if type(intent) is not PendingReset or type(intent.backup) is not bool:
+        raise RecoveryRequired()
+    if intent.backup:
+        from .windows_reset_backup import _approved_sources
+        if type(plan) is not ResetPlan or plan.mode is not Mode.FULL:
+            raise RecoveryRequired()
+        return _approved_sources(plan)
+    return _full_reset_sources(plan,backup=False)
+
+
+def _bind_full_backup(intent,gate,records):
+    if intent.backup:
+        from .windows_reset_backup_seal import require_backed_history_matches_custody
+        require_backed_history_matches_custody(getattr(gate,"backup_receipt",None),records)
+
+
+
 def capture_windows_desktop_full_before_state(confirmed, *, backup, authorized):
     """Validate current admission and hash the exact reviewed allowlisted files.
 
@@ -164,7 +182,7 @@ _PROOF_MAX = 4 * 1024**2
 
 def _intent_leaves(intent):
     if (type(intent) is not PendingReset or intent.scope != "desktop" or intent.mode is not Mode.FULL
-            or intent.native is not True or intent.backup is not False
+            or intent.native is not True or type(intent.backup) is not bool
             or type(intent.id) is not str or not re.fullmatch(r"[0-9a-f]{32}", intent.id)):
         raise RecoveryRequired()
     return (".awqm-reset-full-purge-" + intent.id, ".awqm-reset-full-custody-" + intent.id,
@@ -205,7 +223,7 @@ class WindowsFullResetProof:
 
 def decode_windows_full_reset_proof(raw, plan, intent, owner):
     _intent_leaves(intent)
-    sources = _full_reset_sources(plan, backup=intent.backup)
+    sources = _full_reset_sources_for_intent(plan,intent)
     if (type(raw) is not bytes or not 0 < len(raw) <= _PROOF_MAX
             or type(owner) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}", owner)
             or type(intent.target_count) is not int or intent.target_count != len(sources)
@@ -298,9 +316,10 @@ def persist_windows_desktop_full_custody(confirmed, intent, *, authorized):
     from .windows_security import create_private_windows_reset_holding, _reset_stage_names
 
     purge_leaf, custody_leaf, holding_leaf = _intent_leaves(intent)
-    sources = _full_reset_sources(confirmed, backup=intent.backup)
+    sources = _full_reset_sources_for_intent(confirmed,intent)
     try:
-        with read_windows_desktop_recovery_intent(confirmed, intent, authorized=authorized) as revalidate:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,
+                **({"allow_backed_full":True} if intent.backup else {})) as revalidate:
             owner = current_sid()
             root = confirmed.root
 
@@ -315,6 +334,7 @@ def persist_windows_desktop_full_custody(confirmed, intent, *, authorized):
                 result = _capture_full(confirmed, sources, owner, authorized,
                                        expected_root=intent.root_identity)
                 admit()
+                _bind_full_backup(intent,revalidate,result.records)
                 return result.records
 
             proof = WindowsFullResetProof(intent, owner, observe())
@@ -374,14 +394,16 @@ def _full_transfer_leaf(target):
 @contextmanager
 def _held_full_custody(confirmed, intent, *, authorized):
     purge_leaf, custody_leaf, _ = _intent_leaves(intent)
-    _full_reset_sources(confirmed, backup=intent.backup)
-    with read_windows_desktop_recovery_intent(confirmed, intent, authorized=authorized) as revalidate:
+    _full_reset_sources_for_intent(confirmed,intent)
+    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,
+                **({"allow_backed_full":True} if intent.backup else {})) as revalidate:
         owner = current_sid()
         with _hold_windows_reset_evidence(confirmed.root, purge_leaf,
                 intent.root_identity, owner, include_identity=True) as (before_id, before), \
              _hold_windows_reset_evidence(confirmed.root, custody_leaf,
                 intent.root_identity, owner, include_identity=True) as (seal_id, seal):
             proof = decode_windows_full_reset_proof(before, confirmed, intent, owner)
+            _bind_full_backup(intent,revalidate,proof.records)
             custody = decode_windows_full_reset_custody(seal, proof)
             occupied = {intent.root_identity, custody.holding}
             for _, parent, original in proof.records:
@@ -537,13 +559,25 @@ class WindowsFullResetInterrupted(RecoveryRequired):
 
 
 def resume_windows_desktop_full_reset(confirmed, intent, *, phase, disposition, authorized):
+    return _resume_full(confirmed,intent,phase=phase,disposition=disposition,authorized=authorized,backed=False)
+
+
+def resume_windows_desktop_backed_full_reset(confirmed,intent,*,phase,disposition,authorized):
+    """Restart may finish only an already durable commit, never infer one."""
+    if phase=="sealed" and disposition!="rollback":
+        raise RecoveryRequired()
+    return _resume_full(confirmed,intent,phase=phase,disposition=disposition,authorized=authorized,backed=True)
+
+
+def _resume_full(confirmed,intent,*,phase,disposition,authorized,backed):
     """Continue from the exact named evidence stage; never infer a missing proof."""
     from . import data_reset_quiescence as native
     from .windows_history_reset import _bounded_cleanup, _cleanup
 
     _intent_leaves(intent)
-    sources = _full_reset_sources(confirmed, backup=intent.backup)
-    if (phase not in ("sealed", "terminal", "closeout") or disposition not in ("commit", "rollback")
+    sources = _full_reset_sources_for_intent(confirmed,intent)
+    if (intent.backup is not backed
+            or phase not in ("sealed", "terminal", "closeout") or disposition not in ("commit", "rollback")
             or not callable(authorized) or authorized() is not True):
         raise RecoveryRequired()
     try:
@@ -582,3 +616,23 @@ def run_windows_desktop_full_reset(confirmed, *, backup, authorized):
         raise WindowsFullResetInterrupted(intent, "unsealed") from exc
     return resume_windows_desktop_full_reset(confirmed, intent, phase="sealed", disposition="commit",
                                            authorized=authorized)
+
+def prepare_windows_desktop_backed_full_custody(confirmed,receipt,*,authorized):
+    """Private preparation; never move or retire an original here."""
+    from .windows_reset_backup import _approved_sources
+    from .windows_reset_backup_seal import prepare_windows_backup_bound_reset_intent
+    if type(confirmed) is not ResetPlan or confirmed.mode is not Mode.FULL:
+        raise RecoveryRequired()
+    _approved_sources(confirmed)
+    intent = prepare_windows_backup_bound_reset_intent(confirmed,receipt,authorized=authorized)
+    try:
+        persist_windows_desktop_full_custody(confirmed,intent,authorized=authorized)
+    except RecoveryRequired as exc:
+        raise WindowsFullResetInterrupted(intent,"unsealed") from exc
+    return intent
+
+def run_windows_desktop_backed_full_reset(confirmed,receipt,*,authorized):
+    """Explicit initial operation, distinct from restart; not an exposed route."""
+    intent = prepare_windows_desktop_backed_full_custody(confirmed,receipt,authorized=authorized)
+    return _resume_full(confirmed,intent,phase="sealed",disposition="commit",
+                        authorized=authorized,backed=True)

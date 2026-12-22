@@ -111,3 +111,28 @@ class FinalizingEvidence(unittest.TestCase):
             admitted.return_value = False
             with self.assertRaises(RecoveryRequired):
                 inspect_finalizing_reset()
+
+    def test_unqualified_backed_marker_never_opens_plan_or_external_backup(self):
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from awqm.data_reset_journal import PendingReset
+        from awqm.desktop_reset_recovery import inspect_finalizing_reset
+        root=Path(self.enterContext(TemporaryDirectory())).resolve()/"AWQM"/"desktop"
+        root.mkdir(parents=True)
+        for mode in Mode:
+            intent=PendingReset("a"*32,"desktop",mode,(19,23),"b"*64,1,True,True)
+            with self.subTest(mode=mode), \
+                 patch.object(data_reset_quiescence,"_is_windows",return_value=True), \
+                 patch.object(data_reset_quiescence,"_native_scope_root",return_value=root), \
+                 patch.object(data_reset_quiescence,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(data_reset_quiescence,"collection_lease",side_effect=nullcontext), \
+                 patch.object(data_reset_quiescence,"settings_restore_guard",side_effect=lambda *a,**k:nullcontext()), \
+                 patch.object(windows_security,"current_sid",return_value="S-1-5-21-1"), \
+                 patch.object(windows_security,"_hold_approved_reset_root",
+                              side_effect=lambda *a:nullcontext((root,SimpleNamespace(identity=intent.root_identity)))), \
+                 patch.object(windows_security,"read_held_windows_reset_marker",return_value=intent.bytes()), \
+                 patch.object(windows_reset_plan,"load_original_windows_reset_plan") as load:
+                with self.assertRaises(RecoveryRequired):
+                    inspect_finalizing_reset()
+                load.assert_not_called()

@@ -71,9 +71,11 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
             or type(intent.target_count) is not int or not 0<intent.target_count==len(plan.purge_files)+len(plan.mixed_databases)
             or type(owner) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner)
             or type(disposition) is not str or disposition not in ("commit","rollback")
-            or type(history_phases) is not tuple or type(mixed_phases) is not tuple
-            or (disposition=="commit" and intent.backup)):
+            or type(history_phases) is not tuple or type(mixed_phases) is not tuple):
         raise RecoveryRequired()
+    if disposition=="commit" and intent.backup:
+        from .windows_reset_backup import _approved_sources
+        _approved_sources(plan)
     commit=disposition=="commit"
     paths=_whole_paths(plan)
     files=[];directories=[intent.root_identity];data_parents=set();full_parents=set()

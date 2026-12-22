@@ -107,6 +107,7 @@ try {
     New-Item -ItemType Directory -Path $root,$receiptDir -Force | Out-Null
     Copy-Item -LiteralPath $installerPath -Destination (Join-Path $root 'AWQM.exe')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installed_app_validation.py') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall_singleton_observation.py') -Destination $root
     Copy-Item -LiteralPath $previousPath -Destination (Join-Path $root 'AWQM-Setup.exe')
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm\dpapi.py') -Destination (Join-Path $root 'fixture_dpapi.py')
     & icacls.exe $root /grant ("*" + $sid + ':(OI)(CI)RX') | Out-Null

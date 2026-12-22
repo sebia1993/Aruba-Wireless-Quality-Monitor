@@ -86,6 +86,14 @@ def _cleanup(confirmed,intent,disposition,authorized,history,mixed):
 
 
 def resume_windows_desktop_history_reset(confirmed,intent,*,phase,disposition,authorized):
+    return _resume_history(confirmed,intent,phase=phase,disposition=disposition,authorized=authorized,backed=False)
+
+
+def resume_windows_desktop_backed_history_reset(confirmed,intent,*,phase,disposition,authorized):
+    return _resume_history(confirmed,intent,phase=phase,disposition=disposition,authorized=authorized,backed=True)
+
+
+def _resume_history(confirmed,intent,*,phase,disposition,authorized,backed):
     """Resume one exact evidenced phase from the reviewed original plan.
 
     'sealed' requires every original move receipt; 'terminal' requires its
@@ -93,7 +101,7 @@ def resume_windows_desktop_history_reset(confirmed,intent,*,phase,disposition,au
     interrupted unsealed preparation is intentionally not adopted or retried.
     """
     history,mixed=_admit(confirmed,authorized)
-    if (not history+mixed or type(intent) is not PendingReset or intent.backup
+    if (not history+mixed or type(intent) is not PendingReset or intent.backup is not backed or backed and mixed
             or phase not in ("sealed","terminal","closeout")
             or disposition not in ("commit","rollback")):
         raise RecoveryRequired()
@@ -140,3 +148,26 @@ def run_windows_desktop_history_reset(confirmed,*,backup,authorized):
         raise WindowsHistoryResetInterrupted(intent,"unsealed") from exc
     return resume_windows_desktop_history_reset(
         confirmed,intent,phase="sealed",disposition="commit",authorized=authorized)
+
+
+def prepare_windows_desktop_backed_history_custody(confirmed,receipt,*,authorized):
+    """Private preparation only; no original move or destructive dispatch."""
+    from .windows_reset_backup_seal import prepare_windows_backup_bound_reset_intent
+
+    history,mixed = _admit(confirmed,authorized)
+    if not history or mixed:
+        raise RecoveryRequired()
+    intent = prepare_windows_backup_bound_reset_intent(confirmed,receipt,authorized=authorized)
+    try:
+        native.persist_windows_desktop_history_purge(confirmed,intent,authorized=authorized)
+        native.prepare_windows_desktop_history_custody(confirmed,intent,authorized=authorized)
+    except RecoveryRequired as exc:
+        raise WindowsHistoryResetInterrupted(intent,"unsealed") from exc
+    return intent
+
+
+def run_windows_desktop_backed_history_reset(confirmed,receipt,*,authorized):
+    """Initial authorized backed operation, distinct from restart discovery."""
+    intent = prepare_windows_desktop_backed_history_custody(confirmed,receipt,authorized=authorized)
+    return resume_windows_desktop_backed_history_reset(confirmed,intent,phase="sealed",
+                                                        disposition="commit",authorized=authorized)

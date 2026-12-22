@@ -35,7 +35,9 @@ class LogicalResetBackupTests(unittest.TestCase):
             "excluded_credentials": 1, "excluded_unsupported": 1, "kept_by_reset": 0})
         history = review_reset_backup_coverage(preview(self.root, "desktop", Mode.HISTORY))
         self.assertEqual(history.public(), {"included_radio": 1, "included_collection_policy": 0,
-            "excluded_credentials": 0, "excluded_unsupported": 1, "kept_by_reset": 2})
+            "excluded_credentials": 0, "excluded_unsupported": 0, "kept_by_reset": 2,
+            "included_focus_observations": 1, "focus_observations_restore": "offline_review_only",
+            "focus_observations_exclude_notes": True})
 
     def test_policy_export_parses_exact_fields_and_uses_existing_restore_format(self):
         from awqm.portable_settings_backup import decode_device_policy_bundle

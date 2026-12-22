@@ -424,6 +424,10 @@ def uninstall_transport_evidence(*, original_registered, clone_parent, same_toke
     return {
         "clone_chain": ("matched" if all(x is True for x in (
             original_registered, clone_parent, clone_temporary, clone_content_matches)) else "unverified"),
+        "registered_original": original_registered is True,
+        "direct_clone_parent": clone_parent is True,
+        "clone_path_boundary": clone_temporary is True,
+        "clone_bytes_equal": clone_content_matches is True,
         "current_user_token": "matched" if same_token is True else "unverified",
         "desktop_fence": (
             "observed_during_confirmation_only" if (desktop_fence_before, desktop_fence_during,
@@ -584,6 +588,26 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
                 uninstaller.read_bytes()).digest()
         observed = (original_file.samefile(uninstaller), clone_safe, content_matches,
                     original_token == clone_token == own, fence_visible())
+        # Read the real Inno fence before the observer creates any test mutex.
+        # A fixture-held singleton is never evidence that Inno holds it.
+        relaunch = {"owner":"fixture_only","state":"review_identity_unverified",
+                    "relaunch":"not_attempted","b_c_activation":"disabled"}
+        if observed[0] and observed[3]:
+            if __package__:
+                from .uninstall_singleton_observation import observe_singleton_relaunch
+            else:
+                from uninstall_singleton_observation import observe_singleton_relaunch
+
+            def still_reviewing():
+                try:
+                    if modal() != (hwnd,clone_pid):
+                        return False
+                    return inspect(tree.pid)==(original_file,original_token) and inspect(clone_pid)==(clone_file,clone_token)
+                except OSError:
+                    return False
+
+            relaunch = observe_singleton_relaunch(app,local,sid=own["user"],username=username,
+                                                 still_reviewing=still_reviewing)
     finally:
         # Never send Enter or a default action. Re-resolve exact owned clone
         # immediately before closing its existing confirmation form.
@@ -599,10 +623,12 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
     if not still_installed:
         raise RuntimeError("Cancelling the disposable uninstaller changed the installation")
     exact, clone_safe, contents, matches_token, during = observed
-    return uninstall_transport_evidence(
+    evidence = uninstall_transport_evidence(
         original_registered=exact, clone_parent=True, same_token=matches_token, clone_temporary=clone_safe,
         clone_content_matches=contents, desktop_fence_before=before, desktop_fence_during=during,
         desktop_fence_after=fence_visible(), cancelled_without_removal=still_installed)
+    evidence["simulated_singleton_relaunch"] = relaunch
+    return evidence
 
 
 def uninstall_current_user(app, local, shortcut):
@@ -798,6 +824,9 @@ _RESET_ADMISSION_NOTICE = re.compile(
 
 
 def _reset_notice_code(text):
+    if support := re.fullmatch(r"AWQM 초기화 \["
+            r"(fence|journal|guard|full|history|plan|terminal|native|handoff):([1-9][0-9]{0,3})\]", text):
+        return f"support.{support[1]}.{support[2]}"
     if match := _RESET_ADMISSION_NOTICE.fullmatch(text.replace("\r\n", "\n")):
         return match[1]
     return _RESET_NOTICE_CODES.get(text)
@@ -835,6 +864,7 @@ def _owned_reset_windows(owner):
     visitor = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     user.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     user.EnumWindows.argtypes = (visitor, wintypes.LPARAM)
     user.EnumChildWindows.argtypes = (wintypes.HWND, visitor, wintypes.LPARAM)
     user.IsWindowVisible.argtypes = (wintypes.HWND,)
@@ -859,6 +889,9 @@ def _owned_reset_windows(owner):
             return True
         texts, children = [], 0
         if kind == "#32770":
+            caption = ctypes.create_unicode_buffer(128)
+            if user.GetWindowTextW(hwnd, caption, len(caption)) and _reset_notice_code(caption.value):
+                texts.append(caption.value)
             @visitor
             def child(control, _):
                 nonlocal children
