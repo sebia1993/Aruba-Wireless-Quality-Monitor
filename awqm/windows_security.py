@@ -606,6 +606,72 @@ def inspect_locked_windows_reset_file(root, intent_id, relative, index, *,
         return phase
 
 
+def observe_windows_mixed_reset_group(root, intent_id, owner_sid, records, *,
+                                       root_identity, stage_identity, holding_identity):
+    """Read all approved mixed slots using a prevalidated recovery manifest.
+
+    The caller must hold the approved owner gates and verify the manifest,
+    original plan and startup fence. No recovery action is taken here.
+    """
+    from .data_reset import _MIXED_DATABASES
+    from .data_reset_fence import RecoveryRequired
+    from .data_reset_journal import _transfer_progress
+
+    if (type(records) is not tuple or not 1 <= len(records) <= len(_MIXED_DATABASES)
+            or type(root_identity) is not tuple or len(root_identity) != 2):
+        raise RecoveryRequired()
+    directories = (root_identity,stage_identity,holding_identity)
+    volume = root_identity[0]
+    data_identity = None
+    paths, file_identities = [], []
+    for record in records:
+        if type(record) is not tuple or len(record) != 4:
+            raise RecoveryRequired()
+        relative, parent, original, replacement = record
+        if type(relative) is not str or relative not in _MIXED_DATABASES:
+            raise RecoveryRequired()
+        if relative.startswith("data/"):
+            if type(parent) is not tuple or len(parent) != 2:
+                raise RecoveryRequired()
+            if data_identity is None:
+                data_identity = parent
+            elif data_identity != parent:
+                raise RecoveryRequired()
+        elif parent != root_identity:
+            raise RecoveryRequired()
+        for receipt in (original,replacement):
+            if (type(receipt) is not tuple or len(receipt) != 4
+                    or type(receipt[0]) is not tuple or len(receipt[0]) != 2
+                    or type(receipt[0][0]) is not int or receipt[0][0] != volume
+                    or type(receipt[0][1]) is not int or not 0 < receipt[0][1] < 2**64):
+                raise RecoveryRequired()
+            identity = receipt[0]
+            if identity in directories or identity in file_identities:
+                raise RecoveryRequired()
+            file_identities.append(identity)
+        paths.append(relative)
+    if paths != sorted(set(paths)) or data_identity in file_identities:
+        raise RecoveryRequired()
+
+    root = PureWindowsPath(root)
+    with hold_windows_mixed_recovery_dirs(root,intent_id,owner_sid,
+            root_identity=root_identity,stage_identity=stage_identity,
+            holding_identity=holding_identity,data_identity=data_identity):
+        phases = tuple(inspect_locked_windows_reset_file(root,intent_id,relative,index,
+                        original=original,replacement=replacement,volume=volume,owner_sid=owner_sid)
+                       for index,(relative,_,original,replacement) in enumerate(records,1))
+        _transfer_progress(phases)
+        staged = tuple(f"{i:04d}.sqlite" for i,phase in enumerate(phases,1)
+                       if phase != "replacement_present")
+        held = tuple(f"{i:04d}.original" for i,phase in enumerate(phases,1)
+                     if phase != "untouched")
+        limit = len(records)+1
+        if (_reset_stage_names(root/(".awqm-reset-stage-"+intent_id),limit) != staged
+                or _reset_stage_names(root/(".awqm-reset-originals-"+intent_id),limit) != held):
+            raise RecoveryRequired()
+        return phases
+
+
 @contextmanager
 def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
     """Read only the numbered, expected bytes from held private NTFS files.

@@ -77,6 +77,69 @@ class WindowsChain(unittest.TestCase):
             self.fail("changed holding directory admitted")
         self.assertNotIn(("open",str(root/"data")),self.actions)
 
+    def test_mixed_group_binds_each_parent_and_rejects_impossible_inventory(self):
+        from awqm.data_reset_fence import RecoveryRequired
+
+        root = PureWindowsPath(ROOT)
+        plan_id = "c"*32
+        ids = ((7,11), (7,12), (7,13), (7,14))
+        def receipt(identity):
+            return ((7,identity),5,42,"a"*64)
+        records = (("data/core.db", ids[3], receipt(201), receipt(202)),
+                   ("devices.sqlite3", ids[0], receipt(203), receipt(204)))
+        def inspect(rows=records):
+            return win.observe_windows_mixed_reset_group(root,plan_id,SID,rows,
+                       root_identity=ids[0],stage_identity=ids[1],holding_identity=ids[2])
+
+        active = [False]
+        @contextmanager
+        def hold(*args, **kwargs):
+            active[0] = True
+            try:
+                self.assertEqual(args,(root,plan_id,SID))
+                self.assertEqual(kwargs,dict(root_identity=ids[0],stage_identity=ids[1],
+                                            holding_identity=ids[2],data_identity=ids[3]))
+                yield ()
+            finally:
+                active[0] = False
+
+        def slot(root_arg, intent, relative, index, **kwargs):
+            self.assertTrue(active[0])
+            self.assertEqual((root_arg,intent,relative,index),(root,plan_id,"data/core.db",1)
+                             if index == 1 else (root,plan_id,"devices.sqlite3",2))
+            self.assertEqual(kwargs,dict(original=records[index-1][2],
+                replacement=records[index-1][3],volume=7,owner_sid=SID))
+            return ["replacement_present","original_held"][index-1]
+
+        def names(path, limit):
+            self.assertTrue(active[0])
+            self.assertEqual(limit,3)
+            return (("0002.sqlite",) if path.name.startswith(".awqm-reset-stage-")
+                    else ("0001.original","0002.original"))
+
+        with patch.object(win,"hold_windows_mixed_recovery_dirs",side_effect=hold) as holding, \
+             patch.object(win,"inspect_locked_windows_reset_file",side_effect=slot) as slots, \
+             patch.object(win,"_reset_stage_names",side_effect=names) as entries:
+            self.assertEqual(inspect(),("replacement_present","original_held"))
+            self.assertFalse(active[0])
+            self.assertEqual(entries.call_count,2)
+            for invalid in (tuple(reversed(records)),(records[0],records[0]),
+                            (records[0],("devices.sqlite3",ids[3],receipt(203),receipt(204))),
+                            (records[0],("devices.sqlite3",ids[0],receipt(201),receipt(204)))):
+                holding.reset_mock()
+                with self.assertRaises(RecoveryRequired):
+                    inspect(invalid)
+                holding.assert_not_called()
+            entries.side_effect = None
+            entries.return_value = ("0002.sqlite","foreign")
+            with self.assertRaises(RecoveryRequired):
+                inspect()
+            slots.side_effect = ["untouched","original_held"]
+            entries.reset_mock()
+            with self.assertRaises(RecoveryRequired):
+                inspect()
+            entries.assert_not_called()
+
     def test_unapproved_namespace_and_stage_name_do_not_touch_filesystem(self):
         for root,stage in ((r"\\host\share\AWQM\desktop",STAGE),(r"C:AWQM\desktop",STAGE),
                            (r"C:\x\..\AWQM\desktop",STAGE),(ROOT,STAGE + "\\child"),

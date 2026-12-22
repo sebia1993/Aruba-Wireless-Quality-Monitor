@@ -719,15 +719,21 @@ def next_transfer_step(plan, intent, *, rollback):
     return _ordered_transfer(proof, states, rollback=rollback)
 
 
-def _ordered_transfer(proof, states, *, rollback):
+def _transfer_progress(states):
     phases={"untouched":0,"original_held":1,"replacement_present":2}
-    if (type(rollback) is not bool or len(states)!=len(proof.records)
-            or any(state not in phases for state in states)):
+    if any(state not in phases for state in states):
         raise RecoveryRequired()
     progressed=tuple(phases[state] for state in states)
     if (progressed.count(1) > 1
             or any(prior < following for prior, following in zip(progressed, progressed[1:]))):
         raise RecoveryRequired()
+    return progressed
+
+
+def _ordered_transfer(proof, states, *, rollback):
+    if type(rollback) is not bool or len(states)!=len(proof.records):
+        raise RecoveryRequired()
+    progressed = _transfer_progress(states)
     order = range(len(progressed) - 1, -1, -1) if rollback else range(len(progressed))
     for index in order:
         state = progressed[index]
