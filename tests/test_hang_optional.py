@@ -125,6 +125,10 @@ class FailureTests(unittest.TestCase):
         result = self.feed(60,[row(reason="AAA"),row(OTHER,"other","AAA")])
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["diag_class"], "COMMON_SERVICE")
+        self.assertTrue(self.decoder.common_impact(OWNER,AP,"g1",GREEN.binding(),{"ssid-test"},at=1065,now=1070))
+        self.assertFalse(self.decoder.common_impact(OWNER,AP,"other",GREEN.binding(),{"ssid-test"},at=1065,now=1070))
+        self.assertFalse(self.decoder.common_impact(OWNER,AP,"g1",GREEN.binding(),{"other"},at=1065,now=1070))
+        self.assertFalse(self.decoder.common_impact(OWNER,AP,"g1",GREEN.binding(),{"ssid-test"},at=1065,now=1211))
         for i, values in enumerate(({"duration":5.1}, {"byte_count":2097153}, {"row_count":10001},
                                      {"status":"permission_denied"}, {"scope":"other"})):
             self.latches.clear()

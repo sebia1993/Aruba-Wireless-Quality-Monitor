@@ -122,6 +122,16 @@ class FailureEvidence:
         self.is_demoted, self.demote = is_demoted, demote
         self.tables = {}
         self.seen = {}
+        self.common_impacts = {}
+
+    def common_impact(self,owner,ap,session,binding,ssids,*,at,now):
+        # Only a fresh independently emitted multi-AP shared-service receipt
+        # may override a local packet pattern. No inference from absence.
+        for label in ssids:
+            value=self.common_impacts.get((owner,ap,label))
+            if value and value[0]==(binding,session) and 0<=now-value[1]<=150 and abs(at-value[1])<=150:
+                return True
+        return False
 
     def ingest(self, approval, policy, proof, build, table, current, open_aps):
         """current maps (physical AP, actual radio, BSSID) to confirmed Up.
@@ -241,6 +251,17 @@ class FailureEvidence:
                 ap_clients.setdefault(scope,set()).add(row.client_token)
                 quantities.setdefault(scope,[]).append(quantity)
                 local_reasons.setdefault(scope[:2],set()).add(row.reason)
+        # Only newly attributed, current, independently verified failures
+        # spanning multiple physical APs may establish shared-service scope.
+        # Keep evidence local and short-lived; never publish the SSID/AP keys.
+        self.common_impacts={key:value for key,value in self.common_impacts.items()
+                             if 0<=table.utc-value[1]<=150}
+        if not targeted:
+            for (ssid,reason),aps in affected.items():
+                if len(aps)<2:continue
+                for ap in aps:
+                    if len(self.common_impacts)>=32768:break
+                    self.common_impacts[table.owner,ap,ssid]=((approval.binding(),table.session),table.utc)
         grouped = set()
         local_groups = {}
         for scope in ap_clients:
@@ -500,6 +521,7 @@ class OptionalRuntime:
         self.results_lock = RLock()
         self.timeouts = {}
         self.bindings = {}
+        self.packet_rosters = {}
         self.report_cursors = {}
         self.crash_runs = {}
 
@@ -698,17 +720,22 @@ class OptionalRuntime:
                     return None
                 if any(type(row) is not tuple or len(row)!=5 for row in roster):
                     return None
-                latest=[value[1] for key,value in self.packets.samples.items() if key[:2]==(proof[0],ap)
-                        and value[1].session==session and 0<=now-value[1].utc<=150]
-                at=max((sample.utc for sample in latest),default=None)
-                if at is None:
+                receipt=self.packets.cohorts.get((proof[0],ap))
+                if self.packet_rosters.get((proof[0],ap))!=(binding,session,roster):
                     return None
-                runs={sample.run for sample in latest if sample.utc==at}
-                if len(runs)!=1:
+                expected=frozenset((row[0],row[3]) for row in roster)
+                if (receipt is None or receipt[0]!=session or receipt[3]!=expected
+                        or len(expected)!=len(roster) or not 0<=now-receipt[2]<=150):
                     return None
+                _,run,at,_=receipt
+                policy=self.policy()
+                shared=bool(approval.bulk_opt_in and policy.allow_bulk_assoc_failure
+                    and not self.adapter.is_demoted(proof[0],approval.revision)
+                    and self.failures.common_impact(proof[0],ap,session,binding,
+                        {row[2] for row in roster},at=at,now=now))
                 result=packet_impact_projection(self.packets,tuple(row[:4] for row in roster),
-                    owner=proof[0],ap=ap,session=session,run=next(iter(runs)),at=at,
-                    now=now,minimum=self.policy().h03_min_active_clients)
+                    owner=proof[0],ap=ap,session=session,run=run,at=at,
+                    now=now,minimum=policy.h03_min_active_clients,shared_service=shared)
                 if (result is None or self.adapter.packet_impact_bindings(worker,ap)!=roster
                         or not self.still_allowed(worker,scope) or session!=f"{worker.instance_id}:{worker.generation}"):
                     return None
@@ -755,7 +782,7 @@ class OptionalRuntime:
 
     def idle_turn(self, worker):
         from .hang_roles import confirmed_md_strict
-        from .hang_packets import PacketSample
+        from .hang_packets import PacketSample,PacketCohort
         from .hang_support import DetailSample
         from .worker import Reading
         policy = self.policy()
@@ -850,7 +877,7 @@ class OptionalRuntime:
         with self.results_lock:
             if self.bindings.get(owner) != scope[0]:
                 self.bindings[owner] = scope[0]
-                for cache in (self.failures.tables,self.packets.samples,self.packets.open,self.packets.controls,self.support.last):
+                for cache in (self.failures.tables,self.failures.common_impacts,self.packets.samples,self.packets.open,self.packets.controls,self.packets.cohorts,self.packet_rosters,self.support.last):
                     for key in [k for k in cache if k[0] == owner]:
                         del cache[key]
             if isinstance(table, FailureTable):
@@ -858,10 +885,46 @@ class OptionalRuntime:
                     return None
                 events = self.failures.ingest(approval, policy, proof, build, table,
                                               self.adapter.current_bssids(worker), self.adapter.open_targets(owner))
+            elif type(table) is PacketCohort and step=="client_table" and table.ap==target:
+                self.packets.cohorts.pop((owner,target),None)
+                self.packet_rosters.pop((owner,target),None)
+                mapping=getattr(type(self.adapter),"packet_impact_bindings",None)
+                if (not callable(mapping) or target not in approval.approved_target_aps
+                        or "client_table" not in self.adapter.supported_steps(approval)
+                        or type(table.utc) is not int or not 0<=int(worker.wall())-table.utc<=150):
+                    return None
+                roster=self.adapter.packet_impact_bindings(worker,target)
+                if (type(roster) is not tuple or not 1<=len(roster)<=256
+                        or any(type(r) is not tuple or len(r)!=5 or any(type(x) is not str or not x for x in r[:4])
+                               for r in roster)):
+                    return None
+                expected=frozenset((r[0],r[3]) for r in roster)
+                current=self.adapter.current_bssids(worker)
+                if (len(expected)!=len(roster) or any(current.get((target,radio,bss)) is not True for radio,bss in expected)
+                        or self.adapter.packet_impact_bindings(worker,target)!=roster or not self.still_allowed(worker,scope)):
+                    return None
+                events=self.packets.observe_cohort(table,expected,policy.h03_min_active_clients,
+                        radio_error=self.adapter.has_verified_radio_error,
+                        data_failure=self.adapter.has_confirmed_data_failure)
+                if events is None:return None
+                # A label/channel remap with the same BSSID cannot relabel a
+                # prior packet cohort. Keep the exact admitted chart roster.
+                self.packet_rosters={key:value for key,value in self.packet_rosters.items()
+                                     if key in self.packets.cohorts}
+                self.packet_rosters[owner,target]=(scope[0],session,roster)
+                if (approval.bulk_opt_in and policy.allow_bulk_assoc_failure
+                        and not self.adapter.is_demoted(owner,approval.revision)
+                        and self.failures.common_impact(owner,target,session,scope[0],
+                            {row[2] for row in roster},at=table.utc,now=int(worker.wall()))):
+                    # Shared-service evidence is independently emitted. Do
+                    # not invent a second localized AP stall from this read.
+                    events=[]
             elif isinstance(table, PacketSample) and step == "client_table" and table.ap == target:
                 confirmation = self.adapter.current_bssids(worker).get((table.ap, table.radio, table.bssid))
                 if not confirmation:
                     return None
+                self.packets.cohorts.pop((owner,target),None)
+                self.packet_rosters.pop((owner,target),None)
                 record = self.packets.observe(table, policy.h03_min_active_clients,
                       independent_radio_error=self.adapter.has_verified_radio_error(table) is True,
                       confirmed_data_failure=self.adapter.has_confirmed_data_failure(table) is True)

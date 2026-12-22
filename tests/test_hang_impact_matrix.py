@@ -112,7 +112,7 @@ class ImpactMatrixTest(unittest.TestCase):
     def test_runtime_projection_to_current_grid_and_scope_revocation(self):
         from unittest.mock import Mock,patch
         from awqm.hang_optional import OptionalRuntime,Approval
-        from awqm.hang_packets import PacketSample
+        from awqm.hang_packets import PacketSample,PacketCohort
         from awqm.ap_ssid_radio_grid import attach_packet_impact
         from awqm.service_config import HangPolicy
         from test_ap_ssid_radio_grid import Grid
@@ -130,11 +130,14 @@ class ImpactMatrixTest(unittest.TestCase):
         worker=Mock(instance_id="worker",generation=1)
         worker.wall.return_value=1020
         for i in range(5):
+            samples=[]
             for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
                 stalled=ssid=="Office"
                 totals={(f"opaque-{j}-{k}","attached"):(100+10*(min(i,1) if stalled else i),)*2 for k in range(4)}
-                runtime.packets.observe(PacketSample("owner","worker:1","ap",radio,bss,"epoch",f"run-{i}",760+i*60,i*60,totals,True,True),
-                                        2,independent_radio_error=True)
+                samples.append(PacketSample("owner","worker:1","ap",radio,bss,"epoch",f"run-{i}",760+i*60,i*60,totals,True,True))
+            self.assertIsNotNone(runtime.packets.observe_cohort(PacketCohort("owner","worker:1","ap",f"run-{i}",760+i*60,i*60,tuple(samples)),
+                frozenset((r[0],r[3]) for r in bindings),2,radio_error=lambda _:True,data_failure=lambda _:False))
+        runtime.packet_rosters["owner","ap"]=(approval.binding(),"worker:1",bindings)
         with patch("awqm.hang_roles.confirmed_md_strict",return_value=("owner","key")), \
              patch.object(runtime,"target_approval",return_value=approval), \
              patch.object(runtime,"still_allowed",return_value=True):
@@ -153,3 +156,86 @@ class ImpactMatrixTest(unittest.TestCase):
                 self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
             with patch.object(runtime.adapter,"supported_steps",return_value=set()):
                 self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
+
+    def test_actual_idle_turn_admits_complete_cohort_and_rejects_mixed_round(self):
+        from unittest.mock import Mock,patch
+        from awqm.hang_optional import OptionalRuntime,Approval
+        from awqm.hang_packets import PacketSample,PacketCohort
+        from awqm.service_config import HangPolicy
+        from awqm.worker import ControllerWorker
+        bindings=(("r5","5GHz","Office","b1",44),("r5","5GHz","Guest","b2",44),
+                  ("r24","2.4GHz","Office","b3",6),("r24","2.4GHz","Guest","b4",6))
+        now=[1000]
+        grant=Approval("owner","key","build","scope","rev",3000,targeted=True,bulk=True,
+                       bulk_opt_in=True,bulk_syntax="show ap debug association-failure",
+                       target_opt_in=True,targeted_syntax="show failure",approved_target_aps=("ap",))
+        class Adapter:
+            def approval(self,owner):return grant
+            def verified_build(self,worker):return grant.build
+            def is_demoted(self,*args):return False
+            def demote(self,*args):raise AssertionError("unexpected demotion")
+            def open_targets(self,owner):return {"ap"}
+            def supported_steps(self,approval):return {"client_table"}
+            def target_permits(self,*args):return True
+            def current_bssids(self,worker):return {("ap",r,b):True for r,_,_,b,_ in bindings}
+            def packet_impact_bindings(self,worker,ap):return bindings
+            def has_verified_radio_error(self,sample):return True
+            def has_confirmed_data_failure(self,sample):return False
+            def read_verified(self,worker,step,target,timeout,*,wire_command):
+                assert (step,target,wire_command)==("client_table","ap",None)
+                return envelope[0]
+        runtime=OptionalRuntime(Adapter(),lambda:HangPolicy(enabled=True,allow_targeted_detail=True,allow_bulk_assoc_failure=True,h03_min_active_clients=2))
+        worker=ControllerWorker("w",Mock(),clock=lambda:now[0],wall=lambda:now[0],mode="standard")
+        worker.session=Mock()
+        session=f"{worker.instance_id}:{worker.generation}"
+        envelope=[None]
+        def receipt(i,broken=False):
+            rows=[]
+            for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
+                stopped=ssid=="Office"
+                total=100+10*(min(i,1) if stopped else i)
+                rows.append(PacketSample("owner",session,"ap",radio,bss,"epoch",f"run-{i}",now[0],now[0],
+                   {(f"opaque-{j}-{k}","association"):(total,total) for k in range(4)},True,True))
+            if broken:rows[-1]=replace(rows[-1],run="other")
+            return PacketCohort("owner",session,"ap",f"run-{i}",now[0],now[0],tuple(rows))
+        with patch("awqm.hang_roles.confirmed_md_strict",return_value=("owner","key")):
+            # Each enqueue represents a separately approved synthetic investigation;
+            # no actual SSH or production device is present.
+            for i in range(5):
+                runtime.slots.enqueue(f"case-{i}","owner","ap",session,grant.binding(),now[0],"DATA",
+                            recent_activity=True,supported={"client_table"})
+                worker.schedule.protection.cpu(10,now[0])
+                envelope[0]=receipt(i)
+                reading=runtime.idle_turn(worker)
+                self.assertIsNotNone(reading)
+                now[0]+=61
+            result=runtime.current_packet_impact(worker,"ap")
+            self.assertEqual(result["impact"]["pattern"],"ssid_multiple_bands")
+            self.assertEqual(result["impact"]["affected_clients"],8)
+            # Independent qualified bulk failures on two APs override the
+            # current AP's local pattern without disclosing the AP identity.
+            from awqm.hang_optional import FailureRow,FailureTable
+            p=runtime.policy()
+            current={("ap","r5","b1"):True,("other-ap","radio","other-bss"):True}
+            baseline=FailureTable("owner",session,grant.scope,"fail-0",now[0]-61,1,32,0,())
+            runtime.failures.ingest(grant,p,("owner","key"),grant.build,baseline,current,{"ap"})
+            rows=(FailureRow("ap","r5","b1","a","Office","AAA",stable_id="e1"),
+                  FailureRow("other-ap","radio","other-bss","b","Office","AAA",stable_id="e2"))
+            shared=replace(baseline,run="fail-1",utc=now[0],rows=rows,row_count=2)
+            common=runtime.failures.ingest(grant,p,("owner","key"),grant.build,shared,current,{"ap"})
+            self.assertEqual(common[0]["diag_class"],"COMMON_SERVICE")
+            suppressed=runtime.current_packet_impact(worker,"ap")
+            self.assertEqual(suppressed["impact"]["pattern"],"shared_service")
+            self.assertIsNone(suppressed["impact"]["affected_clients"])
+            # Same physical BSSID under a changed SSID or channel is not a
+            # current comparable receipt and must not relabel old evidence.
+            moved=tuple((*r[:4],45) if i==0 else r for i,r in enumerate(bindings))
+            with patch.object(runtime.adapter,"packet_impact_bindings",return_value=moved):
+                self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
+            before=dict(runtime.packets.samples)
+            envelope[0]=receipt(5,broken=True)
+            worker.schedule.protection.cpu(10,now[0])
+            self.assertIsNone(runtime.idle_turn(worker))
+            self.assertEqual(runtime.packets.samples,before)
+            self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
+            self.assertNotIn("opaque-",repr(result))

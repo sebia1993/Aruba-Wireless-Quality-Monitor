@@ -121,7 +121,7 @@ def summarize_received_impact(rows, *, receipt, now, max_age, shared_service=Fal
                             shared_service=shared_service is True and comparable)
 
 
-def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, now, minimum):
+def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, now, minimum, shared_service=False):
     """Project one exact, already approved packet cohort onto an attested BSS roster.
 
     Call only under the optional runtime's result lock after current approval
@@ -172,6 +172,6 @@ def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, 
                 states.append("unmeasured")
         state=("unmeasured" if "unmeasured" in states else "suspected" if "suspected" in states else "normal")
         rows.append(ImpactCell(radio,band,ssid,state,frozenset(affected) if state=="suspected" else None,"packet"))
-    summary=summarize_impact(rows,context="packet")
+    summary=summarize_impact(rows,context="packet",shared_service=shared_service is True and any(r.state=="suspected" for r in rows))
     return {"impact":summary,"cells":[{"radio":r.radio,"band":r.band,"ssid":r.ssid,"state":r.state}
                                       for r in rows]}

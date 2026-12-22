@@ -19,11 +19,110 @@ class PacketSample:
     complete: bool
 
 
+@dataclass(frozen=True,repr=False)
+class PacketCohort:
+    """One exact, independently qualified multi-BSSID read from an approved adapter."""
+    owner: str
+    session: str
+    ap: str
+    run: str
+    utc: int
+    mono: float
+    samples: tuple
+
+
 class PacketStalls:
     def __init__(self):
         self.samples = {}
         self.open = {}
         self.controls = {}
+        self.cohorts = {}
+
+    def observe_cohort(self,cohort,expected,minimum,*,radio_error,data_failure):
+        """Commit one bounded exact BSS receipt atomically, or no sample changes.
+
+        A complete cohort must cover every independently bound BSSID once,
+        with no ambiguous simultaneous attachment for a client.
+        """
+        from copy import deepcopy
+        if (type(cohort) is not PacketCohort or type(expected) is not frozenset
+                or not 1<=len(expected)<=256
+                or any(type(pair) is not tuple or len(pair)!=2
+                       or any(type(x) is not str or not 0<len(x)<=256 for x in pair) for pair in expected)
+                or type(cohort.samples) is not tuple
+                or len(expected)!=len(cohort.samples) or type(cohort.utc) is not int
+                or cohort.utc<=0 or type(cohort.mono) not in (int,float)
+                or not 0<=cohort.mono<float("inf")
+                or any(type(x) is not str or not 0<len(x)<=256
+                       for x in (cohort.owner,cohort.session,cohort.ap,cohort.run))):
+            return None
+        keys=set();clients=set()
+        for row in cohort.samples:
+            if (type(row) is not PacketSample or row.verified is not True or row.complete is not True
+                    or (row.owner,row.session,row.ap,row.run,row.utc,row.mono)!=
+                       (cohort.owner,cohort.session,cohort.ap,cohort.run,cohort.utc,cohort.mono)
+                    or any(type(x) is not str or not 0<len(x)<=256 for x in (row.radio,row.bssid,row.counter_epoch))
+                    or type(row.totals) is not dict or len(row.totals)>10000
+                    or any(type(c) is not tuple or len(c)!=2 or
+                           any(type(x) is not str or not 0<len(x)<=256 for x in c)
+                           or type(v) not in (tuple,list) or len(v)!=2
+                           or any(type(x) is not int or not 0<=x<2**64 for x in v)
+                           for c,v in row.totals.items())):
+                return None
+            pair=(row.radio,row.bssid)
+            if pair not in expected or pair in keys:return None
+            keys.add(pair)
+            current={key[0] for key in row.totals}
+            if len(current)!=len(row.totals) or clients & current:return None
+            clients|=current
+            if len(clients)>10000:return None
+        if keys!=expected:return None
+        # Copies of the maps are bounded. Only the active entries this attempt
+        # might mutate in place require deep isolation.
+        shadow=PacketStalls()
+        shadow.samples=self.samples.copy();shadow.controls=self.controls.copy()
+        shadow.open=self.open.copy();shadow.cohorts=self.cohorts.copy()
+        events=[]
+        for row in cohort.samples:
+            key=(row.owner,row.ap,row.radio,row.bssid)
+            if key in shadow.open:shadow.open[key]=deepcopy(shadow.open[key])
+            record=shadow.observe(row,minimum,independent_radio_error=radio_error(row) is True,
+                                  confirmed_data_failure=data_failure(row) is True)
+            value=shadow.samples.get(key)
+            if value is None or (value[1].session,value[1].run,value[1].utc,value[1].mono)!=(row.session,row.run,row.utc,row.mono):
+                return None
+            # A replayed identical receipt must not renew its publication.
+            old=self.samples.get(key)
+            if old and old[1].session==row.session and (old[1].run==row.run or old[1].utc>=row.utc):
+                return None
+            if record:events.append(record)
+        # Multiple BSSIDs on the same Radio/run must not collide as
+        # separate durable AP/radio events or claim AP-wide recovery while
+        # any other cohort scope is still open.
+        ap_open=any(key[:2]==(cohort.owner,cohort.ap) for key in shadow.open)
+        grouped={}
+        for event in events:
+            if ap_open and event["stage"] in ("RECOVERED","RECOVERING"):continue
+            grouped.setdefault(event["radio_id"],[]).append(event)
+        events=[]
+        for radio,records in sorted(grouped.items()):
+            chosen=max(records,key=lambda r:{"SUSPECTED":4,"WATCH":3,"RECOVERING":2,"RECOVERED":1}[r["stage"]])
+            if chosen["stage"] in ("WATCH","SUSPECTED") and len(records)>1:
+                stopped=set()
+                for row in cohort.samples:
+                    if row.radio!=radio:continue
+                    key=(row.owner,row.ap,row.radio,row.bssid)
+                    _,table,qualified=shadow.samples[key]
+                    stopped.update(c[0] for c,(n,first) in qualified.items()
+                                   if n>=3 and table.mono-first>=180)
+                chosen={**chosen,"evidence":{**chosen["evidence"],"distinct_clients":len(stopped),
+                    "consecutive_intervals":min(r["evidence"]["consecutive_intervals"] for r in records)}}
+            events.append(chosen)
+        cohort_key=(cohort.owner,cohort.ap)
+        shadow.cohorts={key:value for key,value in shadow.cohorts.items() if 0<=cohort.utc-value[2]<=150}
+        shadow.cohorts[cohort_key]=(cohort.session,cohort.run,cohort.utc,expected)
+        self.samples,self.controls,self.open,self.cohorts=shadow.samples,shadow.controls,shadow.open,shadow.cohorts
+        return events
 
     def activity_control(self, table, *, now):
         """Measured bilateral activity, not an AP/SSID-wide health diagnosis.
