@@ -315,6 +315,12 @@ class ImpactMatrixTest(unittest.TestCase):
 
 class DurablePacketInvestigationTest(unittest.TestCase):
     def test_durable_packet_stall_recovery_and_new_incident(self):
+        self._verify_durable_packet_incident("ssid_multiple_bands")
+
+    def test_t06_same_radio_multiple_ssids_through_durable_packet_investigation(self):
+        self._verify_durable_packet_incident("radio_multiple_ssids")
+
+    def _verify_durable_packet_incident(self, pattern):
         """Each bounded job uses real incident IDs; recovery requires a later eligible job."""
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock, patch
@@ -360,7 +366,8 @@ class DurablePacketInvestigationTest(unittest.TestCase):
                     i=len(reads); reads.append(now[0])
                     rows=[]
                     for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
-                        total=100+10*(min(i,1) if ssid=="Office" and i<5 else i)
+                        stalls = ssid=="Office" if pattern=="ssid_multiple_bands" else radio=="r5"
+                        total=100+10*(min(i,1) if stalls and i<5 else i)
                         rows.append(PacketSample(owner,session,ap,radio,bss,"epoch",f"run-{i}",
                             now[0],now[0],{(f"opaque-{j}-{k}","association"):(total,total)
                             for k in range(4)},True,True))
@@ -382,8 +389,12 @@ class DurablePacketInvestigationTest(unittest.TestCase):
                     if i<4:now[0]+=61
                 self.assertEqual(len(reads),5)
                 projection=runtime.current_packet_impact(worker,ap)
-                self.assertEqual(projection["impact"]["pattern"],"ssid_multiple_bands")
-                self.assertEqual(projection["impact"]["affected_clients"],8)
+                self.assertEqual(projection["impact"],dict(pattern=pattern,affected_clients=8,
+                    suspected_cells=2,normal_cells=2,unknown_cells=0))
+                expected_stalls = ({("2.4GHz","Office"),("5GHz","Office")}
+                    if pattern=="ssid_multiple_bands" else {("5GHz","Office"),("5GHz","Guest")})
+                self.assertEqual({(cell["band"],cell["ssid"]) for cell in projection["cells"]
+                                  if cell["state"]=="suspected"},expected_stalls)
                 self.assertEqual(store.hang.ap_summary(ap)["active_incident_id"],incident)
                 g=Grid();g.setUp()
                 g.bsses.append(dict(g.base,ssid="Guest",band="2.4GHz",channel="6",bssid="02:00:00:00:00:04"))
