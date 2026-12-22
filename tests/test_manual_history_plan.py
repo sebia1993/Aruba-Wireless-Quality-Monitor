@@ -1,7 +1,9 @@
 from pathlib import Path
+from contextlib import closing
+import sys
 import sqlite3
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 
 from awqm.manual_history_plan import ManualHistoryPlanner, PlanRejected
 from awqm.storage import day_start
@@ -14,12 +16,14 @@ class ManualHistoryPlanTest(TestCase):
             day="20261220"
             raw=root/f"radio_{day}.db"
             month=root/"radio_1h_202612.db"
-            with sqlite3.connect(raw) as db:
+            with closing(sqlite3.connect(raw)) as db:
                 db.execute("CREATE TABLE radio_raw(radio_id TEXT, observed_at INTEGER PRIMARY KEY, payload TEXT)")
                 db.execute("INSERT INTO radio_raw(observed_at) VALUES(?)",(day_start(day),))
-            with sqlite3.connect(month) as db:
+                db.commit()
+            with closing(sqlite3.connect(month)) as db:
                 db.execute("CREATE TABLE radio_aggregate(bucket INTEGER PRIMARY KEY, radio_id TEXT, epoch TEXT, band TEXT, channel INTEGER, source TEXT, observed INTEGER)")
                 db.executemany("INSERT INTO radio_aggregate(bucket) VALUES(?)",[(day_start(day),),(day_start(day)+86400,)])
+                db.commit()
             planner=ManualHistoryPlanner(root,wall_clock=lambda:day_start("20261222"))
             inv=planner.inventory("20261220","20261221")
             self.assertEqual((inv.days[0].raw_rows,inv.days[0].hourly_rows,inv.days[1].hourly_rows),(1,1,1))
@@ -43,9 +47,10 @@ class ManualHistoryPlanTest(TestCase):
             root=Path(folder)
             path=root/"radio_20240229.db"
             def insert(day):
-                with sqlite3.connect(path) as db:
+                with closing(sqlite3.connect(path)) as db:
                     db.execute("CREATE TABLE IF NOT EXISTS radio_raw(radio_id TEXT, observed_at INTEGER PRIMARY KEY, payload TEXT)")
                     db.execute("INSERT INTO radio_raw(observed_at) VALUES(?)",(day,))
+                    db.commit()
             insert(day_start("20240229"))
             original=path.read_bytes()
             planner=ManualHistoryPlanner(root,wall_clock=lambda:day_start("20261222"))
@@ -74,9 +79,10 @@ class ManualHistoryPlanTest(TestCase):
             root=Path(folder)
             days=("20261111","20261114")
             for value in (*days,"20261112"):
-                with sqlite3.connect(root/f"radio_{value}.db") as db:
+                with closing(sqlite3.connect(root/f"radio_{value}.db")) as db:
                     db.execute("CREATE TABLE radio_raw(radio_id TEXT, observed_at INTEGER PRIMARY KEY, payload TEXT)")
                     db.execute("INSERT INTO radio_raw(observed_at) VALUES(?)",(day_start(value),))
+                    db.commit()
             preserved={p.name:p.read_bytes() for p in root.iterdir()}
             stamp=[20]
             planner=ManualHistoryPlanner(root,clock=lambda:stamp[0],wall_clock=lambda:day_start("20261114"))
@@ -99,3 +105,27 @@ class ManualHistoryPlanTest(TestCase):
             with self.assertRaisesRegex(PlanRejected,"scope changed"):
                 planner.authorize(plan.receipt,days,plan.kinds,owner=owner,quiescent=idle,approved=True)
             self.assertEqual({p.name:p.read_bytes() for p in root.iterdir()},preserved)
+
+    def test_reparse_or_symlink_ancestor_is_rejected_not_canonicalized(self):
+        from awqm.manual_history_plan import _canonical_root
+        with TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            (root/"actual"/"data").mkdir(parents=True)
+            link=root/"linked"
+            try:
+                link.symlink_to(root/"actual",target_is_directory=True)
+            except OSError:
+                self.skipTest("test runner cannot create a directory symlink")
+            with self.assertRaises(PlanRejected):
+                _canonical_root(link/"data")
+
+    @skipUnless(sys.platform=="win32","requires Windows 8.3 spelling")
+    def test_native_short_spelling_keeps_same_inventory(self):
+        import win32api
+        with TemporaryDirectory(prefix="AWQM long history fixture ") as folder:
+            root=Path(folder)
+            short=Path(win32api.GetShortPathName(str(root.resolve())))
+            if short==root.resolve():
+                self.skipTest("8.3 aliases disabled on this Windows fixture volume")
+            current=ManualHistoryPlanner(short,wall_clock=lambda:day_start("20261222"))
+            self.assertEqual(current.inventory("20261220","20261220").days[0].day,"20261220")

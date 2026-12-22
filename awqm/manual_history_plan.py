@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 import re
+import os
 import sqlite3
 import stat
 from threading import Lock
@@ -68,6 +69,8 @@ def _stamp(path, *, directory=False):
         st=path.lstat()
     except FileNotFoundError:
         return None
+    if getattr(st,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise PlanRejected("unsafe history reparse point")
     if directory:
         if not stat.S_ISDIR(st.st_mode):
             raise PlanRejected("invalid storage directory")
@@ -75,6 +78,26 @@ def _stamp(path, *, directory=False):
     if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:
         raise PlanRejected("unsafe history storage entry")
     return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+
+def _canonical_root(root):
+    """Resolve spelling aliases only after checking every actual parent."""
+    if (not root.is_absolute() or ".." in root.parts
+            or os.name=="nt" and not re.fullmatch(r"[A-Za-z]:\\",root.anchor)):
+        raise PlanRejected("invalid storage directory")
+    def chain(path):
+        paths=(*reversed(path.parents),path)
+        identities=tuple(_stamp(part,directory=True) for part in paths)
+        if any(value is None for value in identities):
+            raise PlanRejected("invalid storage directory")
+        return identities
+    original=chain(root)
+    canonical=root.resolve(strict=True)
+    # Native 8.3 spelling differences are allowed only when every ancestor
+    # and the root are the same filesystem objects, not merely the same leaf.
+    if chain(canonical)!=original or chain(root)!=original:
+        raise PlanRejected("storage directory identity changed")
+    return canonical,original[-1]
 
 
 class ManualHistoryPlanner:
@@ -92,10 +115,7 @@ class ManualHistoryPlanner:
             raise PlanRejected("history inventory unavailable") from None
 
     def _read_snapshot(self, days, kinds):
-        root=self._root
-        identity=_stamp(root,directory=True)
-        if identity is None or root.resolve()!=root:
-            raise PlanRejected("invalid storage directory")
+        root,identity=_canonical_root(self._root)
         targets={}
         for value in days:
             for kind in kinds:
@@ -132,7 +152,7 @@ class ManualHistoryPlanner:
                     start=day_start(value)
                     counts[value,kind]=db.execute(f"SELECT COUNT(*) FROM {table} WHERE {timecol}>=? AND {timecol}<?",
                                                    (start,start+86400)).fetchone()[0]
-        if _stamp(root,directory=True)!=identity or any(stable(root/name)!=item for name,item in files.items()):
+        if _canonical_root(self._root)!=(root,identity) or any(stable(root/name)!=item for name,item in files.items()):
             raise PlanRejected("history storage changed")
         rows=tuple(DailyHistory(value,*(counts.get((value,kind)) for kind in _KINDS),
                     raw[2] if (raw:=files.get(f"radio_{value}.db")) else None) for value in days)
