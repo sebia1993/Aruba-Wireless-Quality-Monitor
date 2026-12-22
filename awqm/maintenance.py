@@ -542,8 +542,8 @@ class Maintenance:
     def tick(self,force=False):
         """One closed-day rebuild per run; daily core / weekly aggregate backup.
 
-        Authorized data and archive expiration run at most once a day.
-        Failures are visible and retried after cooldown.
+        Periodic work never dispatches a retention deletion. A stored
+        retention window can inform review, but does not authorize removal.
         """
         now=int(self.clock())
         if not force and now<self.next_at:return dict(self.state)
@@ -584,24 +584,17 @@ class Maintenance:
                 self.state["status"]="pending_writes";return dict(self.state)
             if level in ("limited","critical"):
                 self.state["status"]="disk_protection";return dict(self.state)
-            if (isinstance(self.store, Store) and self.store.stability.enabled
-                    and now-self.state.get("ap_cleanup_at",-10**12)>=86400
-                    and not self.stop_requested.is_set()):
-                result = self.store.stability.cleanup(now, refresh=True)
-                self.state["ap_cleanup"] = result
-                if result["state"] != "disabled":
-                    self.state["ap_cleanup_at"] = now
+            # Neither the previous installation settings nor a scheduled
+            # maintenance tick is explicit approval of any deletion target.
+            self.state.pop("ap_cleanup",None)
+            self.state["retention"]="disabled_core_only" if self.core_only else "manual_approval_required"
+            self.state["archive_retention"]="disabled"
             if self.core_only:
-                self.state.update(status="ok",retention="disabled_core_only",archive_retention="disabled")
-                days = self.raw_history_choice.get() if self.raw_history_choice is not None else None
-                self.state["raw_history_days"] = days
-                if days is not None:
-                    self.state["retention"] = self._selected_raw_history(now, days, backup_level)
-                    if self.state["retention"] not in ("idle", "cooldown"):
-                        self.state["last_retention_attempt"] = now
-                else:
-                    self.state.pop("raw_history_window", None)
-                    self.state.pop("raw_history_attempts", None)
+                self.state["status"]="ok"
+                self.state["raw_history_days"] = (
+                    self.raw_history_choice.get() if self.raw_history_choice is not None else None)
+                self.state.pop("raw_history_window",None)
+                self.state.pop("raw_history_attempts",None)
                 return dict(self.state)
             today=day_for(now)
             with self.store.lock,self.store._read_db(self.store.root/"core.db") as c:
@@ -630,18 +623,6 @@ class Maintenance:
                 if self.archive_retention is not None:
                     self.archive_retention.register(dst.name)
             self.state["status"]="backup_deferred_disk" if (weekly or daily) and backup_level in ("limited","critical") else "ok"
-            if self.retention is None:
-                self.state["retention"]="disabled_pending_local_authorization"
-            elif now-self.state.get("last_retention_attempt",-10**12)>=86400:
-                self.state["last_retention_attempt"]=now
-                self.state["retention"]=self.retention.run(now,self.state.get("last_aggregate_backup_name"),
-                    common_backup_name=self.state.get("last_backup"),retire_cl02=self.retire_cl02)
-            if self.archive_retention is None:
-                self.state["archive_retention"] = "disabled"
-            elif now - self.state.get("last_archive_retention_attempt", -10**12) >= 86400:
-                self.state["last_archive_retention_attempt"] = now
-                protected = (self.state.get("last_backup"), self.state.get("last_aggregate_backup_name"))
-                self.state["archive_retention"] = self.archive_retention.run(now, protected)
         except AggregateRevisionChanged:
             # New observations invalidated this pass. The next tick rebuilds the day.
             self.state.update(status="revision_changed",error=None)

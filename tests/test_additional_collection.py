@@ -23,7 +23,7 @@ class RawHistoryChoiceTests(unittest.TestCase):
         # Test the retention choice, not the host temporary filesystem's space.
         return SimpleNamespace(total=100 * 2**30, used=20 * 2**30, free=80 * 2**30)
 
-    def test_existing_data_is_retained_until_an_explicit_choice_expires(self):
+    def test_legacy_window_does_not_authorize_periodic_raw_deletion(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store, _ = prepare(root)
@@ -38,11 +38,11 @@ class RawHistoryChoiceTests(unittest.TestCase):
                 choice.set(days)
                 self.assertEqual(RawHistoryChoice(root).get(), days)
                 maint.tick(force=True)
-                self.assertEqual(raw.exists(), days != 14)
+                self.assertTrue(raw.exists())
             with closing(sqlite3.connect(store.root / "core.db")) as db:
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
             self.assertTrue(list(store.root.glob("radio_5m_*.db")))
-            self.assertTrue(list((root / "backup").glob("aggregate-*")))
+            self.assertFalse(list((root / "backup").glob("aggregate-*")))
             store.close()
 
     def test_held_day_cools_down_without_blocking_next_day_or_changed_window(self):
@@ -57,15 +57,15 @@ class RawHistoryChoiceTests(unittest.TestCase):
             choice.set(7)
             maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
             with patch("awqm.maintenance.verify", wraps=verify_backup) as verify:
-                self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
-                self.assertEqual(maint.tick(force=True)["retention"], "retired")
+                self.assertEqual(maint._selected_raw_history(now, choice.get(), "normal"), "open_incident_evidence")
+                self.assertEqual(maint._selected_raw_history(now, choice.get(), "normal"), "retired")
                 self.assertFalse((store.root / f"radio_{next_day}.db").exists())
-                self.assertEqual(maint.tick(force=True)["retention"], "cooldown")
+                self.assertEqual(maint._selected_raw_history(now, choice.get(), "normal"), "cooldown")
                 self.assertEqual(verify.call_count, 0)  # Creation already checked and hashed the copies.
                 choice.set(14)
-                self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+                self.assertEqual(maint._selected_raw_history(now, choice.get(), "normal"), "open_incident_evidence")
                 now += 86401
-                self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+                self.assertEqual(maint._selected_raw_history(now, choice.get(), "normal"), "open_incident_evidence")
                 self.assertEqual(verify.call_count, 1)
                 self.assertTrue((store.root / f"radio_{DAY}.db").exists())
             store.close()
@@ -78,14 +78,15 @@ class RawHistoryChoiceTests(unittest.TestCase):
             choice = RawHistoryChoice(root)
             maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
             choice.set(7)
-            self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+            self.assertEqual(maint._selected_raw_history(now, choice.get(), "normal"), "open_incident_evidence")
             backup = root / "backup" / maint.state["raw_history_backup"]
             with (backup / "core.db").open("ab") as output:
                 output.write(b"fixture corruption")
             with patch("awqm.maintenance.verify", wraps=verify_backup) as verify:
                 for days in (14, 30):
                     choice.set(days)
-                    self.assertEqual(maint.tick(force=True)["status"], "failed")
+                    with self.assertRaises(ValueError):
+                        maint._selected_raw_history(now, choice.get(), "normal")
                 self.assertEqual(verify.call_count, 1)
             self.assertTrue((store.root / f"radio_{DAY}.db").exists())
             store.close()
@@ -98,8 +99,8 @@ class RawHistoryChoiceTests(unittest.TestCase):
             choice.set(7)
             maint = Maintenance(store, root / "backup", clock=lambda: day_start("20261118"),
                                 core_only=True, raw_history_choice=choice, usage=self.roomy_disk)
-            result = maint.tick(force=True)
-            self.assertEqual(result["retention"], "open_incident_evidence")
+            result = maint._selected_raw_history(day_start("20261118"), 7, "normal")
+            self.assertEqual(result, "open_incident_evidence")
             self.assertTrue((store.root / f"radio_{DAY}.db").exists())
             self.assertEqual(maint._selected_raw_history(day_start("20261118"), 7, "critical"), "disk_protection")
             with self.assertRaises(ValueError):
