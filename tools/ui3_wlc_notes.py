@@ -63,9 +63,8 @@ def verify(page):
     assert proof["invalid"]==400 and proof["anonymous"] in (401,404)
     assert "192.0.2." not in str(proof) and "synthetic-key" not in str(proof)
     page.locator("#close").click()
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
     panel=page.locator("#operator-memo-backup")
     panel.get_by_text("장비 메모 백업·복원",exact=True).click()
     panel.get_by_label("메모 종류").select_option("wlc")
@@ -101,9 +100,8 @@ def verify(page):
     expect(drawer.get_by_role("button",name="WLC-1 관심 고정 해제")).to_be_visible()
     page.locator("#close").click()
     def pin_panel():
-        page.locator('#nav [data-view="settings"]').click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-        page.locator('[data-settings-tab="data"]').click()
+        from tools.ui3_routes import open_settings_backup
+        open_settings_backup(page)
         panel=page.locator("#wlc-pin-backup")
         panel.get_by_text("고정 WLC 백업·복원",exact=True).click()
         return panel

@@ -23,9 +23,8 @@ def open_ap(page):
 
 
 def check_alias_backup(page,alias,new_label):
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
     backup=page.locator("#ap-alias-backup")
     backup.get_by_text("내 AP 위치 별칭 백업·복원",exact=True).click()
     with page.expect_download(timeout=5000) as result:
@@ -63,9 +62,8 @@ def check_pins_backup(page, interests, user, view):
     anchor=next(row["id"] for row in view.rows if view.physical_interest_target(row["id"]))
     group=view.ap_radios(anchor,ap_fingerprint=interests.ap_fingerprint)["group_id"]
     interests.add_ap(user,group,anchor,view)
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
     panel=page.locator("#ap-pin-backup")
     panel.get_by_text("고정 AP 백업·복원",exact=True).click()
     with page.expect_download(timeout=5000) as result:

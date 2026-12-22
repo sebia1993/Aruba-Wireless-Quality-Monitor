@@ -250,6 +250,12 @@ function show(name) {
 }
 function syncSettingsVisibility(tab = currentTab) {
   const hasSlots = Boolean(snapshot?.slots?.length);
+  // In the unified Desktop settings, registered devices precede the forms.
+  // Move the existing node (including its current focus and handlers) once.
+  if (unifiedShell && !$("device-configuration").dataset.listFirst) {
+    $("first-controller-wizard").after($("device-health"));
+    $("device-configuration").dataset.listFirst = "true";
+  }
   // UI-010: 장비 및 계정 (devices) merges WLC registration + common SSH account + collapsed exception panel.
   $("account-inputs").hidden = false;
   $("host-inputs").hidden = false;

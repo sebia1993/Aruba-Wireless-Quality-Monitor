@@ -14,9 +14,8 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
 def settings(page):
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
     panel=page.locator("#operator-unified-settings-bundle")
     expect(panel).to_be_visible()
     return panel

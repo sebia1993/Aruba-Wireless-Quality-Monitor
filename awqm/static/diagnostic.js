@@ -10562,6 +10562,9 @@ function openSettingsShortcut(target,focus){
   if(settingsTab!==target)return;
   const panel=focus?$(focus):null;
   if(!panel){$("settings-home-back").focus();return;}
+  for(let parent=panel.parentElement?.closest("details");parent;parent=parent.parentElement?.closest("details")){
+    parent.open=true;
+  }
   if(panel.tagName==="DETAILS"){panel.open=true;panel.querySelector("summary").focus();}
   else {panel.tabIndex=-1;panel.focus();}
 }
@@ -10645,7 +10648,11 @@ function showSettings(c){
     }
     if(desktopHost){
       if(window.AwqmV15Panels?.controlAccountPanel){
-        c.append(window.AwqmV15Panels.controlAccountPanel({canEdit:true}));
+        const advanced=el("details");
+        advanced.id="settings-control-account";
+        advanced.append(el("summary","고급 · 제어 전용 계정"),
+          window.AwqmV15Panels.controlAccountPanel({canEdit:true}));
+        c.append(advanced);
       }
       return;
     }
@@ -10671,7 +10678,13 @@ function showSettings(c){
         onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
       }));
     }
-    c.append(wlcPerDeviceCollectionSettingsPanel());
+    const perDevice=wlcPerDeviceCollectionSettingsPanel();
+    if(desktopHost){
+      const advanced=el("details",null,"panel");
+      advanced.id="settings-device-collection-advanced";
+      advanced.append(el("summary","고급 · 장비별 수집 및 보호 설정"),perDevice);
+      c.append(advanced);
+    }else c.append(perDevice);
     c.append(hangAdvancedDetails(desktopHost||admin));
     if(desktopHost){
       const advanced=el("details",null,"panel");
@@ -10690,7 +10703,13 @@ function showSettings(c){
 
   if(tab==="data"){
     const bundle=unifiedSettingsBundlePanel(desktopHost||admin);
-    if(bundle)c.append(bundle);
+    const backupHost=desktopHost?el("details",null,"panel"):c;
+    if(desktopHost){
+      backupHost.id="settings-backup-primary";
+      backupHost.append(el("summary","설정 백업 및 복원"));
+      c.append(backupHost);
+    }
+    if(bundle)backupHost.append(bundle);
     if(desktopHost){
       const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
       receipt.setAttribute("aria-label","보관 정책 저장 결과");
@@ -10737,12 +10756,12 @@ function showSettings(c){
       }
     }
     if(window.AwqmV15Panels?.unifiedDataBackupPanel){
-      c.append(window.AwqmV15Panels.unifiedDataBackupPanel({
+      backupHost.append(window.AwqmV15Panels.unifiedDataBackupPanel({
         userSettingsLegacyHost:userSettingsHost,
         observationDataNote:obsHost,
       }));
     }else{
-      c.append(userSettingsHost,obsHost);
+      backupHost.append(userSettingsHost,obsHost);
     }
   }
 }

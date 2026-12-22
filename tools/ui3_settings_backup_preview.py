@@ -15,7 +15,8 @@ from tools.ui3_routes import open_settings_category
 
 
 def check(page):
-    open_settings_category(page, "데이터 관리")
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
     panel = page.locator("#operator-backup-preview")
     expect(panel).to_be_visible(timeout=5000)
     requests = []

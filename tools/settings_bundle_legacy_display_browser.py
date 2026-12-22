@@ -18,7 +18,8 @@ def main():
         page = browser.new_page()
         page.set_default_timeout(5000)
         page.goto(url + "#settings=" + key)
-        open_settings_category(page, "데이터 관리")
+        from tools.ui3_routes import open_settings_backup
+        open_settings_backup(page)
         panel = page.locator("#operator-unified-settings-bundle")
         picker = panel.get_by_label("통합 설정 파일")
         preview = panel.get_by_role("button", name="선택한 설정 미리보기")

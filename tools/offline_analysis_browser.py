@@ -188,6 +188,8 @@ def main():
             page.keyboard.press("End")
             expect(data_tab).to_be_focused()
             expect(data_tab).to_have_attribute("aria-selected","true")
+            from tools.ui3_routes import expand_settings_backup
+            expand_settings_backup(page)
             storage_before=page.evaluate("JSON.stringify({...localStorage,...sessionStorage})")
             restore.locator("input[type=file]").set_input_files({
                 "name":"wrong-but-renamed.json","mimeType":"application/json","buffer":package("합성")})

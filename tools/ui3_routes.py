@@ -26,6 +26,19 @@ def open_settings_category(page, label):
     menu.get_by_role("button", name=label, exact=True).click()
 
 
+def expand_settings_backup(page):
+    """Open the real Desktop data backup disclosure, preserving Service layout."""
+    panel=page.locator("#settings-backup-primary")
+    if panel.count() and not panel.evaluate("node=>node.open"):
+        panel.locator(":scope > summary").click()
+    return page.locator("#operator-unified-settings-bundle")
+
+
+def open_settings_backup(page):
+    open_settings_category(page,"데이터 관리")
+    return expand_settings_backup(page)
+
+
 def expand_advanced_settings(page):
     open_settings_category(page,"모니터링")
 
