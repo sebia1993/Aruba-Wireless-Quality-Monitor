@@ -460,6 +460,27 @@ class Actions(unittest.TestCase):
         self.assertIn("공통", messages[0])
         self.assertEqual(len([j for j in self.table("jobs") if j["uid"] in {r["uid"] for r in rows}]), 0)
 
+    def test_u5_consent_revoked_after_reservation_blocks_pending_popup(self):
+        from awqm import ap_stability_alerts as alerts
+
+        self.configure(shadow=False, tray=True)
+        self.observe(sample(1, state="DOWN", severity="urgent"))
+        reserve = alerts._reserve
+
+        def reserve_then_revoke(stability, now):
+            batches = reserve(stability, now)
+            self.configure(tray=False)
+            return batches
+
+        messages = []
+        with patch.object(alerts, "_reserve", side_effect=reserve_then_revoke):
+            alerts.deliver(self.db, NOW + 180, lambda text: not messages.append(text))
+        self.assertEqual(messages, [])
+        with self.db.read() as tx:
+            notices = tx.rows("notifications", uid=sample(1)["uid"])
+        self.assertEqual([(n["state"], n["reason"]) for n in notices],
+                         [("suppressed", "shadow_or_no_consent")])
+
     def test_u5_restart_does_not_emit_previous_pending_or_uncertain_alerts(self):
         from awqm import ap_stability_alerts as alerts
 

@@ -320,6 +320,14 @@ def deliver(stability, now, publish, *, publish_connection=None):
     with stability.read() as tx:
         if not tx.rows("notifications", state="pending", until=now, limit=1):
             return
+    def publish_if_enabled(callback, value):
+        # Reservation and dispatch are distinct. Do not send an already
+        # reserved popup if consent was withdrawn while preparing it.
+        with stability.read() as tx:
+            if muted(tx.settings()):
+                return None
+        return callback(value) is True
+
     for batch in _reserve(stability, now):
         ordinary, outcomes = [], []
         for item in batch:
@@ -331,7 +339,7 @@ def deliver(stability, now, publish, *, publish_connection=None):
                 if notice is None:
                     ordinary.append(item)
                 else:
-                    outcomes.append((item, publish_connection(notice) is True))
+                    outcomes.append((item, publish_if_enabled(publish_connection, notice)))
             except Exception:
                 outcomes.append((item, False))
         if ordinary:
@@ -339,7 +347,7 @@ def deliver(stability, now, publish, *, publish_connection=None):
             if len(ordinary) > 1:
                 text += f" 외 {len(ordinary) - 1}건"
             try:
-                accepted = publish(text) is True
+                accepted = publish_if_enabled(publish, text)
             except Exception:
                 accepted = False
             outcomes.extend((item, accepted) for item in ordinary)
@@ -351,8 +359,9 @@ def deliver(stability, now, publish, *, publish_connection=None):
                     dict(
                         item,
                         at=now,
-                        state="sent" if accepted else "failed",
-                        reason="" if accepted else "tray_unavailable",
+                        state="suppressed" if accepted is None else "sent" if accepted else "failed",
+                        reason=("shadow_or_no_consent" if accepted is None else
+                                "" if accepted else "tray_unavailable"),
                     ),
                 )
                 if accepted and item["kind"] == "alert":
