@@ -537,12 +537,36 @@ def _hold_reset_file_slot(directory, leaf, *, volume, owner_sid=None):
             yield _read_reset_content_receipt(obj,volume=volume)
 
 
+def _require_no_windows_reset_companions(live, *, volume):
+    """Reject SQLite sidecars without reading their contents.
+
+    The parent directory and the collection/control gates are held by the
+    caller. Only Win32 FILE_NOT_FOUND proves that a sidecar is absent.
+    """
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    from .data_reset import _MIXED_DATABASES
+    from .data_reset_fence import RecoveryRequired
+
+    if live.name not in {PureWindowsPath(path).name for path in _MIXED_DATABASES}:
+        raise RecoveryRequired()
+    for suffix in ("-wal", "-shm", "-journal"):
+        candidate = live.with_name(live.name + suffix)
+        try:
+            with _hold_reset_handle(candidate, directory=False, volume=volume):
+                raise RecoveryRequired()
+        except pywintypes.error as exc:
+            if exc.winerror != ERROR_FILE_NOT_FOUND:
+                raise RecoveryRequired() from None
+        except (OSError, ValueError):
+            raise RecoveryRequired() from None
+
+
 def inspect_locked_windows_reset_file(root, intent_id, relative, index, *,
                                       original, replacement, volume, owner_sid):
     """Read the exact three slots while the caller holds their parent directories.
 
-    Caller owns quiescence, verified directory/ancestor handles, proof and
-    companion-file checks. This observation does not authorize a move or
+    Caller owns quiescence, verified directory/ancestor handles and proof. This observation does not authorize a move or
     change the journal/startup fence.
     """
     from .data_reset import _MIXED_DATABASES
@@ -570,13 +594,16 @@ def inspect_locked_windows_reset_file(root, intent_id, relative, index, *,
     live = root / relative
     holding = root / (".awqm-reset-originals-" + intent_id)
     stage = root / (".awqm-reset-stage-" + intent_id)
+    _require_no_windows_reset_companions(live, volume=volume)
     with ExitStack() as stack:
         observed = (
             stack.enter_context(_hold_reset_file_slot(live.parent,live.name,volume=volume)),
             stack.enter_context(_hold_reset_file_slot(holding,f"{index:04d}.original",volume=volume,owner_sid=owner_sid)),
             stack.enter_context(_hold_reset_file_slot(stage,f"{index:04d}.sqlite",volume=volume,owner_sid=owner_sid)),
         )
-        return classify_mixed_transfer(original,replacement,observed)
+        phase = classify_mixed_transfer(original,replacement,observed)
+        _require_no_windows_reset_companions(live, volume=volume)
+        return phase
 
 
 @contextmanager

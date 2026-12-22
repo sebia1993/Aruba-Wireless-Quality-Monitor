@@ -114,6 +114,37 @@ class WindowsStageContent(unittest.TestCase):
                 with self.assertRaises(WinError), win._hold_reset_file_slot(self.root,"devices.sqlite3",volume=7):
                     self.fail("access denial mistaken for empty slot")
 
+    def test_companions_fail_closed_without_reading_or_mutating(self):
+        from awqm.data_reset_fence import RecoveryRequired
+
+        class WinError(Exception):
+            def __init__(self, code):
+                self.winerror = code
+
+        live = self.root / "data" / "core.db"
+        opened = []
+        result = [2]
+        @contextmanager
+        def hold(path, **opts):
+            opened.append(path)
+            self.assertEqual(opts, {"directory": False, "volume": 7})
+            if result[0] is not None:
+                raise WinError(result[0])
+            yield object()
+
+        with patch.dict(sys.modules, pywintypes=SimpleNamespace(error=WinError),
+                        winerror=SimpleNamespace(ERROR_FILE_NOT_FOUND=2)), \
+                patch.object(win, "_hold_reset_handle", side_effect=hold):
+            win._require_no_windows_reset_companions(live, volume=7)
+            self.assertEqual(opened, [live.with_name(live.name+s)
+                                     for s in ("-wal", "-shm", "-journal")])
+            for code in (None, 3, 5, 32):
+                result[0] = code
+                opened.clear()
+                with self.assertRaises(RecoveryRequired):
+                    win._require_no_windows_reset_companions(live, volume=7)
+                self.assertEqual(opened, [live.with_name("core.db-wal")])
+
     def test_three_slot_receipts_are_held_and_must_match(self):
         from awqm.data_reset_fence import RecoveryRequired
 
@@ -141,12 +172,15 @@ class WindowsStageContent(unittest.TestCase):
                     yield observed[i]
                 finally:
                     self.assertEqual(active.pop(),i)
-            with self.subTest(phase=phase),patch.object(win,"_hold_reset_file_slot",side_effect=slot) as opening:
+            with self.subTest(phase=phase), \
+                    patch.object(win,"_hold_reset_file_slot",side_effect=slot) as opening, \
+                    patch.object(win,"_require_no_windows_reset_companions") as companions:
                 if phase is None:
                     with self.assertRaises(RecoveryRequired):
                         inspect()
                 else:
                     self.assertEqual(inspect(),phase)
+                    self.assertEqual(companions.call_count,2)
                 self.assertEqual(opening.call_count,3)
                 self.assertFalse(active)
                 opening.reset_mock()
@@ -232,6 +266,13 @@ class NativeStageContent(unittest.TestCase):
                         win.rename_held_reset_object(obj,dest,leaf)
 
                 self.assertEqual(inspect(),"untouched")
+                from awqm.data_reset_fence import RecoveryRequired
+                sidecar = live.with_name(live.name + "-wal")
+                sidecar.write_bytes(b"synthetic busy sidecar")
+                with self.assertRaises(RecoveryRequired):
+                    inspect()
+                self.assertEqual(sidecar.read_bytes(), b"synthetic busy sidecar")
+                sidecar.unlink()
                 move(live,original[0],dst_hold,kept.name)
                 self.assertEqual(inspect(),"original_held")
                 move(sealed,replacement[0],bound,live.name)
