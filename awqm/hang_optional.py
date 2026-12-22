@@ -757,7 +757,7 @@ class OptionalRuntime:
         with self.results_lock:
             if self.bindings.get(owner) != scope[0]:
                 self.bindings[owner] = scope[0]
-                for cache in (self.failures.tables,self.packets.samples,self.packets.open,self.support.last):
+                for cache in (self.failures.tables,self.packets.samples,self.packets.open,self.packets.controls,self.support.last):
                     for key in [k for k in cache if k[0] == owner]:
                         del cache[key]
             if isinstance(table, FailureTable):

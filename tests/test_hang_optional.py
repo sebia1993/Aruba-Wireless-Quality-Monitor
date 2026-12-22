@@ -224,6 +224,26 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(slots.enqueue("future",OWNER,AP,"g","r",310,"UPLINK"))
         self.assertIsNone(reserve(1210,20))
 
+    def test_packet_control_requires_both_directions_same_attachment_and_fresh_run(self):
+        tracker = PacketStalls()
+        initial = PacketSample(OWNER,"g",AP,"1","bss","counter","a",1000,10,
+            {("known","attached"):(10,20),("changed","old"):(8,8),("oneway","same"):(1,2)},True,True)
+        second = replace(initial, run="b", utc=1060, mono=70,
+            totals={("known","attached"):(11,21),("changed","new"):(9,9),("oneway","same"):(2,2)})
+        def current(row=second, **change):
+            return tracker.activity_control(replace(row,**change),now=1100)
+        tracker.observe(initial,1)
+        self.assertIsNone(current(initial))
+        self.assertIsNone(tracker.observe(second,1))
+        self.assertEqual(current(),1)
+        for field, value in (("owner","foreign"),("run","a"),("session","changed"),
+            ("counter_epoch","new"),("utc",1061),("mono",71),("bssid","other"),("radio","2")):
+            self.assertIsNone(current(**{field:value}))
+        self.assertIsNone(tracker.activity_control(second,now=1211))
+        invalid=replace(second,run="c",utc=1120,mono=130,complete=False)
+        tracker.observe(invalid,1)
+        self.assertIsNone(current())
+
     def test_h05_requires_healthy_wlc_and_distinct_eligible_timeouts(self):
         records = [(str(i), at,OWNER,AP,"g",status) for i, (at,status) in enumerate(
             [(0,"TARGET_TIMEOUT"), (20,"TARGET_TIMEOUT"), (70,"CPU_HELD")])]

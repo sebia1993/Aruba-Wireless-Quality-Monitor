@@ -23,6 +23,24 @@ class PacketStalls:
     def __init__(self):
         self.samples = {}
         self.open = {}
+        self.controls = {}
+
+    def activity_control(self, table, *, now):
+        """Measured bilateral activity, not an AP/SSID-wide health diagnosis.
+
+        Internal callers supply the exact authorized reading and must bind it
+        to the current publication. Identifiers and counters never leave here.
+        """
+        if (type(table) is not PacketSample or table.verified is not True
+                or table.complete is not True or type(now) is not int or type(table.utc) is not int
+                or not 0 <= now-table.utc <= 150):
+            return None
+        key = table.owner, table.ap, table.radio, table.bssid
+        if not all(type(x) is str and x for x in key):
+            return None
+        current = self.controls.get(key)
+        receipt = table.session,table.counter_epoch,table.run,table.utc,table.mono
+        return current[1] if current and current[0] == receipt and key not in self.open else None
 
     def observe(self, table, minimum, *, independent_radio_error=False, confirmed_data_failure=False):
         key = table.owner, table.ap, table.radio, table.bssid
@@ -45,6 +63,7 @@ class PacketStalls:
             valid = False
         if not valid:
             self.samples.pop(key, None)
+            self.controls.pop(key, None)
             if key in self.open:
                 self.open[key]["normal"] = []
             return None
@@ -54,6 +73,7 @@ class PacketStalls:
             for stale, (_, sample, _) in list(self.samples.items()):
                 if stale not in self.open and sample.utc + 900 < table.utc:
                     self.samples.pop(stale, None)
+                    self.controls.pop(stale, None)
             if len(self.samples) + len(self.open) >= 32768:
                 return None
         # Store an independent immutable-value snapshot; parser buffers may be
@@ -80,6 +100,12 @@ class PacketStalls:
                 elif client in counts:
                     qualified[client] = (counts[client][0] + 1, counts[client][1])
         self.samples[key] = context, table, qualified
+        self.controls.pop(key,None)
+        if (moved and table.verified is True and table.complete is True
+                and previous[1].verified is True and previous[1].complete is True
+                and abs((table.utc-previous[1].utc)-(table.mono-previous[1].mono)) <= 5):
+            receipt=(table.session,table.counter_epoch,table.run,table.utc,table.mono)
+            self.controls[key] = receipt,len(moved)
         stopped = {client for client, (intervals, first) in qualified.items()
                    if intervals >= 3 and table.mono - first >= 180}
         active = self.open.get(key)
