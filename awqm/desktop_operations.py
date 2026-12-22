@@ -35,6 +35,8 @@ from .service_config import load_hang_policy, set_hang_pilot
 from .user_interests import UserInterests
 from .user_interventions import UserInterventionStore
 from .internal_diagnostics import record_suppressed_exception
+from .manual_history_web import ManualHistoryReview, ROUTE as MANUAL_HISTORY_ROUTE
+from .manual_history_plan import ManualHistoryPlanner
 
 
 class OfflinePreviewChanged(ValueError):
@@ -50,6 +52,7 @@ class DesktopOperations:
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.root,owner="desktop")
         self.capacity = Capacity(self.storage_paths.collection)
+        self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection))
         self._audit = None
         self._offline_receipt = None
         self._manual_backup_offer=None
@@ -942,12 +945,34 @@ class DesktopOperations:
             self._manual_backup_job=(owner,runtime,job)
             return 202,{"state":"running","at":None}
 
+    def _manual_history_review(self, request, owner, authorize):
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+
+        def authorized():
+            try:
+                authorize()
+                return (not self.devices.closed and not self.devices.handoff_pending
+                        and self._service_state() in ("missing", "stopped"))
+            except (ExportDenied, OSError, RuntimeError):
+                return False
+
+        def quiescent():
+            return authorized() and self.diagnostics.status().get("writer_active") is False
+
+        return self._manual_history.request(request.get("fields"),owner=owner,
+                                            authorized=authorized,quiescent=quiescent)
+
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path == MANUAL_HISTORY_ROUTE:
+            if path.query:
+                raise ValueError("invalid history review route")
+            return self._manual_history_review(request,restore_owner,authorize_restore)
         if path.path == "/api/operations/manual-backup":
             if path.query:raise ValueError("invalid manual backup route")
             return self._manual_backup(request,restore_owner,authorize_restore)

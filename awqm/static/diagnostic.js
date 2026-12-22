@@ -10565,6 +10565,104 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function localManualHistoryPanel(){
+  const section=el("details");section.id="local-manual-history";
+  const epoch=sessionGeneration,route="/api/operations/manual-history-review";
+  const first=el("input"),last=el("input"),form=el("form"),days=el("div"),kinds=el("fieldset");
+  first.type=last.type="date";first.required=last.required=true;
+  const load=el("button","기간 집계"),review=el("button","선택 내용 확인");
+  const reset=el("button","선택·검토 취소"),output=el("p"),selection=el("p","선택 날짜 0개");
+  output.setAttribute("role","status");selection.setAttribute("aria-live","polite");
+  load.type="submit";review.type=reset.type="button";review.disabled=reset.disabled=true;kinds.disabled=true;
+  const label=(name,input)=>{const item=el("label",name+" ");item.append(input);return item;};
+  const names={raw:"Radio 원시",five_minute:"5분 집계",hourly:"1시간 집계"};
+  kinds.append(el("legend","검토 자료 종류 (직접 선택)"));
+  const types=Object.entries(names).map(([name,title])=>{
+    const input=el("input");input.type="checkbox";input.value=name;kinds.append(label(title,input));return input;
+  });
+  form.append(label("시작일",first),label("종료일",last),load);
+  section.append(el("summary","수집 이력 정리"),el("p",
+    "기간 집계는 읽기 전용이고, 날짜나 자료를 자동 선택하지 않습니다. 보호 범위, 백업, 사용 중인 저장소 확인이 끝나기 전에는 삭제할 수 없습니다.","obs-note"),
+    form,kinds,days,selection,review,reset,output);
+  const active=()=>section.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  let revision=0,busy=false,receipt=null;const chosen=new Set();
+  const selectedTypes=()=>types.filter(input=>input.checked).map(input=>input.value);
+  const dateText=value=>String(value).replace(/^(\d{4})(\d{2})(\d{2})$/,"$1-$2-$3");
+  const integer=value=>Number.isSafeInteger(value)&&value>=0?value.toLocaleString("ko-KR"):"미확인";
+  const update=()=>{
+    selection.textContent=`선택 날짜 ${chosen.size}개`;
+    review.disabled=busy||!chosen.size||!selectedTypes().length||Boolean(receipt);
+    reset.disabled=!chosen.size&&!selectedTypes().length&&!receipt;
+  };
+  async function send(value){
+    const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(value)})});
+    let body=null;try{body=await response.json();}catch{}
+    if(!response.ok)throw Error(body?.state||"unavailable");
+    return body;
+  }
+  const invalidateReceipt=()=>{
+    revision+=1;
+    const old=receipt;receipt=null;
+    if(old&&active())send({action:"cancel",receipt:old}).catch(()=>{});
+  };
+  const clear=(clearDates=false)=>{
+    invalidateReceipt();chosen.clear();types.forEach(input=>{input.checked=false;});
+    days.querySelectorAll("input").forEach(box=>{box.checked=false;});
+    if(clearDates){days.replaceChildren();kinds.disabled=true;}
+    update();
+  };
+  function render(data){
+    const list=el("div");
+    const rows=Array.isArray(data.days)?data.days:[];
+    for(const row of rows){
+      const box=el("input");box.type="checkbox";box.checked=false;
+      box.disabled=![row.raw_rows,row.five_minute_rows,row.hourly_rows].some(value=>Number.isSafeInteger(value)&&value>0);
+      const title=`${dateText(row.day)} · 원시 ${integer(row.raw_rows)}건 · 5분 ${integer(row.five_minute_rows)}건 · 1시간 ${integer(row.hourly_rows)}건`;
+      box.addEventListener("change",()=>{
+        invalidateReceipt();
+        if(box.checked&&chosen.size>=31){box.checked=false;output.textContent="한 번에 날짜를 31개까지 검토할 수 있습니다.";}
+        else{if(box.checked)chosen.add(row.day);else chosen.delete(row.day);output.textContent="선택이 변경되었습니다. 다시 검토하세요.";}
+        update();
+      });
+      list.append(el("div"));list.lastElementChild.append(label(title,box),
+        el("span",` · 일별 원시 파일 ${integer(row.raw_bytes)}바이트`));
+    }
+    days.replaceChildren(el("p",`보유 ${integer(data.retained_days)}일 · 일별 원시 파일 합계 ${integer(data.retained_raw_bytes)}바이트 · 공유 월별 집계 파일 ${integer(data.monthly_shared_bytes)}바이트 (선택 자료의 반환량 아님)`),list);
+    kinds.disabled=Number(data.retained_days)===0;
+    update();
+  }
+  for(const input of types)input.addEventListener("change",()=>{
+    invalidateReceipt();output.textContent="자료 종류가 변경되었습니다. 다시 검토하세요.";update();
+  });
+  for(const input of [first,last])input.addEventListener("change",()=>{
+    clear(true);output.textContent="조회 기간이 변경되었습니다. 다시 집계하세요.";
+  });
+  reset.addEventListener("click",()=>{clear();output.textContent="선택과 검토를 취소했습니다. 삭제된 자료는 없습니다.";});
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();if(!active()||busy||!first.value||!last.value)return;
+    clear(true);const started=revision;busy=true;load.disabled=true;update();
+    output.textContent="읽기 전용으로 집계 중입니다.";
+    try{
+      const data=await send({action:"inventory",first:first.value.replaceAll("-",""),last:last.value.replaceAll("-","")});
+      if(active()&&revision===started){render(data);output.textContent=data.retained_days?"집계가 끝났습니다. 검토할 날짜를 직접 선택하세요.":"이 기간에 확인된 이력이 없습니다.";}
+    }catch{if(active()&&revision===started)output.textContent="기간 또는 저장소를 확인해 주세요. 현재 쓰는 파일은 읽기 전용으로도 확인되지 않을 수 있습니다.";}
+    finally{busy=false;load.disabled=false;update();}
+  });
+  review.addEventListener("click",async()=>{
+    if(!active()||busy||!chosen.size||!selectedTypes().length)return;
+    const started=revision;busy=true;update();
+    try{
+      const plan=await send({action:"preview",days:[...chosen],kinds:selectedTypes()});
+      if(!active()||revision!==started){if(active()&&plan.receipt)send({action:"cancel",receipt:plan.receipt}).catch(()=>{});return;}
+      receipt=plan.receipt;
+      const counts=plan.selected_rows_by_kind.map(([kind,count])=>`${names[kind]||kind} ${integer(count)}건`).join(" · ");
+      output.textContent=`검토 대상: ${plan.days.map(dateText).join(", ")}. ${counts}. 실제 확보 용량과 복구 가능 여부는 미확인입니다. 보호 조건, 검증된 백업 및 전용 쓰기 경로가 확인되지 않아 삭제할 수 없습니다.`;
+    }catch{if(active()&&revision===started)output.textContent="선택을 검토할 수 없습니다. 수집이 중지됐는지, 날짜의 이력과 저장소 상태가 유효한지 확인해 주세요.";}
+    finally{busy=false;update();}
+  });
+  return section;
+}
+
 function localManualBackupPanel(){
   const panel=el("section");panel.id="local-manual-backup";
   const route="/api/operations/manual-backup",epoch=sessionGeneration;
@@ -10810,7 +10908,7 @@ function showSettings(c){
         unified.storage(info);
         $("storage-policy").replaceChildren(maintenancePanel(info,true,true),settingsAudit);
       };
-      obsHost.append(localManualBackupPanel(),localBackupSchedulePanel());
+      obsHost.append(localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel());
       showStorage(null);
       request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
     }else{

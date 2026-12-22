@@ -178,6 +178,13 @@ class ManualHistoryPlanner:
             self._pending=(result,manifest,identity,self._clock()+90)
             return result
 
+    def cancel(self, receipt, *, owner):
+        with self._lock:
+            if self._pending and self._pending[0].receipt==receipt and self._pending[2]==owner:
+                self._pending=None
+                return True
+            return False
+
     def _consume_for_execution(self, receipt, days, kinds, *, owner, quiescent, approved):
         with self._lock:
             current=self._pending
