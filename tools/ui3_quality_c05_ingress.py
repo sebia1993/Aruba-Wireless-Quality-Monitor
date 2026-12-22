@@ -64,7 +64,7 @@ class SyntheticSession:
 
 
 @contextmanager
-def published(root, mode, direct):
+def published(root, mode, direct, *, prior_physical=False):
     profile = DeviceProfile(SLOT, HOST, "synthetic")
     diag = LocalDiagnostics(root/"data", profiles=lambda: (profile,), core_only=True)
     capture_clock = [time.time]
@@ -100,6 +100,11 @@ def published(root, mode, direct):
 
         deliver(*collect({INVENTORY}))
         assert SLOT in diag._desktop_inventory
+        if prior_physical:
+            assert mode=="active_older_wall_skew"
+            deliver(*collect({ACTIVE,RADIO,ASSOCIATION}))
+            [prior_ap]=summarize_aps(diag.view(),source="desktop")["rows"]
+            assert prior_ap["operator_reading"]["total_clients"]==8
         # This is a real receipt from an earlier parser/capture operation,
         # never a constructed DesktopAttempt or an application-state bypass.
         foreign = None
@@ -131,9 +136,12 @@ def published(root, mode, direct):
         view=diag.view()
         rows=summarize_aps(view,source="desktop")["rows"]
         if mode=="active_older_wall_skew" and not rows:
+            assert not prior_physical
             yield view,None,session.calls,peer.calls
         else:
             [ap]=rows
+            if prior_physical:
+                assert ap["id"]==prior_ap["id"]
             yield view,ap["id"],session.calls,peer.calls
     finally:
         captures.close()
@@ -207,12 +215,36 @@ def service_reader(origin, cert):
     return lambda path: json_response(opener,Request(origin+path,headers={"X-AWQM-View":match[1]}))
 
 
-def matrix(root, browser=None):
-    for mode in ("missing","owner","round","stale","expired_budget","same_run_wall_skew","active_older_wall_skew","current"):
+def check_unidentified(get):
+    report=get("/api/observations/aps")
+    assert report["status"]==200 and report["data"]["rows"]==[]
+    raw=report["data"]["unidentified"]["raw_radio_reference"]
+    assert raw["count"]==2 and len(raw["rows"])==2
+    for row in raw["rows"]:
+        assert row["identification_reason"]=="active_ap_stale"
+        assert row["reference_only"] and not row["physical_identified"]
+        # A direct Radio count can remain reference-only; it must not
+        # create a physical AP total or an actionable selection.
+        assert "operator_reading" not in row
+
+
+def check_unidentified_ui(page):
+    page.locator("#nav [data-view=observations]").click()
+    expect(page.get_by_text("현재 조건에 해당하는 AP가 없습니다.", exact=True)).to_be_visible()
+    expect(page.get_by_text("미식별 출처 관측 별도 분리", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name=NAME, exact=True)).to_have_count(0)
+
+
+def matrix(root, browser=None, *, selected=None):
+    modes=[(mode,False) for mode in ("missing","owner","round","stale","expired_budget",
+                                    "same_run_wall_skew","active_older_wall_skew","current")]
+    modes.append(("active_older_wall_skew",True))
+    for mode,prior_physical in modes:
+        if selected and mode!=selected:continue
         comparison=None
         for direct in (False, True):
-            case=root/f"{mode}-{direct}"
-            with published(case/"writer",mode,direct) as (view, ap, calls, peer_calls):
+            case=root/f"{mode}-{direct}-{prior_physical}"
+            with published(case/"writer",mode,direct,prior_physical=prior_physical) as (view, ap, calls, peer_calls):
                 snapshot=tuple(calls),tuple(peer_calls)
                 if comparison is None:
                     comparison=snapshot
@@ -220,7 +252,23 @@ def matrix(root, browser=None):
                     assert snapshot==comparison, "count provenance changed the synthetic command transcript"
                 if ap is None:
                     assert mode=="active_older_wall_skew"
-                    print(f"C05 {mode}, direct={direct}: no committed physical AP projection; no inferred count")
+                    with server(case/"desktop") as (url,key,devices), patch.object(
+                            devices.operations.diagnostics,"view",return_value=view):
+                        check_unidentified(desktop_reader(url,key))
+                        if browser:
+                            page=browser.new_page()
+                            page.goto(url+"#settings="+key)
+                            check_unidentified_ui(page)
+                            page.close()
+                        assert not devices.monitor.requests
+                    with service_fixture(case/"service",view,service_targets=[SimpleNamespace(id=SLOT,ip=HOST)]) as (url,cert):
+                        check_unidentified(service_reader(url,cert))
+                        if browser:
+                            page=browser.new_page(ignore_https_errors=True)
+                            login(page,url,"operator")
+                            check_unidentified_ui(page)
+                            page.close()
+                    print(f"C05 {mode}, direct={direct}: stale Active reason in separate raw references; no physical AP or inferred count")
                     continue
                 expected=8 if direct or mode=="current" else None
                 with server(case/"desktop") as (url,key,devices), patch.object(
@@ -240,7 +288,7 @@ def matrix(root, browser=None):
                         check_ui(page,expected,mode)
                         page.close()
                 assert (tuple(calls),tuple(peer_calls))==snapshot, "read paths issued CLI"
-            print(f"C05 {mode}, {'direct' if direct else 'fallback'}: Desktop and HTTPS expected={expected}")
+            print(f"C05 {mode}, {'direct' if direct else 'fallback'}: Desktop and HTTPS expected={expected}, prior_physical={prior_physical}")
 
 
 def main():
