@@ -63,10 +63,15 @@ def verify():
                         errors.append("unexpected console error")
                 page.on("console", console)
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
-                           "js_errors": 0, "asset_failures": 0, "device_failures": 0}
+                           "js_errors": 0, "asset_failures": 0, "device_failures": 0,
+                           "script_http": [], "script_failed": [], "api_requests": [],
+                           "analysis_http": []}
                 def observe_response(response):
                     path = urlsplit(response.url).path
-                    key = {"/api/desktop/devices":"device_http", "/api/overview":"overview_http"}.get(path)
+                    key = {"/api/desktop/devices":"device_http", "/api/overview":"overview_http",
+                           "/api/desktop/analysis":"analysis_http"}.get(path)
+                    if path.endswith(".js") and len(startup["script_http"])<30:
+                        startup["script_http"].append((path,response.status))
                     if key and len(startup[key]) < 16:
                         startup[key].append(response.status)
                     if path.startswith("/static/") and response.status >= 400:
@@ -75,10 +80,17 @@ def verify():
                     path = urlsplit(request.url).path
                     if path == "/api/desktop/devices":
                         startup["device_failures"] += 1
-                    elif path.startswith("/static/"):
+                    elif path.startswith("/static/") or path.endswith(".js"):
                         startup["asset_failures"] += 1
+                        if len(startup["script_failed"])<30:
+                            startup["script_failed"].append(path)
+                def observe_request(request):
+                    path=urlsplit(request.url).path
+                    if path.startswith("/api/") and len(startup["api_requests"])<30:
+                        startup["api_requests"].append((request.method,path))
                 def observe_error(_):
                     startup["js_errors"] += 1
+                page.on("request", observe_request)
                 page.on("response", observe_response)
                 page.on("requestfailed", observe_failed)
                 page.on("pageerror", observe_error)
@@ -91,9 +103,19 @@ def verify():
                     print("Startup fixture evidence:", json.dumps({
                         **startup, "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
+                        "browser": page.evaluate("""()=>({ready:document.readyState,
+                          unified:!!window.AwqmUnified, refresh:typeof window.awqmRefreshDevices,
+                          diagnosticDom:!!window.AwqmDiagnosticDom,
+                          overview:!!document.querySelector('[data-view="overview"]'),
+                          scripts:[...document.scripts].map(s=>({path:new URL(s.src,location.href).pathname,
+                              type:s.type||"classic",defer:s.defer})),
+                          resources:performance.getEntriesByType("resource").filter(r=>r.initiatorType==="script")
+                            .slice(0,30).map(r=>({path:new URL(r.name).pathname,
+                                duration:Math.round(r.duration),transfer:r.transferSize}))})"""),
                     }), flush=True)
                     raise
                 finally:
+                    page.remove_listener("request", observe_request)
                     page.remove_listener("response", observe_response)
                     page.remove_listener("requestfailed", observe_failed)
                     page.remove_listener("pageerror", observe_error)
