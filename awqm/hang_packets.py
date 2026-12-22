@@ -38,7 +38,7 @@ class PacketStalls:
         self.controls = {}
         self.cohorts = {}
 
-    def observe_cohort(self,cohort,expected,minimum,*,radio_error,data_failure):
+    def observe_cohort(self,cohort,expected,minimum,*,radio_error,data_failure,reset_history=False):
         """Commit one bounded exact BSS receipt atomically, or no sample changes.
 
         A complete cohort must cover every independently bound BSSID once,
@@ -82,6 +82,13 @@ class PacketStalls:
         shadow=PacketStalls()
         shadow.samples=self.samples.copy();shadow.controls=self.controls.copy()
         shadow.open=self.open.copy();shadow.cohorts=self.cohorts.copy()
+        if reset_history is True:
+            for key in [key for key in shadow.samples if key[:2]==(cohort.owner,cohort.ap)]:
+                shadow.samples.pop(key,None);shadow.controls.pop(key,None)
+            for key in [key for key in shadow.open if key[:2]==(cohort.owner,cohort.ap)]:
+                shadow.open[key]=deepcopy(shadow.open[key])
+                shadow.open[key]["invalidated"]=True
+                shadow.open[key]["normal"]=[]
         events=[]
         for row in cohort.samples:
             key=(row.owner,row.ap,row.radio,row.bssid)
@@ -211,7 +218,7 @@ class PacketStalls:
         if len(stopped) < minimum:
             if not active:
                 return None
-            if active["context"] != context or not active["clients"] <= moved:
+            if active.get("invalidated") or active.get("recovery_blocked") or active["context"] != context or not active["clients"] <= moved:
                 active["normal"] = []
                 return None
             normal = active["normal"]
@@ -229,13 +236,19 @@ class PacketStalls:
             # The incident state is AP-wide. A different affected Radio/BSSID
             # can still be stopped, so suppress partial AP-recovery status.
             return None if another_scope_open else record
-        if active and active["context"] != context:
+        if active and active.get("invalidated"):
+            # Only fresh fully qualified stops may establish a new pattern.
+            # The old unresolved incident is not thereby recovered; an
+            # operator must resolve it before automatic recovery is possible.
+            self.open[key]={"context":context,"clients":stopped,"normal":[],"recovery_blocked":True}
+        elif active and active["context"] != context:
             # A reconnect/counter reset is not evidence the original cohort
             # recovered. Do not replace the unresolved recovery baseline.
             active["normal"] = []
         else:
             cohort = stopped | active["clients"] if active else stopped
-            self.open[key] = {"context":context, "clients":cohort, "normal":[]}
+            self.open[key] = {"context":context, "clients":cohort, "normal":[],
+                              **({"recovery_blocked":True} if active and active.get("recovery_blocked") else {})}
         stronger = independent_radio_error or confirmed_data_failure
         return dict(ap_key=table.ap, owner_wlc_ip=table.owner, session_gen=table.session,
                     radio_id=table.radio, source_cmd="verified-client-table", run_id=table.run,

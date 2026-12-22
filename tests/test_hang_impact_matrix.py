@@ -221,6 +221,10 @@ class ImpactMatrixTest(unittest.TestCase):
             runtime.failures.ingest(grant,p,("owner","key"),grant.build,baseline,current,{"ap"})
             rows=(FailureRow("ap","r5","b1","a","Office","AAA",stable_id="e1"),
                   FailureRow("other-ap","radio","other-bss","b","Office","AAA",stable_id="e2"))
+            guest_rows=tuple(replace(r,ssid="Guest",stable_id=r.stable_id+"-guest") for r in rows)
+            guest=replace(baseline,run="guest-1",utc=now[0]-1,rows=guest_rows,row_count=2)
+            self.assertEqual(runtime.failures.ingest(grant,p,("owner","key"),grant.build,guest,current,{"ap"})[0]["diag_class"],"COMMON_SERVICE")
+            self.assertEqual(runtime.current_packet_impact(worker,"ap")["impact"]["pattern"],"ssid_multiple_bands")
             shared=replace(baseline,run="fail-1",utc=now[0],rows=rows,row_count=2)
             common=runtime.failures.ingest(grant,p,("owner","key"),grant.build,shared,current,{"ap"})
             self.assertEqual(common[0]["diag_class"],"COMMON_SERVICE")
@@ -232,8 +236,14 @@ class ImpactMatrixTest(unittest.TestCase):
             moved=tuple((*r[:4],45) if i==0 else r for i,r in enumerate(bindings))
             with patch.object(runtime.adapter,"packet_impact_bindings",return_value=moved):
                 self.assertIsNone(runtime.current_packet_impact(worker,"ap"))
+                envelope[0]=receipt(5)
+                worker.schedule.protection.cpu(10,now[0])
+                self.assertIsNotNone(runtime.idle_turn(worker))
+                self.assertIsNone(runtime.current_packet_impact(worker,"ap")["impact"]["affected_clients"])
+                self.assertTrue(any(state.get("invalidated") for state in runtime.packets.open.values()))
+            now[0]+=61
             before=dict(runtime.packets.samples)
-            envelope[0]=receipt(5,broken=True)
+            envelope[0]=receipt(6,broken=True)
             worker.schedule.protection.cpu(10,now[0])
             self.assertIsNone(runtime.idle_turn(worker))
             self.assertEqual(runtime.packets.samples,before)

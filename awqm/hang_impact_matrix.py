@@ -121,7 +121,7 @@ def summarize_received_impact(rows, *, receipt, now, max_age, shared_service=Fal
                             shared_service=shared_service is True and comparable)
 
 
-def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, now, minimum, shared_service=False):
+def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, now, minimum, shared_service=False, shared_ssids=frozenset()):
     """Project one exact, already approved packet cohort onto an attested BSS roster.
 
     Call only under the optional runtime's result lock after current approval
@@ -162,7 +162,7 @@ def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, 
             current=tracker.open.get(key)
             stopped={client for client,(intervals,first) in qualified.items()
                      if intervals>=3 and table.mono-first>=180}
-            if (current is not None and current["context"]==(session,bssid,table.counter_epoch)
+            if (current is not None and not current.get("invalidated") and current["context"]==(session,bssid,table.counter_epoch)
                     and len(stopped)>=minimum and stopped<=current["clients"]):
                 states.append("suspected")
                 affected.update(client for client,_ in stopped)
@@ -172,6 +172,10 @@ def packet_impact_projection(tracker, bindings, *, owner, ap, session, run, at, 
                 states.append("unmeasured")
         state=("unmeasured" if "unmeasured" in states else "suspected" if "suspected" in states else "normal")
         rows.append(ImpactCell(radio,band,ssid,state,frozenset(affected) if state=="suspected" else None,"packet"))
-    summary=summarize_impact(rows,context="packet",shared_service=shared_service is True and any(r.state=="suspected" for r in rows))
+    bad={r.ssid for r in rows if r.state=="suspected"}
+    shared=bad & shared_ssids
+    summary=summarize_impact(rows,context="packet",shared_service=bool(bad) and (shared_service is True or shared==bad))
+    if shared and shared!=bad:
+        summary.update(pattern="insufficient",affected_clients=None)
     return {"impact":summary,"cells":[{"radio":r.radio,"band":r.band,"ssid":r.ssid,"state":r.state}
                                       for r in rows]}
