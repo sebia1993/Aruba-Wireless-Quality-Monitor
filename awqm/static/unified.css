@@ -343,13 +343,26 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
 .cmd-status-bar[data-tone="issue"] .cmd-status-label { color:#b91c1c; }
 .cmd-status-bar[data-tone="idle"] .cmd-status-fill { background:#94a3b8; }
 .cmd-status-bar[data-tone="idle"] .cmd-status-label { color:var(--muted); }
-.cmd-diag-modal { width:min(64rem,94vw); max-height:86vh; padding:1rem 1.2rem; border-radius:.75rem; border:1px solid var(--line); background:var(--panel); color:var(--fg); }
+.cmd-diag-modal { box-sizing:border-box; width:min(88rem,calc(100vw - 1.5rem)); max-width:calc(100vw - 1.5rem); max-height:86dvh; overflow:auto; padding:0; border-radius:.75rem; border:1px solid var(--line); background:var(--panel); color:var(--fg); }
 .cmd-diag-modal::backdrop { background:rgb(0 0 0 / 50%); }
-.cmd-diag-head { display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin-bottom:.5rem; }
-.cmd-diag-head h3 { margin:0; }
-.cmd-diag-body { overflow:auto; max-height:66vh; }
-.cmd-diag-body table { width:100%; border-collapse:collapse; font-size:.86rem; }
-.cmd-diag-body th,.cmd-diag-body td { padding:.45rem .55rem; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+.cmd-diag-head { position:sticky; top:0; z-index:1; display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.75rem 1rem; background:var(--panel); border-bottom:1px solid var(--line); }
+.cmd-diag-head h3 { margin:0; min-width:0; overflow-wrap:anywhere; }
+.cmd-diag-head button { flex:none; }
+.cmd-diag-modal > .obs-note { margin:.65rem 1rem; }
+.cmd-diag-body { min-width:0; padding:0 1rem 1rem; overflow-wrap:anywhere; }
+.cmd-diag-body table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:.9rem; }
+.cmd-diag-body th,.cmd-diag-body td { padding:.45rem .5rem; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; white-space:normal; overflow-wrap:anywhere; }
+.cmd-diag-body th:last-child { width:7.5rem; }
+.cmd-diag-body .cmd-diag-pill,.cmd-diag-raw { white-space:normal; }
+.cmd-diag-raw { max-width:100%; }
+.cmd-diag-cell-caption { display:none; }
+@media(max-width:920px) {
+  .cmd-diag-body table,.cmd-diag-body tbody { display:block; position:relative; }
+  .cmd-diag-body thead { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); white-space:nowrap; }
+  .cmd-diag-body tbody tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border:1px solid var(--line); border-radius:.5rem; margin:.55rem 0; }
+  .cmd-diag-body td { display:block; min-width:0; }
+  .cmd-diag-cell-caption { display:block; font-weight:600; margin-bottom:.2rem; color:var(--muted); }
+}
 .cmd-diag-pill { display:inline-block; padding:.1rem .45rem; border-radius:999px; font-size:.76rem; font-weight:700; white-space:nowrap; }
 .cmd-diag-pill[data-bucket="ok"] { background:#dcfce7; color:#166534; }
 .cmd-diag-pill[data-bucket="input_missing"] { background:#fef3c7; color:#92400e; }

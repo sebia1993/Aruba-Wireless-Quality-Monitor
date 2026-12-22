@@ -1689,7 +1689,10 @@ window.AwqmUnified = (() => {
       const isMm = row.device_role === "mm";
       const items = row.sources || [];
       const head = node("div", null, "cmd-diag-head");
-      head.append(node("h3", host + (isMm ? " (MM)" : "") + " · 명령 수집 진단"));
+      const title = node("h3", host + (isMm ? " (MM)" : "") + " · 명령 수집 진단");
+      title.id = "awqm-cmd-diag-title";
+      dlg.setAttribute("aria-labelledby", title.id);
+      head.append(title);
       const closeBtn = button("닫기", () => dlg.close());
       head.append(closeBtn);
       const sub = node("p", "표시된 수집 시점의 명령별 결과입니다. 원문은 해당 회차의 자료가 남아 있을 때만 열 수 있습니다.", "obs-note");
@@ -1698,10 +1701,21 @@ window.AwqmUnified = (() => {
         body.append(node("p", "아직 수집된 명령 이력이 없습니다. 점검을 시작하면 명령별 상태가 표시됩니다.", "obs-note"));
       } else {
         const tbl = document.createElement("table");
+        // Explicit table roles also preserve navigation when narrow rows use CSS Grid.
+        tbl.setAttribute("role", "table");
         const thead = document.createElement("thead"), hr = document.createElement("tr");
-        for (const h of ["항목", "명령", "분류", "상세 사유", "최근 시도", "마지막 성공", "다음 예정", "원문"]) hr.append(node("th", h));
+        thead.setAttribute("role", "rowgroup");
+        hr.setAttribute("role", "row");
+        const fields = ["항목", "명령", "분류", "상세 사유", "최근 시도", "마지막 성공", "다음 예정", "원문"];
+        for (const label of fields) {
+          const th = node("th", label);
+          th.scope = "col";
+          th.setAttribute("role", "columnheader");
+          hr.append(th);
+        }
         thead.append(hr);
         const tbody = document.createElement("tbody");
+        tbody.setAttribute("role", "rowgroup");
         for (const src of items) {
           const cls = classifyCommandItem(src);
           const tr = document.createElement("tr");
@@ -1736,6 +1750,13 @@ window.AwqmUnified = (() => {
             node("td", Number.isFinite(src.next_due_at) ? time(src.next_due_at) : "—"),
             tdRaw
           );
+          tr.setAttribute("role", "row");
+          Array.from(tr.cells).forEach((cell, index) => {
+            cell.setAttribute("role", "cell");
+            const label = node("span", fields[index], "cmd-diag-cell-caption");
+            label.setAttribute("aria-hidden", "true");
+            cell.prepend(label);
+          });
           tbody.append(tr);
         }
         tbl.append(thead, tbody);
