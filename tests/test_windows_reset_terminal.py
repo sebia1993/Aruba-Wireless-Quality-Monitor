@@ -217,3 +217,26 @@ class TerminalCleanupAdmission(TerminalEvidence):
         with self.assertRaises(RecoveryRequired):next_terminal_cleanup(inventory,live,folders)
         folders[first.folder]=(dict(inventory.directories)[first.folder],folders[first.folder][1])
         with self.assertRaises(RecoveryRequired):next_terminal_cleanup(inventory,{"data/association.db":None,"data/core.db":None},folders)
+
+    def test_empty_directory_cleanup_allows_only_exact_contiguous_prefix(self):
+        from awqm.windows_reset_terminal import next_terminal_directory_cleanup
+        inventory=self.cleanup()
+        live=dict(inventory.live)
+        first,second,third=inventory.directories
+        folders={folder:(identity,{}) for folder,identity in inventory.directories}
+        self.assertEqual(next_terminal_directory_cleanup(inventory,live,folders),first)
+        folders[second[0]]=None
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_directory_cleanup(inventory,live,folders)
+        folders[second[0]]=(second[1],{"unexpected":None})
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_directory_cleanup(inventory,live,folders)
+        folders[second[0]]=((7,999),{})
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_directory_cleanup(inventory,live,folders)
+        folders[second[0]]=(second[1],{})
+        for removed,following in ((first,second),(second,third),(third,None)):
+            folders[removed[0]]=None
+            self.assertEqual(next_terminal_directory_cleanup(inventory,live,folders),following)
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_directory_cleanup(inventory,{},folders)

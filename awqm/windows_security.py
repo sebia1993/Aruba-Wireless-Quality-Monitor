@@ -202,6 +202,8 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None, read_co
     share = const.FILE_SHARE_READ
     if move == "source" and not directory:
         access |= const.GENERIC_READ | DELETE
+    elif move == "dispose-directory" and directory and acl_owner is not None:
+        access |= DELETE
     elif move == "destination" and directory:
         access |= FILE_TRAVERSE
         # The NTFS target insertion opens the held directory for a write.
@@ -1169,17 +1171,20 @@ def _delete_held_terminal_receipt(obj):
         raise RecoveryRequired()
 
 
-def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=None, authorized=None):
+def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=None,
+                                     authorized=None, directories=False):
     """Prove the exact prefix, optionally disposing one matching held receipt."""
 
     from contextlib import ExitStack
     import pywintypes
     from winerror import ERROR_FILE_NOT_FOUND
     from .data_reset_fence import RecoveryRequired
-    from .windows_reset_terminal import next_terminal_cleanup
+    from .windows_reset_terminal import next_terminal_cleanup, next_terminal_directory_cleanup
     from .data_reset import _MIXED_DATABASES
 
-    if delete is not None and (delete not in inventory.targets or not callable(authorized)):
+    if type(directories) is not bool or (delete is not None and (
+            delete not in (inventory.directories if directories else inventory.targets)
+            or not callable(authorized))):
         raise RecoveryRequired()
     deleting = None
 
@@ -1224,28 +1229,48 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
         folders = {}
         for folder, identity in inventory.directories:
             path = root / folder
-            held = stack.enter_context(_hold_reset_handle(path,directory=True,volume=volume,acl_owner=owner))
+            deleting_directory = directories and delete == (folder,identity)
+            try:
+                held = stack.enter_context(_hold_reset_handle(path,directory=True,volume=volume,
+                            acl_owner=owner,move="dispose-directory" if deleting_directory else None))
+            except pywintypes.error as exc:
+                if not directories or exc.winerror != ERROR_FILE_NOT_FOUND:
+                    raise
+                folders[folder] = None
+                continue
             if held.identity != identity:
                 raise RecoveryRequired()
             names = _reset_stage_names(path,len(expected[folder])+1)
-            if not set(names) <= expected[folder].keys():
+            if deleting_directory:
+                deleting = held
+            if (directories and names) or not set(names) <= expected[folder].keys():
                 raise RecoveryRequired()
             observed = {name:receipt(path / name, volume, deleting_target=(
-                delete is not None and (folder,name)==(delete.folder,delete.leaf))) for name in names}
+                not directories and delete is not None
+                and (folder,name)==(delete.folder,delete.leaf))) for name in names}
             if _reset_stage_names(path,len(expected[folder])+1) != names:
                 raise RecoveryRequired()
             folders[folder] = (identity,observed)
-        current = next_terminal_cleanup(inventory,live,folders)
+        planner = next_terminal_directory_cleanup if directories else next_terminal_cleanup
+        current = planner(inventory,live,folders)
         if delete is not None:
             if current != delete or deleting is None or authorized() is not True:
                 raise RecoveryRequired()
             # The verified target never shared write/delete access. Check
             # metadata/ACL again without rereading from the now-EOF handle.
-            if _reset_handle_metadata(deleting.handle,directory=False,volume=volume) != deleting:
+            if _reset_handle_metadata(deleting.handle,directory=directories,volume=volume) != deleting:
                 raise RecoveryRequired()
-            check_reset_stage_handle_acl(deleting.handle,owner,require_protected=False)
-            for folder,(_,observed) in folders.items():
-                if set(_reset_stage_names(root/folder,len(expected[folder])+1)) != observed.keys():
+            check_reset_stage_handle_acl(deleting.handle,owner,require_protected=directories)
+            for folder,row in folders.items():
+                if row is None:
+                    try:
+                        with _hold_reset_handle(root/folder,directory=True,volume=volume,acl_owner=owner):
+                            raise RecoveryRequired()
+                    except pywintypes.error as exc:
+                        if exc.winerror != ERROR_FILE_NOT_FOUND:
+                            raise
+                    continue
+                if set(_reset_stage_names(root/folder,len(expected[folder])+1)) != row[1].keys():
                     raise RecoveryRequired()
             _delete_held_terminal_receipt(deleting)
         return current

@@ -326,3 +326,25 @@ class NativeMixedMove(unittest.TestCase):
                 self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
             self.assertIsNone(gate.advance_windows_desktop_terminal_cleanup(
                 plan,intent,disposition="rollback",authorized=consent))
+            extra=hold/"unknown"
+            extra.write_bytes(b"must not delete")
+            with self.assertRaises(RecoveryRequired):
+                gate.advance_windows_desktop_terminal_directory_cleanup(
+                    plan,intent,disposition="rollback",authorized=consent)
+            self.assertTrue(stage.exists())
+            self.assertTrue(hold.exists())
+            extra.unlink()
+            for removed,survivor in ((stage,hold),(hold,None)):
+                folder,_=gate.advance_windows_desktop_terminal_directory_cleanup(
+                    plan,intent,disposition="rollback",authorized=consent)
+                self.assertEqual(folder,removed.name)
+                self.assertFalse(removed.exists())
+                if survivor is not None:
+                    self.assertTrue(survivor.exists())
+                self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+                for relative,data in originals.items():
+                    self.assertEqual((root/relative).read_bytes(),data)
+            self.assertIsNone(gate.advance_windows_desktop_terminal_directory_cleanup(
+                plan,intent,disposition="rollback",authorized=consent))
+            with win.hold_windows_reset_transfer_manifest(root,ident,root_id,owner) as raw:
+                self.assertEqual(raw,payload)

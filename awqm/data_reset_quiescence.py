@@ -624,7 +624,13 @@ def advance_windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,auth
                                              authorized=authorized,advance=True)
 
 
-def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,advance):
+def advance_windows_desktop_terminal_directory_cleanup(confirmed,intent,*,disposition,authorized):
+    """Remove at most one empty sealed directory, retaining all control receipts."""
+    return _windows_desktop_terminal_cleanup(confirmed,intent,disposition=disposition,
+                                             authorized=authorized,advance=True,directories=True)
+
+
+def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,advance,directories=False):
     from contextlib import ExitStack
     from .windows_reset_terminal import terminal_cleanup_inventory
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
@@ -643,9 +649,10 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
             mraw=held(hold_windows_reset_transfer_manifest) if confirmed.mixed_databases else None
             inventory=terminal_cleanup_inventory(confirmed,intent,owner,history_raw=hraw,
                 custody_raw=craw,mixed_raw=mraw,terminal_raw=terminal,disposition=disposition)
+            options={"directories":True} if directories else {}
             def observe():
                 _check_terminal_retained_paths(confirmed)
-                target=observe_windows_terminal_cleanup(confirmed,intent,owner,inventory)
+                target=observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,**options)
                 if revalidate() is not True:
                     raise RecoveryRequired()
                 return target
@@ -653,13 +660,14 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
             if observe()!=target:
                 raise RecoveryRequired()
             if advance and target is not None:
-                index=inventory.targets.index(target)+1
-                following=inventory.targets[index] if index<len(inventory.targets) else None
+                sequence=inventory.directories if directories else inventory.targets
+                index=sequence.index(target)+1
+                following=sequence[index] if index<len(sequence) else None
                 def admit_delete():
                     _check_terminal_retained_paths(confirmed)
                     return revalidate() is True
                 if observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,
-                          delete=target,authorized=admit_delete)!=target or observe()!=following:
+                          delete=target,authorized=admit_delete,**options)!=target or observe()!=following:
                     raise RecoveryRequired()
             return target
     except (OSError,ValueError) as exc:

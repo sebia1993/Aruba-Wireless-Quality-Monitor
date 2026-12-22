@@ -183,3 +183,23 @@ def next_terminal_cleanup(inventory,live,folders):
         elif not present and first is not None:
             raise RecoveryRequired()
     return first
+
+
+def next_terminal_directory_cleanup(inventory,live,folders):
+    """Admit only the next empty sealed directory after a contiguous absent prefix."""
+    if (type(inventory) is not TerminalCleanupInventory or type(live) is not dict
+            or live!=dict(inventory.live) or type(folders) is not dict
+            or folders.keys()!=dict(inventory.directories).keys()):
+        raise RecoveryRequired()
+    first=None
+    for folder,identity in inventory.directories:
+        observed=folders[folder]
+        if observed is None:
+            if first is not None:
+                raise RecoveryRequired()
+        else:
+            if observed!=(identity,{}) or type(observed) is not tuple:
+                raise RecoveryRequired()
+            if first is None:
+                first=(folder,identity)
+    return first
