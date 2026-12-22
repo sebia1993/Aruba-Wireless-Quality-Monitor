@@ -1,0 +1,343 @@
+"""Native Desktop reset snapshot substrate; no execution route or restore claim.
+
+Only an exact, separately approved, private external destination is admitted.
+The initial payload policy covers closed RF aggregates only. A review with any
+other deletion target is refused rather than reported as fully backed up.
+"""
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+import sqlite3
+from contextlib import closing
+from time import monotonic
+from pathlib import Path, PureWindowsPath
+import re
+
+from .data_reset import Mode, ResetPlan
+from .data_reset_fence import RecoveryRequired
+from .data_reset_quiescence import windows_reset_guard
+from .uninstall_scope import _RADIO, _known_root_file
+from .storage import AGG_COLUMNS
+from .windows_full_reset import _full_reset_sources
+from .windows_history_purge import history_purge_paths
+from .windows_reset_prepare import CHUNK, COPY_LIMIT, _private_security
+from .windows_security import (
+    _hold_approved_reset_root, _hold_reset_handle, _read_reset_content_receipt,
+    _reset_handle_metadata, check_reset_stage_handle_acl, current_sid,
+)
+
+_MAX_FILES = 256
+_MANIFEST = "snapshot.json"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WindowsResetBackupReview:
+    plan_signature: str
+    owner: str
+    root: tuple
+    destination: Path
+    destination_identity: tuple
+    snapshot_id: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WindowsResetBackupReceipt:
+    review: WindowsResetBackupReview
+    directory: tuple
+    manifest: tuple
+    rows: tuple = field(repr=False)
+
+
+def _approved_sources(plan):
+    if type(plan) is not ResetPlan or plan.scope != "desktop":
+        raise RecoveryRequired()
+    if plan.mode is Mode.FULL:
+        paths = tuple(name for name, _ in _full_reset_sources(plan, backup=False))
+    elif plan.mode is Mode.HISTORY:
+        paths = history_purge_paths(plan)
+    else:
+        raise RecoveryRequired()
+    try:
+        identities = dict(plan.identities)
+        if (plan.mixed_databases or not 1 <= len(paths) <= _MAX_FILES
+                or len(identities) != len(plan.identities)
+                or any(not _RADIO.fullmatch(name) or _RADIO.fullmatch(name)[1] is None
+                       or not _known_root_file(name) for name in paths)):
+            raise RecoveryRequired()
+        selected = tuple((name, identities[name][2]) for name in paths)
+        if (any(type(size) is not int or not 0 <= size <= COPY_LIMIT for _, size in selected)
+                or sum(size for _, size in selected) > COPY_LIMIT):
+            raise RecoveryRequired()
+        return selected
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise RecoveryRequired() from None
+
+
+def _stream_exact(size, read, write, authorized):
+    if type(size) is not int or not 0 <= size <= COPY_LIMIT or authorized() is not True:
+        raise RecoveryRequired()
+    remaining = size
+    digest = sha256()
+    while remaining:
+        if authorized() is not True:
+            raise RecoveryRequired()
+        count = min(CHUNK, remaining)
+        status, block = read(count)
+        if status != 0 or type(block) is not bytes or len(block) != count:
+            raise RecoveryRequired()
+        status, written = write(block)
+        if status != 0 or type(written) is not int or written != count:
+            raise RecoveryRequired()
+        remaining -= count
+        digest.update(block)
+    return digest.hexdigest()
+
+
+@contextmanager
+def _native_errors():
+    try:
+        yield
+    except RecoveryRequired:
+        raise
+    except Exception as exc:
+        if not isinstance(exc, (ValueError, OSError)) and type(getattr(exc, "winerror", None)) is not int:
+            raise
+        raise RecoveryRequired() from None
+
+
+@contextmanager
+def _holding_destination(plan, destination, owner):
+    import os
+
+    path = PureWindowsPath(destination)
+    # Exclude all Desktop/service app trees, not merely the selected scope.
+    desktop = PureWindowsPath(plan.root).parent
+    programdata = os.getenv("ProgramData")
+    if not programdata:
+        raise RecoveryRequired()
+    service = PureWindowsPath(programdata) / "AWQM"
+    if (path.is_relative_to(desktop) or desktop.is_relative_to(path)
+            or path.is_relative_to(service) or service.is_relative_to(path)):
+        raise RecoveryRequired()
+    with _hold_approved_reset_root(path, inserting_child=True) as (folder, held):
+        check_reset_stage_handle_acl(held.handle, owner, require_protected=True)
+        yield folder, held
+
+
+def review_windows_desktop_reset_backup(plan, destination, *, authorized):
+    """Read-only exact destination review; name chosen internally, not by web input."""
+    import secrets
+
+    _approved_sources(plan)
+    if type(destination) is not type(Path()) or not callable(authorized):
+        raise RecoveryRequired()
+    with _native_errors(), windows_reset_guard(plan, authorized=authorized) as revalidate:
+        owner = current_sid()
+        with _hold_approved_reset_root(plan.root) as (_, root), _holding_destination(
+                plan, destination, owner) as (_, target):
+            if root.identity == target.identity:
+                raise RecoveryRequired()
+            revalidate()
+            return WindowsResetBackupReview(plan.signature, owner, root.identity, destination,
+                                            target.identity, secrets.token_hex(16))
+
+
+def _admit(plan, review, authorized):
+    selected = _approved_sources(plan)
+    if (type(review) is not WindowsResetBackupReview or review.plan_signature != plan.signature
+            or type(review.snapshot_id) is not str or not re.fullmatch(r"[a-f0-9]{32}", review.snapshot_id)
+            or type(review.destination) is not type(Path()) or not callable(authorized)
+            or authorized() is not True):
+        raise RecoveryRequired()
+    return selected
+
+
+def _refuse_sidecars(path, volume):
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            with _hold_reset_handle(path.with_name(path.name + suffix),
+                                    directory=False, volume=volume, acl_owner=None):
+                raise RecoveryRequired()
+        except Exception as exc:
+            if getattr(exc, "winerror", None) != 2:
+                raise
+
+
+@contextmanager
+def _held_sources(plan, root, root_object, owner, selected, authorized):
+    identities = dict(plan.identities)
+    volume = root_object.identity[0]
+    with ExitStack() as stack:
+        data = stack.enter_context(_hold_reset_handle(root / "data", directory=True,
+                                                      volume=volume, acl_owner=None))
+        seen = {root_object.identity, data.identity}
+        if len(seen) != 2:
+            raise RecoveryRequired()
+        sources = []
+        for name, size in selected:
+            path = root / "data" / name.split("/")[-1]
+            _refuse_sidecars(path, volume)
+            obj = stack.enter_context(_hold_reset_handle(path, directory=False,
+                              volume=volume, acl_owner=owner, read_content=True))
+            stat = Path(path).stat(follow_symlinks=False)
+            if (authorized() is not True or obj.identity in seen or obj.size != size
+                    or (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_mode)
+                    != identities[name]):
+                raise RecoveryRequired()
+            seen.add(obj.identity)
+            sources.append((name, path, obj))
+        yield sources
+        for _, path, obj in sources:
+            _refuse_sidecars(path, volume)
+            if _reset_handle_metadata(obj.handle, directory=False, volume=volume) != obj:
+                raise RecoveryRequired()
+
+
+def _copy_new(path, *, owner, dest_volume, size, read, authorized):
+    import win32file as files
+    import win32con as const
+
+    if authorized() is not True:
+        raise RecoveryRequired()
+    access = const.GENERIC_READ | const.GENERIC_WRITE | const.READ_CONTROL
+    handle = files.CreateFile(str(path), access, 0, _private_security(owner), const.CREATE_NEW,
+        files.FILE_FLAG_OPEN_REPARSE_POINT | const.FILE_FLAG_WRITE_THROUGH, None)
+    try:
+        check_reset_stage_handle_acl(handle, owner, require_protected=True)
+        before = _reset_handle_metadata(handle, directory=False, volume=dest_volume)
+        if before.size != 0:
+            raise RecoveryRequired()
+        digest = _stream_exact(size, read, lambda block: files.WriteFile(handle, block), authorized)
+        files.FlushFileBuffers(handle)
+        after = _reset_handle_metadata(handle, directory=False, volume=dest_volume)
+        if after.identity != before.identity or after.size != size:
+            raise RecoveryRequired()
+        files.SetFilePointer(handle, 0, const.FILE_BEGIN)
+        if _read_reset_content_receipt(after, volume=dest_volume)[3] != digest:
+            raise RecoveryRequired()
+        return after.identity, digest
+    finally:
+        handle.Close()
+
+
+def _check_closed_aggregate(path):
+    """Require a standalone readable aggregate SQLite, not only matching bytes."""
+    deadline = monotonic() + 5
+    try:
+        with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro&immutable=1",
+                                     uri=True, timeout=0)) as db:
+            db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
+            db.execute("PRAGMA trusted_schema=OFF")
+            schema = db.execute(
+                "SELECT type, name, tbl_name FROM sqlite_schema ORDER BY type,name").fetchall()
+            if schema != [("index", "sqlite_autoindex_radio_aggregate_1", "radio_aggregate"),
+                          ("table", "radio_aggregate", "radio_aggregate")]:
+                raise RecoveryRequired()
+            if tuple(row[1] for row in db.execute("PRAGMA table_info(radio_aggregate)")) != AGG_COLUMNS:
+                raise RecoveryRequired()
+            if db.execute("PRAGMA quick_check(1)").fetchall() != [("ok",)] or monotonic() >= deadline:
+                raise RecoveryRequired()
+    except (sqlite3.Error, ValueError, OSError):
+        raise RecoveryRequired() from None
+
+
+def _payload(review, directory, rows):
+    # Local evidence only; no raw source content, credentials or absolute paths.
+    return (json.dumps({"format": "awqm-reset-rf-snapshot-1",
+                        "reset_plan": review.plan_signature, "owner": review.owner,
+                        "source_root": review.root, "destination": review.destination_identity,
+                        "snapshot": review.snapshot_id, "directory": directory, "files": rows},
+                       sort_keys=True, separators=(",", ":"))+"\n").encode("ascii")
+
+
+@contextmanager
+def _held_review(plan, review, authorized):
+    selected = _admit(plan, review, authorized)
+    with _native_errors(), windows_reset_guard(plan, authorized=authorized) as revalidate:
+        if current_sid() != review.owner:
+            raise RecoveryRequired()
+        with _hold_approved_reset_root(plan.root) as (source, root), _holding_destination(
+                plan, review.destination, review.owner) as (destination, target):
+            if (root.identity != review.root or target.identity != review.destination_identity
+                    or root.identity == target.identity):
+                raise RecoveryRequired()
+            with _held_sources(plan, source, root, review.owner, selected, authorized) as sources:
+                revalidate()
+                yield destination / ("AWQM-reset-" + review.snapshot_id), sources
+            revalidate()
+
+
+def create_windows_desktop_reset_backup(plan, review, *, authorized):
+    """Create safely on an approved native destination; never overwrite/delete."""
+    import win32file as files
+
+    with _held_review(plan, review, authorized) as (path, sources):
+        if authorized() is not True:
+            raise RecoveryRequired()
+        files.CreateDirectory(str(path), _private_security(review.owner, descendants=True))
+        volume = review.destination_identity[0]
+        with _hold_reset_handle(path, directory=True, volume=volume, acl_owner=review.owner,
+                               move="destination") as directory:
+            if directory.identity in (review.destination_identity, review.root):
+                raise RecoveryRequired()
+            rows = []
+            for i, (name, _, source) in enumerate(sources, 1):
+                leaf = f"{i:04d}.db"
+                identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
+                    size=source.size, read=lambda count: files.ReadFile(source.handle, count),
+                    authorized=authorized)
+                _check_closed_aggregate(path / leaf)
+                rows.append((name, leaf, source.identity, source.size, digest, identity))
+            payload = _payload(review, directory.identity, rows)
+            manifest, digest = _copy_new(path / _MANIFEST, owner=review.owner, dest_volume=volume,
+                size=len(payload), read=lambda count: (0, payload[:count]), authorized=authorized)
+            if digest != sha256(payload).hexdigest():
+                raise RecoveryRequired()
+            receipt = WindowsResetBackupReceipt(review, directory.identity, manifest, tuple(rows))
+    # A report only succeeds after opening the completed snapshot again and
+    # validating it against current held originals under the same native gates.
+    return verify_windows_desktop_reset_backup(plan, review, receipt, authorized=authorized)
+
+
+def verify_windows_desktop_reset_backup(plan, review, receipt, *, authorized):
+    """Reverify bytes, exact membership, owner and identity; never mutate."""
+    _admit(plan, review, authorized)
+    if type(receipt) is not WindowsResetBackupReceipt or receipt.review != review:
+        raise RecoveryRequired()
+    with _held_review(plan, review, authorized) as (path, sources), ExitStack() as stack:
+        volume = review.destination_identity[0]
+        owner = review.owner
+        directory = stack.enter_context(_hold_reset_handle(path, directory=True, volume=volume,
+                                                           acl_owner=owner))
+        if directory.identity != receipt.directory or len(receipt.rows) != len(sources):
+            raise RecoveryRequired()
+        leaves = {_MANIFEST}
+        seen = {receipt.manifest, receipt.directory, review.destination_identity}
+        if len(seen) != 3:
+            raise RecoveryRequired()
+        for i, ((name, _, source), row) in enumerate(zip(sources, receipt.rows, strict=True), 1):
+            leaf = f"{i:04d}.db"
+            digest = _read_reset_content_receipt(source, volume=review.root[0])[3]
+            copied = stack.enter_context(_hold_reset_handle(path / leaf, directory=False, volume=volume,
+                                                           acl_owner=owner, read_content=True))
+            check_reset_stage_handle_acl(copied.handle, owner, require_protected=True)
+            identity, size, _, copied_digest = _read_reset_content_receipt(copied, volume=volume)
+            if (authorized() is not True or identity in seen or identity == source.identity
+                    or source.size != size or copied_digest != digest
+                    or row != (name, leaf, source.identity, size, digest, identity)):
+                raise RecoveryRequired()
+            _check_closed_aggregate(path / leaf)
+            seen.add(identity)
+            leaves.add(leaf)
+        marker = stack.enter_context(_hold_reset_handle(path / _MANIFEST, directory=False, volume=volume,
+                                                       acl_owner=owner, read_content=True))
+        check_reset_stage_handle_acl(marker.handle, owner, require_protected=True)
+        payload = _payload(review, receipt.directory, receipt.rows)
+        if marker.identity != receipt.manifest or marker.size != len(payload):
+            raise RecoveryRequired()
+        if (_read_reset_content_receipt(marker, volume=volume)[3] != sha256(payload).hexdigest()
+                or {item.name for item in Path(path).iterdir()} != leaves
+                or authorized() is not True):
+            raise RecoveryRequired()
+    return receipt
