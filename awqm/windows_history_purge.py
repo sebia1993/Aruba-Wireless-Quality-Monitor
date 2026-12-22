@@ -120,3 +120,96 @@ def decode_history_purge(raw,plan,intent,owner):
         return proof
     except (ValueError,TypeError,IndexError,RecursionError,OverflowError):
         raise RecoveryRequired() from None
+
+
+@dataclass(frozen=True,repr=False)
+class HistoryCustodySeal:
+    """Bind an immutable receipt to one new, distinct private native folder."""
+    proof: WindowsHistoryPurgeProof
+    holding: tuple
+
+    def bytes(self):
+        from hashlib import sha256
+        value={"format":"awqm-ntfs-history-custody-1","intent":self.proof.intent.id,
+               "before":sha256(self.proof.bytes()).hexdigest(),"holding":self.holding}
+        return (json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode("ascii")
+
+
+def decode_history_custody(raw,proof):
+    """The caller must independently decode a held before-state receipt."""
+    from hashlib import sha256
+    if (type(raw) is not bytes or not 0<len(raw)<=4096
+            or type(proof) is not WindowsHistoryPurgeProof or not proof.records):
+        raise RecoveryRequired()
+    try:
+        value=json.loads(raw.decode("ascii"),object_pairs_hook=_unique_fields)
+        if (type(value) is not dict or value.keys()!={"format","intent","before","holding"}
+                or value["format"]!="awqm-ntfs-history-custody-1"
+                or value["intent"]!=proof.intent.id
+                or value["before"]!=sha256(proof.bytes()).hexdigest()):
+            raise RecoveryRequired()
+        holding=value["holding"]
+        if (type(holding) is not list or len(holding)!=2 or type(holding[0]) is not int
+                or holding[0]!=proof.intent.root_identity[0] or type(holding[1]) is not int
+                or not 0<holding[1]<2**64):
+            raise RecoveryRequired()
+        reserved={proof.intent.root_identity}
+        for _,parent,file in proof.records:
+            reserved.update((parent,file[0]))
+        seal=HistoryCustodySeal(proof,tuple(holding))
+        if seal.holding in reserved or seal.bytes()!=raw:
+            raise RecoveryRequired()
+        return seal
+    except (ValueError,TypeError,IndexError,RecursionError,OverflowError):
+        raise RecoveryRequired() from None
+
+
+def classify_history_custody(original,live,held):
+    """Never infer a completed purge from missing files or ambiguous copies."""
+    if live==original and held is None:return "untouched"
+    if live is None and held==original:return "held"
+    raise RecoveryRequired()
+
+
+def history_custody_phases(phases,count):
+    """Allowed progression is a contiguous held prefix, then untouched suffix."""
+    if type(phases) is not tuple or type(count) is not int or not 1<=count<=_MAX_FILES or len(phases)!=count:
+        raise RecoveryRequired()
+    n=0
+    for phase in phases:
+        if phase=="held" and n<len(phases):
+            n+=1
+        elif phase=="untouched":
+            break
+        else:
+            raise RecoveryRequired()
+    if phases!=("held",)*n+("untouched",)*(count-n):
+        raise RecoveryRequired()
+    return n
+
+
+def is_history_leaf(leaf):
+    """Closed basename set for native custody; the caller still proves plan membership."""
+    if type(leaf) is not str or "/" in leaf or "\\" in leaf or not leaf:
+        return False
+    relative="data/"+leaf
+    if not _known_root_file(relative):return False
+    stem=_DB_END.sub("",relative)
+    return bool((stem in _HISTORY_FILES or _RADIO.fullmatch(stem))
+                and (stem!="data/maintenance.json" or stem==relative))
+
+
+@dataclass(frozen=True)
+class HistoryCustodyStep:
+    index: int
+    after: tuple
+
+
+def plan_history_custody_move(phases,count,*,rollback):
+    if type(rollback) is not bool:raise RecoveryRequired()
+    held=history_custody_phases(phases,count)
+    if rollback:
+        if not held:return None
+        return HistoryCustodyStep(held,("held",)*(held-1)+("untouched",)*(count-held+1))
+    if held==count:return None
+    return HistoryCustodyStep(held+1,("held",)*(held+1)+("untouched",)*(count-held-1))

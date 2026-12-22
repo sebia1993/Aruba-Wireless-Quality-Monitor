@@ -434,3 +434,82 @@ def _windows_desktop_history_purge(confirmed,intent,*,authorized,durable):
     except Exception as exc:
         if type(getattr(exc,"winerror",None)) is not int:raise
         raise RecoveryRequired() from None
+
+
+def prepare_windows_desktop_history_custody(confirmed,intent,*,authorized):
+    """Create an empty private holding directory and bind to the durable proof.
+
+    This stage never moves/deletes an original or retires the recovery fence.
+    A partially created directory is not silently adopted on retry.
+    """
+    from .data_reset_journal import _locked_source_versions
+    from .windows_history_purge import decode_history_purge,HistoryCustodySeal,decode_history_custody
+    from .windows_security import (current_sid,hold_windows_history_purge_proof,
+        create_private_windows_reset_holding,capture_windows_history_purge_group,
+        observe_windows_history_custody,write_held_windows_history_custody,hold_windows_history_custody)
+
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+            owner=current_sid()
+            def read_proof():
+                with hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner) as raw:
+                    return decode_history_purge(raw,confirmed,intent,owner)
+            if revalidate() is not True:raise RecoveryRequired()
+            proof=read_proof()
+            if not proof.records:raise RecoveryRequired()
+            def source_current():
+                if revalidate() is not True or read_proof()!=proof:
+                    raise RecoveryRequired()
+                _locked_source_versions(confirmed.root,confirmed)
+                if capture_windows_history_purge_group(confirmed,intent,owner)!=proof.records:
+                    raise RecoveryRequired()
+                return True
+            source_current()
+            identity=create_private_windows_reset_holding(confirmed.root,intent.root_identity,owner,intent.id,
+                                            authorized=source_current,history=True)
+            seal=HistoryCustodySeal(proof,identity)
+            payload=seal.bytes()
+            if decode_history_custody(payload,proof)!=seal:raise RecoveryRequired()
+            def initial_state():
+                source_current()
+                if observe_windows_history_custody(confirmed,intent,owner,seal)!=("untouched",)*len(proof.records):
+                    raise RecoveryRequired()
+                return True
+            initial_state()
+            write_held_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner,payload,
+                                              authorized=initial_state)
+            with hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner) as raw:
+                if raw!=payload or decode_history_custody(raw,proof)!=seal:raise RecoveryRequired()
+            initial_state()
+            return seal
+    except (OSError,ValueError) as exc:
+        if isinstance(exc,RecoveryRequired):raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:raise
+        raise RecoveryRequired() from None
+
+
+def advance_windows_desktop_history_custody(confirmed,intent,*,rollback,authorized):
+    """Resume a single reversible move under private sealed receipts and owner gates."""
+    from .windows_history_purge import decode_history_purge,decode_history_custody
+    from .windows_security import (current_sid,hold_windows_history_purge_proof,
+        hold_windows_history_custody,observe_windows_history_custody,move_windows_history_custody_step)
+    if type(rollback) is not bool:raise RecoveryRequired()
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+            owner=current_sid()
+            with hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner) as raw:
+                proof=decode_history_purge(raw,confirmed,intent,owner)
+                with hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner) as payload:
+                    seal=decode_history_custody(payload,proof)
+                    if revalidate() is not True:raise RecoveryRequired()
+                    phases=observe_windows_history_custody(confirmed,intent,owner,seal)
+                    return move_windows_history_custody_step(confirmed,intent,owner,seal,phases,
+                                                            rollback=rollback,authorized=revalidate)
+    except (OSError,ValueError) as exc:
+        if isinstance(exc,RecoveryRequired):raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:raise
+        raise RecoveryRequired() from None

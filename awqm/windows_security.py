@@ -375,7 +375,7 @@ def _reset_evidence_limit(leaf):
     from .uninstall_scope import RESET_MARKER
     if type(leaf) is not str:
         raise ValueError("invalid native reset evidence name")
-    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-transfer-[0-9a-f]{32}",leaf):
+    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody)-[0-9a-f]{32}",leaf):
         return 4096
     if re.fullmatch(r"\.awqm-reset-history-purge-[0-9a-f]{32}",leaf):
         return 4*1024*1024
@@ -501,7 +501,7 @@ def write_held_windows_reset_transfer_manifest(approved_root, intent_id, expecte
                                                expected_root,owner_sid,data,authorized=authorized)
 
 @contextmanager
-def hold_windows_history_purge_proof(approved_root,intent_id,expected_root,owner_sid):
+def hold_windows_history_purge_proof(approved_root,intent_id,expected_root,owner_sid,*,inserting_child=False):
     """Read only the private history proof fixed to one exact reset intent."""
     if (type(intent_id) is not str or not re.fullmatch(r"[a-f0-9]{32}",intent_id)
             or type(owner_sid) is not str
@@ -509,7 +509,7 @@ def hold_windows_history_purge_proof(approved_root,intent_id,expected_root,owner
             or tuple(p.casefold() for p in PureWindowsPath(approved_root).parts[-2:])!=("awqm","desktop")):
         raise ValueError("unverified native history proof")
     with _hold_windows_reset_evidence(approved_root,".awqm-reset-history-purge-"+intent_id,
-                                      expected_root,owner_sid) as payload:
+                                      expected_root,owner_sid,inserting_child=inserting_child) as payload:
         yield payload
 
 
@@ -521,7 +521,7 @@ def write_held_windows_history_purge_proof(approved_root,intent_id,expected_root
                                                expected_root,owner_sid,data,authorized=authorized)
 
 
-def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized):
+def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized, history=False):
     """Create just the empty private directory for originals; never adopt one.
 
     The caller must keep both reset gates held and validate the active marker.
@@ -538,7 +538,7 @@ def create_private_windows_reset_holding(approved_root, expected_root, owner_sid
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
             or type(owner_sid) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
             or type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", intent_id)
-            or not callable(authorized) or authorized() is not True
+            or type(history) is not bool or not callable(authorized) or authorized() is not True
             or current_sid() != owner_sid):
         raise ValueError("unverified Windows reset holding intent")
     security = pywintypes.SECURITY_ATTRIBUTES()
@@ -548,7 +548,7 @@ def create_private_windows_reset_holding(approved_root, expected_root, owner_sid
     with _hold_approved_reset_root(path, inserting_child=True) as (root, held):
         if held.identity != expected_root or authorized() is not True:
             raise ValueError("native reset holding root or authorization changed")
-        target = root / (".awqm-reset-originals-" + intent_id)
+        target = root / ((".awqm-reset-history-originals-" if history else ".awqm-reset-originals-") + intent_id)
         win32file.CreateDirectory(str(target), security)
         with _hold_reset_handle(target, directory=True, volume=expected_root[0], acl_owner=owner_sid) as opened:
             if opened.identity == held.identity or _reset_stage_names(target, 1):
@@ -856,7 +856,10 @@ def _reset_rename_request(directory_handle, leaf):
             or type(leaf) is not str):
         raise ValueError("invalid Windows reset move descriptor")
     live_names = {file.rsplit("/",1)[-1] for file in _MIXED_DATABASES}
-    if leaf not in live_names and re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:sqlite|original)", leaf) is None:
+    from .windows_history_purge import is_history_leaf
+    history_slot=re.fullmatch(r"(?:0[0-9]{4}|10000)\.history-original",leaf)
+    if (leaf not in live_names and re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:sqlite|original)", leaf) is None
+            and not is_history_leaf(leaf) and (history_slot is None or leaf.startswith("00000."))):
         raise ValueError("unsupported Windows reset move target")
     name = leaf.encode("utf-16-le")
     # FILE_RENAME_INFORMATION on Win64: clear all flags, align the HANDLE
@@ -997,3 +1000,112 @@ def capture_windows_history_purge_group(plan, intent, owner_sid):
                     or _reset_handle_metadata(root_object.handle,directory=True,volume=volume).identity!=root_object.identity):
                 raise RecoveryRequired()
         return tuple(receipts)
+
+
+@contextmanager
+def hold_windows_history_custody(approved_root,intent_id,expected_root,owner_sid):
+    if type(intent_id) is not str or not re.fullmatch(r"[a-f0-9]{32}",intent_id):
+        raise ValueError("invalid custody intent")
+    with _hold_windows_reset_evidence(approved_root,".awqm-reset-history-custody-"+intent_id,
+                                      expected_root,owner_sid) as payload:
+        yield payload
+
+
+def write_held_windows_history_custody(approved_root,intent_id,expected_root,owner_sid,payload,*,authorized):
+    if type(intent_id) is not str or not re.fullmatch(r"[a-f0-9]{32}",intent_id):
+        raise ValueError("invalid custody intent")
+    return _write_held_desktop_reset_evidence(approved_root,".awqm-reset-history-custody-"+intent_id,
+                            expected_root,owner_sid,payload,authorized=authorized)
+
+
+def observe_windows_history_custody(plan,intent,owner,seal):
+    """Observe exactly the approved original receipts and numbered custody slots."""
+    from .windows_history_purge import (decode_history_custody,history_purge_paths,
+        classify_history_custody,history_custody_phases)
+    from .data_reset_fence import RecoveryRequired
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+
+    if (seal.proof.intent!=intent or seal.proof.owner!=owner
+            or decode_history_custody(seal.bytes(),seal.proof)!=seal
+            or tuple(r[0] for r in seal.proof.records)!=history_purge_paths(plan)):
+        raise RecoveryRequired()
+    def receipt(path,volume):
+        try:
+            with _hold_reset_handle(path,directory=False,volume=volume,
+                                     acl_owner=owner,read_content=True) as obj:
+                return _read_reset_content_receipt(obj,volume=volume)
+        except pywintypes.error as exc:
+            if exc.winerror==ERROR_FILE_NOT_FOUND:return None
+            raise
+    with _hold_approved_reset_root(plan.root) as (root,root_object):
+        if root_object.identity!=intent.root_identity:raise RecoveryRequired()
+        volume=intent.root_identity[0]
+        folder=root/"data";holding=root/(".awqm-reset-history-originals-"+intent.id)
+        with _hold_reset_handle(folder,directory=True,volume=volume,acl_owner=None) as data, \
+             _hold_reset_handle(holding,directory=True,volume=volume,acl_owner=owner) as held:
+            if held.identity!=seal.holding:raise RecoveryRequired()
+            result=[]
+            for i,(relative,parent,original) in enumerate(seal.proof.records,1):
+                if data.identity!=parent:raise RecoveryRequired()
+                live=receipt(folder/PureWindowsPath(relative).name,volume)
+                stored=receipt(holding/f"{i:05d}.history-original",volume)
+                result.append(classify_history_custody(original,live,stored))
+            phases=tuple(result)
+            count=history_custody_phases(phases,len(seal.proof.records))
+            expected=tuple(f"{i:05d}.history-original" for i in range(1,count+1))
+            if _reset_stage_names(holding,len(seal.proof.records)+1)!=expected:
+                raise RecoveryRequired()
+            return phases
+
+
+def move_windows_history_custody_step(plan,intent,owner,seal,phases,*,rollback,authorized):
+    """Move exactly one approved native original, or reverse it; never delete.
+
+    The caller holds the bound immutable receipts and both writer gates.
+    Any failed or uncertain move retains the startup fence and must be
+    re-observed, not retried by path.
+    """
+    from .windows_history_purge import plan_history_custody_move
+    from .data_reset_fence import RecoveryRequired
+    from winerror import ERROR_FILE_NOT_FOUND
+    import pywintypes
+
+    if not callable(authorized) or authorized() is not True:raise RecoveryRequired()
+    step=plan_history_custody_move(phases,len(seal.proof.records),rollback=rollback)
+    def observe():return observe_windows_history_custody(plan,intent,owner,seal)
+    if observe()!=phases or authorized() is not True:raise RecoveryRequired()
+    if step is None:return phases
+    relative,parent,original=seal.proof.records[step.index-1]
+    try:
+        with _hold_approved_reset_root(plan.root) as (root,root_object):
+            if root_object.identity!=intent.root_identity:raise RecoveryRequired()
+            volume=intent.root_identity[0]
+            data=root/"data"
+            holding=root/(".awqm-reset-history-originals-"+intent.id)
+            live=data/PureWindowsPath(relative).name
+            stored=holding/f"{step.index:05d}.history-original"
+            source,target=(stored,live) if rollback else (live,stored)
+            with _hold_reset_handle(data,directory=True,volume=volume,acl_owner=None,
+                                    move="destination" if rollback else None) as data_obj, \
+                 _hold_reset_handle(holding,directory=True,volume=volume,acl_owner=owner,
+                                    move=None if rollback else "destination") as holding_obj:
+                if data_obj.identity!=parent or holding_obj.identity!=seal.holding:
+                    raise RecoveryRequired()
+                destination=data_obj if rollback else holding_obj
+                with _hold_reset_move_endpoint(source,expected_identity=original[0],
+                            directory=False,owner_sid=owner) as file:
+                    if _read_reset_content_receipt(file,volume=volume)!=original:raise RecoveryRequired()
+                    try:
+                        with _hold_reset_handle(target,directory=False,volume=volume,acl_owner=owner):
+                            raise RecoveryRequired()
+                    except pywintypes.error as exc:
+                        if exc.winerror!=ERROR_FILE_NOT_FOUND:raise
+                    if authorized() is not True:raise RecoveryRequired()
+                    rename_held_reset_object(file,destination,target.name)
+        if observe()!=step.after or authorized() is not True:raise RecoveryRequired()
+        return step.after
+    except (OSError,ValueError):raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:raise
+        raise RecoveryRequired() from None
