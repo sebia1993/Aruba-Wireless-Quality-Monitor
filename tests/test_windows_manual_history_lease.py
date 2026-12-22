@@ -20,6 +20,27 @@ class WindowsHistoryLeaseTest(TestCase):
             with self.assertRaises(PlanRejected):
                 _member_names(names)
 
+    def test_anchor_requests_share_participating_access_without_delete(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from awqm.windows_manual_history_lease import _pin
+        handle=Mock()
+        files=SimpleNamespace(CreateFile=Mock(return_value=handle),FILE_FLAG_OPEN_REPARSE_POINT=0x200000)
+        constants=SimpleNamespace(READ_CONTROL=0x20000,FILE_SHARE_READ=1,FILE_SHARE_WRITE=2,
+                                  OPEN_EXISTING=3,FILE_FLAG_BACKUP_SEMANTICS=0x02000000)
+        rights=SimpleNamespace(FILE_READ_DATA=1,FILE_LIST_DIRECTORY=1,FILE_READ_ATTRIBUTES=0x80)
+        with (patch.dict(sys.modules,win32file=files,win32con=constants,ntsecuritycon=rights),
+              patch("awqm.windows_manual_history_lease._handle_id",return_value=(1,2)),
+              patch("awqm.windows_manual_history_lease._handle_acl") as acl):
+            for directory,sid in ((True,None),(True,"owner"),(False,None),(False,"owner")):
+                with self.subTest(directory=directory,sid=sid), _pin(Path("fixture"), directory=directory,
+                        volume=1,owner=sid):
+                    _,access,share,_,_,flags,_=files.CreateFile.call_args.args
+                    self.assertEqual(access,0x81|(0x20000 if sid else 0))
+                    self.assertEqual(share,3)  # no FILE_SHARE_DELETE, even for ancestors
+                    self.assertEqual(flags,0x200000|(0x02000000 if directory else 0))
+            self.assertEqual(acl.call_count,2)
+
     @skipUnless(sys.platform=="win32","requires native NTFS handles")
     def test_native_pin_prevents_rename_and_revocation_rejects_open(self):
         from awqm.storage import AGG_SCHEMA
@@ -38,10 +59,28 @@ class WindowsHistoryLeaseTest(TestCase):
                 db.commit()
             initial=file.read_bytes()
             active=[True]
+            from ntsecuritycon import DELETE
+            from pywintypes import error as NativeError
+            def open_for_delete(path, *, directory=False):
+                return win32file.CreateFile(str(path),DELETE,
+                    win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE|win32con.FILE_SHARE_DELETE,
+                    None,win32con.OPEN_EXISTING,
+                    win32file.FILE_FLAG_OPEN_REPARSE_POINT|(
+                        win32con.FILE_FLAG_BACKUP_SEMANTICS if directory else 0),None)
+            # Establish this operator/fixture could rename if the anchor is
+            # not held; an ACL denial must not falsely prove share exclusion.
+            open_for_delete(file).Close()
+            open_for_delete(root,directory=True).Close()
             with _native_session(root,(file.name,),lambda:active[0],acl_owner=None) as pinned:
                 self.assertTrue(pinned.active())
+                for pinned_object,directory in ((file,False),(root,True)):
+                    with self.assertRaises(NativeError) as blocked:
+                        handle=open_for_delete(pinned_object,directory=directory)
+                        handle.Close()
+                    self.assertEqual(blocked.exception.winerror,32)
                 with self.assertRaises(OSError):
                     file.rename(root/"other")
+                self.assertTrue(pinned.active())
                 with pinned.connect(root,file.name,day="20261111") as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_aggregate").fetchone(),(0,))
                 journal=file.with_name(file.name+"-journal")
@@ -53,6 +92,9 @@ class WindowsHistoryLeaseTest(TestCase):
                 self.assertFalse(pinned.active())
                 with self.assertRaises(PlanRejected), pinned.connect(root,file.name,day="20261111"):
                     self.fail("revoked SQLite connection")
+            open_for_delete(file).Close()
+            open_for_delete(root,directory=True).Close()
+            file.rename(root/"other").rename(file)
             self.assertEqual(file.read_bytes(),initial)
 
     def test_windows_production_boundary_refuses_host_scope_mismatch_before_global_lease(self):

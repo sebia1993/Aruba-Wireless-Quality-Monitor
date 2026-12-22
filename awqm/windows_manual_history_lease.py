@@ -67,13 +67,16 @@ def _handle_acl(handle, sid):
 
 @contextmanager
 def _pin(path, *, directory, volume, owner):
-    from ntsecuritycon import FILE_READ_ATTRIBUTES
+    from ntsecuritycon import FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA
     import win32con as c
     import win32file as f
 
-    # Do not request DELETE and never share DELETE. Request only file
-    # attributes/read-control so SQLite can take its own exclusive lock.
-    handle=f.CreateFile(str(path),FILE_READ_ATTRIBUTES|(c.READ_CONTROL if owner else 0),
+    # Metadata-only access is not included in the I/O manager's share
+    # bookkeeping. Request a share-participating read (directory listing
+    # or file data) without ever requesting or sharing DELETE. SQLite still
+    # takes its own byte-range locks independently of this passive handle.
+    read_access=FILE_LIST_DIRECTORY if directory else FILE_READ_DATA
+    handle=f.CreateFile(str(path),FILE_READ_ATTRIBUTES|read_access|(c.READ_CONTROL if owner else 0),
         c.FILE_SHARE_READ|c.FILE_SHARE_WRITE,None,c.OPEN_EXISTING,
         f.FILE_FLAG_OPEN_REPARSE_POINT|(c.FILE_FLAG_BACKUP_SEMANTICS if directory else 0),None)
     try:
