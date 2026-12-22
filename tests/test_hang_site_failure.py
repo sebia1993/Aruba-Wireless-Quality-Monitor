@@ -248,6 +248,9 @@ class TargetPhysicalApprovalTests(unittest.TestCase):
                  patch.object(adapter,"verified_build",return_value=row["build"]),patch.object(adapter,"_bss",return_value=aps):
                 self.assertTrue(adapter.target_permits(worker,"pending",SITE_AP,"targeted_failure","fixture:3"))
                 self.assertFalse(adapter.target_permits(worker,"pending",other,"targeted_failure","fixture:3"))
+                runtime=OptionalRuntime(adapter,lambda:policy)
+                self.assertEqual(runtime.passive_hold_reason(worker,(OWNER,KEY),other),"TARGET_AP_APPROVAL_REQUIRED")
+                self.assertIsNone(runtime.passive_hold_reason(worker,(OWNER,KEY),SITE_AP))
                 for target,wire in ((other,BASE+" ap-name AP2"),(SITE_AP,BASE+" ap-name AP2")):
                     with self.assertRaises(EligibilityLost):
                         adapter.read_verified(worker,"targeted_failure",target,5,wire_command=wire)
@@ -313,6 +316,7 @@ class TargetPhysicalApprovalTests(unittest.TestCase):
                         "targeted_failure",session))
                     scope=(approval.approval(OWNER).binding(),"targeted_failure",SITE_AP)
                     self.assertFalse(runtime.still_allowed(worker,scope))
+                    self.assertEqual(runtime.passive_hold_reason(worker,(OWNER,KEY),SITE_AP),"TARGET_CONNECTION_HOLD")
                     self.assertIsNone(runtime.idle_turn(worker))
                     worker.session.run_response.assert_not_called()
                     self.assertTrue(approval.target_permits(worker,"incident-"+other,other,"targeted_failure",session))

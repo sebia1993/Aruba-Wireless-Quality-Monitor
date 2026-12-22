@@ -20,6 +20,8 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     WLC_BUDGET:"WLC 조회 시간 예산 소진", SLOT_INTERVAL:"다음 조회 시각 대기", QUEUED:"조사 대기 중",
     INVESTIGATION_EXPIRED:"조사 시간 만료", INVESTIGATION_ATTEMPT_LIMIT:"조사 시도 한도 소진",
     INVESTIGATION_DISABLED:"관찰 기능 꺼짐", INVESTIGATION_STOPPED:"수집 중지",
+    TARGET_AP_APPROVAL_REQUIRED:"해당 AP의 별도 조회 승인 없음", TARGET_COMMAND_UNSUPPORTED:"대상 명령 승인 또는 사용 설정 없음",
+    TARGET_SCOPE_UNVERIFIED:"현재 AP 소속·조회 범위 미확인", TARGET_CONNECTION_HOLD:"연결 장애 확인 또는 연결 근거 확인 불가로 추가 조사 보류",
     INVESTIGATION_PERMISSION_DENIED:"조회 권한 거부", INVESTIGATION_SCOPE_CHANGED:"조회 승인 또는 대상 변경",
     targeted_failure:"대상 AP 접속 실패표", client_table:"단말별 송수신 표", radio_stats:"Radio 통계",
     port_status:"유선 포트 상태", crash_info:"Crash 상세",
@@ -222,6 +224,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         tx_packets:"송신 패킷",rx_packets:"수신 패킷",port:"포트",unchanged_intervals:"변화 없는 구간",
         distinct_clients:"실패 관측 고유 단말",failed_attempts:"중복 제거 실패 시도",observed_bssid_count:"실패 관측 BSSID 수"};
       function measure([k,v]){
+        if(k==="attachment_counts_incomplete"&&v===true)return "BSSID별 근거 상한 초과 · 상세 일부 미제공";
         if(k==="attachment_counts"&&Array.isArray(v))return "이 관측의 BSSID별(익명): "+v.map((row,i)=>
           "#"+(i+1)+" 고유 단말 "+row.distinct_clients+"대 · 실패 시도 "+
             (Number.isFinite(row.failed_attempts)?row.failed_attempts+"회":"미측정")).join(" / ");

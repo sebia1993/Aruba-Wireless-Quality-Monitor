@@ -20,6 +20,8 @@ def public_measurements(evidence):
         value = evidence.get(key)
         if type(value) is int and 0 <= value < 2**64 or type(value) is float and isfinite(value) and value >= 0:
             selected[key] = value
+    if evidence.get("attachment_counts_incomplete") is True and type(evidence.get("observed_bssid_count")) is int and evidence["observed_bssid_count"]>64:
+        selected["attachment_counts_incomplete"]=True
     counts=evidence.get("attachment_counts")
     if (isinstance(counts,list) and 1<=len(counts)<=64 and all(
             type(row) is dict and {"distinct_clients"}<=row.keys()<={"distinct_clients","failed_attempts"}

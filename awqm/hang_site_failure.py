@@ -314,9 +314,33 @@ class SiteFailureAdapter:
         if ap not in scope:
             return False
         if not approval.mac_syntax and (not scope[ap].name
-                or sum(v.name==scope[ap].name for v in scope.values())!=1):
+                or sum(v.name.casefold()==scope[ap].name.casefold() for v in scope.values())!=1):
             return False
         return self._target_connection_clear(owner,worker.controller,session,ap,int(worker.wall()))
+
+    def target_hold_reason(self,worker,proof,ap):
+        """Privacy-safe passive status, also when no incident has been queued."""
+        policy=self.policy()
+        if not policy.enabled or not policy.allow_targeted_detail:
+            return "INVESTIGATION_DISABLED"
+        if not proof or len(proof)!=2 or proof[0]!=self.targets[worker.controller]:
+            return "TARGET_SCOPE_UNVERIFIED"
+        approval=self.approval(proof[0])
+        if not approval or ap not in approval.approved_target_aps:
+            return "TARGET_AP_APPROVAL_REQUIRED"
+        if not approval.targeted or not approval.targeted_syntax or not approval.target_opt_in:
+            return "TARGET_COMMAND_UNSUPPORTED"
+        if (approval.path(policy,proof,self.verified_build(worker),worker.wall(),
+                self.is_demoted(proof[0],approval.revision))=="PATH_C_PASSIVE_ONLY"):
+            return "TARGET_SCOPE_UNVERIFIED"
+        scope=self._bss(worker)
+        if (ap not in scope or not approval.mac_syntax and (not scope[ap].name
+                or sum(v.name.casefold()==scope[ap].name.casefold() for v in scope.values())!=1)):
+            return "TARGET_SCOPE_UNVERIFIED"
+        if not self._target_connection_clear(proof[0],worker.controller,
+                f"{worker.instance_id}:{worker.generation}",ap,int(worker.wall())):
+            return "TARGET_CONNECTION_HOLD"
+        return None
 
     def target_frame_permits(self,frame,ap):
         approval=self.approval(frame.owner)

@@ -402,3 +402,23 @@ class PacketTests(unittest.TestCase):
             else:
                 self.assertEqual(evt["stage"],"SUSPECTED")
         self.assertIsNone(tracker.observe(replace(frame,run="bad",mono=float("nan")),3))
+
+
+class AttachmentOverflowTests(unittest.TestCase):
+    setUp=FailureTests.setUp
+    feed=FailureTests.feed
+    def test_h1_bounded_attachment_detail_is_explicitly_incomplete_on_overflow(self):
+        from awqm.hang_support import public_measurements
+        self.feed(0,[])
+        def scope_rows(count,offset):
+            return [replace(row(client=f"client-{offset+i}"),bssid=f"scope-{i}",stable_id=f"event-{offset+i}")
+                for i in range(count)]
+        exact=self.feed(60,scope_rows(64,0))[0]["evidence"]
+        self.assertEqual(len(exact["attachment_counts"]),64)
+        self.assertNotIn("attachment_counts_incomplete",exact)
+        overflow=self.feed(120,scope_rows(65,100))[0]["evidence"]
+        self.assertEqual(overflow["observed_bssid_count"],65)
+        self.assertEqual(overflow["distinct_clients"],65)
+        self.assertNotIn("attachment_counts",overflow)
+        self.assertTrue(public_measurements(overflow)["attachment_counts_incomplete"])
+        self.assertNotIn("scope-",repr(overflow))

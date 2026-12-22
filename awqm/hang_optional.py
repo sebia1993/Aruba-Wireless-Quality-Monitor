@@ -290,6 +290,10 @@ class FailureEvidence:
                     measurements["attachment_counts"]=counts
                     if len(counts)==1:
                         measurements.update(counts[0])
+                else:
+                    # Preserve aggregate evidence, but never imply the bounded
+                    # per-attachment detail is complete above its storage limit.
+                    measurements["attachment_counts_incomplete"]=True
             result.append(dict(ap_key=ap, radio_id=radio, owner_wlc_ip=table.owner,
                                session_gen=table.session, run_id=table.run, observed_utc=table.utc,
                                source_cmd="targeted-association-failure" if targeted else "bulk-association-failure",
@@ -666,6 +670,12 @@ class OptionalRuntime:
                 and target in self.adapter.open_targets(proof[0])
                 and (not callable(getattr(type(self.adapter),"target_result_permits",None))
                      or self.adapter.target_result_permits(worker,target)))
+
+    def passive_hold_reason(self,worker,proof,ap):
+        # A new observation may precede the creation of an incident/queue.
+        # Use only the real adapter's non-dispatching reason projection.
+        describe=getattr(type(self.adapter),"target_hold_reason",None)
+        return self.adapter.target_hold_reason(worker,proof,ap) if callable(describe) else None
 
     def wait_reasons(self, worker, proof):
         owner = proof[0]

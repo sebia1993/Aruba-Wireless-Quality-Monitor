@@ -711,7 +711,11 @@ class PassiveMonitor:
             try:
                 observations = self.rules.evaluate(frame, policy)
                 for item in observations:
-                    item["snapshot"]["investigation_wait_reason"] = wait_reasons.get(item["ap_key"])
+                    reason=wait_reasons.get(item["ap_key"])
+                    if (reason is None and self.optional
+                            and callable(getattr(type(self.optional),"passive_hold_reason",None))):
+                        reason=self.optional.passive_hold_reason(worker,proof,item["ap_key"])
+                    item["snapshot"]["investigation_wait_reason"] = reason
                 if self.optional:
                     observations.extend(self.optional.confirm_timeouts(frame))
                 if observations:
