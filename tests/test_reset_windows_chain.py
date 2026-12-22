@@ -288,8 +288,12 @@ class WindowsMarkerCreateNative(unittest.TestCase):
                         self.assertIs(admitted(),True)
                         original_receipt = win._read_reset_content_receipt(moved,volume=volume)
                         win.rename_held_reset_object(moved,destination,"0001.original")
-                    self.assertFalse(source.exists())
-                    self.assertEqual(target.read_bytes(),b"synthetic reviewed original")
+                    with win._hold_reset_file_slot(root,"devices.sqlite3",volume=volume) as missing:
+                        self.assertIsNone(missing)
+                    with win._hold_reset_move_endpoint(hold,expected_identity=holding_identity,
+                                                        directory=True,owner_sid=owner):
+                        with win._hold_reset_file_slot(hold,"0001.original",volume=volume) as saved:
+                            self.assertEqual(saved,original_receipt)
                     with self.assertRaises(RecoveryRequired):
                         require_startup_clear(root)
                     with win._hold_reset_move_endpoint(target,expected_identity=source_identity,

@@ -94,6 +94,26 @@ class WindowsStageContent(unittest.TestCase):
         with self.assertRaises(ValueError):
             win._read_reset_content_receipt(different,volume=6)
 
+    def test_missing_slot_does_not_conflate_access_or_missing_parent(self):
+        class WinError(Exception):
+            def __init__(self,code):
+                self.winerror=code
+
+        with patch.dict(sys.modules,pywintypes=SimpleNamespace(error=WinError),
+                        winerror=SimpleNamespace(ERROR_FILE_NOT_FOUND=2)), \
+                patch.object(win,"_hold_reset_handle") as opening:
+            for name in ("..","other.sqlite","0000.sqlite","0021.original","devices.sqlite3-wal"):
+                with self.assertRaises(ValueError), win._hold_reset_file_slot(self.root,name,volume=7):
+                    self.fail("unknown slot admitted")
+            opening.assert_not_called()
+            opening.side_effect=WinError(2)
+            with win._hold_reset_file_slot(self.root,"devices.sqlite3",volume=7) as missing:
+                self.assertIsNone(missing)
+            for code in (3,5,32):
+                opening.side_effect=WinError(code)
+                with self.assertRaises(WinError), win._hold_reset_file_slot(self.root,"devices.sqlite3",volume=7):
+                    self.fail("access denial mistaken for empty slot")
+
     def test_large_files_are_streamed_in_bounded_chunks(self):
         first = b"a" * (1024 * 1024)
         second = b"last"

@@ -182,7 +182,7 @@ def hold_reset_stage_object(path, owner_sid, *, directory, volume):
 
 
 @contextmanager
-def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None):
+def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None, read_content=False):
     from ntsecuritycon import DELETE, FILE_READ_ATTRIBUTES, FILE_TRAVERSE
     import win32con as const
     import win32file as files
@@ -197,6 +197,8 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None):
     # Traversal ancestors need their file attributes, not ACL access; the
     # protected stage and its contents are checked on the same open handle.
     access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else FILE_READ_ATTRIBUTES
+    if read_content and not directory:
+        access |= const.GENERIC_READ
     share = const.FILE_SHARE_READ
     if move == "source" and not directory:
         access |= const.GENERIC_READ | DELETE
@@ -455,6 +457,33 @@ def _read_reset_content_receipt(obj, *, volume):
     if _reset_handle_metadata(obj.handle,directory=False,volume=volume) != obj:
         raise ValueError("held reset file metadata changed")
     return (obj.identity,obj.size,obj.modified,digest.hexdigest())
+
+
+@contextmanager
+def _hold_reset_file_slot(directory, leaf, *, volume, owner_sid=None):
+    """Observe one allowed basename inside an already held exact directory.
+
+    A missing file is distinct from access denied, a vanished parent or
+    malformed content. This primitive neither creates nor mutates anything.
+    """
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    from .data_reset import _MIXED_DATABASES
+
+    allowed = {PureWindowsPath(path).name for path in _MIXED_DATABASES}
+    if (type(leaf) is not str or (leaf not in allowed
+            and not re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:original|sqlite)",leaf))):
+        raise ValueError("unknown reset file slot")
+    with ExitStack() as stack:
+        try:
+            obj = stack.enter_context(_hold_reset_handle(
+                directory/leaf,directory=False,volume=volume,acl_owner=owner_sid,read_content=True))
+        except pywintypes.error as error:
+            if error.winerror != ERROR_FILE_NOT_FOUND:
+                raise
+            yield None
+        else:
+            yield _read_reset_content_receipt(obj,volume=volume)
 
 
 @contextmanager
