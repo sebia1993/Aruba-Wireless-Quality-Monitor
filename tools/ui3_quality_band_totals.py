@@ -1,4 +1,4 @@
-"""C01: exact confirmed AP total and selected-band subtotal in real Desktop."""
+"""C01/D01: exact AP, band and SSID totals in the real Desktop UI."""
 from datetime import datetime
 import os
 from pathlib import Path
@@ -19,7 +19,28 @@ def main():
         with TemporaryDirectory() as root,sync_playwright() as p:
             with server(Path(root)) as (url,key,devices),p.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as b:
                 devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
-                with patch.object(devices.operations.diagnostics,"view",return_value=view):
+                from awqm.ap_client_usage import unique_ssid_counts
+                physical=next(iter(view.ap_index.values()))
+                wired=":".join(physical.split(":")[-6:])
+                inventory={"name":"DEMO-AP","ip":"192.0.2.20","mac":wired,"roles":"A"}
+                entries=[("Staff","5GHz",44,10),("Staff","2.4GHz",6,3),
+                         ("Guest","5GHz",44,2),("Guest","2.4GHz",6,1)]
+                bsses=[];assoc={}
+                for index,(label,band,channel,count) in enumerate(entries):
+                    bssid=f"02:bb:00:11:22:{index+1:02x}"
+                    bss={"ap_name":inventory["name"],"ssid":label,"bssid":bssid}
+                    bsses.append(bss)
+                    for n in range(count):
+                        assoc[f"fixture-client-{index}-{n}"]=dict(bss)
+                counts=unique_ssid_counts([inventory],[inventory],bsses,(assoc,{}),2002)
+                assert counts[wired]["counts"]=={"Staff":13,"Guest":3}
+                devices.monitor.states["WLC-1"]={"running":True,
+                    "sources":[{"command":"show ap bss-table","status":"parsed","last_success_at":2002}],
+                    "tables":{"SSID / BSSID": (("AP","SSID","BSSID","Band"),tuple(
+                        (inventory["name"],label,bss["bssid"],band,str(channel),count,count,"fixture observed")
+                        for bss,(label,band,channel,count) in zip(bsses,entries,strict=True)))}}
+                with patch.object(devices.operations.diagnostics,"view",return_value=view), \
+                     patch.object(devices.monitor,"ap_ssid_counts",return_value=counts,create=True):
                     page=b.new_page(viewport={"width":1366,"height":768})
                     page.clock.install(time=datetime.fromtimestamp(2002))
                     page.goto(url+"#settings="+key)
@@ -33,9 +54,26 @@ def main():
                         expect(row).to_contain_text(text)
                     page.locator('[data-focus-key^="obs-ap-"]').first.click()
                     expect(page.locator(".ap-summary-total")).to_contain_text("16대")
+                    detail=page.locator("#detailBody")
+                    expect(detail.get_by_role("region",name="AP 요약",exact=True)).to_be_visible()
+                    expect(detail.get_by_role("tab")).to_have_count(0)
+                    summaries=detail.locator(".ap-ssid-group > summary")
+                    expect(summaries).to_have_count(2)
+                    for label,count in (("Staff",13),("Guest",3)):
+                        row=summaries.filter(has_text=label)
+                        expect(row).to_contain_text(f"고유 단말 {count}대")
+                    rf=detail.locator("table").filter(has_text="Radio 근거 및 상세")
+                    for band,channel,util,noise,clients in (("5GHz",44,91,5,12),("2.4GHz",6,24,2,4)):
+                        row=rf.locator("tbody tr").filter(has_text=band)
+                        for cell in (str(channel),f"{util}%",f"{noise}%",f"{clients}"):
+                            expect(row).to_contain_text(cell)
+                    staff=summaries.filter(has_text="Staff")
+                    staff.click()
+                    expect(staff.locator("xpath=..").locator("tbody tr")).to_have_count(2)
+                    assert "fixture-client-" not in detail.inner_text()
                     page.close()
                 assert not devices.monitor.requests
-        print("C01: 16 overall, 5GHz 12, ch44/91%/5%, summary 16; no extra SSH")
+        print("C01: 16 overall, 5GHz 12, ch44/91%/5%, summary 16, bands 12/4, SSID Staff13/Guest3, expandable BSSID; no extra SSH")
     finally:
         fixture.doCleanups()
 if __name__=="__main__":
