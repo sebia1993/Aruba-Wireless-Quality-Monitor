@@ -110,7 +110,10 @@ class ResetBackupSeal(unittest.TestCase):
                     assert len(names)==2 and not (root/RESET_MARKER).exists()
                     write(leaf,payload,authorized,"stage")
                     return (10,91)
-                def read(root_,leaf,native_id,owner):
+                def read(root_,leaf,native_id,owner,*,inserting_child=False):
+                    # The private files remain opened share-read only. The
+                    # exact root must not block the single held marker insertion.
+                    self.assertTrue(inserting_child)
                     return nullcontext(names[leaf])
                 def promote(root_,intent,staged,owner,*,authorized):
                     assert authorized() is True
@@ -148,6 +151,28 @@ class ResetBackupSeal(unittest.TestCase):
                             require_startup_clear(root)
                 self.assertEqual((root/self.name).read_bytes(),b"fixture")
 
+
+    def test_prearm_backup_proof_pins_root_with_insertion_sharing_only(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm import windows_reset_backup as backup
+        review=replace(self.receipt.review,destination=self.plan.root.parent/"backup")
+        calls=[]
+        def root_guard(root, *, inserting_child=False):
+            calls.append((root,inserting_child))
+            return nullcontext((self.plan.root,SimpleNamespace(identity=review.root)))
+        with patch.object(backup,"current_sid",return_value=self.owner), \
+             patch.object(backup,"windows_reset_guard",return_value=nullcontext(lambda:True)), \
+             patch.object(backup,"_hold_approved_reset_root",side_effect=root_guard), \
+             patch.object(backup,"_holding_destination",return_value=nullcontext(
+                 (review.destination,SimpleNamespace(identity=review.destination_identity)))), \
+             patch.object(backup,"_held_sources",return_value=nullcontext(())):
+            with backup._held_review(self.plan,review,lambda:True):
+                pass
+            with backup._held_review(self.plan,review,lambda:True,fenced_postcondition=lambda:True):
+                pass
+        self.assertEqual(calls,[(self.plan.root,False),(self.plan.root,True)])
 
     def test_native_rename_packet_accepts_only_fixed_unqualified_marker_leaf(self):
         from awqm.uninstall_scope import RESET_MARKER

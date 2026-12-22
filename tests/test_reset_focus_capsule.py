@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -17,7 +18,7 @@ class APFocusBackupCapsuleTests(TestCase):
         (self.root/"data").mkdir(parents=True)
         self.path=self.root/FOCUS_HISTORY
         APFocusHistory(self.path,lambda:10)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO episode VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (10,"raw-ap-private","operator fixture label","private site","5GHz","192.0.2.12",
                         100,200,4,"raw-provider",12.5,15,190))
@@ -56,7 +57,7 @@ class APFocusBackupCapsuleTests(TestCase):
             render_core_hang_capsule(self.root/CORE_HISTORY, CORE_HISTORY)
 
     def test_unknown_schema_blocks_without_opening_other_fields(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("ALTER TABLE episode ADD COLUMN unexpected TEXT")
         with self.assertRaises(RecoveryRequired):
             render_focus_observation_capsule(self.path)

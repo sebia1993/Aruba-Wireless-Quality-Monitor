@@ -10,7 +10,7 @@ from tools import uninstall_singleton_observation as fixture
 
 class UninstallSingletonObservation(unittest.TestCase):
     def setUp(self):
-        self.local=Path(self.enterContext(TemporaryDirectory()))
+        self.local=Path(self.enterContext(TemporaryDirectory())).resolve()
         self.app=self.local/"Programs"/"AWQM"/"AWQM.exe"
         self.app.parent.mkdir(parents=True)
         self.app.write_bytes(b"synthetic fixture")

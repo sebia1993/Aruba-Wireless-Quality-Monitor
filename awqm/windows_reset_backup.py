@@ -292,7 +292,11 @@ def _held_review(plan, review, authorized, *, fenced_postcondition=None):
     with _native_errors(), windows_reset_guard(plan, authorized=authorized) as revalidate:
         if current_sid() != review.owner:
             raise RecoveryRequired()
-        with _hold_approved_reset_root(plan.root) as (source, root), _holding_destination(
+        # Only backed intent publication has a fenced postcondition. Its
+        # root directory must permit insertion while all original files and
+        # external copies remain share-read and protected against deletion.
+        root_options={"inserting_child":True} if fenced_postcondition is not None else {}
+        with _hold_approved_reset_root(plan.root,**root_options) as (source, root), _holding_destination(
                 plan, review.destination, review.owner) as (destination, target):
             if (root.identity != review.root or target.identity != review.destination_identity
                     or root.identity == target.identity):

@@ -228,7 +228,9 @@ def hold_windows_reset_backup_seal(plan,intent,owner,*,authorized,with_revalidat
     _check_binding(plan,intent)
     if not callable(authorized) or authorized() is not True or current_sid() != owner:
         raise RecoveryRequired()
-    with _native_errors(), _hold_windows_reset_evidence(plan.root,_leaf_for(intent),intent.root_identity,owner) as raw:
+    options={"inserting_child":True} if with_revalidate is True else {}
+    with _native_errors(), _hold_windows_reset_evidence(plan.root,_leaf_for(intent),intent.root_identity,owner,
+                                                       **options) as raw:
         receipt = decode_windows_reset_backup_seal(raw,plan,intent,owner)
         with hold_windows_reset_sealed_backup_destination(plan,intent,receipt,authorized=authorized) as held:
             yield (receipt,held) if with_revalidate else receipt
@@ -294,8 +296,10 @@ def prepare_windows_backup_bound_reset_intent(plan,receipt,*,authorized):
             persist_windows_reset_backup_seal(plan,intent,receipt,authorized=prearm)
             # Keep both immutable local proofs and the already reverified
             # external copies open across the only startup-marker publication.
-            with _hold_windows_reset_evidence(root,plan_name,intent.root_identity,owner) as original, \
-                 _hold_windows_reset_evidence(root,seal_name,intent.root_identity,owner) as seal:
+            with _hold_windows_reset_evidence(root,plan_name,intent.root_identity,owner,
+                                               inserting_child=True) as original, \
+                 _hold_windows_reset_evidence(root,seal_name,intent.root_identity,owner,
+                                               inserting_child=True) as seal:
                 if original!=plan_bytes or seal!=seal_bytes or not prearm():
                     raise RecoveryRequired()
                 staged=_write_held_desktop_reset_evidence(root,stage_name,intent.root_identity,owner,

@@ -987,8 +987,11 @@ def promote_windows_backed_reset_marker(approved_root,intent,staged_identity,own
             if authorized() is not True or current_sid()!=owner:
                 raise RecoveryRequired()
             request=_reset_rename_request(int(target.handle),RESET_MARKER,backed_arm=True)
-            if _nt_reset_rename(int(source.handle),request)!=0:
-                raise RecoveryRequired()
+            status=_nt_reset_rename(int(source.handle),request)
+            if status!=0:
+                # No path fallback or retry: preserve the exact native status
+                # for diagnosis, never report the source or destination path.
+                raise RecoveryRequired() from OSError(f"backed marker native rename status {status:#010x}")
             if (_reset_handle_metadata(source.handle,directory=False,volume=target.identity[0])!=source
                     or _reset_handle_metadata(target.handle,directory=True,volume=target.identity[0]).identity!=target.identity):
                 raise RecoveryRequired()
