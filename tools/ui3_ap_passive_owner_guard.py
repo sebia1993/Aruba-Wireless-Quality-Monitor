@@ -1,4 +1,5 @@
 """Verify the passive AP owner guard against real synthetic SQLite publications."""
+from tools.ui3_routes import open_ap_equipment
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -64,6 +65,7 @@ def main():
                 out=page.locator("#detailBody")
                 expect(out.locator(".ap-detail-heading")).to_contain_text("WLC-A")
                 baseline=len(detail)
+                open_ap_equipment(page)
                 memo=out.get_by_role("textbox",name="현장 메모")
                 memo.fill("Fixture draft retained")
                 def publish_same():
@@ -128,6 +130,7 @@ def main():
                 expect(out.locator(".ap-detail-heading")).to_contain_text("WLC-B")
                 expect(out.locator(".ap-detail-heading")).not_to_contain_text("담당 WLC 변경")
                 expect(out.get_by_role("button",name="소속 WLC 수집 진단")).to_be_enabled()
+                open_ap_equipment(page)
                 expect(out.get_by_role("textbox",name="현장 메모")).to_have_value("Fixture draft retained")
                 print("Old owner-bound controls inert or disabled; explicit re-read restored current confirmed owner.")
 

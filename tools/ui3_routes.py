@@ -93,3 +93,12 @@ def expand_incident_tools(page):
     tools.wait_for()
     if not tools.evaluate("node => node.open"):
         tools.locator(":scope > summary").click()
+
+
+def open_ap_equipment(surface):
+    """Reveal the AP equipment editor via its native keyboard disclosure."""
+    panel = surface.locator(".ap-summary-equipment")
+    summary = panel.locator(":scope > summary")
+    summary.wait_for(state="visible")
+    if panel.get_attribute("open") is None:
+        summary.press("Enter")

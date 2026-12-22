@@ -604,6 +604,8 @@ jobs:
         run: python -m tools.ui3_rf_cluster_validation
       - name: Verify AP total and selected-band subtotal through real Desktop
         run: python -m tools.ui3_quality_band_totals
+      - name: Verify AP summary primary evidence in the first viewport
+        run: python -m tools.ui3_ap_summary_viewport
       - name: Verify NOC unified 128-AP fixture, paging and scoped evidence
         run: python -m tools.ui3_noc_pager
       - name: Actual local device settings browser validation

@@ -1,4 +1,5 @@
 """Synthetic AP note persistence across a new diagnostic publication view."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,7 @@ def open_list(page):
 
 def note_editor(row):
     row.get_by_role("button",name="TEST-FIRST-AP",exact=True).click()
+    open_ap_equipment(row.page)
     return row.page.locator("#detail .operator-ap-note-editor")
 
 

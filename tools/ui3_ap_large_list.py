@@ -1,4 +1,5 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 from base64 import urlsafe_b64encode
 import csv
@@ -381,19 +382,24 @@ def check_ap_detail_scope(page):
     drawer.get_by_role("button",name="단말·사용량",exact=True).click()
     client_panel=drawer.get_by_role("region",name="단말·사용량",exact=True)
     expect(client_panel).to_contain_text("표시 100건 · AP 전체 단말 수 아님")
+    drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+    open_ap_equipment(page)
     note=drawer.get_by_role("textbox",name="현장 메모")
     note.fill(canary)
     note.press("Enter")
     expect(drawer.locator(".operator-ap-note-editor [role=status]")).to_have_text("이 브라우저에 저장했어요.")
     page.locator("#close").click()
     page.evaluate("key=>void openApDetail(key)",b)
+    open_ap_equipment(page)
     expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(canary)
     draft_text=canary+" 미저장"
     drawer.get_by_role("textbox",name="현장 메모").fill(draft_text)
     page.locator("#close").click()
     page.evaluate("key=>void openApDetail(key)",a)
+    open_ap_equipment(page)
     expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value("")
     page.evaluate("key=>void openApDetail(key)",b)
+    open_ap_equipment(page)
     expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(draft_text)
     assert not page.evaluate("text=>Object.values(localStorage).some(v=>v.includes(text))",draft_text)
     drawer.locator(".operator-ap-note-editor").get_by_role("button",name="미저장 입력 취소").click()
@@ -454,11 +460,13 @@ def check_real_history(page,view,manager,*,desktop=False):
     expect(drawer.get_by_role("region",name="AP 요약",exact=True)).to_be_visible()
     assert not reads, reads
     if desktop:
+        open_ap_equipment(page)
         loc=drawer.get_by_label("설치 위치",exact=True)
         expect(loc).to_be_enabled()
         loc.fill("합성 미저장 설치 위치")
         page.locator("#close").click()
         target.click()
+        open_ap_equipment(page)
         expect(drawer.get_by_label("설치 위치",exact=True)).to_have_value("합성 미저장 설치 위치")
         loc.locator("xpath=ancestor::form").get_by_role("button",name="미저장 입력 취소").click()
         expect(loc).to_have_value("")

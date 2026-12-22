@@ -4363,11 +4363,9 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     }
 
     let focusBusy=false;
-    const radioSec=el("section",null,"obs-detail-section");
+    const radioSec=el("section",null,"obs-detail-section ap-summary-radio");
     radioSec.append(el("h4","2. Radio · RF 관측 ("+(d.radios?.length||0)+"개)"));
     if(d.radios?.length){
-      const channelSummary=d.radios.map(r=>r.band+":"+(r.channel??"미측정")).join(", ");
-      radioSec.append(el("p","대역 · 채널 분포: "+channelSummary));
       radioSec.append(table(["대역","채널","사용률 %","간섭률 %","NF dBm","단말 수"],
         d.radios.map(r=>{
           const cell=el("div",null,"obs-detail-actions");
@@ -4411,9 +4409,9 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
           const attText=unified?.radioAttestationText?unified.radioAttestationText(r):"현장 미검증";
           const refText=r.observation_attention?(unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status):"미확인";
           const band=el("div",r.band);
-          band.append(el("small"," · "+obsText+(r.observed_at?" · "+kst(r.observed_at)+" KST":""),"obs-note"));
           const evidence=el("details");
-          evidence.append(el("summary","Radio 근거 및 상세"),el("p",refText+" · "+attText+
+          evidence.append(el("summary","Radio 근거 및 상세"),
+            el("p",obsText+(r.observed_at?" · "+kst(r.observed_at)+" KST":""),"obs-note"),el("p",refText+" · "+attText+
             (r.quality_score!=null?" ("+r.quality_score+")":"")),cell);
           band.append(evidence);
           const latest=d.available===true&&!d.paused&&!maintenanceActive(d.maintenance_id)&&r.display_fresh===true;
@@ -4434,11 +4432,11 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
         };
         pick.addEventListener("change",renderNeighbor);
         pickWrap.append(pick);
-        radioSec.append(pickWrap,neighborHost);
+        more.append(pickWrap,neighborHost);
         renderNeighbor();
       }else{
         neighborHost.append(neighborPanel(d.radios[0]));
-        radioSec.append(neighborHost);
+        more.append(neighborHost);
       }
     }else{
       radioSec.append(el("p","연결된 Radio 관측이 없습니다."));
@@ -4557,7 +4555,8 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     const summaryTotal=el("p","AP 전체 연결 단말: ","ap-summary-total");
     summaryTotal.append(dom.apClientTotal(d.operator_reading,{current:d.available===true&&!d.paused,
       maintained:maintenanceActive(d.maintenance_id)}));
-    const currentElements=[currentTools,invSec,summaryTotal,radioSec,ssidSec,more];
+    const equipment=el("details",null,"obs-detail-section ap-summary-equipment");
+    equipment.append(el("summary","장비·메모"),invSec);
     const clientElements=[clientTools,clSec];
     const historyElements=[historyTools,histSec,operatorEventTimelinePanel({ap:apToken},current)];
     const heading=el("div",null,"ap-detail-heading");
@@ -4633,12 +4632,12 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
         compare.type="button";
         compare.addEventListener("click",()=>{if(selected===ticket)openOperatorCochannel(ref);});
         note.append(compare,el("small","해당 AP 포함 · 같은 WLC의 같은 수집 주기에서 확인한 채널입니다. 실제 위치·간섭 원인은 미확정입니다."));
-        brief.after(note);
+        more.append(note);
       }
-      if(representative)actions.after(operatorMiniTrend(representative,{valid:()=>selected===ticket,initialHours:trendHours}));
+      if(representative)more.append(operatorMiniTrend(representative,{valid:()=>selected===ticket,initialHours:trendHours}));
       if(d.identity_verified&&unified.operatorApToken(d.maintenance_id)){
         const editor=operatorApNoteEditor(d.operator_note_id,d.maintenance_id,current,apToken);
-        if(editor)heading.append(editor);
+        if(editor)invSec.prepend(editor);
       }
     }
     const summary=el("section",null,"ap-detail-screen");
@@ -4690,7 +4689,8 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       return extra;
     }:null);
     openSection("이력·조치",historyElements);
-    summary.append(...currentElements,links);
+    // Keep the operating summary ahead of optional equipment and historical evidence.
+    summary.append(summaryTotal,radioSec,ssidSec,links,currentTools,equipment,more);
     out.append(summary,sub);
   }catch(e){
     if(current())out.replaceChildren(el("p","물리 AP 상세 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
