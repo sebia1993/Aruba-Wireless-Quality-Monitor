@@ -172,6 +172,39 @@ class HangStorageTests(unittest.TestCase):
         self.assertEqual(final["closed_utc"], self.now)
         self.assertEqual(final["service_recovered_utc"], self.now)
 
+    def test_h6_joined_retests_keep_observed_case_open_until_newer_original_ap_success(self):
+        ident = self.ledger.record_observation(sample(at=100))
+        open_item = self.operator("h6-report", "REPORT", incident=self.ledger.detail(ident),
+                                  symptom_type="DATA_STALL", action_utc=110)
+        self.assertEqual(open_item["incident_id"], ident)
+        self.ledger.record_observation(sample("h6-observed", 120, stage="RECOVERED",
+                                              close_reason="RECOVERED_OBSERVED"))
+        observed = self.ledger.detail(ident)
+        self.assertEqual(observed["recovered_utc"], 120)
+        self.assertIsNone(observed["closed_utc"])
+
+        def retest(name, incident, at, result, *, original=True):
+            return self.operator(name, "RETEST", incident=incident, symptom_type="DATA_STALL",
+                                 action_utc=at, retest_result=result, original_ap=original)
+
+        failed = retest("h6-failed", observed, 130, "FAILURE")
+        neighbor = retest("h6-neighbor", failed, 135, "SUCCESS", original=False)
+        delayed = retest("h6-delayed", neighbor, 125, "SUCCESS")
+        for item in (failed, neighbor, delayed):
+            self.assertEqual(item["incident_id"], ident)
+            self.assertIsNone(item["service_recovered_utc"])
+            self.assertIsNone(item["closed_utc"])
+        self.assertEqual(self.ledger.ap_summary(AP)["active_incident_id"], ident)
+
+        final = retest("h6-success", delayed, 140, "SUCCESS")
+        self.assertEqual(final["incident_id"], ident)
+        self.assertEqual(final["recovered_utc"], 120)
+        self.assertEqual(final["service_recovered_utc"], 140)
+        self.assertEqual(final["close_reason"], "RECOVERED_OBSERVED")
+        self.assertIsNone(self.ledger.ap_summary(AP)["active_incident_id"])
+        detail = self.ledger.detail(ident)
+        self.assertEqual([a["action_utc"] for a in detail["actions"]], [140, 125, 135, 130, 110])
+
     def test_restart_stale_replay_and_owner_change(self):
         i = self.ledger.record_observation(sample(snapshot={"state":"synthetic"}))
         duplicate_handle = HangStore(self.base, clock=lambda:self.now)
