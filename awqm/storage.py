@@ -1219,7 +1219,8 @@ class Store:
                         finally:b.close()
                 (temp/"manifest.json").write_text(json.dumps({"mode":self.mode,"include_raw":include_raw,"include_aggregates":include_aggregates,
                     "files":[p.name for p in paths],"created_at":datetime.now(timezone.utc).isoformat()},indent=2),encoding="utf-8")
-                temp.rename(dest)
+                from .fs_safe import publish_new_directory
+                publish_new_directory(temp,dest)
             except Exception:
                 shutil.rmtree(temp,ignore_errors=True)
                 raise

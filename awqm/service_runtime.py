@@ -426,7 +426,8 @@ def _service_proof_provider(cfg):
 
 
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
-                             rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False):
+                             rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False,
+                             backup_owner_authorized=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
     if core_only is None:
         core_only=core_only_enabled(cfg.root)
@@ -555,7 +556,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
         audit_path=audit_path,archive_days=archive_days,
         retire_cl02=bool(retention_enabled and cl02_retention_enabled), core_only=True,
-        raw_history_choice=RawHistoryChoice(cfg.root), desktop=desktop))
+        raw_history_choice=RawHistoryChoice(cfg.root), desktop=desktop,
+        backup_schedule_root=cfg.root,backup_owner_authorized=backup_owner_authorized))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
                              manual_enabled, retention_enabled, archive_days, v15_services)
@@ -604,7 +606,7 @@ def run_service(root,stop,on_ready=None):
         operations=configured_ops(cfg)
         gate=ConnectionGate(cfg.known_hosts,stop=stop)
         runtime=build_diagnostic_runtime(cfg,resources,gate.connect,stop,before_store=verify_credentials,
-                                         role_gate=role_gate)
+                                         role_gate=role_gate,backup_owner_authorized=lambda:not stop.is_set())
         engine,maintenance=runtime.engine,runtime.maintenance
         manual_enabled,retention_enabled,archive_days=runtime.manual_enabled,runtime.retention_enabled,runtime.archive_days
         view=DiagnosticView(engine.store,time.time,incidents=runtime.quality.incidents,association_history=runtime.history,

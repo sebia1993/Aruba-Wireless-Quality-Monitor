@@ -601,6 +601,7 @@ class LocalDiagnostics:
                     runtime = build_diagnostic_runtime(
                         cfg, resources, _no_connection, self._stop, store_factory=_LocalStore,
                         rf_proof_provider=proof, core_only=self.core_only, desktop=True,
+                        backup_owner_authorized=lambda:not self._stop.is_set(),
                     )
                     setup.enter_context(resources.pop_all())
                     return runtime

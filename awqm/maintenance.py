@@ -37,8 +37,14 @@ def _measure_volume(usage, target):
     return total, free, disk_level(free, total)
 
 
-def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None):
-    dst=Path(destination).resolve()
+def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None,scheduled_slot=None,authorized=None):
+    if scheduled_slot is not None:
+        if type(scheduled_slot) is not int or not 0<=scheduled_slot<253402214399 or not callable(authorized) or authorized() is not True:
+            raise ValueError("scheduled backup reservation required")
+    dst=Path(destination).absolute()
+    if dst.is_symlink() or getattr(dst,"is_junction",lambda:False)():
+        raise ValueError("new backup directory outside data root required")
+    dst=dst.resolve()
     if dst.exists() or dst==store.root.resolve() or store.root.resolve() in dst.parents:
         raise ValueError("new backup directory outside data root required")
     require_backup_space(store.root, dst, usage=usage)
@@ -77,9 +83,19 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             finally:a.close();b.close()
             manifest["files"].append("interests.db")
         manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
+        if scheduled_slot is not None:
+            manifest["scheduled_slot"]=scheduled_slot
         write_json(snap/"manifest.json",manifest)
-        if dst.exists():raise FileExistsError(dst)
-        snap.rename(dst)
+        if scheduled_slot is not None:
+            # A scheduled point is only published after verifying the actual
+            # staged bytes and exact current owner approval again.
+            verify(snap)
+            _validate_restored_incident_links(snap/"core.db")
+            if authorized() is not True:
+                raise ValueError("scheduled backup approval changed")
+            require_backup_space(store.root,dst,usage=usage)
+        from .fs_safe import publish_new_directory
+        publish_new_directory(snap,dst)
     finally:
         shutil.rmtree(stage,ignore_errors=True)
     # The durable snapshot already exists. Record only a successful publish,
@@ -398,6 +414,12 @@ class BackgroundMaintenance:
             "available": True,
             "status": "running" if self.pending is not None else current if current in allowed else "unknown",
             "last_attempt": timestamp("last_attempt"),
+            "scheduled_backup_state": state.get("scheduled_backup_state") if state.get("scheduled_backup_state") in
+                ("disabled","verified","failed","disk_protection","owner_unavailable","pending_writes","location_unavailable") else "unknown",
+            "scheduled_backup_enabled": state.get("scheduled_backup_enabled") is True,
+            "scheduled_backup_slot": timestamp("scheduled_backup_slot"),
+            "next_scheduled_backup": timestamp("next_scheduled_backup"),
+            "last_scheduled_backup": timestamp("last_scheduled_backup"),
             "last_core_backup": timestamp("last_core_backup"),
             "last_aggregate_backup": timestamp("last_aggregate_backup"),
             "last_protection_backup": timestamp("raw_history_backup_at"),
@@ -426,7 +448,8 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False):
+                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False,
+                 backup_schedule_root=None,backup_owner_authorized=None):
         self.store=store;self.backup_root=Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
@@ -463,6 +486,41 @@ class Maintenance:
             self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.next_at=0
         self.stop_requested = Event()
+        from .backup_schedule import BackupScheduleStore
+        self.backup_schedule=(BackupScheduleStore(backup_schedule_root)
+            if backup_schedule_root is not None and callable(backup_owner_authorized) else None)
+        self.backup_owner_authorized=backup_owner_authorized
+
+    def _tick_scheduled_backup(self,now):
+        from .backup_schedule import run_due_backup,schedule_window
+        from .control_ledger import settings_restore_guard
+        if self.backup_schedule is None:
+            return
+        def admitted():
+            return not self.stop_requested.is_set() and self.backup_owner_authorized() is True
+        try:
+            record=self.backup_schedule.read()
+            self.state["scheduled_backup_enabled"]=record.policy.enabled
+            _,next_at=schedule_window(record.policy,now,last_claimed=record.last_claimed)
+            self.state["next_scheduled_backup"]=next_at
+            if not record.policy.enabled:
+                self.state["scheduled_backup_state"]="disabled"
+                return
+            if record.reserve(now) is None:
+                return
+            if not admitted():
+                self.state["scheduled_backup_state"]="owner_unavailable"
+                return
+            with settings_restore_guard(self.backup_schedule.root):
+                result=run_due_backup(self.store,self.backup_schedule,self.backup_root,now,
+                    authorized=admitted,usage=self.usage)
+            if result.state!="not_due":
+                self.state["scheduled_backup_state"]=result.state
+                self.state["scheduled_backup_slot"]=result.slot
+                if result.state=="verified":
+                    self.state["last_scheduled_backup"]=int(self.clock())
+        except (OSError,ValueError,RuntimeError,sqlite3.Error):
+            self.state["scheduled_backup_state"]="failed"
 
     def _raw_backup_files(self, backup, now, *, created=False):
         """Reuse a verified immutable backup until a file changes or the daily review is due."""
@@ -602,6 +660,7 @@ class Maintenance:
             self.state.pop("ap_cleanup",None)
             self.state["retention"]="disabled_core_only" if self.core_only else "manual_approval_required"
             self.state["archive_retention"]="disabled"
+            self._tick_scheduled_backup(now)
             if self.core_only:
                 self.state["status"]="ok"
                 self.state["raw_history_days"] = (

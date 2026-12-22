@@ -1,0 +1,102 @@
+"""Owner-controlled schedule execution, only disposable synthetic databases."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+import unittest
+from awqm.backup_schedule import BackupSchedule,BackupScheduleStore
+from awqm.maintenance import verify
+from awqm.storage import Store
+from test_backup_schedule_calendar import at
+
+
+class ScheduledBackupRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.root=Path(self.enterContext(TemporaryDirectory()))
+        self.source=self.enterContext(Store(self.root/"data",mode="diagnostic"))
+        self.destination=self.root/"backup";self.destination.mkdir()
+        self.schedule=BackupScheduleStore(self.root)
+        self.enabled=BackupSchedule(enabled=True,enabled_at=at(22,8),anchor_minutes=480)
+        self.now=at(22,14)
+        self.space=lambda _:SimpleNamespace(total=100*10**9,free=80*10**9)
+
+    def configure(self):
+        self.schedule.configure(self.schedule.read(),self.enabled,authorized=lambda:True)
+
+    def tick(self,**kw):
+        from awqm.backup_schedule import run_due_backup
+        return run_due_backup(self.source,self.schedule,self.destination,self.now,
+            authorized=kw.get("authorized",lambda:True),usage=kw.get("usage",self.space))
+
+    def test_initial_off_and_reopen_runs_once_with_exact_verified_raw_scope(self):
+        self.assertEqual(self.tick().state,"disabled")
+        self.assertEqual(tuple(self.destination.iterdir()),())
+        self.configure()
+        from test_retention import sample,DAY,T
+        from awqm.storage import day_start
+        self.source.save(sample(T))
+        self.source.aggregate_day(DAY,day_start("20261102"))
+        result=self.tick()
+        self.assertEqual(result.state,"verified")
+        self.assertEqual(result.slot,self.now)
+        self.assertEqual(self.schedule.read().last_claimed,self.now)
+        manifest=verify(self.destination/result.name)
+        self.assertTrue(manifest["include_raw"])
+        self.assertTrue(manifest["include_aggregates"])
+        self.assertIn("radio_"+DAY+".db",manifest["files"])
+        self.assertIn("radio_1h_"+DAY[:6]+".db",manifest["files"])
+        self.assertIn("radio_5m_"+DAY[:6]+".db",manifest["files"])
+        self.assertTrue((self.source.root/("radio_"+DAY+".db")).is_file())
+        self.assertEqual(manifest["scheduled_slot"],self.now)
+        self.schedule=BackupScheduleStore(self.root)
+        self.assertEqual(self.tick().state,"not_due")
+        self.assertEqual(len(list(self.destination.iterdir())),1)
+
+    def test_failed_or_revoked_before_dispatch_does_not_replace_existing_backup(self):
+        self.configure()
+        existing=self.destination/"manual-preserved"
+        existing.mkdir();(existing/"keep").write_bytes(b"synthetic")
+        with patch("awqm.maintenance.verified_backup",side_effect=OSError("synthetic copy failure")) as copy:
+            result=self.tick()
+            self.assertEqual(result.state,"failed")
+            self.assertEqual(result.slot,self.now)
+            copy.assert_called_once()
+            self.assertEqual(self.tick().state,"not_due")
+        self.assertEqual((existing/"keep").read_bytes(),b"synthetic")
+        self.assertEqual(tuple(self.destination.iterdir()),(existing,))
+
+    def test_low_space_or_owner_unavailable_is_held_without_reservation_or_copy(self):
+        self.configure()
+        with patch("awqm.maintenance.verified_backup") as copy:
+            self.assertEqual(self.tick(authorized=lambda:False).state,"owner_unavailable")
+            self.assertEqual(self.tick(usage=lambda _:SimpleNamespace(total=100*10**9,free=2*10**9)).state,"disk_protection")
+            copy.assert_not_called()
+        self.assertIsNone(self.schedule.read().last_claimed)
+        self.assertEqual(tuple(self.destination.iterdir()),())
+
+    def test_publication_does_not_replace_even_empty_directory(self):
+        from awqm.fs_safe import publish_new_directory
+        old=self.destination/"existing";old.mkdir()
+        staged=self.destination/"staged";staged.mkdir();(staged/"keep").write_bytes(b"synthetic")
+        with self.assertRaises(FileExistsError):
+            publish_new_directory(staged,old)
+        self.assertTrue(old.is_dir());self.assertEqual(tuple(old.iterdir()),())
+        self.assertEqual((staged/"keep").read_bytes(),b"synthetic")
+
+    def test_shared_maintenance_runs_only_explicit_schedule_with_owner_gate(self):
+        from awqm.maintenance import Maintenance,BackgroundMaintenance
+        self.configure()
+        m=Maintenance(self.source,self.destination,clock=lambda:self.now,usage=self.space,
+                      core_only=True,desktop=True,backup_schedule_root=self.root,
+                      backup_owner_authorized=lambda:True)
+        state=m.tick(force=True)
+        self.assertEqual(state["scheduled_backup_state"],"verified")
+        self.assertEqual(state["last_scheduled_backup"],self.now)
+        self.assertEqual(state["status"],"ok")
+        self.assertEqual(m.tick(force=True)["last_scheduled_backup"],self.now)
+        self.assertEqual(len(list(self.destination.iterdir())),1)
+        reader=object.__new__(BackgroundMaintenance)
+        reader.maintenance,reader.last,reader.pending=m,state,None
+        status=reader.web_status(False,None)
+        self.assertEqual(status["scheduled_backup_state"],"verified")
+        self.assertNotIn(str(self.root),repr(status))

@@ -207,3 +207,101 @@ class BackupScheduleStore:
             if updated is None:
                 return None
             return self._publish(expected,updated,authorized)
+
+
+@dataclass(frozen=True,slots=True)
+class BackupRun:
+    state: str
+    slot: int | None=None
+    name: str | None=None
+
+
+def _existing_local_directory(path):
+    """Bind an already approved, present fixed directory and its identity."""
+    from pathlib import Path
+    import stat
+    from .service_config import fixed_local
+    raw=Path(path).absolute()
+    for part in (raw,*raw.parents):
+        info=part.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or part.is_symlink()
+                or getattr(part,"is_junction",lambda:False)()
+                or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("unverified backup volume")
+    canonical=fixed_local(raw)
+    info=canonical.stat()
+    return canonical,(info.st_dev,info.st_ino)
+
+
+def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None):
+    """Execute at most one durable slot under the caller's shared owner gate.
+
+    This is a coordinator primitive, not permission to enable a schedule.
+    The caller must supply the already approved location. No path is created,
+    no existing backup is deleted or rotated, and no missed slot is retried.
+    """
+    from hashlib import sha256
+    import os,shutil,sqlite3
+    from .maintenance import verified_backup,verify
+    from .storage import require_backup_space,disk_level,DAY,MONTH
+    from .storage_capacity import stop_floor_bytes
+    if type(schedule_store) is not BackupScheduleStore or not _timestamp(now):
+        raise ValueError("unverified backup runner input")
+    if not callable(authorized) or authorized() is not True:
+        return BackupRun("owner_unavailable")
+    usage=usage or shutil.disk_usage
+    with _RECORD_LOCK:
+        slot=None
+        try:
+            record=schedule_store.read()
+            if not record.policy.enabled:
+                return BackupRun("disabled")
+            due=record.reserve(now)
+            if due is None:
+                return BackupRun("not_due")
+            source,source_id=_existing_local_directory(store.root)
+            target,target_id=_existing_local_directory(backup_root)
+            if source==target or source in target.parents or target in source.parents:
+                return BackupRun("location_unavailable")
+            if store.pending_count():
+                return BackupRun("pending_writes")
+            name=f"scheduled-{due.last_claimed}-{sha256(record.policy.__repr__().encode()).hexdigest()[:12]}"
+            destination=target/name
+            # Include allocated main/WAL bytes in a conservative preflight
+            # for the raw and aggregate partitions to be copied.
+            estimate=1024**2
+            with os.scandir(source) as files:
+                for entry in files:
+                    base=entry.name.removesuffix("-wal")
+                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base):
+                        if not entry.is_file(follow_symlinks=False):
+                            return BackupRun("location_unavailable")
+                        estimate+=entry.stat(follow_symlinks=False).st_size
+            space=usage(target)
+            if (disk_level(space.free,space.total)=="critical"
+                    or space.free-estimate<=stop_floor_bytes(space.total)):
+                return BackupRun("disk_protection")
+            require_backup_space(source,destination,usage=usage)
+            def admitted():
+                return (authorized() is True and _existing_local_directory(source)==(source,source_id)
+                        and _existing_local_directory(target)==(target,target_id))
+            if not admitted():
+                return BackupRun("owner_unavailable")
+            # A consumed slot is persisted before the first copy. Interruption
+            # or a failed copy never causes same-slot duplication on restart.
+            claim=schedule_store.reserve(now,authorized=admitted)
+            if claim!=due:
+                return BackupRun("owner_unavailable")
+            slot=claim.last_claimed
+            def reserved():
+                return admitted() and schedule_store.read()==claim
+            if not reserved():
+                return BackupRun("owner_unavailable",slot)
+            published=verified_backup(store,destination,include_raw=True,include_aggregates=True,
+                                      usage=usage,scheduled_slot=slot,authorized=reserved)
+            if published!=destination or verify(published).get("scheduled_slot")!=slot:
+                return BackupRun("failed",slot)
+            return BackupRun("verified",slot,name)
+        except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:
+            # No raw paths, credentials, or native exception text are returned.
+            return BackupRun("disk_protection" if str(exc)=="disk_protection" else "failed",slot)
