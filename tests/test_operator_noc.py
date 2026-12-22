@@ -119,6 +119,19 @@ assert.equal(joined.items[0].status,"danger");
 assert.equal(joined.items[1].connection,undefined);
 assert.equal(joined.items[2].connection.state,"unavailable");
 assert.equal(joined.summary.rf,2);
+const hangKey="c".repeat(32);
+const hang=(key,at=2000)=>({state:"hang_suspected",noc_match:key,controller:"WLC-1",name:"공통 이름",observed_at:at});
+const threeLane={...combined,hang_noc:{state:"ready",rows:[hang(hangKey),hang(exact)]}};
+const merged=f(threeLane,false,0,2010);
+assert.equal(merged.items.length,4);
+assert.equal(merged.items[0].connection.state,"disconnected");
+assert.equal(merged.items[0].hang.noc_match,exact);
+assert.equal(merged.items[1].hang.noc_match,hangKey);
+assert.equal(merged.items[1].connection,undefined);
+assert.equal(merged.items[2].hang,undefined);
+assert.equal(f({...threeLane,hang_noc:{state:"ready",rows:[hang(hangKey,1300),hang(other),hang(other)]}},false,0,2010).items.length,3);
+assert.equal(f({...clear,hang_noc:{state:"unavailable",rows:[]}},false,0,2010).state,"partial");
+
 
 assert.equal(f({...composed,hang_groups:[{observed:0,suspected:0,last_valid_utc:2000}]},false,0,2010).summary.hang,null);
 

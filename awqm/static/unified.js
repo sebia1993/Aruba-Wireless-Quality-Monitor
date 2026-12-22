@@ -3089,7 +3089,7 @@ window.AwqmUnified = (() => {
     }
     return result;
   }
-  function nocAttentionRows(rf, connection){
+  function nocAttentionRows(rf, connection, hang){
     const rank={disconnected:0,checking:3,unavailable:4,connected:5};
     const valid=x=>typeof x==="string"&&/^[a-f0-9]{32}$/.test(x);
     const seen=new Set();
@@ -3114,8 +3114,26 @@ window.AwqmUnified = (() => {
       exact.add(match.ref);return {...row,connection:match};
     });
     for(const row of rows)if(!exact.has(row.ref))merged.push({ap_name:row.name,connection:row});
-    const weight=row=>row.connection?.state==="disconnected"?0:row.status==="danger"?1:
-      row.status==="watch"?2:rank[row.connection?.state]??9;
+    const proven=counts(hang);
+    const mergedKeys=new Map();
+    for(const item of merged){
+      const key=item.connection?.noc_match||item.noc_match;
+      if(valid(key)){
+        const matches=mergedKeys.get(key)||[];
+        matches.push(item);mergedKeys.set(key,matches);
+      }
+    }
+    for(const row of hang){
+      const key=row.noc_match, matches=mergedKeys.get(key)||[];
+      if(proven.get(key)!==1||matches.length>1)continue;
+      if(matches.length){
+        const item=matches[0];
+        // Avoid mutating the RF input snapshot used by another view.
+        merged[merged.indexOf(item)]={...item,hang:row};
+      }else merged.push({ap_name:row.name,hang:row});
+    }
+    const weight=row=>row.connection?.state==="disconnected"?0:row.hang?1:row.status==="danger"?2:
+      row.status==="watch"?3:4+(rank[row.connection?.state]??9);
     return merged.sort((a,b)=>weight(a)-weight(b));
   }
 
@@ -3132,7 +3150,13 @@ window.AwqmUnified = (() => {
       .filter(item=>item&&["danger","watch"].includes(item.status)&&
         Number.isFinite(item.observed_at)&&item.observed_at<=now&&now-item.observed_at<180);
     const connection=!limited&&counts.coverage?data.ap_availability?.connection:null;
-    const items=nocAttentionRows(rfItems,connection);
+    const hangState=limited?null:data.hang_noc;
+    const currentHang=hangState?.state==="ready"&&Array.isArray(hangState.rows)&&hangState.rows.length<=128
+      ?hangState.rows.filter(row=>row?.state==="hang_suspected"&&typeof row.noc_match==="string"
+        &&/^[a-f0-9]{32}$/.test(row.noc_match)&&typeof row.name==="string"&&row.name.length<=128
+        &&typeof row.controller==="string"&&row.controller.length>0&&row.controller.length<=128
+        &&Number.isSafeInteger(row.observed_at)&&0<=now-row.observed_at&&now-row.observed_at<=660):[];
+    const items=nocAttentionRows(rfItems,connection,currentHang);
     const outsideRows=Number.isSafeInteger(connection?.attention_total)&&Array.isArray(connection.rows)
       ?Math.max(0,connection.attention_total-connection.rows.length):0;
     const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
@@ -3143,7 +3167,8 @@ window.AwqmUnified = (() => {
     const lastConnection=connection?.last_valid;
     const clear=rfClear&&!limited&&counts.coverage==="observed"&&Number.isFinite(lastConnection)
       &&0<=now-lastConnection&&now-lastConnection<=660&&counts.disconnected===0&&counts.checking===0
-      &&counts.unavailable===0&&counts.hang===0&&connection.attention_total===0;
+      &&counts.unavailable===0&&counts.hang===0&&connection.attention_total===0
+      &&(!hangState||(hangState.state==="ready"&&currentHang.length===0));
     const state=items.length?"candidates":clear?"clear":"partial";
     return {state,page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),total,danger:rfItems.filter(item=>item.status==="danger").length,
       watch:rfItems.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,outsideRows,
@@ -3158,6 +3183,7 @@ window.AwqmUnified = (() => {
     root.dataset.listed=f.listed||0;
     const [label,tone]=f.state==="candidates"
       ? (f.summary.disconnected>0?["연결 끊김 확인","bad"]:
+         f.items.some(row=>row.hang)?["Hang 의심 확인 필요","warn"]:
          f.danger>0?["위험 참고 후보","bad"]:f.watch>0?["주의 참고 후보","warn"]:["연결 상태 확인 필요","muted"])
       : ({clear:["관측 기준 초과 없음","good"],partial:["일부 관측 또는 범위 제한","muted"],
           stale:["관측 자료 오래됨","muted"],unknown:["현재 관측 확인 불가","muted"]}[f.state]);
@@ -3225,6 +3251,10 @@ window.AwqmUnified = (() => {
               card.append(history);
             }
           }
+        }
+        if(row.hang){
+          card.append(node("span","Hang 의심 · "+row.hang.controller+" · 최근 근거 "+time(row.hang.observed_at)),
+            node("span","다음 조치: AP의 서비스 영향 확인"));
         }
         if(row.status==="danger"||row.status==="watch"){
           card.append(node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),

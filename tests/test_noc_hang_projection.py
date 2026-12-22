@@ -33,6 +33,12 @@ class NOCHangProjection(unittest.TestCase):
         self.assertNotIn("공통 이름",repr(output))
         self.assertEqual(self.project(self.eligible,admin=True)[0]["name"],"공통 이름")
 
+    def test_sqlite_real_whole_seconds_are_normalized_without_rounding(self):
+        read = self.project(dict(self.eligible,last_valid_utc=992.0))
+        self.assertEqual(read[0]["observed_at"],992)
+        self.assertIs(type(read[0]["observed_at"]),int)
+        self.assertFalse(self.project(dict(self.eligible,last_valid_utc=992.5)))
+
     def test_conflicting_owner_old_scope_and_nonmatch_cannot_link_by_shared_name(self):
         self.assertFalse(self.project(dict(self.eligible,owner_wlc_ip="192.0.2.9")))
         self.assertFalse(self.project(dict(self.eligible,ap_key="different-ap-name")))

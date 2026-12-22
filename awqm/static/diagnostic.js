@@ -11689,6 +11689,8 @@ async function refresh(force=false){
   if(!board && view!=="overview"){if(force)render();return;}
   const params=scopeParams(boardFilters);
   if(board)applyMaintenanceScope(params);
+  if(board&&view==="noc"&&!nocDetailed&&!kioskActive&&(desktopHost||["권한: admin","권한: operator"].includes($("role")?.textContent.trim())))
+    params.set("noc_current","1");
   if(board&&operatorNotificationsReady())params.set("operator_notify","1");
   if(board&&(view==="overview"||(view==="noc"&&!nocDetailed&&!kioskActive)))params.set("rf_summary","omit");
   if(board&&view!=="overview"&&boardRfBand!=="5GHz")params.set("rf_band",boardRfBand);

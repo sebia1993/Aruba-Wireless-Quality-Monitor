@@ -33,6 +33,25 @@ def committed_connection(view, at):
                          controller="WLC-1",previous_at=at-66))
 
 
+def committed_hang(view, at):
+    from awqm.hang_store import HangStore
+
+    ledger = HangStore(view.store,clock=lambda:at)
+    for suffix in ("00","01"):
+        ledger.record_observation(dict(ap_key="test:02:00:00:00:00:"+suffix,
+            owner_wlc_ip="192.0.2.1",cluster_group="test",session_gen="1",
+            run_id="synthetic-hang-"+suffix,source_cmd="show ap active details",radio_id="",
+            observed_utc=at,observation_quality="OBSERVED",entry_reason="H01_AP_MISSING",
+            stage="SUSPECTED",evidence={}))
+
+    from awqm.hang_web import noc_hang_projection
+    probe=HangStore(view.store,readonly=True).noc_current_rows(now=at,owner_windows=[("192.0.2.1",at-660,at+1)])
+    assert len(probe)==2, probe
+    projected=noc_hang_projection(view,probe,owner_addresses={"WLC-1":"192.0.2.1"},admin=True)
+    assert len(projected)==2, (projected,view.meta.get("published_at"),at,
+                              [(view.ap_index.get(r["id"]),r["freshness"],r["observed_at"]) for r in view.rows[:4]])
+
+
 def verify_committed_connection(browser,url,key,when):
     from urllib.parse import parse_qs,urlsplit
 
@@ -46,7 +65,8 @@ def verify_committed_connection(browser,url,key,when):
         # the ready board, optionally after the browser finishes its first load.
         page.wait_for_function("() => typeof window.awqmRefreshOverview === 'function'")
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis")
-             and urlsplit(r.request.post_data_json["source"]).path=="/api/operations/overview") as loaded:
+             and urlsplit(r.request.post_data_json["source"]).path=="/api/operations/overview"
+             and parse_qs(urlsplit(r.request.post_data_json["source"]).query).get("noc_current")==["1"]) as loaded:
             page.evaluate("() => window.awqmRefreshOverview()")
         overview = loaded.value.json()
         assert "test:02:00:00:00:00:" not in repr(overview), "internal AP identity escaped"
@@ -55,11 +75,17 @@ def verify_committed_connection(browser,url,key,when):
         down, unknown = connections["rows"]
         assert down["state"] == "disconnected" and unknown["state"] == "unavailable"
         assert len(rf) == 1 and rf[0]["noc_match"] == down["noc_match"] and "noc_match" not in unknown
+        hang_rows=overview["hang_noc"]["rows"]
+        assert len(hang_rows)==2 and down["noc_match"] in {row["noc_match"] for row in hang_rows}, overview["hang_noc"]
+        assert "192.0.2." not in repr(hang_rows)
         cards=page.locator(".operator-noc .operator-noc-card")
-        expect(cards).to_have_count(2)
+        expect(cards).to_have_count(3)
         expect(cards.first).to_contain_text("AP 끊김")
         expect(cards.first).to_contain_text("위험 참고")
-        expect(cards.nth(1)).to_contain_text("연결 확인 불가")
+        expect(cards.first).to_contain_text("Hang 의심")
+        expect(cards.nth(1)).to_contain_text("TEST-AP-01")
+        expect(cards.nth(1)).to_contain_text("AP의 서비스 영향 확인")
+        expect(cards.nth(2)).to_contain_text("연결 확인 불가")
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/analysis")
             and urlsplit(r.request.post_data_json["source"]).path=="/api/ap-availability") as received:
             cards.first.get_by_text("최근 24시간 연결 이력",exact=True).press("Enter")
@@ -91,12 +117,20 @@ def verify_committed_service(pw, root, view, when):
             page.clock.install(time=datetime.fromtimestamp(when))
             try:
                 login(page,url,role)
-                page.locator("#noc-mode").click()
+                with page.expect_response(lambda r: urlsplit(r.url).path=="/api/operations/overview"
+                    and parse_qs(urlsplit(r.url).query).get("noc_current")==["1"]) as noc:
+                    page.locator("#noc-mode").click()
+                hang_rows=noc.value.json()["hang_noc"]["rows"]
+                assert len(hang_rows)==2 and "192.0.2." not in repr(hang_rows)
+                if role=="operator":
+                    assert all(row["name"].startswith("AP-") and "TEST-" not in row["name"] for row in hang_rows)
                 cards=page.locator(".operator-noc .operator-noc-card")
-                expect(cards).to_have_count(2)
+                expect(cards).to_have_count(3)
                 expect(cards.first).to_contain_text("AP 끊김")
                 expect(cards.first).to_contain_text("위험 참고")
-                expect(cards.nth(1)).to_contain_text("연결 확인 불가")
+                expect(cards.first).to_contain_text("Hang 의심")
+                expect(cards.nth(1)).to_contain_text("AP의 서비스 영향 확인")
+                expect(cards.nth(2)).to_contain_text("연결 확인 불가")
                 with page.expect_response(lambda r: urlsplit(r.url).path=="/api/ap-availability") as received:
                     cards.first.get_by_text("최근 24시간 연결 이력",exact=True).press("Enter")
                 response=received.value
@@ -255,10 +289,11 @@ def main():
                                                   "expected_controller":["WLC-1"],"window":["24h"]})], history_route
                 at=epoch+step
                 committed_connection(view,at)
+                committed_hang(view,at)
                 verify_committed_connection(browser,url,key,at+1)
                 verify_committed_service(pw,root/"https",view,at+1)
             assert not devices.monitor.requests
-    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual committed Desktop and HTTPS operator/admin history verified (zero collector requests)")
+    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual committed Hang/connection/RF overlap plus Desktop and HTTPS operator/admin history verified (zero collector requests)")
 
 
 if __name__=="__main__":

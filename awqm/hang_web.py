@@ -103,7 +103,8 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
             slot = slots.get(evidence.get("owner_wlc_ip"))
             at = evidence.get("last_valid_utc")
             observed = active.get(ap,())
-            if (not slot or type(at) is not int or not 0 <= now-at <= 660
+            if (not slot or type(at) not in (int,float) or not 0 <= now-at <= 660
+                    or at != int(at)
                     or {row.get("controller") for row in observed} != {slot}):
                 continue
             fresh = [row for row in observed if type(row.get("observed_at")) in (int,float)
@@ -114,7 +115,7 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
             names = {row["ap_name"] for row in fresh if type(row.get("ap_name")) is str and row["ap_name"]}
             name = next(iter(names)) if admin and len(names)==1 else "AP-" + token[:8]
             output.append({"noc_match":token,"state":"hang_suspected","controller":slot,
-                           "name":name,"observed_at":at})
+                           "name":name,"observed_at":int(at)})
         return output
 
 
