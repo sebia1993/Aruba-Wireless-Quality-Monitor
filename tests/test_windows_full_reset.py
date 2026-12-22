@@ -205,8 +205,21 @@ class FullResetBeforeState(unittest.TestCase):
             if (win32file.GetDriveType(root.anchor) != win32con.DRIVE_FIXED
                     or win32api.GetVolumeInformation(root.anchor)[4] != "NTFS"):
                 self.skipTest("not a fixed local NTFS test volume")
-            (root / "devices.sqlite3").write_bytes(b"synthetic-only")
+            from awqm.windows_reset_prepare import _private_security
+
+            # An elevated hosted runner may default to Administrators as the
+            # owner. Model the approved same-user, private source explicitly;
+            # inherited temporary-folder ACLs are not reset admission evidence.
             owner = win.current_sid()
+            source = win32file.CreateFile(str(root / "devices.sqlite3"),
+                win32con.GENERIC_WRITE | win32con.READ_CONTROL, 0, _private_security(owner),
+                win32con.CREATE_NEW, win32con.FILE_ATTRIBUTE_NORMAL, None)
+            try:
+                self.assertEqual(win32file.WriteFile(source, b"synthetic-only"), (0, 14))
+                win32file.FlushFileBuffers(source)
+                win.check_reset_stage_handle_acl(source, owner, require_protected=True)
+            finally:
+                source.Close()
             with win._hold_approved_reset_root(root) as (_, opened):
                 root_identity = opened.identity
             plan = self.plan(root, "devices.sqlite3")

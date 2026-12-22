@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from awqm.desktop_app import Dashboard
-from awqm.desktop_web import DesktopHandler
+from awqm.desktop_web import DesktopHandler, DesktopPostGate
 from awqm.device_web import DeviceWeb
 from awqm.device_profiles import Profiles
 
@@ -26,7 +26,7 @@ class DeviceSettingsEntryTests(unittest.TestCase):
             with self.subTest(length=length):
                 handler = DesktopHandler.__new__(DesktopHandler)
                 handler.path = "/api/desktop/devices"
-                handler.server = Mock(server_port=8000, settings_token="correct")
+                handler.server = Mock(server_port=8000, settings_token="correct", post_gate=DesktopPostGate())
                 handler.headers = Message()
                 handler.headers["Host"] = "localhost:8000"
                 handler.headers["Origin"] = "http://localhost:8000"
