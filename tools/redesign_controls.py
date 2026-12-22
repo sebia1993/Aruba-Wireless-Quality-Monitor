@@ -2,6 +2,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from collections import deque
+from time import monotonic
 from unittest.mock import patch
 
 from tools.ui3_routes import open_settings_category
@@ -222,11 +224,23 @@ def verify(browser, server):
             # after the first device, so it is not a completion receipt.
             finished = Event()
             finish_sequence = devices._finish_sequence
+            stages=deque(maxlen=48)
+            begin=monotonic()
+            def stamp(stage,event):
+                stages.append((stage,event,round((monotonic()-begin)*1000)))
+            def observe(stage,call):
+                def measured(*args,**kwargs):
+                    stamp(stage,"enter")
+                    try:return call(*args,**kwargs)
+                    finally:stamp(stage,"exit")
+                return measured
 
             def finish_and_signal(*args):
+                stamp("finish_sequence","enter")
                 try:
                     return finish_sequence(*args)
                 finally:
+                    stamp("finish_sequence","exit")
                     finished.set()
 
             def is_header_start(reply):
@@ -234,11 +248,15 @@ def verify(browser, server):
                 return (req.method == "POST" and req.url.endswith("/api/desktop/devices")
                         and req.post_data_json.get("action") == "header_start")
 
-            with patch.object(devices,"_finish_sequence",side_effect=finish_and_signal):
+            with patch.object(devices,"_finish_sequence",side_effect=finish_and_signal), \
+                 patch.object(devices,"_save_identity",new=observe("save_identity",devices._save_identity)), \
+                 patch.object(devices,"_next_login",new=observe("next_login",devices._next_login)):
                 with page.expect_response(is_header_start) as started:
                     button.evaluate("b=>{b.click();b.click();}")
                 assert started.value.ok and started.value.json()["start_state"] == "starting"
-                assert finished.wait(5), "synthetic device batch did not finish within five seconds"
+                if not finished.wait(5):
+                    print("SYNTHETIC_BATCH_TIMING",list(stages),flush=True)
+                    raise AssertionError("synthetic device batch did not finish within five seconds")
             with devices.lock:
                 assert devices.batch is None
                 counts = {status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
