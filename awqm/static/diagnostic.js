@@ -10622,14 +10622,15 @@ function desktopResetReviewPanel(){
           const destination=el("input");destination.type="text";destination.maxLength=260;destination.autocomplete="off";
           const verify=el("button","선택한 저장 위치 확인");verify.type="button";verify.disabled=true;
           const consentBox=el("input");consentBox.type="checkbox";consentBox.disabled=true;
-          const acknowledge=el("button","백업 범위만 확인");acknowledge.type="button";acknowledge.disabled=true;
+          const acknowledge=el("button","백업 파일만 만들기");acknowledge.type="button";acknowledge.disabled=true;
           const result=el("p","초기화 범위 밖의 기존 전용 폴더만 입력하세요. 이 단계에서는 파일을 만들지 않습니다.");
           result.setAttribute("role","status");
-          let backupReceipt=null,pathVersion=0;
+          let backupReceipt=null,pathVersion=0,jobStarted=false;
           const updateBackup=()=>{
-            verify.disabled=submitting||!destination.value||Boolean(backupReceipt);
+            verify.disabled=submitting||jobStarted||!destination.value||Boolean(backupReceipt);
             consentBox.disabled=submitting||!backupReceipt;
-            acknowledge.disabled=submitting||!backupReceipt||!consentBox.checked;
+            acknowledge.disabled=submitting||jobStarted||!backupReceipt||!consentBox.checked;
+            destination.disabled=jobStarted;
           };
           dialog.append(label("사용자가 선택한 백업 폴더",destination),verify,
             label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox),acknowledge,result);
@@ -10653,16 +10654,34 @@ function desktopResetReviewPanel(){
             }catch{if(dialog.open&&version===pathVersion)result.textContent="이 백업 위치를 검증할 수 없습니다. 위치, 소유권, 수집 중지 상태를 확인해 주세요.";}
             finally{submitting=false;updateBackup();}
           });
+          async function loadBackupOnly(job, attempts=0){
+            if(!active()||attempts>=1200)return;
+            try{
+              const state=await post({action:"backup_only_status",job});
+              if(!active())return;
+              const text=state.state==="verified"?
+                "백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 초기화하거나 삭제하지 않았습니다.":
+                state.state==="running"?"백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.":
+                "백업을 검증하지 못했습니다. 원본은 보존됐습니다. 선택 폴더의 미검증 사본은 복원에 사용하지 마세요.";
+              status.textContent=text;
+              if(dialog.open)result.textContent=text;
+              if(state.state==="running")setTimeout(()=>loadBackupOnly(job,attempts+1),1000);
+              else if(dialog.open){jobStarted=false;updateBackup();}
+            }catch{
+              if(active())status.textContent="백업 결과 미확인 · 초기화는 예약하지 않았습니다.";
+            }
+          }
           acknowledge.addEventListener("click",async()=>{
             if(!active()||submitting||!backupReceipt||!consentBox.checked||!dialog.open)return;
             const token=backupReceipt;
             backupReceipt=null;submitting=true;updateBackup();
             try{
-              const approved=await post({action:"backup_acknowledge",receipt:review.receipt,mode:plan.mode,
+              const approved=await post({action:"backup_create_only",receipt:review.receipt,mode:plan.mode,
                 backup_receipt:token,acknowledged:true});
-              if(dialog.open&&approved.state==="approved_not_queued"){
-                result.textContent="선택을 확인했습니다. 백업 후 초기화 실행 경로는 아직 연결되지 않아 예약·백업·삭제를 하지 않았습니다.";
-              }
+              if(approved.state!=="running"||typeof approved.job!=="string")throw Error("unavailable");
+              jobStarted=true;
+              if(dialog.open)result.textContent="백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.";
+              if(active())loadBackupOnly(approved.job);
             }catch{if(dialog.open)result.textContent="확인이 만료됐거나 대상이 변경됐습니다. 위치를 다시 확인해 주세요.";}
             finally{submitting=false;updateBackup();}
           });

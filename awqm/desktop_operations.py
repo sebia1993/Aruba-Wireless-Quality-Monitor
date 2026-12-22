@@ -853,14 +853,22 @@ class DesktopOperations:
             if not cancelled:
                 return 409,{"error":"reset_preview_changed"}
             return 200,{"cancelled":True}
+        if action=="backup_only_status":
+            if fields.keys()!={"action","job"} or type(fields["job"]) is not str:
+                return 400,{"error":"invalid_reset_backup_review"}
+            try:
+                authorize()
+                return 200,self._reset_backup_review.status(owner,fields["job"])
+            except StalePlan:
+                return 409,{"error":"reset_preview_changed"}
         if self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
             return 409,{"error":"reset_local_scope_unavailable"}
-        if action in ("backup_destination_review","backup_acknowledge"):
+        if action in ("backup_destination_review","backup_acknowledge","backup_create_only"):
             required=({"action","receipt","mode","destination"} if action=="backup_destination_review" else
                       {"action","receipt","mode","backup_receipt","acknowledged"})
             if (fields.keys()!=required or type(fields["receipt"]) is not str
                     or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
-                    or action=="backup_acknowledge" and (type(fields["backup_receipt"]) is not str
+                    or action!="backup_destination_review" and (type(fields["backup_receipt"]) is not str
                                                         or fields["acknowledged"] is not True)):
                 return 400,{"error":"invalid_reset_backup_review"}
             def admitted():
@@ -882,10 +890,12 @@ class DesktopOperations:
                     result=self._reset_backup_review.review(plan,destination,owner=owner,
                         reset_receipt=fields["receipt"],authorized=admitted)
                 else:
-                    result=self._reset_backup_review.acknowledge(plan,owner=owner,
-                        reset_receipt=fields["receipt"],backup_receipt=fields["backup_receipt"],
-                        acknowledged=fields["acknowledged"],authorized=admitted)
-                return 200,result
+                    select=(self._reset_backup_review.queue_backup_only if action=="backup_create_only"
+                            else self._reset_backup_review.acknowledge)
+                    result=select(plan,owner=owner,reset_receipt=fields["receipt"],
+                        backup_receipt=fields["backup_receipt"],acknowledged=fields["acknowledged"],
+                        authorized=admitted)
+                return (202 if action=="backup_create_only" else 200),result
             except StalePlan:
                 return 409,{"error":"reset_preview_changed"}
             except (OSError,ValueError,RecoveryRequired):
@@ -899,6 +909,8 @@ class DesktopOperations:
                 return 400,{"error":"invalid_reset_review"}
             if fields["backup"]:
                 return 409,{"error":"reset_backup_not_verified"}
+            if self._reset_backup_review.running():
+                return 409,{"error":"reset_backup_running"}
             if not _is_windows() or self.reset_handoff is None:
                 return 409,{"error":"reset_local_scope_unavailable"}
             try:

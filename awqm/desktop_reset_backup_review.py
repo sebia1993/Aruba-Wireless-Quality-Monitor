@@ -1,20 +1,20 @@
 """Read-only backup coverage and destination review for local Desktop reset.
 
-This controller receives no destructive capability. Explicit consent is
-consumed and reports not queued until a full pre-intent backup receipt can
-be bound to restart-safe reset execution.
+This controller may queue one separately approved backup-only copy. It has
+no reset, deletion, cleanup, publication or restart capability.
 """
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 import re
-from threading import Lock
+from threading import Lock, Thread
 from secrets import token_urlsafe
 from time import monotonic
 
 from .data_reset import ResetPlan, StalePlan
 from .data_reset_fence import RecoveryRequired
 from .reset_backup_logical import review_reset_backup_coverage
-from .windows_reset_backup import WindowsResetBackupReview, review_windows_desktop_reset_backup
+from .windows_reset_backup import (WindowsResetBackupReceipt, WindowsResetBackupReview,
+    create_windows_desktop_reset_backup, review_windows_desktop_reset_backup)
 
 _RESERVED = re.compile(r"(?i)(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?\Z")
 
@@ -43,9 +43,13 @@ class _Offer:
 
 
 class DesktopResetBackupReview:
-    def __init__(self, *, probe=review_windows_desktop_reset_backup, clock=monotonic):
+    def __init__(self, *, probe=review_windows_desktop_reset_backup,
+                 writer=create_windows_desktop_reset_backup, clock=monotonic):
         self._probe=probe
         self._clock=clock
+        self._writer=writer
+        self._job=None
+        self._job_thread=None
         self._lock=Lock()
         self._offer=None
 
@@ -72,27 +76,81 @@ class DesktopResetBackupReview:
             # acknowledgement happens in acknowledge(), never by routing here.
             token=token_urlsafe(24)
             self._offer=_Offer(owner,reset_receipt,token,native,plan,self._clock()+90)
-            return {**result,"destination_verified":True,"backup_receipt":token,
+            return {**result,"destination_verified":True,"backup_receipt":token,"can_backup_only":True,
                     "backup_hold":"transaction_not_connected"}
 
-    def acknowledge(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized):
+    def _take(self, plan, owner, reset_receipt, backup_receipt, acknowledged, authorized):
         self._key(owner,reset_receipt)
         if acknowledged is not True or not callable(authorized) or authorized() is not True:
             raise StalePlan("reset backup acknowledgement required")
+        offer=self._offer
+        if (offer is None or (offer.owner,offer.reset_receipt,offer.consent)!=(owner,reset_receipt,backup_receipt)
+                or offer.plan!=plan or offer.deadline<=self._clock()):
+            raise StalePlan("reset backup review no longer applies")
+        self._offer=None
+        fresh=self._probe(plan,offer.native.destination,authorized=authorized)
+        if (type(fresh) is not WindowsResetBackupReview or fresh.plan_signature!=offer.native.plan_signature
+                or fresh.owner!=offer.native.owner or fresh.root!=offer.native.root
+                or fresh.destination!=offer.native.destination
+                or fresh.destination_identity!=offer.native.destination_identity
+                or authorized() is not True):
+            raise StalePlan("reset backup destination changed")
+        return offer
+
+    def acknowledge(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized):
         with self._lock:
-            offer=self._offer
-            if (offer is None or (offer.owner,offer.reset_receipt,offer.consent)!=(owner,reset_receipt,backup_receipt)
-                    or offer.plan!=plan or offer.deadline<=self._clock()):
-                raise StalePlan("reset backup review no longer applies")
-            self._offer=None
-            fresh=self._probe(plan,offer.native.destination,authorized=authorized)
-            if (type(fresh) is not WindowsResetBackupReview or fresh.plan_signature!=offer.native.plan_signature
-                    or fresh.owner!=offer.native.owner or fresh.root!=offer.native.root
-                    or fresh.destination!=offer.native.destination
-                    or fresh.destination_identity!=offer.native.destination_identity
-                    or authorized() is not True):
-                raise StalePlan("reset backup destination changed")
-            return {"state":"approved_not_queued","can_queue":False}
+            self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized)
+        return {"state":"approved_not_queued","can_queue":False}
+
+    def queue_backup_only(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized):
+        """Queue only backup creation; exact one-use review and no retry."""
+        with self._lock:
+            if self._job is not None and self._job[2]["state"]=="running":
+                raise StalePlan("a backup is already running")
+            offer=self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized)
+            job=token_urlsafe(24)
+            self._job=(owner,job,{"state":"running","reset_queued":False})
+
+            def alive():
+                return authorized() is True
+
+            def run():
+                result={"state":"failed","reset_queued":False}
+                try:
+                    if alive():
+                        got=self._writer(offer.plan,offer.native,authorized=alive)
+                        if (type(got) is WindowsResetBackupReceipt and got.review==offer.native
+                                and len(got.rows)==len(review_reset_backup_coverage(offer.plan).selected)
+                                and alive()):
+                            result={"state":"verified","reset_queued":False,
+                                    "snapshot_folder":"AWQM-reset-"+offer.native.snapshot_id}
+                except Exception:
+                    # Native errors may contain private paths. Report only a
+                    # categorical result, and leave any unverified copy alone.
+                    pass
+                finally:
+                    with self._lock:
+                        self._job=(owner,job,result)
+
+            thread=Thread(target=run,daemon=True,name="awqm-reset-backup-only")
+            self._job_thread=thread
+            try:
+                thread.start()
+            except RuntimeError:
+                self._job=(owner,job,{"state":"failed","reset_queued":False})
+                raise RecoveryRequired() from None
+            return {"state":"running","job":job,"reset_queued":False}
+
+    def running(self):
+        with self._lock:
+            return self._job is not None and self._job[2]["state"]=="running"
+
+    def status(self, owner, job):
+        self._key(owner,job)
+        with self._lock:
+            if self._job is None or self._job[:2]!=(owner,job):
+                raise StalePlan("reset backup status no longer applies")
+            return dict(self._job[2])
 
     def _clear(self,owner):
         if self._offer is None or self._offer.owner!=owner:

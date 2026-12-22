@@ -85,7 +85,10 @@ class DesktopResetBackupReviewTest(TestCase):
         def read_only_native(plan, destination, *, authorized):
             self.assertTrue(authorized())
             return replace(self.native,plan_signature=plan.signature,destination=destination)
-        ops._reset_backup_review=DesktopResetBackupReview(probe=read_only_native)
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        copies=Mock(side_effect=lambda plan,native,*,authorized:
+            WindowsResetBackupReceipt(native,(3,5),(3,6),(("fixture",),)) if authorized() else None)
+        ops._reset_backup_review=DesktopResetBackupReview(probe=read_only_native,writer=copies)
         windows=self.enterContext(patch("awqm.data_reset_quiescence._is_windows",return_value=True))
         self.assertTrue(windows())
         self.enterContext(patch("awqm.data_reset_quiescence._native_scope_root",return_value=self.root.resolve()))
@@ -123,5 +126,82 @@ class DesktopResetBackupReviewTest(TestCase):
         self.assertEqual(call(acknowledge)[0],409)
         self.assertEqual(call({**base,"action":"execute","backup":True,
                                "confirmation":"수집 이력 초기화"})[0],409)
+        self.assertEqual(call({**acknowledge,"action":"backup_create_only"})[0],409)
+        _,again=call(review)
+        create={**acknowledge,"action":"backup_create_only","backup_receipt":again["backup_receipt"]}
+        code,started=call(create)
+        self.assertEqual((code,started["reset_queued"]),(202,False))
+        job={"action":"backup_only_status","job":started["job"]}
+        ops._reset_backup_review._job_thread.join(2)
+        self.assertEqual(call(job),(200,{"state":"verified","reset_queued":False,
+                                       "snapshot_folder":"AWQM-reset-"+"f"*32}))
+        self.assertEqual(call(job,token="bad")[0],403)
+        self.assertEqual(call(create)[0],409)
+        copies.assert_called_once()
         self.assertEqual((self.root/"data/radio_5m_202612.db").read_bytes(),b"fixture-only")
         self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_separate_backup_job_starts_once_and_cannot_mark_a_reset_queued(self):
+        from threading import Event
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        started, release, done=Event(),Event(),Event()
+        writes=[]
+        def copy(plan,native,*,authorized):
+            writes.append((plan,native))
+            self.assertTrue(authorized())
+            started.set()
+            release.wait(2)
+            done.set()
+            return WindowsResetBackupReceipt(native,(3,5),(3,6),(("fixture",),))
+        self.review=DesktopResetBackupReview(probe=self.probe,writer=copy)
+        outcome=self.review.review(self.plan,self.destination,owner="one",reset_receipt="p"*32,
+                                   authorized=lambda:True)
+        keys=dict(owner="one",reset_receipt="p"*32,backup_receipt=outcome["backup_receipt"],
+                  acknowledged=True,authorized=lambda:True)
+        with self.assertRaises(StalePlan):
+            self.review.queue_backup_only(self.plan,**{**keys,"acknowledged":False})
+        job=self.review.queue_backup_only(self.plan,**keys)
+        self.assertTrue(started.wait(2))
+        self.assertEqual(self.review.status("one",job["job"])["state"],"running")
+        with self.assertRaises(StalePlan):
+            self.review.queue_backup_only(self.plan,**keys)
+        with self.assertRaises(StalePlan):
+            self.review.status("other",job["job"])
+        release.set()
+        self.assertTrue(done.wait(2))
+        self.review._job_thread.join(2)
+        self.assertEqual(self.review.status("one",job["job"]),{
+            "state":"verified","reset_queued":False,"snapshot_folder":"AWQM-reset-"+"f"*32})
+        self.assertEqual(len(writes),1)
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_backup_worker_failure_sanitized_no_retry(self):
+        def fail(*args,**kwargs):
+            raise OSError("fixture sensitive path")
+        self.review=DesktopResetBackupReview(probe=self.probe,writer=fail)
+        reviewed=self.review.review(self.plan,self.destination,owner="one",reset_receipt="p"*32,
+                                    authorized=lambda:True)
+        job=self.review.queue_backup_only(self.plan,owner="one",reset_receipt="p"*32,
+            backup_receipt=reviewed["backup_receipt"],acknowledged=True,authorized=lambda:True)
+        self.review._job_thread.join(2)
+        self.assertEqual(self.review.status("one",job["job"]),{"state":"failed","reset_queued":False})
+
+    def test_mid_run_revocation_cannot_publish_success_to_operator(self):
+        from threading import Event
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        entered, release=Event(),Event()
+        permitted=[True]
+        def copy(plan,native,*,authorized):
+            entered.set()
+            release.wait(2)
+            self.assertFalse(authorized())
+            return WindowsResetBackupReceipt(native,(3,5),(3,6),(("fixture",),))
+        self.review=DesktopResetBackupReview(probe=self.probe,writer=copy)
+        approval=self.review.review(self.plan,self.destination,owner="one",reset_receipt="p"*32,
+                                    authorized=lambda:permitted[0])
+        queued=self.review.queue_backup_only(self.plan,owner="one",reset_receipt="p"*32,
+            backup_receipt=approval["backup_receipt"],acknowledged=True,authorized=lambda:permitted[0])
+        self.assertTrue(entered.wait(2))
+        permitted[0]=False;release.set()
+        self.review._job_thread.join(2)
+        self.assertEqual(self.review.status("one",queued["job"]),{"state":"failed","reset_queued":False})
