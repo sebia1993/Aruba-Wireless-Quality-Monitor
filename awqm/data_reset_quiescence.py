@@ -275,34 +275,66 @@ def inspect_windows_desktop_mixed_recovery(confirmed, intent, *, authorized):
 
 def capture_windows_desktop_mixed_manifest(confirmed, intent, *, stage_identity, holding_identity,
                                            data_identity=None, expected_stage, authorized):
-    """Read the initial native group under the original intent's owner gates.
+    """Read the initial native group under the original intent's owner gates."""
+    return _windows_desktop_mixed_manifest(confirmed,intent,stage_identity=stage_identity,
+          holding_identity=holding_identity,data_identity=data_identity,expected_stage=expected_stage,
+          authorized=authorized,durable=False)
 
-    No product dispatch or mutation. The independently verified staged
-    hashes must come from the preparation step, never a form. Evidence is
-    volatile until a protected durable write and exact native readback.
+
+def persist_windows_desktop_mixed_manifest(confirmed, intent, *, stage_identity, holding_identity,
+                                           data_identity=None, expected_stage, authorized):
+    """Create the exact initial private receipt under stopped owner gates.
+
+    The startup marker is retained even on success. Any failure, including
+    post-write drift, leaves that marker and the evidence for inspection, not
+    permission to move or delete files. No product route uses this yet.
     """
+    return _windows_desktop_mixed_manifest(confirmed,intent,stage_identity=stage_identity,
+          holding_identity=holding_identity,data_identity=data_identity,expected_stage=expected_stage,
+          authorized=authorized,durable=True)
+
+
+def _windows_desktop_mixed_manifest(confirmed,intent,*,stage_identity,holding_identity,data_identity,
+                                    expected_stage,authorized,durable):
     from .data_reset import Mode
     from .data_reset_journal import _locked_source_versions
     from .windows_reset_manifest import WindowsTransferManifest, decode_windows_transfer
-    from .windows_security import current_sid, capture_windows_mixed_reset_group
+    from .windows_security import (current_sid,capture_windows_mixed_reset_group,
+        write_held_windows_reset_transfer_manifest,hold_windows_reset_transfer_manifest)
 
     if type(confirmed) is not ResetPlan or confirmed.mode is not Mode.HISTORY:
         raise RecoveryRequired()
     try:
         with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
             owner=current_sid()
-            if revalidate() is not True:
-                raise RecoveryRequired()
-            _locked_source_versions(confirmed.root,confirmed)
-            rows=capture_windows_mixed_reset_group(confirmed.root,intent.id,owner,
+            def confirm_sources():
+                if revalidate() is not True:
+                    raise RecoveryRequired()
+                _locked_source_versions(confirmed.root,confirmed)
+                return True
+            def capture_rows():
+                return capture_windows_mixed_reset_group(confirmed.root,intent.id,owner,
                     tuple(sorted(confirmed.mixed_databases)),expected_stage,
                     root_identity=intent.root_identity,stage_identity=stage_identity,
                     holding_identity=holding_identity,data_identity=data_identity)
-            _locked_source_versions(confirmed.root,confirmed)
-            if revalidate() is not True:
-                raise RecoveryRequired()
+            confirm_sources()
+            rows=capture_rows()
+            confirm_sources()
             manifest=WindowsTransferManifest(intent,owner,stage_identity,holding_identity,rows)
-            return decode_windows_transfer(manifest.bytes(),confirmed,intent,owner)
+            payload=manifest.bytes()
+            approved=decode_windows_transfer(payload,confirmed,intent,owner)
+            if not durable:
+                return approved
+            write_held_windows_reset_transfer_manifest(confirmed.root,intent.id,intent.root_identity,
+                owner,payload,authorized=confirm_sources)
+            with hold_windows_reset_transfer_manifest(confirmed.root,intent.id,intent.root_identity,owner) as raw:
+                if raw!=payload or decode_windows_transfer(raw,confirmed,intent,owner)!=approved:
+                    raise RecoveryRequired()
+                confirm_sources()
+                if capture_rows()!=rows:
+                    raise RecoveryRequired()
+                confirm_sources()
+            return approved
     except (OSError,ValueError) as exc:
         if isinstance(exc,RecoveryRequired):
             raise

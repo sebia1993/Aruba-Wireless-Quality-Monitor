@@ -413,8 +413,8 @@ def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root
         yield data
 
 
-def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, data, *, authorized):
-    """Create the private journal sentinel; never overwrite, unlink or move data.
+def _write_held_desktop_reset_evidence(approved_root, leaf, expected_root, owner_sid, data, *, authorized):
+    """Create one fixed private journal evidence file, never overwrite or move data.
 
     The caller must hold the current user's validated reset gates. This
     primitive provides write/flush/readback evidence, not a power-loss claim.
@@ -427,7 +427,8 @@ def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, da
     from .uninstall_scope import RESET_MARKER
 
     path = PureWindowsPath(approved_root)
-    if (tuple(part.casefold() for part in path.parts[-2:]) != ("awqm","desktop")
+    if (type(leaf) is not str or (leaf!=RESET_MARKER and not re.fullmatch(r"\.awqm-reset-transfer-[0-9a-f]{32}",leaf))
+            or tuple(part.casefold() for part in path.parts[-2:]) != ("awqm","desktop")
             or type(expected_root) is not tuple or len(expected_root) != 2
             or any(type(value) is not int for value in expected_root)
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
@@ -445,7 +446,7 @@ def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, da
     with _hold_approved_reset_root(path,inserting_child=True) as (root,held):
         if held.identity != expected_root or authorized() is not True:
             raise ValueError("native reset marker root or authorization changed")
-        handle = win32file.CreateFile(str(root/RESET_MARKER),access,0,security,win32con.CREATE_NEW,flags,None)
+        handle = win32file.CreateFile(str(root/leaf),access,0,security,win32con.CREATE_NEW,flags,None)
         try:
             initial = _reset_handle_metadata(handle,directory=False,volume=expected_root[0])
             check_reset_stage_handle_acl(handle,owner_sid,require_protected=True)
@@ -465,6 +466,24 @@ def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, da
         finally:
             handle.Close()
 
+
+
+def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, data, *, authorized):
+    from .uninstall_scope import RESET_MARKER
+    return _write_held_desktop_reset_evidence(approved_root,RESET_MARKER,expected_root,owner_sid,data,
+                                               authorized=authorized)
+
+
+def write_held_windows_reset_transfer_manifest(approved_root, intent_id, expected_root, owner_sid, data, *, authorized):
+    """Write the current intent's private transfer proof once, without replacement.
+
+    The calling recovery guard must independently validate the marker, initial
+    file receipts and owner consent. This primitive never authorizes transfer.
+    """
+    if type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}",intent_id):
+        raise ValueError("unverified native transfer manifest")
+    return _write_held_desktop_reset_evidence(approved_root,".awqm-reset-transfer-"+intent_id,
+                                               expected_root,owner_sid,data,authorized=authorized)
 
 def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized):
     """Create just the empty private directory for originals; never adopt one.

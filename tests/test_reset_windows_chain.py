@@ -242,6 +242,21 @@ class WindowsChain(unittest.TestCase):
         self.files.ReadFile.assert_not_called()
         handle.Close.assert_called_once()
 
+    def test_transfer_manifest_create_is_exclusive_private_and_flushed(self):
+        handle=self.marker_writer()
+        intent="b"*32
+        with self.assertRaises(ValueError):
+            win.write_held_windows_reset_transfer_manifest(ROOT,"../other",(7,7),SID,b"fixture\n",authorized=lambda:True)
+        self.files.CreateFile.assert_not_called()
+        self.assertEqual(win.write_held_windows_reset_transfer_manifest(ROOT,intent,(7,7),SID,b"fixture\n",authorized=lambda:True),(7,8))
+        args=self.files.CreateFile.call_args.args
+        self.assertEqual(args[0],str(PureWindowsPath(ROOT)/(".awqm-reset-transfer-"+intent)))
+        self.assertEqual((args[1],args[2],args[4],args[5]),(56,0,1,196))
+        self.assertFalse(args[3].bInheritHandle)
+        self.files.FlushFileBuffers.assert_called_once_with(handle)
+        self.files.ReadFile.assert_called_once_with(handle,8)
+        handle.Close.assert_called_once()
+
     def test_holding_needs_exact_root_and_live_permission_before_creating(self):
         self.marker_writer()
         self.files.CreateDirectory = Mock()
@@ -313,17 +328,11 @@ class WindowsMarkerCreateNative(unittest.TestCase):
             with win.hold_windows_reset_transfer_manifest(root, "d"*32, identity, owner):
                 self.fail("unprotected evidence accepted")
 
-        security = pywintypes.SECURITY_ATTRIBUTES()
-        security.bInheritHandle = False
-        security.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-            f"O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)", win32security.SDDL_REVISION_1)
         fixture = b"synthetic native transfer receipt"
-        handle = win32file.CreateFile(str(leaf), win32con.GENERIC_WRITE, 0, security,
-                                     win32con.CREATE_NEW, win32con.FILE_ATTRIBUTE_NORMAL, None)
-        try:
-            self.assertEqual(win32file.WriteFile(handle, fixture), (0, len(fixture)))
-        finally:
-            handle.Close()
+        win.write_held_windows_reset_transfer_manifest(root,intent,identity,owner,fixture,authorized=lambda:True)
+        with self.assertRaises(pywintypes.error) as duplicate:
+            win.write_held_windows_reset_transfer_manifest(root,intent,identity,owner,b"not a replacement",authorized=lambda:True)
+        self.assertEqual(duplicate.exception.winerror,80)
 
         def open_writer():
             return win32file.CreateFile(str(leaf), win32con.GENERIC_WRITE, win32con.FILE_SHARE_READ,

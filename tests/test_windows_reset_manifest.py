@@ -96,3 +96,38 @@ class WindowsManifest(unittest.TestCase):
             checked.side_effect=[None,RecoveryRequired()]
             with self.assertRaises(RecoveryRequired):guard.capture_windows_desktop_mixed_manifest(self.plan,self.intent,**args)
         self.assertEqual(active,[])
+
+    def test_durable_manifest_requires_exact_readback_and_remains_under_owner_gates(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm import data_reset_quiescence as guard
+        active=[]; journal=[]; writes=[]
+        @contextmanager
+        def lease(plan,intent,*,authorized):
+            self.assertEqual((plan,intent),(self.plan,self.intent))
+            self.assertTrue(authorized());active.append(True)
+            try:yield lambda:bool(active)
+            finally:active.clear()
+        def write(root,identifier,identity,owner,payload,*,authorized):
+            self.assertTrue(active);self.assertTrue(authorized())
+            self.assertEqual((root,identifier,identity,owner),(self.plan.root,self.intent.id,self.intent.root_identity,self.owner))
+            self.assertEqual(payload,self.payload);writes.append(payload);return (7,51)
+        @contextmanager
+        def read(root,identifier,identity,owner):
+            self.assertTrue(active);self.assertEqual((root,identifier,identity,owner),(self.plan.root,self.intent.id,self.intent.root_identity,self.owner))
+            yield journal[-1]
+        with patch.object(guard,'read_windows_desktop_recovery_intent',side_effect=lease), \
+             patch('awqm.windows_security.current_sid',return_value=self.owner), \
+             patch('awqm.data_reset_journal._locked_source_versions') as checked, \
+             patch('awqm.windows_security.capture_windows_mixed_reset_group',return_value=self.manifest.records) as captured, \
+             patch('awqm.windows_security.write_held_windows_reset_transfer_manifest',side_effect=write), \
+             patch('awqm.windows_security.hold_windows_reset_transfer_manifest',side_effect=read):
+            args=dict(stage_identity=self.manifest.stage,holding_identity=self.manifest.holding,
+                      data_identity=(7,13),expected_stage=((9,'c'*64),(11,'c'*64)),authorized=lambda:True)
+            journal.append(self.payload)
+            self.assertEqual(guard.persist_windows_desktop_mixed_manifest(self.plan,self.intent,**args),self.manifest)
+            self.assertEqual(writes,[self.payload]);self.assertGreaterEqual(checked.call_count,3)
+            self.assertGreaterEqual(captured.call_count,2)
+            journal.append(b'corrupt')
+            with self.assertRaises(RecoveryRequired):guard.persist_windows_desktop_mixed_manifest(self.plan,self.intent,**args)
+        self.assertEqual(active,[])
