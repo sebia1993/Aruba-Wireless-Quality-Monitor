@@ -1314,7 +1314,14 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
         from .device_profiles import Profiles
         try:
             root = Profiles().root
-            require_startup_clear(root)
+            try:
+                require_startup_clear(root)
+            except RecoveryRequired:
+                from .desktop_reset_recovery import offer_native_reset_recovery
+                # Keep the current-SID Desktop singleton and never create a
+                # Dashboard in the process that handles recovery consent.
+                offer_native_reset_recovery(background=start_in_tray)
+                return
             with install_runtime_crash_guards(root / "logs"), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=installed_program(portable))
                 try:
