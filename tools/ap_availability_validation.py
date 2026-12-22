@@ -117,7 +117,12 @@ def exercise(page, role):
     if role == "desktop":
         page.locator("#noc-mode").click()
         expect(page.locator(".operator-noc-signal")).to_be_visible()
-        expect(panel.get_by_role("heading", name="AP 연결 상태")).to_be_visible()
+        expect(panel).to_have_count(0)
+        expect(page.get_by_text("B07-test",exact=True)).to_be_visible()
+        # The compact NOC has one combined list. The full availability
+        # panel is still available on the explicitly chosen detailed board.
+        page.get_by_role("button",name="관제 상세",exact=True).click()
+        expect(panel.get_by_role("heading", name="AP 연결 상태", exact=True)).to_be_visible()
         page.locator("#noc-mode").click()
     if not more.evaluate("node => node.open"):
         more.locator(":scope > summary").click()
