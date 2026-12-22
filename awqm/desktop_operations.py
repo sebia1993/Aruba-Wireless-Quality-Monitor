@@ -50,6 +50,8 @@ class DesktopOperations:
         self.capacity = Capacity(self.root / "data")
         self._audit = None
         self._offline_receipt = None
+        self._manual_backup_offer=None
+        self._manual_backup_job=None
         self._interests = None
         self._interventions = None
         self._focus = None
@@ -886,12 +888,67 @@ class DesktopOperations:
                 return 409, {"error":"backup_schedule_not_admitted"}
             return 200, describe(updated, now)
 
+    def _manual_backup(self,request,owner,authorize):
+        """One-use owner-bound preview, confirmation and asynchronous status."""
+        import json
+        from .offline_analysis_http import _unique_keys
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+        authorize()
+        runtime=getattr(self.diagnostics,"_runtime",None)
+        background=getattr(runtime,"maintenance",None)
+        def admitted():
+            try:
+                authorize()
+                return (not self.devices.closed and not self.devices.handoff_pending
+                        and self._service_state() in ("missing","stopped")
+                        and runtime is not None and self.diagnostics._runtime is runtime
+                        and background is not None and not background.maintenance.stop_requested.is_set())
+            except Exception:
+                return False
+        if not admitted():
+            return 409,{"error":"local_backup_owner_required"}
+        fields=request.get("fields")
+        if type(fields) is dict and fields.keys()=={"payload"}:
+            try:
+                if type(fields["payload"]) is not str or len(fields["payload"])>1024:raise ValueError
+                fields=json.loads(fields["payload"],object_pairs_hook=_unique_keys)
+            except (ValueError,RecursionError):return 400,{"error":"invalid_manual_backup"}
+        with self._lock:
+            if not admitted():return 409,{"error":"local_backup_owner_required"}
+            saved=self._manual_backup_job
+            if "fields" not in request:
+                status=background.manual_backup_status(saved[2]) if saved and saved[:2]==(owner,runtime) else None
+                return 200, status or {"state":"idle","at":None}
+            if fields=={"action":"preview"}:
+                if saved and saved[:2]==(owner,runtime) and background.manual_backup_status(saved[2])=={"state":"running","at":None}:
+                    return 409,{"error":"manual_backup_running"}
+                token=token_hex(24)
+                self._manual_backup_offer=(owner,runtime,token,monotonic()+90)
+                return 200,{"receipt":token,"scope":"radio_core","expires_seconds":90}
+            if (type(fields) is not dict or fields.keys()!={"action","receipt"} or fields["action"] not in ("confirm","cancel")
+                    or type(fields["receipt"]) is not str or len(fields["receipt"])!=48):
+                return 400,{"error":"manual_backup_confirmation_required"}
+            current=self._manual_backup_offer
+            if not current or current[:3]!=(owner,runtime,fields["receipt"]) or monotonic()>=current[3]:
+                return 409,{"error":"manual_backup_preview_expired"}
+            self._manual_backup_offer=None
+            if fields["action"]=="cancel":return 200,{"state":"cancelled"}
+            job=token_hex(24)
+            if not background.submit_manual_backup(job,authorized=admitted):
+                return 409,{"error":"manual_backup_running_or_unavailable"}
+            self._manual_backup_job=(owner,runtime,job)
+            return 202,{"state":"running","at":None}
+
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path == "/api/operations/manual-backup":
+            if path.query:raise ValueError("invalid manual backup route")
+            return self._manual_backup(request,restore_owner,authorize_restore)
         if path.path == "/api/operations/backup-schedule":
             if path.query:
                 raise ValueError("invalid backup schedule route")

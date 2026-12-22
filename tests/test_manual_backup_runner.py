@@ -53,3 +53,48 @@ class ManualBackupRunnerTests(TestCase):
         with patch("awqm.maintenance.verify",side_effect=revoke):
             self.assertEqual(self.run_manual(authorized=lambda:allowed).state,"failed")
         self.assertEqual(list(self.target.iterdir()),[])
+
+    def test_background_manual_exec_is_once_and_does_not_enable_schedule(self):
+        from awqm.maintenance import Maintenance,BackgroundMaintenance
+        m=Maintenance(self.source,self.target,usage=self.space,core_only=True,desktop=True,
+                      backup_schedule_root=self.root,backup_owner_authorized=lambda:True)
+        bg=BackgroundMaintenance(m)
+        self.addCleanup(bg.close)
+        self.assertTrue(bg.submit_manual_backup("fixture-job",authorized=lambda:True))
+        self.assertFalse(bg.submit_manual_backup("fixture-job",authorized=lambda:True))
+        bg.manual_future.result(timeout=10)
+        self.assertEqual(bg.manual_backup_status("fixture-job")["state"],"verified")
+        self.assertEqual(len(list(self.target.iterdir())),1)
+        self.assertFalse(self.schedule.read().policy.enabled)
+        self.assertIsNone(bg.manual_backup_status("other-job"))
+
+    def test_desktop_receipt_is_owner_bound_consumed_on_cancel_and_confirm(self):
+        from awqm.desktop_operations import DesktopOperations
+        from awqm.maintenance import Maintenance,BackgroundMaintenance
+        from unittest.mock import Mock
+        devices=Mock()
+        devices.profiles.root=self.root
+        devices.closed=devices.handoff_pending=False
+        devices.service_status=lambda:"missing"
+        bg=BackgroundMaintenance(Maintenance(self.source,self.target,usage=self.space,
+                     core_only=True,desktop=True,backup_schedule_root=self.root,backup_owner_authorized=lambda:True))
+        self.addCleanup(bg.close)
+        runtime=SimpleNamespace(maintenance=bg)
+        ops=DesktopOperations(devices,SimpleNamespace(_runtime=runtime))
+        def call(fields=None,owner="local"):
+            request={"source":"/api/operations/manual-backup"}
+            if fields is not None:request["fields"]=fields
+            return ops.dispatch(request,restore_owner=owner,authorize_restore=lambda:None)
+        old=call({"action":"preview"})[1]["receipt"]
+        self.assertEqual(call({"action":"confirm","receipt":old},owner="other")[0],409)
+        self.assertEqual(call({"action":"cancel","receipt":old})[0],200)
+        self.assertEqual(call({"action":"confirm","receipt":old})[0],409)
+        self.assertEqual(list(self.target.iterdir()),[])
+        receipt=call({"action":"preview"})[1]["receipt"]
+        self.assertEqual(call({"action":"confirm","receipt":receipt})[0],202)
+        self.assertEqual(call({"action":"confirm","receipt":receipt})[0],409)
+        bg.manual_future.result(timeout=10)
+        self.assertEqual(call()[1]["state"],"verified")
+        self.assertEqual(call(owner="other")[1]["state"],"idle")
+        self.assertEqual(len(list(self.target.iterdir())),1)
+        self.assertFalse(self.schedule.read().policy.enabled)

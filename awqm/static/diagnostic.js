@@ -10565,6 +10565,51 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function localManualBackupPanel(){
+  const panel=el("section");panel.id="local-manual-backup";
+  const route="/api/operations/manual-backup",epoch=sessionGeneration;
+  const start=el("button","지금 수동 백업"),refresh=el("button","백업 상태 다시 확인"),result=el("p");
+  result.setAttribute("role","status");start.type=refresh.type="button";start.disabled=true;
+  panel.append(el("h3","수집 데이터 수동 백업"),
+    el("p","예약과 독립적으로 새 백업을 만듭니다. 핵심·Radio 원시/집계 및 현재 백업 지원 자료를 검증하며 설정·계정은 변경하지 않습니다. 기존 백업은 보존됩니다.","obs-note"),
+    start,refresh,result);
+  let busy=false,timer=null;
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  const labels={idle:"수동 백업 대기",running:"백업 진행 중",verified:"검증된 백업 생성 완료",
+    owner_unavailable:"현재 저장소 소유권 확인 필요",disk_protection:"저장 공간 부족으로 백업 보류",
+    location_unavailable:"백업 위치 확인 필요",pending_writes:"저장 대기 중 · 나중에 다시 실행",
+    failed:"백업 실패 · 원본 보존",cancelled:"백업 취소"};
+  function render(value){
+    result.textContent=(labels[value.state]||"백업 결과 미확인")+(value.at!=null?" · "+kst(value.at):"");
+    start.disabled=busy||value.state==="running";
+    if(value.state==="running"&&active())timer=setTimeout(load,1000);
+  }
+  async function load(){
+    clearTimeout(timer);if(!active())return;
+    try{const value=await request(route);if(active())render(value);}
+    catch{if(active()){start.disabled=true;result.textContent="현재 로컬 수집 저장소가 준비되지 않았습니다.";}}
+  }
+  async function send(fields){
+    const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(fields)})});
+    if(!response.ok)throw Error("manual_backup_unavailable");
+    return response.json();
+  }
+  start.addEventListener("click",async()=>{
+    if(!active()||busy)return;
+    busy=true;start.disabled=true;clearTimeout(timer);
+    try{
+      const plan=await send({action:"preview"});
+      if(!active())return;
+      const confirmed=confirm("새 수집 데이터 백업을 생성하고 검증할까요? 기존 백업과 원본은 그대로 둡니다.");
+      const state=await send({action:confirmed?"confirm":"cancel",receipt:plan.receipt});
+      if(active()){busy=false;render(state);}
+    }catch{if(active()){result.textContent="백업 요청을 확인하지 못했습니다. 상태를 다시 확인하세요.";}}
+    finally{busy=false;if(active()&&result.textContent==="백업 취소")start.disabled=false;}
+  });
+  refresh.addEventListener("click",load);
+  queueMicrotask(load);return panel;
+}
+
 function localBackupSchedulePanel(){
   const panel=el("section");panel.id="local-backup-schedule";
   const route="/api/operations/backup-schedule", epoch=sessionGeneration;
@@ -10765,7 +10810,7 @@ function showSettings(c){
         unified.storage(info);
         $("storage-policy").replaceChildren(maintenancePanel(info,true,true),settingsAudit);
       };
-      obsHost.append(localBackupSchedulePanel());
+      obsHost.append(localManualBackupPanel(),localBackupSchedulePanel());
       showStorage(null);
       request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
     }else{

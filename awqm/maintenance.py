@@ -7,7 +7,7 @@ Run from the single collection coordinator, not from an HTTP request.
 import hashlib,json,logging,os,shutil,sqlite3,time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Event, RLock
 from uuid import uuid4
 from .archive_retention import ArchiveRetention
 from .audit import AuditLog, BACKUP_EVENT
@@ -356,15 +356,45 @@ class BackgroundMaintenance:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="awqm-maintenance")
         self.pending = None
         self.last = None
+        self.manual_lock=RLock()
+        self.manual_id=None
+        self.manual_future=None
+
+    def submit_manual_backup(self,job,*,authorized):
+        """Queue at most one explicitly confirmed local job on the same worker."""
+        with self.manual_lock:
+            if (not callable(authorized) or authorized() is not True
+                    or self.maintenance.stop_requested.is_set() or job==self.manual_id
+                    or self.manual_future is not None and not self.manual_future.done()):
+                return False
+            try:
+                future=self.pool.submit(self.maintenance.manual_backup,authorized=authorized)
+            except RuntimeError:
+                return False
+            self.manual_id,self.manual_future=job,future
+            return True
+
+    def manual_backup_status(self,job):
+        with self.manual_lock:
+            if not job or job!=self.manual_id or self.manual_future is None:return None
+            if not self.manual_future.done():return {"state":"running","at":None}
+            try:
+                result,at=self.manual_future.result()
+                return {"state":result.state,"at":at}
+            except Exception:
+                return {"state":"failed","at":None}
 
     def tick(self):
         if self.pending is not None:
             if self.pending.done():
                 return self.finish()
             return {"status":"running"}
-        if self.last is not None and self.maintenance.clock() < self.maintenance.next_at:
-            return self.last
-        self.pending = self.pool.submit(self.maintenance.tick)
+        with self.manual_lock:
+            if self.manual_future is not None and not self.manual_future.done():
+                return {"status":"running"}
+            if self.last is not None and self.maintenance.clock() < self.maintenance.next_at:
+                return self.last
+            self.pending = self.pool.submit(self.maintenance.tick)
         return {"status":"running"}
 
     def finish(self):
@@ -492,6 +522,25 @@ class Maintenance:
         self.backup_schedule=(BackupScheduleStore(backup_schedule_root)
             if backup_schedule_root is not None and callable(backup_owner_authorized) else None)
         self.backup_owner_authorized=backup_owner_authorized
+
+    def manual_backup(self,*,authorized):
+        from .backup_schedule import run_manual_backup,BackupRun
+        from .control_ledger import settings_restore_guard
+        def admitted():
+            try:
+                return (self.backup_schedule is not None and not self.stop_requested.is_set()
+                        and not self.hold_reason and self.backup_owner_authorized() is True
+                        and authorized() is True)
+            except Exception:
+                return False
+        if not admitted():return BackupRun("owner_unavailable"),None
+        try:
+            with settings_restore_guard(self.backup_schedule.root):
+                result=run_manual_backup(self.store,self.backup_root,confirmed=True,
+                            authorized=admitted,usage=self.usage)
+                return result,int(self.clock()) if result.state=="verified" else None
+        except (OSError,ValueError,RuntimeError,sqlite3.Error):
+            return BackupRun("failed"),None
 
     def _tick_scheduled_backup(self,now):
         from .backup_schedule import run_due_backup,schedule_window
