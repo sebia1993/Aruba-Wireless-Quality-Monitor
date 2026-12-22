@@ -41,6 +41,8 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
     if scheduled_slot is not None:
         if type(scheduled_slot) is not int or not 0<=scheduled_slot<253402214399 or not callable(authorized) or authorized() is not True:
             raise ValueError("scheduled backup reservation required")
+    if authorized is not None and (not callable(authorized) or authorized() is not True):
+        raise ValueError("backup approval required")
     dst=Path(destination).absolute()
     if dst.is_symlink() or getattr(dst,"is_junction",lambda:False)():
         raise ValueError("new backup directory outside data root required")
@@ -86,13 +88,13 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
         if scheduled_slot is not None:
             manifest["scheduled_slot"]=scheduled_slot
         write_json(snap/"manifest.json",manifest)
-        if scheduled_slot is not None:
-            # A scheduled point is only published after verifying the actual
-            # staged bytes and exact current owner approval again.
+        if authorized is not None:
+            # A user-authorized point is published only after validating
+            # staged bytes and rechecking current owner approval.
             verify(snap)
             _validate_restored_incident_links(snap/"core.db")
             if authorized() is not True:
-                raise ValueError("scheduled backup approval changed")
+                raise ValueError("backup approval changed")
             require_backup_space(store.root,dst,usage=usage)
         from .fs_safe import publish_new_directory
         publish_new_directory(snap,dst)

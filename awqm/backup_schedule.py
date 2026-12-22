@@ -305,3 +305,56 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None)
         except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:
             # No raw paths, credentials, or native exception text are returned.
             return BackupRun("disk_protection" if str(exc)=="disk_protection" else "failed",slot)
+
+
+def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None):
+    """Create one verified new Radio/core point, independent of the calendar.
+
+    The caller must consume an explicit one-use confirmation and hold the
+    coordinator's owner gate for the whole invocation. No schedule record
+    is created or changed, and no prior backup is removed or overwritten.
+    """
+    import os,shutil,sqlite3
+    from uuid import uuid4
+    from .maintenance import verified_backup,verify
+    from .storage import require_backup_space,disk_level,DAY,MONTH
+    from .storage_capacity import stop_floor_bytes
+    if confirmed is not True:
+        return BackupRun("confirmation_required")
+    if not callable(authorized) or authorized() is not True:
+        return BackupRun("owner_unavailable")
+    usage=usage or shutil.disk_usage
+    with _RECORD_LOCK:
+        try:
+            source,source_id=_existing_local_directory(store.root)
+            target,target_id=_existing_local_directory(backup_root)
+            if source==target or source in target.parents or target in source.parents:
+                return BackupRun("location_unavailable")
+            if store.pending_count():
+                return BackupRun("pending_writes")
+            destination=target/("manual-"+uuid4().hex)
+            estimate=1024**2
+            with os.scandir(source) as files:
+                for entry in files:
+                    base=entry.name.removesuffix("-wal")
+                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or base=="interests.db":
+                        if not entry.is_file(follow_symlinks=False):
+                            return BackupRun("location_unavailable")
+                        estimate+=entry.stat(follow_symlinks=False).st_size
+            space=usage(target)
+            if (disk_level(space.free,space.total)=="critical"
+                    or space.free-estimate<=stop_floor_bytes(space.total)):
+                return BackupRun("disk_protection")
+            require_backup_space(source,destination,usage=usage)
+            def admitted():
+                return (authorized() is True and _existing_local_directory(source)==(source,source_id)
+                        and _existing_local_directory(target)==(target,target_id))
+            if not admitted():
+                return BackupRun("owner_unavailable")
+            published=verified_backup(store,destination,include_raw=True,include_aggregates=True,
+                                      usage=usage,authorized=admitted)
+            if published!=destination or "scheduled_slot" in verify(published):
+                return BackupRun("failed")
+            return BackupRun("verified",name=destination.name)
+        except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:
+            return BackupRun("disk_protection" if str(exc)=="disk_protection" else "failed")
