@@ -100,3 +100,52 @@ class ScheduledBackupRunnerTests(unittest.TestCase):
         status=reader.web_status(False,None)
         self.assertEqual(status["scheduled_backup_state"],"verified")
         self.assertNotIn(str(self.root),repr(status))
+
+    def test_default_off_manual_point_then_explicit_schedule_resume_and_disable(self):
+        from awqm.maintenance import Maintenance
+        def runtime():
+            return Maintenance(self.source,self.destination,clock=lambda:self.now,usage=self.space,
+                               core_only=True,desktop=True,backup_schedule_root=self.root,
+                               backup_owner_authorized=lambda:True,existing_backup_root=True)
+
+        m=runtime()
+        default=self.schedule.read()
+        self.assertEqual((default.policy.enabled,default.policy.hours),(False,6))
+        for now in (at(21,8),at(22,8)):
+            self.now=now
+            state=m.tick(force=True)
+            self.assertEqual(state["scheduled_backup_state"],"disabled")
+            self.assertIsNone(state["next_scheduled_backup"])
+        self.assertEqual(list(self.destination.iterdir()),[])
+        manual,completed=m.manual_backup(authorized=lambda:True)
+        self.assertEqual((manual.state,completed),("verified",self.now))
+        manual_path=self.destination/manual.name
+        original=verify(manual_path)
+        self.assertNotIn("scheduled_slot",original)
+        self.assertEqual(self.schedule.read(),default)
+
+        self.configure()
+        self.now=at(22,13,59)
+        self.assertEqual(m.tick(force=True)["next_scheduled_backup"],at(22,14))
+        self.assertEqual(list(self.destination.iterdir()),[manual_path])
+        # Simulated resume skips intermediate slots; another runtime at the
+        # same timestamp shares the durable claim, not the first object's memory.
+        self.now=at(24,23)
+        state=m.tick(force=True)
+        self.assertEqual(state["scheduled_backup_state"],"verified")
+        self.assertEqual(state["scheduled_backup_slot"],at(24,20))
+        self.assertEqual(state["next_scheduled_backup"],at(25,2))
+        paths=set(self.destination.iterdir())
+        self.assertEqual(len(paths),2)
+        self.assertEqual(verify((paths-{manual_path}).pop())["scheduled_slot"],at(24,20))
+        restarted=runtime()
+        self.assertEqual(restarted.tick(force=True)["next_scheduled_backup"],at(25,2))
+        self.assertEqual(set(self.destination.iterdir()),paths)
+
+        self.schedule.configure(self.schedule.read(),BackupSchedule(),authorized=lambda:True)
+        self.now=at(25,8)
+        state=restarted.tick(force=True)
+        self.assertEqual(state["scheduled_backup_state"],"disabled")
+        self.assertIsNone(state["next_scheduled_backup"])
+        self.assertEqual(set(self.destination.iterdir()),paths)
+        self.assertEqual(verify(manual_path),original)
