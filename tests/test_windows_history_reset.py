@@ -88,8 +88,16 @@ class NativeWindowsHistoryReset(unittest.TestCase):
         require_startup_clear(root)
         self.assertFalse((root/"data"/"association.db").exists())
         self.assertEqual(retained.read_bytes(),b"retained")
-        self.assertEqual([p.name for p in root.glob(".awqm-reset-*")],
-                         [".awqm-reset-closeout-"+result.intent.id])
+        plan_leaf=".awqm-reset-original-plan-"+result.intent.id
+        self.assertEqual(sorted(p.name for p in root.glob(".awqm-reset-*")),
+                         [".awqm-reset-closeout-"+result.intent.id,plan_leaf])
+        # The extra control is intentional: restart/recovery verifies the
+        # original review. It is not a pending marker or an unretired file.
+        from awqm.windows_reset_plan import decode_windows_reset_plan
+        from awqm.windows_security import _hold_windows_reset_evidence
+        owner=current_sid()
+        with _hold_windows_reset_evidence(root,plan_leaf,result.intent.root_identity,owner) as raw:
+            self.assertEqual(decode_windows_reset_plan(raw,root,result.intent,owner),plan)
         with closing(sqlite3.connect(root/"devices.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM management_area_windows").fetchone(),(0,))
             self.assertEqual(db.execute("SELECT value FROM preserve_me").fetchone(),("fixture",))

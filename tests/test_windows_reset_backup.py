@@ -96,7 +96,14 @@ class ResetBackupPolicy(TestCase):
         if (win32file.GetDriveType(self.root.anchor) != win32con.DRIVE_FIXED
                 or win32api.GetVolumeInformation(self.root.anchor)[4] != "NTFS"):
             self.skipTest("not a fixed NTFS native fixture")
-        destination = self.root.parent.parent / "private destination"
+        # Have native ACL checks inspect realistic current-user-only fixture
+        # files rather than whatever DACL the hosted TEMP directory inherited.
+        sandbox = Path(self.enterContext(TemporaryDirectory())).resolve() / "private fixture"
+        win32file.CreateDirectory(str(sandbox), _private_security(current_sid(), descendants=True))
+        self.root=sandbox/"AWQM"/"desktop"
+        (self.root/"data").mkdir(parents=True)
+        (self.root/"config").mkdir()
+        destination=sandbox/"private destination"
         win32file.CreateDirectory(str(destination), _private_security(current_sid(), descendants=True))
         dbfile = self.root / "data/radio_5m_202612.db"
         with closing(sqlite3.connect(dbfile)) as db:

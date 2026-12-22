@@ -111,20 +111,21 @@ def _native_errors():
 
 @contextmanager
 def _holding_destination(plan, destination, owner):
-    import os
+    from win32com.shell import shell, shellcon
 
     path = PureWindowsPath(destination)
     # Exclude all Desktop/service app trees, not merely the selected scope.
     desktop = PureWindowsPath(plan.root).parent
-    programdata = os.getenv("ProgramData")
+    programdata = shell.SHGetFolderPath(0,shellcon.CSIDL_COMMON_APPDATA,0,0)
     if not programdata:
         raise RecoveryRequired()
     service = PureWindowsPath(programdata) / "AWQM"
     if (path.is_relative_to(desktop) or desktop.is_relative_to(path)
             or path.is_relative_to(service) or service.is_relative_to(path)):
         raise RecoveryRequired()
-    with _hold_approved_reset_root(path, inserting_child=True) as (folder, held):
-        check_reset_stage_handle_acl(held.handle, owner, require_protected=True)
+    # READ_CONTROL plus same-handle ACL verification must be requested when
+    # opening; a traversal-only directory handle cannot read its DACL.
+    with _hold_approved_reset_root(path, inserting_child=True, acl_owner=owner) as (folder, held):
         yield folder, held
 
 

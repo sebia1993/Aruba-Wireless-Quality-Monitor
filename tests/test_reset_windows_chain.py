@@ -34,6 +34,13 @@ class WindowsChain(unittest.TestCase):
                 self.actions.append(("close",str(path)))
         self.hold = self.enterContext(patch.object(win,"_hold_reset_handle",side_effect=handle))
 
+    def test_insert_root_can_require_acl_without_giving_ancestors_read_control(self):
+        with win._hold_approved_reset_root(ROOT,inserting_child=True,acl_owner=SID) as (_, root):
+            self.assertEqual(root.identity[0],7)
+            self.assertTrue(all(call.kwargs["acl_owner"] is None for call in self.hold.call_args_list[:-1]))
+            self.assertEqual(self.hold.call_args_list[-1].kwargs["acl_owner"],SID)
+            self.assertEqual(self.hold.call_args_list[-1].kwargs["move"],"destination")
+
     def test_each_ancestor_is_held_until_protected_stage_closes(self):
         wanted = PureWindowsPath(ROOT) / STAGE
         with win.hold_reset_stage_chain(ROOT,STAGE,SID) as held:

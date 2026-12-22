@@ -275,7 +275,7 @@ class ResetStageChain:
 
 
 @contextmanager
-def _hold_approved_reset_root(approved_root, *, inserting_child=False):
+def _hold_approved_reset_root(approved_root, *, inserting_child=False, acl_owner=None):
     """Hold every directory to the pre-authorized fixed NTFS root."""
     import win32api
     import win32con
@@ -300,7 +300,7 @@ def _hold_approved_reset_root(approved_root, *, inserting_child=False):
     with ExitStack() as held:
         for ancestor in reversed(root.parents):
             held.enter_context(_hold_reset_handle(ancestor,directory=True,volume=serial,acl_owner=None))
-        root_object = held.enter_context(_hold_reset_handle(root,directory=True,volume=serial,acl_owner=None,
+        root_object = held.enter_context(_hold_reset_handle(root,directory=True,volume=serial,acl_owner=acl_owner,
             move="destination" if inserting_child else None))
         yield root, root_object
 

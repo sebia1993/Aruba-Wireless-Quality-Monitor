@@ -1,4 +1,5 @@
 """Synthetic exact scoped reset backup exports; never open an operator profile."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -20,8 +21,9 @@ class LogicalResetBackupTests(unittest.TestCase):
         (self.root / "data").mkdir(parents=True)
         (self.root / "config").mkdir()
         (self.root / "secrets").mkdir()
-        with sqlite3.connect(self.root / "data/radio_5m_202612.db") as db:
+        with closing(sqlite3.connect(self.root / "data/radio_5m_202612.db")) as db:
             db.execute(AGG_SCHEMA)
+            db.commit()
         (self.root / "config/collection-policy.json").write_text(
             json.dumps(CollectionPolicy().to_dict()))
         (self.root / "secrets/control-cred-desktop.json").write_text("do not export")
