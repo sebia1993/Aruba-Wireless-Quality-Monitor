@@ -160,7 +160,9 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
     Both existing owner gates are held until creation and exact readback.
     No product route may use this until native recovery qualification.
     """
+    from .data_reset import _identity as stat_identity
     from .data_reset_journal import PendingReset, _decode_bound
+    from .windows_reset_plan import encode_windows_reset_plan, persist_original_windows_reset_plan
     from .windows_security import (_hold_approved_reset_root, _write_held_desktop_reset_marker,
                                    current_sid, read_held_windows_reset_marker)
 
@@ -172,14 +174,30 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
             owner=current_sid()
             with _hold_approved_reset_root(root) as (_,held):
                 root_identity=held.identity
+                original_stat_root=stat_identity(root)[:2]
             intent=PendingReset(token_hex(16),"desktop",confirmed.mode,root_identity,
                 confirmed.signature,len(confirmed.purge_files)+len(confirmed.mixed_databases),backup,native=True)
+            # Reject an unrepresentable plan before creating the startup fence.
+            encode_windows_reset_plan(confirmed,intent,owner,stat_root=original_stat_root)
+
             def still_admitted():
                 revalidate()
                 return True
             _write_held_desktop_reset_marker(root,root_identity,owner,intent.bytes(),authorized=still_admitted)
-            raw=read_held_windows_reset_marker(root,root_identity,owner)
-            if _decode_bound(raw,"desktop",root_identity,native=True)!=intent:
+            def still_fenced():
+                # The original owner and settings locks remain held. After
+                # marker creation a normal preview would (correctly) refuse.
+                return (authorized() is True and current_sid()==owner
+                        and _native_scope_root("desktop")==root
+                        and _desktop_scm_state() in ("stopped","missing")
+                        and stat_identity(root)[:2]==original_stat_root
+                        and _decode_bound(read_held_windows_reset_marker(root,root_identity,owner),
+                                          "desktop",root_identity,native=True)==intent)
+            if not still_fenced():
+                raise RecoveryRequired()
+            persist_original_windows_reset_plan(confirmed,intent,owner,
+                                               stat_root=original_stat_root,authorized=still_fenced)
+            if not still_fenced():
                 raise RecoveryRequired()
             return intent
         except (OSError,ValueError) as exc:

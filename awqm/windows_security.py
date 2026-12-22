@@ -379,6 +379,9 @@ def _reset_evidence_limit(leaf):
         raise ValueError("invalid native reset evidence name")
     if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal)-[0-9a-f]{32}",leaf):
         return 4096
+    if re.fullmatch(r"\.awqm-reset-original-plan-[0-9a-f]{32}",leaf):
+        from .windows_reset_plan import MAX_PLAN_BYTES
+        return MAX_PLAN_BYTES
     if re.fullmatch(r"\.awqm-reset-closeout-[0-9a-f]{32}",leaf):
         from .windows_reset_terminal import _CLOSEOUT_MAX
         return _CLOSEOUT_MAX

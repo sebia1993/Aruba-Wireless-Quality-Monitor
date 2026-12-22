@@ -68,7 +68,10 @@ class WindowsGuard(unittest.TestCase):
         from awqm import windows_security as native
         from awqm.data_reset_fence import RecoveryRequired
         from awqm.data_reset_journal import _decode
+        from awqm.windows_reset_plan import decode_windows_reset_plan
         journal=[]
+        checkpoint=[]
+        owner="S-1-5-21-1"
         resource=self.desktop/"data"/"association.db"
         resource.parent.mkdir()
         resource.write_bytes(b"synthetic original")
@@ -80,20 +83,38 @@ class WindowsGuard(unittest.TestCase):
             self.assertEqual(self.events[-1],"control acquired")
             yield path,SimpleNamespace(identity=(19,23))
 
-        def write(path,identity,owner,data,*,authorized):
-            self.assertEqual((path,identity,owner),(self.desktop,(19,23),"fixture-owner"))
+        def write(path,identity,sid,data,*,authorized):
+            self.assertEqual((path,identity,sid),(self.desktop,(19,23),owner))
             self.assertIs(authorized(),True)
             journal.append(data)
             (path/RESET_MARKER).write_bytes(data)
 
+        def write_checkpoint(path,leaf,identity,sid,data,*,authorized):
+            self.assertEqual(self.events[-1],"control acquired")
+            self.assertEqual((path,identity,sid),(self.desktop,(19,23),owner))
+            self.assertTrue(leaf.startswith(".awqm-reset-original-plan-"))
+            self.assertTrue((path/RESET_MARKER).is_file())
+            self.assertEqual(resource.read_bytes(),b"synthetic original")
+            self.assertIs(authorized(),True)
+            checkpoint.append(data)
+            return (19,31)
+
+        @contextmanager
+        def held_checkpoint(path,leaf,identity,sid,*,include_identity):
+            self.assertTrue(include_identity)
+            yield ((19,31),checkpoint[0])
+
         with patch.object(native,"_hold_approved_reset_root",side_effect=root), \
-             patch.object(native,"current_sid",return_value="fixture-owner"), \
+             patch.object(native,"current_sid",return_value=owner), \
              patch.object(native,"_write_held_desktop_reset_marker",side_effect=write) as writer, \
-             patch.object(native,"read_held_windows_reset_marker",side_effect=lambda *a:journal[-1]):
+             patch.object(native,"read_held_windows_reset_marker",side_effect=lambda *a:journal[-1]), \
+             patch.object(native,"_write_held_desktop_reset_evidence",side_effect=write_checkpoint), \
+             patch.object(native,"_hold_windows_reset_evidence",side_effect=held_checkpoint):
             intent=gate.prepare_windows_desktop_reset_intent(plan,backup=True,authorized=lambda:self.permitted)
             with self.assertRaises(RecoveryRequired):
                 gate.prepare_windows_desktop_reset_intent(plan,backup=True,authorized=lambda:self.permitted)
             writer.assert_called_once()
+        self.assertEqual(decode_windows_reset_plan(checkpoint[0],self.desktop,intent,owner),plan)
         self.assertEqual(intent.root_identity,(19,23))
         self.assertEqual(intent.plan_signature,plan.signature)
         self.assertTrue(intent.backup)
@@ -102,6 +123,33 @@ class WindowsGuard(unittest.TestCase):
         self.assertNotIn(b"association.db",journal[0])
         with self.assertRaises(RecoveryRequired):
             _decode(journal[0],"desktop",SimpleNamespace(st_dev=19,st_ino=23))
+
+    def test_failed_original_checkpoint_keeps_fence_and_never_returns_prepared(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from awqm import windows_security as native
+        from awqm.data_reset_fence import RecoveryRequired, require_startup_clear
+
+        source=self.desktop/"devices.sqlite3"
+        source.write_bytes(b"synthetic original")
+        plan=preview(self.desktop,"desktop",Mode.FULL)
+        marker=self.desktop/RESET_MARKER
+
+        def write(path,identity,owner,raw,*,authorized):
+            self.assertTrue(authorized())
+            marker.write_bytes(raw)
+
+        with patch.object(native,"_hold_approved_reset_root",
+                          return_value=nullcontext((self.desktop,SimpleNamespace(identity=(19,23))))), \
+             patch.object(native,"current_sid",return_value="S-1-5-21-1"), \
+             patch.object(native,"_write_held_desktop_reset_marker",side_effect=write), \
+             patch.object(native,"read_held_windows_reset_marker",side_effect=lambda *a:marker.read_bytes()), \
+             patch.object(native,"_write_held_desktop_reset_evidence",side_effect=OSError("synthetic failed write")):
+            with self.assertRaises(RecoveryRequired):
+                gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.desktop)
+        self.assertEqual(source.read_bytes(),b"synthetic original")
 
     def test_native_marker_for_other_scope_never_takes_ownership(self):
         plan=preview(self.service,"service",Mode.FULL)
