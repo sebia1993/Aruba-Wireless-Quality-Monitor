@@ -1195,7 +1195,7 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
     from winerror import ERROR_FILE_NOT_FOUND
     from .data_reset_fence import RecoveryRequired
     from .windows_reset_terminal import next_terminal_cleanup, next_terminal_directory_cleanup
-    from .data_reset import _MIXED_DATABASES
+    from .data_reset import Mode,_MIXED_DATABASES
 
     if (type(classify) is not bool or classify and (directories or delete is not None)
             or type(directories) is not bool) or (delete is not None and (
@@ -1203,12 +1203,36 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
             or not callable(authorized))):
         raise RecoveryRequired()
     deleting = None
+    full = plan.mode is Mode.FULL
+    if full:
+        from .windows_full_reset import _full_reset_sources,_intent_leaves
+        from .windows_reset_terminal import TerminalCleanupInventory
+        source_paths = tuple(name for name,_ in _full_reset_sources(plan, backup=intent.backup))
+        _,_,holding_leaf = _intent_leaves(intent)
+        if (type(inventory) is not TerminalCleanupInventory or inventory.evidence.intent != intent
+                or inventory.evidence.owner != owner or len(inventory.directories) != 1
+                or inventory.directories[0][0] != holding_leaf
+                or tuple(name for name,_ in inventory.live_parents) != source_paths
+                or tuple(name for name,_ in inventory.live) != source_paths):
+            raise RecoveryRequired()
+        live_proofs = dict(inventory.live)
+        if inventory.evidence.disposition == "commit":
+            expected_private = tuple((holding_leaf,f"{i:05d}.full-original")
+                                     for i in range(1,len(source_paths)+1))
+            if (tuple((target.folder,target.leaf) for target in inventory.targets) != expected_private
+                    or any(value is not None for value in live_proofs.values())):
+                raise RecoveryRequired()
+        elif (inventory.evidence.disposition != "rollback" or inventory.targets
+                or any(value is None for value in live_proofs.values())):
+            raise RecoveryRequired()
 
-    def receipt(path, volume, *, deleting_target=False):
+    def receipt(path, volume, *, deleting_target=False, expected=None):
         nonlocal deleting
         try:
             obj = stack.enter_context(_hold_reset_handle(path,directory=False,volume=volume,
                           acl_owner=owner,read_content=True,move="source" if deleting_target else None))
+            if full and (expected is None or (obj.identity,obj.size,obj.modified)!=expected[:3]):
+                raise RecoveryRequired()
             value = _read_reset_content_receipt(obj,volume=volume)
             if deleting_target:
                 deleting = obj
@@ -1226,7 +1250,13 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
         live = {}
         for relative, identity in inventory.live_parents:
             path = PureWindowsPath(relative)
-            if len(path.parts) == 1 and relative in _MIXED_DATABASES:
+            if full and len(path.parts) == 2:
+                parent = root / path.parts[0]
+                obj = parents.get(parent)
+                if obj is None:
+                    obj = stack.enter_context(_hold_reset_handle(parent,directory=True,volume=volume,acl_owner=None))
+                    parents[parent] = obj
+            elif len(path.parts) == 1 and (full or relative in _MIXED_DATABASES):
                 parent, obj = root, root_object
             elif len(path.parts) == 2 and path.parts[0] == "data" and relative == f"data/{path.name}":
                 parent = root / "data"
@@ -1238,7 +1268,8 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
                 raise RecoveryRequired()
             if obj.identity != identity:
                 raise RecoveryRequired()
-            live[relative] = receipt(parent / path.name, volume)
+            live[relative] = receipt(parent / path.name, volume,
+                                     expected=live_proofs[relative] if full else None)
         expected = {folder:{} for folder,_ in inventory.directories}
         for target in inventory.targets:
             expected[target.folder][target.leaf] = target.receipt
@@ -1261,7 +1292,7 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
                 deleting = held
             if (directories and names) or not set(names) <= expected[folder].keys():
                 raise RecoveryRequired()
-            observed = {name:receipt(path / name, volume, deleting_target=(
+            observed = {name:receipt(path / name, volume, expected=expected[folder][name], deleting_target=(
                 not directories and delete is not None
                 and (folder,name)==(delete.folder,delete.leaf))) for name in names}
             if _reset_stage_names(path,len(expected[folder])+1) != names:

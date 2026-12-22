@@ -235,6 +235,22 @@ class FullResetBeforeState(unittest.TestCase):
             full._move_full_verified(plan, custody, 1, rollback=True, revalidate=lambda: True)
             self.assertEqual(full._observe_full_custody(plan, custody), ("untouched",))
             self.assertEqual((root / "devices.sqlite3").read_bytes(), b"synthetic-only")
+            from awqm import windows_reset_terminal as terminal
+            full._move_full_verified(plan, custody, 1, rollback=False, revalidate=lambda: True)
+            terminal_args = dict(history_raw=proof.bytes(), custody_raw=custody.bytes(), mixed_raw=None)
+            evidence = terminal.terminal_reset_evidence(plan, intent, owner, **terminal_args,
+                         history_phases=("held",), mixed_phases=(), disposition="commit")
+            inventory = terminal.terminal_cleanup_inventory(plan, intent, owner, **terminal_args,
+                        terminal_raw=evidence.bytes(), disposition="commit")
+            self.assertEqual(win.observe_windows_terminal_cleanup(plan,intent,owner,inventory,
+                             delete=inventory.targets[0], authorized=lambda: True),inventory.targets[0])
+            self.assertIsNone(win.observe_windows_terminal_cleanup(plan,intent,owner,inventory))
+            self.assertEqual(win.observe_windows_terminal_cleanup(plan,intent,owner,inventory,
+                             delete=inventory.directories[0], authorized=lambda: True,
+                             directories=True),inventory.directories[0])
+            self.assertIsNone(win.observe_windows_terminal_cleanup(plan,intent,owner,inventory,
+                              directories=True))
+            self.assertTrue((root / name).is_file())  # not a cleanup target
 
     def test_full_move_progress_replay_parent_forgery_and_rollback(self):
         with TemporaryDirectory() as temp:
@@ -305,7 +321,8 @@ class FullResetBeforeState(unittest.TestCase):
             with patch.multiple(full, _held_full_custody=custody_context,
                     _hold_approved_reset_root=hold_root, _hold_reset_handle=hold,
                     _hold_reset_move_endpoint=move_endpoint, _read_reset_content_receipt=receipt,
-                    rename_held_reset_object=rename):
+                    rename_held_reset_object=rename,
+                    require_windows_reset_terminal_absent=lambda *args: True):
                 yes = lambda: True
                 state = full.inspect_windows_desktop_full_custody(plan, intent, authorized=yes)
                 self.assertEqual(state, ("untouched",) * 3)
@@ -365,3 +382,114 @@ class FullResetBeforeState(unittest.TestCase):
                              ("web.json", ("config/web.json", 0, True))):
             with self.subTest(leaf=leaf), self.assertRaises(ValueError):
                 win._reset_rename_request(128, leaf, full_target=target)
+
+    def test_full_terminal_binding_and_interrupted_cleanup_replay(self):
+        from awqm import windows_reset_terminal as terminal
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "secrets").mkdir()
+            (root / "logs").mkdir()
+            sources = ("logs/runtime-crash.jsonl", "secrets/control-cred-desktop.json")
+            for name in sources:
+                (root / name).write_bytes(b"fixture")
+            plan = self.plan(root, *sources)
+            intent = PendingReset("d" * 32, "desktop", Mode.FULL, (7, 1), plan.signature,
+                                  2, False, native=True)
+            owner = "S-1-5-21-11"
+            stamp = datetime(2026, 12, 23, tzinfo=timezone.utc)
+            proof = full.WindowsFullResetProof(intent, owner, tuple(
+                (path, (7, i), ((7, i + 2), 7, stamp, "b" * 64))
+                for i, path in enumerate(sources, 2)))
+            custody = full.WindowsFullResetCustody(proof, (7, 6))
+            before, held = proof.bytes(), custody.bytes()
+            keys = dict(history_raw=before, custody_raw=held, mixed_raw=None)
+            with self.assertRaises(RecoveryRequired):
+                terminal.terminal_reset_evidence(plan, intent, owner, **keys,
+                    history_phases=("held", "untouched"), mixed_phases=(), disposition="commit")
+            completed = terminal.terminal_reset_evidence(plan, intent, owner, **keys,
+                history_phases=("held", "held"), mixed_phases=(), disposition="commit")
+            inv = terminal.terminal_cleanup_inventory(plan, intent, owner, **keys,
+                terminal_raw=completed.bytes(), disposition="commit")
+            names = terminal.terminal_control_leaves(plan, intent)
+            self.assertEqual(names[:2], full._intent_leaves(intent)[:2])
+            live = dict(inv.live)
+            self.assertEqual(live, dict.fromkeys(sources))
+            folder, folder_id = inv.directories[0]
+            self.assertEqual(folder, full._intent_leaves(intent)[2])
+            files = {item.leaf: item.receipt for item in inv.targets}
+            self.assertEqual(tuple(files), ("00001.full-original", "00002.full-original"))
+            self.assertEqual(terminal.next_terminal_cleanup(inv, live, {folder:(folder_id,files)}),
+                             inv.targets[0])
+            tail = dict(files)
+            del tail[inv.targets[0].leaf]
+            self.assertEqual(terminal.next_terminal_cleanup(inv, live, {folder:(folder_id,tail)}),
+                             inv.targets[1])
+            for unknown in ({**tail, "other": inv.targets[0].receipt},
+                            {inv.targets[0].leaf: inv.targets[0].receipt}):
+                with self.assertRaises(RecoveryRequired):
+                    terminal.next_terminal_cleanup(inv, live, {folder:(folder_id,unknown)})
+            self.assertEqual(terminal.next_terminal_directory_cleanup(inv, live,
+                {folder:(folder_id,{})}), (folder,folder_id))
+            self.assertIsNone(terminal.next_terminal_directory_cleanup(inv, live, {folder:None}))
+            controls = tuple((leaf, (7,i), raw) for i, (leaf,raw) in enumerate(
+                zip(names, (before, held, completed.bytes(), intent.bytes()), strict=True), 7))
+            closeout, again = terminal.terminal_closeout_bytes(plan,intent,owner,"commit",controls)
+            self.assertEqual(again, inv)
+            self.assertEqual(terminal.decode_terminal_closeout(closeout,plan,intent,owner,"commit"),
+                             (controls,inv))
+            retired = dict.fromkeys(names)
+            retired[names[-1]] = controls[-1][1:]
+            self.assertIsNone(terminal.next_terminal_control_cleanup(controls,retired))
+            self.assertEqual(terminal.terminal_marker_state(controls,retired),"ready")
+            retired[names[-1]] = None
+            self.assertEqual(terminal.terminal_marker_state(controls,retired),"completed")
+            replay = {"intent": replace(intent, id="e" * 32), "mode": replace(intent, mode=Mode.HISTORY)}
+            for forged in replay.values():
+                with self.assertRaises(RecoveryRequired):
+                    terminal.decode_terminal_closeout(closeout,plan,forged,owner,"commit")
+            rollback = terminal.terminal_reset_evidence(plan, intent, owner, **keys,
+                history_phases=("untouched", "untouched"), mixed_phases=(), disposition="rollback")
+            restored = terminal.terminal_cleanup_inventory(plan,intent,owner, **keys,
+                terminal_raw=rollback.bytes(), disposition="rollback")
+            self.assertEqual(restored.targets, ())
+            self.assertEqual(dict(restored.live), {path:receipt for path,_,receipt in proof.records})
+            with self.assertRaises(RecoveryRequired):
+                terminal.terminal_cleanup_inventory(plan,intent,owner, **keys,
+                    terminal_raw=completed.bytes(), disposition="rollback")
+
+    def test_full_orchestration_reports_terminal_interruption_and_replays_without_new_moves(self):
+        from awqm import data_reset_quiescence as native
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "devices.sqlite3"
+            path.write_bytes(b"fixture")
+            plan = self.plan(root, path.name)
+            intent = PendingReset("d" * 32, "desktop", Mode.FULL, (7, 1), plan.signature,
+                                  1, False, native=True)
+            yes = lambda: True
+            from unittest.mock import Mock
+            inspect = Mock(return_value=("untouched",))
+            move = Mock(return_value=("held",))
+            with patch.multiple(full, inspect_windows_desktop_full_custody=inspect,
+                                advance_windows_desktop_full_custody=move):
+                cleanup = Mock(side_effect=(RecoveryRequired(), None))
+                finish = Mock(side_effect=("completed", "already_completed"))
+                with patch.multiple(native, persist_windows_desktop_terminal=Mock(),
+                    classify_windows_desktop_terminal_cleanup=lambda *args, **kwargs: "files",
+                    advance_windows_desktop_terminal_cleanup=cleanup,
+                    advance_windows_desktop_terminal_directory_cleanup=Mock(return_value=None),
+                    persist_windows_desktop_terminal_closeout=Mock(),
+                    windows_closeout_marker_present=Mock(side_effect=(True, False)),
+                    advance_windows_desktop_terminal_control_cleanup=Mock(return_value=None),
+                    finish_windows_desktop_terminal_closeout=finish):
+                    with self.assertRaises(full.WindowsFullResetInterrupted) as exc:
+                        full.resume_windows_desktop_full_reset(plan, intent, phase="sealed",
+                            disposition="commit", authorized=yes)
+                    self.assertEqual(exc.exception.phase, "terminal")
+                    for phase,status in (("terminal", "completed"), ("closeout", "already_completed")):
+                        result = full.resume_windows_desktop_full_reset(plan, intent, phase=phase,
+                            disposition="commit", authorized=yes)
+                        self.assertEqual(result.status, status)
+                self.assertEqual(inspect.call_count, 1)
+                self.assertEqual(move.call_count, 1)
+            self.assertEqual(path.read_bytes(), b"fixture")

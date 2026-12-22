@@ -561,11 +561,14 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
     from contextlib import ExitStack
     from .windows_history_purge import decode_history_purge,decode_history_custody
     from .windows_reset_manifest import decode_windows_transfer
-    from .windows_reset_terminal import terminal_reset_evidence,decode_terminal_reset_evidence
+    from .data_reset import Mode
+    from .windows_reset_terminal import (terminal_reset_evidence,decode_terminal_reset_evidence,
+                                           _whole_leaves,_whole_proof)
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
         hold_windows_history_custody,hold_windows_reset_transfer_manifest,
         observe_windows_history_custody,observe_windows_mixed_reset_group,
-        require_windows_reset_terminal_absent,write_held_windows_reset_terminal,hold_windows_reset_terminal)
+        require_windows_reset_terminal_absent,write_held_windows_reset_terminal,hold_windows_reset_terminal,
+        _hold_windows_reset_evidence)
     try:
         with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
             owner=current_sid()
@@ -574,7 +577,16 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
             if durable and require_windows_reset_terminal_absent(confirmed.root,intent.id,intent.root_identity,owner) is not True:
                 raise RecoveryRequired()
             insertion={"inserting_child":True} if durable else {}
-            if confirmed.purge_files:
+            if confirmed.mode is Mode.FULL:
+                from .windows_full_reset import _full_reset_sources
+                _full_reset_sources(confirmed, backup=intent.backup)
+                before_leaf,custody_leaf,_ = _whole_leaves(confirmed,intent)
+                hraw=stack.enter_context(_hold_windows_reset_evidence(
+                    confirmed.root,before_leaf,intent.root_identity,owner,**insertion))
+                craw=stack.enter_context(_hold_windows_reset_evidence(
+                    confirmed.root,custody_leaf,intent.root_identity,owner,**insertion))
+                _,seal=_whole_proof(confirmed,intent,owner,hraw,craw)
+            elif confirmed.purge_files:
                 hraw=stack.enter_context(hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
                 proof=decode_history_purge(hraw,confirmed,intent,owner)
                 craw=stack.enter_context(hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
@@ -584,7 +596,11 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
                 mixed=decode_windows_transfer(mraw,confirmed,intent,owner)
             def observe():
                 if revalidate() is not True:raise RecoveryRequired()
-                history=observe_windows_history_custody(confirmed,intent,owner,seal) if seal else ()
+                if confirmed.mode is Mode.FULL:
+                    from .windows_full_reset import _observe_full_custody
+                    history=_observe_full_custody(confirmed,seal)
+                else:
+                    history=observe_windows_history_custody(confirmed,intent,owner,seal) if seal else ()
                 states=observe_windows_mixed_reset_group(confirmed.root,intent.id,owner,mixed.records,
                        root_identity=intent.root_identity,stage_identity=mixed.stage,holding_identity=mixed.holding) if mixed else ()
                 _check_terminal_retained_paths(confirmed)
@@ -639,10 +655,11 @@ def classify_windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,aut
 def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,advance,
                                       directories=False,classify=False):
     from contextlib import ExitStack
-    from .windows_reset_terminal import terminal_cleanup_inventory
+    from .data_reset import Mode
+    from .windows_reset_terminal import terminal_cleanup_inventory,_whole_leaves
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
         hold_windows_history_custody,hold_windows_reset_transfer_manifest,
-        hold_windows_reset_terminal,observe_windows_terminal_cleanup)
+        hold_windows_reset_terminal,observe_windows_terminal_cleanup,_hold_windows_reset_evidence)
     try:
         with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
             owner=current_sid()
@@ -651,8 +668,17 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
             if revalidate() is not True:
                 raise RecoveryRequired()
             terminal=held(hold_windows_reset_terminal)
-            hraw=held(hold_windows_history_purge_proof) if confirmed.purge_files else None
-            craw=held(hold_windows_history_custody) if confirmed.purge_files else None
+            if confirmed.mode is Mode.FULL:
+                from .windows_full_reset import _full_reset_sources
+                _full_reset_sources(confirmed, backup=intent.backup)
+                before_leaf,custody_leaf,_ = _whole_leaves(confirmed,intent)
+                def full_receipt(leaf):
+                    return stack.enter_context(_hold_windows_reset_evidence(
+                        confirmed.root,leaf,intent.root_identity,owner))
+                hraw,craw=full_receipt(before_leaf),full_receipt(custody_leaf)
+            else:
+                hraw=held(hold_windows_history_purge_proof) if confirmed.purge_files else None
+                craw=held(hold_windows_history_custody) if confirmed.purge_files else None
             mraw=held(hold_windows_reset_transfer_manifest) if confirmed.mixed_databases else None
             inventory=terminal_cleanup_inventory(confirmed,intent,owner,history_raw=hraw,
                 custody_raw=craw,mixed_raw=mraw,terminal_raw=terminal,disposition=disposition)

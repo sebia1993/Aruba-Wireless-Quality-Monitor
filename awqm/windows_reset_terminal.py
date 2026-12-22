@@ -19,6 +19,30 @@ from .windows_history_purge import history_purge_paths,decode_history_purge,deco
 from .windows_reset_manifest import decode_windows_transfer
 
 
+def _whole_paths(plan):
+    if type(plan) is ResetPlan and plan.mode is Mode.FULL:
+        from .windows_full_reset import _full_reset_sources
+        return tuple(path for path, _ in _full_reset_sources(plan, backup=False))
+    return history_purge_paths(plan)
+
+
+def _whole_proof(plan, intent, owner, before, custody):
+    if plan.mode is Mode.FULL:
+        from .windows_full_reset import decode_windows_full_reset_proof, decode_windows_full_reset_custody
+        proof = decode_windows_full_reset_proof(before, plan, intent, owner)
+        return proof, decode_windows_full_reset_custody(custody, proof)
+    proof = decode_history_purge(before, plan, intent, owner)
+    return proof, decode_history_custody(custody, proof)
+
+
+def _whole_leaves(plan, intent):
+    if plan.mode is Mode.FULL:
+        from .windows_full_reset import _intent_leaves
+        return _intent_leaves(intent)
+    return (".awqm-reset-history-purge-" + intent.id, ".awqm-reset-history-custody-" + intent.id,
+            ".awqm-reset-history-originals-" + intent.id)
+
+
 @dataclass(frozen=True,repr=False)
 class WindowsResetTerminalEvidence:
     intent: PendingReset
@@ -29,7 +53,8 @@ class WindowsResetTerminalEvidence:
     mixed_digest: str | None
 
     def bytes(self):
-        evidence={"format":"awqm-ntfs-terminal-1","intent":self.intent.id,
+        format_name = "awqm-ntfs-full-terminal-1" if self.intent.mode is Mode.FULL else "awqm-ntfs-terminal-1"
+        evidence={"format":format_name,"intent":self.intent.id,
                   "marker":sha256(self.intent.bytes()).hexdigest(),"owner":self.owner,
                   "disposition":self.disposition,"history":self.history_digest,
                   "custody":self.custody_digest,"mixed":self.mixed_digest}
@@ -39,7 +64,7 @@ class WindowsResetTerminalEvidence:
 def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_raw,
                             history_phases,mixed_phases,disposition):
     """Combine independently decoded groups; reject partial, foreign or aliased evidence."""
-    if (type(plan) is not ResetPlan or plan.scope!="desktop" or plan.mode is not Mode.HISTORY
+    if (type(plan) is not ResetPlan or plan.scope!="desktop" or plan.mode not in (Mode.HISTORY, Mode.FULL)
             or type(intent) is not PendingReset or intent.native is not True
             or intent.scope!=plan.scope or intent.mode is not plan.mode
             or intent.plan_signature!=plan.signature or type(intent.backup) is not bool
@@ -50,16 +75,20 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
             or (disposition=="commit" and intent.backup)):
         raise RecoveryRequired()
     commit=disposition=="commit"
-    paths=history_purge_paths(plan)
-    files=[];directories=[intent.root_identity];data_parents=set()
+    paths=_whole_paths(plan)
+    files=[];directories=[intent.root_identity];data_parents=set();full_parents=set()
     if paths:
-        proof=decode_history_purge(history_raw,plan,intent,owner)
-        seal=decode_history_custody(custody_raw,proof)
+        proof,seal=_whole_proof(plan,intent,owner,history_raw,custody_raw)
         if history_phases!=("held" if commit else "untouched",)*len(paths):
             raise RecoveryRequired()
         directories.append(seal.holding)
         for _,parent,original in proof.records:
-            data_parents.add(parent);files.append(original[0])
+            if plan.mode is Mode.FULL:
+                if parent != intent.root_identity:
+                    full_parents.add(parent)
+            else:
+                data_parents.add(parent)
+            files.append(original[0])
     elif history_raw is not None or custody_raw is not None or history_phases:
         raise RecoveryRequired()
     if plan.mixed_databases:
@@ -76,7 +105,7 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
     # other private directory or original/replacement can alias across groups.
     if len(data_parents)>1:
         raise RecoveryRequired()
-    directories.extend(data_parents)
+    directories.extend(data_parents | full_parents)
     if len(set(directories))!=len(directories) or len(set(files))!=len(files) or set(files)&set(directories):
         raise RecoveryRequired()
     digest=lambda raw:None if raw is None else sha256(raw).hexdigest()
@@ -122,7 +151,7 @@ def terminal_cleanup_inventory(plan,intent,owner,*,history_raw,custody_raw,
     identity, size, mtime and digest of every such file.
     """
     commit=disposition=="commit"
-    history_phases=("held" if commit else "untouched",)*len(history_purge_paths(plan))
+    history_phases=("held" if commit else "untouched",)*len(_whole_paths(plan))
     mixed_phases=("replacement_present" if commit else "untouched",)*len(plan.mixed_databases)
     evidence=terminal_reset_evidence(plan,intent,owner,history_raw=history_raw,
         custody_raw=custody_raw,mixed_raw=mixed_raw,history_phases=history_phases,
@@ -130,15 +159,15 @@ def terminal_cleanup_inventory(plan,intent,owner,*,history_raw,custody_raw,
     decode_terminal_reset_evidence(terminal_raw,evidence)
     directories=[];live=[];live_parents=[];targets=[]
     if history_phases:
-        proof=decode_history_purge(history_raw,plan,intent,owner)
-        custody=decode_history_custody(custody_raw,proof)
-        folder=".awqm-reset-history-originals-"+intent.id
+        proof,custody=_whole_proof(plan,intent,owner,history_raw,custody_raw)
+        folder=_whole_leaves(plan,intent)[2]
         directories.append((folder,custody.holding))
         for i,(relative,parent,original) in enumerate(proof.records,1):
             live_parents.append((relative,parent))
             live.append((relative,None if commit else original))
             if commit:
-                targets.append(TerminalCleanupTarget(folder,f"{i:05d}.history-original",original))
+                suffix = "full-original" if plan.mode is Mode.FULL else "history-original"
+                targets.append(TerminalCleanupTarget(folder,f"{i:05d}.{suffix}",original))
     if mixed_phases:
         mixed=decode_windows_transfer(mixed_raw,plan,intent,owner)
         stage=".awqm-reset-stage-"+intent.id
@@ -212,8 +241,7 @@ def terminal_control_leaves(plan,intent):
     """Exactly the private control receipts, in deterministic retirement order."""
     from .uninstall_scope import RESET_MARKER
     suffix=intent.id
-    return (((".awqm-reset-history-purge-"+suffix,".awqm-reset-history-custody-"+suffix)
-             if plan.purge_files else ())
+    return ((_whole_leaves(plan,intent)[:2] if plan.purge_files else ())
             + ((".awqm-reset-transfer-"+suffix,) if plan.mixed_databases else ())
             + (".awqm-reset-terminal-"+suffix,RESET_MARKER))
 
@@ -229,6 +257,7 @@ def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
     if type(controls) is not tuple or len(controls)!=len(leaves):
         raise RecoveryRequired()
     seen={intent.root_identity}
+    before_leaf,custody_leaf,_ = _whole_leaves(plan,intent)
     rows=[]
     for expected,row in zip(leaves,controls):
         if type(row) is not tuple or len(row)!=3 or row[0]!=expected:
@@ -238,7 +267,7 @@ def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
                 or any(type(value) is not int for value in identity)
                 or identity[0]!=intent.root_identity[0] or not 0<identity[1]<2**64
                 or identity in seen or type(payload) is not bytes or not payload
-                or len(payload)>(4*1024*1024 if leaf==".awqm-reset-history-purge-"+intent.id else 4096)):
+                or len(payload)>(4*1024*1024 if leaf==before_leaf else 4096)):
             raise RecoveryRequired()
         seen.add(identity)
         rows.append([leaf,list(identity),sha256(payload).hexdigest(),b64encode(payload).decode("ascii")])
@@ -246,8 +275,7 @@ def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
     if controls[-1][2]!=intent.bytes():
         raise RecoveryRequired()
     inv=terminal_cleanup_inventory(plan,intent,owner,disposition=disposition,
-        history_raw=by_name.get(".awqm-reset-history-purge-"+intent.id),
-        custody_raw=by_name.get(".awqm-reset-history-custody-"+intent.id),
+        history_raw=by_name.get(before_leaf), custody_raw=by_name.get(custody_leaf),
         mixed_raw=by_name.get(".awqm-reset-transfer-"+intent.id),
         terminal_raw=controls[-2][2])
     if seen & ({identity for _,identity in inv.directories}

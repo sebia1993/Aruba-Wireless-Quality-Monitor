@@ -22,7 +22,7 @@ from .windows_security import (
     _hold_approved_reset_root, _hold_reset_handle, _read_reset_content_receipt,
     _reset_handle_metadata, current_sid, _hold_windows_reset_evidence,
     _write_held_desktop_reset_evidence, _hold_reset_move_endpoint, _reset_stage_names,
-    rename_held_reset_object,
+    rename_held_reset_object, require_windows_reset_terminal_absent,
 )
 
 _MAX_FILES = 10_000
@@ -494,7 +494,12 @@ def _full_custody_step(confirmed, intent, *, authorized, phases, rollback):
             step = plan_history_custody_move(observed, len(custody.proof.records), rollback=rollback)
             if step is None:
                 return observed
-            _move_full_verified(confirmed, custody, step.index, rollback=rollback, revalidate=revalidate)
+            def reversible():
+                return (revalidate() is True and require_windows_reset_terminal_absent(
+                    confirmed.root, intent.id, intent.root_identity, custody.proof.owner) is True)
+            if not reversible():
+                raise RecoveryRequired()
+            _move_full_verified(confirmed, custody, step.index, rollback=rollback, revalidate=reversible)
             if _observe_full_custody(confirmed, custody) != step.after or revalidate() is not True:
                 raise RecoveryRequired()
             return step.after
@@ -506,3 +511,66 @@ def _full_custody_step(confirmed, intent, *, authorized, phases, rollback):
         if type(getattr(exc, "winerror", None)) is not int:
             raise
         raise RecoveryRequired() from None
+
+
+@dataclass(frozen=True, slots=True)
+class WindowsFullResetCompletion:
+    intent: PendingReset = field(repr=False)
+    disposition: str
+    status: str
+
+
+class WindowsFullResetInterrupted(RecoveryRequired):
+    """Advisory phase only; native gates and durable records are rechecked."""
+
+    def __init__(self, intent, phase):
+        super().__init__()
+        self.intent, self.phase = intent, phase
+
+
+def resume_windows_desktop_full_reset(confirmed, intent, *, phase, disposition, authorized):
+    """Continue from the exact named evidence stage; never infer a missing proof."""
+    from . import data_reset_quiescence as native
+    from .windows_history_reset import _bounded_cleanup, _cleanup
+
+    _intent_leaves(intent)
+    sources = _full_reset_sources(confirmed, backup=intent.backup)
+    if (phase not in ("sealed", "terminal", "closeout") or disposition not in ("commit", "rollback")
+            or not callable(authorized) or authorized() is not True):
+        raise RecoveryRequired()
+    try:
+        keys = dict(disposition=disposition, authorized=authorized)
+        if phase == "sealed":
+            rollback = disposition == "rollback"
+            wanted = ("untouched" if rollback else "held",) * len(sources)
+            current = inspect_windows_desktop_full_custody(confirmed, intent, authorized=authorized)
+            for _ in range(len(sources)):
+                if current == wanted:
+                    break
+                current = advance_windows_desktop_full_custody(confirmed, intent, current,
+                                                               rollback=rollback, authorized=authorized)
+            if current != wanted:
+                raise RecoveryRequired()
+            native.persist_windows_desktop_terminal(confirmed, intent, **keys)
+            phase = "terminal"
+        if phase == "terminal":
+            _cleanup(confirmed, intent, disposition, authorized, len(sources), 0)
+            phase = "closeout"
+        if native.windows_closeout_marker_present(confirmed, intent):
+            _bounded_cleanup(lambda: native.advance_windows_desktop_terminal_control_cleanup(
+                confirmed, intent, **keys), 3)
+        final = native.finish_windows_desktop_terminal_closeout(confirmed, intent, **keys)
+        return WindowsFullResetCompletion(intent, disposition, final)
+    except RecoveryRequired as exc:
+        raise WindowsFullResetInterrupted(intent, phase) from exc
+
+
+def run_windows_desktop_full_reset(confirmed, *, backup, authorized):
+    """Run a newly approved FULL transaction; not currently an exposed user route."""
+    intent = prepare_windows_desktop_full_intent(confirmed, backup=backup, authorized=authorized)
+    try:
+        persist_windows_desktop_full_custody(confirmed, intent, authorized=authorized)
+    except RecoveryRequired as exc:
+        raise WindowsFullResetInterrupted(intent, "unsealed") from exc
+    return resume_windows_desktop_full_reset(confirmed, intent, phase="sealed", disposition="commit",
+                                           authorized=authorized)
