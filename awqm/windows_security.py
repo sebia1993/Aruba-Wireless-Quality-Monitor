@@ -377,12 +377,12 @@ def _reset_evidence_limit(leaf):
     from .uninstall_scope import RESET_MARKER
     if type(leaf) is not str:
         raise ValueError("invalid native reset evidence name")
-    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|terminal)-[0-9a-f]{32}",leaf):
+    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal)-[0-9a-f]{32}",leaf):
         return 4096
     if re.fullmatch(r"\.awqm-reset-closeout-[0-9a-f]{32}",leaf):
         from .windows_reset_terminal import _CLOSEOUT_MAX
         return _CLOSEOUT_MAX
-    if re.fullmatch(r"\.awqm-reset-history-purge-[0-9a-f]{32}",leaf):
+    if re.fullmatch(r"\.awqm-reset-(?:history|full)-purge-[0-9a-f]{32}",leaf):
         return 4*1024*1024
     raise ValueError("invalid native reset evidence name")
 
@@ -530,7 +530,7 @@ def write_held_windows_history_purge_proof(approved_root,intent_id,expected_root
                                                expected_root,owner_sid,data,authorized=authorized)
 
 
-def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized, history=False):
+def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized, history=False, full=False):
     """Create just the empty private directory for originals; never adopt one.
 
     The caller must keep both reset gates held and validate the active marker.
@@ -547,7 +547,7 @@ def create_private_windows_reset_holding(approved_root, expected_root, owner_sid
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
             or type(owner_sid) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
             or type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", intent_id)
-            or type(history) is not bool or not callable(authorized) or authorized() is not True
+            or type(history) is not bool or type(full) is not bool or (history and full) or not callable(authorized) or authorized() is not True
             or current_sid() != owner_sid):
         raise ValueError("unverified Windows reset holding intent")
     security = pywintypes.SECURITY_ATTRIBUTES()
@@ -557,7 +557,9 @@ def create_private_windows_reset_holding(approved_root, expected_root, owner_sid
     with _hold_approved_reset_root(path, inserting_child=True) as (root, held):
         if held.identity != expected_root or authorized() is not True:
             raise ValueError("native reset holding root or authorization changed")
-        target = root / ((".awqm-reset-history-originals-" if history else ".awqm-reset-originals-") + intent_id)
+        prefix = ".awqm-reset-history-originals-" if history else (
+            ".awqm-reset-full-originals-" if full else ".awqm-reset-originals-")
+        target = root / (prefix + intent_id)
         win32file.CreateDirectory(str(target), security)
         with _hold_reset_handle(target, directory=True, volume=expected_root[0], acl_owner=owner_sid) as opened:
             if opened.identity == held.identity or _reset_stage_names(target, 1):

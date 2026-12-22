@@ -1,7 +1,9 @@
 """Portable review tests for the FULL reset read-only boundary."""
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -9,6 +11,8 @@ from unittest.mock import patch
 
 from awqm.data_reset import Mode, ResetPlan, _identity
 from awqm.data_reset_fence import RecoveryRequired
+from awqm.data_reset_journal import PendingReset
+from awqm import windows_security as win
 from awqm import windows_full_reset as full
 
 
@@ -107,3 +111,119 @@ class FullResetBeforeState(unittest.TestCase):
                     full.capture_windows_desktop_full_before_state(plan, backup=False, authorized=authorized)
             self.assertEqual((root / "devices.sqlite3").read_bytes(), b"root")
             self.assertEqual((root / "data/core.db").read_bytes(), b"separate")
+
+    def test_full_intent_to_verified_durable_custody_and_drift_refusal(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "devices.sqlite3"
+            source.write_bytes(b"reviewed bytes")
+            plan = self.plan(root, source.name)
+            intent = PendingReset("1" * 32, "desktop", Mode.FULL, (7, 1), plan.signature,
+                                  1, False, native=True)
+            owner = "S-1-5-21-11"
+            modified = datetime(2026, 12, 23, tzinfo=timezone.utc)
+            record = (source.name, intent.root_identity, ((7, 2), 14, modified, "b" * 64))
+            initial = full.WindowsFullResetBeforeState(plan, intent.root_identity, owner, (record,))
+            purge_leaf, custody_leaf, holding_leaf = full._intent_leaves(intent)
+            authorized = lambda: True
+            holding = (7, 3)
+            files = {}
+            active = False
+            @contextmanager
+            def gate(confirmed, received, *, authorized):
+                nonlocal active
+                self.assertFalse(active)
+                self.assertEqual((confirmed, received), (plan, intent))
+                active = True
+                try:
+                    yield lambda: active and authorized()
+                finally:
+                    active = False
+            def write(path, leaf, identity, sid, data, *, authorized):
+                self.assertTrue(active and authorized())
+                self.assertEqual((path, identity, sid), (root, intent.root_identity, owner))
+                self.assertIn(leaf, (purge_leaf, custody_leaf))
+                self.assertNotIn(leaf, files)
+                entry = ((7, 4 + len(files)), data)
+                files[leaf] = entry
+                return entry[0]
+            @contextmanager
+            def read(path, leaf, identity, sid, **kwargs):
+                self.assertTrue(active)
+                self.assertEqual((path, identity, sid), (root, intent.root_identity, owner))
+                self.assertTrue(kwargs["include_identity"])
+                yield files[leaf]
+            def create(path, identity, sid, intent_id, *, authorized, full):
+                self.assertTrue(active and authorized())
+                self.assertEqual((path, identity, sid, intent_id, full), (
+                    root, intent.root_identity, owner, intent.id, True))
+                return holding
+            @contextmanager
+            def hold(path, *, directory, volume, acl_owner):
+                self.assertTrue(active)
+                self.assertEqual((path, directory, volume, acl_owner),
+                                 (root / holding_leaf, True, 7, owner))
+                yield SimpleNamespace(identity=holding)
+            with patch.multiple(full, read_windows_desktop_recovery_intent=gate, current_sid=lambda: owner,
+                    _write_held_desktop_reset_evidence=write, _hold_windows_reset_evidence=read,
+                    _hold_reset_handle=hold), patch.multiple(win, create_private_windows_reset_holding=create,
+                    _reset_stage_names=lambda *_: ()), patch.object(full, "_capture_full",
+                    return_value=initial) as capture:
+                result = full.persist_windows_desktop_full_custody(plan, intent, authorized=authorized)
+                self.assertEqual(result.proof.records, (record,))
+                self.assertEqual(full.decode_windows_full_reset_proof(files[purge_leaf][1],
+                    plan, intent, owner), result.proof)
+                self.assertEqual(full.decode_windows_full_reset_custody(files[custody_leaf][1],
+                    result.proof), result)
+                for bad in (replace(intent, mode=Mode.HISTORY), replace(intent, id="a" * 32),
+                            replace(intent, target_count=2), replace(intent, backup=True)):
+                    with self.assertRaises(RecoveryRequired):
+                        full.decode_windows_full_reset_proof(files[purge_leaf][1], plan, bad, owner)
+                for bad in (files[purge_leaf][1], result.bytes().replace(b"[7,3]", b"[7,2]")):
+                    with self.assertRaises(RecoveryRequired):
+                        full.decode_windows_full_reset_custody(bad, result.proof)
+                files.clear()
+                changed = replace(initial, records=((record[0], record[1],
+                    (record[2][0], record[2][1], modified, "c" * 64)),))
+                capture.side_effect = (initial, changed)
+                with self.assertRaises(RecoveryRequired):
+                    full.persist_windows_desktop_full_custody(plan, intent, authorized=authorized)
+                self.assertEqual(tuple(files), (purge_leaf,))
+            self.assertEqual(source.read_bytes(), b"reviewed bytes")
+            self.assertFalse(active)
+
+    @unittest.skipUnless(sys.platform == "win32", "requires fixed native NTFS")
+    def test_native_isolated_full_receipt_and_exclusive_custody_directories(self):
+        import win32api
+        import win32con
+        import win32file
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "AWQM" / "desktop"
+            root.mkdir(parents=True)
+            if (win32file.GetDriveType(root.anchor) != win32con.DRIVE_FIXED
+                    or win32api.GetVolumeInformation(root.anchor)[4] != "NTFS"):
+                self.skipTest("not a fixed local NTFS test volume")
+            (root / "devices.sqlite3").write_bytes(b"synthetic-only")
+            owner = win.current_sid()
+            with win._hold_approved_reset_root(root) as (_, opened):
+                root_identity = opened.identity
+            plan = self.plan(root, "devices.sqlite3")
+            intent = PendingReset("f" * 32, "desktop", Mode.FULL, root_identity,
+                                  plan.signature, 1, False, native=True)
+            before = full._capture_full(plan, full._full_reset_sources(plan, backup=False),
+                                        owner, lambda: True, expected_root=root_identity)
+            proof = full.WindowsFullResetProof(intent, owner, before.records)
+            name, _, folder = full._intent_leaves(intent)
+            identifier = win._write_held_desktop_reset_evidence(root, name, root_identity, owner,
+                proof.bytes(), authorized=lambda: True)
+            with win._hold_windows_reset_evidence(root, name, root_identity, owner,
+                                                  include_identity=True) as received:
+                self.assertEqual(received, (identifier, proof.bytes()))
+            holding = win.create_private_windows_reset_holding(root, root_identity, owner, intent.id,
+                                                               authorized=lambda: True, full=True)
+            with win._hold_reset_handle(root / folder, directory=True,
+                                        volume=root_identity[0], acl_owner=owner) as opened:
+                self.assertEqual(opened.identity, holding)
+                self.assertEqual(win._reset_stage_names(root / folder, 1), ())
+            self.assertEqual((root / "devices.sqlite3").read_bytes(), b"synthetic-only")
