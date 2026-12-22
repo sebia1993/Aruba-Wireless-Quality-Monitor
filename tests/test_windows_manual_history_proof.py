@@ -70,3 +70,136 @@ class WindowsHistoryProofTest(TestCase):
             self.assertFalse(active())
             open_right(c.GENERIC_WRITE|DELETE).Close()
             self.assertEqual(path.read_text(),"synthetic")
+
+    @skipUnless(sys.platform=="win32","requires native NTFS/SID and SQLite writer cohort")
+    def test_native_exact_date_transaction_preserves_backup_and_operator_evidence(self):
+        import sqlite3
+        from collections import Counter
+        from contextlib import closing
+        from uuid import uuid4
+        import win32api
+        import win32con
+        import win32file
+        import win32security as sec
+
+        from awqm.ap_focus_history import APFocusHistory
+        from awqm.collection_owner import local_collection_lease
+        from awqm.hang_investigation import HangInvestigationManager
+        from awqm.maintenance import verified_backup
+        from awqm.manual_history_plan import ManualHistoryPlanner
+        from awqm.manual_history_protection import build_history_protection
+        from awqm.quality_ledger import QualityLedger
+        from awqm.storage import AGG_SCHEMA, Store, day_start
+        from awqm.user_interventions import UserInterventionStore
+        from awqm.windows_manual_history_proof import execute_protected_windows_aggregate
+        from awqm.windows_security import current_sid
+
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            if (win32file.GetDriveType(root.anchor)!=win32con.DRIVE_FIXED
+                    or win32api.GetVolumeInformation(root.anchor)[4]!="NTFS"):
+                self.skipTest("fixed NTFS required")
+            state=root/"AWQM"/"desktop"
+            data=state/"data"
+            backup=state/"backup"/("manual-"+"a"*32)
+            control=state/"control"
+            sid=current_sid()
+            now=day_start("20261222")
+            days=("20261111","20261114")
+            kept=day_start("20261112")
+            target=data/"radio_1h_202611.db"
+            control.mkdir(parents=True)
+            with Store(data,mode="diagnostic") as store:
+                QualityLedger(store)
+                with closing(sqlite3.connect(target)) as db,db:
+                    db.execute(AGG_SCHEMA)
+                    db.executemany("INSERT INTO radio_aggregate VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        [(bucket,"r","e","5",36,"s",1,1,0,0,0,0,0,0,0,None,None,None,0)
+                         for bucket in (day_start(days[0]), kept, day_start(days[1]))])
+                with store._db(data/"core.db") as db:
+                    db.executemany("INSERT INTO aggregate_manifest VALUES (?,1,1,1,1)",[(d,) for d in days])
+                verified_backup(store,backup,include_aggregates=True,
+                                usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+            APFocusHistory(data/"ap-focus.db",lambda:now)
+            HangInvestigationManager(state,clock=lambda:now)
+            UserInterventionStore(data/"user-interventions.db")
+            for path in data.iterdir():
+                if path.suffix in (".db",".sqlite3"):
+                    with closing(sqlite3.connect(path)) as db:
+                        db.execute("PRAGMA journal_mode=DELETE").fetchone()
+            operator=data/"user-interventions.db"
+            with closing(sqlite3.connect(operator)) as db,db:
+                db.execute("""INSERT INTO user_interventions(kind,target,started_at,detail,created_at)
+                              VALUES ('pause','fixture',?,'kept operator note',?)""",(now,now))
+            # Make the native ACL fixture explicit even on elevated WindowsCI,
+            # where a child object's default owner may be Administrators.
+            descriptor=sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                f"O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)",sec.SDDL_REVISION_1)
+            for path in [state,*state.rglob("*")]:
+                sec.SetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
+                    sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION|
+                    sec.PROTECTED_DACL_SECURITY_INFORMATION,descriptor.GetSecurityDescriptorOwner(),
+                    None,descriptor.GetSecurityDescriptorDacl(),None)
+            planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+            active=["fixture-owner",True]
+            owner=lambda:active[0]
+            quiescent=lambda:active[1]
+            files=lambda:{p.relative_to(state):p.read_bytes() for p in state.rglob("*") if p.is_file()}
+            def review():
+                plan=planner.preview(days,("hourly",),owner=owner,quiescent=quiescent)
+                proof=build_history_protection(state,backup,plan,owner=owner,
+                    quiescent=quiescent,wall_clock=lambda:now)
+                return plan,proof
+            def apply(plan,proof,*,expected=sid,approved=True,chosen=days):
+                return execute_protected_windows_aggregate(planner,plan.receipt,chosen,("hourly",),
+                    proof=proof,expected_sid=expected,owner=owner,quiescent=quiescent,approved=approved)
+
+            original=files()
+            with self.assertRaises(PlanRejected):
+                review()
+            self.assertEqual(files(),original)
+            with closing(sqlite3.connect(operator)) as db:
+                self.assertEqual(db.execute("SELECT detail FROM user_interventions").fetchall(),
+                                 [("kept operator note",)])
+            # Only the fixture removes its own seed; the product is never
+            # authorized to skip or change this non-empty operator ledger.
+            with closing(sqlite3.connect(operator)) as db,db:
+                db.execute("DELETE FROM user_interventions")
+            before=files()
+            # Native handle/ACL/owners/OS mutexes/SQLite are real. Redirect
+            # only known-folder discovery and the test-specific mutex name so
+            # running this fixture cannot take a real application's lock.
+            with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=state),
+                  patch("awqm.collection_owner.NAME","Global\\AWQM-history-test-"+uuid4().hex),
+                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                plan,proof=review()
+                for args in ({"approved":False},{"chosen":(days[0],)}):
+                    with self.assertRaises(PlanRejected):
+                        apply(plan,proof,**args)
+                active[0]="other-owner"
+                with self.assertRaises(PlanRejected):
+                    apply(plan,proof)
+                active[:]=["fixture-owner",False]
+                with self.assertRaises(PlanRejected):
+                    apply(plan,proof)
+                active[1]=True
+                with local_collection_lease():
+                    locked=apply(plan,proof)
+                self.assertEqual(Counter(r.status for r in locked),{"failed":2})
+                self.assertEqual(files(),before)
+                plan,proof=review()
+                denied=apply(plan,proof,expected="S-1-5-18" if sid!="S-1-5-18" else "S-1-5-19")
+                self.assertEqual(Counter(r.status for r in denied),{"failed":2})
+                self.assertEqual(files(),before)
+                plan,proof=review()
+                report=apply(plan,proof)
+                self.assertEqual([(r.day,r.status,r.deleted_rows) for r in report],
+                                 [(day,"completed",1) for day in days])
+                with self.assertRaises(PlanRejected):
+                    apply(plan,proof)
+            with closing(sqlite3.connect(target)) as db:
+                self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),[(kept,)])
+            after=files()
+            expected=target.relative_to(state)
+            self.assertNotEqual(after.pop(expected),before.pop(expected))
+            self.assertEqual(after,before)

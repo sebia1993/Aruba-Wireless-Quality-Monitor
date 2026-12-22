@@ -916,6 +916,19 @@ def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     return result
 
 
+def require_desktop_startup_storage(state_root, startup):
+    """Revalidate the pinned topology without choosing a new writer root."""
+    from dataclasses import replace
+    state=Path(state_root).absolute()
+    if (type(startup) is not RuntimeStorageLocations or startup.state!=state
+            or startup.collection!=state/"data"):
+        raise ValueError("invalid Desktop startup storage")
+    current=resolve_runtime_storage_locations(state,owner="desktop")
+    if replace(current,backup_available=True)!=replace(startup,backup_available=True):
+        raise ValueError("Desktop storage selection changed; restart required")
+    return current
+
+
 class StorageRestoreRecoveryRequired(ValueError):
     """An interrupted restore requires explicit owner reconciliation."""
 

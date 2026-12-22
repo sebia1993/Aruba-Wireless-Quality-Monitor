@@ -50,6 +50,7 @@ from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, D
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
+from .storage_resume import ActiveCollector, StorageResumeAdmission
 from .desktop_clients import AssociationIndex, lookup_disabled
 from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
@@ -624,6 +625,7 @@ class DeviceMonitor:
         self._owner_factory = owner_factory if owner_factory is not None else (
             local_collection_lease if session_factory is open_session else nullcontext)
         self._owner = None
+        self._storage_resume = StorageResumeAdmission()
         self._owner_failed = False
         self._storage_close_failed = False
         self._collection_policy = collection_policy
@@ -880,6 +882,7 @@ class DeviceMonitor:
             try:
                 self._owner.__exit__(None, None, None)
                 self._owner = None
+                self._storage_resume.release()
             except Exception as exc:
                 # Never report a safe handoff after a failed kernel close.
                 record_suppressed_exception("device_monitor.release_idle_owner", exc)
@@ -1654,9 +1657,40 @@ class DeviceMonitor:
         slot = self._slots.get(id)
         return slot is not None and slot.stopped is stopped and slot.retry_poll
 
+    def _configure_storage_resume(self, owner, enabled, *, confirmed):
+        """Private owner coordinator entry; not exposed to browser or Service."""
+        with self._lock:
+            if owner is None or owner is not self._owner or self._owner_failed or self._closed:
+                raise CollectionBusy("collection owner changed")
+            self._storage_resume.configure(owner,enabled,approved=confirmed)
+
+    def storage_resume_status(self):
+        """Counts only. No owner ID, credential, host or request token leaves the monitor."""
+        with self._lock:
+            return self._storage_resume.counts(self._owner,self._storage_resume_cohort_locked())
+
+    def _storage_resume_cohort_locked(self):
+        """Identity of actually collecting, current, ordinary owned workers."""
+        if self._owner is None or self._owner_failed or self._closed or self._login_blocked:
+            return frozenset()
+        revision = self._collection_policy.policy_version if self._collection_policy else "default"
+        cohort = set()
+        for id, slot in self._slots.items():
+            state = self._states.get(id,{})
+            if (slot.routine and type(slot.active_token) is str and bool(slot.active_token)
+                    and not slot.stopped.is_set() and slot.pending is None
+                    and slot.session is not None and (id,slot.active_host) in self._continuous_requests
+                    and id not in self._isolated_slots and state.get("running") is True
+                    and state.get("connection") == "SSH 인증 성공"
+                    and state.get("observed_at") is not None and not state.get("stale")
+                    and not state.get("collection_paused") and state.get("retry_at") is None):
+                cohort.add(ActiveCollector(id,slot.active_host,slot.active_token,self._login_generation,revision))
+        return frozenset(cohort)
+
     def stop(self, id):
         with self._lock:
             self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
+            self._storage_resume.revoke(id)
             token = self._stop_locked(id)
         if self.captures is not None:
             self.captures.cancel_owner_runs(id, token)
@@ -1670,6 +1704,7 @@ class DeviceMonitor:
         cancelled = []
         with self._lock:
             self._continuous_requests.clear()
+            self._storage_resume.release()
             for id in tuple(self._slots):
                 cancelled.append((id, self._stop_locked(id)))
         if self.captures is not None:
@@ -1680,6 +1715,7 @@ class DeviceMonitor:
         stale_isolated = None
         with self._lock:
             self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
+            self._storage_resume.revoke(id)
             self._stop_locked(id)
             isolated_entry = self._isolated_slots.get(id)
             if isolated_entry is not None:
@@ -2259,7 +2295,11 @@ class DeviceMonitor:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
             except Exception as exc:
-                if self.diagnostics is not None and not probe and self.diagnostics.status()["storage_error"]:
+                failure = self.diagnostics.status()["storage_error"] if self.diagnostics is not None and not probe else None
+                if failure:
+                    if failure == "disk_protection":
+                        with self._lock:
+                            self._storage_resume.protect(self._owner,self._storage_resume_cohort_locked())
                     result = "storage_error"
                     final = dict(status="진단 저장 실패 · 수집 중지", cli="저장 공간과 접근 권한 확인",
                                  connection="연결 종료" if session is not None else "연결 대기")

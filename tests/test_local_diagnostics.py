@@ -105,6 +105,11 @@ class LocalDiagnosticsTests(unittest.TestCase):
             self.diag._stop=threading.Event()
             with patch("awqm.storage_locations.resolve_runtime_storage_locations",return_value=changed):
                 self.assertFalse(self.diag._current_backup_owner())
+        # Availability is only a revocation for this lifetime. A volume
+        # which was absent at startup cannot grant authority when reattached.
+        self.diag.storage_paths=replace(selected,backup_available=False)
+        with patch("awqm.storage_locations.resolve_runtime_storage_locations",return_value=selected):
+            self.assertFalse(self.diag._current_backup_owner())
         # Simulate the separately approved normal app startup.
         self.diag.storage_paths=selected
         with patch("awqm.storage_locations.resolve_runtime_storage_locations",return_value=selected):

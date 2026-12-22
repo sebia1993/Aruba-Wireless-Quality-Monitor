@@ -21,6 +21,49 @@ class RuntimeStorageLocations(unittest.TestCase):
         self.assertEqual((result.collection,result.backup),(self.data,self.backup))
         self.assertFalse(self.state.exists())
 
+    def test_desktop_shares_immutable_root_and_opens_only_verified_default(self):
+        from awqm.device_web import DeviceWeb
+        from awqm.device_profiles import Profiles
+        from tests.test_device_monitor import profile
+        devices=DeviceWeb(Profiles(self.state),core_only=True)
+        try:
+            diag=devices.operations.diagnostics
+            self.assertIs(diag.storage_paths,devices.storage_paths)
+            self.assertIs(devices.operations.storage_paths,devices.storage_paths)
+            self.assertIs(diag.state_root,devices.storage_paths.state)
+            self.assertFalse((self.data/"core.db").exists())
+            diag.open_writer(profile())
+            self.assertEqual(diag._runtime.engine.store.root,self.data)
+            self.assertEqual(diag._runtime.v15_services.data_dir,self.data)
+            self.assertTrue((self.data/"core.db").is_file())
+        finally:
+            devices.close()
+
+    def test_desktop_rejects_pointer_change_at_last_pre_store_boundary(self):
+        from contextlib import ExitStack
+        from threading import Event
+        from awqm.service_config import Config,Target
+        from awqm.service_runtime import build_diagnostic_runtime
+        startup=locations.resolve_runtime_storage_locations(self.state,owner="desktop")
+        candidate=self.root/"new volume"/"AWQM-backup"
+        def flip():
+            for path in (self.data,candidate,self.record.parent):
+                path.mkdir(parents=True,exist_ok=True)
+            store=locations.LocationSelectionStore(self.state,owner="desktop")
+            selected=store.bound_selection(self.data,candidate,(locations._directory(self.data)[1],
+                             locations._directory(candidate)[1]),1)
+            self.record.write_bytes(selected.encode())
+        cfg=Config(self.state,"fixture","desktop",self.state/"not-used",
+                   (Target("lab","192.0.2.1","fixture",self.state/"unused"),))
+        with ExitStack() as stack:
+            with self.assertRaisesRegex(ValueError,"storage selection changed"):
+                build_diagnostic_runtime(cfg,stack,lambda _:self.fail("SSH started"),Event(),
+                    desktop=True, core_only=True, startup_storage=startup, before_store=flip,
+                    store_factory=lambda *a,**k:self.fail("no writer may open stale or newly selected topology"))
+        self.assertFalse((self.data/"core.db").exists())
+        self.assertFalse(self.backup.exists())
+        self.assertEqual([],list(candidate.iterdir()))
+
     def test_corrupt_record_blocks_before_desktop_diagnostics_and_service_store(self):
         self.record.parent.mkdir(parents=True)
         self.record.write_bytes(b"broken")

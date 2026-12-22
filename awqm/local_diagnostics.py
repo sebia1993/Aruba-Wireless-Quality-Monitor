@@ -431,13 +431,18 @@ def restart_collection_gap(last_at, now, interval):
 class LocalDiagnostics:
     _receives_routine_receipts = True
 
-    def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None):
+    def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None, startup_storage=None):
         self.root = _safe_user_root(root)
-        from .storage_locations import resolve_runtime_storage_locations
-        self.storage_paths=resolve_runtime_storage_locations(self.root.parent,owner="desktop")
-        if self.root!=self.storage_paths.collection:
+        from .storage_locations import resolve_runtime_storage_locations,require_desktop_startup_storage
+        if startup_storage is None:
+            startup_storage=resolve_runtime_storage_locations(self.root.parent,owner="desktop")
+        else:
+            require_desktop_startup_storage(startup_storage.state,startup_storage)
+        if self.root!=startup_storage.collection:
             raise ValueError("desktop diagnostics do not match approved storage")
-        self.core_only = core_only_enabled(self.root.parent) if core_only is None else bool(core_only)
+        self.storage_paths=startup_storage
+        self.state_root=startup_storage.state
+        self.core_only = core_only_enabled(self.state_root) if core_only is None else bool(core_only)
         self._profiles = profiles
         self._usage = usage
         self._lock = threading.RLock()
@@ -633,13 +638,12 @@ class LocalDiagnostics:
                 raise DesktopStorageUnavailable("storage_io_error", "진단 저장소 접근 실패") from None
 
     def _current_backup_owner(self):
-        from dataclasses import replace
         from .storage_locations import resolve_runtime_storage_locations
         if self._stop is None or self._stop.is_set():
             return False
         try:
-            selected=resolve_runtime_storage_locations(self.root.parent,owner="desktop")
-            return selected.backup_available and selected==replace(self.storage_paths,backup_available=True)
+            selected=resolve_runtime_storage_locations(self.state_root,owner="desktop")
+            return self.storage_paths.backup_available and selected==self.storage_paths
         except (OSError,ValueError):
             return False
 
@@ -653,7 +657,7 @@ class LocalDiagnostics:
                     runtime = build_diagnostic_runtime(
                         cfg, resources, _no_connection, self._stop, store_factory=_LocalStore,
                         rf_proof_provider=proof, core_only=self.core_only, desktop=True,
-                        backup_owner_authorized=self._current_backup_owner,
+                        backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
                     )
                     setup.enter_context(resources.pop_all())
                     return runtime
@@ -670,7 +674,9 @@ class LocalDiagnostics:
 
     def open_writer(self, profile):
         """DeviceMonitor calls this only after entering its machine-wide collection lease."""
+        from .storage_locations import require_desktop_startup_storage
         with self._lock:
+            require_desktop_startup_storage(self.state_root,self.storage_paths)
             wanted = {p.id:(p.host,p.username) for p in self._profiles()}
             if profile.id not in wanted or wanted[profile.id][0]!=profile.host:
                 wanted[profile.id]=(profile.host,profile.username)
@@ -696,7 +702,7 @@ class LocalDiagnostics:
                 self._error = self._storage_failure = None
                 self._targets = wanted
                 self._manual = None
-                root = self.root.parent
+                root = self.state_root
                 targets = tuple(Target(name, host, user, root / "unused")
                                 for name, (host,user) in wanted.items())
                 cfg = Config(root, "desktop", "desktop", root / "unused", targets)
@@ -1219,7 +1225,7 @@ class LocalDiagnostics:
         from .service_config import load_hang_policy
         with self._lock:
             self._check_disk()
-            if not load_hang_policy(self.root.parent).enabled and fields.get("action_type") == "REPORT":
+            if not load_hang_policy(self.state_root).enabled and fields.get("action_type") == "REPORT":
                 return 409, {"error": "hang_detection_disabled"}
             if self._runtime:
                 return record_action(self._runtime.engine.store, self._view, fields, "desktop-user", audit)

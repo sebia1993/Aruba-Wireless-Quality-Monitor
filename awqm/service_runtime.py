@@ -427,14 +427,23 @@ def _service_proof_provider(cfg):
 
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
                              rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False,
-                             backup_owner_authorized=None):
+                             backup_owner_authorized=None, startup_storage=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
-    from .storage_locations import resolve_runtime_storage_locations
+    from .storage_locations import (resolve_runtime_storage_locations,
+                                    require_desktop_startup_storage,_SELECTION_LOCK)
     storage_owner="desktop" if desktop else "service"
-    storage_paths=resolve_runtime_storage_locations(cfg.root,owner=storage_owner)
+    if startup_storage is not None and not desktop:
+        raise ValueError("Desktop startup storage cannot be used by Service")
+    if desktop:
+        storage_paths=(startup_storage if startup_storage is not None
+                       else resolve_runtime_storage_locations(cfg.root,owner=storage_owner))
+        require_desktop_startup_storage(cfg.root,storage_paths)
+    else:
+        storage_paths=resolve_runtime_storage_locations(cfg.root,owner=storage_owner)
     selected_backup=bool(storage_paths.revision)
     def backup_admitted():
-        if not callable(backup_owner_authorized) or backup_owner_authorized() is not True:return False
+        if (not storage_paths.backup_available or not callable(backup_owner_authorized)
+                or backup_owner_authorized() is not True):return False
         if not selected_backup:return True
         try:
             from dataclasses import replace
@@ -502,8 +511,16 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
             load_cause_input_approvals(cfg, approvals)
     if before_store:
         before_store()
-    store=(store_factory or Store)(storage_paths.collection,mode="diagnostic",pooled=True)
-    resources.callback(store.close)
+    def open_store():
+        opened=(store_factory or Store)(storage_paths.collection,mode="diagnostic",pooled=True)
+        resources.callback(opened.close)
+        return opened
+    if desktop:
+        with _SELECTION_LOCK:
+            require_desktop_startup_storage(cfg.root,storage_paths)
+            store=open_store()
+    else:
+        store=open_store()
     # Nominal service radio period; the worker still owns effective intervals.
     offsets = stagger_offsets(len(cfg.targets), 60)
     from .collection_policy import load_collection_policy

@@ -45,13 +45,17 @@ class OfflinePreviewChanged(ValueError):
 
 
 class DesktopOperations:
-    def __init__(self, devices, diagnostics):
+    def __init__(self, devices, diagnostics, *, startup_storage=None):
         self.devices = devices
         self.diagnostics = diagnostics
         self.root = devices.profiles.root
         self._lock = RLock()
-        from .storage_locations import resolve_runtime_storage_locations
-        self.storage_paths=resolve_runtime_storage_locations(self.root,owner="desktop")
+        from .storage_locations import resolve_runtime_storage_locations,require_desktop_startup_storage
+        if startup_storage is None:
+            startup_storage=resolve_runtime_storage_locations(self.root,owner="desktop")
+        else:
+            require_desktop_startup_storage(self.root,startup_storage)
+        self.storage_paths=startup_storage
         self.capacity = Capacity(self.storage_paths.collection, backup_selection=self._backup_capacity_selection)
         self._backup_location=DesktopBackupLocation(self.root)
         self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection),
@@ -990,7 +994,8 @@ class DesktopOperations:
             try:
                 from dataclasses import replace
                 selected=self._current_storage_paths()
-                matches=replace(selected,backup_available=True)==replace(self.storage_paths,backup_available=True)
+                matches=(self.storage_paths.backup_available and
+                         replace(selected,backup_available=True)==replace(self.storage_paths,backup_available=True))
                 return 200,{"collection":str(selected.collection),"backup":str(selected.backup),
                             "backup_available":selected.backup_available,"collection_change_available":False,
                             "activation":"unavailable" if not selected.backup_available else

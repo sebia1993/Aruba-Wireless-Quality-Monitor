@@ -102,7 +102,12 @@ class DeviceWeb:
         from .local_diagnostics import LocalDiagnostics
         diagnostics = getattr(monitor, "diagnostics", None)
         if diagnostics is None:
-            diagnostics = LocalDiagnostics(self.storage_paths.collection, profiles=self.profiles.list, core_only=self.core_only)
+            diagnostics = LocalDiagnostics(self.storage_paths.collection, profiles=self.profiles.list,
+                                           core_only=self.core_only, startup_storage=self.storage_paths)
+        elif isinstance(diagnostics, LocalDiagnostics):
+            if diagnostics.storage_paths != self.storage_paths:
+                raise ValueError("Desktop monitor storage selection changed; restart required")
+            self.storage_paths=diagnostics.storage_paths
         if monitor is None:
             self.captures = CaptureStore()
             self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
@@ -125,7 +130,7 @@ class DeviceWeb:
         self._ap_detail = ap_detail
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._paused_targets or self._ap_detail)
-        self.operations = DesktopOperations(self, diagnostics)
+        self.operations = DesktopOperations(self, diagnostics, startup_storage=self.storage_paths)
         self._tray_disk_protection = getattr(diagnostics, "tray_disk_protection", lambda: False)
         self._history_storage = (diagnostics.history_storage
                                  if issubclass(type(diagnostics), LocalDiagnostics) else lambda: None)
