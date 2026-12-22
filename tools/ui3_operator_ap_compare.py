@@ -53,10 +53,11 @@ def exercise(pw, output):
                     panel=page.locator("#operator-ap-comparison")
                     ap=lambda name: page.locator("#content").get_by_role("button",name=name,exact=True)
                     def open_more():
-                        more=out.locator("details").filter(has=page.locator("summary",has_text="더보기")).first
-                        expect(more).to_be_attached()
-                        if not more.evaluate("(node)=>node.open"):
-                            more.locator("summary").click()
+                        summary=out.locator("details > summary").filter(has_text="더보기")
+                        expect(summary).to_have_count(1)
+                        expect(summary).to_have_text("더보기")
+                        if not summary.evaluate("(node)=>node.parentElement.open"):
+                            summary.click()
                     ap("AP-3F-01").click()
                     open_more()
                     # Same-site area membership includes WLC-2, never private-fixture.
