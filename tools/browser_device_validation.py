@@ -722,6 +722,10 @@ def verify(output):
             page.locator("#hosts").fill(addresses)
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
+            # Exercise first registration with an existing synthetic endpoint
+            # trust inventory. Real first-contact pin persistence is tested
+            # separately; hostname writes and all seven starts still run here.
+            devices.monitor.provision_existing_trust(addresses.splitlines())
             with device_batch_stage_trace(page, devices):
                 page.once("dialog",lambda dialog: dialog.accept())
                 with page.expect_response(lambda rsp: rsp.request.method == "POST"

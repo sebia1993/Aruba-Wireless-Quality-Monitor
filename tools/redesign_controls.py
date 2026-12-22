@@ -213,6 +213,7 @@ def verify(browser, server):
             button.click()
             expect(page.locator("#settings")).to_be_visible()
             devices.dispatch(profile)
+            devices.monitor.provision_existing_trust(profile["hosts"])
             page.reload()
             expect(button).to_contain_text("점검 시작")
             page.evaluate("awqmOperatorLocalCollection(null)")
