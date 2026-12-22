@@ -209,3 +209,211 @@ def prove_location_writable(approved, *, state_root, authorized,
         active.rmdir()
     permitted()
     return recheck()
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class ClosedCollectionFile:
+    name: str
+    identity: tuple
+    size: int
+    modified_ns: int
+    sha256: str
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class ClosedCollectionManifest:
+    location: LocationPreview
+    files: tuple
+    total_bytes: int
+
+
+def _collection_leaf(name):
+    from .storage import DAY,MONTH
+    # Only app data lives here. Account/config/policy and control ledgers in
+    # other roots cannot be carried along, including accidental files.
+    return name in ("core.db","association.db","hourly-rf-v2.db","interests.db",
+                    "jobs.db","maintenance.json") or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
+
+
+def _data_stat(st):
+    if (not stat.S_ISREG(st.st_mode) or st.st_nlink!=1
+            or getattr(st,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not 0<=st.st_size<2**63):
+        raise ValueError("collection file is not a direct single-linked file")
+    return (st.st_dev,st.st_ino),st.st_size,st.st_mtime_ns
+
+
+def _collection_file_proof(path, *, quiescent):
+    import hashlib,os
+    if quiescent() is not True:
+        raise PermissionError("collection must be quiescent")
+    before=_data_stat(path.lstat())
+    flag=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+    digest=hashlib.sha256();count=0
+    with os.fdopen(os.open(path,flag),'rb') as stream:
+        if _data_stat(os.fstat(stream.fileno()))!=before:
+            raise ValueError("collection file changed during validation")
+        for block in iter(lambda:stream.read(1024*1024),b""):
+            if quiescent() is not True:raise PermissionError("collection resumed")
+            digest.update(block);count+=len(block)
+        if count!=before[1] or _data_stat(os.fstat(stream.fileno()))!=before:
+            raise ValueError("collection file changed while reading")
+    if _data_stat(path.lstat())!=before:
+        raise ValueError("collection file identity changed")
+    return ClosedCollectionFile(path.name,*before,digest.hexdigest())
+
+
+def capture_closed_collection(location, *, quiescent):
+    """Discover and verify an exact, closed, synthetic-testable source receipt.
+
+    The caller must already hold writer/maintenance gates and prevent every
+    process from opening this store. No live SQLite main-only copy is allowed.
+    Unknown files, sidecars, pending writes, aliases or unverifiable integrity
+    block relocation rather than silently losing data. No source or target
+    bytes or configuration are modified here.
+    """
+    import sqlite3
+    from .maintenance import _validate_restored_incident_links
+    if (type(location) is not LocationPreview or location.kind!="collection"
+            or not callable(quiescent) or quiescent() is not True):
+        raise PermissionError("closed collection scope required")
+    def check():
+        if quiescent() is not True:raise PermissionError("collection resumed")
+        for path,index in ((location.source,0),(location.other,1),(location.target,2)):
+            if _directory(path)[1]!=location.identities[index]:
+                raise ValueError("storage directory changed")
+        if next(location.target.iterdir(),None) is not None:
+            raise ValueError("destination is no longer empty")
+    def inventory():
+        names=[]
+        for p in location.source.iterdir():
+            if len(names)>=10000 or not _collection_leaf(p.name):
+                raise ValueError("unrecognized collection data or SQLite sidecar")
+            names.append(p.name)
+        if "core.db" not in names or len({name.casefold() for name in names})!=len(names):
+            raise ValueError("missing or ambiguous collection database")
+        return tuple(sorted(names))
+    check()
+    names=inventory()
+    files=tuple(_collection_file_proof(location.source/name,quiescent=quiescent) for name in names)
+    if sum(f.size for f in files)>location.copy_bytes:
+        raise ValueError("copy exceeds approved byte estimate")
+    for name in names:
+        if not name.endswith(".db"):continue
+        check()
+        db=sqlite3.connect((location.source/name).as_uri()+"?mode=ro&immutable=1",uri=True)
+        try:
+            if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
+                raise ValueError("collection database integrity failure")
+            if name=="core.db" and db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]!=0:
+                raise ValueError("pending collection records must be recovered")
+        except sqlite3.Error as exc:
+            raise ValueError("collection database is not verifiable") from exc
+        finally:db.close()
+    _validate_restored_incident_links(location.source/"core.db")
+    check()
+    if inventory()!=names or tuple(_collection_file_proof(location.source/name,quiescent=quiescent)
+                                    for name in names)!=files:
+        raise ValueError("collection evidence changed during validation")
+    check()
+    return ClosedCollectionManifest(location,files,sum(f.size for f in files))
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class VerifiedCollectionStage:
+    manifest: ClosedCollectionManifest
+    path: Path
+    identity: tuple
+    copied: tuple
+
+
+def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
+                            usage=shutil.disk_usage, protected_roots=()):
+    """Copy approved closed evidence into an exclusive *unselected* stage.
+
+    Never publish the path or remove original files. A power loss, revocation,
+    disk error or verification failure leaves only an unselected partial
+    directory for later explicitly reviewed handling, and the current config
+    remains untouched.
+    """
+    import os,sqlite3
+    from uuid import uuid4
+    from .maintenance import _validate_restored_incident_links
+    if type(manifest) is not ClosedCollectionManifest:
+        raise ValueError("exact closed collection manifest required")
+    location=manifest.location
+    def allowed():
+        return (callable(authorized) and authorized() is True
+                and callable(quiescent) and quiescent() is True)
+    if not allowed():raise PermissionError("storage approval or quiescence changed")
+    current=prove_location_writable(location,state_root=state_root,authorized=allowed,
+                                    usage=usage,protected_roots=protected_roots)
+    recheck=capture_closed_collection(current,quiescent=allowed)
+    if recheck.files!=manifest.files or recheck.total_bytes!=manifest.total_bytes:
+        raise ValueError("source changed after approved inventory")
+    if not allowed():raise PermissionError("storage approval changed")
+    stage=location.target/(".awqm-relocation-"+uuid4().hex+".partial")
+    stage.mkdir(mode=0o700)
+    stage_id=_directory(stage)[1]
+    def check():
+        if not allowed():raise PermissionError("storage approval or quiescence changed")
+        for path,index in ((location.source,0),(location.other,1),(location.target,2),(Path(state_root),3)):
+            if _directory(path)[1]!=location.identities[index]:
+                raise ValueError("storage directory changed during copy")
+        if _directory(stage)[1]!=stage_id or tuple(location.target.iterdir())!=(stage,):
+            raise ValueError("storage stage changed or destination no longer exclusive")
+    def space(required=0):
+        current=usage(location.target)
+        if (type(current.total) is not int or type(current.free) is not int
+                or not 0<=current.free<=current.total<2**63 or current.total!=location.target_total
+                or current.free-required<=stop_floor_bytes(current.total)):
+            raise ValueError("destination protection floor would be violated")
+    copied=[]
+    remaining=manifest.total_bytes
+    for proof in manifest.files:
+        check();space(remaining)
+        source=location.source/proof.name
+        want=(proof.identity,proof.size,proof.modified_ns)
+        if _data_stat(source.lstat())!=want:
+            raise ValueError("source file changed")
+        flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+        with os.fdopen(os.open(source,flags),'rb') as src:
+            if _data_stat(os.fstat(src.fileno()))!=want:raise ValueError("source file changed")
+            dest=stage/proof.name
+            flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
+            with os.fdopen(os.open(dest,flags,0o600),'wb') as out:
+                count=0
+                for block in iter(lambda:src.read(1024*1024),b""):
+                    if not allowed():raise PermissionError("storage approval changed")
+                    if count+len(block)>proof.size:
+                        raise ValueError("source grew beyond approved size")
+                    space(remaining-count)
+                    if out.write(block)!=len(block):raise OSError("incomplete staged copy")
+                    count+=len(block)
+                if count!=proof.size:raise ValueError("source shrank during copy")
+                out.flush();os.fsync(out.fileno())
+            if _data_stat(os.fstat(src.fileno()))!=want:raise ValueError("source file changed during copy")
+        check()
+        result=_collection_file_proof(dest,quiescent=allowed)
+        if (result.name,result.size,result.sha256)!=(proof.name,proof.size,proof.sha256):
+            raise ValueError("staging checksum mismatch")
+        copied.append(result);remaining-=proof.size
+        if proof.name.endswith(".db"):
+            db=sqlite3.connect(dest.as_uri()+"?mode=ro&immutable=1",uri=True)
+            try:
+                if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
+                    raise ValueError("staged database integrity failure")
+                if proof.name=="core.db" and db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]:
+                    raise ValueError("staged database contains pending writes")
+            except sqlite3.Error as exc:raise ValueError("staging database is unverifiable") from exc
+            finally:db.close()
+    _validate_restored_incident_links(stage/"core.db")
+    check();space()
+    names=tuple(f.name for f in manifest.files)
+    if (tuple(sorted(p.name for p in stage.iterdir()))!=names
+            or tuple(sorted(p.name for p in location.source.iterdir()))!=names
+            or tuple(_collection_file_proof(location.source/name,quiescent=allowed) for name in names)!=manifest.files
+            or tuple(_collection_file_proof(stage/name,quiescent=allowed) for name in names)!=tuple(copied)):
+        raise ValueError("source or staged collection changed")
+    check()
+    return VerifiedCollectionStage(manifest,stage,stage_id,tuple(copied))
