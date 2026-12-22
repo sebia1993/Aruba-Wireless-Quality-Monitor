@@ -4,7 +4,7 @@ import http.client
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -505,6 +505,31 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertNotEqual(self.confirm(self.body,review["receipt"])[0],200)
             self.assertEqual(self.profiles.list(),saved)
             self.assertEqual(len(saved),2)
+            start.assert_not_called()
+
+    def test_s08_simultaneous_tab_confirm_consumes_receipt_once(self):
+        existing = [f"192.0.2.{n}" for n in range(50,54)]
+        self.profiles.configure_shared("fixture","fixture-password",False,existing)
+        request = {k:v for k,v in self.body.items() if k not in ("username","password","remember")}
+        request["raw"] = "192.0.2.60"
+        with patch("awqm.device_web.inspect_unregistered_connection",return_value=("unreachable",None)) as inspect, \
+             patch.object(self.monitor,"stop",wraps=self.monitor.stop) as stop, \
+             patch.object(self.web,"_start_held_registration") as start:
+            code, review = self.post(request)
+            self.assertEqual(code,200,review)
+            tabs = Barrier(2,timeout=3)
+
+            def save():
+                tabs.wait()
+                return self.confirm(request,review["receipt"])[0]
+
+            saves = [self.ports.submit(save) for _ in range(2)]
+            statuses = [save.result(8) for save in saves]
+            self.assertEqual(statuses.count(200),1,statuses)
+            self.assertTrue(all(status in (200,400,409) for status in statuses),statuses)
+            self.assertEqual([p.host for p in self.profiles.list()],existing+["192.0.2.60"])
+            self.assertEqual(inspect.call_count,1)
+            stop.assert_not_called()
             start.assert_not_called()
 
     def test_s08_staging_failure_rolls_back_roster_and_spends_receipt(self):
