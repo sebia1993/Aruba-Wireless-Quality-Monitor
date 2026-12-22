@@ -45,6 +45,38 @@ class WindowsChain(unittest.TestCase):
             self.assertTrue(all(c.kwargs["acl_owner"] is None for c in self.hold.call_args_list[:-1]))
         self.assertEqual(self.actions[-len(opens):],[("close",p) for p in reversed(opens)])
 
+    def test_mixed_recovery_holds_only_verified_directories_for_entire_observation(self):
+        from awqm.data_reset_fence import RecoveryRequired
+
+        root = PureWindowsPath(ROOT)
+        count = len(root.parents)
+        expected = [(7,count+1),(7,count+2),(7,count+3),(7,count+4)]
+        iid = "b"*32
+        paths = [root,root/(".awqm-reset-stage-"+iid),root/(".awqm-reset-originals-"+iid),root/"data"]
+        with win.hold_windows_mixed_recovery_dirs(root,iid,SID,
+                         root_identity=expected[0],stage_identity=expected[1],
+                         holding_identity=expected[2],data_identity=expected[3]) as held:
+            self.assertEqual([obj.identity for obj in held],expected)
+            self.assertEqual(self.actions[-4:],[("open",str(path)) for path in paths])
+            recorded = {str(call.args[0]):call.kwargs["acl_owner"] for call in self.hold.call_args_list}
+            self.assertEqual(recorded[str(paths[1])],SID)
+            self.assertEqual(recorded[str(paths[2])],SID)
+            self.assertIsNone(recorded[str(paths[3])])
+        self.assertEqual(self.actions[count+4:count+8],[("close",str(path)) for path in reversed(paths)])
+        self.actions.clear()
+        for ids in ((expected[0],expected[0],expected[2],expected[3]),
+                    (expected[0],expected[1],(6,50),expected[3])):
+            with self.assertRaises(RecoveryRequired), win.hold_windows_mixed_recovery_dirs(
+                    root,iid,SID,root_identity=ids[0],stage_identity=ids[1],
+                    holding_identity=ids[2],data_identity=ids[3]):
+                self.fail("foreign or aliased directories admitted")
+        self.assertFalse(self.actions)
+        with self.assertRaises(RecoveryRequired), win.hold_windows_mixed_recovery_dirs(
+                root,iid,SID,root_identity=expected[0],stage_identity=expected[1],
+                holding_identity=(7,5000),data_identity=expected[3]):
+            self.fail("changed holding directory admitted")
+        self.assertNotIn(("open",str(root/"data")),self.actions)
+
     def test_unapproved_namespace_and_stage_name_do_not_touch_filesystem(self):
         for root,stage in ((r"\\host\share\AWQM\desktop",STAGE),(r"C:AWQM\desktop",STAGE),
                            (r"C:\x\..\AWQM\desktop",STAGE),(ROOT,STAGE + "\\child"),

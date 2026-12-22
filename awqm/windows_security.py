@@ -317,6 +317,57 @@ def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
             yield ResetStageChain(root_object,stage_object)
 
 
+@contextmanager
+def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
+                                     root_identity, stage_identity, holding_identity,
+                                     data_identity=None):
+    """Hold the exact NTFS directory topology of a reviewed Desktop recovery.
+
+    Only bound directories are opened: root, intent's stage and holding,
+    optionally the single supported live data subdirectory. The caller must
+    hold quiescence and validate the prior journal; this makes no mutations.
+    """
+    from .data_reset_fence import RecoveryRequired
+
+    root = PureWindowsPath(approved_root)
+    identities = (root_identity,stage_identity,holding_identity)
+    if data_identity is not None:
+        identities += (data_identity,)
+    if (tuple(part.casefold() for part in root.parts[-2:]) != ("awqm","desktop")
+            or type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}",intent_id)
+            or type(owner_sid) is not str
+            or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
+            or any(type(item) is not tuple or len(item)!=2
+                   or any(type(n) is not int for n in item)
+                   or not 0<=item[0]<2**32 or not 0<item[1]<2**64 for item in identities)
+            or any(item[0]!=root_identity[0] for item in identities)
+            or len(set(identities)) != len(identities)):
+        raise RecoveryRequired()
+    try:
+        with ExitStack() as stack:
+            root, approved = stack.enter_context(_hold_approved_reset_root(root))
+            if approved.identity != root_identity:
+                raise RecoveryRequired()
+            entries = ((root/(".awqm-reset-stage-" + intent_id),stage_identity,owner_sid),
+                       (root/(".awqm-reset-originals-" + intent_id),holding_identity,owner_sid))
+            if data_identity is not None:
+                entries += ((root/"data",data_identity,None),)
+            held = [approved]
+            for path, expected, owner in entries:
+                obj = stack.enter_context(_hold_reset_handle(
+                    path,directory=True,volume=root_identity[0],acl_owner=owner))
+                if obj.identity != expected:
+                    raise RecoveryRequired()
+                held.append(obj)
+            yield tuple(held)
+    except (OSError,ValueError):
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise RecoveryRequired() from None
+
+
 def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
     """Read a bounded, private marker under an already authorized recovery root.
 
