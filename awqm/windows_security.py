@@ -183,7 +183,7 @@ def hold_reset_stage_object(path, owner_sid, *, directory, volume):
 
 @contextmanager
 def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None, read_content=False):
-    from ntsecuritycon import DELETE, FILE_READ_ATTRIBUTES, FILE_TRAVERSE
+    from ntsecuritycon import DELETE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_TRAVERSE
     import win32con as const
     import win32file as files
 
@@ -194,9 +194,13 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None, read_co
     flags = files.FILE_FLAG_OPEN_REPARSE_POINT
     if directory:
         flags |= const.FILE_FLAG_BACKUP_SEMANTICS
-    # Traversal ancestors need their file attributes, not ACL access; the
-    # protected stage and its contents are checked on the same open handle.
-    access = (const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None else FILE_READ_ATTRIBUTES
+    # Metadata-only opens do not enter Windows share bookkeeping and would
+    # not prevent renaming an ancestor or a metadata-only observed file.
+    # Use only a share-participating read and attributes when ACL verification
+    # is not requested; retain the exact same HANDLE for identity checking.
+    pin_read = FILE_LIST_DIRECTORY if directory else FILE_READ_DATA
+    access = ((const.GENERIC_READ | const.READ_CONTROL) if acl_owner is not None
+              else FILE_READ_ATTRIBUTES | pin_read)
     if read_content and not directory:
         access |= const.GENERIC_READ
     share = const.FILE_SHARE_READ
@@ -208,7 +212,8 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None, read_co
         access |= FILE_TRAVERSE
         # The NTFS target insertion opens the held directory for a write.
         # Permit that directory share only; no FILE_SHARE_DELETE, and the
-        # source file still refuses write sharing. No access right is added.
+        # source file still refuses write sharing. The target neither acquires
+        # nor shares DELETE.
         share |= const.FILE_SHARE_WRITE
     elif move is not None:
         raise ValueError("invalid reset move access")

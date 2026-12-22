@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 import sqlite3
 import sys
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from awqm.data_reset_fence import RecoveryRequired
 from awqm import windows_reset_prepare as prep
@@ -61,8 +62,25 @@ class ResetPrepareTests(unittest.TestCase):
                                          (int(fail),))
                     self.assertEqual(original.read_bytes(), untouched)
 
+    def test_staged_sqlite_pin_shares_sqlite_writes_but_never_delete(self):
+        handle=Mock()
+        files=SimpleNamespace(CreateFile=Mock(return_value=handle),FILE_FLAG_OPEN_REPARSE_POINT=0x200000)
+        const=SimpleNamespace(READ_CONTROL=0x20000,FILE_SHARE_READ=1,FILE_SHARE_WRITE=2,OPEN_EXISTING=3)
+        rights=SimpleNamespace(FILE_READ_ATTRIBUTES=0x80,FILE_READ_DATA=1)
+        stage=Path("fixture.sqlite")
+        with (patch.dict(sys.modules,win32con=const,win32file=files,ntsecuritycon=rights),
+              patch.object(prep,"_reset_handle_metadata",return_value=SimpleNamespace(identity=(1,2))),
+              patch.object(prep,"check_reset_stage_handle_acl") as acl):
+            with prep._hold_staged_during_sqlite(stage,(1,2),"owner"):
+                files.CreateFile.assert_called_once_with(str(stage),0x20081,3,None,3,0x200000,None)
+                handle.Close.assert_not_called()
+            self.assertEqual(acl.call_count,2)
+            handle.Close.assert_called_once()
+
     @unittest.skipUnless(sys.platform == "win32", "requires native Windows NTFS")
     def test_native_exclusive_copy_and_staged_sqlite_handle_sharing(self):
+        from ntsecuritycon import DELETE
+        from pywintypes import error as NativeError
         import win32api
         import win32con
         import win32file
@@ -89,9 +107,18 @@ class ResetPrepareTests(unittest.TestCase):
                 identity, digest = prep._copy_native(held, target, volume=volume,
                                                     owner=owner, authorized=lambda: True)
                 self.assertEqual(digest, sha256(untouched).hexdigest())
+                def request_delete():
+                    return win32file.CreateFile(str(target),DELETE,
+                        win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE|win32con.FILE_SHARE_DELETE,
+                        None,win32con.OPEN_EXISTING,win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
+                request_delete().Close()
                 with prep._hold_staged_during_sqlite(target, identity, owner), patch.dict(
                         prep._STAGES, {"fixture": lambda db: db.execute("DELETE FROM history")}):
+                    with self.assertRaises(NativeError) as denied:
+                        request_delete().Close()
+                    self.assertEqual(denied.exception.winerror,32)
                     prep._scrub_copy(target, "fixture")
+                request_delete().Close()
                 self.assertEqual(prep._reset_stage_names(stage, 2), ("0001.sqlite",))
                 with closing(sqlite3.connect(target)) as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM history").fetchone(), (0,))

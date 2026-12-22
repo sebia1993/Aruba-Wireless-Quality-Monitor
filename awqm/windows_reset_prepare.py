@@ -100,8 +100,9 @@ def _copy_native(original, staged, *, volume, owner, authorized):
 def _hold_staged_during_sqlite(staged, identity, owner):
     import win32con as const
     import win32file as files
-    from ntsecuritycon import FILE_READ_ATTRIBUTES
-    anchor = files.CreateFile(str(staged), FILE_READ_ATTRIBUTES | const.READ_CONTROL,
+    from ntsecuritycon import FILE_READ_ATTRIBUTES, FILE_READ_DATA
+    # A metadata-only handle would not pin the SQLite file against rename.
+    anchor = files.CreateFile(str(staged), FILE_READ_DATA | FILE_READ_ATTRIBUTES | const.READ_CONTROL,
         const.FILE_SHARE_READ | const.FILE_SHARE_WRITE, None,
         const.OPEN_EXISTING, files.FILE_FLAG_OPEN_REPARSE_POINT, None)
     try:
