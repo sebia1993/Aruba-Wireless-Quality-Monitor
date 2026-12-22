@@ -375,7 +375,7 @@ def _reset_evidence_limit(leaf):
     from .uninstall_scope import RESET_MARKER
     if type(leaf) is not str:
         raise ValueError("invalid native reset evidence name")
-    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody)-[0-9a-f]{32}",leaf):
+    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|terminal)-[0-9a-f]{32}",leaf):
         return 4096
     if re.fullmatch(r"\.awqm-reset-history-purge-[0-9a-f]{32}",leaf):
         return 4*1024*1024
@@ -1003,11 +1003,11 @@ def capture_windows_history_purge_group(plan, intent, owner_sid):
 
 
 @contextmanager
-def hold_windows_history_custody(approved_root,intent_id,expected_root,owner_sid):
+def hold_windows_history_custody(approved_root,intent_id,expected_root,owner_sid,*,inserting_child=False):
     if type(intent_id) is not str or not re.fullmatch(r"[a-f0-9]{32}",intent_id):
         raise ValueError("invalid custody intent")
     with _hold_windows_reset_evidence(approved_root,".awqm-reset-history-custody-"+intent_id,
-                                      expected_root,owner_sid) as payload:
+                                      expected_root,owner_sid,inserting_child=inserting_child) as payload:
         yield payload
 
 
@@ -1016,6 +1016,46 @@ def write_held_windows_history_custody(approved_root,intent_id,expected_root,own
         raise ValueError("invalid custody intent")
     return _write_held_desktop_reset_evidence(approved_root,".awqm-reset-history-custody-"+intent_id,
                             expected_root,owner_sid,payload,authorized=authorized)
+
+
+def _terminal_leaf(intent_id):
+    if type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}",intent_id):
+        raise ValueError("invalid terminal reset intent")
+    return ".awqm-reset-terminal-"+intent_id
+
+
+def require_windows_reset_terminal_absent(approved_root,intent_id,expected_root,owner_sid):
+    """Any terminal file, incomplete or invalid, fences all reversible moves.
+
+    Only the native FILE_NOT_FOUND result beneath the anchored exact root is
+    absence. Denied access, invalid ACL, aliases and vanished root all fail.
+    """
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    from .data_reset_fence import RecoveryRequired
+    leaf=_terminal_leaf(intent_id)
+    if current_sid()!=owner_sid:raise RecoveryRequired()
+    with _hold_approved_reset_root(approved_root,inserting_child=True) as (root,held):
+        if held.identity!=expected_root:raise RecoveryRequired()
+        try:
+            with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],acl_owner=owner_sid):
+                raise RecoveryRequired()
+        except pywintypes.error as exc:
+            if exc.winerror!=ERROR_FILE_NOT_FOUND:raise
+    return True
+
+
+@contextmanager
+def hold_windows_reset_terminal(approved_root,intent_id,expected_root,owner_sid,*,inserting_child=False):
+    with _hold_windows_reset_evidence(approved_root,_terminal_leaf(intent_id),expected_root,owner_sid,
+                                     inserting_child=inserting_child) as payload:
+        yield payload
+
+
+def write_held_windows_reset_terminal(approved_root,intent_id,expected_root,owner_sid,payload,*,authorized):
+    """Write/flush/readback exactly one terminal disposition; never overwrite."""
+    return _write_held_desktop_reset_evidence(approved_root,_terminal_leaf(intent_id),expected_root,owner_sid,
+                                             payload,authorized=authorized)
 
 
 def observe_windows_history_custody(plan,intent,owner,seal):

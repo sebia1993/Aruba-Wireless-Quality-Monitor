@@ -114,3 +114,43 @@ class TerminalEvidence(unittest.TestCase):
             plan=preview(root,'desktop',Mode.HISTORY)
             (root/'data'/'core.db-wal').write_bytes(b'new sidecar')
             with self.assertRaises(RecoveryRequired):_check_terminal_retained_paths(plan)
+
+    def test_durable_commit_requires_repeat_evidence_and_readback_under_gates(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm import data_reset_quiescence as gate
+        active=[]
+        stored=[]
+        @contextmanager
+        def guarded(plan,intent,*,authorized):
+            active.append(True)
+            try:yield lambda:bool(active) and authorized()
+            finally:active.clear()
+        @contextmanager
+        def held(raw):
+            self.assertTrue(active);yield raw
+        def absent(*args):
+            self.assertTrue(active)
+            if stored:raise RecoveryRequired()
+            return True
+        def write(*args,authorized):
+            self.assertTrue(active)
+            self.assertTrue(authorized())
+            stored.append(args[-1])
+        with patch.object(gate,'read_windows_desktop_recovery_intent',side_effect=guarded), \
+             patch('awqm.windows_security.current_sid',return_value=self.owner), \
+             patch('awqm.windows_security.hold_windows_history_purge_proof',side_effect=lambda *a,**kw:held(self.proof.bytes())), \
+             patch('awqm.windows_security.hold_windows_history_custody',side_effect=lambda *a,**kw:held(self.custody.bytes())), \
+             patch('awqm.windows_security.hold_windows_reset_transfer_manifest',side_effect=lambda *a,**kw:held(self.mixed.bytes())), \
+             patch('awqm.windows_security.observe_windows_history_custody',return_value=('held',)), \
+             patch('awqm.windows_security.observe_windows_mixed_reset_group',return_value=('replacement_present',)), \
+             patch.object(gate,'_check_terminal_retained_paths'), \
+             patch('awqm.windows_security.require_windows_reset_terminal_absent',side_effect=absent), \
+             patch('awqm.windows_security.write_held_windows_reset_terminal',side_effect=write), \
+             patch('awqm.windows_security.hold_windows_reset_terminal',side_effect=lambda *args,**kw:held(stored[0])):
+            result=gate.persist_windows_desktop_terminal(self.plan,self.intent,disposition='commit',authorized=lambda:True)
+            self.assertEqual(result,self.evidence())
+            self.assertEqual(stored,[result.bytes()])
+            with self.assertRaises(RecoveryRequired):
+                gate.persist_windows_desktop_terminal(self.plan,self.intent,disposition='commit',authorized=lambda:True)
+        self.assertEqual(active,[])

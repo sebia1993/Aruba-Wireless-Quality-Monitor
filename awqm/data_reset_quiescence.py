@@ -350,7 +350,7 @@ def advance_windows_desktop_mixed_recovery(confirmed,intent,*,rollback,authorize
     from .data_reset import Mode
     from .windows_reset_manifest import decode_windows_transfer
     from .windows_security import (current_sid,hold_windows_reset_transfer_manifest,
-        observe_windows_mixed_reset_group,move_windows_mixed_reset_step)
+        observe_windows_mixed_reset_group,move_windows_mixed_reset_step,require_windows_reset_terminal_absent)
 
     if (type(confirmed) is not ResetPlan or confirmed.mode is not Mode.HISTORY
             or type(rollback) is not bool):
@@ -361,15 +361,18 @@ def advance_windows_desktop_mixed_recovery(confirmed,intent,*,rollback,authorize
             with hold_windows_reset_transfer_manifest(confirmed.root,intent.id,
                     intent.root_identity,owner,inserting_child=True) as raw:
                 manifest=decode_windows_transfer(raw,confirmed,intent,owner)
-                if revalidate() is not True:
+                def movable():
+                    if revalidate() is not True:return False
+                    return require_windows_reset_terminal_absent(confirmed.root,intent.id,intent.root_identity,owner) is True
+                if movable() is not True:
                     raise RecoveryRequired()
                 phases=observe_windows_mixed_reset_group(confirmed.root,intent.id,owner,
                     manifest.records,root_identity=intent.root_identity,stage_identity=manifest.stage,
                     holding_identity=manifest.holding)
-                if revalidate() is not True:
+                if movable() is not True:
                     raise RecoveryRequired()
                 return move_windows_mixed_reset_step(confirmed,intent,owner,raw,phases,
-                    rollback=rollback,authorized=revalidate)
+                    rollback=rollback,authorized=movable)
     except (OSError,ValueError):
         raise RecoveryRequired() from None
     except Exception as exc:
@@ -494,7 +497,7 @@ def advance_windows_desktop_history_custody(confirmed,intent,*,rollback,authoriz
     """Resume a single reversible move under private sealed receipts and owner gates."""
     from .windows_history_purge import decode_history_purge,decode_history_custody
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
-        hold_windows_history_custody,observe_windows_history_custody,move_windows_history_custody_step)
+        hold_windows_history_custody,observe_windows_history_custody,move_windows_history_custody_step,require_windows_reset_terminal_absent)
     if type(rollback) is not bool:raise RecoveryRequired()
     try:
         with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
@@ -503,10 +506,13 @@ def advance_windows_desktop_history_custody(confirmed,intent,*,rollback,authoriz
                 proof=decode_history_purge(raw,confirmed,intent,owner)
                 with hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner) as payload:
                     seal=decode_history_custody(payload,proof)
-                    if revalidate() is not True:raise RecoveryRequired()
+                    def movable():
+                        if revalidate() is not True:return False
+                        return require_windows_reset_terminal_absent(confirmed.root,intent.id,intent.root_identity,owner) is True
+                    if movable() is not True:raise RecoveryRequired()
                     phases=observe_windows_history_custody(confirmed,intent,owner,seal)
                     return move_windows_history_custody_step(confirmed,intent,owner,seal,phases,
-                                                            rollback=rollback,authorized=revalidate)
+                                                            rollback=rollback,authorized=movable)
     except (OSError,ValueError) as exc:
         if isinstance(exc,RecoveryRequired):raise
         raise RecoveryRequired() from None
@@ -539,25 +545,42 @@ def inspect_windows_desktop_terminal(confirmed,intent,*,disposition,authorized):
     are deleted or marker retired here. Native durable terminal publication
     and cleanup remain separate operations requiring the same evidence.
     """
+    return _windows_desktop_terminal(confirmed,intent,disposition=disposition,authorized=authorized,durable=False)
+
+
+def persist_windows_desktop_terminal(confirmed,intent,*,disposition,authorized):
+    """Write the exact terminal seal only under the same held evidence.
+
+    The startup fence stays in place; neither originals nor receipts are
+    removed. A partially published seal also prohibits reversible moves.
+    """
+    return _windows_desktop_terminal(confirmed,intent,disposition=disposition,authorized=authorized,durable=True)
+
+
+def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable):
     from contextlib import ExitStack
     from .windows_history_purge import decode_history_purge,decode_history_custody
     from .windows_reset_manifest import decode_windows_transfer
-    from .windows_reset_terminal import terminal_reset_evidence
+    from .windows_reset_terminal import terminal_reset_evidence,decode_terminal_reset_evidence
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
         hold_windows_history_custody,hold_windows_reset_transfer_manifest,
-        observe_windows_history_custody,observe_windows_mixed_reset_group)
+        observe_windows_history_custody,observe_windows_mixed_reset_group,
+        require_windows_reset_terminal_absent,write_held_windows_reset_terminal,hold_windows_reset_terminal)
     try:
         with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
             owner=current_sid()
             hraw=craw=mraw=seal=mixed=None
             if revalidate() is not True:raise RecoveryRequired()
+            if durable and require_windows_reset_terminal_absent(confirmed.root,intent.id,intent.root_identity,owner) is not True:
+                raise RecoveryRequired()
+            insertion={"inserting_child":True} if durable else {}
             if confirmed.purge_files:
-                hraw=stack.enter_context(hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner))
+                hraw=stack.enter_context(hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
                 proof=decode_history_purge(hraw,confirmed,intent,owner)
-                craw=stack.enter_context(hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner))
+                craw=stack.enter_context(hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
                 seal=decode_history_custody(craw,proof)
             if confirmed.mixed_databases:
-                mraw=stack.enter_context(hold_windows_reset_transfer_manifest(confirmed.root,intent.id,intent.root_identity,owner))
+                mraw=stack.enter_context(hold_windows_reset_transfer_manifest(confirmed.root,intent.id,intent.root_identity,owner,**insertion))
                 mixed=decode_windows_transfer(mraw,confirmed,intent,owner)
             def observe():
                 if revalidate() is not True:raise RecoveryRequired()
@@ -570,6 +593,16 @@ def inspect_windows_desktop_terminal(confirmed,intent,*,disposition,authorized):
                        mixed_raw=mraw,history_phases=history,mixed_phases=states,disposition=disposition)
             result=observe()
             if observe()!=result:raise RecoveryRequired()
+            if durable:
+                def admit_write():
+                    if observe()!=result:raise RecoveryRequired()
+                    return require_windows_reset_terminal_absent(confirmed.root,intent.id,intent.root_identity,owner) is True
+                write_held_windows_reset_terminal(confirmed.root,intent.id,intent.root_identity,owner,
+                                                  result.bytes(),authorized=admit_write)
+                raw=stack.enter_context(hold_windows_reset_terminal(confirmed.root,intent.id,intent.root_identity,owner,
+                                                                   inserting_child=True))
+                if decode_terminal_reset_evidence(raw,result)!=result or observe()!=result:
+                    raise RecoveryRequired()
             return result
     except (OSError,ValueError) as exc:
         if isinstance(exc,RecoveryRequired):raise

@@ -203,6 +203,15 @@ class NativeHistoryProof(unittest.TestCase):
             self.assertEqual(list(holding.iterdir()),[])
             terminal=gate.inspect_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=lambda:True)
             self.assertEqual(terminal.disposition,"rollback")
+            durable_terminal=gate.persist_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=lambda:True)
+            self.assertEqual(durable_terminal,terminal)
+            with win.hold_windows_reset_terminal(root,intent.id,intent.root_identity,owner) as raw:
+                self.assertEqual(raw,terminal.bytes())
+            for rollback in (False,True):
+                with self.assertRaises(RecoveryRequired):
+                    gate.advance_windows_desktop_history_custody(plan,intent,rollback=rollback,authorized=lambda:True)
+            with self.assertRaises(RecoveryRequired):
+                gate.persist_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=lambda:True)
             for name,data in fixture.items():self.assertEqual((root/"data"/name).read_bytes(),data)
             self.assertEqual(unrelated.read_bytes(),b"retained interest")
             self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())

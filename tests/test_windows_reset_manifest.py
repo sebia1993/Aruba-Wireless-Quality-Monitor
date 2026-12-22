@@ -188,6 +188,7 @@ class WindowsManifest(unittest.TestCase):
             return after
         with patch.object(guard,"read_windows_desktop_recovery_intent",side_effect=lease), \
              patch("awqm.windows_security.current_sid",return_value=self.owner), \
+             patch("awqm.windows_security.require_windows_reset_terminal_absent",return_value=True), \
              patch("awqm.windows_security.hold_windows_reset_transfer_manifest",side_effect=journal), \
              patch("awqm.windows_security.observe_windows_mixed_reset_group",return_value=before), \
              patch("awqm.windows_security.move_windows_mixed_reset_step",side_effect=move,create=True) as move_call:
