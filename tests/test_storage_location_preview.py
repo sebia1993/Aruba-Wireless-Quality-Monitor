@@ -81,3 +81,45 @@ class LocationPreviewTests(unittest.TestCase):
         except OSError: self.skipTest('symlink privilege unavailable')
         child=self.target/'child';child.mkdir()
         with self.assertRaises(ValueError): self.preview(alias/'child')
+
+    def test_real_account_probe_after_exact_approval_and_no_residue(self):
+        from awqm.storage_locations import prove_location_writable
+        approval=self.preview()
+        calls=[]
+        def owned():
+            calls.append(True)
+            return True
+        proof=prove_location_writable(approval,state_root=self.state,authorized=owned,usage=self.usage)
+        self.assertEqual(proof.identities,approval.identities)
+        self.assertGreaterEqual(len(calls),3)
+        self.assertEqual(list(self.target.iterdir()),[])
+        self.assertEqual(self.marker.read_bytes(),b'fixture')
+
+    def test_probe_denied_or_changed_target_preserves_paths(self):
+        from awqm.storage_locations import prove_location_writable
+        approval=self.preview()
+        with self.assertRaises(PermissionError):
+            prove_location_writable(approval,state_root=self.state,authorized=lambda:False,usage=self.usage)
+        self.assertEqual(list(self.target.iterdir()),[])
+        (self.target/'new-file').write_bytes(b'keep')
+        with self.assertRaises(ValueError):
+            prove_location_writable(approval,state_root=self.state,authorized=lambda:True,usage=self.usage)
+        self.assertEqual((self.target/'new-file').read_bytes(),b'keep')
+
+    def test_rename_permission_failure_is_not_a_success(self):
+        from awqm.storage_locations import prove_location_writable
+        approval=self.preview()
+        with patch('awqm.fs_safe.publish_new_directory',side_effect=PermissionError('synthetic denied')):
+            with self.assertRaises(PermissionError):
+                prove_location_writable(approval,state_root=self.state,authorized=lambda:True,usage=self.usage)
+        self.assertEqual(list(self.target.iterdir()),[])
+        self.assertEqual(self.marker.read_bytes(),b'fixture')
+
+    def test_revoked_during_probe_stops_and_cleans_only_owned_files(self):
+        from awqm.storage_locations import prove_location_writable
+        approval=self.preview()
+        decisions=iter([True,True,False])
+        with self.assertRaises(PermissionError):
+            prove_location_writable(approval,state_root=self.state,authorized=lambda:next(decisions,False),usage=self.usage)
+        self.assertEqual(list(self.target.iterdir()),[])
+        self.assertEqual(self.marker.read_bytes(),b'fixture')

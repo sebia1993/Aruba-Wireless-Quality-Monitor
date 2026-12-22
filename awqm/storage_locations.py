@@ -115,3 +115,97 @@ def preview_location(kind, collection, backup, target, *, state_root,
     source, other = (data, backups) if kind == 'collection' else (backups, data)
     return LocationPreview(kind,source,other,dest,(data_ids,backup_ids,dest_ids,state_ids),
                            copy_bytes,space.total,space.free,remaining)
+
+
+def prove_location_writable(approved, *, state_root, authorized,
+                            usage=shutil.disk_usage, protected_roots=()):
+    """Probe the current process account after exact operator authorization.
+
+    This is not permission to move any customer data. The caller holds the
+    same exclusive owner/control gate used for a later copy and verifies
+    authority throughout. The probe writes only its own random sentinel,
+    synchronizes, renames without replacement, and reads it back. No source
+    content, credentials, or configuration are written.
+    """
+    import os
+    from uuid import uuid4
+    from .fs_safe import publish_new_directory
+
+    def permitted():
+        if not callable(authorized) or authorized() is not True:
+            raise PermissionError('storage location approval changed')
+
+    def recheck():
+        if type(approved) is not LocationPreview:
+            raise ValueError('exact storage preview required')
+        collection,backup=(approved.source,approved.other) if approved.kind=='collection' else (approved.other,approved.source)
+        current=preview_location(approved.kind,collection,backup,approved.target,
+            state_root=state_root,copy_bytes=approved.copy_bytes,usage=usage,
+            protected_roots=protected_roots)
+        if current.identities != approved.identities:
+            raise ValueError('storage identity changed after approval')
+        return current
+
+    permitted()
+    current=recheck()
+    # Probe source directory enumeration under the actual account as well.
+    # Individual source file access is verified separately in the copy step.
+    with os.scandir(current.source) as entries:
+        next(entries,None)
+    permitted()
+    token=uuid4().hex
+    stage=current.target/('.awqm-permission-'+token)
+    renamed=current.target/('.awqm-permission-verified-'+token)
+    stage_id=None
+    file_id=None
+    payload=bytes.fromhex(token)
+    def check_parent():
+        if _directory(current.target)[1]!=current.identities[2]:
+            raise ValueError('storage target changed during probe')
+    check_parent()
+    stage.mkdir(mode=0o700)
+    stage_id=_identity(stage)
+    active=stage
+    try:
+        flag=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_BINARY',0)
+        path=stage/'probe'
+        check_parent()
+        if _identity(stage)!=stage_id:
+            raise ValueError('probe directory changed')
+        with os.fdopen(os.open(path,flag,0o600),'wb') as f:
+            st=os.fstat(f.fileno());file_id=(st.st_dev,st.st_ino)
+            f.write(payload);f.flush();os.fsync(f.fileno())
+        permitted()
+        check_parent()
+        if _identity(stage)!=stage_id:
+            raise ValueError('probe directory changed')
+        publish_new_directory(stage,renamed)
+        active=renamed
+        check_parent()
+        if _identity(active)!=stage_id:
+            raise ValueError('renamed probe identity changed')
+        path=active/'probe'
+        st=path.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or
+                getattr(st,'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or (st.st_dev,st.st_ino)!=file_id or path.read_bytes()!=payload):
+            raise ValueError('probe content or identity changed')
+        permitted()
+    finally:
+        # Never recursively delete or touch a replaced path. A rare external
+        # identity change leaves the isolated evidence unselected on failure.
+        check_parent()
+        if _identity(active)!=stage_id:
+            raise ValueError('probe directory identity changed')
+        path=active/'probe'
+        if path.exists():
+            st=path.lstat()
+            if (stat.S_ISREG(st.st_mode) and st.st_nlink==1 and
+                    not getattr(st,'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and (st.st_dev,st.st_ino)==file_id):
+                path.unlink()
+            else:
+                raise ValueError('probe file identity changed')
+        active.rmdir()
+    permitted()
+    return recheck()
