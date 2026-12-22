@@ -1250,6 +1250,15 @@ def _ap_model_chips(view, matched, records, cache, selected):
     }, ([row for row in matched if labels.get(row["id"]) == selected] if selected else matched)
 
 
+def _withhold_current_ap_counts(reading):
+    reading["total_clients"] = reading["partial_clients"] = None
+    reading.pop("clients_by_band", None)
+    reading["client_total"] = {
+        "state": "unmeasured", "reason": "current_observation_unavailable",
+        "valid_radios": 0, "expected_radios": None, "observed_at": None,
+    }
+
+
 def summarize_aps(view, *, source, query="", controller="", band="", freshness="", risk_status="",
                   page=1, size=50, desktop_cache=None, interests=None, quick="", sort="", operator_summary=False, maintenance="",
                   areas=False, area="", channel=None, channel_at=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, pins=(), pins_only=False,
@@ -1438,11 +1447,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             for key in ("new_issue", "prior_normal", "recent_change_at"):
                 reading.pop(key, None)
         if not available or meta.get("paused") or ap_display_id in paused_aps:
-            reading["total_clients"] = reading["partial_clients"] = None
-            reading["client_total"] = {
-                "state": "unmeasured", "reason": "current_observation_unavailable",
-                "valid_radios": 0, "expected_radios": None, "observed_at": None,
-            }
+            _withhold_current_ap_counts(reading)
         if scoped is not None or not available or meta.get("paused") or ap_display_id in paused_aps:
             reading.pop("recent_change_at", None)
         if not available or meta.get("paused"):
@@ -2019,17 +2024,20 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         }
 
     note_identity = ap_note_ref(physical) if callable(ap_note_ref) else None
+    maintained = maintenance_id(view, physical) in maintenance_ids(maintenance)
+    operator_reading = _ap_operator_reading(target, "", include_bands=False)
+    if maintained or not available or meta.get("paused"):
+        _withhold_current_ap_counts(operator_reading)
+        operator_reading.pop("client_reference", None)
+        operator_reading.pop("client_peak_radio", None)
+    operator_reading["band_readings"] = _band_readings(target["_radios"], maintained=maintained)
     return {
         "source": source,
         "available": available,
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "id": target["id"],
-        "operator_reading": {
-            **_ap_operator_reading(target, "", include_bands=False),
-            "band_readings": _band_readings(target["_radios"],
-                                            maintained=maintenance_id(view, physical) in maintenance_ids(maintenance)),
-        },
+        "operator_reading": operator_reading,
         **({"operator_note_id": note_identity} if note_identity else {}),
         "maintenance_id": maintenance_id(view, physical),
         **({"wlc_move_reference": target["_wlc_move_reference"]}

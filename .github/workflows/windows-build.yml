@@ -606,6 +606,8 @@ jobs:
         run: python -m tools.ui3_quality_band_totals
       - name: Verify AP summary primary evidence in the first viewport
         run: python -m tools.ui3_ap_summary_viewport
+      - name: Verify scoped AP counts through movement, maintenance, stop and restart
+        run: python -m tools.ui3_quality_c06_identity
       - name: Verify combined settings note pin and private bookmark scope roundtrip
         run: python -m tools.ui3_quality_account_roundtrip
       - name: Verify NOC unified 128-AP fixture, paging and scoped evidence
