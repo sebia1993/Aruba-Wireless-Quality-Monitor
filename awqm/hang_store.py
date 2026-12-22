@@ -875,6 +875,38 @@ class HangStore:
             return {r.pop("ap_key"): r for r in rows}
 
 
+    def noc_current_rows(self, *, now, owner_windows):
+        """Read a bounded list of current badges for already-proven owner intervals.
+
+        None means the scope, ledger or full result was not available; it must
+        not support an all-clear conclusion. Rows are server-internal join keys.
+        """
+        if (type(now) is not int or not 0 <= now < 2**63
+                or type(owner_windows) not in (tuple,list) or not 1 <= len(owner_windows) <= 128):
+            return None
+        owners = set()
+        for window in owner_windows:
+            if type(window) not in (tuple,list) or len(window) != 3:
+                return None
+            owner, start, end = window
+            if (type(owner) is not str or not owner or len(owner) > 128 or "\0" in owner
+                    or owner in owners or type(start) is not int or type(end) is not int
+                    or not 0 <= start <= now < end < 2**63):
+                return None
+            owners.add(owner)
+        predicate = " OR ".join(
+            ["(s.owner_wlc_ip=? AND s.last_valid_utc>=? AND s.last_valid_utc<?)"] * len(owners))
+        owner_params = tuple(value for window in owner_windows for value in window)
+        eligible, badge_params = _badge_eligibility(now)
+        with self._read() as db:
+            if db is None:
+                return None
+            rows = _rows(db, f"""SELECT s.ap_key, s.owner_wlc_ip, s.stage, s.last_valid_utc, s.active_incident_id
+                FROM hang_ap_state s WHERE ({predicate}) AND s.ap_key NOT LIKE 'service-group:%' AND {eligible}
+                ORDER BY s.last_valid_utc DESC, s.ap_key LIMIT 129""", (*owner_params,*badge_params))
+        return rows if len(rows) <= 128 else None
+
+
     def reserve_alert(self, ap, incident, owner, session, now, cooldown):
         """Atomically admit one fresh notice; a restart must not erase the cooldown."""
         eligible, params = _badge_eligibility(now)

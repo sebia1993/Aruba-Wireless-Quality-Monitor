@@ -1,5 +1,5 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
-from tools.ui3_routes import expand_advanced_settings, open_secondary
+from tools.ui3_routes import expand_advanced_settings, open_secondary, expand_incident_tools
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -33,6 +33,7 @@ def verify_kpi_scope(p):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
     open_secondary(p, "incidents")
     p.locator("[data-inc-tab=history]").click()
+    expand_incident_tools(p)
     p.locator("[data-inc-panel=manual]").click()
     overview.click()
     p.locator('[data-focus-key="kpi-incidents"]').click()

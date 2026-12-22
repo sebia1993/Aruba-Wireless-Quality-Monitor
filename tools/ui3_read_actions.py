@@ -12,9 +12,10 @@ from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+
+from tools.ui3_overview_history_lazy import path_of
 
 from tools.ui2_local_scale import local_server, paint, wait_for_desktop_collection, wire_counts
 
@@ -63,22 +64,30 @@ def verify():
                         errors.append("unexpected console error")
                 page.on("console", console)
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
-                           "js_errors": 0, "asset_failures": 0, "device_failures": 0}
+                           "js_errors": 0, "asset_failures": 0, "device_failures": 0,
+                           "overview_requests": 0, "overview_failures": 0}
+                overview_path = "/api/operations/overview"
+                def observe_request(request):
+                    if path_of(request) == overview_path:
+                        startup["overview_requests"] += 1
                 def observe_response(response):
-                    path = urlsplit(response.url).path
-                    key = {"/api/desktop/devices":"device_http", "/api/overview":"overview_http"}.get(path)
+                    path = path_of(response.request)
+                    key = {"/api/desktop/devices":"device_http", overview_path:"overview_http"}.get(path)
                     if key and len(startup[key]) < 16:
                         startup[key].append(response.status)
                     if path.startswith("/static/") and response.status >= 400:
                         startup["asset_failures"] += 1
                 def observe_failed(request):
-                    path = urlsplit(request.url).path
-                    if path == "/api/desktop/devices":
+                    path = path_of(request)
+                    if path == overview_path:
+                        startup["overview_failures"] += 1
+                    elif path == "/api/desktop/devices":
                         startup["device_failures"] += 1
                     elif path.startswith("/static/"):
                         startup["asset_failures"] += 1
                 def observe_error(_):
                     startup["js_errors"] += 1
+                page.on("request", observe_request)
                 page.on("response", observe_response)
                 page.on("requestfailed", observe_failed)
                 page.on("pageerror", observe_error)
@@ -91,9 +100,13 @@ def verify():
                     print("Startup fixture evidence:", json.dumps({
                         **startup, "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
+                        "overview_screen": page.locator('body[data-screen="overview"]').count() == 1,
+                        "visibility": page.evaluate("document.visibilityState"),
+                        "content_busy": page.locator("#content").get_attribute("aria-busy") == "true",
                     }), flush=True)
                     raise
                 finally:
+                    page.remove_listener("request", observe_request)
                     page.remove_listener("response", observe_response)
                     page.remove_listener("requestfailed", observe_failed)
                     page.remove_listener("pageerror", observe_error)

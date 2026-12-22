@@ -25,6 +25,8 @@ const normal=(stamp=at)=>({available:true,paused:false,published_at:stamp,total:
 const ctx=vm.createContext({
   renderedRfGroup:"",resetOperatorDisplay(){ctx.displayEpoch++;},
   observationKey:()=>"radios",operatorPinPath:"/api/interests",syncOperatorPins(){},loadOperatorPins(){},
+  // The isolated Radio table has no quality summary cards mounted.
+  loadQualityCounts:async()=>{},
   body, apSelectionScope:undefined, apSelection:new Set(), boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
   hub:{isConnected:true}, details:null, groupSel:null, countBar:null, allCount:null,

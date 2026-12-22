@@ -52,7 +52,14 @@ def exercise(pw, output):
                     btn=out.get_by_role("button",name="비교 담기",exact=True)
                     panel=page.locator("#operator-ap-comparison")
                     ap=lambda name: page.locator("#content").get_by_role("button",name=name,exact=True)
+                    def open_more():
+                        summary=out.locator("details > summary").filter(has_text="더보기")
+                        expect(summary).to_have_count(1)
+                        expect(summary).to_have_text("더보기")
+                        if not summary.evaluate("(node)=>node.parentElement.open"):
+                            summary.click()
                     ap("AP-3F-01").click()
+                    open_more()
                     # Same-site area membership includes WLC-2, never private-fixture.
                     expect(chip.get_by_role("button")).to_have_count(3)
                     expect(chip.get_by_role("button").first).to_contain_text("AP-3F-05")
@@ -61,6 +68,7 @@ def exercise(pw, output):
                     expect(panel).to_contain_text("비교 대기: AP-3F-01")
                     chip.get_by_role("button",name="AP-3F-02",exact=False).click()
                     expect(out.locator("h3").first).to_contain_text("AP-3F-02")
+                    open_more()
                     btn.click()
                     expect(panel.get_by_role("columnheader",name="AP-3F-01")).to_be_visible()
                     expect(panel.get_by_role("columnheader",name="AP-3F-02")).to_be_visible()
@@ -69,6 +77,7 @@ def exercise(pw, output):
                     page.screenshot(path=str(output/f"ap-compare-{width}.png"))
                     page.keyboard.press("Escape")
                     ap("AP-3F-03").click()
+                    open_more()
                     btn.click()
                     expect(panel.get_by_role("columnheader",name="AP-3F-01")).to_have_count(0)
                     expect(panel.get_by_role("columnheader",name="AP-3F-03")).to_be_visible()
@@ -80,6 +89,7 @@ def exercise(pw, output):
                     expect(panel).to_have_count(0)
                     page.keyboard.press("Escape")
                     ap("AP-5F-06").click()
+                    open_more()
                     expect(btn).to_be_visible()
                     expect(chip).to_have_count(0)
                     btn.click()

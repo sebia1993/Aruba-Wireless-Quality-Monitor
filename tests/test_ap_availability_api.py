@@ -158,6 +158,29 @@ class AvailabilityTests(unittest.TestCase):
         self.assertNotIn("private-episode", serialized)
         self.assertNotIn("sample-ap-", serialized)
 
+    def test_overview_enriches_only_scoped_connection_rows_without_raw_identifiers(self):
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.model import Radio
+
+        scope = dict(site="site", scope="east", controllers=["ctrl"], skew=30,
+                     uptime_verified=False)
+        self.s.configure({"scopes":[scope]}, version=1, actor="admin", now=NOW, reason="test")
+        view = DiagnosticView(self.store, lambda:NOW)
+        radio = Radio(UID + ":0", UID, "Same label", "ctrl", "5GHz", 44, NOW,
+                      88, 1, -96, 2, source="aos8-cli-unvalidated")
+        self.store.save(radio)
+        with self.s.write() as tx:
+            existing = tx.get("watermarks", UID)
+            tx.put("watermarks", UID, dict(existing, state="DOWN", common="", deadline=NOW+120))
+        view.publish({"coherent_controllers":1,"expected_controllers":1},[(radio.radio_id,NOW)])
+        overview = api.overview(view, {}, admin=False, controllers=("ctrl",))
+        rows = overview["ap_availability"]["connection"]["rows"]
+        linked = [row for row in rows if row.get("ap_token")]
+        self.assertEqual([row["ref"] for row in linked], [api._ref(UID)])
+        self.assertEqual(linked[0]["noc_match"], view.token("noc-ap-owner\0"+UID+"\0ctrl"))
+        self.assertNotIn(UID, json.dumps(rows))
+        self.assertNotIn("Same label", json.dumps(rows))
+
     def test_connection_onset_is_available_only_in_its_verified_owner_window(self):
         scope = dict(site="site", scope="east", controllers=["ctrl"], skew=30,
                      uptime_verified=False)

@@ -1,4 +1,5 @@
 """Check quick-observation previews in Chromium; never access a real device."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 import tempfile
 import time
@@ -26,6 +27,7 @@ def check(page, *, touch=False):
     name = page.locator("#obs-hub").get_by_role("button", name="SITE-AP-01", exact=True)
     expect(name).to_be_visible()
     name.click()
+    open_ap_equipment(page)
     editor = page.locator(".operator-ap-note-editor")
     memo = editor.get_by_role("textbox")
     memo.fill("점검 <b>메모</b>")
