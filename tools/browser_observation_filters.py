@@ -1,5 +1,6 @@
 """Chromium checks for exact filters on local synthetic cached observations."""
 from collections import deque
+from contextlib import ExitStack
 import json
 import tempfile
 from time import monotonic
@@ -30,7 +31,8 @@ def expect_initial_ssid_ready(page, opener, select_bss, *, devices):
     started = monotonic()
     events = deque(maxlen=8)
     replies = deque(maxlen=4)
-    server_events = deque(maxlen=8)
+    server_events = deque(maxlen=64)
+    snapshot_stages = deque(maxlen=96)
 
     def elapsed():
         return round((monotonic() - started) * 1000)
@@ -47,13 +49,24 @@ def expect_initial_ssid_ready(page, opener, select_bss, *, devices):
     dispatch = devices.dispatch
 
     def observe_dispatch(fields):
-        if not isinstance(fields, dict) or fields.get("action") != "read" or fields.get("table") != BSS:
+        if not isinstance(fields, dict) or fields.get("action") != "read":
             return dispatch(fields)
-        server_events.append({"dispatch_enter_ms": elapsed()})
+        label = "bss" if fields.get("table") == BSS else "other"
+        server_events.append({"read": label, "dispatch_enter_ms": elapsed()})
         try:
             return dispatch(fields)
         finally:
-            server_events.append({"dispatch_exit_ms": elapsed()})
+            server_events.append({"read": label, "dispatch_exit_ms": elapsed()})
+
+    def timed_stage(label, call):
+        def observed(*args, **kwargs):
+            before = elapsed()
+            snapshot_stages.append({"stage": label, "enter_ms": before})
+            try:
+                return call(*args, **kwargs)
+            finally:
+                snapshot_stages.append({"stage": label, "exit_ms": elapsed()})
+        return observed
 
     def on_request(request):
         if matches(request):
@@ -78,13 +91,31 @@ def expect_initial_ssid_ready(page, opener, select_bss, *, devices):
         page.on(name, handler)
     passed = False
     try:
-        with patch.object(devices, "dispatch", new=observe_dispatch):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(devices, "dispatch", new=observe_dispatch))
+            # _snapshot entry follows DeviceWeb.lock acquisition. A gap from
+            # dispatch to snapshot therefore isolates serialization from IO.
+            stages = (
+                (devices, ("_snapshot", "_saved", "_paused_hosts", "_ownership",
+                           "collection_cadence", "_history_storage")),
+                (devices.profiles, ("shared_credentials", "exception_metadata",
+                                    "device_batch_reviews", "hostnames", "device_role")),
+                (devices.operations, ("cluster_sources",)),
+                (devices.operations.v15.control_ledger, ("blocking_actions",)),
+            )
+            for target, names in stages:
+                for name in names:
+                    method = getattr(target, name, None)
+                    if callable(method):
+                        stack.enter_context(patch.object(target, name,
+                            new=timed_stage(name, method)))
             select_bss()
             expect(opener).to_be_enabled(timeout=1800)
             passed = True
     finally:
         measured = elapsed()
         server_at_deadline = list(server_events)
+        stages_at_deadline = list(snapshot_stages)
         for name, handler in handlers:
             page.remove_listener(name, handler)
         try:
@@ -120,12 +151,12 @@ def expect_initial_ssid_ready(page, opener, select_bss, *, devices):
                     payloads.append({"status": reply.status, "body_unavailable": True})
             print("SSID_INITIAL_READINESS " + json.dumps({
                 "passed": passed, "assertion_ms": measured, "events": list(events),
-                "replies": payloads, "dom": dom, "server": server_at_deadline
+                "replies": payloads, "dom": dom, "server": server_at_deadline, "stages": stages_at_deadline
             }, sort_keys=True), flush=True)
         except Exception:
             print("SSID_INITIAL_READINESS " + json.dumps({
                 "passed": passed, "assertion_ms": measured, "events": list(events),
-                "dom_evidence_unavailable": True, "server": server_at_deadline
+                "dom_evidence_unavailable": True, "server": server_at_deadline, "stages": stages_at_deadline
             }, sort_keys=True), flush=True)
 
 
