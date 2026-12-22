@@ -1,5 +1,5 @@
 """Exercise the user-triggered clipboard and recorded durations over loopback only."""
-from tools.ui3_routes import open_ap_mode, open_wlc_card
+from tools.ui3_routes import open_ap_equipment, open_ap_mode, open_wlc_card
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -118,6 +118,7 @@ def verify(browser):
             ssid.click()
             group=ssid.locator("xpath=..")
             expect(group.get_by_role("cell",name="18",exact=True)).to_be_visible()
+            open_ap_equipment(page)
             for label, value in (("AP 이름 복사", name),("BSSID 복사", bssid)):
                 copy_field = out.get_by_role("button", name=label, exact=True)
                 expect(copy_field).to_have_count(1)
