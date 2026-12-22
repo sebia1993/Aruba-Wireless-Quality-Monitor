@@ -57,7 +57,9 @@ class DesktopOperations:
         self._focus_epoch = token_hex(16)
         self._v15 = None
         from .data_reset import Confirmations
+        from .desktop_reset_backup_review import DesktopResetBackupReview
         self._reset_confirmations=Confirmations()
+        self._reset_backup_review=DesktopResetBackupReview()
         self.reset_handoff = None
 
     @property
@@ -816,6 +818,9 @@ class DesktopOperations:
         from .data_reset_fence import RecoveryRequired
         from .data_reset_journal import _root
         from .data_reset_quiescence import _is_windows,_native_scope_root
+        from .desktop_reset_backup_review import parse_local_destination
+        from .reset_backup_logical import review_reset_backup_coverage
+        from pathlib import Path
         import json
         if not owner or not callable(authorize):
             raise ExportDenied("local session changed")
@@ -841,6 +846,7 @@ class DesktopOperations:
             # Revocation does not touch data; service ownership can only gate a new reset.
             if action=="cancel":
                 cancelled=self._reset_confirmations.cancel(owner,fields["receipt"])
+                self._reset_backup_review.cancel(owner,fields["receipt"])
             else:
                 cancelled=self.reset_handoff is not None and self.reset_handoff.cancel(
                     session=owner,receipt=fields["receipt"])
@@ -849,6 +855,41 @@ class DesktopOperations:
             return 200,{"cancelled":True}
         if self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
             return 409,{"error":"reset_local_scope_unavailable"}
+        if action in ("backup_destination_review","backup_acknowledge"):
+            required=({"action","receipt","mode","destination"} if action=="backup_destination_review" else
+                      {"action","receipt","mode","backup_receipt","acknowledged"})
+            if (fields.keys()!=required or type(fields["receipt"]) is not str
+                    or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
+                    or action=="backup_acknowledge" and (type(fields["backup_receipt"]) is not str
+                                                        or fields["acknowledged"] is not True)):
+                return 400,{"error":"invalid_reset_backup_review"}
+            def admitted():
+                authorize()
+                return self._reset_runtime_idle()
+            if not _is_windows() or not admitted():
+                return 409,{"error":"reset_local_scope_unavailable"}
+            try:
+                root=_root(self.root,"desktop")
+                if root!=_native_scope_root("desktop"):
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                mode=Mode(fields["mode"])
+                plan=self._reset_confirmations.inspect(owner,fields["receipt"],mode=mode,
+                                                       scope="desktop",backup=True)
+                if plan.root!=root or preview(root,"desktop",mode)!=plan:
+                    return 409,{"error":"reset_preview_changed"}
+                if action=="backup_destination_review":
+                    destination=Path(str(parse_local_destination(fields["destination"])))
+                    result=self._reset_backup_review.review(plan,destination,owner=owner,
+                        reset_receipt=fields["receipt"],authorized=admitted)
+                else:
+                    result=self._reset_backup_review.acknowledge(plan,owner=owner,
+                        reset_receipt=fields["receipt"],backup_receipt=fields["backup_receipt"],
+                        acknowledged=fields["acknowledged"],authorized=admitted)
+                return 200,result
+            except StalePlan:
+                return 409,{"error":"reset_preview_changed"}
+            except (OSError,ValueError,RecoveryRequired):
+                return 409,{"error":"reset_backup_destination_unavailable"}
         if fields.get("action") == "execute":
             if (fields.keys() != {"action","receipt","mode","backup","confirmation"}
                     or type(fields["receipt"]) is not str or type(fields["mode"]) is not str
@@ -900,8 +941,11 @@ class DesktopOperations:
                     runnable=self._reset_runtime_idle()
                 except RecoveryRequired:
                     pass
-            return 200,{"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],
-                        "local_folder":str(root),"can_queue":runnable}
+            public={"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],
+                    "local_folder":str(root),"can_queue":runnable}
+            if fields["backup"]:
+                public["backup_coverage"]=review_reset_backup_coverage(plan).public()
+            return 200,public
         except (OSError,ValueError,RecoveryRequired):
             return 409,{"error":"reset_preview_unavailable"}
 

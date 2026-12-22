@@ -113,7 +113,14 @@ class Confirmations:
             self._by_token.pop(token)
             return entry[3]>self._clock()
 
+    def inspect(self,owner,token,*,mode,scope,backup):
+        """Read an exact active approval offer without consuming it."""
+        return self._match(owner,token,mode=mode,scope=scope,backup=backup,consume=False)
+
     def consume(self,owner,token,*,mode,scope,backup):
+        return self._match(owner,token,mode=mode,scope=scope,backup=backup,consume=True)
+
+    def _match(self,owner,token,*,mode,scope,backup,consume):
         if type(token) is not str or len(token)!=32 or type(backup) is not bool:
             raise StalePlan("reset confirmation no longer applies")
         with self._lock:
@@ -121,4 +128,4 @@ class Confirmations:
             if (not entry or entry[0]!=owner or entry[1].mode is not mode or entry[1].scope!=scope
                     or entry[2] is not backup or entry[3]<=self._clock()):
                 raise StalePlan("reset confirmation no longer applies")
-            return self._by_token.pop(token)[1]
+            return (self._by_token.pop(token) if consume else entry)[1]

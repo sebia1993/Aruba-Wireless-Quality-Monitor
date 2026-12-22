@@ -10609,6 +10609,65 @@ function desktopResetReviewPanel(){
       const exit=el("button","취소");exit.type="button";exit.autofocus=true;
       let queued=false,submitting=false,failed=false;
       dialog.append(title,scope,counts,capacity,keep,consent);
+      if(review.backup){
+        const coverage=review.backup_coverage||{};
+        const labelCount=key=>Number.isSafeInteger(coverage[key])&&coverage[key]>=0?coverage[key].toLocaleString("ko-KR"):"미확인";
+        const unsupported=coverage.excluded_unsupported!==0||coverage.excluded_credentials!==0
+          ||!(coverage.included_radio>0||coverage.included_collection_policy>0);
+        dialog.append(el("p",
+          "백업 범위: 월별 Radio 집계 "+labelCount("included_radio")+"개 · 가져올 수 있는 수집 정책 "+labelCount("included_collection_policy")+
+          "개 · 자격 증명 포함 가능으로 제외 "+labelCount("excluded_credentials")+"개 · 복구 미지원 "+labelCount("excluded_unsupported")+
+          "개 · 초기화에서 보존 "+labelCount("kept_by_reset")+"개. 수집 정책 백업만으로 수집 이력은 복구되지 않습니다.","obs-note"));
+        if(!unsupported){
+          const destination=el("input");destination.type="text";destination.maxLength=260;destination.autocomplete="off";
+          const verify=el("button","선택한 저장 위치 확인");verify.type="button";verify.disabled=true;
+          const consentBox=el("input");consentBox.type="checkbox";consentBox.disabled=true;
+          const acknowledge=el("button","백업 범위만 확인");acknowledge.type="button";acknowledge.disabled=true;
+          const result=el("p","초기화 범위 밖의 기존 전용 폴더만 입력하세요. 이 단계에서는 파일을 만들지 않습니다.");
+          result.setAttribute("role","status");
+          let backupReceipt=null,pathVersion=0;
+          const updateBackup=()=>{
+            verify.disabled=submitting||!destination.value||Boolean(backupReceipt);
+            consentBox.disabled=submitting||!backupReceipt;
+            acknowledge.disabled=submitting||!backupReceipt||!consentBox.checked;
+          };
+          dialog.append(label("사용자가 선택한 백업 폴더",destination),verify,
+            label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox),acknowledge,result);
+          destination.addEventListener("input",()=>{
+            pathVersion++;backupReceipt=null;consentBox.checked=false;
+            result.textContent="저장 위치가 변경되었습니다. 파일이 생성되지 않았습니다.";
+            updateBackup();
+          });
+          consentBox.addEventListener("change",updateBackup);
+          verify.addEventListener("click",async()=>{
+            if(!active()||submitting||!destination.value||!dialog.open)return;
+            const version=pathVersion;
+            submitting=true;updateBackup();
+            try{
+              const checked=await post({action:"backup_destination_review",receipt:review.receipt,
+                mode:plan.mode,destination:destination.value});
+              if(!dialog.open||version!==pathVersion||!active())return;
+              if(checked.destination_verified!==true||typeof checked.backup_receipt!=="string")throw Error("unavailable");
+              backupReceipt=checked.backup_receipt;consentBox.checked=false;
+              result.textContent="로컬 전용 백업 폴더를 확인했습니다. 아직 백업과 초기화는 실행되지 않았습니다.";
+            }catch{if(dialog.open&&version===pathVersion)result.textContent="이 백업 위치를 검증할 수 없습니다. 위치, 소유권, 수집 중지 상태를 확인해 주세요.";}
+            finally{submitting=false;updateBackup();}
+          });
+          acknowledge.addEventListener("click",async()=>{
+            if(!active()||submitting||!backupReceipt||!consentBox.checked||!dialog.open)return;
+            const token=backupReceipt;
+            backupReceipt=null;submitting=true;updateBackup();
+            try{
+              const approved=await post({action:"backup_acknowledge",receipt:review.receipt,mode:plan.mode,
+                backup_receipt:token,acknowledged:true});
+              if(dialog.open&&approved.state==="approved_not_queued"){
+                result.textContent="선택을 확인했습니다. 백업 후 초기화 실행 경로는 아직 연결되지 않아 예약·백업·삭제를 하지 않았습니다.";
+              }
+            }catch{if(dialog.open)result.textContent="확인이 만료됐거나 대상이 변경됐습니다. 위치를 다시 확인해 주세요.";}
+            finally{submitting=false;updateBackup();}
+          });
+        }
+      }
       if(review.can_queue){
         const phrase=plan.mode==="full"?"전체 초기화":"수집 이력 초기화";
         const input=el("input");input.type="text";input.autocomplete="off";
@@ -10651,7 +10710,7 @@ function desktopResetReviewPanel(){
           }
         });
       }else{
-        dialog.append(el("p",review.backup?"검증된 데이터 백업이 아직 지원되지 않아 이 선택으로 초기화할 수 없습니다.":
+        dialog.append(el("p",review.backup?"검증된 백업을 초기화에 연결하기 전에는 이 선택으로 초기화할 수 없습니다.":
           "현재는 실행을 예약할 수 없습니다. 로컬 Windows 앱과 수집·서비스 상태를 확인하세요.","obs-note"));
       }
       dialog.append(exit);
