@@ -11904,8 +11904,13 @@ function openOperatorShortcutHelp(){
   const close=el("button","닫기");close.type="button";close.onclick=()=>dialog.close();
   dialog.append(title,keys,el("p","입력 중에는 문자 단축키가 동작하지 않습니다. 환경 설정의 화면 표시 옵션에서 끌 수 있습니다."),close);
   dialog.addEventListener("close",()=>{
+    const focused=document.activeElement;
+    const needsFallback=!focused||focused===document.body||focused===document.documentElement||dialog.contains(focused);
     dialog.remove();
-    if(!expired&&returnFocus?.isConnected)returnFocus.focus({preventScroll:true});
+    // Native dialog.close() normally restores focus before its queued close
+    // event. Respect a new control selected during that interval.
+    if(needsFallback&&!expired&&!document.querySelector("dialog[open]")&&visibleOperatorControl(returnFocus))
+      returnFocus.focus({preventScroll:true});
   },{once:true});
   document.body.append(dialog);dialog.showModal();
 }

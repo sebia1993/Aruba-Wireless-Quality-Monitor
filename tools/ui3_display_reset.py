@@ -76,6 +76,17 @@ def exercise(page):
     expect(help_dialog).to_be_visible()
     page.keyboard.press("Escape")
     expect(help_dialog).to_have_count(0)
+    # Native close restores its opener synchronously; the asynchronous close
+    # notification must not take focus back after the operator moves on.
+    page.keyboard.press("?")
+    expect(help_dialog).to_be_visible()
+    page.evaluate("""() => {
+      const dialog=document.querySelector('#operator-shortcut-help');
+      dialog.close();
+      document.querySelector('#operator-font-scale [data-scale="sm"]').focus();
+    }""")
+    expect(help_dialog).to_have_count(0)
+    expect(font.locator('[data-scale="sm"]')).to_be_focused()
     for size in ("sm","lg","md","lg"):
         top=font.locator(f'[data-scale="{size}"]')
         top.focus()
