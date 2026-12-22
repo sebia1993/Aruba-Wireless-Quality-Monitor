@@ -97,6 +97,62 @@ class HistoryProof(unittest.TestCase):
                 gate.capture_windows_desktop_history_purge(self.plan,self.intent,authorized=lambda:True)
         self.assertEqual(active,[])
 
+    def test_terminal_cleanup_rechecks_exact_successor_and_never_advances_twice(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm import data_reset_quiescence as gate, windows_security as win
+        from awqm.windows_history_purge import HistoryCustodySeal
+        from awqm.windows_reset_terminal import terminal_reset_evidence, terminal_cleanup_inventory
+        plan_without_mixed=replace(self.plan,mixed_databases=())
+        intent_without_mixed=replace(self.intent,target_count=2)
+        proof=replace(self.proof,intent=intent_without_mixed)
+        custody=HistoryCustodySeal(proof,(7,99)).bytes()
+        terminal=terminal_reset_evidence(plan_without_mixed,intent_without_mixed,self.owner,history_raw=proof.bytes(),
+            custody_raw=custody,mixed_raw=None,history_phases=("held","held"),
+            mixed_phases=(),disposition="commit").bytes()
+        inv=terminal_cleanup_inventory(plan_without_mixed,intent_without_mixed,self.owner,history_raw=proof.bytes(),
+            custody_raw=custody,mixed_raw=None,terminal_raw=terminal,disposition="commit")
+        first,second=inv.targets
+        for post in (second,None):
+            active=[]
+            @contextmanager
+            def hold(*args,**kwargs):
+                active.append("gate")
+                try: yield lambda: active[0:1]==["gate"] and kwargs["authorized"]()
+                finally: active.pop()
+            def held(raw):
+                @contextmanager
+                def fixture(*args):
+                    active.append("receipt")
+                    try: yield raw
+                    finally: active.pop()
+                return fixture
+            seen=[]
+            def observe(plan,intent,owner,inventory,*,delete=None,authorized=None):
+                self.assertEqual((plan,intent,owner,inventory),(plan_without_mixed,intent_without_mixed,self.owner,inv))
+                self.assertEqual(active,["gate","receipt","receipt","receipt"])
+                seen.append(delete)
+                if delete is not None:
+                    self.assertEqual(delete,first)
+                    self.assertTrue(authorized())
+                return post if len(seen)==4 else first
+            with patch.object(gate,"read_windows_desktop_recovery_intent",side_effect=hold), \
+                 patch.object(gate,"_check_terminal_retained_paths"), \
+                 patch.object(win,"current_sid",return_value=self.owner), \
+                 patch.object(win,"hold_windows_reset_terminal",side_effect=held(terminal)), \
+                 patch.object(win,"hold_windows_history_purge_proof",side_effect=held(proof.bytes())), \
+                 patch.object(win,"hold_windows_history_custody",side_effect=held(custody)), \
+                 patch.object(win,"observe_windows_terminal_cleanup",side_effect=observe):
+                def run():
+                    return gate.advance_windows_desktop_terminal_cleanup(
+                        plan_without_mixed,intent_without_mixed,disposition="commit",authorized=lambda:True)
+                if post is None:
+                    with self.assertRaises(RecoveryRequired): run()
+                else:
+                    self.assertEqual(run(),first)
+            self.assertEqual(seen,[None,None,first,None])
+            self.assertEqual(active,[])
+
     def test_durable_capture_reads_back_same_proof_and_rechecks_sources(self):
         from contextlib import contextmanager
         from unittest.mock import patch
@@ -131,6 +187,59 @@ class HistoryProof(unittest.TestCase):
 
 @unittest.skipUnless(__import__("os").name=="nt","requires isolated native NTFS")
 class NativeHistoryProof(unittest.TestCase):
+    def test_native_terminal_commit_deletes_only_one_exact_private_file(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import pywintypes, win32file, win32con, win32security
+        from awqm import windows_security as win, data_reset_quiescence as gate
+        from awqm.data_reset import preview
+        from awqm.uninstall_scope import RESET_MARKER
+        root=Path(self.enterContext(TemporaryDirectory())).resolve()/"AWQM"/"desktop"
+        (root/"data").mkdir(parents=True)
+        owner=win.current_sid()
+        attrs=pywintypes.SECURITY_ATTRIBUTES()
+        attrs.SECURITY_DESCRIPTOR=win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)",win32security.SDDL_REVISION_1)
+        for name in ("association.db", "radio_20261221.db"):
+            handle=win32file.CreateFile(str(root/"data"/name),win32con.GENERIC_WRITE,0,attrs,
+                win32con.CREATE_NEW,win32con.FILE_ATTRIBUTE_NORMAL,None)
+            try: win32file.WriteFile(handle,b"synthetic")
+            finally: handle.Close()
+        retained=root/"data"/"interests.db"
+        retained.write_bytes(b"keep")
+        plan=preview(root,"desktop",Mode.HISTORY)
+        allow=lambda:True
+        with patch.object(gate,"_native_scope_root",return_value=root), \
+             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+            intent=gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=allow)
+            gate.persist_windows_desktop_history_purge(plan,intent,authorized=allow)
+            gate.prepare_windows_desktop_history_custody(plan,intent,authorized=allow)
+            for _ in range(2):
+                gate.advance_windows_desktop_history_custody(plan,intent,rollback=False,authorized=allow)
+            gate.persist_windows_desktop_terminal(plan,intent,disposition="commit",authorized=allow)
+            holding=root/(".awqm-reset-history-originals-"+intent.id)
+            first,second=sorted(holding.iterdir())
+            extra=holding/"unexpected"
+            extra.write_bytes(b"not a manifest receipt")
+            with self.assertRaises(RecoveryRequired):
+                gate.advance_windows_desktop_terminal_cleanup(plan,intent,disposition="commit",authorized=allow)
+            extra.unlink()
+            self.assertTrue(first.exists())
+            self.assertTrue(second.exists())
+            with self.assertRaises(RecoveryRequired):
+                gate.advance_windows_desktop_terminal_cleanup(
+                    plan,intent,disposition="commit",authorized=lambda:False)
+            self.assertEqual(gate.advance_windows_desktop_terminal_cleanup(
+                plan,intent,disposition="commit",authorized=allow).leaf,first.name)
+            self.assertEqual(list(holding.iterdir()),[second])
+            self.assertEqual(gate.advance_windows_desktop_terminal_cleanup(
+                plan,intent,disposition="commit",authorized=allow).leaf,second.name)
+            self.assertEqual(list(holding.iterdir()),[])
+            self.assertIsNone(gate.advance_windows_desktop_terminal_cleanup(
+                plan,intent,disposition="commit",authorized=allow))
+            self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+            self.assertEqual(retained.read_bytes(),b"keep")
+
     def test_native_two_history_files_are_read_only_and_protected_sibling_untouched(self):
         from tempfile import TemporaryDirectory
         from hashlib import sha256
@@ -205,6 +314,11 @@ class NativeHistoryProof(unittest.TestCase):
             self.assertEqual(terminal.disposition,"rollback")
             durable_terminal=gate.persist_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=lambda:True)
             self.assertEqual(durable_terminal,terminal)
+            self.assertIsNone(gate.inspect_windows_desktop_terminal_cleanup(
+                plan,intent,disposition="rollback",authorized=lambda:True))
+            with self.assertRaises(RecoveryRequired):
+                gate.inspect_windows_desktop_terminal_cleanup(
+                    plan,intent,disposition="commit",authorized=lambda:True)
             with win.hold_windows_reset_terminal(root,intent.id,intent.root_identity,owner) as raw:
                 self.assertEqual(raw,terminal.bytes())
             for rollback in (False,True):
@@ -216,6 +330,9 @@ class NativeHistoryProof(unittest.TestCase):
             self.assertEqual(unrelated.read_bytes(),b"retained interest")
             self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
             (root/"data"/"association.db").write_bytes(b"changed after review")
+            with self.assertRaises(RecoveryRequired):
+                gate.inspect_windows_desktop_terminal_cleanup(
+                    plan,intent,disposition="rollback",authorized=lambda:True)
             with self.assertRaises(RecoveryRequired):
                 win.observe_windows_history_custody(plan,intent,owner,seal)
             with self.assertRaises(RecoveryRequired):

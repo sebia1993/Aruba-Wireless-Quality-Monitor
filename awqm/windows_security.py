@@ -1149,3 +1149,103 @@ def move_windows_history_custody_step(plan,intent,owner,seal,phases,*,rollback,a
     except Exception as exc:
         if type(getattr(exc,"winerror",None)) is not int:raise
         raise RecoveryRequired() from None
+
+
+def _delete_held_terminal_receipt(obj):
+    """Request regular Windows disposition on the already verified handle."""
+    import ctypes
+    from ctypes import wintypes
+
+    # winbase.h declares DeleteFile as BOOLEAN, not the Win32 BOOL return type.
+    class FileDispositionInfo(ctypes.Structure):
+        _fields_ = [("DeleteFile", ctypes.c_ubyte)]
+
+    disposition = FileDispositionInfo(1)
+    apply = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+    apply.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    apply.restype = wintypes.BOOL
+    if not apply(int(obj.handle), 4, ctypes.byref(disposition), ctypes.sizeof(disposition)):
+        from .data_reset_fence import RecoveryRequired
+        raise RecoveryRequired()
+
+
+def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=None, authorized=None):
+    """Prove the exact prefix, optionally disposing one matching held receipt."""
+
+    from contextlib import ExitStack
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    from .data_reset_fence import RecoveryRequired
+    from .windows_reset_terminal import next_terminal_cleanup
+    from .data_reset import _MIXED_DATABASES
+
+    if delete is not None and (delete not in inventory.targets or not callable(authorized)):
+        raise RecoveryRequired()
+    deleting = None
+
+    def receipt(path, volume, *, deleting_target=False):
+        nonlocal deleting
+        try:
+            obj = stack.enter_context(_hold_reset_handle(path,directory=False,volume=volume,
+                          acl_owner=owner,read_content=True,move="source" if deleting_target else None))
+            value = _read_reset_content_receipt(obj,volume=volume)
+            if deleting_target:
+                deleting = obj
+            return value
+        except pywintypes.error as exc:
+            if exc.winerror == ERROR_FILE_NOT_FOUND:
+                return None
+            raise
+
+    with _hold_approved_reset_root(plan.root) as (root,root_object), ExitStack() as stack:
+        if root_object.identity != intent.root_identity:
+            raise RecoveryRequired()
+        volume = intent.root_identity[0]
+        parents = {}
+        live = {}
+        for relative, identity in inventory.live_parents:
+            path = PureWindowsPath(relative)
+            if len(path.parts) == 1 and relative in _MIXED_DATABASES:
+                parent, obj = root, root_object
+            elif len(path.parts) == 2 and path.parts[0] == "data" and relative == f"data/{path.name}":
+                parent = root / "data"
+                obj = parents.get(parent)
+                if obj is None:
+                    obj = stack.enter_context(_hold_reset_handle(parent,directory=True,volume=volume,acl_owner=None))
+                    parents[parent] = obj
+            else:
+                raise RecoveryRequired()
+            if obj.identity != identity:
+                raise RecoveryRequired()
+            live[relative] = receipt(parent / path.name, volume)
+        expected = {folder:{} for folder,_ in inventory.directories}
+        for target in inventory.targets:
+            expected[target.folder][target.leaf] = target.receipt
+        folders = {}
+        for folder, identity in inventory.directories:
+            path = root / folder
+            held = stack.enter_context(_hold_reset_handle(path,directory=True,volume=volume,acl_owner=owner))
+            if held.identity != identity:
+                raise RecoveryRequired()
+            names = _reset_stage_names(path,len(expected[folder])+1)
+            if not set(names) <= expected[folder].keys():
+                raise RecoveryRequired()
+            observed = {name:receipt(path / name, volume, deleting_target=(
+                delete is not None and (folder,name)==(delete.folder,delete.leaf))) for name in names}
+            if _reset_stage_names(path,len(expected[folder])+1) != names:
+                raise RecoveryRequired()
+            folders[folder] = (identity,observed)
+        current = next_terminal_cleanup(inventory,live,folders)
+        if delete is not None:
+            if current != delete or deleting is None or authorized() is not True:
+                raise RecoveryRequired()
+            # The verified target never shared write/delete access. Check
+            # metadata/ACL again without rereading from the now-EOF handle.
+            if _reset_handle_metadata(deleting.handle,directory=False,volume=volume) != deleting:
+                raise RecoveryRequired()
+            check_reset_stage_handle_acl(deleting.handle,owner,require_protected=False)
+            for folder,(_,observed) in folders.items():
+                if set(_reset_stage_names(root/folder,len(expected[folder])+1)) != observed.keys():
+                    raise RecoveryRequired()
+            _delete_held_terminal_receipt(deleting)
+        return current

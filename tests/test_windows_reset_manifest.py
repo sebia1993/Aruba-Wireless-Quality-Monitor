@@ -307,3 +307,22 @@ class NativeMixedMove(unittest.TestCase):
         for i,relative in enumerate(originals,1):
             self.assertEqual((root/relative).read_bytes(),originals[relative])
             self.assertEqual((stage/f"{i:04d}.sqlite").read_bytes(),replacements[i-1])
+
+        # Terminal rollback must recognize both data/core.db and the sealed
+        # root-level devices.sqlite3, and discard only their staged copies.
+        from unittest.mock import patch
+        from awqm import data_reset_quiescence as gate
+        with patch.object(gate,"_native_scope_root",return_value=root), \
+             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+            gate.persist_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=consent)
+            for i in (1,2):
+                target=gate.advance_windows_desktop_terminal_cleanup(
+                    plan,intent,disposition="rollback",authorized=consent)
+                self.assertEqual(target.leaf,f"{i:04d}.sqlite")
+                self.assertEqual(sorted(p.name for p in stage.iterdir()),
+                                 ["0002.sqlite"] if i==1 else [])
+                for relative,data in originals.items():
+                    self.assertEqual((root/relative).read_bytes(),data)
+                self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+            self.assertIsNone(gate.advance_windows_desktop_terminal_cleanup(
+                plan,intent,disposition="rollback",authorized=consent))

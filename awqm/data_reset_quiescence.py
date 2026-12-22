@@ -610,3 +610,61 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
     except Exception as exc:
         if type(getattr(exc,'winerror',None)) is not int:raise
         raise RecoveryRequired() from None
+
+
+def inspect_windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized):
+    """Admit the next exact private terminal receipt without requesting deletion."""
+    return _windows_desktop_terminal_cleanup(confirmed,intent,disposition=disposition,
+                                             authorized=authorized,advance=False)
+
+
+def advance_windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized):
+    """Remove at most one sealed private file; leave marker and receipts intact."""
+    return _windows_desktop_terminal_cleanup(confirmed,intent,disposition=disposition,
+                                             authorized=authorized,advance=True)
+
+
+def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,advance):
+    from contextlib import ExitStack
+    from .windows_reset_terminal import terminal_cleanup_inventory
+    from .windows_security import (current_sid,hold_windows_history_purge_proof,
+        hold_windows_history_custody,hold_windows_reset_transfer_manifest,
+        hold_windows_reset_terminal,observe_windows_terminal_cleanup)
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
+            owner=current_sid()
+            def held(reader):
+                return stack.enter_context(reader(confirmed.root,intent.id,intent.root_identity,owner))
+            if revalidate() is not True:
+                raise RecoveryRequired()
+            terminal=held(hold_windows_reset_terminal)
+            hraw=held(hold_windows_history_purge_proof) if confirmed.purge_files else None
+            craw=held(hold_windows_history_custody) if confirmed.purge_files else None
+            mraw=held(hold_windows_reset_transfer_manifest) if confirmed.mixed_databases else None
+            inventory=terminal_cleanup_inventory(confirmed,intent,owner,history_raw=hraw,
+                custody_raw=craw,mixed_raw=mraw,terminal_raw=terminal,disposition=disposition)
+            def observe():
+                _check_terminal_retained_paths(confirmed)
+                target=observe_windows_terminal_cleanup(confirmed,intent,owner,inventory)
+                if revalidate() is not True:
+                    raise RecoveryRequired()
+                return target
+            target=observe()
+            if observe()!=target:
+                raise RecoveryRequired()
+            if advance and target is not None:
+                index=inventory.targets.index(target)+1
+                following=inventory.targets[index] if index<len(inventory.targets) else None
+                def admit_delete():
+                    _check_terminal_retained_paths(confirmed)
+                    return revalidate() is True
+                if observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,
+                          delete=target,authorized=admit_delete)!=target or observe()!=following:
+                    raise RecoveryRequired()
+            return target
+    except (OSError,ValueError) as exc:
+        if isinstance(exc,RecoveryRequired):raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:raise
+        raise RecoveryRequired() from None
