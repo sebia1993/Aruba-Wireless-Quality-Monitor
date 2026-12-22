@@ -2,6 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 from contextlib import closing, contextmanager
+import json
 import sqlite3
 import sys
 from unittest import skipUnless
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
+from awqm.collection_policy import CollectionPolicy
 from awqm.data_reset import Mode, preview
 from awqm.data_reset_fence import RecoveryRequired
 from awqm.windows_reset_backup import (
@@ -111,6 +113,10 @@ class ResetBackupPolicy(TestCase):
         with patch.object(backup, "windows_reset_guard", fixture_guard):
             for mode in (Mode.HISTORY, Mode.FULL):
                 with self.subTest(mode=mode):
+                    policy = CollectionPolicy(business_interval=75)
+                    policy_path = self.root / "config/collection-policy.json"
+                    policy_raw = json.dumps(policy.to_dict()).encode()
+                    policy_path.write_bytes(policy_raw)
                     plan = preview(self.root, "desktop", mode)
                     with self.assertRaises(RecoveryRequired):
                         backup.review_windows_desktop_reset_backup(plan, self.root,
@@ -121,7 +127,15 @@ class ResetBackupPolicy(TestCase):
                     receipt = backup.create_windows_desktop_reset_backup(plan, approved, authorized=lambda: True)
                     snapshot = destination / f"AWQM-reset-{approved.snapshot_id}"
                     self.assertEqual(dbfile.read_bytes(), original)
-                    self.assertEqual((snapshot / "0001.db").read_bytes(), original)
+                    index = 2 if mode is Mode.FULL else 1
+                    self.assertEqual((snapshot / f"{index:04d}.db").read_bytes(), original)
+                    self.assertEqual(policy_path.read_bytes(), policy_raw)
+                    if mode is Mode.FULL:
+                        from awqm.portable_settings_backup import decode_device_policy_bundle
+                        restored = decode_device_policy_bundle((snapshot / "0001.policy.json").read_bytes())
+                        self.assertEqual(restored["sections"]["collection_policy"], policy.to_dict())
+                    else:
+                        self.assertFalse((snapshot / "0001.policy.json").exists())
                     self.assertFalse((self.root / ".awqm-reset-pending.json").exists())
                     self.assertEqual(verify_windows_desktop_reset_backup(
                         plan, approved, receipt, authorized=lambda: True), receipt)
@@ -131,4 +145,4 @@ class ResetBackupPolicy(TestCase):
                     with self.assertRaises(RecoveryRequired):
                         verify_windows_desktop_reset_backup(plan, approved, receipt, authorized=lambda: True)
                     self.assertEqual(dbfile.read_bytes(), original)
-                    self.assertEqual((snapshot / "0001.db").read_bytes(), original)
+                    self.assertEqual((snapshot / f"{index:04d}.db").read_bytes(), original)

@@ -1,23 +1,25 @@
 """Native Desktop reset snapshot substrate; no execution route or restore claim.
 
 Only an exact, separately approved, private external destination is admitted.
-The initial payload policy covers closed RF aggregates only. A review with any
-other deletion target is refused rather than reported as fully backed up.
+The initial payload policy covers closed RF aggregates and the strict portable
+collection policy. Other deletions are not reported as fully backed up.
 """
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import io
 import sqlite3
 from contextlib import closing
 from time import monotonic
 from pathlib import Path, PureWindowsPath
 import re
 
+from .collection_policy import MAX_POLICY_BYTES, POLICY_FILE
 from .data_reset import Mode, ResetPlan
 from .data_reset_fence import RecoveryRequired
 from .data_reset_quiescence import windows_reset_guard
-from .uninstall_scope import _RADIO, _known_root_file
+from .reset_backup_logical import ResetBackupCoverage, radio_aggregate, render_collection_policy
 from .storage import AGG_COLUMNS
 from .windows_full_reset import _full_reset_sources
 from .windows_history_purge import history_purge_paths
@@ -62,11 +64,12 @@ def _approved_sources(plan):
         identities = dict(plan.identities)
         if (plan.mixed_databases or not 1 <= len(paths) <= _MAX_FILES
                 or len(identities) != len(plan.identities)
-                or any(not _RADIO.fullmatch(name) or _RADIO.fullmatch(name)[1] is None
-                       or not _known_root_file(name) for name in paths)):
+                or any(not radio_aggregate(name) and not (plan.mode is Mode.FULL and name == POLICY_FILE)
+                       for name in paths)):
             raise RecoveryRequired()
         selected = tuple((name, identities[name][2]) for name in paths)
-        if (any(type(size) is not int or not 0 <= size <= COPY_LIMIT for _, size in selected)
+        if (any(type(size) is not int or not (0 <= size <= COPY_LIMIT if name != POLICY_FILE
+                    else 0 < size <= MAX_POLICY_BYTES) for name, size in selected)
                 or sum(size for _, size in selected) > COPY_LIMIT):
             raise RecoveryRequired()
         return selected
@@ -169,15 +172,21 @@ def _held_sources(plan, root, root_object, owner, selected, authorized):
     identities = dict(plan.identities)
     volume = root_object.identity[0]
     with ExitStack() as stack:
-        data = stack.enter_context(_hold_reset_handle(root / "data", directory=True,
-                                                      volume=volume, acl_owner=None))
-        seen = {root_object.identity, data.identity}
-        if len(seen) != 2:
-            raise RecoveryRequired()
+        parents = {}
+        seen = {root_object.identity}
         sources = []
         for name, size in selected:
-            path = root / "data" / name.split("/")[-1]
-            _refuse_sidecars(path, volume)
+            directory, leaf = name.split("/")
+            if directory not in parents:
+                parent = stack.enter_context(_hold_reset_handle(root / directory, directory=True,
+                                                                volume=volume, acl_owner=None))
+                if parent.identity in seen:
+                    raise RecoveryRequired()
+                seen.add(parent.identity)
+                parents[directory] = parent
+            path = root / directory / leaf
+            if name != POLICY_FILE:
+                _refuse_sidecars(path, volume)
             obj = stack.enter_context(_hold_reset_handle(path, directory=False,
                               volume=volume, acl_owner=owner, read_content=True))
             stat = Path(path).stat(follow_symlinks=False)
@@ -188,8 +197,13 @@ def _held_sources(plan, root, root_object, owner, selected, authorized):
             seen.add(obj.identity)
             sources.append((name, path, obj))
         yield sources
-        for _, path, obj in sources:
-            _refuse_sidecars(path, volume)
+        for name, path, obj in sources:
+            if name != POLICY_FILE:
+                _refuse_sidecars(path, volume)
+        if any(_reset_handle_metadata(parent.handle, directory=True, volume=volume).identity != parent.identity
+               for parent in parents.values()):
+            raise RecoveryRequired()
+        for _, _, obj in sources:
             if _reset_handle_metadata(obj.handle, directory=False, volume=volume) != obj:
                 raise RecoveryRequired()
 
@@ -244,7 +258,7 @@ def _check_closed_aggregate(path):
 
 def _payload(review, directory, rows):
     # Local evidence only; no raw source content, credentials or absolute paths.
-    return (json.dumps({"format": "awqm-reset-rf-snapshot-1",
+    return (json.dumps({"format": "awqm-reset-logical-snapshot-2",
                         "reset_plan": review.plan_signature, "owner": review.owner,
                         "source_root": review.root, "destination": review.destination_identity,
                         "snapshot": review.snapshot_id, "directory": directory, "files": rows},
@@ -268,6 +282,22 @@ def _held_review(plan, review, authorized):
             revalidate()
 
 
+def _read_policy(source):
+    import win32file as files
+    if not 0 < source.size <= MAX_POLICY_BYTES:
+        raise RecoveryRequired()
+    status, raw = files.ReadFile(source.handle, source.size)
+    if (status != 0 or type(raw) is not bytes or len(raw) != source.size
+            or _reset_handle_metadata(source.handle, directory=False,
+                                      volume=source.identity[0]) != source):
+        raise RecoveryRequired()
+    return sha256(raw).hexdigest(), render_collection_policy(raw)
+
+
+def _leaf(name, number):
+    return f"{number:04d}.policy.json" if name == POLICY_FILE else f"{number:04d}.db"
+
+
 def create_windows_desktop_reset_backup(plan, review, *, authorized):
     """Create safely on an approved native destination; never overwrite/delete."""
     import win32file as files
@@ -283,12 +313,21 @@ def create_windows_desktop_reset_backup(plan, review, *, authorized):
                 raise RecoveryRequired()
             rows = []
             for i, (name, _, source) in enumerate(sources, 1):
-                leaf = f"{i:04d}.db"
-                identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
-                    size=source.size, read=lambda count: files.ReadFile(source.handle, count),
-                    authorized=authorized)
-                _check_closed_aggregate(path / leaf)
-                rows.append((name, leaf, source.identity, source.size, digest, identity))
+                leaf = _leaf(name, i)
+                if name == POLICY_FILE:
+                    original_digest, policy = _read_policy(source)
+                    stream = io.BytesIO(policy)
+                    identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
+                        size=len(policy), read=lambda count: (0, stream.read(count)), authorized=authorized)
+                    if digest != sha256(policy).hexdigest():
+                        raise RecoveryRequired()
+                else:
+                    identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
+                        size=source.size, read=lambda count: files.ReadFile(source.handle, count),
+                        authorized=authorized)
+                    original_digest = digest
+                    _check_closed_aggregate(path / leaf)
+                rows.append((name, leaf, source.identity, source.size, original_digest, digest, identity))
             payload = _payload(review, directory.identity, rows)
             manifest, digest = _copy_new(path / _MANIFEST, owner=review.owner, dest_volume=volume,
                 size=len(payload), read=lambda count: (0, payload[:count]), authorized=authorized)
@@ -317,17 +356,25 @@ def verify_windows_desktop_reset_backup(plan, review, receipt, *, authorized):
         if len(seen) != 3:
             raise RecoveryRequired()
         for i, ((name, _, source), row) in enumerate(zip(sources, receipt.rows, strict=True), 1):
-            leaf = f"{i:04d}.db"
-            digest = _read_reset_content_receipt(source, volume=review.root[0])[3]
+            leaf = _leaf(name, i)
+            policy = None
+            if name == POLICY_FILE:
+                original_digest, policy = _read_policy(source)
+                digest = sha256(policy).hexdigest()
+            else:
+                original_digest = digest = _read_reset_content_receipt(source, volume=review.root[0])[3]
             copied = stack.enter_context(_hold_reset_handle(path / leaf, directory=False, volume=volume,
                                                            acl_owner=owner, read_content=True))
             check_reset_stage_handle_acl(copied.handle, owner, require_protected=True)
             identity, size, _, copied_digest = _read_reset_content_receipt(copied, volume=volume)
             if (authorized() is not True or identity in seen or identity == source.identity
-                    or source.size != size or copied_digest != digest
-                    or row != (name, leaf, source.identity, size, digest, identity)):
+                    or (source.size if policy is None else len(policy)) != size or copied_digest != digest
+                    or row != (name, leaf, source.identity, source.size, original_digest, digest, identity)):
                 raise RecoveryRequired()
-            _check_closed_aggregate(path / leaf)
+            if policy is None:
+                _check_closed_aggregate(path / leaf)
+            # For policy exports exact digest equality attests canonical bytes
+            # independently encoded and decoded by the existing restore codec.
             seen.add(identity)
             leaves.add(leaf)
         marker = stack.enter_context(_hold_reset_handle(path / _MANIFEST, directory=False, volume=volume,
@@ -341,3 +388,17 @@ def verify_windows_desktop_reset_backup(plan, review, receipt, *, authorized):
                 or authorized() is not True):
             raise RecoveryRequired()
     return receipt
+
+
+def create_consented_windows_desktop_reset_backup(plan, review, coverage, consents,
+                                                  *, owner_session, token, authorized):
+    """One-use admission for a complete compatible backup, not reset permission."""
+    from .reset_backup_logical import ResetBackupConsents
+    selected = _admit(plan, review, authorized)
+    if (type(consents) is not ResetBackupConsents
+            or type(coverage) is not ResetBackupCoverage
+            or coverage.credentials or coverage.unsupported
+            or coverage.selected != tuple(name for name, _ in selected)):
+        raise RecoveryRequired()
+    consents.consume(owner_session, token, plan, coverage, review.destination_identity)
+    return create_windows_desktop_reset_backup(plan, review, authorized=authorized)
