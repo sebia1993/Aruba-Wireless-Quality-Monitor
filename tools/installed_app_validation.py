@@ -593,6 +593,90 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     return proof if live else upgrade()
 
 
+_RESET_NOTICE_CODES = {
+    "초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요.": "not_started",
+    "초기화 결과를 확인하지 못했습니다.": "completion_unconfirmed",
+    "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.": "recovery_required",
+    ("초기화 처리는 완료됐지만 AWQM을 자동으로 다시 열지 못했습니다. "
+     "초기화를 반복하지 말고 AWQM만 다시 실행하세요."): "relaunch_aborted",
+}
+_RESET_PROOF_NAMES = re.compile(
+    r"\.awqm-reset-(original-plan|full-purge|full-custody|terminal|closeout)-[0-9a-f]{32}"
+)
+
+
+def packaged_reset_exit_evidence(root, windows, owner):
+    """For hosted synthetic trial only. Read categories, not contents of receipts."""
+    notices, main = set(), False
+    for pid, kind, texts in windows:
+        if pid != owner:
+            continue
+        main |= kind == "AWQM.Desktop"
+        if kind == "#32770":
+            notices.update({_RESET_NOTICE_CODES[text] for text in texts if text in _RESET_NOTICE_CODES}
+                           or {"other_dialog"})
+    proofs = set()
+    try:
+        for entry in root.iterdir():
+            if match := _RESET_PROOF_NAMES.fullmatch(entry.name):
+                proofs.add(match[1].replace("-", "_"))
+    except OSError:
+        proofs.add("unavailable")
+    return {"main_window": main, "notices": sorted(notices),
+            "pending": os.path.lexists(root / ".awqm-reset-pending.json"), "proofs": sorted(proofs)}
+
+
+def _owned_reset_windows(owner):
+    """Read bounded same-PID native status text, never post or dismiss dialogs."""
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    visitor = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user.EnumWindows.argtypes = (visitor, wintypes.LPARAM)
+    user.EnumChildWindows.argtypes = (wintypes.HWND, visitor, wintypes.LPARAM)
+    user.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user.SendMessageTimeoutW.argtypes = (
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+    )
+    user.SendMessageTimeoutW.restype = wintypes.LPARAM
+    rows = []
+    def identity(hwnd):
+        pid = wintypes.DWORD()
+        name = ctypes.create_unicode_buffer(64)
+        if (user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value == owner
+                and user.GetClassNameW(hwnd, name, len(name))):
+            return name.value
+        return None
+
+    @visitor
+    def top(hwnd, _):
+        kind = identity(hwnd)
+        if kind not in ("AWQM.Desktop", "#32770") or (kind == "#32770" and not user.IsWindowVisible(hwnd)):
+            return True
+        texts, children = [], 0
+        if kind == "#32770":
+            @visitor
+            def child(control, _):
+                nonlocal children
+                children += 1
+                if children > 16:
+                    return False
+                if identity(control) == "Static":
+                    value = ctypes.create_unicode_buffer(256)
+                    count = ctypes.c_size_t()
+                    if user.SendMessageTimeoutW(control, 0x000D, len(value), ctypes.addressof(value),
+                                                0x0002, 40, ctypes.byref(count)):
+                        if value.value in _RESET_NOTICE_CODES:
+                            texts.append(value.value)
+                return True
+            user.EnumChildWindows(hwnd, child, 0)
+        rows.append((owner, kind, tuple(texts)))
+        return len(rows) < 8
+    user.EnumWindows(top, 0)
+    return rows
+
+
 def verify_packaged_reset_restart(app, local, username, progress):
     """Exercise FULL only in the hosted disposable standard user's AWQM profile."""
     if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.IGNORECASE):
@@ -646,8 +730,14 @@ def verify_packaged_reset_restart(app, local, username, progress):
             raise RuntimeError("Could not ask the exact old Desktop to exit")
         new_handle = None
         try:
-            if kernel.WaitForSingleObject(wintypes.HANDLE(process), 60000) != 0:
-                raise RuntimeError("The pre-reset Desktop did not exit")
+            wait_status = kernel.WaitForSingleObject(wintypes.HANDLE(process), 60000)
+            if wait_status != 0:
+                try:
+                    evidence = packaged_reset_exit_evidence(root, _owned_reset_windows(old_pid), old_pid)
+                except (OSError, ValueError, AttributeError):
+                    evidence = {"diagnostic": "unavailable"}
+                raise RuntimeError("The pre-reset Desktop did not exit; "
+                                   + json.dumps({"wait": wait_status, **evidence}, sort_keys=True))
             code = wintypes.DWORD()
             if not kernel.GetExitCodeProcess(wintypes.HANDLE(process), ctypes.byref(code)) or code.value:
                 raise RuntimeError("The pre-reset Desktop did not exit cleanly")

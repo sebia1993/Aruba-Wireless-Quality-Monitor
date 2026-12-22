@@ -200,3 +200,30 @@ class RegisteredUninstallerTests(unittest.TestCase):
             if handling:close()
             else:
                 with self.assertRaisesRegex(RuntimeError,"before the explicit close check"):close()
+
+class PackagedResetExitEvidenceTests(unittest.TestCase):
+    def test_timeout_evidence_keeps_only_exact_owned_categories(self):
+        from tools.installed_app_validation import packaged_reset_exit_evidence
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / ".awqm-reset-pending.json").write_text("never inspect")
+            (root / (".awqm-reset-full-purge-" + "e" * 32)).write_text("never inspect receipts")
+            (root / (".awqm-reset-full-custody-" + "e" * 32 + ".bak")).write_text("not a proof")
+            result = packaged_reset_exit_evidence(root, (
+                (41, "AWQM.Desktop", ()),
+                (99, "#32770", ("초기화 결과를 확인하지 못했습니다.",)),
+                (41, "#32770", ("random private string", "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.")),
+            ), 41)
+            self.assertEqual(result, {"main_window": True, "notices": ["recovery_required"],
+                                     "pending": True, "proofs": ["full_purge"]})
+            self.assertNotIn("random private string", repr(result))
+
+    def test_timeout_unknown_dialog_distinct_from_no_window(self):
+        from tools.installed_app_validation import packaged_reset_exit_evidence
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(packaged_reset_exit_evidence(root, ((42, "#32770", ("foreign",)),), 41)["notices"], [])
+            self.assertEqual(packaged_reset_exit_evidence(root, ((41, "#32770", ("not allowlisted",)),),
+                                                           41)["notices"], ["other_dialog"])

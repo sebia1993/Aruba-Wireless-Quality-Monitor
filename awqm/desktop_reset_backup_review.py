@@ -14,7 +14,8 @@ from .data_reset import ResetPlan, StalePlan
 from .data_reset_fence import RecoveryRequired
 from .reset_backup_logical import review_reset_backup_coverage
 from .windows_reset_backup import (WindowsResetBackupReceipt, WindowsResetBackupReview,
-    create_windows_desktop_reset_backup, review_windows_desktop_reset_backup)
+    create_windows_desktop_reset_backup, review_windows_desktop_reset_backup,
+    verify_windows_desktop_reset_backup)
 
 _RESERVED = re.compile(r"(?i)(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?\Z")
 
@@ -42,12 +43,24 @@ class _Offer:
     deadline: float
 
 
+@dataclass(frozen=True,slots=True,repr=False)
+class _VerifiedBackup:
+    offer: _Offer
+    job: str
+    receipt: WindowsResetBackupReceipt
+    deadline: float
+
+
 class DesktopResetBackupReview:
     def __init__(self, *, probe=review_windows_desktop_reset_backup,
-                 writer=create_windows_desktop_reset_backup, clock=monotonic):
+                 writer=create_windows_desktop_reset_backup, verify=verify_windows_desktop_reset_backup,
+                 clock=monotonic):
         self._probe=probe
         self._clock=clock
         self._writer=writer
+        self._verify=verify
+        self._pending_proof=None
+        self._verified=None
         self._job=None
         self._job_thread=None
         self._lock=Lock()
@@ -65,6 +78,10 @@ class DesktopResetBackupReview:
         coverage=review_reset_backup_coverage(plan)
         with self._lock:
             self._clear(owner)
+            if self._verified is not None and self._verified.offer.owner==owner:
+                self._verified=None
+            if self._pending_proof is not None and self._pending_proof[0]==owner:
+                self._pending_proof=None
             result={"coverage":coverage.public(),"destination_verified":False,"can_queue":False}
             if not coverage.selected or coverage.credentials or coverage.unsupported:
                 return {**result,"backup_hold":"unsupported_coverage"}
@@ -110,18 +127,22 @@ class DesktopResetBackupReview:
             offer=self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized)
             job=token_urlsafe(24)
             self._job=(owner,job,{"state":"running","reset_queued":False})
+            self._pending_proof=(owner,reset_receipt,job)
+            self._verified=None
 
             def alive():
                 return authorized() is True
 
             def run():
                 result={"state":"failed","reset_queued":False}
+                verified=None
                 try:
                     if alive():
                         got=self._writer(offer.plan,offer.native,authorized=alive)
                         if (type(got) is WindowsResetBackupReceipt and got.review==offer.native
                                 and len(got.rows)==len(review_reset_backup_coverage(offer.plan).selected)
                                 and alive()):
+                            verified=got
                             result={"state":"verified","reset_queued":False,
                                     "snapshot_folder":"AWQM-reset-"+offer.native.snapshot_id}
                 except Exception:
@@ -130,6 +151,10 @@ class DesktopResetBackupReview:
                     pass
                 finally:
                     with self._lock:
+                        if self._pending_proof==(owner,reset_receipt,job):
+                            self._pending_proof=None
+                            if verified is not None:
+                                self._verified=_VerifiedBackup(offer,job,verified,self._clock()+90)
                         self._job=(owner,job,result)
 
             thread=Thread(target=run,daemon=True,name="awqm-reset-backup-only")
@@ -138,8 +163,35 @@ class DesktopResetBackupReview:
                 thread.start()
             except RuntimeError:
                 self._job=(owner,job,{"state":"failed","reset_queued":False})
+                self._pending_proof=None
                 raise RecoveryRequired() from None
             return {"state":"running","job":job,"reset_queued":False}
+
+    def consume_verified_backup(self, plan, *, owner, reset_receipt, job, final_confirmed, authorized):
+        """Return reverified native bytes evidence, never permission to reset.
+
+        No HTTP action calls this. A future native execution coordinator must
+        independently prove exact current scope, hold the source and destination
+        through first mutation, and seal that proof durably before proceeding.
+        """
+        self._key(owner,reset_receipt)
+        self._key(owner,job)
+        if final_confirmed is not True or not callable(authorized) or authorized() is not True:
+            raise StalePlan("reset backup final confirmation required")
+        with self._lock:
+            proof=self._verified
+            if (proof is None or proof.deadline<=self._clock() or proof.offer.plan!=plan
+                    or (proof.offer.owner,proof.offer.reset_receipt,proof.job)!=(owner,reset_receipt,job)):
+                raise StalePlan("verified reset backup no longer applies")
+            self._verified=None  # Even a failed recheck must spend the exact proof.
+        coverage=review_reset_backup_coverage(plan)
+        if (not coverage.selected or coverage.credentials or coverage.unsupported
+                or proof.receipt.review!=proof.offer.native
+                or len(proof.receipt.rows)!=len(coverage.selected)
+                or self._verify(plan,proof.offer.native,proof.receipt,authorized=authorized)!=proof.receipt
+                or authorized() is not True):
+            raise RecoveryRequired()
+        return proof.receipt
 
     def running(self):
         with self._lock:
@@ -160,6 +212,14 @@ class DesktopResetBackupReview:
 
     def cancel(self, owner, reset_receipt):
         with self._lock:
-            if self._offer is None or self._offer.reset_receipt!=reset_receipt:
-                return False
-            return self._clear(owner)
+            cancelled=False
+            if self._offer is not None and self._offer.reset_receipt==reset_receipt:
+                cancelled=self._clear(owner)
+            if self._pending_proof is not None and self._pending_proof[:2]==(owner,reset_receipt):
+                self._pending_proof=None
+                cancelled=True
+            proof=self._verified
+            if proof is not None and (proof.offer.owner,proof.offer.reset_receipt)==(owner,reset_receipt):
+                self._verified=None
+                cancelled=True
+            return cancelled

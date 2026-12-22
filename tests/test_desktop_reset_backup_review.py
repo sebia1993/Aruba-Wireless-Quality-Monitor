@@ -136,6 +136,8 @@ class DesktopResetBackupReviewTest(TestCase):
         self.assertEqual(call(job),(200,{"state":"verified","reset_queued":False,
                                        "snapshot_folder":"AWQM-reset-"+"f"*32}))
         self.assertEqual(call(job,token="bad")[0],403)
+        self.assertEqual(call({**base,"action":"execute","backup":True,
+                               "confirmation":"수집 이력 초기화"})[0],409)
         self.assertEqual(call(create)[0],409)
         copies.assert_called_once()
         self.assertEqual((self.root/"data/radio_5m_202612.db").read_bytes(),b"fixture-only")
@@ -173,6 +175,51 @@ class DesktopResetBackupReviewTest(TestCase):
         self.assertEqual(self.review.status("one",job["job"]),{
             "state":"verified","reset_queued":False,"snapshot_folder":"AWQM-reset-"+"f"*32})
         self.assertEqual(len(writes),1)
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_private_success_is_exact_one_use_and_reverified_without_reset(self):
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        receipt=WindowsResetBackupReceipt(self.native,(3,5),(3,6),(("fixture",),))
+        clock=[100]
+        verify=Mock(return_value=receipt)
+        review=DesktopResetBackupReview(probe=self.probe,writer=Mock(return_value=receipt),
+                                        verify=verify,clock=lambda:clock[0])
+        def confirmed():
+            offer=review.review(self.plan,self.destination,owner="one",reset_receipt="p"*32,
+                                authorized=lambda:True)
+            job=review.queue_backup_only(self.plan,owner="one",reset_receipt="p"*32,
+                backup_receipt=offer["backup_receipt"],acknowledged=True,authorized=lambda:True)
+            review._job_thread.join(2)
+            return dict(owner="one",reset_receipt="p"*32,job=job["job"],
+                        final_confirmed=True,authorized=lambda:True)
+        keys=confirmed()
+        for changes in ({"owner":"other"},{"reset_receipt":"q"*32},{"job":"x"*32},
+                        {"final_confirmed":False},{"authorized":lambda:False}):
+            with self.subTest(changes=tuple(changes)), self.assertRaises(StalePlan):
+                review.consume_verified_backup(self.plan,**{**keys,**changes})
+        with self.assertRaises(StalePlan):
+            review.consume_verified_backup(replace(self.plan,signature="c"*64),**keys)
+        verify.assert_not_called()
+        verify.side_effect=RecoveryRequired()
+        with self.assertRaises(RecoveryRequired):
+            review.consume_verified_backup(self.plan,**keys)
+        with self.assertRaises(StalePlan):
+            review.consume_verified_backup(self.plan,**keys)
+        verify.side_effect=None
+        keys=confirmed()
+        self.assertIs(review.consume_verified_backup(self.plan,**keys),receipt)
+        verify.assert_called_with(self.plan,self.native,receipt,authorized=keys["authorized"])
+        with self.assertRaises(StalePlan):
+            review.consume_verified_backup(self.plan,**keys)
+        keys=confirmed()
+        self.assertTrue(review.cancel("one","p"*32))
+        with self.assertRaises(StalePlan):
+            review.consume_verified_backup(self.plan,**keys)
+        keys=confirmed()
+        clock[0]+=90
+        with self.assertRaises(StalePlan):
+            review.consume_verified_backup(self.plan,**keys)
+        self.assertEqual((self.root/"data/radio_5m_202612.db").read_bytes(),b"fixture-only")
         self.assertFalse((self.root/".awqm-reset-pending.json").exists())
 
     def test_backup_worker_failure_sanitized_no_retry(self):
