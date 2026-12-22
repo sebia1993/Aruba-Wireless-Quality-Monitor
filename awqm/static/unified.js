@@ -1677,7 +1677,7 @@ window.AwqmUnified = (() => {
         src.capture.run_id === src.run_id &&
         cap.run_id === src.run_id && cap.snapshot_id === src.capture.snapshot_id ? {slot, current} : null;
     }
-    function openCommandDiagModal(row, data) {
+    function openCommandDiagModal(row, opener) {
       let dlg = document.getElementById("awqm-cmd-diag-modal");
       if (!dlg) {
         dlg = document.createElement("dialog");
@@ -1685,6 +1685,54 @@ window.AwqmUnified = (() => {
         dlg.className = "cmd-diag-modal";
         document.body.append(dlg);
       }
+      // This dialog alone can light-dismiss. Neither native confirmation
+      // dialogs nor the raw evidence viewer inherit its gesture handling.
+      dlg.setAttribute("closedby", "closerequest");
+      let down = null, released = false, composingEscape = false;
+      const onBackdrop = e => {
+        if (e.target !== dlg) return false;
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX >= r.right ||
+               e.clientY < r.top || e.clientY >= r.bottom;
+      };
+      const moved = e => Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8;
+      dlg.onpointerdown = e => {
+        released = false;
+        down = e.isPrimary && e.button === 0 && onBackdrop(e)
+          ? {id:e.pointerId, x:e.clientX, y:e.clientY} : null;
+      };
+      dlg.onpointermove = e => {
+        if (down && down.id === e.pointerId && moved(e)) down = null;
+      };
+      dlg.onpointercancel = () => { down = null; released = false; };
+      dlg.onpointerup = e => {
+        released = Boolean(down && down.id === e.pointerId && onBackdrop(e) && !moved(e));
+        down = null;
+      };
+      dlg.onclick = e => {
+        if (released && e.detail > 0 && onBackdrop(e) && dlg.open) closeFocused();
+        released = false;
+      };
+      dlg.onkeydown = e => {
+        if (e.key === "Escape" && (e.isComposing || e.keyCode === 229)) {
+          composingEscape = true;
+          // Do not cancel the keyboard event itself: the IME may need Esc.
+          setTimeout(() => { composingEscape = false; }, 0);
+        }
+      };
+      const closeFocused = () => {
+        if (!dlg.open) return;
+        dlg.close();
+        if (document.querySelector("dialog[open]")) return;
+        const target = opener?.isConnected ? opener :
+          Array.from(document.querySelectorAll('.cmd-status-bar[data-focus-key]'))
+            .find(el => el.dataset.focusKey === opener?.dataset.focusKey && el.getClientRects().length);
+        target?.focus({preventScroll:true});
+      };
+      dlg.oncancel = e => {
+        e.preventDefault();
+        if (!composingEscape) closeFocused();
+      };
       const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
       const isMm = row.device_role === "mm";
       const items = row.sources || [];
@@ -1693,7 +1741,7 @@ window.AwqmUnified = (() => {
       title.id = "awqm-cmd-diag-title";
       dlg.setAttribute("aria-labelledby", title.id);
       head.append(title);
-      const closeBtn = button("닫기", () => dlg.close());
+      const closeBtn = button("닫기", closeFocused);
       head.append(closeBtn);
       const sub = node("p", "표시된 수집 시점의 명령별 결과입니다. 원문은 해당 회차의 자료가 남아 있을 때만 열 수 있습니다.", "obs-note");
       const body = node("div", null, "cmd-diag-body");
@@ -1805,7 +1853,7 @@ window.AwqmUnified = (() => {
       const openDiag = e => {
         e.preventDefault();
         e.stopPropagation();
-        openCommandDiagModal(row, data);
+        openCommandDiagModal(row, e.currentTarget);
       };
       bar.onclick = openDiag;
       bar.awqmRefreshAction = true;

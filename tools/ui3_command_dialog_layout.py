@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 from tools.ui3_topology_validation import STATIC, fixture
 
 
-def verify(page, width, height):
+def verify(page, width, height, *, touch):
     page.set_content('<main id="content"></main>')
     page.evaluate("document.body.dataset.host='desktop'")
     for name in ("diagnostic.css", "unified.css"):
@@ -50,7 +50,46 @@ def verify(page, width, height):
         dialog.evaluate("d=>d.scrollTop=180")
         assert dialog.evaluate("d=>d.scrollTop")>0
         assert abs(title.bounding_box()["y"]-y)<=1, (width,height,slot)
+        if slot == 1:
+            frame=dialog.bounding_box()
+            ox,oy=frame["x"]/2,frame["y"]/2
+            ix,iy=frame["x"]+frame["width"]/2,frame["y"]+25
+            for start, end in (((ix,iy),(ox,oy)),((ox,oy),(ix,iy)),((ox,oy),(ox+16,oy))):
+                page.mouse.move(*start)
+                page.mouse.down()
+                page.mouse.move(*end,steps=4)
+                page.mouse.up()
+                expect(dialog).to_be_visible()
+            dialog.evaluate("""(d,[x,y])=>{
+              const p={bubbles:true,pointerId:42,isPrimary:true,button:0,clientX:x,clientY:y};
+              for(const type of ['pointerdown','pointercancel','pointerup']) d.dispatchEvent(new PointerEvent(type,p));
+              d.dispatchEvent(new MouseEvent('click',p));
+            }""",[ox,oy])
+            expect(dialog).to_be_visible()
+            assert dialog.evaluate("""d => {
+                const keyAllowed = d.dispatchEvent(new KeyboardEvent('keydown',
+                    {key:'Escape',isComposing:true,bubbles:true,cancelable:true}));
+                const dismissAllowed = d.dispatchEvent(new Event('cancel',{cancelable:true}));
+                return keyAllowed && !dismissAllowed;
+            }""")
+            page.evaluate("""() => {
+              const d=document.createElement('dialog'); d.id='synthetic-command-child';
+              document.body.append(d); d.showModal();
+            }""")
+            page.keyboard.press("Escape")
+            expect(page.locator("#synthetic-command-child")).to_be_hidden()
+            expect(dialog).to_be_visible()
+            if touch:
+                page.touchscreen.tap(ox,oy)
+            else:
+                page.mouse.click(ox,oy)
+        else:
+            page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(target).to_be_focused()
+        target.press("Enter")
         dialog.get_by_role("button", name="닫기",exact=True).click()
+        expect(dialog).to_be_hidden()
         expect(target).to_be_focused()
     print(width,height,"both layouts PASS",flush=True)
 
@@ -62,7 +101,7 @@ def main():
             w,h=int(screen_w/scale),int(screen_h/scale)
             page=browser.new_page(viewport={"width":w,"height":h},device_scale_factor=scale,
                                   has_touch=touch)
-            verify(page,w,h)
+            verify(page,w,h,touch=touch)
             page.close()
 
 
