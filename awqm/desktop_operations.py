@@ -52,7 +52,8 @@ class DesktopOperations:
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.root,owner="desktop")
         self.capacity = Capacity(self.storage_paths.collection)
-        self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection))
+        self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection),
+                                                  state_root=self.root if self.storage_paths.revision==0 else None)
         self._audit = None
         self._offline_receipt = None
         self._manual_backup_offer=None

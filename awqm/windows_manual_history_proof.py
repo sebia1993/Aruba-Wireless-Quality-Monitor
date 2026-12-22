@@ -1,0 +1,169 @@
+"""Pin exact verified backup and ancillary proof using read-only native handles.
+
+Public product mutation stays unconnected unless the exact protected proof
+and its available slots can be held together with the Windows writer lease.
+"""
+from contextlib import ExitStack,contextmanager
+from pathlib import Path
+import sys
+
+from .manual_history_evidence import _closed_file
+from .manual_history_plan import PlanRejected,_canonical_root,_stamp
+from .manual_history_protection import _HistoryProtection,_OPTIONAL_DATA
+from .windows_manual_history_lease import _handle_id,_pin
+from .windows_security import current_sid
+
+
+def _proof_paths(proof):
+    backup_receipt=proof.binding[0][0][1]
+    source_receipt=proof.binding[1][1]
+    if (set(name for name,_ in source_receipt)!={"core.db",*_OPTIONAL_DATA}
+            or any(stamp is None for _,stamp in source_receipt)):
+        # The read-only proof can describe absence, but this mutation boundary
+        # cannot hold an absent ancillary SQLite slot against action-time drift.
+        raise PlanRejected("all dependency evidence slots must be pinnable")
+    backup_names={name for name,_ in backup_receipt}
+    if (not {"core.db",proof.file_name}<=backup_names
+            or len(backup_names)!=len(backup_receipt)
+            or any(not name or Path(name).name!=name or "/" in name or "\\" in name for name in backup_names)):
+        raise PlanRejected("verified backup member set changed")
+    folders=(proof.state,proof.live,proof.backup.parent,proof.backup,proof.state/"control")
+    files=tuple(proof.live/name for name,_ in source_receipt)+(
+        proof.backup/"manifest.json",*(proof.backup/name for name in sorted(backup_names)))
+    if proof.live/proof.file_name in files:
+        raise PlanRejected("aggregate target aliases proof")
+    return folders,files
+
+
+@contextmanager
+def _pin_existing_proof(folders,files,*,allowed,sid):
+    import win32api
+    import win32con
+    import win32file
+
+    def serial(root):
+        if win32file.GetDriveType(root.anchor)!=win32con.DRIVE_FIXED:
+            raise PlanRejected("proof data not on a fixed drive")
+        info=win32api.GetVolumeInformation(root.anchor)
+        if len(info)!=5 or info[4]!="NTFS":
+            raise PlanRejected("proof data not on NTFS")
+        return info[1]&0xffffffff
+
+    typed={}
+    for folder in folders:
+        if _canonical_root(folder)[0]!=folder:
+            raise PlanRejected("proof directory is not the exact reviewed path")
+        volume=serial(folder)
+        for parent in (*reversed(folder.parents),folder):
+            typed.setdefault(parent,(True,volume,parent in folders))
+    for file in files:
+        if file in typed or file.parent not in typed:
+            raise PlanRejected("unbound proof file path")
+        typed[file]=(False,typed[file.parent][1],True)
+    with ExitStack() as handles:
+        observed={}
+        seen=set()
+        for path,(directory,volume,owned) in typed.items():
+            if allowed() is not True:
+                raise PlanRejected("protected operation revoked")
+            before=_stamp(path,directory=True) if directory else _closed_file(path)
+            if before is None:
+                raise PlanRejected("pinned proof slot disappeared")
+            handle,native=handles.enter_context(_pin(path,directory=directory,volume=volume,
+                owner=sid if owned else None,share_write=False))
+            now=_stamp(path,directory=True) if directory else _closed_file(path)
+            if native in seen or now!=before or now[1]!=native[1]:
+                raise PlanRejected("unexpected proof file identity")
+            observed[path]=(directory,volume,handle,native,before)
+            seen.add(native)
+        active=True
+
+        def still_held():
+            if not active or allowed() is not True:
+                return False
+            try:
+                for path,(d,v,h,identity,stamp) in observed.items():
+                    fresh=_stamp(path,directory=True) if d else _closed_file(path)
+                    if fresh!=stamp or _handle_id(h,directory=d,volume=v)!=identity:
+                        return False
+                return True
+            except (OSError,ValueError,TypeError):
+                return False
+            except Exception as exc:
+                if type(getattr(exc,"winerror",None)) is int:
+                    return False
+                raise
+        try:
+            if not still_held():
+                raise PlanRejected("pinned evidence changed")
+            yield still_held
+        finally:
+            active=False
+
+
+@contextmanager
+def pin_reviewed_windows_history_proof(proof,expected_sid,*,allowed):
+    """Hold all evidence files, then re-run exact checks before admitting use."""
+    if (sys.platform!="win32" or type(proof) is not _HistoryProtection
+            or type(expected_sid) is not str or current_sid()!=expected_sid
+            or not callable(allowed) or allowed() is not True):
+        raise PlanRejected("native protection proof unavailable")
+    folders,files=_proof_paths(proof)
+    try:
+        with _pin_existing_proof(folders,files,allowed=allowed,sid=expected_sid) as pinned:
+            expected_names=set(proof.binding[1][0])
+            backup_names={path.name for path in files if path.parent==proof.backup}
+            journal=proof.file_name+"-journal"
+            def active():
+                if not pinned():
+                    return False
+                live={path.name for path in proof.live.iterdir()}
+                # Only this known writer's standalone rollback journal may
+                # appear during a transaction; every other drift aborts.
+                return (live in (expected_names,expected_names|{journal})
+                        and {path.name for path in proof.backup.iterdir()}==backup_names
+                        and not any((proof.state/"control").iterdir()))
+            if not active() or not all(proof.check(proof.plan,day,proof.plan.kinds[0],rows=rows)
+                                      is not None for day,rows in proof.day_rows):
+                raise PlanRejected("pinned protection review changed")
+            yield active
+    except (PlanRejected,OSError,ValueError,TypeError):
+        raise PlanRejected("native protection proof unavailable") from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise PlanRejected("native protection proof unavailable") from None
+
+
+def execute_protected_windows_aggregate(planner,receipt,days,kinds,*,proof,expected_sid,
+                                       owner,quiescent,approved):
+    """Internal one-use, native writer + read-only proof chain."""
+    from .manual_history_atomic import execute_atomic_aggregate_selection
+    from .windows_manual_history_lease import windows_desktop_aggregate_lease
+    if (type(proof) is not _HistoryProtection or not callable(owner) or not callable(quiescent)
+            or receipt!=proof.plan.receipt or tuple(days)!=proof.plan.days or tuple(kinds)!=proof.plan.kinds
+            or approved is not True or owner()!=proof.owner_identity or quiescent() is not True):
+        raise PlanRejected("selected-date protection approval changed")
+
+    @contextmanager
+    def guard(root,identity,*,file_name):
+        if (root!=proof.live or file_name!=proof.file_name or identity!=proof.owner_identity):
+            raise PlanRejected("reviewed history writer does not match proof")
+        def allowed():
+            return owner()==identity and quiescent() is True
+        with windows_desktop_aggregate_lease(proof.state,root,expected_sid,file_names=(file_name,),
+                authorized=allowed,quiescent=quiescent) as native:
+            def both():
+                return allowed() is True and native.active() is True
+            with pin_reviewed_windows_history_proof(proof,expected_sid,allowed=both) as evidence:
+                class Combined:
+                    def active(self):
+                        return both() is True and evidence() is True
+                    def connect(self,*args,**kwargs):
+                        if not self.active():
+                            raise PlanRejected("native protection chain changed")
+                        return native.connect(*args,**kwargs)
+                yield Combined()
+
+    return execute_atomic_aggregate_selection(planner,receipt,days,kinds,owner=owner,
+        quiescent=quiescent,approved=approved,guard=guard,protection=proof.check)

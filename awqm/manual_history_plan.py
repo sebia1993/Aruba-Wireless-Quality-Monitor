@@ -205,6 +205,19 @@ class ManualHistoryPlanner:
                 return True
             return False
 
+    def inspect(self, receipt, *, owner, quiescent):
+        """Recheck the exact current operator preview without spending it."""
+        with self._lock:
+            current=self._pending
+            if (current is None or type(receipt) is not str or current[0].receipt!=receipt
+                    or owner()!=current[2] or quiescent() is not True or self._clock()>=current[3]):
+                raise PlanRejected("matching current preview required")
+            result,evidence,identity,deadline=current
+            if (self._read(result.days,result.kinds)[1]!=evidence or owner()!=identity
+                    or quiescent() is not True or self._clock()>=deadline):
+                raise PlanRejected("history storage changed")
+            return result
+
     def _consume_for_execution(self, receipt, days, kinds, *, owner, quiescent, approved):
         with self._lock:
             current=self._pending

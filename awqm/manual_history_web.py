@@ -4,6 +4,7 @@ from threading import Lock
 import json
 
 from .manual_history_plan import ManualHistoryPlanner, PlanRejected
+from .manual_history_backup_choice import ManualHistoryBackupChoice
 
 ROUTE = "/api/operations/manual-history-review"
 _BLOCKER = "verified_backup_protection_and_writer_unavailable"
@@ -25,24 +26,33 @@ def _body(value):
     keys = {"inventory":{"action","first","last"},
             "preview":{"action","days","kinds"},
             "cancel":{"action","receipt"},
-            "approve":{"action","receipt","days","kinds","approved"}}
+            "approve":{"action","receipt","days","kinds","approved"},
+            "backup_choices":{"action","receipt"},
+            "backup_select":{"action","receipt","backup_id"},
+            "backup_acknowledge":{"action","receipt","backup_receipt","acknowledged"}}
     action = value.get("action")
     if type(action) is not str or keys.get(action)!=value.keys():
         raise ValueError
-    if action in ("cancel","approve") and (type(value["receipt"]) is not str or len(value["receipt"])!=43):
+    if action in ("cancel","approve","backup_choices","backup_select","backup_acknowledge") and (type(value["receipt"]) is not str or len(value["receipt"])!=43):
         raise ValueError
     if action in ("preview","approve") and not all(type(value[x]) is list for x in ("days","kinds")):
+        raise ValueError
+    if action=="backup_select" and (type(value["backup_id"]) is not str or len(value["backup_id"])!=32):
+        raise ValueError
+    if action=="backup_acknowledge" and (type(value["backup_receipt"]) is not str
+            or len(value["backup_receipt"])!=32 or value["acknowledged"] is not True):
         raise ValueError
     return value
 
 
 class ManualHistoryReview:
-    def __init__(self, planner):
+    def __init__(self, planner, *, state_root=None):
         if type(planner) is not ManualHistoryPlanner:
             raise ValueError("history inventory unavailable")
         self._planner = planner
         self._lock = Lock()
         self._offer = None
+        self._backups = None if state_root is None else ManualHistoryBackupChoice(state_root)
 
     def request(self, fields, *, owner, authorized, quiescent):
         if type(owner) is not str or not owner or not callable(authorized) or authorized() is not True:
@@ -71,13 +81,25 @@ class ManualHistoryReview:
                     self._clear(owner)
                     review = self._planner.preview(tuple(value["days"]),tuple(value["kinds"]),
                         owner=current,quiescent=quiescent)
-                    self._offer = (owner,review.receipt)
+                    self._offer = (owner,review)
                     return 200, {**asdict(review),"execution_available":False,"execution_hold":_BLOCKER}
-                if self._offer!=(owner,value["receipt"]):
+                if self._offer is None or (self._offer[0],self._offer[1].receipt)!=(owner,value["receipt"]):
                     return 409, {"state":"stale"}
                 if action=="cancel":
                     self._clear(owner)
                     return 200, {"state":"cancelled"}
+                if action.startswith("backup_"):
+                    if self._backups is None or quiescent() is not True:
+                        return 409, {"state":"not_ready"}
+                    preview=self._planner.inspect(value["receipt"],owner=current,quiescent=quiescent)
+                    if action=="backup_choices":
+                        return 200,{"backup_choices":self._backups.list(preview,owner,authorized=authorized)}
+                    if action=="backup_select":
+                        return 200,self._backups.select(preview,value["backup_id"],owner,
+                                                        authorized=authorized,quiescent=quiescent)
+                    return 200,self._backups.acknowledge(preview,value["backup_receipt"],owner,
+                                                         authorized=authorized)
+                self._clear_backup()
                 self._offer = None
                 self._planner._consume_for_execution(value["receipt"],tuple(value["days"]),tuple(value["kinds"]),
                     owner=current,quiescent=quiescent,approved=value["approved"])
@@ -92,5 +114,10 @@ class ManualHistoryReview:
 
     def _clear(self, owner):
         if self._offer is not None and self._offer[0]==owner:
-            self._planner.cancel(self._offer[1],owner=owner)
+            self._planner.cancel(self._offer[1].receipt,owner=owner)
             self._offer = None
+            self._clear_backup()
+
+    def _clear_backup(self):
+        if self._backups is not None:
+            self._backups.clear()

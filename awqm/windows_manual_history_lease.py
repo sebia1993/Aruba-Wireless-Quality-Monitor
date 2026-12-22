@@ -66,7 +66,7 @@ def _handle_acl(handle, sid):
 
 
 @contextmanager
-def _pin(path, *, directory, volume, owner):
+def _pin(path, *, directory, volume, owner, share_write=True):
     from ntsecuritycon import FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA
     import win32con as c
     import win32file as f
@@ -76,8 +76,10 @@ def _pin(path, *, directory, volume, owner):
     # or file data) without ever requesting or sharing DELETE. SQLite still
     # takes its own byte-range locks independently of this passive handle.
     read_access=FILE_LIST_DIRECTORY if directory else FILE_READ_DATA
+    if type(share_write) is not bool:
+        raise PlanRejected("invalid native history sharing mode")
     handle=f.CreateFile(str(path),FILE_READ_ATTRIBUTES|read_access|(c.READ_CONTROL if owner else 0),
-        c.FILE_SHARE_READ|c.FILE_SHARE_WRITE,None,c.OPEN_EXISTING,
+        c.FILE_SHARE_READ|(c.FILE_SHARE_WRITE if share_write else 0),None,c.OPEN_EXISTING,
         f.FILE_FLAG_OPEN_REPARSE_POINT|(c.FILE_FLAG_BACKUP_SEMANTICS if directory else 0),None)
     try:
         identity=_handle_id(handle,directory=directory,volume=volume)

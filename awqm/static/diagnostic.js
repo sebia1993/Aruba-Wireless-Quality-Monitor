@@ -10572,7 +10572,8 @@ function localManualHistoryPanel(){
   first.type=last.type="date";first.required=last.required=true;
   const load=el("button","기간 집계"),review=el("button","선택 내용 확인");
   const reset=el("button","선택·검토 취소"),output=el("p"),selection=el("p","선택 날짜 0개");
-  output.setAttribute("role","status");selection.setAttribute("aria-live","polite");
+  const backupPanel=el("div");
+  output.setAttribute("role","status");output.setAttribute("aria-label","이력 검토 상태");selection.setAttribute("aria-live","polite");
   load.type="submit";review.type=reset.type="button";review.disabled=reset.disabled=true;kinds.disabled=true;
   const label=(name,input)=>{const item=el("label",name+" ");item.append(input);return item;};
   const names={raw:"Radio 원시",five_minute:"5분 집계",hourly:"1시간 집계"};
@@ -10583,7 +10584,7 @@ function localManualHistoryPanel(){
   form.append(label("시작일",first),label("종료일",last),load);
   section.append(el("summary","수집 이력 정리"),el("p",
     "기간 집계는 읽기 전용이고, 날짜나 자료를 자동 선택하지 않습니다. 보호 범위, 백업, 사용 중인 저장소 확인이 끝나기 전에는 삭제할 수 없습니다.","obs-note"),
-    form,kinds,days,selection,review,reset,output);
+    form,kinds,days,selection,review,reset,output,backupPanel);
   const active=()=>section.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
   let revision=0,busy=false,receipt=null;const chosen=new Set();
   const selectedTypes=()=>types.filter(input=>input.checked).map(input=>input.value);
@@ -10602,7 +10603,7 @@ function localManualHistoryPanel(){
   }
   const invalidateReceipt=()=>{
     revision+=1;
-    const old=receipt;receipt=null;
+    const old=receipt;receipt=null;backupPanel.replaceChildren();
     if(old&&active())send({action:"cancel",receipt:old}).catch(()=>{});
   };
   const clear=(clearDates=false)=>{
@@ -10648,13 +10649,60 @@ function localManualHistoryPanel(){
     }catch{if(active()&&revision===started)output.textContent="기간 또는 저장소를 확인해 주세요. 현재 쓰는 파일은 읽기 전용으로도 확인되지 않을 수 있습니다.";}
     finally{busy=false;load.disabled=false;update();}
   });
+  function backupReview(plan){
+    if(plan.kinds.length!==1||plan.kinds[0]==="raw"||new Set(plan.days.map(day=>day.slice(0,6))).size!==1)return;
+    const choices=el("button","검토할 백업 후보 보기"),select=el("select"),
+      verify=el("button","선택한 백업 검증"),ack=el("button","이 백업 검토만 확인"),message=el("p");
+    for(const button of [choices,verify,ack])button.type="button";
+    message.setAttribute("role","status");message.setAttribute("aria-label","백업 검토 상태");
+    let token=null,locked=false;
+    const stamp=revision,current=()=>active()&&stamp===revision&&receipt===plan.receipt;
+    const adjust=()=>{choices.disabled=locked;select.disabled=locked||select.options.length<2;
+      verify.disabled=locked||!select.value;ack.disabled=locked||!token;};
+    const blank=el("option","백업을 직접 선택하세요.");blank.value="";select.append(blank);
+    backupPanel.replaceChildren(choices,label("선택 날짜 검토용 백업",select),verify,ack,message);
+    adjust();
+    select.addEventListener("change",()=>{token=null;message.textContent="백업이 변경되었습니다. 다시 검증하세요.";adjust();});
+    async function act(fields,success){
+      if(locked||!current())return;
+      locked=true;adjust();
+      try{const result=await send({...fields,receipt:plan.receipt});if(current())success(result);}
+      catch{if(current())message.textContent="현재 백업과 보호 범위를 확인할 수 없습니다. 원본은 그대로입니다.";}
+      finally{locked=false;if(current())adjust();}
+    }
+    choices.addEventListener("click",()=>{
+      token=null;select.replaceChildren(blank);
+      act({action:"backup_choices"},data=>{
+        for(const point of data.backup_choices||[]){
+          const option=el("option",point.created_at);option.value=point.id;select.append(option);
+        }
+        message.textContent=select.options.length>1?"아래 백업 후보 중 하나를 직접 선택하세요. 후보를 나열한 것만으로는 검증되지 않습니다.":
+          "확인 가능한 백업 후보가 없습니다.";
+      });
+    });
+    verify.addEventListener("click",()=>{
+      token=null;
+      act({action:"backup_select",backup_id:select.value},value=>{
+        if(value.verified_backup!==true||typeof value.backup_receipt!=="string")throw Error("unavailable");
+        token=value.backup_receipt;
+        message.textContent="선택한 백업에서 해당 날짜의 자료와 보호 범위를 확인했습니다. 이 화면에서는 삭제하지 않습니다.";
+      });
+    });
+    ack.addEventListener("click",()=>{
+      act({action:"backup_acknowledge",backup_receipt:token,acknowledged:true},value=>{
+        token=null;
+        if(value.state!=="backup_acknowledged_not_queued")throw Error("unavailable");
+        message.textContent="백업 검토를 확인했습니다. 수집 이력 삭제는 실행하거나 예약하지 않았습니다.";
+      });
+    });
+  }
   review.addEventListener("click",async()=>{
     if(!active()||busy||!chosen.size||!selectedTypes().length)return;
     const started=revision;busy=true;update();
     try{
       const plan=await send({action:"preview",days:[...chosen],kinds:selectedTypes()});
       if(!active()||revision!==started){if(active()&&plan.receipt)send({action:"cancel",receipt:plan.receipt}).catch(()=>{});return;}
-      receipt=plan.receipt;
+      receipt=plan.receipt;backupReview(plan);
       const counts=plan.selected_rows_by_kind.map(([kind,count])=>`${names[kind]||kind} ${integer(count)}건`).join(" · ");
       output.textContent=`검토 대상: ${plan.days.map(dateText).join(", ")}. ${counts}. 실제 확보 용량과 복구 가능 여부는 미확인입니다. 보호 조건, 검증된 백업 및 전용 쓰기 경로가 확인되지 않아 삭제할 수 없습니다.`;
     }catch{if(active()&&revision===started)output.textContent="선택을 검토할 수 없습니다. 수집이 중지됐는지, 날짜의 이력과 저장소 상태가 유효한지 확인해 주세요.";}

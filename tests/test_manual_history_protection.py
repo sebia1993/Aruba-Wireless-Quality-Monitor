@@ -106,3 +106,41 @@ class BoundProtectionTest(TestCase):
             db.execute("INSERT INTO note VALUES ('manual fixture')")
             db.commit()
         self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+
+    def test_native_wrapper_orders_native_writer_and_proof_leases_then_commits(self):
+        from unittest.mock import patch
+        from awqm.windows_manual_history_proof import execute_protected_windows_aggregate
+        events=[]
+        proof=self.prove()
+
+        class Writer:
+            def active(self):
+                return "native entered" in events and "native left" not in events
+            @contextmanager
+            def connect(inner,root,name,*,day):
+                self.assertEqual(events,["native entered","proof entered"])
+                events.append("open SQLite")
+                with closing(sqlite3.connect(root/name,timeout=0)) as db:
+                    yield db
+                events.append("close SQLite")
+        @contextmanager
+        def native(state,root,sid,**kwargs):
+            self.assertEqual((state,root,sid),(self.state,self.live,"S-1-5-21-1"))
+            self.assertTrue(kwargs["authorized"]())
+            events.append("native entered")
+            yield Writer()
+            events.append("native left")
+        @contextmanager
+        def pins(current,sid,*,allowed):
+            self.assertIs(proof,current)
+            self.assertTrue(allowed())
+            events.append("proof entered")
+            yield lambda:allowed()
+            events.append("proof left")
+        with (patch("awqm.windows_manual_history_lease.windows_desktop_aggregate_lease",side_effect=native),
+              patch("awqm.windows_manual_history_proof.pin_reviewed_windows_history_proof",side_effect=pins)):
+            report=execute_protected_windows_aggregate(self.planner,self.plan.receipt,self.days,("hourly",),
+                proof=proof,expected_sid="S-1-5-21-1",owner=self.owner,quiescent=self.idle,approved=True)
+        self.assertEqual([r.status for r in report],["completed","completed"])
+        self.assertEqual(events,["native entered","proof entered","open SQLite","close SQLite",
+                                 "proof left","native left"])
