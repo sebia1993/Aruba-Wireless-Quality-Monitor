@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from awqm.desktop_operations import DesktopOperations
 from awqm.diagnostic_exports import ExportDenied
 
@@ -19,6 +19,9 @@ class DesktopReview(unittest.TestCase):
         devices.handoff_pending=False
         devices.service_status=lambda:"missing"
         self.ops=DesktopOperations(devices,Mock())
+        # The synthetic profile is not the Windows token's real known folder.
+        # Supply the fixture root only at the OS discovery boundary, not in the product.
+        self.enterContext(patch("awqm.data_reset_quiescence._native_scope_root", return_value=self.root.resolve()))
     def call(self,fields,owner="fixture",allowed=True):
         def guard():
             if not allowed:raise ExportDenied("expired")
@@ -36,6 +39,13 @@ class DesktopReview(unittest.TestCase):
         self.assertEqual(self.call({"action":"cancel","receipt":value["receipt"]})[0],200)
         self.assertEqual(self.call({"action":"cancel","receipt":value["receipt"]})[0],409)
         self.assertEqual(files(),before)
+    def test_windows_known_folder_mismatch_is_denied(self):
+        with patch("awqm.data_reset_quiescence._is_windows", return_value=True), \
+                patch("awqm.data_reset_quiescence._native_scope_root", return_value=self.root.parent / "other"):
+            status, value = self.call({"action":"preview","mode":"history","backup":False})
+        self.assertEqual((status,value),(409,{"error":"reset_local_scope_unavailable"}))
+        self.assertEqual((self.root/"data"/"association.db").read_bytes(),b"history")
+
     def test_invalid_owner_scope_or_operation_is_denied(self):
         with self.assertRaises(ExportDenied):
             self.call({"action":"preview","mode":"full","backup":True},allowed=False)
