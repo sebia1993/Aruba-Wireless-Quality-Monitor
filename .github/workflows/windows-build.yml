@@ -560,6 +560,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_redesign_navigation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_applied_filters
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_filter_presets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_ap_area_health_cards
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_operator_batch_pins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_operator_ap_compare --output browser-unified/ap-compare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_desktop_clients
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_registered_roles_validation
