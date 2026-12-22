@@ -377,6 +377,41 @@ class DesktopHangAlertPath(TestCase):
         deliver(store.stability, t+542, fallback, publish_connection=exact)
         exact.assert_called_once()
 
+        # Drive the exact ledger-derived notice through the production
+        # Desktop queue, panel log, and balloon navigation, not a hand-built
+        # Down event. The shell itself is a test double.
+        from collections import deque
+        from awqm.desktop_panels import DesktopPanels
+
+        device = DeviceWeb(Profiles(Path(directory)/"desktop"))
+        self.addCleanup(device.close)
+        device.alerts_enabled = True
+        panel = object.__new__(DesktopPanels)
+        panel.latest_hang = None
+        panel.hang_log_keys = deque(maxlen=200)
+        panel.record = Mock()
+        panel._sync_hang_actions = Mock()
+        window = object.__new__(DesktopWindow)
+        window.dashboard = SimpleNamespace(devices=device)
+        window.tray_icon = Mock(registered=True)
+        window.tray_icon.show_alert.return_value = True
+        window.open = Mock()
+        with patch("awqm.device_web.time.time", return_value=t+541):
+            self.assertTrue(device._accept_connection_tray_notice(routed))
+            events = device.poll_alerts()
+            self.assertEqual(len(events), 1)
+            event = events[0]
+            self.assertEqual((event["incident_id"], event["at"]), (links[0]["incident"], t+40))
+            panel.record_linked_connection_notice(event)
+            panel.record_linked_connection_notice(event)
+            panel.record.assert_called_once_with("AP 연결 장애 확인 · 연결된 Hang 근거", t+40)
+            self.assertEqual(panel.latest_hang, (t+40, case))
+            window.show_alert(event)
+            window._open_balloon_deep_link()
+            window.open.assert_called_once_with(hang_incident=case)
+            self.assertEqual(device.poll_alerts(), [])
+        self.assertEqual(store.hang.detail(case)["incident_id"], case)
+
 
     def test_t13_replaces_only_the_exact_queued_hang_with_representative_down(self):
         from awqm.ap_stability_alerts import ConnectionTrayNotice
