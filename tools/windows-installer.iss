@@ -130,11 +130,85 @@ begin
       mbInformation, MB_OK);
 end;
 
+function ConfirmProgramOnlyUninstall: Boolean;
+var
+  Choice: TSetupForm;
+  ScopeText, HoldText: TNewStaticText;
+  ModeA, ModeB, ModeC: TNewRadioButton;
+  ContinueButton, CancelButton: TNewButton;
+  ScopeLabel: String;
+begin
+  Result := False;
+  Choice := CreateCustomForm(440, 245, False, False);
+  try
+    Choice.Caption := '어디까지 제거할까요?';
+    Choice.Position := poScreenCenter;
+    if IsAdminInstallMode then ScopeLabel := '서비스 설치 범위'
+    else ScopeLabel := '현재 사용자 설치 범위';
+
+    ScopeText := TNewStaticText.Create(Choice);
+    ScopeText.Parent := Choice;
+    ScopeText.SetBounds(ScaleX(16), ScaleY(14), Choice.ClientWidth - ScaleX(32), ScaleY(45));
+    ScopeText.AutoSize := False;
+    ScopeText.WordWrap := True;
+    ScopeText.Caption := ScopeLabel + #13#10 + '프로그램 폴더: ' + ExpandConstant('{app}');
+
+    ModeA := TNewRadioButton.Create(Choice);
+    ModeA.Parent := Choice;
+    ModeA.SetBounds(ScaleX(16), ScaleY(66), Choice.ClientWidth - ScaleX(32), ScaleY(22));
+    ModeA.Caption := 'A. 프로그램만 제거 (장비, 설정 및 수집 이력 보존)';
+    ModeA.Checked := True;
+
+    ModeB := TNewRadioButton.Create(Choice);
+    ModeB.Parent := Choice;
+    ModeB.SetBounds(ScaleX(16), ScaleY(93), Choice.ClientWidth - ScaleX(32), ScaleY(22));
+    ModeB.Caption := 'B. 수집 이력 삭제 후 제거 (현재 사용할 수 없음)';
+    ModeB.Enabled := False;
+
+    ModeC := TNewRadioButton.Create(Choice);
+    ModeC.Parent := Choice;
+    ModeC.SetBounds(ScaleX(16), ScaleY(120), Choice.ClientWidth - ScaleX(32), ScaleY(22));
+    ModeC.Caption := 'C. 모든 데이터 삭제 후 제거 (현재 사용할 수 없음)';
+    ModeC.Enabled := False;
+
+    HoldText := TNewStaticText.Create(Choice);
+    HoldText.Parent := Choice;
+    HoldText.SetBounds(ScaleX(16), ScaleY(153), Choice.ClientWidth - ScaleX(32), ScaleY(38));
+    HoldText.AutoSize := False;
+    HoldText.WordWrap := True;
+    HoldText.Caption := '데이터 삭제를 제거 과정에서 안전하게 실행할 수 없어 B와 C를 제공하지 않습니다.';
+
+    ContinueButton := TNewButton.Create(Choice);
+    ContinueButton.Parent := Choice;
+    ContinueButton.SetBounds(Choice.ClientWidth - ScaleX(219), Choice.ClientHeight - ScaleY(44), ScaleX(112), ScaleY(27));
+    ContinueButton.Caption := '프로그램만 제거';
+    ContinueButton.ModalResult := mrOk;
+
+    CancelButton := TNewButton.Create(Choice);
+    CancelButton.Parent := Choice;
+    CancelButton.SetBounds(Choice.ClientWidth - ScaleX(98), Choice.ClientHeight - ScaleY(44), ScaleX(82), ScaleY(27));
+    CancelButton.Caption := '취소';
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+    CancelButton.Default := True;
+    Choice.ActiveControl := CancelButton;
+    Result := (Choice.ShowModal = mrOk) and ModeA.Checked and not ModeB.Checked and not ModeC.Checked;
+  finally
+    Choice.Free;
+  end;
+end;
+
 function InitializeUninstall: Boolean;
 begin
   Result := not ((CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) and RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AWQM'));
-  if not Result and not UninstallSilent then
-    MsgBox('서비스를 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
+  if not Result then begin
+    if not UninstallSilent then
+      MsgBox('서비스를 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
+    Exit;
+  end;
+  { Unattended uninstall retains the existing program-only behavior. }
+  if not UninstallSilent then
+    Result := ConfirmProgramOnlyUninstall;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

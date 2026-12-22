@@ -173,3 +173,30 @@ class RegisteredUninstallerTests(unittest.TestCase):
                     verified_uninstaller(app.parent, entry, app, local)
             with self.assertRaises(RuntimeError):
                 verified_uninstaller(target, target / "unins001.exe", app, local)
+
+    def test_standard_user_close_rebinds_stale_handle_without_foreign_post(self):
+        from tools.installed_app_validation import close_validated_desktop
+        class InvalidWindow(OSError):
+            winerror=1400
+        handles=iter((101,102,103))
+        owners={101:44,102:99,103:44}
+        events=[]
+        def post(handle):
+            events.append(handle)
+            return handle==103
+        def wait(ms):
+            return 0 if ms else 0x102
+        close_validated_desktop(lambda:next(handles),owners.get,post,wait,owner=44,
+                               callback_can_exit=False,window_error=InvalidWindow)
+        self.assertEqual(events,[101,103])
+
+    def test_standard_user_close_process_exit_only_allowed_if_callback_validates_it(self):
+        from tools.installed_app_validation import close_validated_desktop
+        def unexpected(*args):self.fail("already retired process received native window probe")
+        for handling in (True,False):
+            def close():
+                close_validated_desktop(unexpected,unexpected,unexpected,lambda _:0,owner=44,
+                                        callback_can_exit=handling,window_error=unexpected)
+            if handling:close()
+            else:
+                with self.assertRaisesRegex(RuntimeError,"before the explicit close check"):close()

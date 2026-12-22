@@ -109,6 +109,33 @@ def pause_fixture_gui(kernel, stack, thread_id, pid, process):
         raise RuntimeError("Fixture GUI thread was already suspended")
 
 
+
+def close_validated_desktop(window,owner_of,post_exit,wait_process,*,owner,callback_can_exit,
+                            window_error,clock=time.monotonic):
+    """Close only a window freshly bound to the retained validated process."""
+    deadline=clock()+20
+    if wait_process(0)==0:
+        if callback_can_exit:return
+        raise RuntimeError("Installed application exited before the explicit close check")
+    while True:
+        hwnd=window()
+        if hwnd and owner_of(hwnd)==owner:
+            posted=post_exit(hwnd)
+            if posted:
+                if wait_process(max(0,int((deadline-clock())*1000)))!=0:
+                    raise RuntimeError("Installed application did not exit when its window closed")
+                return
+            error=window_error()
+            if getattr(error,"winerror",None)!=1400:raise error
+        if wait_process(0)==0:
+            if callback_can_exit:return
+            raise RuntimeError("Installed application exited before the explicit close check")
+        if clock()>=deadline:
+            raise RuntimeError("Could not verify an owned Desktop window for explicit close")
+        # A handle can disappear between discovery and PostMessage. Requery
+        # and reauthenticate the owner without mailing a message to another PID.
+        time.sleep(min(0.05,max(0,deadline-clock())))
+
 def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
              legacy_baseline=False, progress=lambda phase: None, check_dashboard=check_live_dashboard,
              while_running=None, replacing=None, unresponsive=False):
@@ -259,12 +286,22 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     # Keep the original process handle open throughout the upgrade.
                     return while_running((pid.value, process))
             finally:
-                # A successful live upgrade has already closed the old process.
-                if not while_running or kernel.WaitForSingleObject(process, 0) == 0x102:
-                    if not user32.PostMessageW(hwnd, 0x0111, 105, 0):  # WM_COMMAND: explicit AWQM exit
-                        raise ctypes.WinError(ctypes.get_last_error())
-                    if kernel.WaitForSingleObject(process, 20000) != 0:
-                        raise RuntimeError("Installed application did not exit when its window closed")
+                # Preserve the callback's original failure (for example its
+                # failed reset assertion) if secondary cleanup also races.
+                primary=sys.exc_info()[1]
+                def owner_of(handle):
+                    found=wintypes.DWORD()
+                    if user32.GetWindowThreadProcessId(handle,ctypes.byref(found)):
+                        return found.value
+                try:
+                    close_validated_desktop(window,owner_of,
+                        lambda handle:user32.PostMessageW(handle,0x0111,105,0),
+                        lambda ms:kernel.WaitForSingleObject(process,ms),
+                        owner=pid.value,callback_can_exit=while_running is not None,
+                        window_error=lambda:ctypes.WinError(ctypes.get_last_error()))
+                except Exception as cleanup:
+                    if primary is None:raise
+                    primary.add_note(f"Secondary Desktop cleanup also failed: {type(cleanup).__name__}")
         finally:
             kernel.CloseHandle(process)
     if repeat and installed_snapshot() != before:
@@ -589,6 +626,7 @@ def verify_packaged_reset_restart(app, local, username, progress):
             with opener.open(req, timeout=10) as reply:
                 return reply.status, json.load(reply)
 
+        progress("packaged FULL requesting exact preview")
         code, preview = request({"action": "preview", "mode": "full", "backup": False})
         if code != 200 or preview.get("can_queue") is not True or not Path(preview["local_folder"]).samefile(root):
             raise RuntimeError("Packaged FULL not admitted for the synthetic standard-user data")
@@ -596,6 +634,7 @@ def verify_packaged_reset_restart(app, local, username, progress):
                                 "receipt": preview["receipt"], "confirmation": "전체 초기화"})
         if code != 202 or queued.get("status") != "queued_for_explicit_exit":
             raise RuntimeError("Packaged FULL did not queue for explicit exit")
+        progress("packaged FULL approved and queued; requesting exact old process exit")
         def get_window():
             handle = user32.FindWindowW("AWQM.Desktop", "Aruba Wireless Quality Monitor")
             pid = wintypes.DWORD()
@@ -612,10 +651,12 @@ def verify_packaged_reset_restart(app, local, username, progress):
             code = wintypes.DWORD()
             if not kernel.GetExitCodeProcess(wintypes.HANDLE(process), ctypes.byref(code)) or code.value:
                 raise RuntimeError("The pre-reset Desktop did not exit cleanly")
+            progress("packaged FULL old process exit verified; waiting for relaunch")
             def fresh_window():
                 pair = get_window()
                 return pair if pair[1] not in (0, old_pid) else None
             new_hwnd, new_pid = wait_for("A new Desktop did not relaunch by itself", fresh_window)
+            progress("packaged FULL new dashboard window observed")
             new_handle = kernel.OpenProcess(0x00101000, False, new_pid)
             if not new_handle:
                 raise ctypes.WinError()

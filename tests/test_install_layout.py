@@ -48,3 +48,32 @@ class InstallLayoutTests(unittest.TestCase):
                   patch.object(manager, "prompt", side_effect=AssertionError("unexpected password prompt"))):
                 with self.assertRaisesRegex(ValueError, "unprotected fixture library"):
                     manager.install(SimpleNamespace(account="fixture"))
+
+
+class UninstallEntrySourceTests(unittest.TestCase):
+    """Source contract only; interactive Inno execution is a separate check."""
+
+    @classmethod
+    def setUpClass(cls):
+        src=Path(__file__).resolve().parents[1]/"tools/windows-installer.iss"
+        code=src.read_text(encoding="utf-8-sig")
+        cls.dialog,remaining=code.split("function ConfirmProgramOnlyUninstall: Boolean;",1)[1].split(
+            "function InitializeUninstall: Boolean;",1)
+        cls.entry=remaining.split("procedure CurUninstallStepChanged",1)[0]
+
+    def test_interactive_cancel_and_unsupported_modes_fail_closed(self):
+        for expected in (
+            "Result := False", "ModeA.Checked := True", "ModeB.Enabled := False",
+            "ModeC.Enabled := False", "CancelButton.ModalResult := mrCancel",
+            "CancelButton.Cancel := True", "CancelButton.Default := True",
+            "Choice.ActiveControl := CancelButton",
+            "(Choice.ShowModal = mrOk) and ModeA.Checked and not ModeB.Checked and not ModeC.Checked",
+        ):
+            self.assertIn(expected,self.dialog)
+        self.assertNotRegex(self.dialog,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+
+    def test_silent_path_retains_service_guard_without_dialog_or_data_reset(self):
+        self.assertIn("RegKeyExists(HKLM, 'SYSTEM\\CurrentControlSet\\Services\\AWQM')",self.entry)
+        self.assertLess(self.entry.index("Exit;"),self.entry.index("Result := ConfirmProgramOnlyUninstall;"))
+        self.assertIn("if not UninstallSilent then\n    Result := ConfirmProgramOnlyUninstall;",self.entry)
+        self.assertNotRegex(self.entry,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
