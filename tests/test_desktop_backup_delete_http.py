@@ -239,6 +239,17 @@ class DesktopBackupDeleteHttp(unittest.TestCase):
         self.assertEqual((moved["original"]/"unapproved.txt").read_bytes(),b"do not move")
         self.assertTrue((moved["held"]/"core.db").is_file())
 
+    def test_quarantine_native_packet_is_relative_and_never_replaces(self):
+        import struct
+        from awqm.desktop_backup_delete import _quarantine_rename_packet,_PREFIX
+        leaf=_PREFIX+"c"*48
+        request=_quarantine_rename_packet(123,leaf)
+        self.assertEqual(struct.unpack("<I4xQI",request[:20]),(0,123,len(leaf.encode("utf-16-le"))))
+        self.assertEqual(request[20:-4],leaf.encode("utf-16-le"))
+        self.assertEqual(request[-4:],b"\0"*4)
+        for invalid in (leaf+"/child",leaf+":stream",_PREFIX+"x"*48,_PREFIX+"c"*47):
+            with self.assertRaises(ValueError):_quarantine_rename_packet(123,invalid)
+
     @unittest.skipUnless(sys.platform=="win32","requires held NTFS rename/disposition")
     def test_native_relative_rename_never_replaces_destination_and_pins_same_child(self):
         from awqm.desktop_backup_delete import _move_held_quarantine,_pin_root,_PREFIX

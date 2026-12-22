@@ -267,7 +267,8 @@ class DesktopBackupLocation:
                                 reviewed=capture_closed_collection(location,quiescent=pinned)
                             copy=stage_closed_collection if collect else stage_closed_backup
                             stage=copy(reviewed,state_root=state,
-                                authorized=pinned,quiescent=quiescent,usage=self._usage,protected_roots=protected)
+                                authorized=pinned,quiescent=quiescent,usage=self._usage,protected_roots=protected,
+                                desktop_private=True)
                             if pinned() is not True:
                                 raise LocationRejected()
                             publishing=True

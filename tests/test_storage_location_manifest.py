@@ -12,6 +12,35 @@ from awqm.storage_locations import preview_location
 
 Usage=namedtuple("Usage","total used free")
 
+class PrivateDesktopStageContract(__import__("unittest").TestCase):
+    def test_windows_stage_uses_explicit_inheritable_private_dacl(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        import sys
+        from awqm import storage_locations as locations
+        path=Path("/synthetic/staged")
+        sid="S-1-5-21-1234"
+        attributes=SimpleNamespace()
+        descriptor=object()
+        sec=SimpleNamespace(SECURITY_DESCRIPTOR=descriptor,SDDL_REVISION_1=1,
+            ConvertStringSecurityDescriptorToSecurityDescriptor=Mock(return_value=descriptor))
+        files=SimpleNamespace(CreateDirectory=Mock())
+        winapi=SimpleNamespace(GetVolumeInformation=Mock(return_value=(None,77,None,None,"NTFS")))
+        with patch.object(locations,"sys",SimpleNamespace(platform="win32")), \
+             patch.dict(sys.modules,{"pywintypes":SimpleNamespace(SECURITY_ATTRIBUTES=lambda:attributes),
+                        "win32file":files,"win32security":sec,"win32api":winapi}), \
+             patch("awqm.windows_security.current_sid",return_value=sid), \
+             patch("awqm.windows_manual_history_lease._pin",return_value=nullcontext()) as pin:
+            locations._mkdir_storage_stage(path,desktop_private=True)
+        sddl=f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        sec.ConvertStringSecurityDescriptorToSecurityDescriptor.assert_called_once_with(sddl,1)
+        self.assertIs(attributes.SECURITY_DESCRIPTOR,descriptor)
+        files.CreateDirectory.assert_called_once_with(str(path),attributes)
+        pin.assert_called_once_with(path,directory=True,volume=77,owner=sid)
+
+
 class ClosedLocationManifest(unittest.TestCase):
     def setUp(self):
         self.root=Path(self.enterContext(TemporaryDirectory())).resolve()

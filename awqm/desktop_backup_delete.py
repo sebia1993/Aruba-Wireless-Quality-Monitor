@@ -265,27 +265,38 @@ def _native_object(path, *, directory):
         handle.Close()
 
 
-def _rename_to_held_parent(handle,parent,leaf):
-    """Win32 FileRenameInfo: rename this exact handle, never replace a child."""
-    import ctypes
-    from ctypes import wintypes
-    if parent is None or not leaf.startswith(_PREFIX) or "/" in leaf or chr(92) in leaf:
+def _quarantine_rename_packet(parent,leaf):
+    """Only a fixed privately minted child name; no replace, no path fallback."""
+    import re,struct
+    if (type(parent) is not int or not 0<parent<2**64-1 or type(leaf) is not str
+            or not re.fullmatch(re.escape(_PREFIX)+r"[0-9a-f]{48}",leaf)):
         raise ValueError("invalid quarantine destination")
-    class _Rename(ctypes.Structure):
-        _fields_=[("flags",wintypes.DWORD),("root",wintypes.HANDLE),
-                  ("length",wintypes.DWORD),("name",wintypes.WCHAR*1)]
     raw=leaf.encode("utf-16-le")
-    buffer=ctypes.create_string_buffer(ctypes.sizeof(_Rename)+len(raw)+2)
-    header=_Rename.from_buffer(buffer)
-    header.flags=0
-    header.root=int(parent)
-    header.length=len(raw)
-    ctypes.memmove(ctypes.addressof(buffer)+_Rename.name.offset,raw,len(raw))
-    rename=ctypes.WinDLL("kernel32",use_last_error=True).SetFileInformationByHandle
-    rename.argtypes=(wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD)
-    rename.restype=wintypes.BOOL
-    if not rename(int(handle),3,ctypes.byref(buffer),ctypes.sizeof(buffer)):
-        raise ctypes.WinError(ctypes.get_last_error())
+    # Win64 FILE_RENAME_INFORMATION: flags zero, aligned HANDLE, counted
+    # UTF-16 leaf; trailing bytes account for native sizeof() padding.
+    return struct.pack("<I4xQI",0,parent,len(raw))+raw+b"\0"*4
+
+
+def _rename_to_held_parent(handle,parent,leaf):
+    """Native handle-relative no-replace rename, same pinned backup parent."""
+    import ctypes
+    if parent is None or ctypes.sizeof(ctypes.c_void_p)!=8:
+        raise ValueError("held Win64 backup parent required")
+    request=_quarantine_rename_packet(int(parent),leaf)
+    class IoStatusBlock(ctypes.Structure):
+        _fields_=[("status_or_pointer",ctypes.c_void_p),("information",ctypes.c_size_t)]
+    rename=ctypes.WinDLL("ntdll").NtSetInformationFile
+    rename.argtypes=(ctypes.c_void_p,ctypes.POINTER(IoStatusBlock),
+                     ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int)
+    rename.restype=ctypes.c_int32
+    payload=ctypes.create_string_buffer(request,len(request))
+    result=IoStatusBlock()
+    status=rename(int(handle),ctypes.byref(result),ctypes.byref(payload),len(request),10)&0xffffffff
+    if status==0xC0000035:
+        raise FileExistsError("backup quarantine destination already exists")
+    if status!=0:
+        # No retry, alternate pathname or replacement, even if pending.
+        raise OSError(f"held backup quarantine rename not confirmed (NTSTATUS {status:#010x})")
 
 
 @contextmanager

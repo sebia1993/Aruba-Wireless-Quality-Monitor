@@ -20,7 +20,7 @@ from .maintenance import _validate_restored_incident_links
 from .storage import DAY,MONTH
 from .storage_locations import (LocationPreview,LocationSelection,LocationSelectionStore,
     _SELECTION_LOCK,_backup_inventory,_backup_space,_collection_file_proof,_data_stat,
-    _directory,capture_closed_collection,prove_location_writable,read_restore_pointer_receipt,
+    _directory,_mkdir_storage_stage,capture_closed_collection,prove_location_writable,read_restore_pointer_receipt,
     _overlaps,_synced,_system_protected_roots,
     StorageRestoreRecoveryRequired,desktop_backup_binding,_verify_collection_operator_tables)
 
@@ -408,7 +408,7 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             source=loc.other/approved.snapshot.name
             stage=loc.target/(".awqm-observation-restore-"+uuid4().hex+".partial")
             require()
-            stage.mkdir(mode=0o700)
+            _mkdir_storage_stage(stage,desktop_private=store.owner=="desktop")
             stage_id=_directory(stage)[1]
 
             def anchor(path):

@@ -360,8 +360,43 @@ class VerifiedCollectionStage:
     copied: tuple
 
 
+def _mkdir_storage_stage(path, *, desktop_private=False):
+    """Create an exclusive stage with verified, inheritable Desktop ACL.
+
+    Windows Python mkdir's default/mode ACL is not a proof of private
+    ownership. The caller already holds its approved native parent and
+    consent. A new explicit owner-only tree avoids inheriting any unexpected
+    grants; no existing folder's ACL is modified. Service remains separate.
+    """
+    if type(desktop_private) is not bool:
+        raise ValueError("invalid storage stage owner")
+    if sys.platform!="win32" or not desktop_private:
+        path.mkdir(mode=0o700)
+        return
+    import re
+    import pywintypes,win32file,win32security,win32api
+    from .windows_security import current_sid
+    from .windows_manual_history_lease import _pin
+    sid=current_sid()
+    if type(sid) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",sid):
+        raise PermissionError("unverified Desktop stage owner")
+    volume=win32api.GetVolumeInformation(path.anchor)
+    if len(volume)!=5 or volume[4]!="NTFS":
+        raise PermissionError("private NTFS stage required")
+    attrs=pywintypes.SECURITY_ATTRIBUTES()
+    attrs.bInheritHandle=False
+    attrs.SECURITY_DESCRIPTOR=win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+        win32security.SDDL_REVISION_1)
+    win32file.CreateDirectory(str(path),attrs)
+    with _pin(path,directory=True,volume=volume[1]&0xffffffff,owner=sid):
+        if current_sid()!=sid:
+            raise PermissionError("Desktop stage owner changed")
+
+
 def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
-                            usage=shutil.disk_usage, protected_roots=(), service_source_inventory=None):
+                            usage=shutil.disk_usage, protected_roots=(), service_source_inventory=None,
+                            desktop_private=False):
     """Copy approved closed evidence into an exclusive *unselected* stage.
 
     Never publish the path or remove original files. A power loss, revocation,
@@ -386,7 +421,7 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
         raise ValueError("source changed after approved inventory")
     if not allowed():raise PermissionError("storage approval changed")
     stage=location.target/(".awqm-relocation-"+uuid4().hex+".partial")
-    stage.mkdir(mode=0o700)
+    _mkdir_storage_stage(stage,desktop_private=desktop_private)
     stage_id=_directory(stage)[1]
     def check():
         if not allowed():raise PermissionError("storage approval or quiescence changed")
@@ -849,7 +884,8 @@ def capture_closed_backup(location,*,quiescent,service_source_inventory=None):
 
 
 def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
-                        usage=shutil.disk_usage,protected_roots=(),service_source_inventory=None):
+                        usage=shutil.disk_usage,protected_roots=(),service_source_inventory=None,
+                        desktop_private=False):
     """Exclusively copy verified snapshots. Partial stages never become selected."""
     import os
     from uuid import uuid4
@@ -866,7 +902,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
     _check_backup_paths(loc,allowed,state_root=state_root)
     _backup_space(loc,usage,manifest.total_bytes)
     stage=loc.target/(".awqm-backup-relocation-"+uuid4().hex+".partial")
-    stage.mkdir(mode=0o700)
+    _mkdir_storage_stage(stage,desktop_private=desktop_private)
     stage_id=_directory(stage)[1]
     remaining=manifest.total_bytes
     def check():
@@ -876,7 +912,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
         original=loc.source/snapshot.name
         copied=stage/snapshot.name
         if _directory(original)[1]!=snapshot.identity:raise ValueError("backup snapshot changed")
-        copied.mkdir(mode=0o700)
+        _mkdir_storage_stage(copied,desktop_private=desktop_private)
         copied_id=_directory(copied)[1]
         for expected in snapshot.files:
             check();_backup_space(loc,usage,remaining)
