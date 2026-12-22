@@ -820,7 +820,7 @@ class DesktopOperations:
         if not owner or not callable(authorize):
             raise ExportDenied("local session changed")
         authorize()
-        if path.query or self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+        if path.query:
             return 409,{"error":"reset_local_scope_unavailable"}
         fields=request.get("fields")
         if type(fields) is dict and fields.keys()=={"payload"}:
@@ -833,16 +833,22 @@ class DesktopOperations:
                 return 400,{"error":"invalid_reset_review"}
         if type(fields) is not dict:
             return 400,{"error":"invalid_reset_review"}
-        if fields.keys()=={"action","receipt"} and fields["action"]=="cancel":
+        action=fields.get("action")
+        if action in ("cancel","cancel_pending"):
+            if fields.keys()!={"action","receipt"} or type(fields["receipt"]) is not str:
+                return 400,{"error":"invalid_reset_review"}
             authorize()
-            if not self._reset_confirmations.cancel(owner,fields["receipt"]):
+            # Revocation does not touch data; service ownership can only gate a new reset.
+            if action=="cancel":
+                cancelled=self._reset_confirmations.cancel(owner,fields["receipt"])
+            else:
+                cancelled=self.reset_handoff is not None and self.reset_handoff.cancel(
+                    session=owner,receipt=fields["receipt"])
+            if not cancelled:
                 return 409,{"error":"reset_preview_changed"}
             return 200,{"cancelled":True}
-        if fields.keys()=={"action","receipt"} and fields["action"]=="cancel_pending":
-            authorize()
-            if self.reset_handoff is None or not self.reset_handoff.cancel(session=owner,receipt=fields["receipt"]):
-                return 409,{"error":"reset_preview_changed"}
-            return 200,{"cancelled":True}
+        if self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+            return 409,{"error":"reset_local_scope_unavailable"}
         if fields.get("action") == "execute":
             if (fields.keys() != {"action","receipt","mode","backup","confirmation"}
                     or type(fields["receipt"]) is not str or type(fields["mode"]) is not str

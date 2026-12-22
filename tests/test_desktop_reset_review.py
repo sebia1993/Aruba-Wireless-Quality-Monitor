@@ -162,6 +162,40 @@ class DesktopReview(unittest.TestCase):
                                  None if case=="abandoned" else "not_started")
                 run.assert_not_called()
 
+    def test_cancel_and_cancel_pending_remain_available_during_service_transition(self):
+        from awqm.desktop_reset_handoff import DesktopResetHandoff
+        self.configure_execution_fixture()
+        backend=self.enterContext(patch("awqm.windows_history_reset.run_windows_desktop_history_reset"))
+        request={"action":"preview","mode":"history","backup":False}
+        for service,handoff in (("running",False),("unknown",False),("stopped",True)):
+            with self.subTest(service=service,handoff=handoff):
+                self.ops.reset_handoff=DesktopResetHandoff()
+                self.ops.devices.service_status=lambda:"stopped"
+                self.ops.devices.handoff_pending=False
+                _,queued=self.call(request)
+                self.assertEqual(self.call(self.execute(queued))[0],202)
+                _,preview=self.call(request)
+                self.ops.devices.service_status=lambda:service
+                self.ops.devices.handoff_pending=handoff
+                for action,receipt in (("cancel",preview["receipt"]),("cancel_pending",queued["receipt"])):
+                    revoke={"action":action,"receipt":receipt}
+                    with self.assertRaises(ExportDenied):
+                        self.call(revoke,allowed=False)
+                    self.assertEqual(self.call(revoke,owner="other"),
+                                     (409,{"error":"reset_preview_changed"}))
+                    self.assertEqual(self.call({**revoke,"receipt":42}),
+                                     (400,{"error":"invalid_reset_review"}))
+                    self.assertEqual(self.call(revoke),(200,{"cancelled":True}))
+                self.assertEqual(self.call(request),(409,{"error":"reset_local_scope_unavailable"}))
+                self.assertEqual(self.call(self.execute(queued)),(409,{"error":"reset_local_scope_unavailable"}))
+                self.ops.devices.service_status=lambda:"stopped"
+                self.ops.devices.handoff_pending=False
+                self.assertEqual(self.call(self.execute(preview)),(409,{"error":"reset_preview_changed"}))
+                self.ops.reset_handoff.explicit_exit()
+                self.assertIsNone(self.ops.reset_handoff.finish(drained=True))
+                backend.assert_not_called()
+                self.assertEqual((self.root/"data"/"association.db").read_bytes(),b"history")
+
     def test_post_gate_rejects_new_work_and_never_claims_a_busy_drain(self):
         from awqm.desktop_web import DesktopPostGate
         gate=DesktopPostGate()
