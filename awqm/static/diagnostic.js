@@ -11562,7 +11562,16 @@ function renderBoard(c,patching=false,stateRoot=c) {
       overviewSparklines.set(key,pane);
       return patching?dom.retainedSlot(pane):pane;
     },
-    expandedLoad:expandedLoadGroups,collapsedWlcGroups,mmRoleHistory,paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
+    expandedLoad:expandedLoadGroups,collapsedWlcGroups,mmRoleHistory,paused:()=>refreshPaused,togglePause:()=>{
+      refreshPaused=!refreshPaused;
+      if(refreshPaused&&boardOverviewRequest){
+        // Do not let a response already in flight replace the frozen frame.
+        revision++;boardOverviewRequest=null;busy=false;
+        $("content").setAttribute("aria-busy","false");
+      }
+      render();
+      if(!refreshPaused)refresh(true);
+    },
     controller:(id,row,data)=>openWlcDetail(row,data),
     controllerFilter:boardFilters.controller||"",
     openComparison:openV15Comparison,
@@ -11730,7 +11739,7 @@ function renderContent(){
   if(view==="overview"){const k=el("div",null,"kpis");k.append(metric("관측 WLC",snapshot.coherent_controllers==null?null:snapshot.coherent_controllers+" / "+snapshot.expected_controllers),metric("저장된 Radio",snapshot.inventory_radios),metric("현재 매핑 Radio",snapshot.mapped_radios),metric("활성 단말 관측",snapshot.active_clients));c.append(k,el("p","최근 게시: "+kst(snapshot.published_at)+" · "+(snapshot.available?"관측 자료 제공":"현재 관측 확인 불가")),clusterPanel(snapshot.cluster));}
 }
 async function refresh(force=false){
-  if(expired||busy&&!force||awaitBookmarkScope())return;
+  if(expired||busy&&!force||awaitBookmarkScope()||(view==="noc"&&nocDetailed&&refreshPaused))return;
   if(view==="observations"){
     if(desktopHost && force)window.awqmRefreshDevices?.();
     if($("obs-hub")?.isConnected && obsHubState.reload)return obsHubState.reload(true,!force);

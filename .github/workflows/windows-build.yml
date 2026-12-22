@@ -635,6 +635,10 @@ jobs:
         run: python -m tools.ui3_quality_x02_matrix --evidence browser-unified/x02-layout
       - name: Verify combined settings note pin and private bookmark scope roundtrip
         run: python -m tools.ui3_quality_account_roundtrip
+      - name: Verify joined AP summary actions and private operator boundaries
+        run: python -m tools.ui3_ap_summary_journey
+      - name: Verify NOC pause rejects in-flight updates and resumes latest
+        run: python -m tools.ui3_noc_pause_resume
       - name: Verify NOC unified 128-AP fixture, paging and scoped evidence
         run: python -m tools.ui3_noc_pager
       - name: Verify opt-in kiosk rotation and navigation on Desktop and HTTPS Service
