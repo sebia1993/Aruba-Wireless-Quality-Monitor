@@ -379,13 +379,18 @@ def _reset_evidence_limit(leaf):
         raise ValueError("invalid native reset evidence name")
     if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|terminal)-[0-9a-f]{32}",leaf):
         return 4096
+    if re.fullmatch(r"\.awqm-reset-closeout-[0-9a-f]{32}",leaf):
+        from .windows_reset_terminal import _CLOSEOUT_MAX
+        return _CLOSEOUT_MAX
     if re.fullmatch(r"\.awqm-reset-history-purge-[0-9a-f]{32}",leaf):
         return 4*1024*1024
     raise ValueError("invalid native reset evidence name")
 
 
 @contextmanager
-def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid, *, inserting_child=False):
+def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid, *,
+                                 inserting_child=False, include_identity=False,
+                                 delete_access=False):
     """Keep one caller-selected private journal file immutable during inspection."""
     import win32file
 
@@ -399,14 +404,16 @@ def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid, 
         if root_object.identity != expected_root:
             raise ValueError("native reset evidence root changed")
         with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],
-                               acl_owner=owner_sid) as marker:
+                               acl_owner=owner_sid,**({"move":"source"} if delete_access else {})) as marker:
             check_reset_stage_handle_acl(marker.handle,owner_sid,require_protected=True)
             if not 0 < marker.size <= limit or marker.identity == root_object.identity:
                 raise ValueError("invalid reset evidence size or identity")
             result, data = win32file.ReadFile(marker.handle,marker.size)
             if result != 0 or type(data) is not bytes or len(data) != marker.size:
                 raise ValueError("incomplete reset evidence read")
-            yield data
+            if (include_identity or delete_access) and _reset_handle_metadata(marker.handle,directory=False,volume=expected_root[0])!=marker:
+                raise ValueError("reset evidence changed during read")
+            yield (marker,data) if delete_access else ((marker.identity,data) if include_identity else data)
 
 
 def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
@@ -1035,15 +1042,16 @@ def require_windows_reset_terminal_absent(approved_root,intent_id,expected_root,
     import pywintypes
     from winerror import ERROR_FILE_NOT_FOUND
     from .data_reset_fence import RecoveryRequired
-    leaf=_terminal_leaf(intent_id)
+    leaves=(_terminal_leaf(intent_id),".awqm-reset-closeout-"+intent_id)
     if current_sid()!=owner_sid:raise RecoveryRequired()
     with _hold_approved_reset_root(approved_root,inserting_child=True) as (root,held):
         if held.identity!=expected_root:raise RecoveryRequired()
-        try:
-            with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],acl_owner=owner_sid):
-                raise RecoveryRequired()
-        except pywintypes.error as exc:
-            if exc.winerror!=ERROR_FILE_NOT_FOUND:raise
+        for leaf in leaves:
+            try:
+                with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],acl_owner=owner_sid):
+                    raise RecoveryRequired()
+            except pywintypes.error as exc:
+                if exc.winerror!=ERROR_FILE_NOT_FOUND:raise
     return True
 
 
@@ -1273,4 +1281,44 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
                 if set(_reset_stage_names(root/folder,len(expected[folder])+1)) != row[1].keys():
                     raise RecoveryRequired()
             _delete_held_terminal_receipt(deleting)
+        return current
+
+
+def observe_windows_terminal_control_cleanup(plan,intent,owner,controls,*,delete=None,authorized=None):
+    """Recheck all exact control receipts, optionally disposing one held proof."""
+    from contextlib import ExitStack
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    from .data_reset_fence import RecoveryRequired
+    from .windows_reset_terminal import next_terminal_control_cleanup,terminal_control_leaves
+
+    leaves=terminal_control_leaves(plan,intent)
+    if tuple(row[0] for row in controls)!=leaves or (
+            delete is not None and (delete not in leaves[:-1] or not callable(authorized))):
+        raise RecoveryRequired()
+    with ExitStack() as stack:
+        observed={}
+        target=None
+        for leaf in leaves:
+            try:
+                obj,raw=stack.enter_context(_hold_windows_reset_evidence(
+                    plan.root,leaf,intent.root_identity,owner,include_identity=True,
+                    delete_access=leaf==delete))
+            except pywintypes.error as exc:
+                if exc.winerror!=ERROR_FILE_NOT_FOUND:
+                    raise
+                observed[leaf]=None
+            else:
+                if leaf==delete:
+                    target=obj
+                    obj=obj.identity
+                observed[leaf]=(obj,raw)
+        current=next_terminal_control_cleanup(controls,observed)
+        if delete is not None:
+            if current!=delete or target is None or authorized() is not True:
+                raise RecoveryRequired()
+            if _reset_handle_metadata(target.handle,directory=False,volume=intent.root_identity[0])!=target:
+                raise RecoveryRequired()
+            check_reset_stage_handle_acl(target.handle,owner,require_protected=True)
+            _delete_held_terminal_receipt(target)
         return current

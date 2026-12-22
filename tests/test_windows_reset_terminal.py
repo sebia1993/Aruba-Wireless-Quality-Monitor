@@ -240,3 +240,50 @@ class TerminalCleanupAdmission(TerminalEvidence):
             self.assertEqual(next_terminal_directory_cleanup(inventory,live,folders),following)
         with self.assertRaises(RecoveryRequired):
             next_terminal_directory_cleanup(inventory,{},folders)
+
+    def test_closeout_reconstitutes_after_old_receipts_gone_and_rejects_drift(self):
+        from dataclasses import replace
+        from awqm.windows_reset_terminal import (terminal_control_leaves,terminal_closeout_bytes,
+                                                 decode_terminal_closeout)
+        leaves=terminal_control_leaves(self.plan,self.intent)
+        terminal=self.evidence().bytes()
+        raw=(self.proof.bytes(),self.custody.bytes(),self.mixed.bytes(),terminal,self.intent.bytes())
+        controls=tuple((leaf,(7,100+i),data) for i,(leaf,data) in enumerate(zip(leaves,raw)))
+        payload,inventory=terminal_closeout_bytes(self.plan,self.intent,self.owner,"commit",controls)
+        self.assertEqual(decode_terminal_closeout(payload,self.plan,self.intent,self.owner,"commit"),
+                         (controls,inventory))
+        for candidate,plan,owner,disposition in (
+                (payload+b"\n",self.plan,self.owner,"commit"),
+                (payload.replace(b'"controls":[',b'"junk":null,"controls":['),self.plan,self.owner,"commit"),
+                (payload,self.plan,self.owner,"rollback"),
+                (payload,replace(self.plan,signature="c"*64),self.owner,"commit"),
+                (payload,self.plan,self.owner+"3","commit")):
+            with self.assertRaises(RecoveryRequired):
+                decode_terminal_closeout(candidate,plan,self.intent,owner,disposition)
+        for changed in ((controls[1],controls[0],*controls[2:]),
+                        ((leaves[0],(7,101),raw[0]),*controls[1:]),
+                        (*controls[:-1],(leaves[-1],(7,999),b"foreign"))):
+            with self.assertRaises(RecoveryRequired):
+                terminal_closeout_bytes(self.plan,self.intent,self.owner,"commit",changed)
+
+    def test_control_retirement_exact_prefix_marker_never_selected(self):
+        from awqm.uninstall_scope import RESET_MARKER
+        from awqm.windows_reset_terminal import next_terminal_control_cleanup
+        controls=(("proof-a",(7,101),b"a"),("proof-b",(7,102),b"b"),
+                  (RESET_MARKER,(7,103),b"marker"))
+        seen={name:(identity,raw) for name,identity,raw in controls}
+        self.assertEqual(next_terminal_control_cleanup(controls,seen),"proof-a")
+        seen["proof-b"]=None
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_control_cleanup(controls,seen)
+        seen["proof-b"]=((7,999),b"b")
+        seen["proof-a"]=None
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_control_cleanup(controls,seen)
+        seen["proof-b"]=controls[1][1:]
+        self.assertEqual(next_terminal_control_cleanup(controls,seen),"proof-b")
+        seen["proof-b"]=None
+        self.assertIsNone(next_terminal_control_cleanup(controls,seen))
+        seen[RESET_MARKER]=None
+        with self.assertRaises(RecoveryRequired):
+            next_terminal_control_cleanup(controls,seen)

@@ -348,3 +348,33 @@ class NativeMixedMove(unittest.TestCase):
                 plan,intent,disposition="rollback",authorized=consent))
             with win.hold_windows_reset_transfer_manifest(root,ident,root_id,owner) as raw:
                 self.assertEqual(raw,payload)
+            from awqm.windows_reset_terminal import decode_terminal_closeout
+            result=gate.persist_windows_desktop_terminal_closeout(
+                plan,intent,disposition="rollback",authorized=consent)
+            with win._hold_windows_reset_evidence(
+                    root,".awqm-reset-closeout-"+ident,root_id,owner,include_identity=True) as (file_id,closed):
+                self.assertEqual(result,file_id)
+                controls,inventory=decode_terminal_closeout(closed,plan,intent,owner,"rollback")
+                self.assertEqual(controls[0][2],payload)
+                self.assertEqual(controls[-1][2],intent.bytes())
+                self.assertEqual(len(inventory.directories),2)
+            self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+            from awqm.windows_security import require_windows_reset_terminal_absent
+            for expected in (controls[0][0],controls[1][0],None):
+                self.assertEqual(gate.advance_windows_desktop_terminal_control_cleanup(
+                    plan,intent,disposition="rollback",authorized=consent),expected)
+                if expected:
+                    self.assertFalse((root/expected).exists())
+                self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+                self.assertTrue((root/(".awqm-reset-closeout-"+ident)).exists())
+            # Closing evidence alone permanently fences moves, even if its
+            # contents do not parse. The synthetic fixture mutates only its own temp file.
+            with self.assertRaises(RecoveryRequired):
+                require_windows_reset_terminal_absent(root,ident,root_id,owner)
+            (root/(".awqm-reset-closeout-"+ident)).write_bytes(b"partial closeout")
+            with self.assertRaises(RecoveryRequired):
+                require_windows_reset_terminal_absent(root,ident,root_id,owner)
+            with self.assertRaises(RecoveryRequired):
+                gate.advance_windows_desktop_terminal_control_cleanup(
+                    plan,intent,disposition="rollback",authorized=consent)
+            self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())

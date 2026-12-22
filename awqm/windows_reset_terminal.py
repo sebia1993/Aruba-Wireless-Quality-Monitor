@@ -203,3 +203,107 @@ def next_terminal_directory_cleanup(inventory,live,folders):
             if first is None:
                 first=(folder,identity)
     return first
+
+
+_CLOSEOUT_MAX=6*1024*1024
+
+
+def terminal_control_leaves(plan,intent):
+    """Exactly the private control receipts, in deterministic retirement order."""
+    from .uninstall_scope import RESET_MARKER
+    suffix=intent.id
+    return (((".awqm-reset-history-purge-"+suffix,".awqm-reset-history-custody-"+suffix)
+             if plan.purge_files else ())
+            + ((".awqm-reset-transfer-"+suffix,) if plan.mixed_databases else ())
+            + (".awqm-reset-terminal-"+suffix,RESET_MARKER))
+
+
+def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
+    """Bind original proof bytes and exact control identities for later recovery.
+
+    This serialization is not evidence that the directories are absent. The
+    native admission and persistence coordinator must prove that separately.
+    """
+    from base64 import b64encode
+    leaves=terminal_control_leaves(plan,intent)
+    if type(controls) is not tuple or len(controls)!=len(leaves):
+        raise RecoveryRequired()
+    seen={intent.root_identity}
+    rows=[]
+    for expected,row in zip(leaves,controls):
+        if type(row) is not tuple or len(row)!=3 or row[0]!=expected:
+            raise RecoveryRequired()
+        leaf,identity,payload=row
+        if (type(identity) is not tuple or len(identity)!=2
+                or any(type(value) is not int for value in identity)
+                or identity[0]!=intent.root_identity[0] or not 0<identity[1]<2**64
+                or identity in seen or type(payload) is not bytes or not payload
+                or len(payload)>(4*1024*1024 if leaf==".awqm-reset-history-purge-"+intent.id else 4096)):
+            raise RecoveryRequired()
+        seen.add(identity)
+        rows.append([leaf,list(identity),sha256(payload).hexdigest(),b64encode(payload).decode("ascii")])
+    by_name={name:payload for name,_,payload in controls}
+    if controls[-1][2]!=intent.bytes():
+        raise RecoveryRequired()
+    inv=terminal_cleanup_inventory(plan,intent,owner,disposition=disposition,
+        history_raw=by_name.get(".awqm-reset-history-purge-"+intent.id),
+        custody_raw=by_name.get(".awqm-reset-history-custody-"+intent.id),
+        mixed_raw=by_name.get(".awqm-reset-transfer-"+intent.id),
+        terminal_raw=controls[-2][2])
+    if seen & ({identity for _,identity in inv.directories}
+               | {identity for _,identity in inv.live_parents if identity!=intent.root_identity}
+               | {receipt[0] for _,receipt in inv.live if receipt is not None}
+               | {target.receipt[0] for target in inv.targets}):
+        raise RecoveryRequired()
+    result=(json.dumps({"format":"awqm-ntfs-closeout-1","intent":intent.id,
+           "plan":plan.signature,"root":list(intent.root_identity),"owner":owner,
+           "disposition":disposition,"controls":rows},
+           sort_keys=True,separators=(",",":"))+"\n").encode("ascii")
+    if len(result)>_CLOSEOUT_MAX:
+        raise RecoveryRequired()
+    return result,inv
+
+
+def decode_terminal_closeout(payload,plan,intent,owner,disposition):
+    """Rebuild inventory without depending on still-present old proof files."""
+    from base64 import b64decode
+    if type(payload) is not bytes or not 0<len(payload)<=_CLOSEOUT_MAX:
+        raise RecoveryRequired()
+    try:
+        document=json.loads(payload)
+        rows=document["controls"]
+        if type(rows) is not list or len(rows)!=len(terminal_control_leaves(plan,intent)):
+            raise RecoveryRequired()
+        if any(type(row) is not list or len(row)!=4 or type(row[1]) is not list
+               or type(row[3]) is not str for row in rows):
+            raise RecoveryRequired()
+        controls=tuple((leaf,tuple(identity),b64decode(raw,validate=True)) for leaf,identity,_,raw in rows)
+        expected,inventory=terminal_closeout_bytes(plan,intent,owner,disposition,controls)
+    except (KeyError,TypeError,ValueError,RecursionError):
+        raise RecoveryRequired() from None
+    if expected!=payload:
+        raise RecoveryRequired()
+    return controls,inventory
+
+
+def next_terminal_control_cleanup(controls,observed):
+    """Admit one exact private proof; the live reset marker is never a target."""
+    from .uninstall_scope import RESET_MARKER
+    if (type(controls) is not tuple or not controls or controls[-1][0]!=RESET_MARKER
+            or type(observed) is not dict or observed.keys()!={row[0] for row in controls}):
+        raise RecoveryRequired()
+    marker=controls[-1]
+    if observed[RESET_MARKER]!=marker[1:]:
+        raise RecoveryRequired()
+    first=None
+    for leaf,identity,raw in controls[:-1]:
+        row=observed[leaf]
+        if row is None:
+            if first is not None:
+                raise RecoveryRequired()
+        else:
+            if row!=(identity,raw):
+                raise RecoveryRequired()
+            if first is None:
+                first=leaf
+    return first

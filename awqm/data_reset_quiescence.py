@@ -676,3 +676,91 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
     except Exception as exc:
         if type(getattr(exc,"winerror",None)) is not int:raise
         raise RecoveryRequired() from None
+
+
+def persist_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,authorized):
+    """Write, flush and read back a reconstitutable closeout, deleting nothing."""
+    from contextlib import ExitStack
+    from .windows_reset_terminal import (terminal_control_leaves,terminal_closeout_bytes,
+                                         decode_terminal_closeout)
+    from .windows_security import (current_sid,_hold_windows_reset_evidence,
+                                   _write_held_desktop_reset_evidence,observe_windows_terminal_cleanup)
+    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
+        try:
+            owner=current_sid()
+            def identity_payload(leaf):
+                return stack.enter_context(_hold_windows_reset_evidence(
+                    confirmed.root,leaf,intent.root_identity,owner,
+                    inserting_child=True,include_identity=True))
+            controls=tuple((name,*identity_payload(name)) for name in terminal_control_leaves(confirmed,intent))
+            payload,inventory=terminal_closeout_bytes(confirmed,intent,owner,disposition,controls)
+            def admit_write():
+                _check_terminal_retained_paths(confirmed)
+                return (revalidate() is True
+                        and observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,
+                                                             directories=True) is None)
+            if not admit_write():
+                raise RecoveryRequired()
+            leaf=".awqm-reset-closeout-"+intent.id
+            new_id=_write_held_desktop_reset_evidence(confirmed.root,leaf,intent.root_identity,owner,
+                                                     payload,authorized=admit_write)
+            identity,stored=identity_payload(leaf)
+            if (identity!=new_id or stored!=payload
+                    or decode_terminal_closeout(stored,confirmed,intent,owner,disposition)!=(controls,inventory)
+                    or not admit_write()):
+                raise RecoveryRequired()
+            return new_id
+        except (OSError,ValueError) as exc:
+            if isinstance(exc,RecoveryRequired):raise
+            raise RecoveryRequired() from None
+        except Exception as exc:
+            if type(getattr(exc,"winerror",None)) is not int:raise
+            raise RecoveryRequired() from None
+
+
+def advance_windows_desktop_terminal_control_cleanup(confirmed,intent,*,disposition,authorized):
+    """Retire at most one original proof under the durable closeout and live marker."""
+    from .windows_reset_terminal import decode_terminal_closeout
+    from .windows_security import (current_sid,_hold_windows_reset_evidence,
+        observe_windows_terminal_cleanup,observe_windows_terminal_control_cleanup)
+    with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+        try:
+            owner=current_sid()
+            leaf=".awqm-reset-closeout-"+intent.id
+            with _hold_windows_reset_evidence(confirmed.root,leaf,intent.root_identity,owner,
+                                              include_identity=True) as (identity,payload):
+                controls,inventory=decode_terminal_closeout(payload,confirmed,intent,owner,disposition)
+                if identity in {row[1] for row in controls}:
+                    raise RecoveryRequired()
+
+                def still_closed():
+                    _check_terminal_retained_paths(confirmed)
+                    return (revalidate() is True
+                            and observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,
+                                                                 directories=True) is None)
+
+                def observe():
+                    if not still_closed():
+                        raise RecoveryRequired()
+                    target=observe_windows_terminal_control_cleanup(confirmed,intent,owner,controls)
+                    if revalidate() is not True:
+                        raise RecoveryRequired()
+                    return target
+
+                target=observe()
+                if observe()!=target:
+                    raise RecoveryRequired()
+                if target is not None:
+                    sequence=tuple(row[0] for row in controls[:-1])
+                    index=sequence.index(target)+1
+                    following=sequence[index] if index<len(sequence) else None
+                    if observe_windows_terminal_control_cleanup(confirmed,intent,owner,controls,
+                            delete=target,authorized=still_closed)!=target or observe()!=following:
+                        raise RecoveryRequired()
+                return target
+        except (OSError,ValueError) as exc:
+            if isinstance(exc,RecoveryRequired):raise
+            raise RecoveryRequired() from None
+        except Exception as exc:
+            if type(getattr(exc,"winerror",None)) is not int:raise
+            raise RecoveryRequired() from None
