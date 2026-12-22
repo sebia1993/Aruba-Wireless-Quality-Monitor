@@ -288,6 +288,65 @@ class WindowsMarkerCreateNative(unittest.TestCase):
         self.assertEqual(seen.exception.winerror,80) # ERROR_FILE_EXISTS
         self.assertEqual(win.read_held_windows_reset_marker(root,identity,owner),data)
 
+    def test_native_transfer_manifest_holds_only_exact_protected_leaf(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import pywintypes
+        import win32con
+        import win32file
+        import win32security
+        from ntsecuritycon import DELETE
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve() / "AWQM" / "desktop"
+        root.mkdir(parents=True)
+        owner = win.current_sid()
+        with win._hold_approved_reset_root(root) as (_, held):
+            identity = held.identity
+        marker = b"synthetic startup sentinel"
+        win._write_held_desktop_reset_marker(root, identity, owner, marker, authorized=lambda:True)
+
+        intent = "c"*32
+        leaf = root / (".awqm-reset-transfer-" + intent)
+        inherited = root / (".awqm-reset-transfer-" + "d"*32)
+        inherited.write_bytes(b"synthetic but not explicitly protected")
+        with self.assertRaises((ValueError, pywintypes.error)):
+            with win.hold_windows_reset_transfer_manifest(root, "d"*32, identity, owner):
+                self.fail("unprotected evidence accepted")
+
+        security = pywintypes.SECURITY_ATTRIBUTES()
+        security.bInheritHandle = False
+        security.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)", win32security.SDDL_REVISION_1)
+        fixture = b"synthetic native transfer receipt"
+        handle = win32file.CreateFile(str(leaf), win32con.GENERIC_WRITE, 0, security,
+                                     win32con.CREATE_NEW, win32con.FILE_ATTRIBUTE_NORMAL, None)
+        try:
+            self.assertEqual(win32file.WriteFile(handle, fixture), (0, len(fixture)))
+        finally:
+            handle.Close()
+
+        def open_writer():
+            return win32file.CreateFile(str(leaf), win32con.GENERIC_WRITE, win32con.FILE_SHARE_READ,
+                                        None, win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None)
+
+        with win.hold_windows_reset_transfer_manifest(root, intent, identity, owner) as held:
+            self.assertEqual(held, fixture)
+            with self.assertRaises(pywintypes.error) as seen:
+                open_writer().Close()
+            self.assertEqual(seen.exception.winerror, 32)  # ERROR_SHARING_VIOLATION
+            with self.assertRaises(pywintypes.error) as seen:
+                win32file.CreateFile(str(leaf), DELETE, win32con.FILE_SHARE_READ, None,
+                                     win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None).Close()
+            self.assertEqual(seen.exception.winerror, 32)
+            self.assertEqual(win.read_held_windows_reset_marker(root, identity, owner), marker)
+
+        open_writer().Close()
+        with self.assertRaises(ValueError):
+            with win.hold_windows_reset_transfer_manifest(root, intent, (identity[0], identity[1] ^ 1 or 2), owner):
+                self.fail("different root identity accepted")
+        self.assertEqual(leaf.read_bytes(), fixture)
+        self.assertEqual(win.read_held_windows_reset_marker(root, identity, owner), marker)
+
     def test_native_desktop_recovery_roundtrips_under_real_windows_owner_locks(self):
         from dataclasses import replace
         from pathlib import Path
