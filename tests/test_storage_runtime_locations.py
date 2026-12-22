@@ -101,3 +101,52 @@ class RuntimeStorageLocations(unittest.TestCase):
         shutil.copyfile(self.record,other/"config"/self.record.name)
         with self.assertRaises(ValueError):
             locations.LocationSelectionStore(other,owner="desktop").read()
+
+    def test_owner_bound_backup_only_is_admitted_without_collection_switch(self):
+        external=self._write_selected()
+        store=locations.LocationSelectionStore(self.state,owner="desktop")
+        current=locations.LocationSelectionStore(self.state).read()
+        self.record.write_bytes(store.bound_selection(current.collection,current.backup,
+                                current.identities,current.revision).encode())
+        result=locations.resolve_runtime_storage_locations(self.state,owner="desktop")
+        self.assertEqual((result.collection,result.backup),(self.data,external))
+        external.rmdir()
+        missing=locations.resolve_runtime_storage_locations(self.state,owner="desktop")
+        self.assertFalse(missing.backup_available)
+        self.assertEqual(missing.backup,external)
+        self.assertFalse(external.exists())
+
+    def test_desktop_manual_backup_uses_bound_root_and_blocks_stale_root(self):
+        from contextlib import ExitStack
+        from threading import Event
+        from awqm.service_config import Config,Target
+        from awqm.service_runtime import build_diagnostic_runtime
+        external=self._write_selected()
+        self.record.write_bytes(locations.LocationSelectionStore(self.state,owner="desktop").bound_selection(
+            self.data,external,(locations._directory(self.data)[1],locations._directory(external)[1]),1).encode())
+        cfg=Config(self.state,"fixture","desktop",self.state/"not-used",(Target("lab","192.0.2.1","fixture",self.state/"unused"),))
+        with ExitStack() as stack:
+            runtime=build_diagnostic_runtime(cfg,stack,lambda _:self.fail("no SSH"),Event(),
+                                              desktop=True,backup_owner_authorized=lambda:True)
+            maint=runtime.maintenance.maintenance
+            result,_=maint.manual_backup(authorized=lambda:True)
+            self.assertEqual(result.state,"verified")
+            self.assertTrue((external/result.name/"manifest.json").is_file())
+            self.assertEqual(list(self.backup.iterdir()),[])
+            external.rename(external.with_name("unavailable"))
+            stale,_=maint.manual_backup(authorized=lambda:True)
+            self.assertEqual(stale.state,"owner_unavailable")
+            self.assertFalse(external.exists())
+            self.assertTrue((self.data/"core.db").is_file())
+        record=self.record.read_bytes()
+        for replaced in (False,True):
+            if replaced:external.mkdir()
+            with ExitStack() as stack:
+                runtime=build_diagnostic_runtime(cfg,stack,lambda _:self.fail("no SSH"),Event(),
+                                                  desktop=True,backup_owner_authorized=lambda:True)
+                self.assertEqual(runtime.engine.store.root,self.data)
+                stale,_=runtime.maintenance.maintenance.manual_backup(authorized=lambda:True)
+                self.assertEqual(stale.state,"owner_unavailable")
+            self.assertEqual(self.record.read_bytes(),record)
+            self.assertEqual(external.exists(),replaced)
+            if replaced:self.assertEqual(list(external.iterdir()),[])

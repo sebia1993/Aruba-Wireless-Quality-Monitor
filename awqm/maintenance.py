@@ -50,7 +50,10 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
     if dst.exists() or dst==store.root.resolve() or store.root.resolve() in dst.parents:
         raise ValueError("new backup directory outside data root required")
     require_backup_space(store.root, dst, usage=usage)
-    dst.parent.mkdir(parents=True,exist_ok=True)
+    if authorized is None:
+        dst.parent.mkdir(parents=True,exist_ok=True)
+    elif authorized() is not True or not dst.parent.is_dir():
+        raise ValueError("authorized backup destination unavailable")
     stage=dst.parent/(".awqm-stage-"+uuid4().hex)
     stage.mkdir()
     audit_source=None
@@ -481,8 +484,10 @@ class BackgroundMaintenance:
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
                  archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False,
-                 backup_schedule_root=None,backup_owner_authorized=None):
-        self.store=store;self.backup_root=Path(backup_root).resolve()
+                 backup_schedule_root=None,backup_owner_authorized=None,existing_backup_root=False):
+        self.store=store
+        self.existing_backup_root=existing_backup_root
+        self.backup_root=Path(backup_root) if existing_backup_root else Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
         self.path = safe_path(store.root, "maintenance.json") if desktop else store.root / "maintenance.json"
@@ -505,7 +510,7 @@ class Maintenance:
             if not isinstance(self.state, dict):
                 self.hold_reason = "maintenance_state_invalid"
                 self.state = {"status": self.hold_reason}
-        if not self.hold_reason:
+        if not self.hold_reason and not existing_backup_root:
             self.backup_root.mkdir(parents=True,exist_ok=True)
         self.core_only=bool(core_only)
         self.raw_history_choice=raw_history_choice
@@ -675,7 +680,11 @@ class Maintenance:
         persist = not self.hold_reason
         try:
             data_total,data_free,level = _measure_volume(self.usage,self.store.root)
-            backup_total,backup_free,backup_level = _measure_volume(self.usage,self.backup_root)
+            if self.existing_backup_root and (not callable(self.backup_owner_authorized)
+                    or self.backup_owner_authorized() is not True):
+                backup_total,backup_free,backup_level=None,None,"unknown"
+            else:
+                backup_total,backup_free,backup_level = _measure_volume(self.usage,self.backup_root)
             self.state.update(disk_level=level,backup_disk_level=backup_level,
                               data_free_bytes=data_free,backup_free_bytes=backup_free,
                               data_total_bytes=data_total,backup_total_bytes=backup_total,

@@ -1,6 +1,10 @@
 """T-01 / T-05. Exercise both Desktop entry points without a device connection."""
+from collections import deque
+from contextlib import ExitStack
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from unittest.mock import patch
 
 from tools.ui3_routes import open_settings_category
@@ -193,6 +197,91 @@ def _verify_start_failure(browser, server):
             page.close()
 
 
+def _expect_header_start(page, button, devices):
+    """Keep the existing 5s gate; emit bounded stage evidence only on failure."""
+    t0 = monotonic()
+    events = deque(maxlen=32)
+    actions = {"header_start", "read", "search"}
+
+    def event(stage, status=None):
+        events.append((round((monotonic() - t0) * 1000), stage, status))
+
+    def action(request):
+        if request.method == "POST" and request.url.endswith("/api/desktop/devices"):
+            try:
+                name = request.post_data_json.get("action")
+                return name if name in actions else None
+            except (AttributeError, ValueError):
+                return None
+        return None
+
+    def request_seen(request):
+        if name := action(request):
+            event("request:" + name)
+
+    def reply_seen(response):
+        if name := action(response.request):
+            event("headers:" + name, response.status)
+
+    def request_done(request):
+        if name := action(request):
+            event("body:" + name)
+
+    def request_failed(request):
+        if name := action(request):
+            event("failed:" + name)
+
+    def timed(stack, owner, method):
+        original = getattr(owner, method)
+        def wrapped(*args, **kwargs):
+            if method == "dispatch":
+                name = args[0].get("action")
+                if name not in actions:
+                    return original(*args, **kwargs)
+            else:
+                name = method
+            event("server-enter:" + name)
+            try:
+                return original(*args, **kwargs)
+            finally:
+                event("server-exit:" + name)
+        stack.enter_context(patch.object(owner, method, new=wrapped))
+
+    listeners = {"request": request_seen, "response": reply_seen,
+                 "requestfinished": request_done, "requestfailed": request_failed}
+    for name, callback in listeners.items():
+        page.on(name, callback)
+    try:
+        with ExitStack() as stack:
+            for method in ("dispatch", "_begin_sequence", "_record_desktop_audit"):
+                timed(stack, devices, method)
+            timed(stack, devices.monitor, "start")
+            event("activate")
+            button.evaluate("b=>{b.click();b.click();}")
+            expect(button).to_contain_text("점검 중지", timeout=5000)
+    except AssertionError:
+        # Only enum/boolean/count/timings; never include request/response bodies
+        # or arbitrary text from controls, error messages or profiles.
+        try:
+            label = button.text_content(timeout=400) or ""
+            ui_state = next((name for prefix, name in (
+                ("점검 준비 중", "starting"), ("상태 확인 중", "loading"),
+                ("▶ 점검 시작", "start"), ("■ 점검 중지", "stop"))
+                if label.startswith(prefix)), "other")
+            ui_disabled = button.is_disabled(timeout=400)
+        except Exception:
+            ui_state, ui_disabled = "unavailable", None
+        print("header-start-stage-evidence " + json.dumps({
+            "ui": ui_state, "disabled": ui_disabled,
+            "synthetic_monitor_start_calls": len(devices.monitor.requests),
+            "batch_present": devices.batch is not None, "events": list(events),
+        }), flush=True)
+        raise
+    finally:
+        for name, callback in listeners.items():
+            page.remove_listener(name, callback)
+
+
 def verify(browser, server):
     _verify_startup_handoff(browser, server)
     _verify_start_failure(browser, server)
@@ -216,8 +305,7 @@ def verify(browser, server):
             expect(button).to_be_disabled()
             expect(button).to_have_text("상태 확인 중")
             page.evaluate("awqmRefreshDevices()")
-            button.evaluate("b=>{b.click();b.click();}")
-            expect(button).to_contain_text("점검 중지")
+            _expect_header_start(page, button, devices)
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             assert devices.monitor.requests == [(f"WLC-{n}", False) for n in range(1, 8)]
             page.goto(base + "devices#settings=" + token)

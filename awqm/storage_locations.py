@@ -427,6 +427,7 @@ class LocationSelection:
     identities: tuple
     revision: int=0
     binding: tuple=()
+    backup_available: bool=True
 
     def encode(self):
         import json
@@ -468,7 +469,7 @@ class LocationSelectionStore:
             raise ValueError("storage state root changed")
         return safe_path(self.root,"config/storage-locations.json")
 
-    def read(self):
+    def read(self,*,allow_unavailable_backup=False):
         import json,os
         p=self._path()
         try:before=_data_stat(p.lstat())
@@ -489,15 +490,34 @@ class LocationSelectionStore:
                     or type(d["revision"]) is not int or not 1<=d["revision"]<2**63
                     or type(d["collection"]) is not str or type(d["backup"]) is not str):
                 raise ValueError("invalid location selection")
-            data,di=_directory(d["collection"]);backup,bi=_directory(d["backup"])
+            data,di=_directory(d["collection"])
+            if (allow_unavailable_backup and d["version"]==2 and self.owner=="desktop"
+                    and data==self.root/"data" and Path(d["backup"]).name=="AWQM-backup"):
+                backup=Path(d["backup"])
+                if (not backup.is_absolute() or ".." in backup.parts
+                        or str(backup).startswith(("//",chr(92)*2))):
+                    raise ValueError("invalid backup path")
+                bi=tuple(tuple(pair) for pair in d["identities"][1])
+                if len(bi)!=len(backup.parts) or any(
+                        len(pair)!=2 or any(type(n) is not int or n<0 for n in pair)
+                        for pair in bi):
+                    raise ValueError("invalid backup receipt")
+                try:available=_directory(backup)[1]==bi
+                except (OSError,ValueError):available=False
+            else:
+                backup,bi=_directory(d["backup"])
+                available=True
             if d["version"]==2 and self.owner is None:
                 raise ValueError("owner-scoped location reader required")
             result=(self.bound_selection(data,backup,(di,bi),d["revision"]) if d["version"]==2
                     else LocationSelection(data,backup,(di,bi),d["revision"]))
             if _overlaps(data,backup) or result.encode()!=raw:
                 raise ValueError("location selection does not match directory identities")
+            if not available:
+                from dataclasses import replace
+                result=replace(result,backup_available=False)
             return result
-        except (TypeError,ValueError,RecursionError) as exc:
+        except (TypeError,ValueError,RecursionError,IndexError,KeyError) as exc:
             raise ValueError("invalid or unavailable location selection") from exc
 
     def select_collection(self,expected,stage,*,authorized,quiescent,usage=shutil.disk_usage):
@@ -809,6 +829,9 @@ class RuntimeStorageLocations:
     collection: Path
     backup: Path
     revision: int=0
+    binding: tuple=()
+    identities: tuple=()
+    backup_available: bool=True
 
 
 def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
@@ -835,7 +858,7 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     try:_data_stat(record.lstat())
     except FileNotFoundError:return defaults
 
-    selection=LocationSelectionStore(state,owner=owner).read()
+    selection=LocationSelectionStore(state,owner=owner).read(allow_unavailable_backup=owner=="desktop")
     if selection.revision==0:
         raise ValueError("location selection disappeared during inspection")
     boundaries=tuple(Path(p).resolve() for p in (*_system_protected_roots(),*protected_roots))
@@ -877,16 +900,18 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
                         stack.append(child)
                 else:_data_stat(st)
                 check_service_acl(path)
-    if LocationSelectionStore(state,owner=owner).read()!=selection:
+    if LocationSelectionStore(state,owner=owner).read(allow_unavailable_backup=owner=="desktop")!=selection:
         raise ValueError("selected storage changed during inspection")
-    return RuntimeStorageLocations(state,selection.collection,selection.backup,selection.revision)
+    return RuntimeStorageLocations(state,selection.collection,selection.backup,selection.revision,
+                                   selection.binding,selection.identities,selection.backup_available)
 
 
 def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
     """Fail closed before opening consumers which do not yet share custom roots."""
     result=inspect_runtime_storage_locations(state_root,owner=owner,protected_roots=protected_roots,
                                              check_service_acl=check_service_acl)
-    if result.revision:
+    if result.revision and (owner!="desktop" or not result.binding
+            or result.collection!=result.state/"data" or result.backup==result.state/"backup"):
         raise ValueError("selected storage not enabled for all runtime consumers")
     return result
 

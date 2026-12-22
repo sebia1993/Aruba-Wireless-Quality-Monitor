@@ -430,7 +430,17 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
                              backup_owner_authorized=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
     from .storage_locations import resolve_runtime_storage_locations
-    storage_paths=resolve_runtime_storage_locations(cfg.root,owner="desktop" if desktop else "service")
+    storage_owner="desktop" if desktop else "service"
+    storage_paths=resolve_runtime_storage_locations(cfg.root,owner=storage_owner)
+    selected_backup=bool(storage_paths.revision)
+    def backup_admitted():
+        if not callable(backup_owner_authorized) or backup_owner_authorized() is not True:return False
+        if not selected_backup:return True
+        try:
+            from dataclasses import replace
+            current=resolve_runtime_storage_locations(cfg.root,owner=storage_owner)
+            return current.backup_available and current==replace(storage_paths,backup_available=True)
+        except (OSError,ValueError):return False
     if core_only is None:
         core_only=core_only_enabled(cfg.root)
     profile=load_profile(cfg)
@@ -559,7 +569,9 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         audit_path=audit_path,archive_days=archive_days,
         retire_cl02=bool(retention_enabled and cl02_retention_enabled), core_only=True,
         raw_history_choice=RawHistoryChoice(cfg.root), desktop=desktop,
-        backup_schedule_root=cfg.root,backup_owner_authorized=backup_owner_authorized))
+        backup_schedule_root=cfg.root,
+        backup_owner_authorized=backup_admitted if callable(backup_owner_authorized) else None,
+        existing_backup_root=selected_backup))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
                              manual_enabled, retention_enabled, archive_days, v15_services)
