@@ -9,7 +9,7 @@ from time import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_playwright
 
 from awqm.diagnostic_view import DiagnosticView
 from awqm.incidents import Incidents
@@ -30,13 +30,36 @@ def exercise(page, url, key, stamp, *, touch):
         locator.scroll_into_view_if_needed()
         # After normal scroll, at least one position in the middle third of the
         # control must receive pointer input, and its width must fit the viewport.
-        page.wait_for_function("""node => {
-          const r = node.getBoundingClientRect();
-          const y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom))/2;
-          return r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 &&
-            y > r.top && y < r.bottom &&
-            [1/3,1/2,2/3].some(f => node.contains(document.elementFromPoint(r.left+r.width*f,y)));
-        }""", arg=locator.element_handle(), timeout=1800)
+        target = locator.element_handle()
+        try:
+            page.wait_for_function("""node => {
+              const r = node.getBoundingClientRect();
+              const y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom))/2;
+              return r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 &&
+                y > r.top && y < r.bottom &&
+                [1/3,1/2,2/3].some(f => node.contains(document.elementFromPoint(r.left+r.width*f,y)));
+            }""", arg=target, timeout=1800)
+        except BrowserTimeout:
+            # Distinguish a replaced DOM node from an obscured live control.
+            # Only fixed state and geometry, never text or page content.
+            geometry = """node => {
+              const r = node.getBoundingClientRect();
+              const y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom))/2;
+              const hits = [1/3,1/2,2/3].map(f => {
+                const hit = document.elementFromPoint(r.left+r.width*f,y);
+                return !hit ? 'none' : node.contains(hit) ? 'target' :
+                  hit.closest('.workspace-heading') ? 'sticky-heading' : 'other';
+              });
+              return {connected:node.isConnected, box:[r.left,r.top,r.right,r.bottom],
+                      viewport:[innerWidth,innerHeight], hits, modal:!!node.closest('dialog')};
+            }"""
+            try:
+                original = target.evaluate(geometry)
+                current = locator.evaluate(geometry, timeout=250)
+                print("X02_REACHABILITY", json.dumps({"original":original,"current":current}), flush=True)
+            except Exception as error:
+                print("X02_REACHABILITY", type(error).__name__, flush=True)
+            raise
 
     def activate(locator):
         reachable(locator)

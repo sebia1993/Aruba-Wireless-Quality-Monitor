@@ -15,7 +15,7 @@ const requests = [], publications = [], noticeFrames = [];
 const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
   awaitBookmarkScope:()=>false, primaryScopeSelected:()=>false,
-  view:"noc", desktopHost:true, nocDetailed:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
+  view:"noc", desktopHost:true, nocDetailed:false, refreshPaused:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
   operatorNotificationEpoch:0, operatorNotificationsReady:()=>false,
@@ -79,6 +79,14 @@ vm.runInContext(source.slice(start,end),page);
   for(const mode of ["kiosk","detail"]){
     page.kioskActive=mode==="kiosk";
     page.nocDetailed=mode==="detail";
+    if (page.nocDetailed){
+      const count=requests.length;
+      page.refreshPaused=true;
+      await page.refresh();
+      await page.refresh(true);
+      assert.strictEqual(requests.length,count,"paused detailed NOC must remain frozen");
+      page.refreshPaused=false;
+    }
     const updated=page.refresh(true);
     assert(!requests.at(-1).key.includes("rf_summary=omit"),mode+" needs RF cluster data");
     assert(!requests.at(-1).key.includes("noc_current="),mode+" does not request simple NOC evidence");
