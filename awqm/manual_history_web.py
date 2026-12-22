@@ -1,4 +1,4 @@
-"""Local-only history inventory and deliberately no-write review endpoint."""
+"""Local-only history inventory and owner-bound dated aggregate review."""
 from dataclasses import asdict
 from threading import Lock
 import json
@@ -46,13 +46,14 @@ def _body(value):
 
 
 class ManualHistoryReview:
-    def __init__(self, planner, *, state_root=None):
+    def __init__(self, planner, *, state_root=None, candidate=None):
         if type(planner) is not ManualHistoryPlanner:
             raise ValueError("history inventory unavailable")
         self._planner = planner
         self._lock = Lock()
         self._offer = None
         self._backups = None if state_root is None else ManualHistoryBackupChoice(state_root)
+        self._candidate=candidate
 
     def request(self, fields, *, owner, authorized, quiescent):
         if type(owner) is not str or not owner or not callable(authorized) or authorized() is not True:
@@ -98,7 +99,27 @@ class ManualHistoryReview:
                         return 200,self._backups.select(preview,value["backup_id"],owner,
                                                         authorized=authorized,quiescent=quiescent)
                     return 200,self._backups.acknowledge(preview,value["backup_receipt"],owner,
-                                                         authorized=authorized)
+                        authorized=authorized,execution_available=self._can_execute(preview))
+                offer=self._offer[1]
+                if self._can_execute(offer):
+                    self._offer=None
+                    try:
+                        preview=self._planner.inspect(value["receipt"],owner=current,quiescent=quiescent)
+                        days,kinds=tuple(value["days"]),tuple(value["kinds"])
+                        if value["approved"] is not True or (days,kinds)!=(preview.days,preview.kinds):
+                            raise PlanRejected("final approval did not match the exact preview")
+                        proof=self._backups.take_approved(preview,owner,authorized=authorized)
+                        rows=self._candidate.execute(self._planner,preview.receipt,days,kinds,proof=proof,
+                                                     owner=current,quiescent=quiescent,approved=True)
+                        if tuple((row.day,row.kind) for row in rows)!=tuple((day,kind) for day in days for kind in kinds):
+                            return 409,{"state":"unconfirmed","execution_available":False}
+                        if all(row.status=="completed" for row in rows):
+                            return 200,{"state":"completed","results":[asdict(row) for row in rows]}
+                        state="unconfirmed" if any(row.status=="unconfirmed" for row in rows) else "blocked"
+                        return 409,{"state":state,"results":[asdict(row) for row in rows],"execution_available":False}
+                    finally:
+                        self._planner.cancel(offer.receipt,owner=owner)
+                        self._clear_backup()
                 self._clear_backup()
                 self._offer = None
                 self._planner._consume_for_execution(value["receipt"],tuple(value["days"]),tuple(value["kinds"]),
@@ -121,3 +142,6 @@ class ManualHistoryReview:
     def _clear_backup(self):
         if self._backups is not None:
             self._backups.clear()
+
+    def _can_execute(self,review):
+        return self._backups is not None and self._candidate is not None and self._candidate.available(review) is True

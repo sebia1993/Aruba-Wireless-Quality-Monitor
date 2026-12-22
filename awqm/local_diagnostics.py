@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from contextlib import ExitStack, closing, contextmanager
 import errno
+import json
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -432,12 +433,13 @@ class LocalDiagnostics:
     _receives_routine_receipts = True
 
     def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None, startup_storage=None):
-        self.root = _safe_user_root(root)
         from .storage_locations import resolve_runtime_storage_locations,require_desktop_startup_storage
         if startup_storage is None:
+            self.root=_safe_user_root(root)
             startup_storage=resolve_runtime_storage_locations(self.root.parent,owner="desktop")
         else:
             require_desktop_startup_storage(startup_storage.state,startup_storage)
+            self.root=Path(root).absolute()
         if self.root!=startup_storage.collection:
             raise ValueError("desktop diagnostics do not match approved storage")
         self.storage_paths=startup_storage
@@ -459,6 +461,16 @@ class LocalDiagnostics:
         self._storage_failure = None
         self._level = "unknown"
         self._resume_state = None
+        self._disk_resume_hold = None
+        self._disk_resume_proven = None
+        self._disk_resume_reservation = None
+        from .storage_growth_ledger import StorageGrowthLedger
+        from .storage_threshold import StorageThreshold
+        self.storage_threshold=StorageThreshold(self.state_root)
+        self.storage_growth=StorageGrowthLedger(self.state_root)
+        self._next_growth_sample=0.0
+        self._disk_warning_event=None
+        self._persisted_backup_event=self._read_scheduled_backup_event()
         self._last_status = {}
         self._health = HealthSampler("desktop")
         self._collection_gaps = CollectionGapHistory(self.root)
@@ -572,6 +584,27 @@ class LocalDiagnostics:
         # Atomic reference read; do not block the Windows UI on storage locks.
         return self._error == "disk_protection"
 
+    def tray_disk_warning(self):
+        return self._error is None and self._level in ("warning","limited")
+
+    def storage_warning_event(self):
+        return self._disk_warning_event
+
+    def _read_scheduled_backup_event(self):
+        from .backup_schedule import backup_schedule_event
+        try:
+            path=safe_path(self.root,"maintenance.json")
+            with path.open("rb") as file:
+                raw=file.read(65537)
+            data=json.loads(raw) if len(raw)<=65536 else None
+            return backup_schedule_event(data.get("scheduled_backup_event")) if type(data) is dict else None
+        except (OSError,ValueError,RecursionError):
+            return None
+
+    def scheduled_backup_event(self):
+        from .backup_schedule import backup_schedule_event
+        return backup_schedule_event(self._last_status.get("scheduled_backup_event") or self._persisted_backup_event)
+
     def _fail(self, reason, *, failure=None):
         if failure is not None or reason != self._error:
             self._storage_failure = failure
@@ -582,15 +615,98 @@ class LocalDiagnostics:
         self._client_tables.clear()
         self._view.publish({"paused":True, "storage_error":reason}, available=False)
 
-    def _check_disk(self):
+    def _measure_disk(self):
         mount = next(p for p in (self.root, *self.root.parents) if p.exists())
-        usage = self._usage(mount)
-        self._level = disk_level_with_recovery(self._level, usage.free, usage.total)
+        return self._usage(mount)
+
+    def _disk_resume_receipt(self):
+        """Private identity for this writer and this storage stop; not a grant to start."""
+        with self._lock:
+            hold=self._disk_resume_hold
+            if (hold is None or self._error!="disk_protection" or self._runtime is not hold[1]
+                    or self._stop is not hold[2] or self._stop.is_set()):
+                return None
+            return hold[0]
+
+    def _reserve_disk_resume(self,receipt):
+        with self._lock:
+            hold=self._disk_resume_hold
+            if (hold is None or hold[0] is not receipt or self._runtime is not hold[1]
+                    or self._stop is not hold[2] or self._stop.is_set() or self._error!="disk_protection"
+                    or self._disk_resume_reservation is not None):
+                return False
+            self._disk_resume_reservation=receipt
+            return True
+
+    def _discard_disk_resume(self,receipt):
+        with self._lock:
+            if self._disk_resume_reservation is receipt:
+                self._disk_resume_reservation=None
+
+    def _take_disk_resume_readiness(self, receipt):
+        """Re-probe an existing stopped writer, without creating one or contacting a device."""
+        from .storage_resume import StorageResumeReadiness
+
+        with self._lock:
+            hold=self._disk_resume_hold
+            if (hold is None or hold[0] is not receipt or self._disk_resume_reservation is not receipt
+                    or self._error!="disk_protection"
+                    or self._runtime is not hold[1] or self._stop is not hold[2] or self._stop.is_set()):
+                return None
+            try:
+                measured=self._measure_disk()
+                readiness=StorageResumeReadiness(measured.free,measured.total,True,True,0)
+                if not readiness.ready():
+                    return None
+                self._recover_after_disk()
+                measured=self._measure_disk()
+                readiness=StorageResumeReadiness(measured.free,measured.total,True,True,0)
+                if self._stop.is_set() or not readiness.ready():
+                    return None
+            except (OSError,RuntimeError,ValueError,sqlite3.Error) as exc:
+                record_suppressed_exception("local_diagnostics.resume_admission",exc)
+                return None
+            self._disk_resume_hold=None
+            self._disk_resume_proven=hold
+            self._disk_resume_reservation=None
+            self._level=disk_level_with_recovery(self._level,measured.free,measured.total,
+                                                stop_percent=self.storage_threshold.current())
+            self._resume_state=self._error=self._storage_failure=None
+            return readiness
+
+    def _disk_resume_writer_current(self, receipt):
+        """Fresh disk and writer check at reconnect, without issuing new writes."""
+        from .storage_resume import StorageResumeReadiness
+
+        with self._lock:
+            proven=self._disk_resume_proven
+            if (proven is None or proven[0] is not receipt or proven[1] is not self._runtime
+                    or proven[2] is not self._stop or self._stop.is_set() or self._error is not None):
+                return False
+            try:
+                measured=self._measure_disk()
+                return StorageResumeReadiness(measured.free,measured.total,True,True,0).ready()
+            except (OSError,RuntimeError,ValueError):
+                return False
+
+    def _check_disk(self):
+        usage = self._measure_disk()
+        self._level = disk_level_with_recovery(self._level,usage.free,usage.total,
+                                              stop_percent=self.storage_threshold.current())
         if self._level == "critical":
+            self._disk_resume_proven=None
+            hold=self._disk_resume_hold
+            if self._runtime is not None and self._stop is not None and not self._stop.is_set() and (
+                    hold is None or hold[1] is not self._runtime or hold[2] is not self._stop):
+                self._disk_resume_hold=(object(),self._runtime,self._stop)
             self._resume_state = None
             self._fail("disk_protection")
             raise ObservationDiskProtection("진단 저장 공간 부족 · 수집 중지")
         if self._error == "disk_protection":
+            if self._disk_resume_reservation is not None:
+                self._level="critical"
+                self._resume_state="checking_storage"
+                raise ObservationDiskProtection("여유 공간 확보 · 승인된 수집 집합 복구 확인 대기")
             if self._runtime is not None:
                 self._resume_state = "checking_storage"
                 try:
@@ -602,6 +718,7 @@ class LocalDiagnostics:
             # Without an existing owner, open_writer still performs its full
             # schema/ownership checks before any SSH or publication is started.
             self._resume_state = None
+            self._disk_resume_hold = None
             self._error = self._storage_failure = None
 
     def _recover_after_disk(self):
@@ -655,7 +772,8 @@ class LocalDiagnostics:
             try:
                 with ExitStack() as resources:
                     runtime = build_diagnostic_runtime(
-                        cfg, resources, _no_connection, self._stop, store_factory=_LocalStore,
+                        cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
+                            _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
                         rf_proof_provider=proof, core_only=self.core_only, desktop=True,
                         backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
                     )
@@ -776,9 +894,34 @@ class LocalDiagnostics:
                     continue
                 try:
                     self._check_disk()
+                    self._sample_storage_growth(stop)
                     self._pulse({})
                 except Exception as exc:
                     self._fail(self._error or type(exc).__name__)
+
+    def _sample_storage_growth(self,stop):
+        """Existing owned heartbeat only; report reads never create samples."""
+        now=time.monotonic()
+        if now<self._next_growth_sample or self._error is not None or self._level not in ("normal","warning","limited"):
+            return
+        self._next_growth_sample=now+60
+        runtime=self._runtime
+        owned=lambda:runtime is not None and self._runtime is runtime and self._stop is stop and not stop.is_set()
+        try:
+            space=self._usage(self.root)
+        except (OSError,RuntimeError,ValueError):
+            return
+        from .storage import disk_level
+        level=disk_level(space.free,space.total,stop_percent=self.storage_threshold.current())
+        if level=="critical":
+            return
+        stamp=time.time()
+        self.storage_growth.observe(self.root,self.storage_paths.revision,usage=lambda _:space,now=stamp,owned=owned)
+        if self.storage_growth.warning_edge(self.root,self.storage_paths.revision,space.total,
+                                            level in ("warning","limited"),owned=owned):
+            self._disk_warning_event=(stamp,space.free)
+        elif level=="normal":
+            self._disk_warning_event=None
 
     def reschedule_desktop(self, slot_id, session, sources):
         """Apply a changed poll slot after slow supplemental work or a KST policy boundary."""
@@ -841,6 +984,8 @@ class LocalDiagnostics:
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
+        if self._last_status.get("scheduled_backup_event") is not None:
+            self._persisted_backup_event=self._last_status["scheduled_backup_event"]
         self._last_status["health"] = self._health.sample(self.root)
         self._collection_gaps.observe(time.time(),awake_monotonic(),persist=self._level=="normal")
         return engine.store.new_sample_keys
@@ -1301,6 +1446,8 @@ class LocalDiagnostics:
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""
         with self._lock:
+            self._disk_resume_hold=self._disk_resume_proven=self._disk_resume_reservation=None
+            self._disk_warning_event=None
             self._desktop_inventory.clear()
             self._desktop_current_radio.clear()
             self._desktop_current_clients.clear()

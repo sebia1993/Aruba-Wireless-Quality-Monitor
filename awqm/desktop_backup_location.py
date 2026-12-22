@@ -1,5 +1,5 @@
 """Desktop-only verified backup path relocation, distinct from restore/data relocation."""
-from contextlib import ExitStack,contextmanager
+from contextlib import ExitStack,contextmanager,nullcontext
 from dataclasses import dataclass
 from pathlib import Path,PureWindowsPath
 import re
@@ -14,7 +14,10 @@ from .control_ledger import settings_restore_guard
 from .storage_locations import (
     LocationSelectionStore,_data_stat,_directory,preview_location,
     capture_closed_backup,stage_closed_backup,resolve_runtime_storage_locations,
+    capture_closed_collection,stage_closed_collection,
 )
+
+from .collection_relocation_wal import inspect_wal_collection,close_approved_wal
 
 _MAX_FILES=256
 _MAX_COPY=256*1024**2
@@ -56,7 +59,7 @@ def _bound_source_bytes(root):
 
 
 @contextmanager
-def _native_guard(state,authorized,quiescent):
+def _native_guard(state,authorized,quiescent,*,owns_control_fence=False):
     if sys.platform!="win32":
         raise LocationRejected()
     from .desktop_app import service_state
@@ -69,7 +72,7 @@ def _native_guard(state,authorized,quiescent):
         if _directory(_native_desktop_state())!=_directory(state):
             raise LocationRejected()
         common=Path(shell.SHGetFolderPath(0,shellcon.CSIDL_COMMON_APPDATA,0,0))/"AWQM"
-        with local_collection_lease(),settings_restore_guard(state):
+        with local_collection_lease(),(nullcontext() if owns_control_fence else settings_restore_guard(state)):
             def allowed():
                 return (authorized() is True and quiescent() is True and sid==current_sid()
                         and service_state() in ("missing","stopped")
@@ -145,14 +148,18 @@ class _Offer:
     expires: float
     expected: object
     reviewed: object
+    wal: object = None
 
 
 class DesktopBackupLocation:
+    _kind="backup"
     def __init__(self,state,*,guard=_native_guard,target_guard=_hold_native_target,
-                 usage=shutil.disk_usage,clock=monotonic):
-        self.state=Path(state)
+                 usage=shutil.disk_usage,clock=monotonic,prepare_approved=None):
+        # Resolver validates lexical ancestry before normalizing a Windows alias.
+        self.state=Path(state).absolute()
         self._guard,self._usage,self._clock=guard,usage,clock
         self._target_guard=target_guard
+        self._prepare_approved=prepare_approved
         self._lock=Lock()
         self._offer=self._job=self._job_thread=None
 
@@ -177,27 +184,40 @@ class DesktopBackupLocation:
                 self._offer=None
                 if self._job and self._job[2]["state"]=="running":
                     raise LocationRejected()
-                with self._guard(self.state,authorized,quiescent) as access:
+                state=LocationSelectionStore(self.state,owner="desktop").root
+                with self._guard(state,authorized,quiescent) as access:
                     allowed,protected=self._gate(access)
                     if allowed() is not True:
                         raise LocationRejected()
                     active=resolve_runtime_storage_locations(self.state,owner="desktop")
-                    if active.collection!=active.state/"data" or not active.backup_available:
+                    if not active.backup_available:
                         raise LocationRejected()
                     current=LocationSelectionStore(self.state,owner="desktop")
                     selected=current.read()
-                    amount=_bound_source_bytes(selected.backup)
-                    review=preview_location("backup",selected.collection,selected.backup,target,
-                        state_root=self.state,copy_bytes=amount,usage=self._usage,protected_roots=protected)
+                    collect=self._kind=="collection"
+                    wal=inspect_wal_collection(selected.collection,allowed=allowed) if collect else None
+                    amount=wal.total_bytes if collect else _bound_source_bytes(selected.backup)
+                    review=preview_location(self._kind,selected.collection,selected.backup,target,
+                        state_root=state,copy_bytes=amount,usage=self._usage,protected_roots=protected)
                     with self._target_guard(review.target,allowed) as pinned:
-                        manifest=capture_closed_backup(review,quiescent=pinned)
+                        capture=capture_closed_collection if collect else capture_closed_backup
+                        if wal is not None and wal.needs_checkpoint:
+                            if inspect_wal_collection(selected.collection,allowed=pinned)!=wal:
+                                raise LocationRejected()
+                            manifest=None
+                        else:
+                            manifest=capture(review,quiescent=pinned)
+                            wal=None
                         if current.read()!=selected or pinned() is not True:
                             raise LocationRejected()
                     token=token_urlsafe(24)
-                    self._offer=_Offer(owner,token,self._clock()+120,selected,manifest)
+                    self._offer=_Offer(owner,token,self._clock()+120,selected,manifest or review,wal)
                     return {"receipt":token,"source":str(review.source),
-                            "destination":str(review.target/"AWQM-backup"),
-                            "copy_bytes":manifest.total_bytes,"snapshots":len(manifest.snapshots),
+                            "destination":str(review.target/("AWQM-data" if collect else "AWQM-backup")),
+                            "copy_bytes":manifest.total_bytes if manifest is not None else wal.total_bytes,
+                            **({"files": len(manifest.files) if manifest is not None else sum(
+                                not row.name.endswith(("-wal","-shm")) for row in wal.files)}
+                               if collect else {"snapshots":len(manifest.snapshots)}),
                             "available_after_copy":review.after_copy_free,"source_retained":True}
         except (OSError,ValueError,RuntimeError,TypeError):
             raise LocationRejected() from None
@@ -225,22 +245,40 @@ class DesktopBackupLocation:
                 outcome={"state":"failed","source_retained":True}
                 publishing=False
                 try:
-                    with self._guard(self.state,authorized,quiescent) as access:
+                    state=LocationSelectionStore(self.state,owner="desktop").root
+                    with self._guard(state,authorized,quiescent) as access:
                         allowed,protected=self._gate(access)
                         registry=LocationSelectionStore(self.state,owner="desktop")
                         if allowed() is not True or registry.read()!=offer.expected:
                             raise LocationRejected()
-                        with self._target_guard(offer.reviewed.location.target,allowed) as pinned:
-                            stage=stage_closed_backup(offer.reviewed,state_root=self.state,
+                        location=offer.reviewed if offer.wal is not None else offer.reviewed.location
+                        with self._target_guard(location.target,allowed) as pinned:
+                            collect=self._kind=="collection"
+                            if pinned() is not True:
+                                raise LocationRejected()
+                            if collect and self._prepare_approved is not None:
+                                self._prepare_approved()
+                            reviewed=offer.reviewed
+                            if offer.wal is not None:
+                                # The closed-proof coordinator intentionally treats WAL/SHM
+                                # as uncopyable. Only after approval can SQLite checkpoint
+                                # the exact reviewed files before immutable full verification.
+                                close_approved_wal(offer.wal,allowed=pinned)
+                                reviewed=capture_closed_collection(location,quiescent=pinned)
+                            copy=stage_closed_collection if collect else stage_closed_backup
+                            stage=copy(reviewed,state_root=state,
                                 authorized=pinned,quiescent=quiescent,usage=self._usage,protected_roots=protected)
                             if pinned() is not True:
                                 raise LocationRejected()
                             publishing=True
-                            selected=registry.select_backup(offer.expected,stage,authorized=pinned,
+                            publish=registry.select_collection if collect else registry.select_backup
+                            selected=publish(offer.expected,stage,authorized=pinned,
                                                            quiescent=quiescent,usage=self._usage)
                             actual=resolve_runtime_storage_locations(self.state,owner="desktop")
-                            if (selected.backup!=actual.backup or selected.collection!=offer.expected.collection
-                                    or actual.collection!=selected.collection or not actual.backup_available
+                            if (actual.backup!=selected.backup or actual.collection!=selected.collection
+                                    or (selected.backup if collect else selected.collection)!=
+                                       (offer.expected.backup if collect else offer.expected.collection)
+                                    or not actual.backup_available
                                     or registry.read()!=selected or pinned() is not True):
                                 raise LocationRejected()
                             outcome={"state":"verified","source_retained":True,"backup":str(selected.backup),
@@ -251,7 +289,7 @@ class DesktopBackupLocation:
                 finally:
                     with self._lock:
                         self._job=(owner,job,outcome)
-            worker=Thread(target=work,daemon=True,name="awqm-backup-location")
+            worker=Thread(target=work,daemon=True,name="awqm-"+self._kind+"-location")
             self._job_thread=worker
             try:
                 worker.start()
@@ -265,3 +303,9 @@ class DesktopBackupLocation:
             if self._job is None or self._job[:2]!=(owner,job):
                 raise LocationRejected()
             return dict(self._job[2])
+
+
+
+class DesktopCollectionLocation(DesktopBackupLocation):
+    """Independent physical collection storage with identical owner confirmation."""
+    _kind="collection"

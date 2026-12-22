@@ -178,13 +178,15 @@ class HangInvestigationManager:
         self,
         state_root: Path | str,
         *,
+        data_root: Path | str | None = None,
         wait_limit_seconds: int = DEFAULT_WAIT_LIMIT_SECONDS,
         exec_limit_seconds: int = DEFAULT_EXEC_LIMIT_SECONDS,
         alert_cooldown_seconds: int = DEFAULT_ALERT_COOLDOWN_SECONDS,
         clock=time.time,
     ):
         self.root = Path(state_root).resolve()
-        self.db_path = safe_path(self.root, INVESTIGATION_DB)
+        self.db_path = (safe_path(self.root, INVESTIGATION_DB) if data_root is None
+                        else safe_path(data_root, Path(INVESTIGATION_DB).name))
         self.wait_limit_seconds = max(30, min(600, int(wait_limit_seconds)))
         self.exec_limit_seconds = max(30, min(600, int(exec_limit_seconds)))
         self.clock = clock

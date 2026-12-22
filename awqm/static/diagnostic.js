@@ -10565,19 +10565,85 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
-function desktopBackupLocationPanel(onSelectionChanged){
-  const section=el("section");section.id="desktop-backup-location";
-  const route="/api/operations/backup-location",epoch=sessionGeneration;
+function desktopStorageThresholdPanel(refreshCapacity){
+  const section=el("section"), status=el("p","현재 수집 중지 비율 확인 중"), select=el("select"), apply=el("button","중지 기준 저장");
+  section.id="desktop-storage-threshold";
+  const name=el("label","수집 보호 비율 ");name.append(select);
+  for(const percent of [3,5,7]){const option=el("option",percent+"%");option.value=String(percent);select.append(option);}
+  status.setAttribute("role","status");apply.type="button";apply.disabled=select.disabled=true;
+  section.append(el("h3","수집 보호 중지 기준"),el("p","이 Desktop의 수집 볼륨만 변경합니다. 여유 5 GB 이하 또는 선택한 비율 이하 중 먼저 도달한 조건에서 중지합니다. 백업·서비스 기준은 변경하지 않습니다.","obs-note"),name,apply,status);
+  let saved=null,busy=false;const epoch=sessionGeneration,route="/api/operations/storage-threshold";
+  const active=()=>section.isConnected&&!expired&&epoch===sessionGeneration&&view==="settings"&&settingsTab==="data";
+  const update=()=>{select.disabled=busy||!saved;apply.disabled=busy||!saved||Number(select.value)===saved.percent;};
+  async function load(fields){
+    busy=true;update();
+    try{
+      const result=await hostFetch(route,fields?{method:"POST",body:new URLSearchParams({payload:JSON.stringify(fields)})}:{});
+      const body=await result.json();if(!active())return;
+      if(!result.ok||![3,5,7].includes(body.percent)||typeof body.revision!=="string")throw Error("not ready");
+      saved=body;select.value=String(body.percent);status.textContent="현재 수집 보호 기준: 5 GB 이하 또는 "+body.percent+"% 이하";
+      if(fields)refreshCapacity();
+    }catch{if(active()){saved=null;status.textContent="중지 기준을 확인할 수 없습니다. 화면을 다시 열어 현재 설정을 확인하세요.";}}
+    finally{busy=false;if(active())update();}
+  }
+  select.addEventListener("change",update);
+  apply.addEventListener("click",()=>{if(active()&&saved&&!busy&&window.confirm("이번 변경을 실제 Desktop 수집 보호 기준에 적용할까요?"))
+    void load({percent:Number(select.value),revision:saved.revision,confirmed:true});});
+  queueMicrotask(()=>{if(active())void load();});return section;
+}
+
+function desktopStorageResumePanel(){
+  const section=el("section"), status=el("p","현재 실행의 자동 재개 설정 확인 중");
+  const enable=el("button","다음 저장소 보호 중지 한 번만 자동 재개"), disable=el("button","자동 재개 취소");
+  const note=el("p","이 실행에서 메모리 전용 공통 계정으로 수집 중인 장비만 대상입니다. 같은 앱 실행에서 복구를 기다립니다. 저장소 조치를 위해 수집 소유권을 비울 때는 자동 재개를 취소하세요. 앱을 다시 열면 꺼져 있습니다.","obs-note");
+  const epoch=sessionGeneration;
+  status.setAttribute("role","status");
+  enable.type=disable.type="button";
+  enable.disabled=disable.disabled=true;
+  section.append(el("h3","저장 공간 복구 후 수집 재개"),note,status,enable,disable);
+  const active=()=>section.isConnected&&!expired&&epoch===sessionGeneration&&view==="settings"&&settingsTab==="data";
+  async function send(fields){
+    enable.disabled=disable.disabled=true;
+    try{
+      const response=await hostFetch("/api/operations/storage-resume",{method:"POST",
+        body:new URLSearchParams({payload:JSON.stringify(fields)})});
+      const value=await response.json();
+      if(!active())return;
+      if(!response.ok)throw Error(value?.error||"자동 재개 설정을 확인하지 못했습니다.");
+      status.textContent=value.held>0?"저장소 복구 대기 중입니다. 자동 재개를 취소하면 이 대기를 끝냅니다.":value.requested?"다음 저장 공간 보호 중지 1회에 한해 자동 재개가 승인됐습니다.":"다음 자동 재개는 승인되지 않았습니다.";
+      enable.disabled=value.requested===true;
+      disable.disabled=false;
+    }catch(error){
+      if(!active())return;
+      status.textContent=error.message||"자동 재개 설정을 확인하지 못했습니다.";
+      enable.disabled=disable.disabled=false;
+    }
+  }
+  enable.addEventListener("click",()=>{
+    if(active()&&window.confirm("이번 실행에서 지금 정상 수집 중인 장비만, 다음 저장 공간 보호 중지 후 한 번 재연결할까요?"))
+      void send({action:"configure",enabled:true,confirmed:true});
+  });
+  disable.addEventListener("click",()=>{if(active())void send({action:"configure",enabled:false,confirmed:true});});
+  queueMicrotask(()=>{if(active())void send({action:"status"});});
+  return section;
+}
+
+function desktopBackupLocationPanel(onSelectionChanged, collect=false){
+  const section=el(collect?"details":"section");section.id=collect?"desktop-collection-location":"desktop-backup-location";
+  const kind=collect?"수집":"백업";
+  const route=collect?"/api/operations/collection-location":"/api/operations/backup-location",epoch=sessionGeneration;
   const collection=el("p","수집 위치 확인 중"),backup=el("p","백업 위치 확인 중"),result=el("p");
   result.setAttribute("role","status");result.setAttribute("aria-label","저장 위치 변경 상태");
   const target=el("input");target.type="text";target.autocomplete="off";target.maxLength=220;
-  target.placeholder="E:\\AWQM Backup";
-  const preview=el("button","백업 위치 미리보기"),apply=el("button","이번만 백업 복사 및 위치 변경"),
+  target.placeholder=collect?"E:\\AWQM Collection":"E:\\AWQM Backup";
+  const preview=el("button",kind+" 위치 미리보기"),apply=el("button","이번만 "+kind+" 복사 및 위치 변경"),
     cancel=el("button","위치 변경 취소"),assessment=el("p");
   for(const button of [preview,apply,cancel])button.type="button";
-  const label=el("label","새 백업 위치의 빈 폴더 ");label.append(target);
-  section.append(el("h3","저장 위치"),collection,backup,
-    el("p","현재는 Windows Desktop의 백업 위치만 바꿀 수 있습니다. 수집 위치와 복원에서는 경로를 바꾸지 않습니다. 로컬 고정 NTFS의 빈 전용 폴더를 선택하고, 수집과 서비스를 중지한 뒤 확인하세요.","obs-note"),
+  const label=el("label","새 "+kind+" 위치의 빈 폴더 ");label.append(target);
+  section.append(el(collect?"summary":"h3",collect?"수집 위치 변경":"저장 위치"),collection,backup,
+    el("p",collect?
+      "수집 중지 후 로컬 고정 NTFS의 사용자 전용 빈 폴더를 선택하세요. 수집 위치를 바꿔도 이전 원본과 백업은 그대로 남습니다. 완료 후 AWQM을 직접 다시 시작해야 합니다.":
+      "수집과 백업 위치를 각각 바꿀 수 있습니다. 백업 위치 변경 전 로컬 고정 NTFS의 사용자 전용 빈 폴더를 선택하고 수집과 서비스를 중지하세요.","obs-note"),
     label,preview,assessment,apply,cancel,result);
   let busy=false,offer=null,generation=0;
   const active=()=>section.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
@@ -10587,15 +10653,18 @@ function desktopBackupLocationPanel(onSelectionChanged){
   };
   const format=value=>Number.isSafeInteger(value)?value.toLocaleString("ko-KR"):"미확인";
   function show(current){
-    collection.textContent="수집 데이터: "+current.collection+" (변경되지 않음)";
+    const restart=current.activation==="restart_required";
+    collection.textContent="수집 데이터: "+current.collection+(collect&&restart?
+      " · 앱을 다시 시작해야 적용됩니다":(collect?"":" (변경되지 않음)"));
     const state=current.activation==="unavailable"?" · 선택한 볼륨 사용 불가 (이전 위치로 돌아가지 않음)":
-      current.activation==="restart_required"?" · 앱을 다시 열어야 백업에 적용됩니다":
+      restart&&!collect?" · 앱을 다시 열어야 백업에 적용됩니다":
       current.activation==="current_startup_selection"?" · 현재 실행 기준 선택 위치 사용":"";
     backup.textContent="백업 데이터: "+current.backup+state;
   }
   async function send(fields){
     const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(fields)})});
-    if(!response.ok)throw Error("backup_location_unavailable");
+    if(response.status===423)return {state:"running"};
+    if(!response.ok)throw Error("location_unavailable");
     return response.json();
   }
   async function refresh(){
@@ -10615,8 +10684,9 @@ function desktopBackupLocationPanel(onSelectionChanged){
     try{
       const value=await send({action:"preview",target:target.value});
       if(!active()||before!==generation)return;
+      if(value.state==="running")throw Error("location_busy");
       offer=value;
-      assessment.textContent=`원본: ${value.source} · 새 위치: ${value.destination} · 검증된 백업 ${format(value.snapshots)}개 / ${format(value.copy_bytes)}바이트 · 복사 후 예상 여유 ${format(value.available_after_copy)}바이트. 원본은 그대로 남고, 작업 중 새 수집은 시작하지 않습니다.`;
+      assessment.textContent=`원본: ${value.source} · 새 위치: ${value.destination} · ${collect?"수집 파일 "+format(value.files):"검증된 백업 "+format(value.snapshots)}개 / ${format(value.copy_bytes)}바이트 · 복사 후 예상 여유 ${format(value.available_after_copy)}바이트. 원본은 그대로 남고, 작업 중 새 수집은 시작하지 않습니다.`;
       result.textContent="복사와 위치 변경은 아직 시작하지 않았습니다.";
     }catch{if(active())result.textContent="위치를 검증할 수 없습니다. 폴더가 비어 있고 현재 사용자 전용인지, 수집과 서비스가 중지됐는지 확인하세요.";}
     finally{busy=false;update();}
@@ -10627,27 +10697,31 @@ function desktopBackupLocationPanel(onSelectionChanged){
       const value=await send({action:"status",job});
       if(!active())return;
       if(value.state==="running"){
-        result.textContent="백업을 복사하고 무결성을 확인하는 중입니다.";
+        result.textContent=kind+" 데이터를 복사하고 무결성을 확인하는 중입니다.";
         setTimeout(()=>poll(job,attempt+1),1000);return;
       }
       busy=false;update();
       if(value.state==="verified"){
-        result.textContent="검증 후 백업 위치를 선택했습니다. 이전 백업과 수집 위치는 그대로입니다.";
+        result.textContent=collect?
+          "검증 후 수집 위치를 선택했습니다. 이전 원본과 백업을 보존했습니다. AWQM을 닫고 다시 시작하세요.":
+          "검증 후 백업 위치를 선택했습니다. 이전 백업과 수집 위치는 그대로입니다.";
         await refresh();
-        if(active())onSelectionChanged?.();
+        if(active()&&!collect)onSelectionChanged?.();
       }else{
         result.textContent=value.state==="unconfirmed"?"전환 여부를 다시 확인하세요. 이전 원본은 보존했습니다.":
           "복사 또는 검증을 완료하지 못했습니다. 이전 원본은 보존했습니다.";
         await refresh();
-        if(active())onSelectionChanged?.();
+        if(active()&&!collect)onSelectionChanged?.();
       }
     }catch{if(active()){busy=false;update();result.textContent="응답을 확인할 수 없습니다. 변경을 다시 누르기 전에 현재 위치를 확인하세요.";refresh();}}
   }
   apply.addEventListener("click",async()=>{
     if(!active()||busy||!offer)return;
+    if(collect&&!window.confirm("검토한 폴더로 수집 데이터를 복사하고 검증 후 위치를 바꿀까요? 이 작업은 한 번만 승인됩니다. 기존 수집 원본과 백업은 보존합니다."))return;
     const prior=offer;offer=null;busy=true;update();
     try{
       const value=await send({action:"apply",receipt:prior.receipt,approved:true});
+      if(typeof value.job!=="string")throw Error("location_busy");
       if(active())poll(value.job);
     }catch{if(active()){busy=false;update();result.textContent="승인이 만료됐거나 조건이 바뀌었습니다. 위치를 다시 확인하세요.";}}
   });
@@ -10658,19 +10732,50 @@ function desktopRestoreReviewPanel(){
   const panel=el("section");panel.id="desktop-restore-review";
   const epoch=sessionGeneration, input=el("input"), label=el("label","희망 복원 시각 (한국 시간) ");
   input.type="datetime-local";input.required=true;label.append(input);
-  const button=el("button","검증된 백업 시점 확인"),out=el("p");button.type="button";
-  out.setAttribute("role","status");out.setAttribute("aria-label","백업 시점 검토 결과");
-  let generation=0;
-  panel.append(el("h3","시점 복원 검토"),label,button,out,
-    el("p","관측 이력 백업만 읽어 확인합니다. 파일 무결성 검토이며, 설치본 귀속이나 실제 전환 가능 여부는 확인하지 않습니다. 설정·자격 증명·제어 기록은 이 검토 범위가 아닙니다.","obs-note"));
-  input.addEventListener("input",()=>{++generation;button.disabled=false;out.textContent="";});
-  button.addEventListener("click",async()=>{
-    const value=input.value;
-    if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)){input.reportValidity();return;}
-    const requested=Math.floor(Date.parse(value+"+09:00")/1000);
-    if(!Number.isSafeInteger(requested)||requested<=0){out.textContent="한국 시간 기준으로 유효한 날짜를 선택하세요.";return;}
-    const current=++generation, alive=()=>!expired&&panel.isConnected&&sessionGeneration===epoch&&generation===current;
-    button.disabled=true;out.textContent="백업 무결성과 포함 범위를 확인 중입니다.";
+  const target=el("input"), destination=el("label","새 복원 위치의 빈 폴더 ");
+  target.type="text";target.autocomplete="off";target.maxLength=220;
+  target.placeholder="E:\\AWQM Restore";destination.append(target);
+  const review=el("button","검증된 백업 시점 확인"), preview=el("button","복원 범위 미리보기"),
+    apply=el("button","이번만 복원 승인"),cancel=el("button","복원 취소"),out=el("p"),
+    rollback=el("button","이전 수집 원본 되돌리기 검토");
+  const route="/api/operations/observation-restore";
+  out.setAttribute("role","status");out.setAttribute("aria-label","시점 복원 상태");
+  for(const control of [review,preview,apply,cancel,rollback])control.type="button";
+  panel.append(el("h3","시점 복원"),label,review,destination,preview,rollback,apply,cancel,out,
+    el("p","수집을 중지한 후 사용자 전용 빈 폴더에 관측 이력을 복원합니다. 기존 수집 원본과 백업, 현재 장비 설정은 그대로 둡니다. 완료 후 AWQM을 직접 다시 시작합니다.","obs-note"));
+  let generation=0,ready=false,offer=null,busy=false;
+  const active=()=>!expired&&panel.isConnected&&sessionGeneration===epoch&&view==="settings"&&settingsTab==="data";
+  function controls(){
+    input.disabled=target.disabled=review.disabled=busy;
+    preview.disabled=busy||!ready||!target.value||!!offer;
+    apply.disabled=cancel.disabled=busy||!offer;
+    rollback.disabled=busy||!!offer;
+    apply.textContent=offer?.state==="rollback_confirmation_required"?"이번만 되돌리기 승인":"이번만 복원 승인";
+  }
+  function stamp(){
+    if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input.value)){input.reportValidity();return null;}
+    const requested=Math.floor(Date.parse(input.value+"+09:00")/1000);
+    return Number.isSafeInteger(requested)&&requested>0?requested:null;
+  }
+  async function send(fields){
+    const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(fields)})});
+    if(response.status===423)return {state:"running"};
+    if(!response.ok)throw Error("restore unavailable");
+    return response.json();
+  }
+  async function revoke(){
+    const old=offer;offer=null;controls();
+    if(old&&active())try{await send({action:"cancel",receipt:old.receipt});}catch{}
+  }
+  input.addEventListener("input",()=>{++generation;ready=false;void revoke();out.textContent="";});
+  target.addEventListener("input",()=>{++generation;void revoke();out.textContent="복원 위치가 변경됐습니다.";});
+  review.addEventListener("click",async()=>{
+    const requested=stamp();
+    if(!requested||busy||!active())return;
+    const current=++generation, alive=()=>active()&&generation===current;
+    await revoke();
+    if(!alive())return;
+    ready=false;busy=true;controls();out.textContent="백업 무결성과 포함 범위를 확인 중입니다.";
     try{
       const response=await hostFetch("/api/operations/observation-restore-review",{method:"POST",
         body:new URLSearchParams({requested_at:String(requested)})});
@@ -10678,13 +10783,87 @@ function desktopRestoreReviewPanel(){
       const result=await response.json();
       if(!alive())return;
       const point=result.candidate;
-      const tag=` · 제한 보호본 ${result.protected_only}개 · 확인 실패 ${result.verification_failed}개`;
+      const reasons={legacy_owner_unverified:"이전 백업은 설치본 귀속을 확인할 수 없어 검토만 가능합니다. 이 앱에서 새 백업을 만든 후 선택하세요.",
+        backup_owner_mismatch:"현재 설치본이 만든 백업인지 확인되지 않아 복원할 수 없습니다."};
+      ready=result.activation_available===true;
+      const totals=" · 제한 보호본 "+result.protected_only+"개 · 확인 실패 "+result.verification_failed+"개";
       out.textContent=point
-        ? `요청 시각 이전의 검증된 관측 백업: ${kst(point.created_at)} · 요청보다 ${Math.floor(result.difference_seconds/60)}분 이전 · 원시 이력 파일 ${point.raw_partitions}개`+tag
-        : "요청 시각 이전에 확인된 전체 관측 이력 백업이 없습니다."+tag;
-    }catch{if(alive())out.textContent="백업을 확인할 수 없습니다. 현재 선택한 백업 위치와 검토 범위를 확인하세요.";}
-    finally{if(alive())button.disabled=false;}
+        ? "검증된 관측 백업: "+kst(point.created_at)+" · 요청보다 "+Math.floor(result.difference_seconds/60)+
+          "분 이전"+totals+" · "+(ready?"복원 위치를 선택하고 범위를 미리보세요.":reasons[result.activation_reason]||"복원할 수 없는 백업입니다.")
+        : "요청 시각 이전에 확인된 전체 관측 이력 백업이 없습니다."+totals;
+    }catch{if(alive())out.textContent="백업을 확인할 수 없습니다. 현재 선택한 백업 위치를 확인하세요.";}
+    finally{if(alive()){busy=false;controls();}}
   });
+  preview.addEventListener("click",async()=>{
+    const requested=stamp();
+    if(!requested||!active()||!ready||busy||!target.value)return;
+    busy=true;controls();
+    try{
+      const plan=await send({action:"preview",requested_at:requested,target:target.value});
+      if(!active())return;
+      if(plan.state!=="confirm_required"){
+        out.textContent=plan.activation_reason==="separately_scoped_data"?
+          "이 백업에 포함되지 않는 별도 이력이 있어 전체 수집 위치를 바꿀 수 없습니다.":
+          "지금은 이 지점으로 복원할 수 없습니다. 백업 시점, 저장 공간과 수집 중지 상태를 확인하세요.";
+        return;
+      }
+      offer=plan;
+      out.textContent="복원 시점: "+kst(plan.restore_at)+" · 새 수집 위치: "+plan.destination+" · 기존 원본은 보존됩니다.";
+    }catch{if(active())out.textContent="복원할 빈 전용 폴더와 저장 공간을 확인하고 수집과 서비스가 중지됐는지 확인하세요.";}
+    finally{if(active()){busy=false;controls();}}
+  });
+  rollback.addEventListener("click",async()=>{
+    if(!active()||busy||offer)return;
+    busy=true;controls();
+    try{
+      const plan=await send({action:"rollback_preview"});
+      if(!active())return;
+      if(plan.state!=="rollback_confirmation_required")throw Error("no retained original");
+      offer=plan;
+      out.textContent="확인된 이전 수집 원본: "+plan.destination+
+        " · 현재 설정·메모·장애 조치 기록을 잃지 않는 경우에만 되돌릴 수 있습니다.";
+    }catch{if(active())out.textContent="다시 선택할 수 있는 이전 원본이 없거나 위치·용량·무결성을 확인할 수 없습니다.";}
+    finally{if(active()){busy=false;controls();}}
+  });
+  cancel.addEventListener("click",async()=>{
+    await revoke();if(active())out.textContent="취소했습니다. 원본과 저장 위치는 변경되지 않았습니다.";
+  });
+  async function poll(job,attempt=0){
+    if(!active()||attempt>=1200)return;
+    try{
+      const value=await send({action:"status",job});
+      if(!active())return;
+      if(value.state==="running"){
+        out.textContent="선택한 백업을 복사하고 무결성을 확인 중입니다.";
+        setTimeout(()=>poll(job,attempt+1),1000);
+        return;
+      }
+      busy=false;ready=false;controls();
+      out.textContent=value.state==="rollback_verified"?
+        "검증된 이전 수집 원본을 다시 선택했습니다. 현재 자료도 그대로 남습니다. AWQM을 닫고 다시 시작하세요.":
+        value.state==="verified"?
+        "검증된 관측 이력을 선택했습니다. 기존 원본을 보존했습니다. AWQM을 닫고 다시 시작하세요.":
+        value.state==="recovery_required"?
+          "복원 결과에 별도 확인이 필요합니다. 이전 원본을 보존했으며 자동으로 재시도하지 않습니다.":
+        value.state==="operator_records_changed"?
+          "현재 메모·정책 또는 장애 검토·조치 기록을 잃을 수 있어 저장 위치를 바꾸지 않았습니다.":
+          "복원할 수 없습니다. 이전 원본을 보존했습니다. 백업과 현재 자료를 다시 확인하세요.";
+    }catch{if(active()){busy=false;controls();out.textContent="복원 상태를 확인할 수 없습니다. 다시 승인하기 전에 현재 상태를 확인하세요.";}}
+  }
+  apply.addEventListener("click",async()=>{
+    if(!active()||!offer||busy)return;
+    const message=offer.state==="rollback_confirmation_required"?
+      "검증된 이전 수집 원본을 다시 선택할까요? 두 저장 위치는 지우거나 덮어쓰지 않습니다.":
+      kst(offer.restore_at)+"의 검증된 관측 이력으로 복원할까요? 새 위치를 쓰고 기존 원본은 보존합니다.";
+    if(!window.confirm(message))return;
+    const prior=offer;offer=null;busy=true;controls();
+    try{
+      const result=await send({action:"apply",receipt:prior.receipt,approved:true});
+      if(typeof result.job!=="string")throw Error("restore approval unavailable");
+      if(active())void poll(result.job);
+    }catch{if(active()){busy=false;ready=false;controls();out.textContent="복원 승인이 만료됐거나 조건이 바뀌었습니다. 다시 확인하세요.";}}
+  });
+  controls();
   return panel;
 }
 
@@ -10834,6 +11013,62 @@ function localManualHistoryPanel(){
   return section;
 }
 
+function desktopBackupDeletePanel(){
+  const panel=el("details"), select=el("select"), msg=el("p");
+  panel.id="local-backup-delete"; msg.setAttribute("role","status");
+  const label=el("label","삭제할 백업 시점 "), load=el("button","백업 목록 확인"),
+    remove=el("button","선택한 백업 삭제");
+  label.append(select);load.type=remove.type="button";remove.disabled=true;
+  panel.append(el("summary","백업본 삭제"),
+    el("p","수집을 중지한 뒤 백업본 하나를 선택하세요. 매번 확인해야 삭제되며 운영 원본은 변경되지 않습니다.","obs-note"),
+    load,label,remove,msg);
+  const epoch=sessionGeneration, route="/api/operations/backup-delete";
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  let busy=false;
+  function controls(){load.disabled=select.disabled=busy;remove.disabled=busy||!select.value;}
+  async function send(fields){
+    const response=await hostFetch(route,{method:"POST",
+      body:new URLSearchParams({payload:JSON.stringify(fields)})});
+    return response.json();
+  }
+  load.addEventListener("click",async()=>{
+    if(!active()||busy)return;
+    busy=true;select.replaceChildren();controls();
+    try{
+      const data=await send({action:"list"});
+      if(!active())return;
+      if(data.state!=="listed")throw Error("list unavailable");
+      for(const point of data.points){
+        const option=el("option",kst(point.created_at));option.value=point.point;select.append(option);
+      }
+      msg.textContent=data.interrupted?"중단된 삭제의 남은 파일은 보존 중입니다. 자동 재시도하지 않습니다.":
+        (data.points.length?"백업 시점을 확인하고 삭제 대상을 선택하세요.":"삭제할 관리 백업본이 없습니다.");
+      if(data.protected_only)msg.textContent+=" 설치본 귀속을 확인할 수 없는 백업 "+data.protected_only+"개는 삭제 대상에서 제외했습니다.";
+    }catch{if(active())msg.textContent="백업 목록을 확인할 수 없습니다. 수집 중지와 저장소 상태를 확인하세요.";}
+    finally{busy=false;if(active())controls();}
+  });
+  remove.addEventListener("click",async()=>{
+    if(!active()||busy||!select.value)return;
+    busy=true;controls();
+    try{
+      const plan=await send({action:"preview",point:select.value});
+      if(!active())return;
+      if(plan.state!=="confirm_required")throw Error("preview unavailable");
+      const approved=confirm(kst(plan.created_at)+" 백업본 하나를 삭제할까요? 이 작업은 되돌릴 수 없으며 원본은 보존됩니다.");
+      const result=await send({action:approved?"confirm":"cancel",receipt:plan.receipt,
+        ...(approved?{approved:true}:{})});
+      if(!active())return;
+      select.replaceChildren();
+      msg.textContent=({deleted:"선택한 백업본을 삭제했습니다.", cancelled:"삭제하지 않았습니다.",
+        deletion_interrupted:"삭제가 중단되었습니다. 남은 파일을 보존하고 자동으로 재시도하지 않습니다."})[result.state]||
+        "삭제를 완료하지 못했습니다. 백업 목록을 다시 확인하세요.";
+    }catch{if(active())msg.textContent="삭제 요청을 확인할 수 없습니다. 백업 목록을 다시 확인하세요.";}
+    finally{busy=false;if(active())controls();}
+  });
+  select.addEventListener("change",controls);
+  return panel;
+}
+
 function localManualBackupPanel(){
   const panel=el("section");panel.id="local-manual-backup";
   const route="/api/operations/manual-backup",epoch=sessionGeneration;
@@ -10893,11 +11128,12 @@ function localBackupSchedulePanel(){
   }
   ["월","화","수","목","금","토","일"].forEach((day,i)=>{const o=el("option",day);o.value=i;weekday.append(o);});
   const labeled=(label,input)=>{const l=el("label",label+" ");l.append(input);return l;};
-  const save=el("button","예약 설정 저장"),next=el("p"),refresh=el("button","현재 예약 다시 확인");
+  const save=el("button","예약 설정 저장"),next=el("p"),lastEvent=el("p"),refresh=el("button","현재 예약 다시 확인");
+  lastEvent.className="obs-note";
   save.type="submit";refresh.type="button";
   form.append(labeled("자동 백업 활성화",enabled),labeled("주기",mode),
     labeled("간격(시간)",hours),labeled("기준 시각(KST)",anchor),labeled("요일",weekday),save);
-  panel.append(el("p","처음에는 꺼져 있습니다. 활성화 후 직접 저장해야 실행됩니다. 기존 백업을 자동 삭제하지 않습니다.","obs-note"),form,next,result,refresh);
+  panel.append(el("p","처음에는 꺼져 있습니다. 활성화 후 직접 저장해야 실행됩니다. 기존 백업을 자동 삭제하지 않습니다.","obs-note"),form,next,lastEvent,result,refresh);
   let current=null,busy=false;
   const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
   function controls(){
@@ -10913,6 +11149,9 @@ function localBackupSchedulePanel(){
     anchor.value=String(Math.floor(value.anchor_minutes/60)).padStart(2,"0")+":"+String(value.anchor_minutes%60).padStart(2,"0");
     weekday.value=String(value.weekday);
     next.textContent=value.enabled?"다음 예약: "+(value.next_at==null?"확인 불가":kst(value.next_at)):"예약 꺼짐 · 수동 실행과 독립";
+    const event=value.event,reasons={failed:"검증 실패",owner_unavailable:"소유권 확인 필요",location_unavailable:"백업 위치 사용 불가",
+      pending_writes:"대기 기록 처리 필요",disk_protection:"백업 공간 부족",verified:"백업 검증 완료"};
+    lastEvent.textContent=event?`최근 예약 상태 변경: ${event.state==="recovered"?"복구 확인":reasons[event.cause]||"미확인"} · ${kst(event.at)} · ${event.retry==="when_available"?"조건이 회복될 때 확인":event.next_at==null?"다음 시각 미확인":"당시 다음 예약 "+kst(event.next_at)}`:"기록된 예약 상태 변경이 없습니다.";
     controls();
   }
   async function load(){
@@ -11085,7 +11324,7 @@ function showSettings(c){
         request("/api/operations/overview").then(d=>{if(revision===capacityRequest)showStorage(d.storage);})
           .catch(()=>{if(revision===capacityRequest)showStorage(null);});
       };
-      obsHost.append(desktopBackupLocationPanel(refreshCapacity),localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel(),desktopRestoreReviewPanel());
+      obsHost.append(desktopStorageThresholdPanel(refreshCapacity),desktopStorageResumePanel(),desktopBackupLocationPanel(refreshCapacity),desktopBackupLocationPanel(null,true),localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel(),desktopRestoreReviewPanel(),desktopBackupDeletePanel());
       showStorage(null);
       refreshCapacity();
     }else{

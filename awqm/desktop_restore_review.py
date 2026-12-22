@@ -3,6 +3,8 @@ from contextlib import closing
 from datetime import datetime
 import json
 import sqlite3
+import shutil
+from time import monotonic
 
 from .maintenance import verify
 from .manual_history_backup_choice import _POINT
@@ -11,10 +13,19 @@ from .storage import require_supported_schema
 from .storage_locations import _collection_file_proof, _data_stat, _directory
 
 ROUTE = "/api/operations/observation-restore-review"
-_MAX_BYTES = 128 * 1024 * 1024
-_MAX_MANIFEST = 128 * 1024
-_MAX_FOLDERS = 32
-_MAX_FILES = 512
+_MAX_MANIFEST = 512 * 1024
+_MAX_FOLDERS = 2048
+_MAX_FILES = 10000
+_PROOF_SECONDS = 120
+
+
+def _bounded_proof(root,authorized,*,clock=monotonic):
+    """Capacity/elapsed limits, while every SQLite/file read stays streaming."""
+    total=shutil.disk_usage(root).total
+    if type(total) is not int or not 0<total<2**63:
+        raise ValueError("backup volume capacity is unverified")
+    deadline=clock()+_PROOF_SECONDS
+    return total,lambda: clock()<deadline and authorized() is True
 
 
 class RestoreReviewUnavailable(ValueError):
@@ -65,7 +76,7 @@ def _inventory(folder):
     return entries
 
 
-def review_restore_point(selection, requested, *, authorized):
+def review_restore_point(selection, requested, *, authorized, owner_state=None, service_owner=None, internal=False):
     if type(requested) is not int or not 0<requested<253402214399 or authorized() is not True:
         raise RestoreReviewUnavailable()
     try:
@@ -78,6 +89,7 @@ def review_restore_point(selection, requested, *, authorized):
             identity=None
         else:
             identity=_directory(root)[1]
+            budget,authorized=_bounded_proof(root,authorized)
             folders=[]
             for index,path in enumerate(root.iterdir()):
                 if index>=_MAX_FOLDERS:
@@ -95,9 +107,18 @@ def review_restore_point(selection, requested, *, authorized):
                     points.append((folder,meta))
             except (OSError,ValueError,OverflowError,TypeError,RecursionError):
                 failed+=1
-        points.sort(key=lambda pair:pair[1][3],reverse=True)
-        verified=None
-        budget=_MAX_BYTES
+        points.sort(key=lambda pair:datetime.fromisoformat(pair[1][-1]["created_at"]).timestamp(),reverse=True)
+        verified=selected=None
+        reason="no_complete_point"
+        current_binding=None
+        if owner_state is not None and service_owner is not None:
+            raise RestoreReviewUnavailable()
+        if service_owner is not None:
+            from .service_storage_topology import service_backup_binding
+            current_binding=service_backup_binding(service_owner)
+        elif owner_state is not None:
+            from .storage_locations import desktop_backup_binding
+            current_binding=desktop_backup_binding(owner_state)
         for folder,meta in points:
             if authorized() is not True:
                 raise RestoreReviewUnavailable()
@@ -114,14 +135,14 @@ def review_restore_point(selection, requested, *, authorized):
                         or set(data["files"])|{"manifest.json"}!=inventory.keys()):
                     raise ValueError("backup files differ from manifest")
                 proof=tuple(_collection_file_proof(folder/leaf,quiescent=authorized) for leaf in inventory)
-                if verify(folder)!=data:
+                if verify(folder,authorized=authorized,file_proofs={f.name:f for f in proof})!=data:
                     raise ValueError("backup contents changed")
                 observation=tuple(f for f in proof if _observation(f.name))
                 full=data.get("include_raw") is True and data.get("include_aggregates") is True
                 if full:
                     with closing(sqlite3.connect((folder/"core.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
                         require_supported_schema(db)
-                    _verify_restorable(folder,observation)
+                    _verify_restorable(folder,observation,allowed=authorized)
                 if (_inventory(folder)!=inventory or _metadata(folder)!=meta
                         or tuple(_collection_file_proof(folder/f.name,quiescent=authorized)
                                  for f in proof)!=proof):
@@ -129,6 +150,12 @@ def review_restore_point(selection, requested, *, authorized):
                 if not full:
                     protected+=1
                 elif verified is None:
+                    selected=(folder.name,meta,proof)
+                    marker=data.get("service_binding" if service_owner is not None else "desktop_binding")
+                    other=data.get("desktop_binding" if service_owner is not None else "service_binding")
+                    reason=("verified_owner" if current_binding is not None and marker==current_binding
+                            else "backup_owner_mismatch" if marker is not None or other is not None
+                            else "legacy_owner_unverified")
                     verified={"created_at":meta[3],
                               "scope":"observation",
                               "raw_partitions":sum(f.name.startswith("radio_") and len(f.name)==17
@@ -142,8 +169,10 @@ def review_restore_point(selection, requested, *, authorized):
         if (selection()!=start or authorized() is not True or identity is not None and _directory(root)[1]!=identity
                 or identity is None and root.exists()):
             raise RestoreReviewUnavailable()
-        return {"requested_at":requested,"candidate":verified,"verification_failed":failed,
-                "protected_only":protected,"activation_available":False,
+        result={"requested_at":requested,"candidate":verified,"verification_failed":failed,
+                "protected_only":protected,"activation_available":reason=="verified_owner",
+                "activation_reason":reason,
                 "difference_seconds":requested-verified["created_at"] if verified else None}
+        return (result,selected) if internal else result
     except (OSError,ValueError,RuntimeError,OverflowError,TypeError,RecursionError):
         raise RestoreReviewUnavailable() from None

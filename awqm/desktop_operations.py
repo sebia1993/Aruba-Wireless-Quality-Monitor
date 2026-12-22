@@ -37,7 +37,10 @@ from .user_interventions import UserInterventionStore
 from .internal_diagnostics import record_suppressed_exception
 from .manual_history_web import ManualHistoryReview, ROUTE as MANUAL_HISTORY_ROUTE
 from .manual_history_plan import ManualHistoryPlanner
-from .desktop_backup_location import DesktopBackupLocation, LocationRejected, parse_windows_backup_target
+from .desktop_backup_location import DesktopBackupLocation, DesktopCollectionLocation, LocationRejected, parse_windows_backup_target
+from .desktop_storage_fence import DesktopStorageFence
+from .desktop_observation_restore import DesktopObservationRestore, ROUTE as OBSERVATION_RESTORE_ROUTE
+from .desktop_backup_delete import DesktopBackupDelete, ROUTE as BACKUP_DELETE_ROUTE
 
 
 class OfflinePreviewChanged(ValueError):
@@ -56,10 +59,21 @@ class DesktopOperations:
         else:
             require_desktop_startup_storage(self.root,startup_storage)
         self.storage_paths=startup_storage
-        self.capacity = Capacity(self.storage_paths.collection, backup_selection=self._backup_capacity_selection)
+        self.capacity = Capacity(self.storage_paths.collection,backup_selection=self._backup_capacity_selection,
+            growth=getattr(diagnostics,"storage_growth",None),storage_revision=self.storage_paths.revision,
+            stop_policy=getattr(getattr(diagnostics,"storage_threshold",None),"current",None))
         self._backup_location=DesktopBackupLocation(self.root)
+        self.storage_fence=DesktopStorageFence()
+        self._collection_location=DesktopCollectionLocation(self.root,guard=self._collection_location_guard,
+            prepare_approved=self.close)
+        self._observation_restore=DesktopObservationRestore(self.root,
+            guard=lambda state,auth,idle:self._collection_location_guard(state,auth,idle,restore=True),
+            prepare=self.close)
+        self._backup_delete=DesktopBackupDelete()
+        from .manual_history_candidate import NativeHistoryCandidate
         self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection),
-                                                  state_root=self.root if self.storage_paths.revision==0 else None)
+            state_root=self.root if self.storage_paths.revision==0 else None,
+            candidate=NativeHistoryCandidate(lambda:self.devices.lock))
         self._audit = None
         self._offline_receipt = None
         self._manual_backup_offer=None
@@ -74,7 +88,9 @@ class DesktopOperations:
 
     @property
     def v15(self):
+        from .storage_locations import require_desktop_startup_storage
         with self._lock:
+            require_desktop_startup_storage(self.root,self.storage_paths)
             if self._v15 is None:
                 from .v15_api import V15Services
                 self._v15 = V15Services(self.root, self.storage_paths.collection, owner="desktop")
@@ -87,11 +103,16 @@ class DesktopOperations:
                 self._v15 = None
 
     def _metadata_path(self, name):
-        root = _safe_user_root(self.root / "data").parent
-        path = safe_path(root, name)
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for suffix in ("-wal", "-shm", "-journal"):
-            safe_path(root, name + suffix)
+        if name in ("data/interests.db","data/user-interventions.db","data/ap-focus.db"):
+            from .storage_locations import require_desktop_startup_storage
+            require_desktop_startup_storage(self.root,self.storage_paths)
+            root,name=self.storage_paths.collection,name.removeprefix("data/")
+        else:
+            root=_safe_user_root(self.root/"data").parent
+        path=safe_path(root,name)
+        path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        for suffix in ("-wal","-shm","-journal"):
+            safe_path(root,name+suffix)
         return path
 
     @property
@@ -836,6 +857,38 @@ class DesktopOperations:
                 return 202, {"queued": True}
         raise ValueError("unknown hang route")
 
+    def _storage_threshold_settings(self,request,owner,authorize):
+        import json
+        from .control_ledger import settings_restore_guard
+        from .offline_analysis_http import _unique_keys
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+        def admitted():
+            authorize()
+            return (not self.devices.closed and not self.devices.handoff_pending
+                    and self._service_state() in ("missing","stopped")
+                    and self._current_storage_paths()==self.storage_paths)
+        policy=getattr(self.diagnostics,"storage_threshold",None)
+        if policy is None or not admitted():
+            return 409,{"error":"desktop_storage_owner_required"}
+        if "fields" not in request:
+            return 200,policy.describe()
+        try:
+            body=request["fields"]
+            if type(body) is not dict or body.keys()!={"payload"} or type(body["payload"]) is not str or len(body["payload"])>256:
+                raise ValueError
+            fields=json.loads(body["payload"],object_pairs_hook=_unique_keys)
+            if type(fields) is not dict or fields.keys()!={"percent","revision","confirmed"} or fields["confirmed"] is not True:
+                raise ValueError
+        except (ValueError,RecursionError):
+            return 400,{"error":"explicit_storage_threshold_confirmation_required"}
+        try:
+            with self.devices.lock,settings_restore_guard(self.root):
+                result=policy.configure(fields["revision"],fields["percent"],authorized=admitted)
+        except (OSError,ValueError,RuntimeError):
+            return 409,{"error":"storage_threshold_not_admitted"}
+        return 200,result
+
     def _backup_schedule_settings(self, request, owner, authorize):
         """Only the authenticated local owner may configure its own schedule.
 
@@ -860,7 +913,8 @@ class DesktopOperations:
             value=asdict(record.policy)
             value.pop("enabled_at")
             _,next_at=schedule_window(record.policy, now, last_claimed=record.last_claimed)
-            return {"revision":revision(record), **value, "next_at":next_at}
+            recent=getattr(self.diagnostics,"scheduled_backup_event",lambda:None)()
+            return {"revision":revision(record),**value,"next_at":next_at,"event":recent}
         if not admitted():
             return 409, {"error":"local_backup_owner_required"}
         store=BackupScheduleStore(self.root)
@@ -983,12 +1037,35 @@ class DesktopOperations:
             pass
         return None
 
-    def _desktop_backup_location(self,request,owner,authorize):
+    def _collection_location_guard(self,state,authorized,quiescent,*,restore=False):
+        from contextlib import contextmanager
+        from .desktop_backup_location import _native_guard
+        @contextmanager
+        def guard():
+            # Drain authenticated HTTP traffic first, then stop direct
+            # Desktop/tray starts for the entire copy and pointer switch.
+            with self.storage_fence.exclusive(), self.devices.lock:
+                native=(_native_guard(state,authorized,quiescent,owns_control_fence=True) if restore
+                        else _native_guard(state,authorized,quiescent))
+                with native as proof:
+                    try:
+                        yield proof
+                    finally:
+                        try:
+                            selected=self._current_storage_paths()
+                            if selected.collection!=self.storage_paths.collection:
+                                self.storage_fence.restart_required=True
+                        except (ValueError,OSError):
+                            self.storage_fence.restart_required=True
+        return guard()
+
+    def _desktop_backup_location(self,request,owner,authorize,*,collection=False):
         import json
         from .offline_analysis_http import _unique_keys
         if not owner or not callable(authorize):
             raise ExportDenied("Local session changed")
         authorize()
+        coordinator=self._collection_location if collection else self._backup_location
         fields=request.get("fields")
         if fields is None:
             try:
@@ -997,7 +1074,7 @@ class DesktopOperations:
                 matches=(self.storage_paths.backup_available and
                          replace(selected,backup_available=True)==replace(self.storage_paths,backup_available=True))
                 return 200,{"collection":str(selected.collection),"backup":str(selected.backup),
-                            "backup_available":selected.backup_available,"collection_change_available":False,
+                            "backup_available":selected.backup_available,"collection_change_available":True,
                             "activation":"unavailable" if not selected.backup_available else
                                 "current_startup_selection" if matches else "restart_required",
                             "restart_required":not matches}
@@ -1017,6 +1094,8 @@ class DesktopOperations:
                   "cancel":{"action","receipt"},"status":{"action","job"}}
             if fields.keys()!=keys.get(action):
                 raise ValueError
+            if collection and self.storage_fence.restart_required and action!="status":
+                return 409,{"state":"restart_required"}
             for key in ("receipt","job"):
                 if key in fields and (type(fields[key]) is not str or len(fields[key])!=32):
                     raise ValueError
@@ -1038,17 +1117,115 @@ class DesktopOperations:
                     and self.diagnostics.status().get("writer_active") is False)
         try:
             if action=="cancel":
-                if not self._backup_location.cancel(owner,fields["receipt"]):raise LocationRejected()
+                if not coordinator.cancel(owner,fields["receipt"]):raise LocationRejected()
                 return 200,{"state":"cancelled"}
             if action=="status":
-                return 200,self._backup_location.status(owner,fields["job"])
+                return 200,coordinator.status(owner,fields["job"])
             if action=="preview":
-                return 200,self._backup_location.preview(parse_windows_backup_target(fields["target"]),
+                return 200,coordinator.preview(parse_windows_backup_target(fields["target"]),
                     owner=owner,authorized=authorized,quiescent=quiescent)
-            return 202,self._backup_location.apply(owner,fields["receipt"],approved=fields["approved"],
+            return 202,coordinator.apply(owner,fields["receipt"],approved=fields["approved"],
                                                    authorized=authorized,quiescent=quiescent)
         except LocationRejected:
             return 409,{"state":"location_review_unavailable"}
+
+    def _desktop_observation_restore(self, request, owner, authorize):
+        import json
+        from .offline_analysis_http import _unique_keys
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+        authorize()
+
+        def authorized():
+            try:
+                authorize()
+                return not self.devices.closed and not self.devices.handoff_pending
+            except (ExportDenied,OSError,RuntimeError):
+                return False
+
+        def quiescent():
+            return (authorized() and self._service_state() in ("missing","stopped")
+                    and self.devices.batch is None and self.devices._exception_probe is None
+                    and self.devices._ownership()=="idle"
+                    and self.diagnostics.status().get("writer_active") is False)
+
+        try:
+            fields=request.get("fields")
+            if type(fields) is not dict or fields.keys()!={"payload"}:
+                raise ValueError
+            raw=fields["payload"]
+            if type(raw) is not str or len(raw)>1024:
+                raise ValueError
+            fields=json.loads(raw,object_pairs_hook=_unique_keys)
+            keys={"preview":{"action","target","requested_at"},"rollback_preview":{"action"},"apply":{"action","receipt","approved"},
+                  "cancel":{"action","receipt"},"status":{"action","job"}}
+            if type(fields) is not dict or type(fields.get("action")) is not str or fields.keys()!=keys.get(fields["action"]):
+                raise ValueError
+            for key in ("receipt","job"):
+                if key in fields and (type(fields[key]) is not str or len(fields[key])!=32):
+                    raise ValueError
+        except (TypeError,ValueError,RecursionError):
+            return 400,{"state":"invalid_request"}
+        action=fields["action"]
+        coordinator=self._observation_restore
+        try:
+            if action=="status":
+                return 200,coordinator.status(owner,fields["job"])
+            if self.storage_fence.restart_required:
+                return 409,{"state":"restart_required"}
+            if action=="cancel":
+                return 200,coordinator.cancel(owner,fields["receipt"])
+            if action=="rollback_preview":
+                return 200,coordinator.preview_rollback(owner=owner,authorized=authorized,quiescent=quiescent)
+            if action=="preview":
+                return 200,coordinator.preview(parse_windows_backup_target(fields["target"]),
+                    fields["requested_at"],owner=owner,authorized=authorized,quiescent=quiescent)
+            return 202,coordinator.apply(owner,fields["receipt"],approved=fields["approved"],
+                                         authorized=authorized,quiescent=quiescent)
+        except (OSError,ValueError,RuntimeError,RecursionError,SqliteError):
+            return 409,{"state":"restore_unavailable"}
+
+    def _desktop_backup_delete(self, request, owner, authorize):
+        import json
+        from .offline_analysis_http import _unique_keys
+        from contextlib import contextmanager
+        from .desktop_backup_location import _native_guard
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+
+        def authorized():
+            try:
+                authorize()
+                return not self.devices.closed and not self.devices.handoff_pending
+            except (ExportDenied, OSError, RuntimeError):
+                return False
+
+        def quiescent():
+            return (authorized() and self.devices.batch is None and self.devices._exception_probe is None
+                    and self.devices._ownership()=="idle"
+                    and self.diagnostics.status().get("writer_active") is False)
+
+        effective = None
+        @contextmanager
+        def lease():
+            nonlocal effective
+            with self.devices.lock, _native_guard(self.root.resolve(),authorized,quiescent) as (allowed,_):
+                effective=allowed
+                yield
+
+        def active():
+            return effective is not None and effective() is True
+
+        fields=request.get("fields")
+        if type(fields) is dict and fields.keys()=={"payload"}:
+            try:
+                if type(fields["payload"]) is not str or len(fields["payload"])>1024:
+                    raise ValueError
+                fields=json.loads(fields["payload"],object_pairs_hook=_unique_keys)
+            except (ValueError,RecursionError):
+                return 400,{"state":"invalid_request"}
+        return self._backup_delete.request(fields,owner=owner,authorize=active,
+                                           select=self._current_storage_paths,lease=lease)
 
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
@@ -1056,6 +1233,12 @@ class DesktopOperations:
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path==OBSERVATION_RESTORE_ROUTE:
+            if path.query:raise ValueError("invalid observation restore route")
+            return self._desktop_observation_restore(request,restore_owner,authorize_restore)
+        if path.path==BACKUP_DELETE_ROUTE:
+            if path.query:raise ValueError("invalid backup deletion route")
+            return self._desktop_backup_delete(request,restore_owner,authorize_restore)
         if path.path=="/api/operations/observation-restore-review":
             from .desktop_restore_review import review_restore_point, RestoreReviewUnavailable
             if path.query or not restore_owner or not callable(authorize_restore):
@@ -1071,14 +1254,15 @@ class DesktopOperations:
                 authorize_restore()
                 return not self.devices.closed and not self.devices.handoff_pending
             try:
-                result=review_restore_point(self._current_storage_paths,int(stamp),authorized=review_authorized)
+                result=review_restore_point(self._current_storage_paths,int(stamp),authorized=review_authorized,owner_state=self.root)
                 authorize_restore()
                 return 200,result
             except RestoreReviewUnavailable:
                 return 409,{"state":"restore_review_unavailable","activation_available":False}
-        if path.path=="/api/operations/backup-location":
-            if path.query:raise ValueError("invalid backup location route")
-            return self._desktop_backup_location(request,restore_owner,authorize_restore)
+        if path.path in ("/api/operations/backup-location","/api/operations/collection-location"):
+            if path.query:raise ValueError("invalid storage location route")
+            return self._desktop_backup_location(request,restore_owner,authorize_restore,
+                collection=path.path.endswith("/collection-location"))
         if path.path == MANUAL_HISTORY_ROUTE:
             if path.query:
                 raise ValueError("invalid history review route")
@@ -1090,6 +1274,10 @@ class DesktopOperations:
             if path.query:
                 raise ValueError("invalid backup schedule route")
             return self._backup_schedule_settings(request,restore_owner,authorize_restore)
+        if path.path == "/api/operations/storage-threshold":
+            if path.query:
+                raise ValueError("invalid storage threshold route")
+            return self._storage_threshold_settings(request,restore_owner,authorize_restore)
         if path.path == ap_stability_api.ROUTE:
             if self._service_state() not in ("missing", "stopped") or self.devices.handoff_pending:
                 return 503, {"error":"service_owner_required"}

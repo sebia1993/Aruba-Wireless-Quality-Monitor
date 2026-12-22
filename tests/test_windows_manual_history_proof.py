@@ -131,15 +131,27 @@ class WindowsHistoryProofTest(TestCase):
             with closing(sqlite3.connect(operator)) as db,db:
                 db.execute("""INSERT INTO user_interventions(kind,target,started_at,detail,created_at)
                               VALUES ('pause','fixture',?,'kept operator note',?)""",(now,now))
-            # Make the native ACL fixture explicit even on elevated WindowsCI,
-            # where a child object's default owner may be Administrators.
-            descriptor=sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
-                f"O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)",sec.SDDL_REVISION_1)
-            for path in [state,*state.rglob("*")]:
-                sec.SetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
-                    sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION|
-                    sec.PROTECTED_DACL_SECURITY_INFORMATION,descriptor.GetSecurityDescriptorOwner(),
-                    None,descriptor.GetSecurityDescriptorDacl(),None)
+            # Secure leaves before replacing any inherited parent grants. Directory
+            # grants also cover new fixture-only children (e.g. SQLite journals).
+            # Leave the original owner untouched; native proof accepts these three
+            # owners, and the CI token need not have WRITE_OWNER.
+            trusted_owners={sid,"S-1-5-18","S-1-5-32-544"}
+            dacl={directory:sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                f"D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)",
+                sec.SDDL_REVISION_1).GetSecurityDescriptorDacl()
+                for directory,flags in ((False,""),(True,"OICI"))}
+            paths=sorted((state,*state.rglob("*")),key=lambda path:len(path.parts),reverse=True)
+            for path in paths:
+                try:
+                    sec.SetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
+                        sec.DACL_SECURITY_INFORMATION|sec.PROTECTED_DACL_SECURITY_INFORMATION,
+                        None,None,dacl[path.is_dir()],None)
+                    info=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
+                                                 sec.OWNER_SECURITY_INFORMATION)
+                except Exception as exc:
+                    raise AssertionError(f"ACL fixture setup failed at {path.relative_to(state)}") from exc
+                self.assertIn(sec.ConvertSidToStringSid(info.GetSecurityDescriptorOwner()),
+                              trusted_owners,str(path.relative_to(state)))
             planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
             active=["fixture-owner",True]
             owner=lambda:active[0]
@@ -191,12 +203,34 @@ class WindowsHistoryProofTest(TestCase):
                 denied=apply(plan,proof,expected="S-1-5-18" if sid!="S-1-5-18" else "S-1-5-19")
                 self.assertEqual(Counter(r.status for r in denied),{"failed":2})
                 self.assertEqual(files(),before)
-                plan,proof=review()
-                report=apply(plan,proof)
-                self.assertEqual([(r.day,r.status,r.deleted_rows) for r in report],
-                                 [(day,"completed",1) for day in days])
-                with self.assertRaises(PlanRejected):
-                    apply(plan,proof)
+                # Positive path also traverses the release-gated review handler;
+                # Windows SID, handles, exclusion and SQLite stay completely real.
+                from contextlib import nullcontext
+                from awqm.manual_history_candidate import NativeHistoryCandidate
+                from awqm.manual_history_web import ManualHistoryReview
+                route=ManualHistoryReview(planner,state_root=state,candidate=NativeHistoryCandidate(nullcontext))
+                route._backups._prove=lambda *a,**kw:build_history_protection(*a,**kw,wall_clock=lambda:now)
+                def request(fields):
+                    return route.request(fields,owner="fixture-owner",
+                        authorized=lambda:owner()=="fixture-owner",quiescent=quiescent)
+                with patch("awqm.manual_history_candidate._NATIVE_ROUTE_QUALIFIED",True):
+                    code,plan=request({"action":"preview","days":list(days),"kinds":["hourly"]})
+                    self.assertEqual(code,200)
+                    base={"receipt":plan["receipt"]}
+                    code,candidates=request(base|{"action":"backup_choices"})
+                    self.assertEqual(code,200)
+                    code,selected=request(base|{"action":"backup_select","backup_id":candidates["backup_choices"][0]["id"]})
+                    self.assertEqual(code,200)
+                    code,ack=request(base|{"action":"backup_acknowledge","backup_receipt":selected["backup_receipt"],
+                                           "acknowledged":True})
+                    self.assertEqual((code,ack["execution_available"]),(200,True))
+                    self.assertEqual(files(),before)
+                    approval=base|{"action":"approve","days":list(days),"kinds":["hourly"],"approved":True}
+                    code,report=request(approval)
+                    self.assertEqual((code,report["state"]),(200,"completed"),report)
+                    self.assertEqual([(r["day"],r["status"],r["deleted_rows"]) for r in report["results"]],
+                                     [(day,"completed",1) for day in days])
+                    self.assertEqual(request(approval),(409,{"state":"stale"}))
             with closing(sqlite3.connect(target)) as db:
                 self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),[(kept,)])
             after=files()

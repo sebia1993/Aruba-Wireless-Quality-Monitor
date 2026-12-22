@@ -169,6 +169,68 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.diag.status()["writer_active"])
         self.assertTrue(self.diag.status()["storage_error"])
 
+    def test_disk_resume_receipt_requires_same_writer_real_recovery_and_is_one_use(self):
+        available=[50_000_000_000]
+        self.diag=LocalDiagnostics(self.root,profiles=lambda:[profile()],
+            usage=lambda _:SimpleNamespace(free=available[0],total=100_000_000_000))
+        self.addCleanup(self.diag.close_writer)
+        self.diag.open_writer(profile())
+        self.assertIsNone(self.diag._disk_resume_receipt())
+        available[0]=4_000_000_000
+        with self.assertRaises(RuntimeError):
+            self.diag.check_ready()
+        receipt=self.diag._disk_resume_receipt()
+        self.assertIsNotNone(receipt)
+        self.assertTrue(self.diag._reserve_disk_resume(receipt))
+        self.assertFalse(self.diag._reserve_disk_resume(receipt))
+        self.assertIsNone(self.diag._take_disk_resume_readiness(object()))
+        available[0]=12_000_000_000
+        with self.assertRaisesRegex(RuntimeError,"승인된 수집 집합"):
+            self.diag.check_ready()
+        self.assertIs(self.diag._disk_resume_receipt(),receipt)
+        lock=sqlite3.connect(self.root/"core.db")
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+            self.assertIsNone(self.diag._take_disk_resume_readiness(receipt))
+            self.assertIs(self.diag._disk_resume_receipt(),receipt)
+        finally:
+            lock.close()
+        ready=self.diag._take_disk_resume_readiness(receipt)
+        self.assertTrue(ready.ready())
+        self.assertIsNone(self.diag._take_disk_resume_readiness(receipt))
+
+    def test_owned_sampling_warns_once_and_alert_preference_does_not_disable_stop(self):
+        available=[35_000_000_000]
+        profiles=Profiles(self.root.parent)
+        self.diag=LocalDiagnostics(self.root,profiles=lambda:[profile()],
+            usage=lambda _:SimpleNamespace(free=available[0],total=100_000_000_000))
+        self.addCleanup(self.diag.close_writer)
+        monitor=DeviceMonitor(diagnostics=self.diag)
+        web=DeviceWeb(profiles,monitor)
+        web.alerts_enabled=True
+        self.diag.open_writer(profile())
+
+        def sample(free):
+            available[0]=free
+            with self.diag._lock:
+                self.diag._check_disk()
+                self.diag._next_growth_sample=0
+                self.diag._sample_storage_growth(self.diag._stop)
+
+        sample(18_000_000_000)
+        self.assertEqual([row["kind"] for row in web.poll_alerts()],["storage_warning"])
+        sample(16_000_000_000)
+        self.assertEqual(web.poll_alerts(),[])
+        sample(35_000_000_000)
+        sample(19_000_000_000)
+        self.assertEqual([row["kind"] for row in web.poll_alerts()],["storage_warning"])
+        web.alerts_enabled=False
+        available[0]=4_000_000_000
+        with self.assertRaises(RuntimeError):
+            self.diag.check_ready()
+        self.assertTrue(self.diag.tray_disk_protection())
+        self.assertEqual(web.poll_alerts(),[])
+
     def test_real_sqlite_shutdown_lock_then_recovery_is_idempotent(self):
         from awqm.storage import Store
         from tests.test_storage_lifecycle import row

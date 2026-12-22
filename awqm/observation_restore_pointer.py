@@ -4,14 +4,15 @@ Backend only. The caller must already hold the collection/maintenance
 owner gate and keep writers and observation connections closed throughout.
 The control fence is acquired here. This is not a route or activation API.
 """
-from dataclasses import dataclass
-from contextlib import closing
+from dataclasses import dataclass,replace
+from contextlib import ExitStack,closing,contextmanager
 from pathlib import Path
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import sys
 from uuid import uuid4
 
 from .control_ledger import ControlLedger
@@ -20,7 +21,8 @@ from .storage import DAY,MONTH
 from .storage_locations import (LocationPreview,LocationSelection,LocationSelectionStore,
     _SELECTION_LOCK,_backup_inventory,_backup_space,_collection_file_proof,_data_stat,
     _directory,capture_closed_collection,prove_location_writable,read_restore_pointer_receipt,
-    StorageRestoreRecoveryRequired)
+    _overlaps,_synced,_system_protected_roots,
+    StorageRestoreRecoveryRequired,desktop_backup_binding,_verify_collection_operator_tables)
 
 
 @dataclass(frozen=True,slots=True,repr=False)
@@ -31,39 +33,146 @@ class ObservationRestorePreview:
     current: tuple
     files: tuple
     total_bytes: int
+    preserved: tuple=()
+    owner_bound: bool=False
 
 
 def _observation(name):
     return name=="core.db" or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
 
 
-def preview_observation_restore(location,snapshot_name,selection,*,quiescent):
+_PRESERVE=frozenset(("interests.db","ap-focus.db","user-interventions.db",
+                     "hang-investigations.sqlite3","maintenance.json"))
+
+
+def _verify_preserved(root,files,allowed):
+    for file in files:
+        if allowed() is not True:
+            raise PermissionError("restore owner gate changed")
+        path=root/file.name
+        if file.name not in _PRESERVE:
+            raise ValueError("collection contains separately scoped data")
+        if file.name=="maintenance.json":
+            if not 0<file.size<=1024*1024:
+                raise ValueError("maintenance policy is not verifiable")
+            with path.open("rb") as stream:
+                raw=stream.read(1024*1024+1)
+            def unique(pairs):
+                result={}
+                for key,value in pairs:
+                    if key in result:raise ValueError("duplicate maintenance field")
+                    result[key]=value
+                return result
+            if type(json.loads(raw.decode("utf-8-sig"),object_pairs_hook=unique)) is not dict:
+                raise ValueError("maintenance policy is not verifiable")
+        else:
+            with closing(sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+                _verify_collection_operator_tables(db,file.name)
+                if file.name=="hang-investigations.sqlite3" and db.execute(
+                        "SELECT 1 FROM hang_investigations WHERE state IN ('QUEUED','RUNNING') LIMIT 1").fetchone():
+                    raise ValueError("active investigation blocks storage restore")
+
+
+class RestoreOperatorRecordsChanged(ValueError):
+    """The selected observation core cannot preserve current operator decisions."""
+
+
+def _require_same_core_operator_records(current,backup,allowed):
+    """Never swap older operator decisions in for newer decisions in core.db."""
+    from itertools import zip_longest
+    sentinel=object()
+    with (closing(sqlite3.connect(current.as_uri()+"?mode=ro&immutable=1",uri=True)) as a,
+          closing(sqlite3.connect(backup.as_uri()+"?mode=ro&immutable=1",uri=True)) as b):
+        for table in ("rf_incident_reviews","hang_operator_actions"):
+            def rows(db):
+                fields=db.execute("PRAGMA table_info("+table+")").fetchall()
+                if not fields:return (),iter(())
+                fields=tuple(r[1] for r in fields)
+                order=",".join(str(i+1) for i in range(len(fields)))
+                return fields,db.execute("SELECT * FROM "+table+" ORDER BY "+order)
+            ca,aa=rows(a)
+            cb,bb=rows(b)
+            if ca!=cb and ca and cb:
+                raise RestoreOperatorRecordsChanged("operator record schema differs")
+            for index,(old,new) in enumerate(zip_longest(aa,bb,fillvalue=sentinel)):
+                if allowed() is not True or index>=100000 or old!=new:
+                    raise RestoreOperatorRecordsChanged("backup would displace current operator records")
+
+
+def preview_observation_restore(location,snapshot_name,selection,*,quiescent,owner_state=None,service_owner=None):
     if (type(location) is not LocationPreview or location.kind!="collection"
             or type(selection) is not LocationSelection or type(snapshot_name) is not str
             or (location.source,location.other)!=(selection.collection,selection.backup)
             or location.identities[:2]!=selection.identities):
         raise ValueError("exact existing storage and backup selection required")
-    live=capture_closed_collection(location,quiescent=quiescent)
+    if service_owner is not None:
+        from .service_storage_topology import service_backup_binding
+        if owner_state is not None or selection.binding!=service_owner or selection.revision<1:
+            raise ValueError("exact previously selected Service storage required")
+        expected_marker=("service_binding",service_backup_binding(service_owner))
+    elif owner_state is not None:
+        expected_marker=("desktop_binding",desktop_backup_binding(owner_state))
+    else:
+        expected_marker=None
+    # The old active source can legitimately be larger than the requested
+    # older backup. Measure it only for immutable source verification; the
+    # write/capacity limit stays the separately approved restore estimate.
+    if expected_marker is not None:
+        source_total=0
+        for index,item in enumerate(location.source.iterdir()):
+            if index>=10000 or quiescent() is not True:
+                raise ValueError("current observation inventory is unavailable")
+            source_total+=_data_stat(item.lstat())[1]
+        live_location=replace(location,copy_bytes=max(location.copy_bytes,source_total))
+    else:
+        live_location=location
+    live=capture_closed_collection(live_location,quiescent=quiescent)
     # Do not drop policy, separately authorized history or operator state in
     # an observation-only cutover. Later callers must classify these first.
-    if any(not _observation(f.name) for f in live.files):
-        raise ValueError("collection contains separately scoped data")
-    snapshots=_backup_inventory(location.other,quiescent)
+    preserved=tuple(f for f in live.files if not _observation(f.name))
+    owner_bound=expected_marker is not None
+    if preserved:
+        if not owner_bound:
+            raise ValueError("collection contains separately scoped data")
+        _verify_preserved(location.source,preserved,quiescent)
+    snapshots=_backup_inventory(location.other,quiescent,
+        selected_name=snapshot_name if owner_bound else None)
     chosen=next((s for s in snapshots if s.name==snapshot_name),None)
     if chosen is None:raise ValueError("selected verified backup unavailable")
-    files=tuple(f for f in chosen.files if _observation(f.name))
+    if owner_bound:
+        marker=location.other/snapshot_name/"manifest.json"
+        if _collection_file_proof(marker,quiescent=quiescent)!=next(
+                f for f in chosen.files if f.name=="manifest.json"):
+            raise ValueError("backup owner evidence changed")
+        with marker.open("rb") as stream:
+            data=json.loads(stream.read(4*1024*1024+1))
+        if (data.get(expected_marker[0])!=expected_marker[1]
+                or data.get("include_raw") is not True or data.get("include_aggregates") is not True):
+            raise ValueError("backup owner or scope is not verified")
+    observations=tuple(f for f in chosen.files if _observation(f.name))
+    if owner_bound:
+        _verify_restorable(location.other/snapshot_name,observations,allowed=quiescent)
+        _require_same_core_operator_records(location.source/"core.db",
+            location.other/snapshot_name/"core.db",quiescent)
+    files=tuple(sorted((*observations,*preserved),key=lambda f:f.name))
     total=sum(f.size for f in files)
     if not files or total>location.copy_bytes:
         raise ValueError("restore exceeds approved copy estimate")
-    if capture_closed_collection(location,quiescent=quiescent).files!=live.files:
+    if capture_closed_collection(live_location,quiescent=quiescent).files!=live.files:
         raise ValueError("current observation storage changed")
-    return ObservationRestorePreview(location,selection,chosen,live.files,files,total)
+    return ObservationRestorePreview(location,selection,chosen,live.files,files,total,preserved,owner_bound)
 
 
-def _verify_restorable(directory,files):
+def _verify_restorable(directory,files,*,allowed=None):
     names={f.name for f in files}
-    _validate_restored_incident_links(directory/"core.db")
+    if allowed is not None and allowed() is not True:
+        raise PermissionError("restore verification deadline or owner changed")
+    if allowed is None:
+        _validate_restored_incident_links(directory/"core.db")
+    else:
+        _validate_restored_incident_links(directory/"core.db",authorized=allowed)
     with closing(sqlite3.connect((directory/"core.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        if allowed is not None:db.set_progress_handler(lambda:0 if allowed() is True else 1,65536)
         if (db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]
                 or db.execute("SELECT COUNT(*) FROM pending").fetchone()!=(0,)):
             raise ValueError("restored observation data failed integrity checks")
@@ -90,7 +199,7 @@ def _inspect_recovery_data(path,receipt,actual,quiescent):
     identity=_directory(path)[1]
     names=[]
     for p in path.iterdir():
-        if len(names)>=10000 or not _observation(p.name):
+        if len(names)>=10000 or not (_observation(p.name) or p.name in _PRESERVE):
             raise StorageRestoreRecoveryRequired("unrecognized observation inventory")
         names.append(p.name)
     names=tuple(sorted(names))
@@ -101,6 +210,7 @@ def _inspect_recovery_data(path,receipt,actual,quiescent):
         raise StorageRestoreRecoveryRequired("observation inventory changed since restore")
     if actual=="verified_copy_selected":
         _verify_restorable(path,files)
+        _verify_preserved(path,tuple(f for f in files if f.name in _PRESERVE),quiescent)
 
 
 def inspect_observation_restore_recovery(store):
@@ -238,7 +348,7 @@ def reconcile_observation_restore(store,*,authorized,quiescent):
         return actual
 
 def apply_observation_restore(store,approved,*,authorized,quiescent,
-                              usage=shutil.disk_usage,protected_roots=()):
+                              usage=shutil.disk_usage,protected_roots=(),verify_destination=None):
     """Publish under exact approval after full readback, preserve all originals."""
     from .fs_safe import atomic_write_bytes,publish_new_directory
     from .service_config import safe_path
@@ -246,6 +356,13 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             or type(approved) is not ObservationRestorePreview):
         raise ValueError("exact restore request required")
     loc=approved.location
+    owner_state=store.root if approved.owner_bound and store.owner=="desktop" else None
+    service_owner=None
+    if store.owner=="service":
+        from .service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED
+        if not SERVICE_STORAGE_SELECTION_ENABLED or not approved.owner_bound or store._stopped_service_owner is None:
+            raise PermissionError("qualified stopped Service restore authority required")
+        service_owner=store._binding()
 
     def allowed():
         return (callable(authorized) and authorized(approved) is True
@@ -257,7 +374,7 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
     with _SELECTION_LOCK:
         if store.read()!=approved.selection:
             raise ValueError("current selection changed")
-        refreshed=preview_observation_restore(loc,approved.snapshot.name,approved.selection,quiescent=allowed)
+        refreshed=preview_observation_restore(loc,approved.snapshot.name,approved.selection,quiescent=allowed,owner_state=owner_state,service_owner=service_owner)
         if refreshed!=approved:
             raise ValueError("approved restore inventory changed")
         require()
@@ -272,6 +389,8 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
                  "old":_selection_receipt(approved.selection),"new":None,
                  "old_inventory":_inventory_digest(approved.current),"new_inventory":None,
                  "ledger":[baseline["installation_id"],baseline["last_seq"],baseline["last_hash"]]}
+        if approved.owner_bound:
+            journal.update(version=3,retained_root=[str(loc.source),loc.identities[0]])
         require()
         _persist_pointer_receipt(store,journal)
         armed=False
@@ -281,7 +400,7 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             armed=True
             current=prove_location_writable(loc,state_root=store.root,authorized=allowed,
                                             usage=usage,protected_roots=protected_roots)
-            refreshed=preview_observation_restore(current,approved.snapshot.name,approved.selection,quiescent=allowed)
+            refreshed=preview_observation_restore(current,approved.snapshot.name,approved.selection,quiescent=allowed,owner_state=owner_state,service_owner=service_owner)
             if (current.identities!=loc.identities or current.target_total!=loc.target_total
                     or (refreshed.snapshot,refreshed.current,refreshed.files,refreshed.total_bytes)
                     !=(approved.snapshot,approved.current,approved.files,approved.total_bytes)):
@@ -306,7 +425,7 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             for expected in approved.files:
                 anchor(stage)
                 before=(expected.identity,expected.size,expected.modified_ns)
-                original=source/expected.name
+                original=(loc.source if expected in approved.preserved else source)/expected.name
                 flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
                 with os.fdopen(os.open(original,flags),"rb") as inp:
                     if _data_stat(os.fstat(inp.fileno()))!=before:
@@ -335,12 +454,15 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
                     found=_collection_file_proof(path/f.name,quiescent=allowed)
                     if (found.size,found.sha256)!=(f.size,f.sha256):
                         raise ValueError("restore copy hash mismatch")
-                _verify_restorable(path,approved.files)
+                _verify_restorable(path,approved.files,allowed=allowed)
+                _verify_preserved(path,approved.preserved,allowed)
+                if verify_destination is not None:verify_destination(path)
                 if (tuple(sorted(p.name for p in loc.source.iterdir()))!=tuple(f.name for f in approved.current)
                         or tuple(_collection_file_proof(loc.source/f.name,quiescent=allowed)
                                  for f in approved.current)!=approved.current):
                     raise ValueError("live collection changed after approval")
-                latest=next((s for s in _backup_inventory(loc.other,allowed)
+                latest=next((s for s in _backup_inventory(loc.other,allowed,
+                             selected_name=approved.snapshot.name if approved.owner_bound else None)
                              if s.name==approved.snapshot.name),None)
                 if latest!=approved.snapshot or not ledger.verify_continuity().get("ok"):
                     raise ValueError("backup or control continuity changed")
@@ -377,3 +499,147 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
                 _resolve_operation_fence(ledger,journal,actual,allowed)
                 journal["phase"]="closed"
                 _persist_pointer_receipt(store,journal)
+
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class RetainedObservationOffer:
+    original: Path
+    identity: tuple
+    current: LocationSelection
+    previous_receipt: dict
+
+
+def inspect_retained_observation(store,*,quiescent,usage=shutil.disk_usage,protected_roots=()):
+    """Read the last successful exact restore receipt and its original files."""
+    from .service_config import safe_path
+    from .storage_capacity import stop_floor_bytes
+    if type(store) is not LocationSelectionStore or store.owner!="desktop" or quiescent() is not True:
+        raise PermissionError("Desktop restore owner unavailable")
+    receipt=read_restore_pointer_receipt(store.root)
+    if (receipt is None or receipt["version"]!=3 or receipt["phase"]!="closed"
+            or receipt["binding"]!=json.loads(json.dumps(store._binding()))):
+        raise ValueError("no retained original from a verified restore")
+    current=store.read()
+    if receipt["new"]!=_selection_receipt(current):
+        raise ValueError("current storage selection is not the recorded restored point")
+    original,identity=_directory(receipt["retained_root"][0])
+    expected=tuple(tuple(x) for x in receipt["retained_root"][1])
+    if (identity!=expected or _overlaps(original,current.collection) or _overlaps(original,current.backup)
+            or (original!=safe_path(store.root,"data") and
+                (original.name!="AWQM-data" or _overlaps(original,store.root) or _synced(original)))
+            or any(_overlaps(original,Path(root).resolve()) for root in (*_system_protected_roots(),*protected_roots))):
+        raise ValueError("retained original identity or storage scope changed")
+    free=usage(original)
+    if (type(free.total) is not int or type(free.free) is not int
+            or not 0<=free.free<=free.total<2**63 or not free.total
+            or free.free<=stop_floor_bytes(free.total)):
+        raise ValueError("retained original does not have enough free space")
+    _inspect_recovery_data(original,receipt,"original_selected",quiescent)
+    if (store.read()!=current or read_restore_pointer_receipt(store.root)!=receipt
+            or quiescent() is not True):
+        raise ValueError("retained original review changed")
+    return RetainedObservationOffer(original,identity,current,receipt)
+
+
+def _rollback_inventory(root,allowed):
+    from .collection_relocation_wal import inspect_wal_collection
+    proof=inspect_wal_collection(root,allowed=allowed)
+    if proof.needs_checkpoint or any(not (_observation(f.name) or f.name in _PRESERVE) for f in proof.files):
+        raise ValueError("rollback storage contains unclosed or separately scoped data")
+    return proof.files
+
+
+@contextmanager
+def _pin_current_rollback(root,files):
+    """On native Windows exclude writers and replacement until the pointer commit."""
+    if sys.platform!="win32":
+        yield
+        return
+    import win32api
+    from .windows_manual_history_lease import _pin
+    from .windows_security import current_sid
+    sid=current_sid()
+    volume=win32api.GetVolumeInformation(root.anchor)[1]&0xffffffff
+    with ExitStack() as stack:
+        for path in (*reversed(root.parents),root):
+            stack.enter_context(_pin(path,directory=True,volume=volume,
+                owner=sid if path==root else None))
+        for file in files:
+            path=root/file.name
+            stack.enter_context(_pin(path,directory=False,volume=volume,owner=sid,share_write=False))
+            if _data_stat(path.lstat())!=(file.identity,file.size,file.modified_ns):
+                raise RestoreOperatorRecordsChanged("current data changed before the rollback pin")
+        yield
+
+
+def reactivate_retained_observation(store,offered,*,authorized,quiescent,
+                                   usage=shutil.disk_usage,protected_roots=()):
+    """Explicitly reselect the verified prior original without copying or overwriting it."""
+    from .fs_safe import atomic_write_bytes
+    if type(offered) is not RetainedObservationOffer or store.owner!="desktop":
+        raise ValueError("exact retained observation approval required")
+    def allowed():
+        return authorized(offered) is True and quiescent() is True
+    with _SELECTION_LOCK:
+        actual=inspect_retained_observation(store,quiescent=allowed,usage=usage,protected_roots=protected_roots)
+        if actual!=offered:
+            raise ValueError("approved retained observation scope changed")
+        current=_rollback_inventory(offered.current.collection,allowed)
+        retained=_rollback_inventory(offered.original,allowed)
+        # Preserve the operator's current policy/notes; direct reactivation
+        # is refused if it would surface an older copy of either.
+        def operator(files):
+            return tuple((f.name,f.size,f.sha256) for f in files if f.name in _PRESERVE)
+        _verify_preserved(offered.current.collection,tuple(f for f in current if f.name in _PRESERVE),allowed)
+        _verify_preserved(offered.original,tuple(f for f in retained if f.name in _PRESERVE),allowed)
+        if operator(current)!=operator(retained):
+            raise RestoreOperatorRecordsChanged("retained original differs from current policy or operator metadata")
+        _require_same_core_operator_records(offered.current.collection/"core.db",offered.original/"core.db",allowed)
+        _verify_restorable(offered.original,retained,allowed=allowed)
+        ledger=ControlLedger(store.root)
+        baseline=ledger.verify_continuity()
+        if baseline["restore_pending"]:
+            raise StorageRestoreRecoveryRequired("an earlier control fence is unresolved")
+        update=store.bound_selection(offered.original,offered.current.backup,
+            (offered.identity,offered.current.identities[1]),offered.current.revision+1)
+        journal={"version":2,"operation":uuid4().hex,"phase":"in_progress","binding":store._binding(),
+                 "old":_selection_receipt(offered.current),"new":None,
+                 "old_inventory":_inventory_digest(current),"new_inventory":None,
+                 "ledger":[baseline["installation_id"],baseline["last_seq"],baseline["last_hash"]]}
+        if not allowed():raise PermissionError("rollback owner approval changed")
+        _persist_pointer_receipt(store,journal)
+        armed=False
+        try:
+            _begin_operation_fence(ledger,journal,allowed)
+            armed=True
+            if (not allowed() or store.read()!=offered.current
+                    or _directory(offered.original)[1]!=offered.identity
+                    or _rollback_inventory(offered.original,allowed)!=retained
+                    or _rollback_inventory(offered.current.collection,allowed)!=current):
+                raise ValueError("retained observation evidence changed")
+            journal.update(phase="ready",new=_selection_receipt(update),new_inventory=_inventory_digest(retained))
+            _persist_pointer_receipt(store,journal)
+            with _pin_current_rollback(offered.current.collection,current):
+                if (not allowed() or store.read()!=offered.current
+                        or _directory(offered.original)[1]!=offered.identity
+                        or _rollback_inventory(offered.original,allowed)!=retained):
+                    raise ValueError("retained observation changed before selection")
+                if _rollback_inventory(offered.current.collection,allowed)!=current:
+                    raise RestoreOperatorRecordsChanged("current data changed before rollback selection")
+                atomic_write_bytes(store._path(),update.encode())
+                if store.read()!=update:
+                    raise StorageRestoreRecoveryRequired("rollback selection cannot be verified")
+            return update
+        finally:
+            outcome=inspect_observation_restore_recovery(store)
+            if armed or (outcome=="original_selected" and not ledger.verify_continuity()["restore_pending"]):
+                _resolve_operation_fence(ledger,journal,outcome,lambda:
+                    allowed() and inspect_observation_restore_recovery(store)==outcome)
+                if outcome=="original_selected":
+                    # No selection occurred: keep the same prior successful
+                    # restore available for another explicit review.
+                    _persist_pointer_receipt(store,offered.previous_receipt)
+                else:
+                    journal["phase"]="closed"
+                    _persist_pointer_receipt(store,journal)

@@ -101,6 +101,55 @@ class ScheduledBackupRunnerTests(unittest.TestCase):
         self.assertEqual(status["scheduled_backup_state"],"verified")
         self.assertNotIn(str(self.root),repr(status))
 
+    def test_durable_failure_and_recovery_share_exact_receipt_without_repeating(self):
+        from awqm.maintenance import Maintenance,BackgroundMaintenance
+        from awqm.local_diagnostics import LocalDiagnostics
+        from awqm.device_monitor import DeviceMonitor
+        from awqm.device_profiles import Profiles
+        from awqm.device_web import DeviceWeb
+        from awqm.tray_status import TrayInput,derive_tray_presentation
+        from awqm.desktop_panels import backup_log_sample,widget_text
+
+        self.configure()
+        allowed=[False]
+        def runtime():
+            return Maintenance(self.source,self.destination,clock=lambda:self.now,usage=self.space,
+                core_only=True,desktop=True,backup_schedule_root=self.root,backup_owner_authorized=lambda:allowed[0])
+        maintenance=runtime()
+        failed=maintenance.tick(force=True)["scheduled_backup_event"]
+        self.assertEqual(failed,{"state":"failed","cause":"owner_unavailable","at":self.now,
+            "slot":self.now,"next_at":at(22,20),"retry":"when_available"})
+        self.assertEqual(self.schedule.read().last_claimed,None)
+        self.now=at(22,14,1)
+        self.assertEqual(runtime().tick(force=True)["scheduled_backup_event"],failed)
+
+        profiles=Profiles(self.root)
+        diagnostics=LocalDiagnostics(self.root/"data",profiles=profiles.list)
+        self.assertEqual(diagnostics.scheduled_backup_event(),failed)
+        web=DeviceWeb(profiles,DeviceMonitor(diagnostics=diagnostics))
+        web.alerts_enabled=True
+        self.assertEqual(web.poll_alerts(),[])  # No restart balloon for the persisted failure.
+        self.assertEqual(web.alert_history[0]["receipt"],failed)
+
+        allowed[0]=True
+        recovered=maintenance.tick(force=True)["scheduled_backup_event"]
+        self.assertEqual(recovered,{"state":"recovered","cause":"verified","at":self.now,
+            "slot":at(22,14),"next_at":at(22,20),"retry":"next_slot"})
+        reader=object.__new__(BackgroundMaintenance)
+        reader.maintenance,reader.last,reader.pending=maintenance,maintenance.state,None
+        diagnostics._last_status=reader.web_status(False,None)
+        events=web.poll_alerts()
+        self.assertEqual([event["receipt"] for event in events],[recovered])
+        self.assertEqual(web.poll_alerts(),[])
+        snapshot=web.tray_snapshot()
+        tray=derive_tray_presentation(TrayInput(local=snapshot))
+        self.assertIn(events[0]["status"],tray.summary)
+        self.assertIn(events[0]["status"],widget_text(tray,snapshot))
+        log=backup_log_sample(snapshot,None)
+        self.assertEqual(log,(recovered["at"],events[0]["status"]))
+        self.assertIsNone(backup_log_sample(snapshot,log))
+        self.assertEqual(len(list(self.destination.iterdir())),1)
+
     def test_default_off_manual_point_then_explicit_schedule_resume_and_disable(self):
         from awqm.maintenance import Maintenance
         def runtime():
@@ -120,7 +169,9 @@ class ScheduledBackupRunnerTests(unittest.TestCase):
         manual,completed=m.manual_backup(authorized=lambda:True)
         self.assertEqual((manual.state,completed),("verified",self.now))
         manual_path=self.destination/manual.name
+        from awqm.storage_locations import desktop_backup_binding
         original=verify(manual_path)
+        self.assertEqual(original["desktop_binding"],desktop_backup_binding(self.root))
         self.assertNotIn("scheduled_slot",original)
         self.assertEqual(self.schedule.read(),default)
 
@@ -137,7 +188,9 @@ class ScheduledBackupRunnerTests(unittest.TestCase):
         self.assertEqual(state["next_scheduled_backup"],at(25,2))
         paths=set(self.destination.iterdir())
         self.assertEqual(len(paths),2)
-        self.assertEqual(verify((paths-{manual_path}).pop())["scheduled_slot"],at(24,20))
+        scheduled=verify((paths-{manual_path}).pop())
+        self.assertEqual(scheduled["scheduled_slot"],at(24,20))
+        self.assertEqual(scheduled["desktop_binding"],original["desktop_binding"])
         restarted=runtime()
         self.assertEqual(restarted.tick(force=True)["next_scheduled_backup"],at(25,2))
         self.assertEqual(set(self.destination.iterdir()),paths)

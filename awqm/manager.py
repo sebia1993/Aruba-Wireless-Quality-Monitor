@@ -193,6 +193,57 @@ def collection_control(cfg,action,target=None,revision=None):
         result=ops.set("local:"+current_sid(),target,action=="collection-pause",revision)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         print("Desired state recorded. Check service-status.json for coordinator application/drain; no CLI or device change.")
+def service_storage_review(cfg,args):
+    """Local elevated Manager entry; backend attests exact installed EXE/SCM.
+
+    Review is safe while native qualification is pending. A mutation remains
+    disabled by the same backend gate and always requires interactive consent;
+    command-line switches alone cannot approve a copy or restore.
+    """
+    from .service_storage_topology import (StoppedServiceStorage,StoppedServicePointRestore,
+                                           SERVICE_STORAGE_SELECTION_ENABLED)
+    from .windows_update import require_admin
+    from .windows_security import current_sid
+
+    require_admin()
+    operator=current_sid()
+    if not operator or (args.kind=="restore")!=(args.at is not None):
+        raise ValueError("exact operator and restore point required")
+    if args.kind=="restore" and (type(args.at) is not int or not 0<args.at<253402214399):
+        raise ValueError("invalid restore point")
+    if args.confirm and (not SERVICE_STORAGE_SELECTION_ENABLED
+                         or not sys.stdin or not sys.stdin.isatty()):
+        raise PermissionError("Service storage apply unavailable or noninteractive")
+
+    def authorized():
+        require_admin()
+        return current_sid()==operator
+
+    if args.kind=="restore":
+        backend=StoppedServicePointRestore(cfg.root)
+        offer=backend.preview(args.target,args.at,operator=operator,authorized=authorized)
+    else:
+        backend=StoppedServiceStorage(cfg.root)
+        offer=backend.preview(args.target,args.kind,operator=operator,authorized=authorized)
+    if not authorized():
+        raise PermissionError("Service storage operator changed")
+    location=offer.manifest.location
+    print(json.dumps({"status":"review_only","kind":args.kind,"source":str(location.source),
+                      "destination_parent":str(location.target),"bytes_to_copy":location.copy_bytes,
+                      "target_free_bytes":location.target_free,"after_copy_free_bytes":location.after_copy_free,
+                      "original_retained":True,"can_apply":SERVICE_STORAGE_SELECTION_ENABLED},ensure_ascii=False))
+    if args.confirm:
+        phrase="서비스 관측 복원" if args.kind=="restore" else "서비스 저장 위치 전환"
+        if input(f"위 범위를 확인했습니다. 승인하려면 '{phrase}' 입력: ")!=phrase:
+            print("취소됨. 원본과 저장 위치를 변경하지 않았습니다.")
+            return
+        if not authorized():
+            raise PermissionError("Service storage operator changed")
+        result=backend.apply(offer,operator=operator,approved=True,authorized=authorized)
+        print(json.dumps({"status":"verified_selected","revision":result.revision,
+                          "original_retained":True,"service_restart_required":True},ensure_ascii=False))
+
+
 def main():
     p=argparse.ArgumentParser(description="AWQM Windows diagnostic service manager")
     sub=p.add_subparsers(dest="action",required=True)
@@ -223,6 +274,11 @@ def main():
     q.add_argument("--id",required=True)
     q.add_argument("--acknowledge-data-displacement",action="store_true",required=True)
     q.add_argument("--include-association-history",action="store_true")
+    q=sub.add_parser("storage-review",help="review selected Service storage or restore with explicit local approval")
+    q.add_argument("--kind",choices=("collection","backup","restore"),required=True)
+    q.add_argument("--target",type=Path,required=True)
+    q.add_argument("--at",type=int,help="verified restore point in UTC epoch seconds (restore only)")
+    q.add_argument("--confirm",action="store_true",help="request interactive consent only after qualified preview")
     sub.add_parser("provision-history-key",help="create a protected local history pseudonym key")
     sub.add_parser("smoke-test",help="verify imports only; no service change")
     a=p.parse_args()
@@ -236,6 +292,7 @@ def main():
         elif a.action in ("prepare-update","verify-update","restore-update-copy","switch-program","switch-status","reverse-program","rollback-data"):
             from .windows_update import manage_update
             manage_update(load_config(default_root()),a)
+        elif a.action=="storage-review":service_storage_review(load_config(default_root()),a)
         elif a.action.startswith("collection-"):collection_control(load_config(default_root()),a.action,getattr(a,"controller",None),getattr(a,"revision",None))
         elif a.action=="install":install(load_config(default_root()),a.auto_start)
         else:control(a.action)

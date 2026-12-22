@@ -42,15 +42,26 @@ def _approved(proof):
             and proof.exact_backup_verified is True and proof.no_rebuild is True)
 
 
-def _schema(db):
-    objects = [tuple(row) for row in db.execute(
-        "SELECT type,name,tbl_name FROM sqlite_schema ORDER BY type,name")]
-    cols = [tuple(row) for row in db.execute("PRAGMA table_xinfo(radio_aggregate)")]
-    if (objects != _SCHEMA or tuple(row[1] for row in cols) != AGG_COLUMNS
+def _schema(db,schema="main"):
+    import re
+    if type(schema) is not str or not re.fullmatch(r"main|rf[1-9]",schema):
+        raise PlanRejected("unreviewed aggregate alias")
+    objects = {tuple(row) for row in db.execute(
+        f"SELECT type,name,tbl_name FROM {schema}.sqlite_schema ORDER BY type,name")}
+    cols = [tuple(row) for row in db.execute(f"PRAGMA {schema}.table_xinfo(radio_aggregate)")]
+    baseline=set(_SCHEMA)
+    lookup=("index","idx_aggregate_radio_time","radio_aggregate")
+    if (objects not in (baseline,baseline|{lookup}) or tuple(row[1] for row in cols) != AGG_COLUMNS
             or any(row[6] != 0 for row in cols)
             or tuple(row[1] for row in sorted((row for row in cols if row[5]), key=lambda row:row[5]))
                != ("bucket","radio_id","epoch","band","channel","source")):
         raise PlanRejected("unreviewed aggregate schema")
+    if lookup in objects:
+        columns=tuple(r[2] for r in db.execute(f"PRAGMA {schema}.index_info(idx_aggregate_radio_time)"))
+        shape=tuple(tuple(r[2:]) for r in db.execute(f"PRAGMA {schema}.index_list(radio_aggregate)")
+                    if r[1]==lookup[1])
+        if columns!=("radio_id","bucket") or shape!=((0,"c",0),):
+            raise PlanRejected("unreviewed aggregate lookup index")
 
 
 def _delete_day(db, start, expected, active, validate_protection):

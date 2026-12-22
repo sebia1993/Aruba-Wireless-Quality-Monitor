@@ -251,6 +251,61 @@ def verify_coexistence(service_user, service_password, expected_service_sid, sto
             "different_windows_sids":True,"desktop_is_standard_user":True}
 
 
+def verify_native_storage_review(root, installed, service_sid):
+    """Native installed Manager read-only preview: no storage publication.
+
+    The existing run has already verified this disposable SCM registration
+    under the dedicated account, stopped and disabled. The actual frozen
+    Manager reattests it; never emulate sys.frozen or replace the SCM probe.
+    """
+    record=root/"config/storage-locations.json"
+    pointer=root/"config/observation-restore-pointer.json"
+    require(not record.exists() and not pointer.exists(),"Storage preview fixture already selected")
+    # Only disposable observation DB files are hashed. Do not read the DPAPI
+    # envelope, account credential or operator records into CI output.
+    from awqm.storage_locations import _collection_leaf
+    before={p.name:digest(p) for p in (root/"data").iterdir()
+            if p.is_file() and _collection_leaf(p.name)}
+    require("core.db" in before,"Storage preview fixture needs a closed observation store")
+    result={}
+    for kind in ("collection","backup"):
+        target=root.parent/("AWQM-storage-review-"+secrets.token_hex(8))
+        target.mkdir()
+        try:
+            subprocess.run(["icacls",str(target),"/inheritance:r","/grant:r",
+                            "*S-1-5-18:(OI)(CI)F","*S-1-5-32-544:(OI)(CI)F",
+                            "*"+service_sid+":(OI)(CI)F"],check=True,capture_output=True)
+            subprocess.run(["icacls",str(target),"/setowner","*S-1-5-32-544"],
+                           check=True,capture_output=True)
+            command=[str(installed/"AWQM.exe"),"--manager","storage-review",
+                     "--kind",kind,"--target",str(target)]
+            review=subprocess.run(command,check=False,capture_output=True,text=True,
+                                  encoding="utf-8",errors="replace",timeout=150,stdin=subprocess.DEVNULL)
+            require(review.returncode==0,"Native Service storage preview failed: "+kind)
+            receipt=json.loads(review.stdout.strip())
+            require(receipt["status"]=="review_only" and receipt["kind"]==kind
+                    and Path(receipt["source"])==root/("data" if kind=="collection" else "backup")
+                    and Path(receipt["destination_parent"])==target
+                    and type(receipt["bytes_to_copy"]) is int and receipt["bytes_to_copy"]>=0
+                    and receipt["original_retained"] is True
+                    and receipt["can_apply"] is False,"Unexpected native Service review receipt")
+            refused=subprocess.run([*command,"--confirm"],check=False,capture_output=True,
+                                   timeout=150,stdin=subprocess.DEVNULL)
+            require(refused.returncode!=0,"Unqualified/noninteractive apply was not refused")
+            require(not list(target.iterdir()) and not record.exists() and not pointer.exists(),
+                    "Read-only Service preview changed storage")
+            after={p.name:digest(p) for p in (root/"data").iterdir()
+                   if p.is_file() and _collection_leaf(p.name)}
+            require(after==before,"Read-only Service preview changed observations")
+            result[kind]={"review_only":True,"original_preserved":True,"noninteractive_refused":True}
+        finally:
+            # No recursive cleanup: a nonempty unexpected target remains
+            # visible as a failed fixture on the disposable hosted machine.
+            if target.is_dir() and not list(target.iterdir()):
+                target.rmdir()
+    return result
+
+
 def run(args, report):
     import win32net
     import win32service as scm
@@ -390,6 +445,9 @@ def run(args, report):
         stop()
         phases.append("automatic_failure_recovery")
         manager_run("disable-startup")
+        report["phase"] = "native Service storage review"
+        report["native_storage_review"] = verify_native_storage_review(root,installed,sid)
+        phases.append("native_service_storage_read_only_review")
         report["phase"] = "post-start rollback"
         # The old service had no association ledger. Preserve the candidate's
         # new synthetic ledger and its DPAPI key together in the displaced tree.

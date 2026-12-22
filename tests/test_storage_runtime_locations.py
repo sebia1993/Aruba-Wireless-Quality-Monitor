@@ -21,6 +21,43 @@ class RuntimeStorageLocations(unittest.TestCase):
         self.assertEqual((result.collection,result.backup),(self.data,self.backup))
         self.assertFalse(self.state.exists())
 
+    def test_legacy_startup_revalidates_canonical_child_not_lexical_alias(self):
+        from dataclasses import replace
+        from awqm.service_config import safe_path
+
+        # Model a platform returning the canonical data child, whose spelling
+        # differs from the startup root's lexical spelling (e.g. NTFS 8.3).
+        resolved_data=self.state/"data-canonical"
+        def resolve(root, relative):
+            if Path(root)==self.state and relative=="data":
+                return resolved_data
+            return safe_path(root,relative)
+
+        with patch("awqm.service_config.safe_path",side_effect=resolve):
+            startup=locations.resolve_runtime_storage_locations(self.state,owner="desktop")
+            self.assertEqual(startup.collection,resolved_data)
+            self.assertEqual(locations.require_desktop_startup_storage(self.state,startup),startup)
+            with self.assertRaisesRegex(ValueError,"invalid Desktop startup"):
+                locations.require_desktop_startup_storage(self.state,
+                    replace(startup,collection=self.state/"other-data"))
+        self.assertFalse(self.state.exists())
+
+    @unittest.skipUnless(__import__("sys").platform=="win32","requires Windows short paths")
+    def test_actual_windows_short_owner_name_is_admitted_without_reparse(self):
+        import win32api
+        self.state.mkdir()
+        # pywin32 returns a long path unchanged when short names were disabled
+        # and no ancestor still has an existing DOS alias.
+        short=Path(win32api.GetShortPathName(str(self.state)))
+        if short==self.state:
+            self.skipTest("volume did not provide an 8.3 owner or ancestor alias")
+        self.assertEqual(short.resolve(),self.state.resolve())
+        self.assertNotEqual(short/"data",self.data)
+        startup=locations.resolve_runtime_storage_locations(short,owner="desktop")
+        self.assertEqual(startup.collection,self.data)
+        self.assertEqual(locations.require_desktop_startup_storage(short,startup),startup)
+        self.assertFalse(self.data.exists())
+
     def test_desktop_shares_immutable_root_and_opens_only_verified_default(self):
         from awqm.device_web import DeviceWeb
         from awqm.device_profiles import Profiles

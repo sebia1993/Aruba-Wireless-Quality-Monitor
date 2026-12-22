@@ -4,7 +4,7 @@ This module must remain free of Windows API, network, SSH, SQLite, and
 DeviceWeb/DeviceMonitor imports so every status boundary can be tested
 deterministically on any platform.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from datetime import datetime
 import math
 from typing import Any
@@ -87,6 +87,9 @@ class LocalTraySnapshot:
     devices: tuple[dict[str, Any], ...] = ()
     disk_protection: bool = False
     paused: bool = False
+    disk_warning: bool = False
+    backup_summary: str | None = None
+    backup_event_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -366,6 +369,15 @@ def _make_presentation(
 
 
 def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
+    result=_derive_tray_presentation(value)
+    if value.mode=="local" and not value.app_stopping and value.local is not None and not value.snapshot_stale:
+        note=value.local.backup_summary
+        if note:
+            result=replace(result,summary=result.summary+" · "+note)
+    return result
+
+
+def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     """Derive the tray icon, tooltip, and menu summary purely from TrayInput."""
     now = _valid_timestamp(value.now)
     hhmmss = _format_hhmmss(now)
@@ -410,6 +422,13 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             tooltip="AWQM · 저장 공간 부족 · 수집 중지",
             summary=_append_remote_note("저장 공간 부족으로 새 저장을 중지했습니다.", value.approved_url_present),
             reason_code="disk_protection", checked_at=now,
+        )
+
+    if local is not None and local.disk_warning and not local.paused and local.ownership=="active":
+        return _make_presentation(
+            phase="WARNING", icon_key="warning", tooltip="AWQM · 수집 저장 공간 주의",
+            summary=_append_remote_note("수집은 계속 중입니다. 저장 공간을 확인하세요.",value.approved_url_present),
+            reason_code="disk_warning",checked_at=now,
         )
 
     # 3. Sustained inability to read local state (>5s lock contention / unavailable snapshot).

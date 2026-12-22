@@ -53,6 +53,142 @@ class DesktopBackupLocationTest(TestCase):
         with self.assertRaises(LocationRejected):
             self.location.apply("fixture",offer["receipt"],approved=True,authorized=self.gate,quiescent=self.gate)
 
+    def test_collection_confirmation_starts_new_writer_only_after_restart(self):
+        import http.client
+        import json
+        from threading import Event,Thread
+        from unittest.mock import patch
+        from awqm.desktop_web import desktop_server
+        from awqm.device_web import DeviceWeb
+        from awqm.device_profiles import Profiles
+        from tests.test_device_monitor import profile
+
+        before=DeviceWeb(Profiles(self.state),core_only=True)
+        before.service_status=lambda:"stopped"
+        coordinator=before.operations._collection_location
+        if sys.platform=="win32":
+            import pywintypes
+            import win32api
+            import win32con
+            import win32file
+            import win32security
+            from awqm.windows_security import current_sid
+            if (win32file.GetDriveType(self.target.anchor)!=win32con.DRIVE_FIXED
+                    or win32api.GetVolumeInformation(self.target.anchor)[4]!="NTFS"):
+                self.skipTest("fixed NTFS required")
+            self.target.rmdir()
+            sid=current_sid()
+            attrs=pywintypes.SECURITY_ATTRIBUTES()
+            attrs.SECURITY_DESCRIPTOR=win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+                win32security.SDDL_REVISION_1)
+            win32file.CreateDirectory(str(self.target),attrs)
+        else:
+            coordinator._target_guard=self.location._target_guard
+        coordinator._usage=self.usage
+        self.enterContext(patch("awqm.desktop_backup_location._native_guard",self.location._guard))
+        self.enterContext(patch("awqm.desktop_operations.parse_windows_backup_target",return_value=self.target))
+        server=self.enterContext(desktop_server(0,settings_token="fixture",devices=before))
+        worker=Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        self.addCleanup(worker.join,5)
+        self.addCleanup(server.shutdown)
+        port=server.server_port
+        route="/api/operations/collection-location"
+        def request(action=None,*,source=route,token="fixture",**fields):
+            conn=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            envelope={"source":source}
+            if action is not None:
+                envelope["fields"]={"payload":json.dumps({"action":action,**fields})}
+            try:
+                conn.request("POST","/api/desktop/analysis",body=json.dumps(envelope),
+                    headers={"Content-Type":"application/json", "X-AWQM-Settings":token,
+                             "Origin":f"http://127.0.0.1:{port}"})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:
+                conn.close()
+
+        for store in (before.operations.interests,before.operations.interventions,
+                      before.operations.focus,before.operations.v15.hang_investigations):
+            self.assertIsNotNone(store)
+        source=self.state/"data"
+        names=("interests.db","user-interventions.db","ap-focus.db","hang-investigations.sqlite3")
+        original={n:(source/n).read_bytes() for n in (*names,"core.db")}
+        sidecars={p.name:p.read_bytes() for p in source.iterdir() if p.name.endswith(("-wal","-shm"))}
+        self.assertIn("core.db-wal",sidecars)
+        backup_before={p.name:p.read_bytes() for p in self.old.iterdir()}
+        def ask():
+            status,plan=request("preview",target=r"E:\fixture\private")
+            self.assertEqual(status,200,plan)
+            return plan
+        def approve(receipt):
+            return request("apply",receipt=receipt,approved=True)
+        self.assertEqual(request(token="wrong")[0],403)
+        cancelled=ask()
+        self.assertEqual(sidecars,{p.name:p.read_bytes() for p in source.iterdir()
+                                   if p.name.endswith(("-wal","-shm"))})
+        self.assertEqual(request("cancel",receipt=cancelled["receipt"])[0],200)
+        self.assertEqual(approve(cancelled["receipt"])[0],409)
+        self.assertEqual(list(self.target.iterdir()),[])
+
+        # A concurrent in-flight observation/metadata request cannot be
+        # interrupted to move SQLite files. Hold the admitted HTTP slot;
+        # verify the exclusive attempt refuses after bounded drain.
+        plan=ask()
+        entered=Event()
+        release=Event()
+        original_dispatch=before.operations.dispatch
+        def block_metadata(envelope,**kw):
+            if envelope.get("source")=="/api/storage-fixture-admitted":
+                entered.set()
+                release.wait(4)
+                return 200,{"state":"done"}
+            return original_dispatch(envelope,**kw)
+        with patch.object(before.operations,"dispatch",side_effect=block_metadata):
+            busy_thread=Thread(target=lambda:request(source="/api/storage-fixture-admitted"),daemon=True)
+            busy_thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                status,job=approve(plan["receipt"])
+                self.assertEqual(status,202,job)
+                coordinator._job_thread.join(3)
+                self.assertFalse(coordinator._job_thread.is_alive())
+            finally:
+                release.set()
+                busy_thread.join(5)
+        self.assertEqual(request("status",job=job["job"])[1]["state"],"failed")
+        self.assertFalse(before.operations.storage_fence.restart_required)
+        self.assertEqual(resolve_runtime_storage_locations(self.state,owner="desktop").collection,source)
+        self.assertEqual(list(self.target.iterdir()),[])
+        self.assertEqual(before.operations._metadata_path("data/ap-focus.db"),source/"ap-focus.db")
+
+        offered=ask()
+        self.assertEqual(offered["files"],len(original))
+        status,job=approve(offered["receipt"])
+        self.assertEqual(status,202,job)
+        coordinator._job_thread.join(5)
+        _,result=request("status",job=job["job"])
+        self.assertEqual(result["state"],"verified",result)
+        self.assertEqual(request(source="/api/storage-fixture-admitted")[1]["state"],"restart_required")
+        self.assertEqual(resolve_runtime_storage_locations(self.state,owner="desktop").backup,self.old.parent)
+        with self.assertRaisesRegex(ValueError,"restart required"):
+            before.operations.diagnostics.open_writer(profile())
+        with self.assertRaisesRegex(ValueError,"restart required"):
+            _=before.operations.interests
+        with self.assertRaisesRegex(ValueError,"restart required"):
+            _=before.operations.v15
+        alternate=self.target/"AWQM-data"
+        self.assertEqual(original,{n:(alternate/n).read_bytes() for n in original})
+        after=DeviceWeb(Profiles(self.state),core_only=True)
+        self.addCleanup(after.close)
+        after.operations.diagnostics.open_writer(profile())
+        self.assertEqual(after.operations.diagnostics._runtime.engine.store.root,alternate)
+        self.assertEqual(after.operations._metadata_path("data/ap-focus.db"),alternate/"ap-focus.db")
+        self.assertEqual(after.operations.v15.hang_investigations.db_path,alternate/"hang-investigations.sqlite3")
+        self.assertEqual(original,{n:(source/n).read_bytes() for n in original})
+        self.assertEqual(backup_before,{p.name:p.read_bytes() for p in self.old.iterdir()})
+
     def test_changed_target_and_owner_disallow_any_copy_or_pointer(self):
         offer=self.location.preview(self.target,owner="fixture",authorized=self.gate,quiescent=self.gate)
         with self.assertRaises(LocationRejected):

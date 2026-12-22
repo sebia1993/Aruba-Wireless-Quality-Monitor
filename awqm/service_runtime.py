@@ -4,7 +4,7 @@ from threading import Lock
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
-import hashlib,ipaddress,json,time,shutil,threading,sqlite3
+import hashlib,ipaddress,json,time,shutil,threading,sqlite3,sys
 from .web_config import load_web_config
 from . import observed_defaults as defaults
 from .quality_ledger import QualityLedger
@@ -425,6 +425,17 @@ def _service_proof_provider(cfg):
     return _lookup
 
 
+def _service_runtime_storage(cfg, *, verified_sid=None):
+    """Resolve the one SCM startup topology; only the service token may read it."""
+    from .storage_locations import resolve_runtime_storage_locations
+    from .windows_security import check_acl
+    if sys.platform!="win32":
+        return resolve_runtime_storage_locations(cfg.root,owner="service")
+    sid=check_identity(cfg.account) if verified_sid is None else verified_sid
+    return resolve_runtime_storage_locations(cfg.root,owner="service",
+                                           check_service_acl=lambda path:check_acl(path,sid))
+
+
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
                              rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False,
                              backup_owner_authorized=None, startup_storage=None):
@@ -432,14 +443,21 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     from .storage_locations import (resolve_runtime_storage_locations,
                                     require_desktop_startup_storage,_SELECTION_LOCK)
     storage_owner="desktop" if desktop else "service"
-    if startup_storage is not None and not desktop:
-        raise ValueError("Desktop startup storage cannot be used by Service")
     if desktop:
         storage_paths=(startup_storage if startup_storage is not None
                        else resolve_runtime_storage_locations(cfg.root,owner=storage_owner))
         require_desktop_startup_storage(cfg.root,storage_paths)
     else:
-        storage_paths=resolve_runtime_storage_locations(cfg.root,owner=storage_owner)
+        from .storage_locations import RuntimeStorageLocations
+        storage_paths=(_service_runtime_storage(cfg) if startup_storage is None else startup_storage)
+        if (type(storage_paths) is not RuntimeStorageLocations
+                or storage_paths.state!=cfg.root.absolute()
+                or storage_paths.binding and storage_paths.binding[0]!="service"):
+            raise ValueError("not the SCM startup storage topology")
+        if storage_paths.revision:
+            from .service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED
+            if not SERVICE_STORAGE_SELECTION_ENABLED or not storage_paths.binding:
+                raise ValueError("selected Service storage is not qualified")
     selected_backup=bool(storage_paths.revision)
     def backup_admitted():
         if (not storage_paths.backup_available or not callable(backup_owner_authorized)
@@ -447,7 +465,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         if not selected_backup:return True
         try:
             from dataclasses import replace
-            current=resolve_runtime_storage_locations(cfg.root,owner=storage_owner)
+            current=(resolve_runtime_storage_locations(cfg.root,owner=storage_owner) if desktop
+                     else _service_runtime_storage(cfg))
             return current.backup_available and current==replace(storage_paths,backup_available=True)
         except (OSError,ValueError):return False
     if core_only is None:
@@ -588,7 +607,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         raw_history_choice=RawHistoryChoice(cfg.root), desktop=desktop,
         backup_schedule_root=cfg.root,
         backup_owner_authorized=backup_admitted if callable(backup_owner_authorized) else None,
-        existing_backup_root=selected_backup))
+        existing_backup_root=selected_backup,
+        scheduled_service_owner=storage_paths.binding if not desktop and selected_backup else None))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
                              manual_enabled, retention_enabled, archive_days, v15_services)
@@ -597,14 +617,11 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
 def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
     sid=check_identity(cfg.account);check_layout(cfg)
-    from .storage_locations import resolve_runtime_storage_locations
-    from .windows_security import check_acl
-    storage_paths=resolve_runtime_storage_locations(cfg.root,owner="service",
-                                                     check_service_acl=lambda path:check_acl(path,sid))
     status_path = safe_path(cfg.root,"logs/service-status.json")
     with (exclusive(cfg.root), collection_lease(),
           install_runtime_crash_guards(status_path.parent),
           service_lifetime(stop, status_path, time.time) as resources):
+        storage_paths=_service_runtime_storage(cfg,verified_sid=sid)
         web=load_web_config(cfg)
         data_path = storage_paths.collection
         mount = data_path if data_path.exists() else cfg.root
@@ -641,7 +658,8 @@ def run_service(root,stop,on_ready=None):
         operations=configured_ops(cfg)
         gate=ConnectionGate(cfg.known_hosts,stop=stop)
         runtime=build_diagnostic_runtime(cfg,resources,gate.connect,stop,before_store=verify_credentials,
-                                         role_gate=role_gate,backup_owner_authorized=lambda:not stop.is_set())
+                                         role_gate=role_gate,backup_owner_authorized=lambda:not stop.is_set(),
+                                         startup_storage=storage_paths)
         engine,maintenance=runtime.engine,runtime.maintenance
         manual_enabled,retention_enabled,archive_days=runtime.manual_enabled,runtime.retention_enabled,runtime.archive_days
         view=DiagnosticView(engine.store,time.time,incidents=runtime.quality.incidents,association_history=runtime.history,

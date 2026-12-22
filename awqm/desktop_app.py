@@ -1034,6 +1034,12 @@ class DesktopWindow:
         if event.get("kind") == "ap_stability":
             self.tray_icon.show_alert("AWQM AP 가용성", event["status"], timeout_ms=10000, info_flags=2)
             return
+        if event.get("kind") == "storage_warning":
+            self.tray_icon.show_alert("AWQM 저장 공간 주의",event["status"],timeout_ms=10000,info_flags=2)
+            return
+        if event.get("kind") == "scheduled_backup":
+            self.tray_icon.show_alert("AWQM 예약 백업",event["status"],timeout_ms=10000,info_flags=2)
+            return
         text = event["id"] + " · " + event["status"] + " (수집 상태)"
         self.tray_icon.show_alert("AWQM 수집 알림", text, timeout_ms=10000, info_flags=2)
 

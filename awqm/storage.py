@@ -59,18 +59,18 @@ def day_for(timestamp):
 def day_start(day):
     return int(datetime.strptime(day,"%Y%m%d").replace(tzinfo=KST).timestamp())
 
-def disk_level(free,total):
+def disk_level(free,total,*,stop_percent=5):
     """Both absolute and relative thresholds; no silent retention reduction."""
     if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**63 or total == 0:
         return "critical"
-    if free<=stop_floor_bytes(total):return "critical"
+    if free<=stop_floor_bytes(total,stop_percent):return "critical"
     if free<=10*10**9 or free*100<=total*10:return "limited"
     if free<=20*10**9 or free*100<=total*20:return "warning"
     return "normal"
 
-def disk_level_with_recovery(previous, free, total):
+def disk_level_with_recovery(previous, free, total, *,stop_percent=5):
     """After a critical stop, require more than the limited-space threshold."""
-    level = disk_level(free, total)
+    level = disk_level(free,total,stop_percent=stop_percent)
     return "critical" if previous == "critical" and level == "limited" else level
 
 
@@ -155,7 +155,7 @@ def _check_cancelled(cancel):
 class Store:
     _integrity_timeout = 5.0
 
-    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False):
+    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False,*,stop_policy=None):
         if mode!="diagnostic":
             raise ValueError("unsupported storage mode")
         self.root=Path(root)
@@ -180,6 +180,7 @@ class Store:
         self.mode=mode
         self.pending_limit=pending_limit
         self._observation_disk_level = "unknown"
+        self._stop_policy=stop_policy
         self.last_aggregate_chunk_ms = 0.0
         self.on_radio_recovered = None
         for suffix in ("", "-wal", "-shm", "-journal"):
@@ -607,8 +608,11 @@ class Store:
                 record_suppressed_exception("storage.observation_disk_probe", exc)
                 return False
             self._observation_disk_level = disk_level_with_recovery(
-                self._observation_disk_level, usage.free, usage.total)
+                self._observation_disk_level,usage.free,usage.total,stop_percent=self.observation_stop_percent())
             return self._observation_disk_level != "critical"
+
+    def observation_stop_percent(self):
+        return self._stop_policy() if self._stop_policy is not None else 5
 
     def _save_observations(self,rows,max_items,*,on_commit=None,on_committed_payload=None):
         items={}

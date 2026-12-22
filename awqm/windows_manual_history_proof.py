@@ -22,15 +22,18 @@ def _proof_paths(proof):
         # The read-only proof can describe absence, but this mutation boundary
         # cannot hold an absent ancillary SQLite slot against action-time drift.
         raise PlanRejected("all dependency evidence slots must be pinnable")
+    names = getattr(proof,"file_names",None)
+    if names is None:
+        names = (proof.file_name,)
     backup_names={name for name,_ in backup_receipt}
-    if (not {"core.db",proof.file_name}<=backup_names
+    if (not {"core.db",*names}<=backup_names
             or len(backup_names)!=len(backup_receipt)
             or any(not name or Path(name).name!=name or "/" in name or "\\" in name for name in backup_names)):
         raise PlanRejected("verified backup member set changed")
     folders=(proof.state,proof.live,proof.backup.parent,proof.backup,proof.state/"control")
     files=tuple(proof.live/name for name,_ in source_receipt)+(
         proof.backup/"manifest.json",*(proof.backup/name for name in sorted(backup_names)))
-    if proof.live/proof.file_name in files:
+    if any(proof.live/name in files for name in names):
         raise PlanRejected("aggregate target aliases proof")
     return folders,files
 
@@ -166,4 +169,71 @@ def execute_protected_windows_aggregate(planner,receipt,days,kinds,*,proof,expec
                 yield Combined()
 
     return execute_atomic_aggregate_selection(planner,receipt,days,kinds,owner=owner,
+        quiescent=quiescent,approved=approved,guard=guard,protection=proof.check)
+
+@contextmanager
+def _pin_multishard_windows_proof(proof,expected_sid,*,allowed):
+    from .manual_history_multishard_protection import MultiHistoryProtection
+    if (sys.platform!="win32" or type(proof) is not MultiHistoryProtection
+            or type(expected_sid) is not str or current_sid()!=expected_sid or allowed() is not True):
+        raise PlanRejected("native aggregate shard proof unavailable")
+    folders,files=_proof_paths(proof)
+    try:
+        with _pin_existing_proof(folders,files,allowed=allowed,sid=expected_sid) as pinned:
+            expected_names=set(proof.binding[1][0])
+            backup_names={path.name for path in files if path.parent==proof.backup}
+            journals={name+"-journal" for name in proof.file_names}
+            def active():
+                if not pinned():
+                    return False
+                live={path.name for path in proof.live.iterdir()}
+                return (expected_names<=live<=expected_names|journals
+                        and {path.name for path in proof.backup.iterdir()}==backup_names
+                        and not any((proof.state/"control").iterdir()))
+            if not active() or not all(proof.check(proof.plan,day,kind,rows=rows) is not None
+                                      for day,kind,rows in proof.day_rows):
+                raise PlanRejected("pinned aggregate shard proof changed")
+            yield active
+    except (PlanRejected,OSError,ValueError,TypeError):
+        raise PlanRejected("native aggregate shard proof unavailable") from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise PlanRejected("native aggregate shard proof unavailable") from None
+
+
+def execute_protected_windows_shards(planner,receipt,days,kinds,*,proof,expected_sid,
+                                     owner,quiescent,approved):
+    from time import monotonic
+    from .manual_history_atomic import execute_atomic_aggregate_shards
+    from .manual_history_multishard_protection import MultiHistoryProtection
+    from .windows_manual_history_lease import windows_desktop_aggregate_lease
+    if (type(proof) is not MultiHistoryProtection or not callable(owner) or not callable(quiescent)
+            or receipt!=proof.plan.receipt or days!=proof.plan.days or kinds!=proof.plan.kinds
+            or approved is not True or owner()!=proof.owner_identity or quiescent() is not True):
+        raise PlanRejected("selected shard protection approval changed")
+
+    deadline=monotonic()+25
+    @contextmanager
+    def guard(root,identity,*,file_names):
+        if (root!=proof.live or file_names!=proof.file_names or identity!=proof.owner_identity):
+            raise PlanRejected("reviewed aggregate writers do not match proof")
+        def allowed():
+            return (monotonic()<deadline and owner()==identity and quiescent() is True
+                    and current_sid()==expected_sid)
+        with windows_desktop_aggregate_lease(proof.state,root,expected_sid,file_names=file_names,
+                authorized=allowed,quiescent=quiescent) as native:
+            def both():
+                return allowed() is True and native.active() is True
+            with _pin_multishard_windows_proof(proof,expected_sid,allowed=both) as evidence:
+                class Combined:
+                    def active(self):
+                        return both() is True and evidence() is True
+                    def connect(self,*args,**kwargs):
+                        if not self.active():
+                            raise PlanRejected("native aggregate shard protection changed")
+                        return native.connect(*args,**kwargs)
+                yield Combined()
+
+    return execute_atomic_aggregate_shards(planner,receipt,days,kinds,owner=owner,
         quiescent=quiescent,approved=approved,guard=guard,protection=proof.check)

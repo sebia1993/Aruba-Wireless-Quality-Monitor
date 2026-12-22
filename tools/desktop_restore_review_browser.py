@@ -55,5 +55,59 @@ def main():
     print("desktop restore review: Chromium/loopback, KST previous verified point, protected/failure, no writes")
 
 
+def verify_bound_confirm():
+    """Browser confirms explicitly on the real Desktop owner/SQLite fixture."""
+    from datetime import timedelta
+    from tests.test_desktop_observation_restore_http import DesktopObservationRestoreHTTP
+    from awqm.storage_locations import resolve_runtime_storage_locations
+    fixture=DesktopObservationRestoreHTTP()
+    try:
+        fixture.setUp()
+        fixture.make_owned_point()
+        with sync_playwright() as pw, pw.chromium.launch(
+                executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
+            page=browser.new_page()
+            page.goto(f"http://127.0.0.1:{fixture.server.server_port}/#settings=fixture")
+            data(page)
+            panel=page.locator("#desktop-restore-review")
+            point=(datetime.now(timezone(timedelta(hours=9)))+timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
+            panel.get_by_label("희망 복원 시각 (한국 시간)").fill(point)
+            panel.get_by_role("button",name="검증된 백업 시점 확인").click()
+            expect(panel.get_by_role("status")).to_contain_text("복원 위치를 선택하고 범위를 미리보세요.")
+            panel.get_by_label("새 복원 위치의 빈 폴더").fill(r"E:\restore")
+            panel.get_by_role("button",name="복원 범위 미리보기").click()
+            expect(panel.get_by_role("status")).to_contain_text("기존 원본은 보존됩니다.")
+            assert list(fixture.target.iterdir())==[]
+            page.once("dialog",lambda d:d.dismiss())
+            panel.get_by_role("button",name="이번만 복원 승인").click()
+            assert list(fixture.target.iterdir())==[]
+            page.once("dialog",lambda d:d.accept())
+            panel.get_by_role("button",name="이번만 복원 승인").click()
+            expect(panel.get_by_role("status")).to_contain_text("AWQM을 닫고 다시 시작하세요.",timeout=15000)
+            assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.target/"AWQM-data"
+            assert (fixture.target/"AWQM-data"/"core.db").read_bytes()==(fixture.bound/"core.db").read_bytes()
+            assert (fixture.data/"core.db").is_file()
+            page.close()
+            fixture.restart()
+            page=browser.new_page()
+            page.goto(f"http://127.0.0.1:{fixture.server.server_port}/#settings=fixture")
+            data(page)
+            panel=page.locator("#desktop-restore-review")
+            panel.get_by_role("button",name="이전 수집 원본 되돌리기 검토").click()
+            expect(panel.get_by_role("status")).to_contain_text("확인된 이전 수집 원본")
+            page.once("dialog",lambda d:d.dismiss())
+            panel.get_by_role("button",name="이번만 되돌리기 승인").click()
+            assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.target/"AWQM-data"
+            page.once("dialog",lambda d:d.accept())
+            panel.get_by_role("button",name="이번만 되돌리기 승인").click()
+            expect(panel.get_by_role("status")).to_contain_text("검증된 이전 수집 원본을 다시 선택했습니다.",timeout=15000)
+            assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.data
+            assert (fixture.target/"AWQM-data"/"core.db").is_file()
+    finally:
+        fixture.doCleanups()
+    print("desktop restore activation: Chromium, real confirmation dismiss/accept, exact immutable copy, explicit retained-original rollback, no automatic restart")
+
+
 if __name__=="__main__":
     main()
+    verify_bound_confirm()

@@ -216,6 +216,52 @@ class BackupRun:
     name: str | None=None
 
 
+_BACKUP_FAILURES=frozenset(("failed","owner_unavailable","location_unavailable","pending_writes","disk_protection"))
+
+
+def backup_schedule_event(value):
+    """One bounded, path-free persisted transition usable by every UI surface."""
+    if type(value) is not dict or value.keys()!={"state","cause","at","slot","next_at","retry"}:
+        return None
+    state,cause,retry=value["state"],value["cause"],value["retry"]
+    if (type(state) is not str or state not in ("failed","recovered","verified") or type(cause) is not str
+            or (state=="failed" and cause not in _BACKUP_FAILURES) or (state!="failed" and cause!="verified")
+            or type(retry) is not str or retry not in ("when_available","next_slot","none")
+            or not _timestamp(value["at"]) or not _timestamp(value["slot"])
+            or value["next_at"] is not None and not _timestamp(value["next_at"])):
+        return None
+    return dict(value)
+
+
+def backup_schedule_transition(previous,result,*,at,due,next_at):
+    old=backup_schedule_event(previous)
+    cause=result.state
+    if cause not in _BACKUP_FAILURES and cause!="verified":
+        return old
+    if old and (old["cause"]==cause or cause=="verified" and old["state"] in ("verified","recovered")):
+        return old
+    state=("recovered" if old and old["state"]=="failed" else "verified") if cause=="verified" else "failed"
+    return backup_schedule_event({"state":state,"cause":cause,"at":at,"slot":result.slot or due,
+        "next_at":next_at,"retry":"when_available" if state=="failed" and result.slot is None
+                                  else "next_slot" if next_at is not None else "none"})
+
+
+def backup_event_text(value):
+    from datetime import datetime,timedelta,timezone
+    event=backup_schedule_event(value)
+    if event is None:
+        return None
+    def kst(stamp):
+        return datetime.fromtimestamp(stamp,timezone(timedelta(hours=9))).strftime("%m-%d %H:%M KST")
+    label={"failed":"검증 실패","owner_unavailable":"소유권 확인 필요","location_unavailable":"백업 위치 사용 불가",
+           "pending_writes":"대기 기록 처리 필요","disk_protection":"백업 공간 부족","verified":"검증 완료"}[event["cause"]]
+    if event["state"]=="recovered":
+        label="복구 확인"
+    action=("조건이 회복되면 재확인" if event["retry"]=="when_available" else
+            "당시 다음 예약 "+kst(event["next_at"]) if event["next_at"] is not None else "다음 시각 미확인")
+    return f"예약 백업 {label} · {kst(event['at'])} · {action}"
+
+
 def _existing_local_directory(path):
     """Bind an already approved, present fixed directory and its identity."""
     from pathlib import Path
@@ -233,7 +279,7 @@ def _existing_local_directory(path):
     return canonical,(info.st_dev,info.st_ino)
 
 
-def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None):
+def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,desktop_state=None,service_owner=None):
     """Execute at most one durable slot under the caller's shared owner gate.
 
     This is a coordinator primitive, not permission to enable a schedule.
@@ -253,6 +299,13 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None)
     with _RECORD_LOCK:
         slot=None
         try:
+            if desktop_state is not None and service_owner is not None:
+                return BackupRun("owner_unavailable")
+            from .storage_locations import desktop_backup_binding
+            from .service_storage_topology import service_backup_binding
+            scope=desktop_backup_binding(desktop_state) if desktop_state is not None else None
+            service_marker=service_backup_binding(service_owner) if service_owner is not None else None
+            owner_kwargs={"service_binding":service_marker} if service_marker is not None else {}
             record=schedule_store.read()
             if not record.policy.enabled:
                 return BackupRun("disabled")
@@ -298,8 +351,11 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None)
             if not reserved():
                 return BackupRun("owner_unavailable",slot)
             published=verified_backup(store,destination,include_raw=True,include_aggregates=True,
-                                      usage=usage,scheduled_slot=slot,authorized=reserved)
-            if published!=destination or verify(published).get("scheduled_slot")!=slot:
+                                      usage=usage,scheduled_slot=slot,authorized=reserved,desktop_binding=scope,**owner_kwargs)
+            if published!=destination:
+                return BackupRun("failed",slot)
+            manifest=verify(published)
+            if manifest.get("scheduled_slot")!=slot or manifest.get("service_binding")!=service_marker:
                 return BackupRun("failed",slot)
             return BackupRun("verified",slot,name)
         except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:
@@ -307,7 +363,7 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None)
             return BackupRun("disk_protection" if str(exc)=="disk_protection" else "failed",slot)
 
 
-def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None):
+def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,desktop_state=None,service_owner=None):
     """Create one verified new Radio/core point, independent of the calendar.
 
     The caller must consume an explicit one-use confirmation and hold the
@@ -326,6 +382,13 @@ def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None):
     usage=usage or shutil.disk_usage
     with _RECORD_LOCK:
         try:
+            if desktop_state is not None and service_owner is not None:
+                return BackupRun("owner_unavailable")
+            from .storage_locations import desktop_backup_binding
+            from .service_storage_topology import service_backup_binding
+            scope=desktop_backup_binding(desktop_state) if desktop_state is not None else None
+            service_marker=service_backup_binding(service_owner) if service_owner is not None else None
+            owner_kwargs={"service_binding":service_marker} if service_marker is not None else {}
             source,source_id=_existing_local_directory(store.root)
             target,target_id=_existing_local_directory(backup_root)
             if source==target or source in target.parents or target in source.parents:
@@ -352,8 +415,11 @@ def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None):
             if not admitted():
                 return BackupRun("owner_unavailable")
             published=verified_backup(store,destination,include_raw=True,include_aggregates=True,
-                                      usage=usage,authorized=admitted)
-            if published!=destination or "scheduled_slot" in verify(published):
+                                      usage=usage,authorized=admitted,desktop_binding=scope,**owner_kwargs)
+            if published!=destination:
+                return BackupRun("failed")
+            manifest=verify(published)
+            if "scheduled_slot" in manifest or manifest.get("service_binding")!=service_marker:
                 return BackupRun("failed")
             return BackupRun("verified",name=destination.name)
         except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:

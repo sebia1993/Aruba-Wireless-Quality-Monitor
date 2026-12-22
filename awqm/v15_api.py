@@ -235,7 +235,7 @@ class V15Services:
         with self._lock:
             if self._hang_investigations is None:
                 from .hang_investigation import HangInvestigationManager
-                self._hang_investigations = HangInvestigationManager(self.root, clock=self.clock)
+                self._hang_investigations = HangInvestigationManager(self.root, data_root=self.data_dir, clock=self.clock)
             return self._hang_investigations
 
     def close_observation_stores(self):

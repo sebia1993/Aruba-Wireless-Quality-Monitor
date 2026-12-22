@@ -2553,11 +2553,22 @@ window.AwqmUnified = (() => {
           definition(dl,"현재 수집 저장 상태",state);
           definition(dl,"보호 중지 기준",`여유 ${gb(volume.stop_below_bytes)} 이하`);
           definition(dl,"용량 재개 조건",`여유 ${gb(volume.resume_above_bytes)} 초과 · 저장소와 쓰기 상태 별도 확인`);
+          const forecast=info.collection_forecast;
+          if(forecast){
+            const reasons={disk_unavailable:"수집 볼륨을 측정하지 못했습니다",measurement_unavailable:"용량 기록을 읽지 못했습니다",
+              insufficient_samples:"현재 저장소의 유효한 일별 표본이 부족합니다",no_positive_growth:"평균 증가량이 0 이하입니다"};
+            if(!forecast.reason&&Number.isFinite(forecast.stop_after_days)&&Number.isFinite(forecast.full_after_days)){
+              const duration=value=>value<1?`${number.format(Math.max(0,Math.round(value*24)))}시간`:`${number.format(Math.round(value*10)/10)}일`;
+              definition(dl,"수집 보호 중지 예상",`약 ${duration(forecast.stop_after_days)} 후${forecast.stop_on?" · "+forecast.stop_on:""}`);
+              definition(dl,"디스크 소진 예상",`약 ${duration(forecast.full_after_days)} 후${forecast.full_on?" · "+forecast.full_on:""}`);
+              definition(dl,"예상 근거",`최근 7일 중 유효 ${number.format(forecast.samples)}일 · 볼륨 사용량 하루 평균 ${gb(forecast.growth_bytes_per_day)} 증가`);
+            }else definition(dl,"수집 중지·소진 예상",reasons[forecast.reason]||"추정 불가");
+          }
         }
       }
     }
-    definition(dl,"예상 Radio 이력 용량",bytes(info?.estimated_bytes));
-    definition(dl,"산정 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
+    definition(dl,"합성 기준 Radio 이력 크기",bytes(info?.estimated_bytes));
+    definition(dl,"합성 크기 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
   }
   function rfReasonText(code) {
     return radioReasonLabels[code] || code || "미확인";

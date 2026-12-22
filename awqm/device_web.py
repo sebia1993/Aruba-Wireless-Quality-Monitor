@@ -18,6 +18,7 @@ from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count, _PREFLIGHT_PAGING, _PREFLIGHT_STATUS
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
+from .diagnostic_exports import ExportDenied
 from .internal_diagnostics import record_suppressed_exception
 from .retention import RawHistoryChoice
 from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
@@ -132,6 +133,11 @@ class DeviceWeb:
             diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._paused_targets or self._ap_detail)
         self.operations = DesktopOperations(self, diagnostics, startup_storage=self.storage_paths)
         self._tray_disk_protection = getattr(diagnostics, "tray_disk_protection", lambda: False)
+        self._tray_disk_warning=getattr(diagnostics,"tray_disk_warning",lambda:False)
+        self._storage_warning_event=getattr(diagnostics,"storage_warning_event",lambda:None)
+        self._last_storage_warning=None
+        self._scheduled_backup_event=getattr(diagnostics,"scheduled_backup_event",lambda:None)
+        self._last_scheduled_backup_event=self._scheduled_backup_event()
         self._history_storage = (diagnostics.history_storage
                                  if issubclass(type(diagnostics), LocalDiagnostics) else lambda: None)
         self.lock = RLock()
@@ -193,6 +199,9 @@ class DeviceWeb:
         self._paused_targets = ()
         self.alert_conditions = {}
         self.alert_history = deque(maxlen=50)
+        old_backup=self._backup_alert(self._last_scheduled_backup_event)
+        if old_backup is not None:
+            self.alert_history.appendleft(old_backup)
         self._stability_notices = deque(maxlen=32)
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics.stability_publish = self._accept_stability_notice
@@ -299,6 +308,15 @@ class DeviceWeb:
         finally:
             self.lock.release()
 
+    @staticmethod
+    def _backup_alert(receipt):
+        from .backup_schedule import backup_event_text
+        status=backup_event_text(receipt)
+        if status is None:
+            return None
+        return {"kind":"scheduled_backup","id":"예약 백업","at":receipt["at"],"status":status,
+                "receipt":dict(receipt)}
+
     def poll_alerts(self):
         """Called by the desktop timer independently of browser activity.
         
@@ -306,9 +324,25 @@ class DeviceWeb:
         trigger a monitoring alert. Do not infer AP/WLC availability.
         """
         with self.lock:
+            storage_warning=self._storage_warning_event()
+            fresh_warning=storage_warning is not None and storage_warning!=self._last_storage_warning
+            self._last_storage_warning=storage_warning
+            receipt=self._scheduled_backup_event()
+            backup=(self._backup_alert(receipt) if receipt!=self._last_scheduled_backup_event else None)
+            self._last_scheduled_backup_event=receipt
+            if backup is not None and not self.closed:
+                self.alert_history.appendleft(backup)
             if self.closed or not self.alerts_enabled:
                 return []
             events = []
+            if backup is not None and receipt["state"] in ("failed","recovered") and not self.handoff_pending:
+                events.append(backup)
+            if fresh_warning and self._tray_disk_warning() and not self.handoff_pending:
+                stamp,free=storage_warning
+                event={"kind":"storage_warning","id":"수집 저장소","at":int(stamp),
+                       "status":f"수집 볼륨 여유 {free/1e9:.1f} GB · 저장 공간 주의"}
+                self.alert_history.appendleft(event)
+                events.append(event)
             if self._stability_notices:
                 candidate = self._stability_notices.popleft()
                 if candidate["kind"] != "hang_suspect" or (
@@ -353,6 +387,32 @@ class DeviceWeb:
     def _ownership(self):
         owner_state = getattr(self.monitor, "ownership_state", None)
         return owner_state() if owner_state else "unknown"
+
+    def storage_resume_request(self, fields, *, authorized):
+        """Authenticated Desktop only. No passwords, destinations or policy supplied by HTTP."""
+        if type(fields) is not dict or not callable(authorized) or authorized() is not True:
+            raise ExportDenied("local session changed")
+        action=fields.get("action")
+        if action=="status" and fields.keys()=={"action"}:
+            return self.monitor.storage_resume_status()
+        if (action!="configure" or fields.keys()!={"action","enabled","confirmed"}
+                or type(fields["enabled"]) is not bool or fields["confirmed"] is not True):
+            raise ValueError("이번 실행의 저장소 자동 재개 설정을 확인하세요.")
+        with self.lock:
+            if self.closed or self.handoff_pending or authorized() is not True:
+                raise ExportDenied("local session changed")
+            epoch=self.profiles.storage_resume_epoch()
+            if fields["enabled"] and (epoch is None or self._paused_targets or self.batch is not None or self._ap_detail):
+                raise ValueError("현재 실행에서 메모리 전용 공통 계정의 정상 수집을 먼저 확인하세요.")
+
+            def verify(profile,pin,*,password=None):
+                if (self.closed or self.handoff_pending or self._paused_targets
+                        or self.batch is not None or self._ap_detail or authorized() is not True):
+                    return None
+                return self.profiles.storage_resume_identity_current(profile,pin,epoch,password=password)
+
+            self.monitor.configure_desktop_storage_resume(fields["enabled"],confirmed=True,verify=verify)
+            return self.monitor.storage_resume_status()
 
     def _running_commands_for(self, ids):
         cmds = []
@@ -515,6 +575,8 @@ class DeviceWeb:
                         break
 
             devices = tuple(all_meta[dev_id] for dev_id in monitored_ids if dev_id in all_meta)
+            from .backup_schedule import backup_event_text
+            backup=self._scheduled_backup_event()
             return LocalTraySnapshot(
                 available=True,
                 closed=bool(self.closed or monitor_closed),
@@ -528,6 +590,8 @@ class DeviceWeb:
                 oneshot_activity=oneshot_activity,
                 devices=devices,
                 disk_protection=self._tray_disk_protection(),
+                disk_warning=self._tray_disk_warning(),
+                backup_summary=backup_event_text(backup),backup_event_at=backup["at"] if backup else None,
             )
         finally:
             self.lock.release()

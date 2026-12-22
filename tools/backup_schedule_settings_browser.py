@@ -10,6 +10,9 @@ def main():
     with TemporaryDirectory() as tmp,sync_playwright() as pw:
         with server(Path(tmp)/"desktop") as (url,token,devices),pw.chromium.launch(
                 executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
+            # The real scheduler/SQLite test proves the producer separately.
+            devices.operations.diagnostics._persisted_backup_event={"state":"failed","cause":"location_unavailable",
+                "at":1797907200,"slot":1797907200,"next_at":1797928800,"retry":"when_available"}
             page=browser.new_page()
             page.goto(url+"#settings="+token)
             page.locator('#nav [data-view="settings"]').click()
@@ -21,6 +24,8 @@ def main():
             expect(save).to_be_enabled()
             expect(check).not_to_be_checked()
             expect(panel.get_by_label("간격(시간)")).to_have_value("6")
+            expect(panel).to_contain_text("최근 예약 상태 변경: 백업 위치 사용 불가")
+            expect(panel).to_contain_text("조건이 회복될 때 확인")
             store=BackupScheduleStore(devices.profiles.root)
             check.check()
             page.once("dialog",lambda dialog:dialog.dismiss())

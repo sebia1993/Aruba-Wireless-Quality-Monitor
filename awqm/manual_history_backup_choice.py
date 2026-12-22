@@ -10,7 +10,7 @@ from time import monotonic
 
 from .manual_history_evidence import _MANIFEST_MAX
 from .manual_history_plan import HistoryPreview,PlanRejected,_canonical_root,_stamp
-from .manual_history_protection import build_history_protection
+from .manual_history_multishard_protection import build_aggregate_selection_protection
 
 _POINT=re.compile(r"(?:manual-[a-f0-9]{32}|scheduled-[0-9]{1,12}-[a-f0-9]{12}|aggregate-[0-9]{1,12}-[a-f0-9]{8})\Z")
 
@@ -49,7 +49,7 @@ def _observe(path):
 
 class ManualHistoryBackupChoice:
     """One current review, no deletion capability or persistent approval."""
-    def __init__(self,state,*,prove=build_history_protection,clock=monotonic):
+    def __init__(self,state,*,prove=build_aggregate_selection_protection,clock=monotonic):
         self._state=Path(state)
         self._prove=prove
         self._clock=clock
@@ -58,6 +58,7 @@ class ManualHistoryBackupChoice:
     def clear(self):
         self._offer=None
         self._review=None
+        self._approved=None
 
     def list(self,plan,owner,*,authorized):
         self.clear()
@@ -98,6 +99,7 @@ class ManualHistoryBackupChoice:
                 or quiescent() is not True):
             raise PlanRejected("backup choice no longer applies")
         self._review=None
+        self._approved=None
         point=offer[2][choice]
         try:
             if _observe(point.folder)!=point:
@@ -109,11 +111,12 @@ class ManualHistoryBackupChoice:
         except (OSError,ValueError,TypeError,RecursionError):
             raise PlanRejected("chosen backup could not be verified") from None
         receipt=token_urlsafe(24)
-        self._review=(plan,owner,receipt,point,self._clock()+90)
+        self._review=(plan,owner,receipt,point,proof,self._clock()+90)
         return {**proof.public(),"backup_receipt":receipt,"execution_available":False}
 
-    def acknowledge(self,plan,receipt,owner,*,authorized):
+    def acknowledge(self,plan,receipt,owner,*,authorized,execution_available=False):
         review=self._review
+        self._approved=None
         if (review is None or review[:3]!=(plan,owner,receipt)
                 or review[-1]<=self._clock() or authorized() is not True):
             raise PlanRejected("backup consent expired")
@@ -123,4 +126,19 @@ class ManualHistoryBackupChoice:
                 raise PlanRejected("chosen backup changed")
         except (OSError,ValueError,TypeError,RecursionError):
             raise PlanRejected("chosen backup changed") from None
-        return {"state":"backup_acknowledged_not_queued","execution_available":False}
+        if execution_available is True:
+            self._approved=review
+        return {"state":"backup_acknowledged_not_queued","execution_available":execution_available is True}
+
+    def take_approved(self,plan,owner,*,authorized):
+        consent=self._approved
+        self.clear()
+        if (consent is None or consent[:2]!=(plan,owner) or self._clock()>=consent[-1]
+                or authorized() is not True):
+            raise PlanRejected("matching one-use backup consent required")
+        try:
+            if _observe(consent[3].folder)!=consent[3] or authorized() is not True:
+                raise PlanRejected("approved backup manifest changed")
+        except (OSError,ValueError,TypeError,RecursionError):
+            raise PlanRejected("approved backup cannot be used") from None
+        return consent[4]

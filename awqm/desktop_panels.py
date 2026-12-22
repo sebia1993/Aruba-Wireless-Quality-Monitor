@@ -29,8 +29,17 @@ def widget_text(pres, snapshot):
     ap = (str(sum(observed)) + "행 (WLC별 합계)" if observed and len(observed) == pres.target_count
           else "미측정")
     issues = str(pres.issue_count) + "대" if pres.issue_count is not None else "미측정"
+    backup=("\r\n"+snapshot.backup_summary) if local and snapshot.backup_summary else ""
     return (pres.tooltip + "\r\n등록 WLC " + (str(total) + "대" if total is not None else "미측정")
-            + " · 수집 이상 " + issues + "\r\n활성 AP 관측 " + ap)
+            + " · 수집 이상 " + issues + "\r\n활성 AP 관측 " + ap+backup)
+
+
+def backup_log_sample(snapshot,previous):
+    if snapshot and snapshot.available and not snapshot.closed and type(snapshot.backup_event_at) is int and snapshot.backup_summary:
+        sample=(snapshot.backup_event_at,snapshot.backup_summary)
+        if sample!=previous:
+            return sample
+    return None
 
 
 class DesktopPanels:
@@ -44,6 +53,7 @@ class DesktopPanels:
         self.windows = {}
         self.controls = {}
         self.last_sample = None
+        self.last_backup_sample=None
         self.recovery_seq = 0
         self.log = deque(maxlen=200)
         wc = g.WNDCLASS()
@@ -75,7 +85,7 @@ class DesktopPanels:
         if kind not in self.windows:
             widget = kind == "widget"
             work = win32api.GetMonitorInfo(win32api.MonitorFromWindow(self.owner, 2))["Work"]
-            width, height = (365, 151) if widget else (540, 335)
+            width, height = (365, 184) if widget else (540, 335)
             hwnd = g.CreateWindowEx(c.WS_EX_TOOLWINDOW | (c.WS_EX_TOPMOST if widget else 0),
                                     self.class_name, "AWQM 미니 상태" if widget else "AWQM 실시간 로그",
                                     c.WS_CAPTION | c.WS_SYSMENU, work[2]-width-16, work[3]-height-16,
@@ -87,9 +97,9 @@ class DesktopPanels:
                 g.SendMessage(ctl,c.WM_SETFONT,g.GetStockObject(17),True)
                 return ctl
             if widget:
-                self.controls[kind] = child("STATIC", "", 0, 10, 7, 338, 63, 3)
-                child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 10, 75, 120, 25, 1)
-                pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 75, 90, 25, 2)
+                self.controls[kind] = child("STATIC", "", 0, 10, 7, 338, 96, 3)
+                child("BUTTON", "대시보드 열기", c.WS_TABSTOP, 10, 108, 120, 25, 1)
+                pin = child("BUTTON", "항상 위", c.BS_AUTOCHECKBOX | c.WS_TABSTOP, 144, 108, 90, 25, 2)
                 g.SendMessage(pin, c.BM_SETCHECK, c.BST_CHECKED, 0)
             else:
                 self.controls[kind] = child("EDIT", "\r\n".join(self.log), c.ES_MULTILINE | c.ES_READONLY
@@ -128,6 +138,10 @@ class DesktopPanels:
         if signature != self.last_sample:
             self.last_sample = signature
             self.record(pres.tooltip)
+        backup=backup_log_sample(snapshot,self.last_backup_sample)
+        if backup is not None:
+            self.last_backup_sample=backup
+            self.record(backup[1],backup[0])
         if "widget" in self.controls and g.IsWindowVisible(self.windows["widget"]):
             caption = widget_text(pres, snapshot)
             if g.GetWindowText(self.controls["widget"]) != caption:
