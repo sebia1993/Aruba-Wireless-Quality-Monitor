@@ -319,7 +319,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 operations = self.server.devices.operations
                 source = request.get("source") if isinstance(request, dict) else None
                 from .ap_detail_host import USAGE_ROUTES
-                if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/backup-schedule", "/api/operations/manual-backup", "/api/operations/manual-history-review")
+                if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/backup-schedule", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location")
                                                 or source.partition("?")[0] in USAGE_ROUTES):
                     server, owner = self.server, self.server.client_owner
                     def authorize_restore():

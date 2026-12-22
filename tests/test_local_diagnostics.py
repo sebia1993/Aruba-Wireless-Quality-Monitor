@@ -116,6 +116,21 @@ class LocalDiagnosticsTests(unittest.TestCase):
                 self.diag.check_ready()
             self.assertEqual(self.diag.status()["storage_error"], "disk_protection")
         available[0] = 12_000_000_000
+        lock = sqlite3.connect(self.root / "core.db")
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+            with self.assertRaisesRegex(RuntimeError, "저장소 복구 확인"):
+                self.diag.check_ready()
+            self.assertTrue(self.diag.history_storage()["suspended"])
+            self.assertEqual(self.diag.history_storage()["reason"], "disk_low")
+            self.assertEqual(self.diag.history_storage()["resume_state"], "checking_storage")
+        finally:
+            lock.close()
+        available[0] = 10_000_000_000
+        with self.assertRaisesRegex(RuntimeError, "저장 공간 부족"):
+            self.diag.check_ready()
+        self.assertTrue(self.diag.history_storage()["suspended"])
+        available[0] = 12_000_000_000
         self.diag.check_ready()
         self.assertIsNone(self.diag.status()["storage_error"])
         self.assertIs(self.diag._runtime, active_runtime)

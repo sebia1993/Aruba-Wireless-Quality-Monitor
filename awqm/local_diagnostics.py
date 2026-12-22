@@ -49,6 +49,7 @@ RADIO = "show ap radio-summary"
 CPU = "show cpuload"
 SUPPLEMENTAL_ROUND_BUDGET = 60
 _SHUTDOWN_DB_BUDGET_SECONDS = 15
+_DISK_RESUME_DB_BUDGET_SECONDS = 0.35
 
 
 class DesktopStorageUnavailable(RuntimeError):
@@ -452,6 +453,7 @@ class LocalDiagnostics:
         self._error = None
         self._storage_failure = None
         self._level = "unknown"
+        self._resume_state = None
         self._last_status = {}
         self._health = HealthSampler("desktop")
         self._collection_gaps = CollectionGapHistory(self.root)
@@ -523,7 +525,8 @@ class LocalDiagnostics:
     def status(self):
         with self._lock:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
-                    "storage_error":self._error, "writer_active":self._runtime is not None}
+                    "storage_error":self._error, "writer_active":self._runtime is not None,
+                    "resume_state":self._resume_state}
 
     def history_storage(self):
         """Public, path-free storage state for read-only operator surfaces."""
@@ -533,6 +536,8 @@ class LocalDiagnostics:
         disk_low = error == "disk_protection" or (failure and failure[0] == "disk_protection")
         state = {"suspended": error is not None,
                  "reason": "disk_low" if disk_low else "write_unavailable" if error is not None else None}
+        if disk_low and self._resume_state == "checking_storage":
+            state["resume_state"] = "checking_storage"
         if error and failure:
             state["failure"] = {"reason": failure[0], "error": failure[1]}
         elif not error and runtime:
@@ -577,10 +582,42 @@ class LocalDiagnostics:
         usage = self._usage(mount)
         self._level = disk_level_with_recovery(self._level, usage.free, usage.total)
         if self._level == "critical":
+            self._resume_state = None
             self._fail("disk_protection")
             raise ObservationDiskProtection("진단 저장 공간 부족 · 수집 중지")
         if self._error == "disk_protection":
+            if self._runtime is not None:
+                self._resume_state = "checking_storage"
+                try:
+                    self._recover_after_disk()
+                except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                    self._level = "critical"  # Keep hysteresis latched until storage is ready.
+                    record_suppressed_exception("local_diagnostics.disk_resume", exc)
+                    raise ObservationDiskProtection("여유 공간 확보 · 저장소 복구 확인 대기") from None
+            # Without an existing owner, open_writer still performs its full
+            # schema/ownership checks before any SSH or publication is started.
+            self._resume_state = None
             self._error = self._storage_failure = None
+
+    def _recover_after_disk(self):
+        """Re-check only the already-owned Desktop writer, not a new device."""
+        if self._stop is None or self._stop.is_set():
+            raise RuntimeError("collector owner stopping")
+        self._validate_data_paths()
+        store = self._runtime.engine.store
+        core = safe_path(self.root, "core.db")
+        if not core.is_file():
+            raise RuntimeError("owned core database unavailable")
+        deadline = time.monotonic() + _DISK_RESUME_DB_BUDGET_SECONDS
+        # The real write lock must be obtainable, even if the durable queue is
+        # empty. Roll back the empty probe before the idempotent replay.
+        with store._db(core, deadline=deadline) as db:
+            require_supported_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+        store.recover(deadline=deadline)
+        if store.pending_count(deadline=deadline):
+            raise RuntimeError("durable observations still pending")
 
     def check_ready(self):
         with self._lock:

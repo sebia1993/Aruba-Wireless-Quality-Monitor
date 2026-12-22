@@ -37,6 +37,7 @@ from .user_interventions import UserInterventionStore
 from .internal_diagnostics import record_suppressed_exception
 from .manual_history_web import ManualHistoryReview, ROUTE as MANUAL_HISTORY_ROUTE
 from .manual_history_plan import ManualHistoryPlanner
+from .desktop_backup_location import DesktopBackupLocation, LocationRejected, parse_windows_backup_target
 
 
 class OfflinePreviewChanged(ValueError):
@@ -51,7 +52,8 @@ class DesktopOperations:
         self._lock = RLock()
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.root,owner="desktop")
-        self.capacity = Capacity(self.storage_paths.collection)
+        self.capacity = Capacity(self.storage_paths.collection, backup_root=self.storage_paths.backup)
+        self._backup_location=DesktopBackupLocation(self.root)
         self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection),
                                                   state_root=self.root if self.storage_paths.revision==0 else None)
         self._audit = None
@@ -964,12 +966,72 @@ class DesktopOperations:
         return self._manual_history.request(request.get("fields"),owner=owner,
                                             authorized=authorized,quiescent=quiescent)
 
+    def _desktop_backup_location(self,request,owner,authorize):
+        import json
+        from .offline_analysis_http import _unique_keys
+        if not owner or not callable(authorize):
+            raise ExportDenied("Local session changed")
+        authorize()
+        fields=request.get("fields")
+        if fields is None:
+            try:return 200,self._backup_location.current()
+            except LocationRejected:return 409,{"state":"location_review_unavailable"}
+        try:
+            if type(fields) is not dict or fields.keys()!={"payload"}:
+                raise ValueError
+            payload=fields["payload"]
+            if type(payload) is not str or len(payload)>1024:
+                raise ValueError
+            fields=json.loads(payload,object_pairs_hook=_unique_keys)
+            if type(fields) is not dict or type(fields.get("action")) is not str:
+                raise ValueError
+            action=fields["action"]
+            keys={"preview":{"action","target"},"apply":{"action","receipt","approved"},
+                  "cancel":{"action","receipt"},"status":{"action","job"}}
+            if fields.keys()!=keys.get(action):
+                raise ValueError
+            for key in ("receipt","job"):
+                if key in fields and (type(fields[key]) is not str or len(fields[key])!=32):
+                    raise ValueError
+        except (ValueError,TypeError,RecursionError):
+            return 400,{"state":"invalid_request"}
+
+        def authorized():
+            try:
+                authorize()
+                return not self.devices.closed
+            except (ExportDenied,OSError,RuntimeError):
+                return False
+
+        def quiescent():
+            return (authorized() and not self.devices.handoff_pending
+                    and self._service_state() in ("missing","stopped")
+                    and self.devices.batch is None and self.devices._exception_probe is None
+                    and self.devices._ownership()=="idle"
+                    and self.diagnostics.status().get("writer_active") is False)
+        try:
+            if action=="cancel":
+                if not self._backup_location.cancel(owner,fields["receipt"]):raise LocationRejected()
+                return 200,{"state":"cancelled"}
+            if action=="status":
+                return 200,self._backup_location.status(owner,fields["job"])
+            if action=="preview":
+                return 200,self._backup_location.preview(parse_windows_backup_target(fields["target"]),
+                    owner=owner,authorized=authorized,quiescent=quiescent)
+            return 202,self._backup_location.apply(owner,fields["receipt"],approved=fields["approved"],
+                                                   authorized=authorized,quiescent=quiescent)
+        except LocationRejected:
+            return 409,{"state":"location_review_unavailable"}
+
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path=="/api/operations/backup-location":
+            if path.query:raise ValueError("invalid backup location route")
+            return self._desktop_backup_location(request,restore_owner,authorize_restore)
         if path.path == MANUAL_HISTORY_ROUTE:
             if path.query:
                 raise ValueError("invalid history review route")

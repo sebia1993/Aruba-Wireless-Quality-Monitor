@@ -10565,6 +10565,90 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function desktopBackupLocationPanel(){
+  const section=el("section");section.id="desktop-backup-location";
+  const route="/api/operations/backup-location",epoch=sessionGeneration;
+  const collection=el("p","수집 위치 확인 중"),backup=el("p","백업 위치 확인 중"),result=el("p");
+  result.setAttribute("role","status");result.setAttribute("aria-label","저장 위치 변경 상태");
+  const target=el("input");target.type="text";target.autocomplete="off";target.maxLength=220;
+  target.placeholder="E:\\AWQM Backup";
+  const preview=el("button","백업 위치 미리보기"),apply=el("button","이번만 백업 복사 및 위치 변경"),
+    cancel=el("button","위치 변경 취소"),assessment=el("p");
+  for(const button of [preview,apply,cancel])button.type="button";
+  const label=el("label","새 백업 위치의 빈 폴더 ");label.append(target);
+  section.append(el("h3","저장 위치"),collection,backup,
+    el("p","현재는 Windows Desktop의 백업 위치만 바꿀 수 있습니다. 수집 위치와 복원에서는 경로를 바꾸지 않습니다. 로컬 고정 NTFS의 빈 전용 폴더를 선택하고, 수집과 서비스를 중지한 뒤 확인하세요.","obs-note"),
+    label,preview,assessment,apply,cancel,result);
+  let busy=false,offer=null,generation=0;
+  const active=()=>section.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  const update=()=>{
+    target.disabled=busy;preview.disabled=busy||!target.value||!!offer;
+    apply.disabled=busy||!offer;cancel.disabled=busy||!offer;
+  };
+  const format=value=>Number.isSafeInteger(value)?value.toLocaleString("ko-KR"):"미확인";
+  function show(current){
+    collection.textContent="수집 데이터: "+current.collection+" (변경되지 않음)";
+    backup.textContent="백업 데이터: "+current.backup+(current.backup_available===false?" · 볼륨 사용 불가":"");
+  }
+  async function send(fields){
+    const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(fields)})});
+    if(!response.ok)throw Error("backup_location_unavailable");
+    return response.json();
+  }
+  async function refresh(){
+    if(!active())return;
+    try{const current=await request(route);if(active())show(current);}
+    catch{if(active()){collection.textContent="수집 위치 확인 불가";backup.textContent="백업 위치 확인 불가";}}
+  }
+  async function revoke(){
+    const old=offer;offer=null;generation++;assessment.textContent="";update();
+    if(old&&active())try{await send({action:"cancel",receipt:old.receipt});}catch{}
+  }
+  target.addEventListener("input",()=>{revoke();result.textContent="경로가 변경됐습니다. 다시 미리보세요.";});
+  cancel.addEventListener("click",async()=>{await revoke();if(active())result.textContent="취소했습니다. 기존 위치는 변경되지 않았습니다.";});
+  preview.addEventListener("click",async()=>{
+    if(!active()||busy||!target.value)return;
+    const before=generation;busy=true;update();
+    try{
+      const value=await send({action:"preview",target:target.value});
+      if(!active()||before!==generation)return;
+      offer=value;
+      assessment.textContent=`원본: ${value.source} · 새 위치: ${value.destination} · 검증된 백업 ${format(value.snapshots)}개 / ${format(value.copy_bytes)}바이트 · 복사 후 예상 여유 ${format(value.available_after_copy)}바이트. 원본은 그대로 남고, 작업 중 새 수집은 시작하지 않습니다.`;
+      result.textContent="복사와 위치 변경은 아직 시작하지 않았습니다.";
+    }catch{if(active())result.textContent="위치를 검증할 수 없습니다. 폴더가 비어 있고 현재 사용자 전용인지, 수집과 서비스가 중지됐는지 확인하세요.";}
+    finally{busy=false;update();}
+  });
+  async function poll(job,attempt=0){
+    if(!active()||attempt>=1200)return;
+    try{
+      const value=await send({action:"status",job});
+      if(!active())return;
+      if(value.state==="running"){
+        result.textContent="백업을 복사하고 무결성을 확인하는 중입니다.";
+        setTimeout(()=>poll(job,attempt+1),1000);return;
+      }
+      busy=false;update();
+      if(value.state==="verified"){
+        show({...value,backup_available:true});
+        result.textContent="검증 후 백업 위치를 변경했습니다. 이전 백업과 수집 위치는 그대로입니다.";
+      }else{
+        result.textContent=value.state==="unconfirmed"?"전환 여부를 다시 확인하세요. 이전 원본은 보존했습니다.":
+          "복사 또는 검증을 완료하지 못했습니다. 이전 원본은 보존했습니다.";
+        refresh();
+      }
+    }catch{if(active()){busy=false;update();result.textContent="응답을 확인할 수 없습니다. 변경을 다시 누르기 전에 현재 위치를 확인하세요.";refresh();}}
+  }
+  apply.addEventListener("click",async()=>{
+    if(!active()||busy||!offer)return;
+    const prior=offer;offer=null;busy=true;update();
+    try{
+      const value=await send({action:"apply",receipt:prior.receipt,approved:true});
+      if(active())poll(value.job);
+    }catch{if(active()){busy=false;update();result.textContent="승인이 만료됐거나 조건이 바뀌었습니다. 위치를 다시 확인하세요.";}}
+  });
+  update();queueMicrotask(refresh);return section;
+}
+
 function localManualHistoryPanel(){
   const section=el("details");section.id="local-manual-history";
   const epoch=sessionGeneration,route="/api/operations/manual-history-review";
@@ -10956,7 +11040,7 @@ function showSettings(c){
         unified.storage(info);
         $("storage-policy").replaceChildren(maintenancePanel(info,true,true),settingsAudit);
       };
-      obsHost.append(localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel());
+      obsHost.append(desktopBackupLocationPanel(),localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel());
       showStorage(null);
       request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
     }else{

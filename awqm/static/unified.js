@@ -2539,6 +2539,23 @@ window.AwqmUnified = (() => {
     definition(dl,"진단 이력 저장 위치",info?.path || info?.root || "확인 불가");
     definition(dl,"현재 파일 사용량",bytes(info?.used_bytes));
     definition(dl,"남은 디스크",bytes(info?.free_bytes));
+    if(info?.volumes){
+      const labels={critical:"용량 보호 기준 도달",limited:"재개 기준 미달",warning:"여유 공간 주의",normal:"용량 정상"};
+      for(const [key,name] of [["collection","수집 볼륨"],["backup","백업 볼륨"]]){
+        const volume=info.volumes[key];
+        if(!volume||volume.state==="unavailable"){definition(dl,name,"측정할 수 없음");continue;}
+        const gb=v=>Number.isFinite(v)?number.format(v/1e9)+" GB":"미측정";
+        definition(dl,name,`전체 ${gb(volume.total_bytes)} · 사용 ${gb(volume.used_bytes)} · 여유 ${gb(volume.free_bytes)} (${number.format(volume.free_percent)}%) · ${labels[volume.state]||"미측정"}`);
+        if(key==="collection"){
+          const state=info.resume_state==="checking_storage"?"보호 중지 유지 · 저장소 복구 확인 대기":
+            info.storage_error==="disk_protection"?"저장 보호 중지 중":
+            info.storage_error?"저장 상태 확인 필요":info.writer_active===true?"저장소 열림":"저장소 미가동";
+          definition(dl,"현재 수집 저장 상태",state);
+          definition(dl,"보호 중지 기준",`여유 ${gb(volume.stop_below_bytes)} 이하`);
+          definition(dl,"용량 재개 조건",`여유 ${gb(volume.resume_above_bytes)} 초과 · 저장소와 쓰기 상태 별도 확인`);
+        }
+      }
+    }
     definition(dl,"예상 Radio 이력 용량",bytes(info?.estimated_bytes));
     definition(dl,"산정 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
   }
