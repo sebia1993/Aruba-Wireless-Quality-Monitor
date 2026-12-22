@@ -63,10 +63,20 @@ def verify():
                         errors.append("unexpected console error")
                 page.on("console", console)
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
-                           "js_errors": 0, "asset_failures": 0, "device_failures": 0}
+                           "js_errors": 0, "asset_failures": 0, "device_failures": 0,
+                           "overview_requests": [], "overview_finished": [], "overview_failures": 0}
+                start_nav = time.monotonic()
+                def elapsed():
+                    return round((time.monotonic()-start_nav)*1000)
+                def observe_request(request):
+                    if urlsplit(request.url).path == "/api/operations/overview" and len(startup["overview_requests"])<16:
+                        startup["overview_requests"].append(elapsed())
+                def observe_finished(request):
+                    if urlsplit(request.url).path == "/api/operations/overview" and len(startup["overview_finished"])<16:
+                        startup["overview_finished"].append(elapsed())
                 def observe_response(response):
                     path = urlsplit(response.url).path
-                    key = {"/api/desktop/devices":"device_http", "/api/overview":"overview_http"}.get(path)
+                    key = {"/api/desktop/devices":"device_http", "/api/operations/overview":"overview_http"}.get(path)
                     if key and len(startup[key]) < 16:
                         startup[key].append(response.status)
                     if path.startswith("/static/") and response.status >= 400:
@@ -75,10 +85,14 @@ def verify():
                     path = urlsplit(request.url).path
                     if path == "/api/desktop/devices":
                         startup["device_failures"] += 1
+                    elif path == "/api/operations/overview":
+                        startup["overview_failures"] += 1
                     elif path.startswith("/static/"):
                         startup["asset_failures"] += 1
                 def observe_error(_):
                     startup["js_errors"] += 1
+                page.on("request", observe_request)
+                page.on("requestfinished", observe_finished)
                 page.on("response", observe_response)
                 page.on("requestfailed", observe_failed)
                 page.on("pageerror", observe_error)
@@ -94,6 +108,8 @@ def verify():
                     }), flush=True)
                     raise
                 finally:
+                    page.remove_listener("request", observe_request)
+                    page.remove_listener("requestfinished", observe_finished)
                     page.remove_listener("response", observe_response)
                     page.remove_listener("requestfailed", observe_failed)
                     page.remove_listener("pageerror", observe_error)

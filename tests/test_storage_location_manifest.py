@@ -1,5 +1,6 @@
 """Synthetic closed-store evidence before storage relocation."""
 from collections import namedtuple
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sqlite3
@@ -40,7 +41,7 @@ class ClosedLocationManifest(unittest.TestCase):
             p=self.data/name;p.write_bytes(b"keep")
             with self.subTest(name=name),self.assertRaises(ValueError):self.capture()
             self.assertEqual(p.read_bytes(),b"keep");p.unlink()
-        with sqlite3.connect(self.data/"core.db") as db:
+        with closing(sqlite3.connect(self.data/"core.db")) as db, db:
             db.execute("INSERT INTO pending VALUES(?,?,?,?)",("r",100,"{}", "20261201"))
         with self.assertRaises(ValueError):self.capture()
         self.assertEqual(list(self.target.iterdir()),[])
