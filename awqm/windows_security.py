@@ -371,11 +371,23 @@ def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
         raise RecoveryRequired() from None
 
 
+def _reset_evidence_limit(leaf):
+    from .uninstall_scope import RESET_MARKER
+    if type(leaf) is not str:
+        raise ValueError("invalid native reset evidence name")
+    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-transfer-[0-9a-f]{32}",leaf):
+        return 4096
+    if re.fullmatch(r"\.awqm-reset-history-purge-[0-9a-f]{32}",leaf):
+        return 4*1024*1024
+    raise ValueError("invalid native reset evidence name")
+
+
 @contextmanager
 def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid, *, inserting_child=False):
     """Keep one caller-selected private journal file immutable during inspection."""
     import win32file
 
+    limit = _reset_evidence_limit(leaf)
     if (type(expected_root) is not tuple or len(expected_root) != 2
             or any(type(value) is not int for value in expected_root)
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
@@ -387,7 +399,7 @@ def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid, 
         with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],
                                acl_owner=owner_sid) as marker:
             check_reset_stage_handle_acl(marker.handle,owner_sid,require_protected=True)
-            if not 0 < marker.size <= 4096 or marker.identity == root_object.identity:
+            if not 0 < marker.size <= limit or marker.identity == root_object.identity:
                 raise ValueError("invalid reset evidence size or identity")
             result, data = win32file.ReadFile(marker.handle,marker.size)
             if result != 0 or type(data) is not bytes or len(data) != marker.size:
@@ -430,13 +442,13 @@ def _write_held_desktop_reset_evidence(approved_root, leaf, expected_root, owner
     from .uninstall_scope import RESET_MARKER
 
     path = PureWindowsPath(approved_root)
-    if (type(leaf) is not str or (leaf!=RESET_MARKER and not re.fullmatch(r"\.awqm-reset-transfer-[0-9a-f]{32}",leaf))
-            or tuple(part.casefold() for part in path.parts[-2:]) != ("awqm","desktop")
+    limit = _reset_evidence_limit(leaf)
+    if (tuple(part.casefold() for part in path.parts[-2:]) != ("awqm","desktop")
             or type(expected_root) is not tuple or len(expected_root) != 2
             or any(type(value) is not int for value in expected_root)
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
             or type(owner_sid) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
-            or type(data) is not bytes or not 0 < len(data) <= 4096
+            or type(data) is not bytes or not 0 < len(data) <= limit
             or not callable(authorized) or authorized() is not True
             or current_sid() != owner_sid):
         raise ValueError("unverified Windows reset marker intent")
@@ -487,6 +499,27 @@ def write_held_windows_reset_transfer_manifest(approved_root, intent_id, expecte
         raise ValueError("unverified native transfer manifest")
     return _write_held_desktop_reset_evidence(approved_root,".awqm-reset-transfer-"+intent_id,
                                                expected_root,owner_sid,data,authorized=authorized)
+
+@contextmanager
+def hold_windows_history_purge_proof(approved_root,intent_id,expected_root,owner_sid):
+    """Read only the private history proof fixed to one exact reset intent."""
+    if (type(intent_id) is not str or not re.fullmatch(r"[a-f0-9]{32}",intent_id)
+            or type(owner_sid) is not str
+            or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
+            or tuple(p.casefold() for p in PureWindowsPath(approved_root).parts[-2:])!=("awqm","desktop")):
+        raise ValueError("unverified native history proof")
+    with _hold_windows_reset_evidence(approved_root,".awqm-reset-history-purge-"+intent_id,
+                                      expected_root,owner_sid) as payload:
+        yield payload
+
+
+def write_held_windows_history_purge_proof(approved_root,intent_id,expected_root,owner_sid,data,*,authorized):
+    """Create a private native evidence file once, not permission to purge."""
+    if type(intent_id) is not str or not re.fullmatch(r"[a-f0-9]{32}",intent_id):
+        raise ValueError("unverified native history proof")
+    return _write_held_desktop_reset_evidence(approved_root,".awqm-reset-history-purge-"+intent_id,
+                                               expected_root,owner_sid,data,authorized=authorized)
+
 
 def create_private_windows_reset_holding(approved_root, expected_root, owner_sid, intent_id, *, authorized):
     """Create just the empty private directory for originals; never adopt one.

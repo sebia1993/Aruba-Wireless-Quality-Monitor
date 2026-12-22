@@ -31,6 +31,17 @@ class HistoryProof(unittest.TestCase):
             self.plan if plan is None else plan,self.intent if intent is None else intent,
             self.owner if owner is None else owner)
 
+    def test_only_fixed_native_evidence_names_can_expand_byte_limit(self):
+        from awqm.windows_security import _reset_evidence_limit
+        from awqm.uninstall_scope import RESET_MARKER
+        self.assertEqual(_reset_evidence_limit(RESET_MARKER),4096)
+        self.assertEqual(_reset_evidence_limit(".awqm-reset-transfer-"+"a"*32),4096)
+        self.assertEqual(_reset_evidence_limit(".awqm-reset-history-purge-"+"a"*32),4*1024*1024)
+        for leaf in ("data/association.db", "../"+RESET_MARKER, ".awqm-reset-history-purge-"+"a"*31,
+                     ".awqm-reset-history-purge-"+("a"*32)+"/other"):
+            with self.assertRaises(ValueError):
+                _reset_evidence_limit(leaf)
+
     def test_exact_proof_and_current_intent_round_trip(self):
         self.assertEqual(self.decode(),self.proof)
         self.assertEqual(self.decode().bytes(),self.raw)
@@ -86,6 +97,37 @@ class HistoryProof(unittest.TestCase):
                 gate.capture_windows_desktop_history_purge(self.plan,self.intent,authorized=lambda:True)
         self.assertEqual(active,[])
 
+    def test_durable_capture_reads_back_same_proof_and_rechecks_sources(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm import data_reset_quiescence as gate
+        active=[];written=[]
+        @contextmanager
+        def hold(plan,intent,*,authorized):
+            active.append(True)
+            try:yield lambda:bool(active) and authorized()
+            finally:active.clear()
+        def create(root,i,identity,owner,payload,*,authorized):
+            self.assertTrue(active and authorized())
+            self.assertEqual(payload,self.raw)
+            written.append(payload)
+        @contextmanager
+        def read(root,i,identity,owner):
+            self.assertTrue(active)
+            yield written[-1]
+        with patch.object(gate,"read_windows_desktop_recovery_intent",side_effect=hold), \
+             patch("awqm.windows_security.current_sid",return_value=self.owner), \
+             patch("awqm.data_reset_journal._locked_source_versions"), \
+             patch("awqm.windows_security.capture_windows_history_purge_group",return_value=self.rows) as capture, \
+             patch("awqm.windows_security.write_held_windows_history_purge_proof",side_effect=create), \
+             patch("awqm.windows_security.hold_windows_history_purge_proof",side_effect=read):
+            self.assertEqual(gate.persist_windows_desktop_history_purge(self.plan,self.intent,authorized=lambda:True),self.proof)
+            self.assertEqual(capture.call_count,2)
+            capture.side_effect=[self.rows,()]
+            with self.assertRaises(RecoveryRequired):
+                gate.persist_windows_desktop_history_purge(self.plan,self.intent,authorized=lambda:True)
+        self.assertEqual(active,[])
+
 
 @unittest.skipUnless(__import__("os").name=="nt","requires isolated native NTFS")
 class NativeHistoryProof(unittest.TestCase):
@@ -124,6 +166,13 @@ class NativeHistoryProof(unittest.TestCase):
             self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
             for name,data in fixture.items():self.assertEqual((root/"data"/name).read_bytes(),data)
             self.assertEqual(unrelated.read_bytes(),b"retained interest")
+            durable=gate.persist_windows_desktop_history_purge(plan,intent,authorized=lambda:True)
+            self.assertEqual(durable,proof)
+            with win.hold_windows_history_purge_proof(root,intent.id,intent.root_identity,owner) as raw:
+                self.assertEqual(raw,proof.bytes())
+            with self.assertRaises(RecoveryRequired):
+                gate.persist_windows_desktop_history_purge(plan,intent,authorized=lambda:True)
+            self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
             (root/"data"/"association.db").write_bytes(b"changed after review")
             with self.assertRaises(RecoveryRequired):
                 gate.capture_windows_desktop_history_purge(plan,intent,authorized=lambda:True)

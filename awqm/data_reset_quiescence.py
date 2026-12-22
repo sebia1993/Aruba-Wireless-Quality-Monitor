@@ -384,9 +384,19 @@ def capture_windows_desktop_history_purge(confirmed,intent,*,authorized):
     Both current owner gates and the exact pending marker stay required.
     This proof is volatile and may not admit deletion or marker retirement.
     """
+    return _windows_desktop_history_purge(confirmed,intent,authorized=authorized,durable=False)
+
+
+def persist_windows_desktop_history_purge(confirmed,intent,*,authorized):
+    """Persist and verify only the immutable before-state receipt, retaining the marker."""
+    return _windows_desktop_history_purge(confirmed,intent,authorized=authorized,durable=True)
+
+
+def _windows_desktop_history_purge(confirmed,intent,*,authorized,durable):
     from .data_reset_journal import _locked_source_versions
     from .windows_history_purge import WindowsHistoryPurgeProof, decode_history_purge, history_purge_paths
-    from .windows_security import current_sid, capture_windows_history_purge_group
+    from .windows_security import (current_sid, capture_windows_history_purge_group,
+        write_held_windows_history_purge_proof,hold_windows_history_purge_proof)
 
     history_purge_paths(confirmed)
     try:
@@ -403,7 +413,20 @@ def capture_windows_desktop_history_purge(confirmed,intent,*,authorized):
             rows=capture()
             proof=WindowsHistoryPurgeProof(intent,owner,rows)
             approved=decode_history_purge(proof.bytes(),confirmed,intent,owner)
-            if capture()!=rows:raise RecoveryRequired()
+            if durable:
+                def source_current():
+                    if revalidate() is not True:raise RecoveryRequired()
+                    _locked_source_versions(confirmed.root,confirmed)
+                    return True
+                payload=approved.bytes()
+                write_held_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,
+                    owner,payload,authorized=source_current)
+                with hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner) as raw:
+                    if raw!=payload or decode_history_purge(raw,confirmed,intent,owner)!=approved:
+                        raise RecoveryRequired()
+                    if capture()!=rows:raise RecoveryRequired()
+                    source_current()
+            elif capture()!=rows:raise RecoveryRequired()
             return approved
     except (OSError,ValueError) as exc:
         if isinstance(exc,RecoveryRequired):raise
