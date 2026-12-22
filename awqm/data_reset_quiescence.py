@@ -513,3 +513,67 @@ def advance_windows_desktop_history_custody(confirmed,intent,*,rollback,authoriz
     except Exception as exc:
         if type(getattr(exc,"winerror",None)) is not int:raise
         raise RecoveryRequired() from None
+
+
+def _check_terminal_retained_paths(plan):
+    """Read the exact retained inventory and forbid mixed SQLite sidecars."""
+    from .data_reset_journal import _version
+    from .uninstall_scope import owned_file
+    reviewed=dict(plan.identities)
+    if len(reviewed)!=len(plan.identities):raise RecoveryRequired()
+    changed=set(plan.purge_files)|set(plan.mixed_databases)
+    for relative,expected in reviewed.items():
+        if relative in changed:continue
+        path=owned_file(plan.root,relative)
+        if path is None or _version(path.stat(follow_symlinks=False))!=expected:
+            raise RecoveryRequired()
+    for name in plan.mixed_databases:
+        if any(owned_file(plan.root,name+suffix) is not None for suffix in ('-wal','-shm','-journal')):
+            raise RecoveryRequired()
+
+
+def inspect_windows_desktop_terminal(confirmed,intent,*,disposition,authorized):
+    """Observe both groups twice in one guarded scope without clearing any fence.
+
+    The caller may present a verified terminal recovery state, but no files
+    are deleted or marker retired here. Native durable terminal publication
+    and cleanup remain separate operations requiring the same evidence.
+    """
+    from contextlib import ExitStack
+    from .windows_history_purge import decode_history_purge,decode_history_custody
+    from .windows_reset_manifest import decode_windows_transfer
+    from .windows_reset_terminal import terminal_reset_evidence
+    from .windows_security import (current_sid,hold_windows_history_purge_proof,
+        hold_windows_history_custody,hold_windows_reset_transfer_manifest,
+        observe_windows_history_custody,observe_windows_mixed_reset_group)
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate, ExitStack() as stack:
+            owner=current_sid()
+            hraw=craw=mraw=seal=mixed=None
+            if revalidate() is not True:raise RecoveryRequired()
+            if confirmed.purge_files:
+                hraw=stack.enter_context(hold_windows_history_purge_proof(confirmed.root,intent.id,intent.root_identity,owner))
+                proof=decode_history_purge(hraw,confirmed,intent,owner)
+                craw=stack.enter_context(hold_windows_history_custody(confirmed.root,intent.id,intent.root_identity,owner))
+                seal=decode_history_custody(craw,proof)
+            if confirmed.mixed_databases:
+                mraw=stack.enter_context(hold_windows_reset_transfer_manifest(confirmed.root,intent.id,intent.root_identity,owner))
+                mixed=decode_windows_transfer(mraw,confirmed,intent,owner)
+            def observe():
+                if revalidate() is not True:raise RecoveryRequired()
+                history=observe_windows_history_custody(confirmed,intent,owner,seal) if seal else ()
+                states=observe_windows_mixed_reset_group(confirmed.root,intent.id,owner,mixed.records,
+                       root_identity=intent.root_identity,stage_identity=mixed.stage,holding_identity=mixed.holding) if mixed else ()
+                _check_terminal_retained_paths(confirmed)
+                if revalidate() is not True:raise RecoveryRequired()
+                return terminal_reset_evidence(confirmed,intent,owner,history_raw=hraw,custody_raw=craw,
+                       mixed_raw=mraw,history_phases=history,mixed_phases=states,disposition=disposition)
+            result=observe()
+            if observe()!=result:raise RecoveryRequired()
+            return result
+    except (OSError,ValueError) as exc:
+        if isinstance(exc,RecoveryRequired):raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,'winerror',None)) is not int:raise
+        raise RecoveryRequired() from None

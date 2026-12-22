@@ -191,11 +191,18 @@ class NativeHistoryProof(unittest.TestCase):
             self.assertEqual(gate.advance_windows_desktop_history_custody(plan,intent,rollback=False,
                                       authorized=lambda:True),("held","held"))
             self.assertEqual((holding/"00002.history-original").read_bytes(),fixture["radio_20261221.db"])
+            terminal=gate.inspect_windows_desktop_terminal(plan,intent,disposition="commit",authorized=lambda:True)
+            self.assertEqual(terminal.disposition,"commit")
+            self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+            self.assertEqual(unrelated.read_bytes(),b"retained interest")
+            self.assertEqual(len(list(holding.iterdir())),2)
             self.assertEqual(gate.advance_windows_desktop_history_custody(plan,intent,rollback=True,
                                       authorized=lambda:True),("held","untouched"))
             self.assertEqual(gate.advance_windows_desktop_history_custody(plan,intent,rollback=True,
                                       authorized=lambda:True),("untouched","untouched"))
             self.assertEqual(list(holding.iterdir()),[])
+            terminal=gate.inspect_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=lambda:True)
+            self.assertEqual(terminal.disposition,"rollback")
             for name,data in fixture.items():self.assertEqual((root/"data"/name).read_bytes(),data)
             self.assertEqual(unrelated.read_bytes(),b"retained interest")
             self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
