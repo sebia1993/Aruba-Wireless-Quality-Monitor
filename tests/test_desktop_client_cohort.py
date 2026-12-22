@@ -399,7 +399,8 @@ class DesktopClientCohortTests(unittest.TestCase):
             cmd=item.meta.command
             run.receive(cmd,raw=b"fixture",normalized="fixture",status="complete",
                         page_transitions=0,prompt_seen=True,truncated=False)
-            diag={**item.source.diagnostics,"source_kind":"ssh","prompt_status":"matched","command_key":cmd}
+            diag={**item.source.diagnostics,"source_kind":"ssh","prompt_status":"matched","command_key":cmd,
+                  "last_success_at":item.source.at}
             run.finish(cmd,"fixture",{"blocks":[]},diag,status="parsed")
             readings[cmd]=item.source.rows
             stamps[cmd]=item.source.at
@@ -415,6 +416,10 @@ class DesktopClientCohortTests(unittest.TestCase):
         self.assertIsNone(verify(values={k:v for k,v in readings.items() if k!=ASSOCIATION}))
         unauth={**attempted[0],"diagnostics":{**attempted[0]["diagnostics"],"prompt_status":"missing"}}
         self.assertIsNone(verify([unauth,*attempted[1:]]))
+        command=attempted[0]["command"]
+        stamps[command]-=1
+        attempted[0]["diagnostics"]["last_success_at"]=stamps[command]
+        self.assertIsNone(verify())  # matching forged copies cannot change immutable receipt
         captures.invalidate_owner(self.owner[0])
         self.assertIsNone(verify())
 

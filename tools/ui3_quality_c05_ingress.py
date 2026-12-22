@@ -75,10 +75,14 @@ def published(root, mode, direct):
     try:
         epoch = captures.identity_epoch(SLOT)
 
-        def collect(commands, slot=SLOT, *, wall=time.time, producer=session):
+        def collect(commands, slot=SLOT, *, wall=time.time, producer=session, clock_jump=None):
             run = captures.begin_recent(slot,captures.identity_epoch(slot),"a"*32)
             opts = (COMMANDS[0], *(item for item in COMMANDS[1:] if item[0] in commands))
-            result = collect_readings(producer, wall=wall, commands=opts, capture=run)
+            cmd=[None]
+            def parser_clock():
+                return wall()-228 if clock_jump==cmd[0] else wall()
+            result = collect_readings(producer, wall=parser_clock, commands=opts, capture=run,
+                                      on_command_start=lambda name:cmd.__setitem__(0,name))
             capture_clock[0] = wall
             try:
                 return result, run, captures.publish_recent(run)
@@ -104,7 +108,11 @@ def published(root, mode, direct):
             prior,_,foreign = collect({ASSOCIATION}, "WLC-2" if mode=="owner" else SLOT,
                                       wall=wall,producer=peer if mode=="owner" else session)
         current_commands = {ACTIVE,RADIO} if mode=="missing" else {ACTIVE,RADIO,ASSOCIATION}
-        result,run,installed=collect(current_commands)
+        jumped={"same_run_wall_skew":ASSOCIATION,"active_older_wall_skew":ACTIVE}.get(mode)
+        result,run,installed=collect(current_commands,clock_jump=jumped)
+        if jumped:
+            assert 227<=abs(result[1][ACTIVE]-result[1][ASSOCIATION])<=230
+            assert installed[ACTIVE].run_id==installed[ASSOCIATION].run_id
         if foreign is not None:
             if mode=="stale":
                 assert 227 <= result[1][RADIO]-prior[1][ASSOCIATION] <= 230
@@ -114,15 +122,19 @@ def published(root, mode, direct):
         # not admitted after 228s monotonic elapsed, beyond the 60s budget.
         elapsed = 228 if mode=="expired_budget" else 0
         required = (ACTIVE,ASSOCIATION,RADIO)
-        assert captures.matches_routine_receipt(run,installed,required) == (mode in ("expired_budget","current"))
+        assert captures.matches_routine_receipt(run,installed,required) == (mode in ("expired_budget","current","same_run_wall_skew","active_older_wall_skew"))
         extras = deliver(result,run,installed,elapsed=elapsed)
-        assert (SLOT in diag._desktop_current_clients) == (mode!="expired_budget")
+        assert (SLOT in diag._desktop_current_clients) == (mode not in ("expired_budget","active_older_wall_skew"))
         if mode=="expired_budget":
             assert extras == ()
         assert not any("debug" in call or call in {RADIO, ACTIVE, ASSOCIATION, INVENTORY} for call in extras), extras
         view=diag.view()
-        [ap]=summarize_aps(view,source="desktop")["rows"]
-        yield view, ap["id"], session.calls, peer.calls
+        rows=summarize_aps(view,source="desktop")["rows"]
+        if mode=="active_older_wall_skew" and not rows:
+            yield view,None,session.calls,peer.calls
+        else:
+            [ap]=rows
+            yield view,ap["id"],session.calls,peer.calls
     finally:
         captures.close()
         diag.close_writer()
@@ -144,7 +156,9 @@ def check_reads(get, ap, expected, confirmed, mode):
         assert reading["client_total"]["reason"] == ("association_cross_check" if confirmed else
                                                       "same_round_observed_radios" if expected is not None
                                                       else {"owner":"association_different_owner",
-                                                            "expired_budget":"radio_count_unaligned"}.get(
+                                                            "expired_budget":"radio_count_unaligned",
+                                                            "active_older_wall_skew":"radio_count_unaligned",
+                                                            "same_run_wall_skew":"association_time_mismatch"}.get(
                                                                 mode,"association_unverified")), reading
         if expected is not None:assert "association_different_owner" not in repr(reading)
         assert "02:00:00:01:00:01" not in repr(data)
@@ -156,7 +170,8 @@ def check_ui(page, expected, mode):
     total = page.locator(".ap-summary-total")
     expect(total).to_contain_text("8대" if expected is not None else
                                   "담당 불일치" if mode=="owner" else
-                                  "미측정" if mode=="expired_budget" else "미검증")
+                                  "기록 시각 불일치" if mode=="same_run_wall_skew" else
+                                  "미측정" if mode in ("expired_budget","active_older_wall_skew") else "미검증")
     if expected is not None:expect(total).not_to_contain_text("담당 불일치")
 
 
@@ -193,7 +208,7 @@ def service_reader(origin, cert):
 
 
 def matrix(root, browser=None):
-    for mode in ("missing","owner","round","stale","expired_budget","current"):
+    for mode in ("missing","owner","round","stale","expired_budget","same_run_wall_skew","active_older_wall_skew","current"):
         comparison=None
         for direct in (False, True):
             case=root/f"{mode}-{direct}"
@@ -203,6 +218,10 @@ def matrix(root, browser=None):
                     comparison=snapshot
                 else:
                     assert snapshot==comparison, "count provenance changed the synthetic command transcript"
+                if ap is None:
+                    assert mode=="active_older_wall_skew"
+                    print(f"C05 {mode}, direct={direct}: no committed physical AP projection; no inferred count")
+                    continue
                 expected=8 if direct or mode=="current" else None
                 with server(case/"desktop") as (url,key,devices), patch.object(
                         devices.operations.diagnostics,"view",return_value=view):

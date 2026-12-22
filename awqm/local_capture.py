@@ -1030,6 +1030,23 @@ class CaptureStore:
                 if any(not 0<=now-stamp<=max_age for stamp in stamps):return "time_window"
             return "current"
 
+    def matches_routine_parser_stamps(self, run, installed, commands, stamps):
+        """Bind parser completion wall time to exact current issued handles."""
+        if type(stamps) is not dict:
+            return False
+        with self._lock:
+            if not self.matches_routine_receipt(run,installed,commands):
+                return False
+            for command in commands:
+                meta=installed[command]
+                snapshot=self._snapshots.get(meta.snapshot_id)
+                at=stamps.get(command)
+                if (snapshot is None or type(at) is not int or not 0<=at<=snapshot.captured_at
+                        or type(snapshot.diagnostics.get("last_success_at")) is not int
+                        or snapshot.diagnostics["last_success_at"]!=at):
+                    return False
+            return True
+
     def recent_metadata(self, owner, command):
         with self._lock:
             self._prune_expired_grants_locked()

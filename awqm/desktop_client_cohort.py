@@ -25,7 +25,7 @@ _HEX = re.compile(r"[a-f0-9]{32}")
 _FRESH = 150
 INCOMPATIBLE_MEASUREMENT = frozenset((
     "association_stale", "association_different_round", "association_different_owner",
-    "association_unverified",
+    "association_unverified", "association_time_mismatch",
 ))
 
 
@@ -114,7 +114,7 @@ def desktop_round_attempts(scope, current_scope, store, run, installed, readings
                (scope.owner[0],scope.identity_epoch,scope.request_token,scope.run_id)
             or type(readings) is not dict or type(stamps) is not dict
             or not isinstance(attempted,(tuple,list)) or len(attempted)>64
-            or not store.matches_routine_receipt(run,installed,(RADIO,ACTIVE,ASSOCIATION))):
+            or not store.matches_routine_parser_stamps(run,installed,(RADIO,ACTIVE,ASSOCIATION),stamps)):
         return None
     found={}
     for result in attempted:
@@ -130,12 +130,20 @@ def desktop_round_attempts(scope, current_scope, store, run, installed, readings
         if (command in found or result.get("status")!="parsed" or not isinstance(diag,dict)
                 or diag.get("source_kind")!="ssh" or diag.get("command_key")!=command
                 or diag.get("prompt_status")!="matched" or diag.get("echo_status")=="mismatch"
-                or type(at) is not int or type(capture.captured_at) is not int
+                or type(at) is not int or diag.get("last_success_at")!=at
+                or type(capture.captured_at) is not int
                 or not 0 <= at <= capture.captured_at
                 or not isinstance(rows,(list,tuple)) or len(rows)>50000):
             return None
         found[command]=DesktopAttempt(scope,capture,SurgeSource(at,rows,diag))
     return tuple(found.values()) if found.keys()==_REQUIRED else None
+
+
+def routine_parser_times_mismatch(attempts):
+    """Compare only authenticated same-run parser completion clock records."""
+    stamps={attempt.meta.command:attempt.source.at for attempt in attempts}
+    return (stamps.keys()==_REQUIRED
+            and abs(stamps[ACTIVE]-stamps[ASSOCIATION])>_FRESH)
 
 
 def verify_desktop_cohort(scope, current_scope, inventory, attempts, *, accepted, committed, pending_writes, now):

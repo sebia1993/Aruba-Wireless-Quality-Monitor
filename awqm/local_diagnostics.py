@@ -26,7 +26,8 @@ from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
 from .desktop_client_table import ClientTables
 from .desktop_client_cohort import (ACTIVE, ASSOCIATION, DesktopScope, INVENTORY, desktop_inventory_identity,
-                                    desktop_round_attempts, verify_corroborated_batch)
+                                    desktop_round_attempts, routine_parser_times_mismatch,
+                                    verify_corroborated_batch)
 from .dpapi import DPAPIError
 from .field_validation import fingerprint
 from .fs_safe import cleanup_stale_temp_files
@@ -874,7 +875,8 @@ class LocalDiagnostics:
         if not 0 <= stamp <= 253402300799 or not still_owned():
             return None
         measurements = desktop_round_attempts(scope, scope, captures, run, installed, readings, at, attempted)
-        rejection=None
+        rejection=("association_time_mismatch" if measurements
+                   and routine_parser_times_mismatch(measurements) else None)
         if not measurements:
             if not captures.matches_routine_receipt(run,installed,(RADIO,)):
                 return None
