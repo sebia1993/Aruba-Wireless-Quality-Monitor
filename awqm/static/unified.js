@@ -3220,19 +3220,28 @@ window.AwqmUnified = (() => {
     root.append(signal);
     if(f.items.length){
       const list=node("ul",null,"operator-noc-cards");
+      if(f.items.length<=4&&f.pages===1){
+        root.dataset.compactList="true";
+        list.classList.add("operator-noc-compact-list");
+      }
       const metric=(value)=>Number.isFinite(value)&&value>=0&&value<=100?value+"%":"미측정";
       const clientsText=(value)=>Number.isInteger(value)&&value>=0?value+"대":"미측정";
       for(const row of f.items){
         const card=node("li",null,"operator-noc-card");card.dataset.tone=row.status==="danger"?"bad":"warn";
         const link=row.connection;
         card.append(node("strong",row.ap_name||"이름 미확인"));
+        const compact=root.dataset.compactList==="true";
+        const observed=compact?node("div",null,"operator-noc-row-observed"):card;
+        const nextSteps=compact?node("div",null,"operator-noc-row-next"):card;
+        if(compact)card.append(observed,nextSteps);
         if(link){
           const labels={disconnected:"AP 끊김",checking:"연결 확인 중",unavailable:"연결 확인 불가",connected:"최근 반복 연결"};
           const next={disconnected:"AP 전원과 포트 확인",checking:"다음 수집 결과 확인",
             unavailable:"수집 상태 확인 (끊김 아님)",connected:"최근 연결 이력 확인"};
           if(link.state==="disconnected")card.dataset.tone="bad";
-          card.append(node("span",labels[link.state]+" · "+link.controller+
-            (Number.isSafeInteger(link.down_since)?" · "+time(link.down_since):"")),node("span","다음 조치: "+next[link.state]));
+          observed.append(node("span",labels[link.state]+" · "+link.controller+
+            (Number.isSafeInteger(link.down_since)?" · "+time(link.down_since):"")));
+          nextSteps.append(node("span","다음 조치: "+next[link.state]));
           if(actions.loadNocConnection){
             const key=JSON.stringify([actions.nocHistoryScope,link.controller,link.ref]);
             card.awqmRowKey="noc-connection:"+key;
@@ -3253,14 +3262,14 @@ window.AwqmUnified = (() => {
           }
         }
         if(row.hang){
-          card.append(node("span","Hang 의심 · "+row.hang.controller+" · 최근 근거 "+time(row.hang.observed_at)),
-            node("span","다음 조치: AP의 서비스 영향 확인"));
+          observed.append(node("span","Hang 의심 · "+row.hang.controller+" · 최근 근거 "+time(row.hang.observed_at)));
+          nextSteps.append(node("span","다음 조치: AP의 서비스 영향 확인"));
         }
         if(row.status==="danger"||row.status==="watch"){
-          card.append(node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
+          observed.append(node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
             node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
-            node("span","연결 단말 수 "+clientsText(row.clients)),
-            node("span","RF 다음 조치: 서비스 영향 확인"));
+            node("span","연결 단말 수 "+clientsText(row.clients)));
+          nextSteps.append(node("span","RF 다음 조치: 서비스 영향 확인"));
         }
         const current=Date.now()/1000;
         const evidence=Array.isArray(row.radio_evidence)?row.radio_evidence.filter(r=>

@@ -166,6 +166,9 @@ def verify_exact_demo_counts(browser, url, key, at):
         expect(counts).to_have_text(["4 / 4대","126 / 128대","1대","1대","1대","1대"])
         cards=panel.locator(".operator-noc-card")
         expect(cards).to_have_count(4)
+        boxes=cards.evaluate_all("rows=>rows.map(row=>{const b=row.getBoundingClientRect();return [b.left,b.top,b.bottom]})")
+        assert all(abs(row[0]-boxes[0][0])<1 for row in boxes),boxes
+        assert all(a[2]<=b[1]+1 for a,b in zip(boxes,boxes[1:])),boxes
         for name,status,action in (
             ("TEST-AP-00","AP 끊김","AP 전원과 포트 확인"),
             ("TEST-AP-01","Hang 의심","AP의 서비스 영향 확인"),

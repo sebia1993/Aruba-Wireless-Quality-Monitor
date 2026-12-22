@@ -501,6 +501,17 @@ body[data-screen="noc"] #heading { font-size:clamp(1.3rem,2.1vw,2.8rem); }
 .operator-noc-page { font-size:clamp(1rem,1.45vw,1.6rem); font-weight:600; font-variant-numeric:tabular-nums; padding:0 .25rem; }
 @media (max-width:1100px) { .operator-noc-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:470px) { .operator-noc-cards { grid-template-columns:minmax(0,1fr); } }
+/* Clear, small single-page incident list, as in the approved four-AP demo. */
+.operator-noc[data-compact-list] .operator-noc-signal { padding:clamp(10px,1.2vw,18px); }
+.operator-noc[data-compact-list] .operator-noc-signal h3 { font-size:clamp(1.3rem,2.4vw,2.65rem); }
+.operator-noc .operator-noc-compact-list { grid-template-columns:minmax(0,1fr); gap:.4rem; margin-top:.6rem; }
+.operator-noc-compact-list .operator-noc-card { grid-template-columns:minmax(8rem,.8fr) minmax(0,1.8fr) minmax(0,1fr); align-items:center; align-content:normal; gap:.2rem .75rem; min-height:0; padding:.5rem .8rem; }
+.operator-noc-compact-list .operator-noc-card strong { font-size:clamp(1rem,1.6vw,1.65rem); }
+.operator-noc-compact-list .operator-noc-card span { font-size:clamp(.85rem,1.05vw,1.18rem); }
+.operator-noc-compact-list :is(.operator-noc-row-observed,.operator-noc-row-next) { display:grid; gap:.12rem; min-width:0; }
+.operator-noc-compact-list .operator-noc-row-next span { color:var(--fg); }
+.operator-noc-compact-list .operator-noc-card > details { grid-column:1/-1; min-width:0; }
+@media(max-width:650px) { .operator-noc-compact-list .operator-noc-card { grid-template-columns:minmax(0,1fr); } }
 body[data-screen="noc"] :is(.sidebar,.topbar,#global-search,#restore-target) { display:none; }
 body[data-screen="noc"] .ui-kpi strong { font-size:clamp(1.6rem,2.4vw,2.6rem); }
 body[data-screen="noc"] .workspace-body { min-height:100vh; }
