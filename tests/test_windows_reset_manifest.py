@@ -360,6 +360,10 @@ class NativeMixedMove(unittest.TestCase):
                 self.assertEqual(len(inventory.directories),2)
             self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
             from awqm.windows_security import require_windows_reset_terminal_absent
+            with self.assertRaises(RecoveryRequired):
+                gate.finish_windows_desktop_terminal_closeout(
+                    plan,intent,disposition="rollback",authorized=lambda:True)
+            self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
             for expected in (controls[0][0],controls[1][0],None):
                 self.assertEqual(gate.advance_windows_desktop_terminal_control_cleanup(
                     plan,intent,disposition="rollback",authorized=consent),expected)
@@ -378,3 +382,19 @@ class NativeMixedMove(unittest.TestCase):
                 gate.advance_windows_desktop_terminal_control_cleanup(
                     plan,intent,disposition="rollback",authorized=consent)
             self.assertEqual((root/RESET_MARKER).read_bytes(),intent.bytes())
+            from awqm.data_reset_fence import require_startup_clear
+            with self.assertRaises(RecoveryRequired):
+                require_startup_clear(root)
+            with self.assertRaises(RecoveryRequired):
+                gate.finish_windows_desktop_terminal_closeout(
+                    plan,intent,disposition="rollback",authorized=lambda:True)
+            (root/(".awqm-reset-closeout-"+ident)).write_bytes(closed)
+            self.assertEqual(gate.finish_windows_desktop_terminal_closeout(
+                plan,intent,disposition="rollback",authorized=lambda:True),"completed")
+            require_startup_clear(root)
+            self.assertEqual(gate.finish_windows_desktop_terminal_closeout(
+                plan,intent,disposition="rollback",authorized=lambda:True),"already_completed")
+            self.assertFalse((root/RESET_MARKER).exists())
+            self.assertEqual((root/(".awqm-reset-closeout-"+ident)).read_bytes(),closed)
+            for relative,data in originals.items():
+                self.assertEqual((root/relative).read_bytes(),data)

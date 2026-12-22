@@ -1180,7 +1180,7 @@ def _delete_held_terminal_receipt(obj):
 
 
 def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=None,
-                                     authorized=None, directories=False):
+                                     authorized=None, directories=False, classify=False):
     """Prove the exact prefix, optionally disposing one matching held receipt."""
 
     from contextlib import ExitStack
@@ -1190,7 +1190,8 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
     from .windows_reset_terminal import next_terminal_cleanup, next_terminal_directory_cleanup
     from .data_reset import _MIXED_DATABASES
 
-    if type(directories) is not bool or (delete is not None and (
+    if (type(classify) is not bool or classify and (directories or delete is not None)
+            or type(directories) is not bool) or (delete is not None and (
             delete not in (inventory.directories if directories else inventory.targets)
             or not callable(authorized))):
         raise RecoveryRequired()
@@ -1242,7 +1243,7 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
                 held = stack.enter_context(_hold_reset_handle(path,directory=True,volume=volume,
                             acl_owner=owner,move="dispose-directory" if deleting_directory else None))
             except pywintypes.error as exc:
-                if not directories or exc.winerror != ERROR_FILE_NOT_FOUND:
+                if not (directories or classify) or exc.winerror != ERROR_FILE_NOT_FOUND:
                     raise
                 folders[folder] = None
                 continue
@@ -1259,6 +1260,11 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
             if _reset_stage_names(path,len(expected[folder])+1) != names:
                 raise RecoveryRequired()
             folders[folder] = (identity,observed)
+        if classify:
+            if any(row is None for row in folders.values()):
+                next_terminal_directory_cleanup(inventory,live,folders)
+                return "directories"
+            return "files" if next_terminal_cleanup(inventory,live,folders) is not None else "directories"
         planner = next_terminal_directory_cleanup if directories else next_terminal_cleanup
         current = planner(inventory,live,folders)
         if delete is not None:
@@ -1322,3 +1328,56 @@ def observe_windows_terminal_control_cleanup(plan,intent,owner,controls,*,delete
             check_reset_stage_handle_acl(target.handle,owner,require_protected=True)
             _delete_held_terminal_receipt(target)
         return current
+
+
+def observe_windows_terminal_marker_completion(plan,intent,owner,controls,*,finish=False,authorized=None):
+    """Check the marker without requiring an incompatible second handle."""
+    from contextlib import ExitStack
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    from .data_reset_fence import RecoveryRequired
+    from .uninstall_scope import RESET_MARKER
+    from .windows_reset_terminal import terminal_control_leaves,terminal_marker_state
+
+    leaves=terminal_control_leaves(plan,intent)
+    if (type(finish) is not bool or (finish and not callable(authorized))
+            or tuple(row[0] for row in controls)!=leaves):
+        raise RecoveryRequired()
+    def open_leaf(leaf,*,delete_access=False):
+        return _hold_windows_reset_evidence(plan.root,leaf,intent.root_identity,owner,
+                                           include_identity=True,delete_access=delete_access)
+    def absent(leaf):
+        try:
+            with open_leaf(leaf):
+                raise RecoveryRequired()
+        except pywintypes.error as exc:
+            if exc.winerror!=ERROR_FILE_NOT_FOUND:
+                raise
+        return None
+
+    with _hold_approved_reset_root(plan.root) as (_,held), ExitStack() as stack:
+        if held.identity!=intent.root_identity:
+            raise RecoveryRequired()
+        try:
+            slot=stack.enter_context(open_leaf(RESET_MARKER,delete_access=finish))
+        except pywintypes.error as exc:
+            if exc.winerror!=ERROR_FILE_NOT_FOUND:
+                raise
+            slot=None
+        marker=slot[0] if slot is not None and finish else None
+        observed={leaf:absent(leaf) for leaf in leaves[:-1]}
+        observed[RESET_MARKER]=(marker.identity,slot[1]) if marker is not None else slot
+        state=terminal_marker_state(controls,observed)
+        if finish:
+            if authorized() is not True:
+                raise RecoveryRequired()
+            for leaf in leaves[:-1]:
+                absent(leaf)
+            if state=="ready":
+                if _reset_handle_metadata(marker.handle,directory=False,volume=intent.root_identity[0])!=marker:
+                    raise RecoveryRequired()
+                check_reset_stage_handle_acl(marker.handle,owner,require_protected=True)
+                _delete_held_terminal_receipt(marker)
+            else:
+                absent(RESET_MARKER)
+        return state

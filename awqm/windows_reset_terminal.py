@@ -307,3 +307,18 @@ def next_terminal_control_cleanup(controls,observed):
             if first is None:
                 first=leaf
     return first
+
+
+def terminal_marker_state(controls,observed):
+    """Resolve completion only when every earlier proof has already retired."""
+    from .uninstall_scope import RESET_MARKER
+    if (type(controls) is not tuple or not controls or controls[-1][0]!=RESET_MARKER
+            or type(observed) is not dict or observed.keys()!={row[0] for row in controls}
+            or any(observed[row[0]] is not None for row in controls[:-1])):
+        raise RecoveryRequired()
+    marker=observed[RESET_MARKER]
+    if marker is None:
+        return "completed"
+    if marker!=controls[-1][1:]:
+        raise RecoveryRequired()
+    return "ready"

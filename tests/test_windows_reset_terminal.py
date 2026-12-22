@@ -287,3 +287,21 @@ class TerminalCleanupAdmission(TerminalEvidence):
         seen[RESET_MARKER]=None
         with self.assertRaises(RecoveryRequired):
             next_terminal_control_cleanup(controls,seen)
+
+    def test_final_marker_requires_no_old_proofs_and_exact_original_marker(self):
+        from awqm.uninstall_scope import RESET_MARKER
+        from awqm.windows_reset_terminal import terminal_marker_state
+        controls=(("proof-a",(7,101),b"a"),(RESET_MARKER,(7,102),b"marker"))
+        seen={name:(identity,raw) for name,identity,raw in controls}
+        with self.assertRaises(RecoveryRequired):
+            terminal_marker_state(controls,seen)
+        seen[RESET_MARKER]=None
+        with self.assertRaises(RecoveryRequired):
+            terminal_marker_state(controls,seen)
+        seen["proof-a"]=None
+        self.assertEqual(terminal_marker_state(controls,seen),"completed")
+        seen[RESET_MARKER]=((7,999),b"marker")
+        with self.assertRaises(RecoveryRequired):
+            terminal_marker_state(controls,seen)
+        seen[RESET_MARKER]=controls[-1][1:]
+        self.assertEqual(terminal_marker_state(controls,seen),"ready")

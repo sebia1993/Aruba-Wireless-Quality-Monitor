@@ -630,7 +630,14 @@ def advance_windows_desktop_terminal_directory_cleanup(confirmed,intent,*,dispos
                                              authorized=authorized,advance=True,directories=True)
 
 
-def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,advance,directories=False):
+def classify_windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized):
+    """Identify a validated file/directory cleanup phase without guessing on errors."""
+    return _windows_desktop_terminal_cleanup(confirmed,intent,disposition=disposition,
+                                             authorized=authorized,advance=False,classify=True)
+
+
+def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,advance,
+                                      directories=False,classify=False):
     from contextlib import ExitStack
     from .windows_reset_terminal import terminal_cleanup_inventory
     from .windows_security import (current_sid,hold_windows_history_purge_proof,
@@ -649,7 +656,7 @@ def _windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized,
             mraw=held(hold_windows_reset_transfer_manifest) if confirmed.mixed_databases else None
             inventory=terminal_cleanup_inventory(confirmed,intent,owner,history_raw=hraw,
                 custody_raw=craw,mixed_raw=mraw,terminal_raw=terminal,disposition=disposition)
-            options={"directories":True} if directories else {}
+            options=({"directories":True} if directories else {"classify":True} if classify else {})
             def observe():
                 _check_terminal_retained_paths(confirmed)
                 target=observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,**options)
@@ -764,3 +771,87 @@ def advance_windows_desktop_terminal_control_cleanup(confirmed,intent,*,disposit
         except Exception as exc:
             if type(getattr(exc,"winerror",None)) is not int:raise
             raise RecoveryRequired() from None
+
+
+def finish_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,authorized):
+    """Finalize the exact transaction; retain immutable closeout for crash recovery.
+
+    The caller provides an approval predicate independent of opening the
+    marker. Normal startup remains fenced solely by the marker; the private
+    closeout is intentionally retained and never adopted for another intent.
+    """
+    from .windows_reset_terminal import decode_terminal_closeout
+    from .windows_security import (current_sid,_hold_windows_reset_evidence,
+        observe_windows_terminal_cleanup,observe_windows_terminal_marker_completion)
+
+    if (not _is_windows() or type(confirmed) is not ResetPlan or confirmed.scope!="desktop"
+            or type(intent) is not PendingReset or intent.native is not True or intent.scope!="desktop"
+            or intent.mode!=confirmed.mode or intent.plan_signature!=confirmed.signature
+            or intent.target_count!=len(confirmed.purge_files)+len(confirmed.mixed_databases)
+            or not callable(authorized) or authorized() is not True):
+        raise RecoveryRequired()
+    root=_root(confirmed.root,"desktop")
+    owner=current_sid()
+    if not owner or _native_scope_root("desktop")!=root:
+        raise RecoveryRequired()
+    with collection_lease(), settings_restore_guard(root,strict_global=True):
+        try:
+            def still_owner():
+                return (authorized() is True and current_sid()==owner
+                        and _native_scope_root("desktop")==root
+                        and _desktop_scm_state() in ("stopped","missing"))
+            if not still_owner():
+                raise RecoveryRequired()
+            leaf=".awqm-reset-closeout-"+intent.id
+            with _hold_windows_reset_evidence(root,leaf,intent.root_identity,owner,
+                                               include_identity=True) as (identity,payload):
+                controls,inventory=decode_terminal_closeout(payload,confirmed,intent,owner,disposition)
+                if identity in {row[1] for row in controls}:
+                    raise RecoveryRequired()
+
+                def still_closed():
+                    _check_terminal_retained_paths(confirmed)
+                    return (still_owner()
+                            and observe_windows_terminal_cleanup(confirmed,intent,owner,inventory,
+                                                                 directories=True) is None)
+
+                if not still_closed():
+                    raise RecoveryRequired()
+                state=observe_windows_terminal_marker_completion(confirmed,intent,owner,controls,
+                                                                 finish=True,authorized=still_closed)
+                if (not still_closed() or observe_windows_terminal_marker_completion(
+                        confirmed,intent,owner,controls)!="completed"):
+                    raise RecoveryRequired()
+                return "completed" if state=="ready" else "already_completed"
+        except (OSError,ValueError) as exc:
+            if isinstance(exc,RecoveryRequired):raise
+            raise RecoveryRequired() from None
+        except Exception as exc:
+            if type(getattr(exc,"winerror",None)) is not int:raise
+            raise RecoveryRequired() from None
+
+
+def windows_closeout_marker_present(confirmed,intent):
+    """Read dispatch hint only; both recovery branches reprove all native gates."""
+    from .windows_security import current_sid,_hold_windows_reset_evidence
+    from .uninstall_scope import RESET_MARKER
+
+    if (not _is_windows() or type(confirmed) is not ResetPlan or confirmed.scope!="desktop"
+            or type(intent) is not PendingReset or intent.native is not True or intent.scope!="desktop"
+            or intent.mode!=confirmed.mode or intent.plan_signature!=confirmed.signature
+            or intent.target_count!=len(confirmed.purge_files)+len(confirmed.mixed_databases)
+            or _native_scope_root("desktop")!=_root(confirmed.root,"desktop")):
+        raise RecoveryRequired()
+    import pywintypes
+    from winerror import ERROR_FILE_NOT_FOUND
+    try:
+        with _hold_windows_reset_evidence(confirmed.root,RESET_MARKER,intent.root_identity,current_sid()) as raw:
+            if raw!=intent.bytes():
+                raise RecoveryRequired()
+            return True
+    except pywintypes.error as exc:
+        if exc.winerror==ERROR_FILE_NOT_FOUND:
+            return False
+        raise RecoveryRequired() from None
+    except (OSError,ValueError):
+        raise RecoveryRequired() from None
