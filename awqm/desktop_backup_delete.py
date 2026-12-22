@@ -204,7 +204,7 @@ def _pin_root(root,*,relative_rename=False):
         from ntsecuritycon import FILE_TRAVERSE,FILE_READ_ATTRIBUTES
         target=win32file.CreateFile(str(root),FILE_TRAVERSE|FILE_READ_ATTRIBUTES,
             win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE,None,win32con.OPEN_EXISTING,
-            win32con.FILE_FLAG_OPEN_REPARSE_POINT|win32con.FILE_FLAG_BACKUP_SEMANTICS,None)
+            win32file.FILE_FLAG_OPEN_REPARSE_POINT|win32con.FILE_FLAG_BACKUP_SEMANTICS,None)
         try:
             if _handle_id(target,directory=True,volume=volume[1]&0xffffffff)!=identity:
                 raise ValueError("relative rename parent differs from the approved root")
@@ -245,7 +245,7 @@ def _native_object(path, *, directory):
     volume=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
     handle=f.CreateFile(str(path),DELETE|c.READ_CONTROL|FILE_READ_ATTRIBUTES|
         (FILE_LIST_DIRECTORY if directory else FILE_READ_DATA),c.FILE_SHARE_READ,None,c.OPEN_EXISTING,
-        f.FILE_FLAG_OPEN_REPARSE_POINT|(f.FILE_FLAG_BACKUP_SEMANTICS if directory else 0),None)
+        f.FILE_FLAG_OPEN_REPARSE_POINT|(c.FILE_FLAG_BACKUP_SEMANTICS if directory else 0),None)
     try:
         _handle_id(handle,directory=directory,volume=volume)
         _handle_acl(handle,current_sid())

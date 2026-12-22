@@ -11,7 +11,13 @@ import sys
 def _config(state):
     from .service_config import default_root,load_config
     from .storage_locations import _owner_state_directory
-    if sys.platform != "win32" or _owner_state_directory(state)!=_owner_state_directory(default_root()):
+    if sys.platform != "win32":
+        raise PermissionError("not the canonical SCM state root")
+    try:
+        same=_owner_state_directory(state)==_owner_state_directory(default_root())
+    except (OSError,ValueError) as exc:
+        raise PermissionError("canonical SCM state root unavailable") from exc
+    if not same:
         raise PermissionError("not the canonical SCM state root")
     return load_config(state)
 

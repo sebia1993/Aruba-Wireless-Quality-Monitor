@@ -179,7 +179,11 @@ class DesktopObservationRestore:
                             result={"state":"verified","source_retained":True,"restart_required":True}
                 except RestoreOperatorRecordsChanged:
                     result={"state":"operator_records_changed","source_retained":True}
-                except Exception:
+                except Exception as exc:
+                    from .internal_diagnostics import record_suppressed_exception,_safe_traceback
+                    frames=_safe_traceback(exc.__traceback__)
+                    leaf=frames[-1] if frames else {}
+                    record_suppressed_exception("desktop_observation_restore."+leaf.get("function","unknown")+"."+str(leaf.get("line",0)),exc)
                     # Any unclosed ledger/pointer receipt blocks startup rather
                     # than silently choosing either the old or the new location.
                     if registry is not None:

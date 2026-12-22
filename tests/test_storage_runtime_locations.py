@@ -21,6 +21,28 @@ class RuntimeStorageLocations(unittest.TestCase):
         self.assertEqual((result.collection,result.backup),(self.data,self.backup))
         self.assertFalse(self.state.exists())
 
+    def test_runtime_state_spelling_alias_has_same_immutable_identity(self):
+        # Simulate a Windows short path spelling without a symlink. Both
+        # spellings refer to the same directly checked directory ancestry.
+        alias=self.root/"OWNER~1"
+        self.state.mkdir()
+        original_resolve=Path.resolve
+        original_identity=locations._identity
+        def translated(path):
+            return self.state / path.relative_to(alias) if path.is_relative_to(alias) else path
+        def resolve(path,*args,**kwargs):
+            return original_resolve(translated(path),*args,**kwargs)
+        def identity(path):
+            return original_identity(translated(path))
+        with patch.object(Path,"resolve",resolve), patch.object(locations,"_identity",identity):
+            self.assertEqual(locations._directory(alias),
+                             locations._directory(self.state))
+            actual=locations.resolve_runtime_storage_locations(alias,owner="desktop")
+            expected=locations.resolve_runtime_storage_locations(self.state,owner="desktop")
+            self.assertEqual(actual,expected)
+            self.assertEqual(locations.require_desktop_startup_storage(alias,actual),expected)
+        self.assertFalse(self.data.exists())
+
     def test_legacy_startup_revalidates_canonical_child_not_lexical_alias(self):
         from dataclasses import replace
         from awqm.service_config import safe_path
@@ -74,6 +96,9 @@ class RuntimeStorageLocations(unittest.TestCase):
             self.assertEqual(diag._runtime.v15_services.data_dir,self.data)
             self.assertTrue((self.data/"core.db").is_file())
         finally:
+            # This test opened the writer directly, without monitor-owned
+            # activation; close that direct writer explicitly before teardown.
+            diag.close_writer()
             devices.close()
 
     def test_desktop_rejects_pointer_change_at_last_pre_store_boundary(self):
@@ -110,9 +135,12 @@ class RuntimeStorageLocations(unittest.TestCase):
             with self.assertRaises(ValueError):
                 DeviceWeb(SimpleNamespace(root=self.state))
             diagnostics.assert_not_called()
-        with self.assertRaises(ValueError):
-            build_diagnostic_runtime(SimpleNamespace(root=self.state),None,None,None,
-                                     store_factory=lambda *a,**k:self.fail("store opened"))
+        # Unit fixture has no SCM account; native SCM identity is tested in
+        # hosted_scm_validation. Exercise the same resolver with a checked SID.
+        with patch("awqm.service_runtime.check_identity",return_value="fixture-sid"):
+            with self.assertRaises(ValueError):
+                build_diagnostic_runtime(SimpleNamespace(root=self.state,account="fixture"),None,None,None,
+                                         store_factory=lambda *a,**k:self.fail("store opened"))
         self.assertFalse(self.data.exists())
         self.assertFalse(self.backup.exists())
 
@@ -141,15 +169,18 @@ class RuntimeStorageLocations(unittest.TestCase):
         self._write_selected(other/"bucket"/"AWQM-backup")
         with self.assertRaisesRegex(ValueError,"protected"):
             locations.inspect_runtime_storage_locations(self.state,owner="desktop",protected_roots=(other,))
-        with self.assertRaises(PermissionError):
+        # On Windows the real protected-profile check may reject this
+        # synthetic temp location even earlier. Exercise ACL denial separately.
+        with self.assertRaises((PermissionError,ValueError)):
             locations.inspect_runtime_storage_locations(self.state,owner="service")
         seen=[]
         def acl(path):
             seen.append(path)
             if path.name=="AWQM-backup":
                 raise PermissionError("unapproved ACL")
-        with self.assertRaises(PermissionError):
-            locations.inspect_runtime_storage_locations(self.state,owner="service",check_service_acl=acl)
+        with patch("awqm.service_storage_topology._protected_user_profiles",return_value=()):
+            with self.assertRaises(PermissionError):
+                locations.inspect_runtime_storage_locations(self.state,owner="service",check_service_acl=acl)
         self.assertIn(self.record,seen)
 
     def test_self_diagnostics_measures_collection_separately_from_state_audit(self):

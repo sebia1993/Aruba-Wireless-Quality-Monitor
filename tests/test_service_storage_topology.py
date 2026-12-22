@@ -8,8 +8,8 @@ from awqm.service_storage_topology import service_collection_members, service_ba
 class ServiceClosedScopeTests(TestCase):
     def test_fixed_private_leaves_never_copy_and_unknown_always_blocks(self):
         with TemporaryDirectory() as td:
-            state=Path(td)/"AWQM"
-            selected=Path(td)/"AWQM-data"
+            state=Path(td).resolve()/"AWQM"
+            selected=Path(td).resolve()/"AWQM-data"
             selected.mkdir()
             (state/"data").mkdir(parents=True)
             old=state/"data"
@@ -34,7 +34,7 @@ class ServiceClosedScopeTests(TestCase):
 
     def test_backup_updates_stay_fixed_and_are_not_snapshots(self):
         with TemporaryDirectory() as td:
-            state=Path(td)/"AWQM"
+            state=Path(td).resolve()/"AWQM"
             backup=state/"backup"
             backup.mkdir(parents=True)
             (backup/"updates").mkdir()
@@ -56,7 +56,7 @@ class ServiceClosedScopeTests(TestCase):
         from awqm.storage_locations import LocationSelectionStore,resolve_runtime_storage_locations
         from awqm.storage import Store
         with TemporaryDirectory() as td:
-            base=Path(td)
+            base=Path(td).resolve()
             state=base/"AWQM"
             data=state/"data"
             backup=state/"backup"
@@ -99,7 +99,8 @@ class ServiceClosedScopeTests(TestCase):
             def runtime_sid(st):
                 return original_binding(st) if st._stopped_service_owner is not None else binding
             with patch("awqm.service_storage_topology.SERVICE_STORAGE_SELECTION_ENABLED",True), \
-                    patch.object(LocationSelectionStore,"_binding",runtime_sid):
+                    patch.object(LocationSelectionStore,"_binding",runtime_sid), \
+                    patch("awqm.service_storage_topology._protected_user_profiles",return_value=()):
                 with self.assertRaises(PermissionError):
                     choose.apply(offer,operator="wrong",approved=True,authorized=auth)
                 data_selection=choose.apply(offer,operator="admin-session",approved=True,authorized=auth)

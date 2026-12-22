@@ -44,11 +44,13 @@ def _directory(value):
     # Reparse checks must precede resolution: otherwise an ancestor alias can
     # vanish from the returned canonical path. Check again after fixed-drive probe.
     try:
-        def ancestry():
-            return tuple(_identity(part) for part in (*reversed(p.parents), p))
-        before = ancestry()
+        def ancestry(path):
+            return tuple(_identity(part) for part in (*reversed(path.parents), path))
+        before = ancestry(p)
         resolved = fixed_local(p)
-        if resolved != p or ancestry() != before:
+        # Windows DOS short names may have a different lexical spelling,
+        # but only the same stable, non-reparse directory ancestry is valid.
+        if ancestry(resolved) != before or ancestry(p) != before:
             raise ValueError('storage path changed during validation')
         return resolved, before
     except OSError as exc:
@@ -567,7 +569,8 @@ class LocationSelectionStore:
             else:
                 backup,bi=_directory(d["backup"])
                 available=True
-            if d["version"]==2 and self.owner is None:
+            if d["version"]==2 and (self.owner is None or type(d["binding"]) is not list
+                    or len(d["binding"])!=3 or d["binding"][0]!=self.owner):
                 raise ValueError("owner-scoped location reader required")
             result=(self.bound_selection(data,backup,(di,bi),d["revision"]) if d["version"]==2
                     else LocationSelection(data,backup,(di,bi),d["revision"]))
@@ -921,6 +924,31 @@ class RuntimeStorageLocations:
     backup_available: bool=True
 
 
+def _runtime_state_directory(value):
+    """Canonicalize a checked state root without creating a missing suffix."""
+    state=Path(value).absolute()
+    if ".." in state.parts or str(state).startswith(("\\", "//")):
+        raise ValueError("invalid runtime storage state")
+    def ancestry(path):
+        identities=[]
+        missing=False
+        for part in (*reversed(path.parents),path):
+            try:
+                identity=_identity(part)
+            except FileNotFoundError:
+                missing=True
+                identity=None
+            else:
+                if missing:raise ValueError("storage ancestry changed")
+            identities.append(identity)
+        return tuple(identities)
+    before=ancestry(state)
+    canonical=fixed_local(state)
+    if ancestry(canonical)!=before or ancestry(state)!=before:
+        raise ValueError("runtime storage state changed during validation")
+    return canonical
+
+
 def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
     """Read and validate storage intent; never create data or perform fallbacks.
 
@@ -930,10 +958,7 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     from .service_config import safe_path
     if owner not in ("desktop","service"):
         raise ValueError("unknown storage owner")
-    state=Path(state_root).absolute()
-    for path in (*reversed(state.parents),state):
-        try:_identity(path)
-        except FileNotFoundError:continue
+    state=_runtime_state_directory(state_root)
     restore=read_restore_pointer_receipt(state)
     if restore is not None:
         import json
@@ -1025,7 +1050,7 @@ def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
 def require_desktop_startup_storage(state_root, startup):
     """Revalidate the pinned topology without choosing a new writer root."""
     from dataclasses import replace
-    state=Path(state_root).absolute()
+    state=_runtime_state_directory(state_root)
     if type(startup) is not RuntimeStorageLocations or startup.state!=state:
         raise ValueError("invalid Desktop startup storage")
     current=resolve_runtime_storage_locations(state,owner="desktop")

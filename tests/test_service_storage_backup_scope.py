@@ -11,11 +11,16 @@ from awqm.storage_locations import LocationSelectionStore,desktop_backup_binding
 class ServicePointOwnerScope(unittest.TestCase):
     def test_real_verified_point_has_exact_exclusive_service_owner(self):
         import json
+        from unittest.mock import patch
         with TemporaryDirectory() as td:
             root=Path(td)
             state=root/"AWQM"
             with Store(state/"data",recover=False) as store:
-                binding=LocationSelectionStore(state,owner="service")._binding()
+                # Backup provenance unit test uses a synthetic service SID;
+                # the installed service manager separately attests its token.
+                with patch("awqm.service_storage_binding.runtime_service_storage_binding",
+                           side_effect=lambda root,identity:("service","S-1-5-21-1234",identity)):
+                    binding=LocationSelectionStore(state,owner="service")._binding()
                 marker=service_backup_binding(binding)
                 desktop=desktop_backup_binding(state)
                 with self.assertRaises(ValueError):

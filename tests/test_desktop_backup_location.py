@@ -169,7 +169,10 @@ class DesktopBackupLocationTest(TestCase):
         self.assertEqual(status,202,job)
         coordinator._job_thread.join(5)
         _,result=request("status",job=job["job"])
-        self.assertEqual(result["state"],"verified",result)
+        from awqm.internal_diagnostics import suppressed_exception_snapshot
+        self.assertEqual(result["state"],"verified",
+                         (result,[row for row in suppressed_exception_snapshot()["entries"]
+                                  if row["location"].startswith("desktop_storage_switch.")]))
         self.assertEqual(request(source="/api/storage-fixture-admitted")[1]["state"],"restart_required")
         self.assertEqual(resolve_runtime_storage_locations(self.state,owner="desktop").backup,self.old.parent)
         with self.assertRaisesRegex(ValueError,"restart required"):

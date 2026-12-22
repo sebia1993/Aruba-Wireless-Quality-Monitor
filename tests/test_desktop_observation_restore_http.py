@@ -112,7 +112,10 @@ class DesktopObservationRestoreHTTP(TestCase):
         self.assertEqual(status,202,pending)
         self.handler._worker.join(timeout)
         self.assertFalse(self.handler._worker.is_alive())
-        self.assertEqual(self.call("status",job=pending["job"])[1]["state"],expected)
+        from awqm.internal_diagnostics import suppressed_exception_snapshot
+        self.assertEqual(self.call("status",job=pending["job"])[1]["state"],expected,
+                         [row for row in suppressed_exception_snapshot()["entries"]
+                          if row["location"].startswith("desktop_observation_restore.")])
 
     def make_owned_point(self):
         with Store(self.data,mode="diagnostic") as store:

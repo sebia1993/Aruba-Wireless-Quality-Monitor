@@ -158,15 +158,14 @@ def verify():
             expand_advanced_settings(p)
             p.locator("[data-settings-tab=data]").click()
             storage = p.locator("#desktop-storage")
-            # Keep the five legacy fields and exactly the five added volume /
-            # protection fields. Wait for the data rather than the initial
-            # unavailable placeholder, which intentionally has only five.
+            # Exact no-history fixture: forecast unavailable is separate from
+            # synthetic Radio sizing. No unmeasured prediction is shown.
             expect(storage.locator("dt")).to_have_text([
                 "진단 이력 저장 위치", "현재 파일 사용량", "남은 디스크",
                 "수집 볼륨", "현재 수집 저장 상태", "보호 중지 기준", "용량 재개 조건",
-                "백업 볼륨", "예상 Radio 이력 용량", "산정 기준",
+                "수집 중지·소진 예상", "백업 볼륨", "합성 기준 Radio 이력 크기", "합성 크기 기준",
             ])
-            expect(storage.locator("dd")).to_have_count(10)
+            expect(storage.locator("dd")).to_have_count(11)
             for label in ("수집 볼륨", "백업 볼륨"):
                 measurement = storage.get_by_text(label, exact=True).locator("xpath=following-sibling::*[1]")
                 expect(measurement).to_have_text(re.compile(r"^전체 .+ GB · 사용 .+ GB · 여유 .+ GB \(.+%\) · .+$"))

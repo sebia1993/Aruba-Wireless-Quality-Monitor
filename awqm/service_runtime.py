@@ -448,10 +448,10 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
                        else resolve_runtime_storage_locations(cfg.root,owner=storage_owner))
         require_desktop_startup_storage(cfg.root,storage_paths)
     else:
-        from .storage_locations import RuntimeStorageLocations
+        from .storage_locations import RuntimeStorageLocations,_runtime_state_directory
         storage_paths=(_service_runtime_storage(cfg) if startup_storage is None else startup_storage)
         if (type(storage_paths) is not RuntimeStorageLocations
-                or storage_paths.state!=cfg.root.absolute()
+                or storage_paths.state!=_runtime_state_directory(cfg.root)
                 or storage_paths.binding and storage_paths.binding[0]!="service"):
             raise ValueError("not the SCM startup storage topology")
         if storage_paths.revision:

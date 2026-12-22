@@ -283,7 +283,11 @@ class DesktopBackupLocation:
                                 raise LocationRejected()
                             outcome={"state":"verified","source_retained":True,"backup":str(selected.backup),
                                      "collection":str(selected.collection)}
-                except Exception:
+                except Exception as exc:
+                    from .internal_diagnostics import record_suppressed_exception,_safe_traceback
+                    frames=_safe_traceback(exc.__traceback__)
+                    leaf=frames[-1] if frames else {}
+                    record_suppressed_exception("desktop_storage_switch."+leaf.get("function","unknown")+"."+str(leaf.get("line",0)),exc)
                     if publishing:
                         outcome={"state":"unconfirmed","source_retained":True}
                 finally:
