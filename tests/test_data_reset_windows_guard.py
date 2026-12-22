@@ -192,6 +192,71 @@ class WindowsGuard(unittest.TestCase):
                     self.fail("POSIX journal admitted as a Windows receipt")
 
 
+    def test_private_native_manifest_is_bound_and_held_under_current_recovery_intent(self):
+        from dataclasses import replace
+        from datetime import datetime, timezone
+        from awqm import windows_security as native
+        from awqm.data_reset_fence import RecoveryRequired
+        from awqm.data_reset_journal import PendingReset
+        from awqm.windows_reset_manifest import WindowsTransferManifest
+
+        live = self.desktop/"devices.sqlite3"
+        live.write_bytes(b"fixture")
+        plan = preview(self.desktop,"desktop",Mode.HISTORY)
+        owner = "S-1-5-21-1-2-3-1001"
+        intent = PendingReset("a"*32,"desktop",Mode.HISTORY,(19,23),plan.signature,1,False,True)
+        when = datetime(2026,12,22,tzinfo=timezone.utc)
+        proof = WindowsTransferManifest(intent,owner,(19,25),(19,26),
+            (("devices.sqlite3",(19,23),((19,28),7,when,"b"*64),((19,29),7,when,"c"*64)),))
+        marker = [intent]
+        payload = [proof.bytes()]
+        held = [False]
+        changed = ["none"]
+
+        @contextmanager
+        def manifest(path, intent_id, identity, sid):
+            self.assertEqual((path,intent_id,identity,sid),(self.desktop,intent.id,intent.root_identity,owner))
+            self.assertEqual(self.events[-2:],["machine acquired","control acquired"])
+            held[0] = True
+            try:
+                yield payload[0]
+            finally:
+                held[0] = False
+
+        def observe(root,intent_id,sid,records,**ids):
+            self.assertTrue(held[0])
+            self.assertEqual((root,intent_id,sid,records),(self.desktop,intent.id,owner,proof.records))
+            self.assertEqual(ids,dict(root_identity=(19,23),stage_identity=(19,25),holding_identity=(19,26)))
+            if changed[0]=="marker":
+                marker[0] = replace(intent,id="e"*32)
+            if changed[0]=="permission":
+                self.permitted = False
+            return ("untouched",)
+
+        with patch.object(native,"current_sid",return_value=owner), \
+             patch.object(native,"read_held_windows_reset_marker",side_effect=lambda *_:marker[0].bytes()), \
+             patch.object(native,"hold_windows_reset_transfer_manifest",side_effect=manifest), \
+             patch.object(native,"observe_windows_mixed_reset_group",side_effect=observe) as observer, \
+             patch.object(native,"_write_held_desktop_reset_marker") as writer:
+            run = lambda:gate.inspect_windows_desktop_mixed_recovery(plan,intent,authorized=lambda:self.permitted)
+            self.assertEqual(run(),("untouched",))
+            self.assertFalse(held[0])
+            payload[0] = b"torn"
+            with self.assertRaises(RecoveryRequired):
+                run()
+            observer.assert_called_once()
+            payload[0] = proof.bytes()
+            for change in ("marker","permission"):
+                changed[0] = change
+                with self.assertRaises(RecoveryRequired):
+                    run()
+                marker[0] = intent
+                self.permitted = True
+            self.assertFalse(held[0])
+            writer.assert_not_called()
+            self.assertEqual(live.read_bytes(),b"fixture")
+
+
 class StrictGlobalControlMutex(unittest.TestCase):
     def native(self, status, *, open_handle):
         import ctypes

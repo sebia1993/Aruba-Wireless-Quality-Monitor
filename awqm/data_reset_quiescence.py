@@ -238,3 +238,36 @@ def read_windows_desktop_recovery_intent(confirmed, intent, *, authorized):
             yield revalidate
         finally:
             active = False
+
+
+def inspect_windows_desktop_mixed_recovery(confirmed, intent, *, authorized):
+    """Read protected evidence under both owner locks; never recover or clear a fence."""
+    from .data_reset import Mode
+    from .windows_reset_manifest import decode_windows_transfer
+    from .windows_security import (current_sid, hold_windows_reset_transfer_manifest,
+                                   observe_windows_mixed_reset_group)
+
+    if type(confirmed) is not ResetPlan or confirmed.mode is not Mode.HISTORY:
+        raise RecoveryRequired()
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+            owner = current_sid()
+            if revalidate() is not True:
+                raise RecoveryRequired()
+            with hold_windows_reset_transfer_manifest(confirmed.root,intent.id,intent.root_identity,owner) as raw:
+                manifest = decode_windows_transfer(raw,confirmed,intent,owner)
+                if revalidate() is not True:
+                    raise RecoveryRequired()
+                phases = observe_windows_mixed_reset_group(
+                    confirmed.root,intent.id,owner,manifest.records,
+                    root_identity=intent.root_identity,stage_identity=manifest.stage,
+                    holding_identity=manifest.holding)
+                if revalidate() is not True:
+                    raise RecoveryRequired()
+                return phases
+    except (OSError,ValueError):
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise RecoveryRequired() from None

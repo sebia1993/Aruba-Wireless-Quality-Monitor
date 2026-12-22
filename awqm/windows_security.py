@@ -368,32 +368,49 @@ def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
         raise RecoveryRequired() from None
 
 
-def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
-    """Read a bounded, private marker under an already authorized recovery root.
-
-    This returns bytes for the strict journal decoder, not permission to
-    resume or retire an intent. It never creates or changes a file.
-    """
+@contextmanager
+def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid):
+    """Keep one caller-selected private journal file immutable during inspection."""
     import win32file
-    from .uninstall_scope import RESET_MARKER
 
     if (type(expected_root) is not tuple or len(expected_root) != 2
             or any(type(value) is not int for value in expected_root)
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
             or type(owner_sid) is not str or not owner_sid):
-        raise ValueError("unverified native reset marker root")
+        raise ValueError("unverified native reset evidence root")
     with _hold_approved_reset_root(approved_root) as (root, root_object):
         if root_object.identity != expected_root:
-            raise ValueError("native reset marker root changed")
-        with _hold_reset_handle(root/RESET_MARKER,directory=False,volume=expected_root[0],
+            raise ValueError("native reset evidence root changed")
+        with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],
                                acl_owner=owner_sid) as marker:
             check_reset_stage_handle_acl(marker.handle,owner_sid,require_protected=True)
             if not 0 < marker.size <= 4096 or marker.identity == root_object.identity:
-                raise ValueError("invalid reset marker size or file identity")
+                raise ValueError("invalid reset evidence size or identity")
             result, data = win32file.ReadFile(marker.handle,marker.size)
             if result != 0 or type(data) is not bytes or len(data) != marker.size:
-                raise ValueError("incomplete reset marker read")
-            return data
+                raise ValueError("incomplete reset evidence read")
+            yield data
+
+
+def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
+    """Read bytes for the strict startup marker decoder; make no changes."""
+    from .uninstall_scope import RESET_MARKER
+
+    with _hold_windows_reset_evidence(approved_root,RESET_MARKER,expected_root,owner_sid) as data:
+        return data
+
+
+@contextmanager
+def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root, owner_sid):
+    """Hold the one manifest assigned to the current Desktop reset intent."""
+    if (type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}",intent_id)
+            or type(owner_sid) is not str
+            or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner_sid)
+            or tuple(p.casefold() for p in PureWindowsPath(approved_root).parts[-2:])!=("awqm","desktop")):
+        raise ValueError("unverified native transfer manifest")
+    with _hold_windows_reset_evidence(approved_root,".awqm-reset-transfer-"+intent_id,
+                                     expected_root,owner_sid) as data:
+        yield data
 
 
 def _write_held_desktop_reset_marker(approved_root, expected_root, owner_sid, data, *, authorized):
