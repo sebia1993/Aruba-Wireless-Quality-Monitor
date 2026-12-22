@@ -852,7 +852,7 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
         yield tuple(verified)
 
 
-def _reset_rename_request(directory_handle, leaf):
+def _reset_rename_request(directory_handle, leaf, *, full_target=None):
     """Build only the Win64 FILE_RENAME_INFORMATION no-overwrite request.
 
     RootDirectory binds the target to an already held folder. The caller
@@ -869,7 +869,11 @@ def _reset_rename_request(directory_handle, leaf):
     live_names = {file.rsplit("/",1)[-1] for file in _MIXED_DATABASES}
     from .windows_history_purge import is_history_leaf
     history_slot=re.fullmatch(r"(?:0[0-9]{4}|10000)\.history-original",leaf)
-    if (leaf not in live_names and re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:sqlite|original)", leaf) is None
+    if full_target is not None:
+        from .windows_full_reset import _full_transfer_leaf
+        if _full_transfer_leaf(full_target) != leaf:
+            raise ValueError("unsupported FULL reset move target")
+    elif (leaf not in live_names and re.fullmatch(r"00(?:0[1-9]|1[0-9]|20)\.(?:sqlite|original)", leaf) is None
             and not is_history_leaf(leaf) and (history_slot is None or leaf.startswith("00000."))):
         raise ValueError("unsupported Windows reset move target")
     name = leaf.encode("utf-16-le")
@@ -901,7 +905,7 @@ def _nt_reset_rename(source_handle, request):
     return rename(source_handle,ctypes.byref(iosb),ctypes.byref(payload),len(request),10) & 0xffffffff
 
 
-def rename_held_reset_object(source, target_directory, leaf):
+def rename_held_reset_object(source, target_directory, leaf, *, full_target=None):
     """Move one approved held file without overwriting any existing target.
 
     The caller owns the trusted plan, quiescence, move-enabled handles and
@@ -912,7 +916,8 @@ def rename_held_reset_object(source, target_directory, leaf):
             or source.identity[0]!=target_directory.identity[0] or source.identity==target_directory.identity):
         raise ValueError("unverified held reset move endpoints")
     volume=source.identity[0]
-    request=_reset_rename_request(int(target_directory.handle),leaf)
+    request=_reset_rename_request(int(target_directory.handle),leaf, **(
+        {"full_target": full_target} if full_target is not None else {}))
     def check_file():
         if _reset_handle_metadata(source.handle,directory=False,volume=volume)!=source:
             raise ValueError("held reset move source changed")

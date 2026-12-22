@@ -4,7 +4,7 @@ No route uses these primitives. The exact owner and stopped-process guards
 are required; creating private evidence does not move files, authorize
 deletion or establish terminal completion.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -21,7 +21,8 @@ from .uninstall_scope import RESET_MARKER, _DIRECTORIES, _known_root_file, _uniq
 from .windows_security import (
     _hold_approved_reset_root, _hold_reset_handle, _read_reset_content_receipt,
     _reset_handle_metadata, current_sid, _hold_windows_reset_evidence,
-    _write_held_desktop_reset_evidence,
+    _write_held_desktop_reset_evidence, _hold_reset_move_endpoint, _reset_stage_names,
+    rename_held_reset_object,
 )
 
 _MAX_FILES = 10_000
@@ -39,6 +40,13 @@ class WindowsFullResetBeforeState:
     records: tuple = field(repr=False)
 
 
+def _allowed_source(relative):
+    if type(relative) is not str or relative in _EXCLUDED or not _known_root_file(relative):
+        return False
+    parts = relative.split("/")
+    return len(parts) <= 2 and (len(parts) == 1 or parts[0] in _DIRECTORIES)
+
+
 def _full_reset_sources(plan, *, backup):
     """Reject the entire plan if any reviewed target cannot be handled safely."""
     if (type(backup) is not bool or backup or type(plan) is not ResetPlan
@@ -48,12 +56,8 @@ def _full_reset_sources(plan, *, backup):
             or type(plan.identities) is not tuple or len(plan.identities) != len(plan.purge_files)):
         raise RecoveryRequired()
     paths = plan.purge_files
-    for relative in paths:
-        if type(relative) is not str or relative in _EXCLUDED or not _known_root_file(relative):
-            raise RecoveryRequired()
-        parts = relative.split("/")
-        if len(parts) > 2 or (len(parts) == 2 and parts[0] not in _DIRECTORIES):
-            raise RecoveryRequired()
+    if any(not _allowed_source(relative) for relative in paths):
+        raise RecoveryRequired()
     unique_paths = set(paths)
     if len(unique_paths) != len(paths):
         raise RecoveryRequired()
@@ -338,6 +342,162 @@ def persist_windows_desktop_full_custody(confirmed, intent, *, authorized):
                         if observe() != proof.records or _reset_stage_names(root / holding_leaf, 1):
                             raise RecoveryRequired()
             return custody
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, RecoveryRequired):
+            raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc, "winerror", None)) is not int:
+            raise
+        raise RecoveryRequired() from None
+
+
+def _full_transfer_leaf(target):
+    """Constrain the private ABI request to one admitted definition and index."""
+    if type(target) is not tuple or len(target) != 3:
+        raise RecoveryRequired()
+    relative, index, rollback = target
+    if (not _allowed_source(relative) or type(index) is not int
+            or not 1 <= index <= _MAX_FILES or type(rollback) is not bool):
+        raise RecoveryRequired()
+    return relative.rsplit("/", 1)[-1] if rollback else f"{index:05d}.full-original"
+
+
+@contextmanager
+def _held_full_custody(confirmed, intent, *, authorized):
+    purge_leaf, custody_leaf, _ = _intent_leaves(intent)
+    _full_reset_sources(confirmed, backup=intent.backup)
+    with read_windows_desktop_recovery_intent(confirmed, intent, authorized=authorized) as revalidate:
+        owner = current_sid()
+        with _hold_windows_reset_evidence(confirmed.root, purge_leaf,
+                intent.root_identity, owner, include_identity=True) as (before_id, before), \
+             _hold_windows_reset_evidence(confirmed.root, custody_leaf,
+                intent.root_identity, owner, include_identity=True) as (seal_id, seal):
+            proof = decode_windows_full_reset_proof(before, confirmed, intent, owner)
+            custody = decode_windows_full_reset_custody(seal, proof)
+            occupied = {intent.root_identity, custody.holding}
+            for _, parent, original in proof.records:
+                occupied.update((parent, original[0]))
+            if before_id == seal_id or before_id in occupied or seal_id in occupied or revalidate() is not True:
+                raise RecoveryRequired()
+            yield custody, revalidate
+
+
+def _missing_file(exc):
+    # ERROR_FILE_NOT_FOUND is distinct from a missing parent, sharing
+    # violations, or access denied. Unknown/native failures are never absence.
+    return type(getattr(exc, "winerror", None)) is int and exc.winerror == 2
+
+
+def _receipt_or_missing(path, owner, volume, expected):
+    try:
+        with _hold_reset_handle(path, directory=False, volume=volume,
+                                acl_owner=owner, read_content=True) as opened:
+            if (opened.identity, opened.size, opened.modified) != expected[:3]:
+                raise RecoveryRequired()
+            return _read_reset_content_receipt(opened, volume=volume)
+    except Exception as exc:
+        if _missing_file(exc):
+            return None
+        raise
+
+
+def _observe_full_custody(plan, custody):
+    from .windows_history_purge import classify_history_custody, history_custody_phases
+
+    proof = custody.proof
+    _, _, holding_leaf = _intent_leaves(proof.intent)
+    with _hold_approved_reset_root(plan.root) as (root, base), ExitStack() as stack:
+        if base.identity != proof.intent.root_identity:
+            raise RecoveryRequired()
+        volume = base.identity[0]
+        parents = {"": base}
+        holding_path = root / holding_leaf
+        holding = stack.enter_context(_hold_reset_handle(holding_path, directory=True,
+                                           volume=volume, acl_owner=proof.owner))
+        if holding.identity != custody.holding:
+            raise RecoveryRequired()
+        states = []
+        for index, (relative, expected_parent, original) in enumerate(proof.records, 1):
+            directory = relative.rpartition("/")[0]
+            if directory not in parents:
+                parents[directory] = stack.enter_context(_hold_reset_handle(root / directory,
+                    directory=True, volume=volume, acl_owner=None))
+            if parents[directory].identity != expected_parent:
+                raise RecoveryRequired()
+            current = _receipt_or_missing(root / relative, proof.owner, volume, original)
+            held = _receipt_or_missing(holding_path / _full_transfer_leaf((relative, index, False)),
+                                       proof.owner, volume, original)
+            states.append(classify_history_custody(original, current, held))
+        states = tuple(states)
+        count = history_custody_phases(states, len(proof.records))
+        expected_names = tuple(f"{index:05d}.full-original" for index in range(1, count + 1))
+        if _reset_stage_names(holding_path, len(proof.records) + 1) != expected_names:
+            raise RecoveryRequired()
+        return states
+
+
+def _move_full_verified(plan, custody, index, *, rollback, revalidate):
+    proof = custody.proof
+    _, _, holding_leaf = _intent_leaves(proof.intent)
+    relative, parent_identity, original = proof.records[index - 1]
+    directory = relative.rpartition("/")[0]
+    target = (relative, index, rollback)
+    with _hold_approved_reset_root(plan.root, inserting_child=rollback and not directory) as (
+            root, base), ExitStack() as stack:
+        if base.identity != proof.intent.root_identity:
+            raise RecoveryRequired()
+        volume = base.identity[0]
+        parent = stack.enter_context(_hold_reset_handle(root / directory, directory=True,
+            volume=volume, acl_owner=None, move="destination" if rollback else None)) if directory else base
+        holding_path = root / holding_leaf
+        holding = stack.enter_context(_hold_reset_handle(holding_path, directory=True, volume=volume,
+            acl_owner=proof.owner, move=None if rollback else "destination"))
+        if parent.identity != parent_identity or holding.identity != custody.holding:
+            raise RecoveryRequired()
+        live = root / relative
+        stored = holding_path / _full_transfer_leaf((relative, index, False))
+        source, dest = (stored, live) if rollback else (live, stored)
+        with _hold_reset_move_endpoint(source, expected_identity=original[0], directory=False,
+                                       owner_sid=proof.owner) as held:
+            if ((held.identity, held.size, held.modified) != original[:3]
+                    or _read_reset_content_receipt(held, volume=volume) != original):
+                raise RecoveryRequired()
+            if _receipt_or_missing(dest, proof.owner, volume, original) is not None or revalidate() is not True:
+                raise RecoveryRequired()
+            rename_held_reset_object(held, parent if rollback else holding, dest.name,
+                                     full_target=target)
+
+
+def inspect_windows_desktop_full_custody(confirmed, intent, *, authorized):
+    """Inspect a sealed FULL operation without modifying files or retiring evidence."""
+    return _full_custody_step(confirmed, intent, authorized=authorized, phases=None, rollback=None)
+
+
+def advance_windows_desktop_full_custody(confirmed, intent, phases, *, rollback, authorized):
+    """At most one no-replacement held-handle move, matching the prior observed prefix."""
+    if type(phases) is not tuple or type(rollback) is not bool:
+        raise RecoveryRequired()
+    return _full_custody_step(confirmed, intent, authorized=authorized, phases=phases, rollback=rollback)
+
+
+def _full_custody_step(confirmed, intent, *, authorized, phases, rollback):
+    from .windows_history_purge import plan_history_custody_move
+
+    try:
+        with _held_full_custody(confirmed, intent, authorized=authorized) as (custody, revalidate):
+            observed = _observe_full_custody(confirmed, custody)
+            if revalidate() is not True or (phases is not None and observed != phases):
+                raise RecoveryRequired()
+            if phases is None:
+                return observed
+            step = plan_history_custody_move(observed, len(custody.proof.records), rollback=rollback)
+            if step is None:
+                return observed
+            _move_full_verified(confirmed, custody, step.index, rollback=rollback, revalidate=revalidate)
+            if _observe_full_custody(confirmed, custody) != step.after or revalidate() is not True:
+                raise RecoveryRequired()
+            return step.after
     except (OSError, ValueError) as exc:
         if isinstance(exc, RecoveryRequired):
             raise

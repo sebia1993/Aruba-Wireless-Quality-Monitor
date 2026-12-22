@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -226,4 +227,141 @@ class FullResetBeforeState(unittest.TestCase):
                                         volume=root_identity[0], acl_owner=owner) as opened:
                 self.assertEqual(opened.identity, holding)
                 self.assertEqual(win._reset_stage_names(root / folder, 1), ())
+            custody = full.WindowsFullResetCustody(proof, holding)
+            self.assertEqual(full._observe_full_custody(plan, custody), ("untouched",))
+            full._move_full_verified(plan, custody, 1, rollback=False, revalidate=lambda: True)
+            self.assertEqual(full._observe_full_custody(plan, custody), ("held",))
+            self.assertFalse((root / "devices.sqlite3").exists())
+            full._move_full_verified(plan, custody, 1, rollback=True, revalidate=lambda: True)
+            self.assertEqual(full._observe_full_custody(plan, custody), ("untouched",))
             self.assertEqual((root / "devices.sqlite3").read_bytes(), b"synthetic-only")
+
+    def test_full_move_progress_replay_parent_forgery_and_rollback(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "config").mkdir()
+            (root / "logs").mkdir()
+            content = {"config/web.json": b"config", "devices.sqlite3": b"database",
+                       "logs/runtime-crash.jsonl": b"log"}
+            for name, payload in content.items():
+                (root / name).write_bytes(payload)
+            (root / "exports").mkdir()
+            external = root / "exports" / "report.xlsx"
+            external.write_bytes(b"untouched")
+            plan = self.plan(root, *content)
+            intent = PendingReset("c" * 32, "desktop", Mode.FULL, (7, 1), plan.signature,
+                                  3, False, native=True)
+            holding = root / full._intent_leaves(intent)[2]
+            holding.mkdir()
+            directories = {root: (7, 1), root / "config": (7, 2), root / "logs": (7, 3), holding: (7, 4)}
+            stamp = datetime(2026, 12, 23, tzinfo=timezone.utc)
+            indexed = {}
+            originals = []
+            for index, (name, data) in enumerate(content.items(), 5):
+                path = root / name
+                receipt = ((7, index), len(data), stamp, sha256(data).hexdigest())
+                indexed[path] = receipt
+                originals.append((name, directories[path.parent], receipt))
+            proof = full.WindowsFullResetProof(intent, "S-1-5-21-11", tuple(originals))
+            custody = full.WindowsFullResetCustody(proof, directories[holding])
+            moves = []
+            class NativeFileMissing(OSError):
+                winerror = 2
+            @contextmanager
+            def hold_root(path, *, inserting_child=False):
+                self.assertEqual(path, root)
+                yield root, SimpleNamespace(identity=directories[root], path=root)
+            @contextmanager
+            def hold(path, *, directory, volume, acl_owner, **_):
+                self.assertEqual(volume, 7)
+                if directory:
+                    yield SimpleNamespace(identity=directories[path], path=path)
+                elif path not in indexed:
+                    raise NativeFileMissing()
+                else:
+                    entry = indexed[path]
+                    yield SimpleNamespace(identity=entry[0], size=entry[1], modified=entry[2], path=path)
+            @contextmanager
+            def move_endpoint(path, *, expected_identity, directory, owner_sid):
+                self.assertFalse(directory)
+                self.assertEqual(indexed[path][0], expected_identity)
+                entry = indexed[path]
+                yield SimpleNamespace(path=path, identity=expected_identity,
+                                      size=entry[1], modified=entry[2])
+            def receipt(obj, *, volume):
+                return indexed[obj.path]
+            def rename(source, target, leaf, *, full_target):
+                self.assertEqual(full._full_transfer_leaf(full_target), leaf)
+                self.assertTrue(source.path.exists())
+                dst = target.path / leaf
+                self.assertFalse(dst.exists())
+                source.path.rename(dst)  # test double limited to this empty temp root
+                indexed[dst] = indexed.pop(source.path)
+                moves.append((source.path, dst))
+            @contextmanager
+            def custody_context(confirmed, seen_intent, *, authorized):
+                self.assertEqual((confirmed, seen_intent), (plan, intent))
+                yield custody, authorized
+            with patch.multiple(full, _held_full_custody=custody_context,
+                    _hold_approved_reset_root=hold_root, _hold_reset_handle=hold,
+                    _hold_reset_move_endpoint=move_endpoint, _read_reset_content_receipt=receipt,
+                    rename_held_reset_object=rename):
+                yes = lambda: True
+                state = full.inspect_windows_desktop_full_custody(plan, intent, authorized=yes)
+                self.assertEqual(state, ("untouched",) * 3)
+                first = full.advance_windows_desktop_full_custody(plan, intent, state,
+                    rollback=False, authorized=yes)
+                self.assertEqual(first, ("held", "untouched", "untouched"))
+                for invalid_state, rogue in ((state, None), (first, holding / "unexpected")):
+                    if rogue:
+                        rogue.touch()
+                    with self.assertRaises(RecoveryRequired):
+                        full.advance_windows_desktop_full_custody(plan, intent, invalid_state,
+                            rollback=False, authorized=yes)
+                    if rogue:
+                        rogue.unlink()
+                self.assertEqual(len(moves), 1)
+                directories[root / "logs"] = (7, 91)
+                with self.assertRaises(RecoveryRequired):
+                    full.advance_windows_desktop_full_custody(plan, intent, first,
+                        rollback=False, authorized=yes)
+                self.assertEqual(len(moves), 1)
+                directories[root / "logs"] = (7, 3)
+                original = indexed[root / "devices.sqlite3"]
+                indexed[root / "devices.sqlite3"] = ((7, 97), *original[1:])
+                with self.assertRaises(RecoveryRequired):
+                    full.advance_windows_desktop_full_custody(plan, intent, first,
+                        rollback=False, authorized=yes)
+                self.assertEqual(len(moves), 1)
+                indexed[root / "devices.sqlite3"] = original
+                second = full.advance_windows_desktop_full_custody(plan, intent, first,
+                    rollback=False, authorized=yes)
+                third = full.advance_windows_desktop_full_custody(plan, intent, second,
+                    rollback=False, authorized=yes)
+                self.assertEqual(third, ("held",) * 3)
+                self.assertEqual(full.advance_windows_desktop_full_custody(plan, intent, third,
+                    rollback=False, authorized=yes), third)
+                self.assertEqual(len(moves), 3)
+                for done in (second, first, state):
+                    third = full.advance_windows_desktop_full_custody(plan, intent, third,
+                        rollback=True, authorized=yes)
+                    self.assertEqual(third, done)
+            self.assertEqual(tuple(holding.iterdir()), ())
+            for name, payload in content.items():
+                self.assertEqual((root / name).read_bytes(), payload)
+            self.assertEqual(external.read_bytes(), b"untouched")
+
+    def test_full_rename_abi_fixed_basename_and_no_replace(self):
+        from struct import unpack
+        for leaf, target in (("00001.full-original", ("config/web.json", 1, False)),
+                             ("web.json", ("config/web.json", 1, True))):
+            packet = win._reset_rename_request(128, leaf, full_target=target)
+            flags, handle, length = unpack("<I4xQI", packet[:20])
+            self.assertEqual((flags, handle, packet[20:20+length].decode("utf-16-le")), (0, 128, leaf))
+        for leaf, target in (("00001.full-original", None),
+                             ("00002.full-original", ("config/web.json", 1, False)),
+                             ("report.html", ("exports/report.html", 1, True)),
+                             ("service.json", ("config/service.json", 1, True)),
+                             ("web.json", ("config/web.json", 0, True))):
+            with self.subTest(leaf=leaf), self.assertRaises(ValueError):
+                win._reset_rename_request(128, leaf, full_target=target)
