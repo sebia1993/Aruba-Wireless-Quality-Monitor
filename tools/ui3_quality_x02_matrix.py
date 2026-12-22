@@ -19,7 +19,7 @@ from tools.desktop_http_fixture import server
 from tools.ui3_noc_pager import publish_exact_demo_case
 
 
-def exercise(page, url, key, stamp, *, touch):
+def exercise(page, url, key, stamp, *, touch, delay_cases=False):
     page.set_default_timeout(6500)
     page.clock.install(time=datetime.fromtimestamp(stamp + 1, tz=timezone.utc))
     errors = []
@@ -93,8 +93,33 @@ def exercise(page, url, key, stamp, *, touch):
     activate(page.locator("#close"))
     no_page_overflow()
 
+    held=[]
+    def delay_case(route):
+        body=route.request.post_data_json or {}
+        if str(body.get("source","")).startswith("/api/incidents/cases?") and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    if delay_cases:
+        page.route("**/api/desktop/analysis",delay_case)
     activate(page.locator("#quality-incidents"))
-    activate(page.locator("#incident-investigation-tools > summary"))
+    summary=page.locator("#incident-investigation-tools > summary")
+    if delay_cases:
+        # Hold the real index response until the operator reaches the
+        # visible next control at the failing 910x512 CSS viewport.
+        reachable(summary)
+        assert held,"case route not captured"
+        geometry="""node=>{const r=node.getBoundingClientRect();return {
+          top:r.top,bottom:r.bottom,viewport:innerHeight,scrollY:window.scrollY}}"""
+        before=summary.evaluate(geometry)
+        with page.expect_response(lambda r:r.request.post_data_json and str(r.request.post_data_json.get("source","")).startswith("/api/incidents/cases?")):
+            held[0].continue_()
+        expect(page.locator("#incident-index [role=status]")).not_to_contain_text("사건 기록을 확인하는 중입니다.")
+        after=summary.evaluate(geometry)
+        print("X02_DELAYED_CASE_GEOMETRY",json.dumps({"before":before,"after":after}),flush=True)
+        assert abs(after["top"]-before["top"])<=2, "visible investigation control shifted after async index response"
+        page.unroute("**/api/desktop/analysis",delay_case)
+    activate(summary)
     action = page.locator("#inc-current-formal").get_by_role("button", name="TEST-AP-02", exact=True)
     activate(action)
     expect(detail.get_by_role("heading", name="TEST-AP-02 · 현재 AP 요약", exact=True)).to_be_visible()
@@ -152,7 +177,8 @@ def main():
                         forced_colors="active" if forced else "none")
                     try:
                         assert page.evaluate("matchMedia('(forced-colors: active)').matches") == forced
-                        exercise(page, url, key, stamp, touch=touch)
+                        exercise(page, url, key, stamp, touch=touch,
+                                 delay_cases=(width,height,dpr)==(1366,768,1.5) and not forced)
                     except Exception:
                         if args.evidence:
                             filename = f"x02-{width}x{height}-{dpr}-touch{touch}-forced{forced}.png"
