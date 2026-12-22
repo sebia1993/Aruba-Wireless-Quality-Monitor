@@ -1,0 +1,44 @@
+"""AWQM storage change A01: scheduled legacy settings cannot consent to delete."""
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, PropertyMock, patch
+
+from awqm.maintenance import Maintenance
+from awqm.storage import Store, day_start
+
+
+class StorageOperatorConsent(unittest.TestCase):
+    def test_old_retention_settings_never_call_cleanup_without_this_time_approval(self):
+        observed = Counter()
+        volumes = SimpleNamespace(total=10**12, free=12*10**10)
+        for desktop in (True, False):
+            with TemporaryDirectory() as tmp:
+                profile = Path(tmp)
+                store = Store(profile/"data")
+                clock = [day_start("20261221")]
+                legacy = SimpleNamespace(run=Mock(return_value="idle"))
+                choice = SimpleNamespace(get=lambda:7)
+                m = Maintenance(store,profile/"backup",clock=lambda:clock[0],
+                                usage=lambda _:volumes,retention=legacy,
+                                archive_days=7,core_only=desktop,
+                                raw_history_choice=choice if desktop else None,desktop=desktop)
+                # These spies stop lower-level mutations. The real periodic entry
+                # point must never get this far based on stale settings alone.
+                with patch.object(type(store.stability),"enabled",new_callable=PropertyMock,return_value=True), \
+                     patch.object(store.stability,"cleanup",return_value={"state":"idle"}) as evidence, \
+                     patch.object(m,"_selected_raw_history",return_value="idle",create=True) as radio:
+                    archive = Mock(return_value="idle")
+                    if m.archive_retention is not None:
+                        m.archive_retention.run = archive
+                    for _ in range(2):
+                        m.tick()
+                        clock[0] += 86400
+                observed.update({"desktop_radio" if desktop else "service_radio":radio.call_count,
+                                 "desktop_ap" if desktop else "service_ap":evidence.call_count,
+                                 "desktop_retention" if desktop else "service_retention":legacy.run.call_count,
+                                 "desktop_archive" if desktop else "service_archive":archive.call_count})
+        self.assertEqual({k:v for k,v in observed.items() if v}, {},
+                         "A01: a periodic maintenance tick must not dispatch deletions")
