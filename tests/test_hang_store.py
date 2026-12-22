@@ -73,7 +73,8 @@ class HangStorageTests(unittest.TestCase):
                                               owner_wlc_ip="192.0.2.5",stage="SUSPECTED"))
         reader = HangStore(self.base,readonly=True)
         self.assertEqual(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",100,130)]),[
-            {"ap_key":AP,"owner_wlc_ip":"192.0.2.4","stage":"SUSTAINED","last_valid_utc":100}])
+            {"ap_key":AP,"owner_wlc_ip":"192.0.2.4","stage":"SUSTAINED","last_valid_utc":100,
+             "active_incident_id":reader.list_incidents(ap_key=AP)[0]["incident_id"]}])
         self.assertEqual(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",101,130)]),[])
         self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[("192.0.2.4",0,120)]))
         self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[]))

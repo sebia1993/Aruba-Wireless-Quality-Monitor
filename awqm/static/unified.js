@@ -3264,12 +3264,22 @@ window.AwqmUnified = (() => {
         if(row.hang){
           observed.append(node("span","Hang 의심 · "+row.hang.controller+" · 최근 근거 "+time(row.hang.observed_at)));
           nextSteps.append(node("span","다음 조치: AP의 서비스 영향 확인"));
+          if(actions.openNocHang&&operatorApToken(row.hang.incident_id)){
+            const target=row.hang.incident_id;
+            nextSteps.append(button("Hang 근거 보기",event=>actions.openNocHang(target,event.currentTarget),
+              "noc-hang:"+target));
+          }
         }
         if(row.status==="danger"||row.status==="watch"){
           observed.append(node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
             node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
             node("span","연결 단말 수 "+clientsText(row.clients)));
           nextSteps.append(node("span","RF 다음 조치: 서비스 영향 확인"));
+          const ref=row.ap_summary_ref;
+          if(actions.openNocAp&&operatorApToken(ref?.id)&&typeof ref.controller==="string"&&ref.controller.length>0&&ref.controller.length<=128){
+            nextSteps.append(button("AP 요약 보기",event=>actions.openNocAp(ref,event.currentTarget),
+              "noc-ap-summary:"+ref.id+":"+ref.controller));
+          }
         }
         const current=Date.now()/1000;
         const evidence=Array.isArray(row.radio_evidence)?row.radio_evidence.filter(r=>

@@ -52,6 +52,11 @@ class OperatorNocTests(unittest.TestCase):
         self.assertEqual([r["noc_match"] for r in projection["items"] if "noc_match" in r], ["opaque"])
         self.assertNotIn("private-", repr(projection))
         self.assertNotIn("WLC-1", repr(projection))
+        linked=operations_overview.operator_noc_candidates(rows,available=True,now=2010,
+            proven_ap_ref=lambda physical,owner: {"id":"a"*32,"controller":owner} if physical=="private-a" else None)
+        self.assertEqual([r["ap_summary_ref"] for r in linked["items"] if "ap_summary_ref" in r],
+                         [{"id":"a"*32,"controller":"WLC-1"}])
+        self.assertNotIn("private-",repr(linked))
 
     @unittest.skipUnless(shutil.which("node"), "Node required")
     def test_page_and_clear_are_based_on_current_proven_evidence(self):

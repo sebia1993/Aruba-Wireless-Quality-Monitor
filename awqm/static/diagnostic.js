@@ -11391,6 +11391,53 @@ async function loadNocConnection(pane,row){
   }
 }
 
+// The compact NOC opens stored evidence only. The ordinary AP detail has
+// operational controls; do not mount those inside the read-only NOC surface.
+async function openNocApSummary(ref,opener,scope){
+  if(expired||view!=="noc"||kioskActive||!opener?.isConnected||
+     scope!==JSON.stringify([sessionGeneration,boardFilters])||
+     !unified.operatorApToken(ref?.id)||!ref.controller)return;
+  clearDetail();lastFocus=opener;
+  const ticket={kind:"noc-ap-summary",id:ref.id};
+  selected=ticket;
+  const read=new AbortController();apDetailRead=read;
+  const current=()=>!expired&&view==="noc"&&!kioskActive&&selected===ticket&&
+    scope===JSON.stringify([sessionGeneration,boardFilters]);
+  $("detail").hidden=false;
+  const out=$("detailBody");
+  out.replaceChildren(el("p","현재 AP 요약 조회 중"));
+  $("close").focus({preventScroll:true});
+  try{
+    const q=new URLSearchParams({id:ref.id,controller:ref.controller,summary:"1"});
+    const summary=await readJson(scopeRequestPath("/api/observations/ap?"+q),read.signal);
+    if(!current())return;
+    if(summary.summary!==true||summary.identity_verified!==true||summary.id!==ref.id||
+       summary.controller!==ref.controller)throw Error("AP scope changed");
+    const panel=el("section",null,"obs-detail-section");
+    panel.setAttribute("aria-label","AP 요약");
+    panel.append(el("h3",summary.ap_name+" · AP 요약"),
+      el("p","저장 관측 · "+(summary.published_at?kst(summary.published_at)+" KST":"시각 미확인")));
+    if(summary.operator_reading){
+      const total=el("div");
+      total.append(el("strong","AP 연결 단말 수"),dom.apClientTotal(summary.operator_reading,
+        {current:summary.status==="current",maintained:summary.maintained===true}));
+      panel.append(total);
+    }
+    panel.append(el("h4","SSID 상태 및 고유 단말 수"),summary.ssids.length?
+      table(["SSID","관측 상태","고유 단말 수"],summary.ssids.map(row=>[
+        row.kind==="hidden"?"숨김 SSID":row.name,row.status==="observed"?"AP에서 확인":row.status==="partial"?"일부 확인":"미확인",
+        (row.clients==null?"미측정":row.clients+"대")+(row.uncertain?" · 확인 필요 "+row.uncertain+"대":"")]),false):
+      el("p","현재 확인 가능한 SSID 정보가 없습니다."));
+    panel.append(el("h4","Radio"),summary.radios.length?
+      table(["대역","채널","사용률 %","간섭률 %","관측 KST"],summary.radios.map(row=>[
+        row.band,row.channel,row.utilization??"미측정",row.interference??"미측정",row.observed_at?kst(row.observed_at):"미확인"]),false):
+      el("p","현재 확인 가능한 Radio 정보가 없습니다."));
+    out.replaceChildren(panel);
+  }catch(e){
+    if(current())out.replaceChildren(el("p","현재 범위의 물리 AP를 확인할 수 없습니다."));
+  }
+}
+
 function renderBoard(c,patching=false,stateRoot=c) {
   if(kioskActive&&view==="noc")c.dataset.kioskSlide=kioskSlides[kioskSlide];
   else delete c.dataset.kioskSlide;
@@ -11410,6 +11457,15 @@ function renderBoard(c,patching=false,stateRoot=c) {
     unified.renderView(c,view,overviewData,{
       limited:Object.values(boardFilters).some(Boolean),nocDetailed:()=>false,
       loadNocConnection:kioskActive?null:loadNocConnection,
+      openNocHang:kioskActive?null:(id,opener)=>{
+        if(expired||view!=="noc"||kioskActive||!opener?.isConnected||
+           scope!==JSON.stringify([sessionGeneration,boardFilters])||
+           Object.values(boardFilters).some(Boolean)||!unified.operatorApToken(id))return;
+        clearDetail();lastFocus=opener;$("detail").hidden=false;
+        hangPanel.detail($("detailBody"),id,{readOnly:true});
+        $("close").focus({preventScroll:true});
+      },
+      openNocAp:kioskActive?null:(ref,opener)=>void openNocApSummary(ref,opener,scope),
       nocHistoryScope:scope,
       retainNocHistory:patching?key=>{
         const history=[...stateRoot.querySelectorAll("details[data-noc-connection-history]")]

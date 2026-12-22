@@ -148,12 +148,33 @@ def verify_committed_service(pw, root, view, when):
                 assert [e["kind"] for e in history["timeline"]]==["STATE_DOWN"]
                 assert "test:02:00:00:00:00:" not in repr(history)
                 expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+                from awqm.hang_store import HangStore
+                case=HangStore(view.store,readonly=True).list_incidents(ap_key="test:02:00:00:00:00:01")[0]["incident_id"]
+                assert any(row.get("incident_id")==case for row in hang_rows)
+                with page.expect_response(lambda r: urlsplit(r.url).path=="/api/hang/detail") as delivered:
+                    cards.nth(1).get_by_role("button",name="Hang 근거 보기").press("Enter")
+                detail=delivered.value
+                assert detail.status==200 and detail.request.method=="GET"
+                assert parse_qs(urlsplit(detail.url).query)=={"id":[case]}
+                assert detail.json()["incident_id"]==case
+                expect(page.locator("#detailBody").get_by_role("region",name="AP 상태 요약")).to_be_visible()
+                page.locator("#close").click()
+                exact=view.token("obs-ap\0test:02:00:00:00:00:00")
+                with page.expect_response(lambda r: urlsplit(r.url).path=="/api/observations/ap") as delivered:
+                    cards.first.get_by_role("button",name="AP 요약 보기").click()
+                detail=delivered.value
+                assert detail.status==200 and detail.request.method=="GET"
+                fields=parse_qs(urlsplit(detail.url).query)
+                assert fields["id"]==[exact] and fields["controller"]==["WLC-1"] and fields["summary"]==["1"]
+                assert detail.json()["id"]==exact
+                expect(page.locator("#detailBody").get_by_role("region",name="AP 요약")).to_be_visible()
+                expect(page.locator("#detailBody").get_by_role("button")).to_have_count(0)
             finally:
                 page.close()
 
 
 
-def verify_exact_demo_counts(browser, url, key, at):
+def verify_exact_demo_counts(browser, url, key, at, view):
     page=browser.new_page(viewport={"width":1366,"height":768})
     page.clock.install(time=datetime.fromtimestamp(at+1))
     try:
@@ -183,8 +204,38 @@ def verify_exact_demo_counts(browser, url, key, at):
         expect(first).to_contain_text("TEST-AP-00")
         first.get_by_text("최근 24시간 연결 이력",exact=True).press("Enter")
         expect(first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+        from awqm.hang_store import HangStore
+        from urllib.parse import parse_qs,urlsplit
+        hang=cards.filter(has=page.locator("strong",has_text="TEST-AP-01"))
+        rf=cards.filter(has=page.locator("strong",has_text="TEST-AP-02"))
+        case=HangStore(view.store,readonly=True).list_incidents(ap_key="test:02:00:00:00:00:01")[0]["incident_id"]
+        def requested(path):
+            return lambda r: r.url.endswith("/api/desktop/analysis") and urlsplit(r.request.post_data_json["source"]).path==path
+        with page.expect_response(requested("/api/hang/detail")) as received:
+            hang.get_by_role("button",name="Hang 근거 보기").press("Enter")
+        assert received.value.status==200
+        assert parse_qs(urlsplit(received.value.request.post_data_json["source"]).query)=={"id":[case]}
+        expect(page.locator("#detailBody").get_by_role("region",name="AP 상태 요약")).to_be_visible()
+        page.locator("#close").click()
+        with page.expect_response(requested("/api/observations/ap")) as received:
+            rf.get_by_role("button",name="AP 요약 보기").click()
+        assert received.value.status==200
+        qs=parse_qs(urlsplit(received.value.request.post_data_json["source"]).query)
+        assert qs["id"]==[view.token("obs-ap\0test:02:00:00:00:00:02")] and qs["controller"]==["WLC-1"] and qs["summary"]==["1"]
+        expect(page.locator("#detailBody").get_by_text("TEST-AP-02 · AP 요약",exact=True)).to_be_visible()
+        expect(page.locator("#detailBody").get_by_role("button")).to_have_count(0)
     finally:
         page.close()
+    kiosk=browser.new_page(viewport={"width":1366,"height":768})
+    kiosk.clock.install(time=datetime.fromtimestamp(at+1))
+    try:
+        kiosk.goto(url.rstrip("/")+"/?kiosk=1#settings="+key)
+        expect(kiosk.locator("body")).to_have_attribute("data-kiosk","true")
+        expect(kiosk.locator(".operator-noc-card").filter(has_text="TEST-AP-02")).to_be_visible()
+        expect(kiosk.get_by_role("button",name="Hang 근거 보기")).to_have_count(0)
+        expect(kiosk.get_by_role("button",name="AP 요약 보기")).to_have_count(0)
+    finally:
+        kiosk.close()
 
 
 def publish_exact_demo_case(view, at):
@@ -357,7 +408,7 @@ def main():
                 demo_view=DiagnosticView(demo,lambda:demo_at)
                 publish_exact_demo_case(demo_view,demo_at)
                 with patch.object(devices.operations.diagnostics,"view",return_value=demo_view):
-                    verify_exact_demo_counts(browser,url,key,demo_at)
+                    verify_exact_demo_counts(browser,url,key,demo_at,demo_view)
             assert not devices.monitor.requests
     print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual 4-WLC/128-AP case (126 connected; 1 each Down/Hang/RF/unavailable), plus Desktop and HTTPS operator/admin overlap/history verified (zero collector requests)")
 

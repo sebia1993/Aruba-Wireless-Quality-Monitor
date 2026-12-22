@@ -237,7 +237,7 @@ def operator_notification_snapshot(view, records, slots, states, *, now, availab
                         for slot, at in samples.items()], "danger": sorted(danger)}
 
 
-def operator_noc_candidates(records, *, available, now, proven_token=None):
+def operator_noc_candidates(records, *, available, now, proven_token=None, proven_ap_ref=None):
     """The worst current observation per already scoped physical AP; never expose its key."""
     if not available:
         return {"candidate_total": None, "danger_count": None, "watch_count": None, "items": []}
@@ -295,6 +295,8 @@ def operator_noc_candidates(records, *, available, now, proven_token=None):
                       radio_evidence_omitted=max(0, len(radios) - 16))
         if proven_token is not None and (token := proven_token(physical, best_owner[physical])):
             public["noc_match"] = token
+        if proven_ap_ref is not None and (ref := proven_ap_ref(physical, best_owner[physical])):
+            public["ap_summary_ref"] = ref
         items.append(public)
     return {"candidate_total": len(best), "danger_count": danger, "watch_count": len(best) - danger,
             "clear_observed_at": oldest if covered else None, "items": items}
@@ -404,7 +406,7 @@ def cluster_resource_summary(nodes, members, now):
 
 
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
-              registered_controllers=None, capture_lookup=None, ap_note_ref=None):
+              registered_controllers=None, capture_lookup=None, ap_note_ref=None, noc_link_allowed=False):
     scope = getattr(view, "observation_scope", None)
     if scope is not None:
         registered_controllers = view.registered_controllers
@@ -1061,16 +1063,26 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 if callable(ap_note_ref) and (token := ap_note_ref(physical)):
                     stable_note_ids[row["id"]] = token
     with view.lock:
+        def current_noc_owner(physical, owner):
+            return (preview_ready and source_revision == view.publication_revision
+                    and owner and current_ap_owners.get(physical) == owner)
+
         def proven_noc_token(physical, owner):
             # Both projections bind the same physical AP and current owner.
             # A different owner cannot be joined even across cached responses.
-            if (preview_ready and source_revision == view.publication_revision
-                    and owner and current_ap_owners.get(physical) == owner):
+            if current_noc_owner(physical, owner):
                 return view.token("noc-ap-owner\0" + physical + "\0" + owner)
             return None
 
+        def proven_ap_ref(physical, owner):
+            if (current_noc_owner(physical, owner) and
+                    physical not in getattr(view, "outside_owner_conflicts", ())):
+                return {"id": view.token("obs-ap\0" + physical), "controller": owner}
+            return None
+
         noc = operator_noc_candidates(noc_records, available=available and not meta.get("paused"),
-                                      now=now, proven_token=proven_noc_token)
+                                      now=now, proven_token=proven_noc_token,
+                                      proven_ap_ref=proven_ap_ref if noc_link_allowed and filters.get("noc_current") == "1" else None)
     if not noc_coverage:
         noc["clear_observed_at"] = None
     rf_clusters = None

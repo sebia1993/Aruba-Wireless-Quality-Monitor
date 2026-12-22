@@ -28,6 +28,8 @@ class NOCHangProjection(unittest.TestCase):
         row=output[0]
         self.assertEqual((row["noc_match"],row["controller"],row["state"]),
                          ("opaque-a","WLC-1","hang_suspected"))
+        self.assertEqual(row["incident_id"],"a"*32)
+        self.assertNotIn("incident_id",self.project(dict(self.eligible,active_incident_id="unverified"))[0])
         self.assertNotIn("private-ap",repr(output))
         self.assertNotIn("192.0.2.",repr(output))
         self.assertNotIn("공통 이름",repr(output))

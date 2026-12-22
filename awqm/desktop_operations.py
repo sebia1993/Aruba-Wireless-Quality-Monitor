@@ -490,7 +490,7 @@ class DesktopOperations:
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
-            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref,
+            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref, noc_link_allowed=True,
         )
         if management_scope is not None and management_scope.management_area and filters.get("controller"):
             result.pop("management_area_summaries", None)  # A member is not an area total.

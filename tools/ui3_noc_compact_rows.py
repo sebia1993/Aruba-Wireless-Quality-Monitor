@@ -5,6 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
+from urllib.parse import urlsplit,parse_qs
+from awqm.hang_store import HangStore
 from playwright.sync_api import expect,sync_playwright
 from awqm.diagnostic_view import DiagnosticView
 from awqm.storage import Store
@@ -30,6 +32,25 @@ def main():
                 expect(cards.first.get_by_role('cell',name='끊김 확인')).to_be_visible()
                 page.evaluate('() => window.awqmRefreshOverview()')
                 expect(cards.first.get_by_role('cell',name='끊김 확인')).to_be_visible()
+                hang=cards.filter(has=page.locator("strong",has_text="TEST-AP-01"))
+                rf=cards.filter(has=page.locator("strong",has_text="TEST-AP-02"))
+                case_id=HangStore(store,readonly=True).list_incidents(ap_key="test:02:00:00:00:00:01")[0]["incident_id"]
+                def requested(path):
+                    return lambda r: r.url.endswith("/api/desktop/analysis") and urlsplit(r.request.post_data_json["source"]).path==path
+                with page.expect_response(requested("/api/hang/detail")) as received:
+                    hang.get_by_role("button",name="Hang 근거 보기").press("Enter")
+                assert parse_qs(urlsplit(received.value.request.post_data_json["source"]).query)=={"id":[case_id]}
+                expect(page.locator("#detailBody").get_by_role("region",name="AP 상태 요약")).to_be_visible()
+                expect(page.locator("#detailBody")).to_contain_text("TEST-AP-01")
+                page.locator("#close").click()
+                expected=view.token("obs-ap\0test:02:00:00:00:00:02")
+                with page.expect_response(requested("/api/observations/ap")) as received:
+                    rf.get_by_role("button",name="AP 요약 보기").click()
+                qs=parse_qs(urlsplit(received.value.request.post_data_json["source"]).query)
+                assert qs["id"]==[expected] and qs["controller"]==["WLC-1"] and qs["summary"]==["1"]
+                expect(page.locator("#detailBody").get_by_text("TEST-AP-02 · AP 요약",exact=True)).to_be_visible()
+                expect(page.locator("#detailBody").get_by_role("button")).to_have_count(0)
+                page.locator("#close").click()
                 page.close()
                 narrow=browser.new_page(viewport={'width':360,'height':800});narrow.clock.install(time=datetime.fromtimestamp(at+1))
                 narrow.goto(url+'#settings='+key);narrow.locator('#noc-mode').click();narrow.evaluate('() => window.awqmRefreshOverview()')

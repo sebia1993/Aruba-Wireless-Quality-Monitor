@@ -1,5 +1,6 @@
 """AP incident queries and operator writes shared by the two authenticated hosts."""
 import math
+import re
 import sqlite3
 import time
 from urllib.parse import parse_qsl, urlencode
@@ -114,8 +115,12 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
             token = view.token("noc-ap-owner\0" + ap + "\0" + slot)
             names = {row["ap_name"] for row in fresh if type(row.get("ap_name")) is str and row["ap_name"]}
             name = next(iter(names)) if admin and len(names)==1 else "AP-" + token[:8]
-            output.append({"noc_match":token,"state":"hang_suspected","controller":slot,
-                           "name":name,"observed_at":int(at)})
+            public = {"noc_match":token,"state":"hang_suspected","controller":slot,
+                      "name":name,"observed_at":int(at)}
+            incident = evidence.get("active_incident_id")
+            if type(incident) is str and re.fullmatch(r"[a-f0-9]{32}", incident):
+                public["incident_id"] = incident
+            output.append(public)
         return output
 
 

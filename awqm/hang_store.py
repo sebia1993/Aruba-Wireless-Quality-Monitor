@@ -901,7 +901,7 @@ class HangStore:
         with self._read() as db:
             if db is None:
                 return None
-            rows = _rows(db, f"""SELECT s.ap_key, s.owner_wlc_ip, s.stage, s.last_valid_utc
+            rows = _rows(db, f"""SELECT s.ap_key, s.owner_wlc_ip, s.stage, s.last_valid_utc, s.active_incident_id
                 FROM hang_ap_state s WHERE ({predicate}) AND s.ap_key NOT LIKE 'service-group:%' AND {eligible}
                 ORDER BY s.last_valid_utc DESC, s.ap_key LIMIT 129""", (*owner_params,*badge_params))
         return rows if len(rows) <= 128 else None
