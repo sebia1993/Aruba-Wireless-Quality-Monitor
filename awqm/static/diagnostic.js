@@ -10580,8 +10580,9 @@ function desktopResetReviewPanel(){
   const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
   const post=async payload=>{
     const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(payload)})});
-    if(!response.ok)throw Error("reset review unavailable");
-    return await response.json();
+    const result=await response.json();
+    if(!response.ok)throw Error(String(result?.error || "reset_review_unavailable"));
+    return result;
   };
   let busy=false;
   const controls=()=>{
@@ -10606,10 +10607,62 @@ function desktopResetReviewPanel(){
       const keep=el("p","보존: "+plan.retain.join(" · "));
       const consent=el("p",review.backup?"백업 후 초기화 선택 · 일반 백업은 저장 비밀번호와 개인 키를 보존하지 않습니다.":"백업 없이 초기화 선택");
       const exit=el("button","취소");exit.type="button";exit.autofocus=true;
-      dialog.append(title,scope,counts,capacity,keep,consent,
-        el("p","현재 단계는 미리보기만 지원합니다. 실제 초기화 실행은 아직 준비되지 않았습니다.","obs-note"),exit);
+      let queued=false,submitting=false,failed=false;
+      dialog.append(title,scope,counts,capacity,keep,consent);
+      if(review.can_queue){
+        const phrase=plan.mode==="full"?"전체 초기화":"수집 이력 초기화";
+        const input=el("input");input.type="text";input.autocomplete="off";
+        const queue=el("button","종료 시 초기화 예약");queue.type="button";queue.disabled=true;
+        const feedback=el("p");feedback.setAttribute("role","status");
+        dialog.append(el("p","예약 후 3분 안에 트레이에서 AWQM 종료를 선택하면 앱이 모든 수집·저장 작업을 닫은 뒤 초기화합니다. 브라우저를 닫거나 Windows를 종료하는 경우에는 실행하지 않습니다.","obs-note"),
+          label("확인 문구 입력: "+phrase,input),queue,feedback);
+        input.addEventListener("input",()=>{queue.disabled=submitting||input.value!==phrase;});
+        dialog.addEventListener("cancel",event=>{if(submitting)event.preventDefault();});
+        queue.addEventListener("click",async()=>{
+          if(!active()||submitting||input.value!==phrase)return;
+          submitting=true;queue.disabled=exit.disabled=input.disabled=true;
+          try{
+            const answer=await post({action:"execute",receipt:review.receipt,mode:plan.mode,
+              backup:review.backup,confirmation:input.value});
+            if(answer.status!=="queued_for_explicit_exit")throw Error("reset_review_unavailable");
+            queued=true;
+            if(!active()){
+              try{await post({action:"cancel_pending",receipt:review.receipt});}catch{}
+              dialog.close();return;
+            }
+            status.textContent="초기화 예약 완료 · 3분 안에 트레이에서 AWQM 종료를 선택하세요.";
+            const undo=el("button","초기화 예약 취소");undo.type="button";
+            undo.addEventListener("click",async()=>{
+              if(!active())return;
+              undo.disabled=true;
+              try{
+                await post({action:"cancel_pending",receipt:review.receipt});
+                status.textContent="초기화 예약 취소 · 데이터 변경 없음";
+                undo.remove();
+              }catch{status.textContent="예약을 취소하지 못했거나 이미 만료됐습니다.";undo.disabled=false;}
+            });
+            status.after(undo);dialog.close();
+          }catch(error){
+            failed=true;
+            feedback.textContent=error.message==="reset_preview_changed"?
+              "대상이 변경됐습니다. 취소 후 다시 미리보기를 확인하세요.":
+              "초기화 예약을 확인하지 못했습니다. 예약이 불확실하면 AWQM 종료를 선택하지 말고 3분 뒤 다시 확인하세요.";
+            exit.disabled=false;submitting=false;
+          }
+        });
+      }else{
+        dialog.append(el("p",review.backup?"검증된 데이터 백업이 아직 지원되지 않아 이 선택으로 초기화할 수 없습니다.":
+          "현재는 실행을 예약할 수 없습니다. 로컬 Windows 앱과 수집·서비스 상태를 확인하세요.","obs-note"));
+      }
+      dialog.append(exit);
       dialog.addEventListener("close",()=>{
-        dialog.remove();cancel(review.receipt);if(active()){preview.focus({preventScroll:true});status.textContent="미리보기 취소 · 데이터 변경 없음";}
+        dialog.remove();
+        if(!queued){
+          cancel(review.receipt);
+          if(active())status.textContent=failed?"예약을 확인하지 못했습니다. 불확실하면 3분 동안 종료하지 마세요.":
+            "미리보기 취소 · 데이터 변경 없음";
+        }
+        if(active())preview.focus({preventScroll:true});
       },{once:true});
       exit.addEventListener("click",()=>dialog.close());
       document.body.append(dialog);dialog.showModal();exit.focus();

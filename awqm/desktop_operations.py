@@ -58,6 +58,7 @@ class DesktopOperations:
         self._v15 = None
         from .data_reset import Confirmations
         self._reset_confirmations=Confirmations()
+        self.reset_handoff = None
 
     @property
     def v15(self):
@@ -809,8 +810,9 @@ class DesktopOperations:
         raise ValueError("unknown hang route")
 
     def _desktop_reset_review(self,path,request,owner,authorize):
-        """Local preview only; execution is not admitted by this boundary."""
-        from .data_reset import Mode,preview
+        """Local one-use approval; the browser never executes a native reset."""
+        from .data_reset import Mode,StalePlan,preview
+        from .desktop_reset_handoff import RESET_CONFIRMATION,validate_reset_plan_support
         from .data_reset_fence import RecoveryRequired
         from .data_reset_journal import _root
         from .data_reset_quiescence import _is_windows,_native_scope_root
@@ -836,6 +838,42 @@ class DesktopOperations:
             if not self._reset_confirmations.cancel(owner,fields["receipt"]):
                 return 409,{"error":"reset_preview_changed"}
             return 200,{"cancelled":True}
+        if fields.keys()=={"action","receipt"} and fields["action"]=="cancel_pending":
+            authorize()
+            if self.reset_handoff is None or not self.reset_handoff.cancel(session=owner,receipt=fields["receipt"]):
+                return 409,{"error":"reset_preview_changed"}
+            return 200,{"cancelled":True}
+        if fields.get("action") == "execute":
+            if (fields.keys() != {"action","receipt","mode","backup","confirmation"}
+                    or type(fields["receipt"]) is not str or type(fields["mode"]) is not str
+                    or fields["mode"] not in ("history","full") or type(fields["backup"]) is not bool
+                    or type(fields["confirmation"]) is not str
+                    or fields["confirmation"] != RESET_CONFIRMATION[Mode(fields["mode"])]):
+                return 400,{"error":"invalid_reset_review"}
+            if fields["backup"]:
+                return 409,{"error":"reset_backup_not_verified"}
+            if not _is_windows() or self.reset_handoff is None:
+                return 409,{"error":"reset_local_scope_unavailable"}
+            try:
+                root=_root(self.root,"desktop")
+                if root != _native_scope_root("desktop") or not self._reset_runtime_idle():
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                mode=Mode(fields["mode"])
+                authorize()
+                plan=self._reset_confirmations.consume(owner,fields["receipt"],mode=mode,
+                                                       scope="desktop",backup=fields["backup"])
+                if plan.root!=root or preview(root,"desktop",mode)!=plan:
+                    return 409,{"error":"reset_preview_changed"}
+                validate_reset_plan_support(plan,backup=fields["backup"])
+                authorize()
+                if not self._reset_runtime_idle() or not self.reset_handoff.queue(
+                        plan,session=owner,receipt=fields["receipt"]):
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                return 202,{"status":"queued_for_explicit_exit","expires_in_seconds":180}
+            except StalePlan:
+                return 409,{"error":"reset_preview_changed"}
+            except (OSError,ValueError,RecoveryRequired):
+                return 409,{"error":"reset_plan_unavailable"}
         if (fields.keys()!={"action","mode","backup"} or fields["action"]!="preview"
                 or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
                 or type(fields["backup"]) is not bool):
@@ -849,9 +887,24 @@ class DesktopOperations:
             if self.devices.closed or self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
                 return 409,{"error":"reset_local_scope_unavailable"}
             receipt=self._reset_confirmations.issue(owner,plan,backup=fields["backup"])
-            return 200,{"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],"local_folder":str(root)}
+            runnable=False
+            if _is_windows() and self.reset_handoff is not None and not fields["backup"]:
+                try:
+                    validate_reset_plan_support(plan,backup=False)
+                    runnable=self._reset_runtime_idle()
+                except RecoveryRequired:
+                    pass
+            return 200,{"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],
+                        "local_folder":str(root),"can_queue":runnable}
         except (OSError,ValueError,RecoveryRequired):
             return 409,{"error":"reset_preview_unavailable"}
+
+    def _reset_runtime_idle(self):
+        return (not self.devices.closed and not self.devices.handoff_pending
+                and self.devices.batch is None and self.devices._exception_probe is None
+                and self.devices._ownership()=="idle"
+                and self._service_state() in ("missing","stopped")
+                and self.diagnostics.status().get("writer_active") is False)
 
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):

@@ -16,6 +16,7 @@ from .desktop_browser import DesktopBrowser
 from .desktop_panels import DesktopPanels
 from . import desktop_preferences
 from .desktop_web import desktop_server
+from .desktop_reset_handoff import DesktopResetHandoff
 from .internal_diagnostics import install_runtime_crash_guards, record_suppressed_exception
 from .tray_icon import TrayIcon, tray_asset_dir
 from .watchdog import ThreadWatchdog
@@ -58,6 +59,9 @@ class Dashboard:
         self._closed = False
         self._lifecycle = "running"
         self._close_lock = threading.Lock()
+        self._reset_handoff = DesktopResetHandoff()
+        self._reset_post_drained = False
+        self._reset_drained = False
 
     def __enter__(self):
         return self
@@ -74,6 +78,13 @@ class Dashboard:
         with self._close_lock:
             if not self._closed:
                 self._lifecycle = "shutdown_requested"
+                self._reset_handoff.explicit_exit()
+
+    def abandon_pending_reset(self):
+        self._reset_handoff.abandon()
+
+    def finish_pending_reset(self):
+        return self._reset_handoff.finish(drained=self._reset_drained)
 
     def lifecycle(self):
         with self._close_lock:
@@ -88,15 +99,17 @@ class Dashboard:
         # Context exit can be concurrent after the bounded OS grace expires.
         try:
             self.resources.close()
+            self._reset_drained = self._reset_post_drained
         finally:
             self.server_thread = None
 
     def __exit__(self, *exc):
         self.close()
 
-    def _close_devices(self):
+    def _close_devices(self, *, require_confirmation=False):
         try:
-            if self.devices.close() is False:
+            result = self.devices.close()
+            if result is False or (require_confirmation and result is not True):
                 raise RuntimeError("수집 또는 저장소 종료 확인 실패")
         except Exception:
             with self._close_lock:
@@ -140,6 +153,7 @@ class Dashboard:
                         lifecycle=self.lifecycle))
                     devices = DeviceWeb(profiles=profiles, service_status=service_state)
                     self.devices = devices
+                    devices.operations.reset_handoff = self._reset_handoff
                     server.devices = devices
                     self._listener_watch = ThreadWatchdog()
                     server.service_actions = self._listener_watch.heartbeat
@@ -154,7 +168,21 @@ class Dashboard:
                         thread.join()
 
                     def close_local_runtime():
-                        if self.lifecycle() == "shutdown_requested":
+                        if self._reset_handoff.needs_drained_exit():
+                            # No HTTP work is allowed to outlive the approved
+                            # reset handoff, including a request admitted before
+                            # the exit transition. Wait only a bounded period.
+                            try:
+                                stop_listener()
+                                post_drained = server.post_gate.drain(timeout=5.0)
+                            finally:
+                                self._close_devices(require_confirmation=True)
+                            background = devices._ap_thread
+                            if background is not None:
+                                background.join(timeout=2.0)
+                            self._reset_post_drained = bool(
+                                post_drained and (background is None or not background.is_alive()))
+                        elif self.lifecycle() == "shutdown_requested":
                             # Keep the authenticated listener usable during explicit drain.
                             try:
                                 self._close_devices()
@@ -1196,6 +1224,9 @@ class DesktopWindow:
             return 1
         if msg == c.WM_ENDSESSION:
             if wparam:
+                abandon = getattr(self.dashboard, "abandon_pending_reset", None)
+                if abandon:
+                    abandon()
                 self._shutting_down = True
                 confirmed = self._shutdown.complete_end_session(timeout=SHUTDOWN_JOIN_TIMEOUT)
                 if not confirmed and self._shutdown.timed_out:
@@ -1290,6 +1321,16 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
                     window.run(start_in_tray=start_in_tray, show_log=show_log)
                 finally:
                     window.close()
+            # Native user exit and all application-owned resources are closed.
+            # Keep the Desktop singleton through the reset and final notice.
+            status = dashboard.finish_pending_reset()
+            if status == "completed":
+                g.MessageBox(0, "초기화를 완료했습니다. AWQM을 다시 실행하세요.",
+                             TITLE, c.MB_OK | c.MB_ICONINFORMATION)
+            elif status in ("not_started", "unconfirmed"):
+                g.MessageBox(0, ("초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요."
+                    if status == "not_started" else "초기화 결과를 확인하지 못했습니다."),
+                    TITLE,c.MB_OK | c.MB_ICONWARNING)
         except RecoveryRequired as exc:
             g.MessageBox(0, str(exc), TITLE, c.MB_OK | c.MB_ICONWARNING)
             raise SystemExit(1) from None

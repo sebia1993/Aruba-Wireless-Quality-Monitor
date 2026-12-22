@@ -53,3 +53,141 @@ class DesktopReview(unittest.TestCase):
         self.assertEqual(self.call({"action":"preview","mode":"full","backup":True,"path":"C:\\"})[0],400)
         self.ops.devices.handoff_pending=True
         self.assertEqual(self.call({"action":"preview","mode":"full","backup":True})[0],409)
+
+    def configure_execution_fixture(self):
+        from awqm.desktop_reset_handoff import DesktopResetHandoff
+        self.enterContext(patch("awqm.data_reset_quiescence._is_windows", return_value=True))
+        self.enterContext(patch("awqm.desktop_reset_handoff.current_sid", return_value="S-1-5-21-1"))
+        self.ops.reset_handoff=DesktopResetHandoff()
+        self.ops.devices.batch=None
+        self.ops.devices._exception_probe=None
+        self.ops.devices._ownership.return_value="idle"
+        self.ops.diagnostics.status.return_value={"writer_active":False}
+
+    @staticmethod
+    def execute(data, *, mode="history", phrase="수집 이력 초기화", backup=False):
+        return {"action":"execute","mode":mode,"backup":backup,"confirmation":phrase,
+                "receipt":data["receipt"]}
+
+    def test_real_loopback_cancel_stale_wrong_type_and_approved_one_use(self):
+        import json
+        from threading import Thread
+        from urllib.error import HTTPError
+        from urllib.request import Request,urlopen
+        from awqm.desktop_web import desktop_server
+        self.configure_execution_fixture()
+        backend=self.enterContext(patch("awqm.windows_full_reset.run_windows_desktop_full_reset",
+                                       return_value=Mock(status="completed")))
+        self.enterContext(patch("awqm.windows_history_reset.run_windows_desktop_history_reset",
+                                side_effect=AssertionError("wrong mode")))
+        self.ops.devices.operations=self.ops
+        with desktop_server(0,settings_token="fixture",devices=self.ops.devices) as server:
+            thread=Thread(target=server.serve_forever,kwargs={"poll_interval":0.01})
+            thread.start()
+            try:
+                origin=f"http://127.0.0.1:{server.server_port}"
+                def call(fields, *, token="fixture"):
+                    req=Request(origin+"/api/desktop/analysis",method="POST",
+                        data=json.dumps({"source":PATH,"fields":{"payload":json.dumps(fields)}}).encode(),
+                        headers={"Origin":origin,"X-AWQM-Settings":token,"Content-Type":"application/json"})
+                    try:
+                        with urlopen(req,timeout=5) as resp:
+                            return resp.status,json.load(resp)
+                    except HTTPError as exc:
+                        with exc:
+                            return exc.code,json.load(exc)
+                request={"action":"preview","mode":"full","backup":False}
+                status,pending=call(request)
+                self.assertEqual(status,200)
+                self.assertTrue(pending["can_queue"])
+                good=lambda data:self.execute(data,mode="full",phrase="전체 초기화")
+                self.assertEqual(call({**good(pending),"backup":0})[0],400)
+                self.assertEqual(call({**good(pending),"confirmation":"수집 이력 초기화"})[0],400)
+                self.assertEqual(call(good(pending),token="wrong")[0],403)
+                self.assertEqual(call({"action":"cancel","receipt":pending["receipt"]})[0],200)
+                self.assertEqual(call(good(pending))[0],409)
+                _,stale=call(request)
+                (self.root/"data"/"association.db").write_bytes(b"changed fixture")
+                code,error=call(good(stale))
+                self.assertEqual((code,error),(409,{"error":"reset_preview_changed"}))
+                _,pending=call(request)
+                self.assertEqual(call(good(pending))[0],202)
+                self.assertEqual(call(good(pending))[0],409)
+                self.assertEqual(call({"action":"cancel_pending","receipt":pending["receipt"]})[0],200)
+                _,pending=call(request)
+                self.assertEqual(call(good(pending))[0],202)
+                backend.assert_not_called()  # no HTTP request performs a reset
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+        self.ops.reset_handoff.explicit_exit()
+        self.assertEqual(self.ops.reset_handoff.finish(drained=True),"completed")
+        backend.assert_called_once()
+        self.assertIsNone(self.ops.reset_handoff.finish(drained=True))
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_backup_or_unsupported_full_scope_never_queues(self):
+        self.configure_execution_fixture()
+        code,review=self.call({"action":"preview","mode":"full","backup":True})
+        self.assertEqual(code,200)
+        self.assertFalse(review["can_queue"])
+        self.assertEqual(self.call(self.execute(review,mode="full",phrase="전체 초기화",
+            backup=True)),(409,{"error":"reset_backup_not_verified"}))
+        (self.root/"config").mkdir()
+        (self.root/"config"/"service.json").write_bytes(b"unsupported fixture")
+        code,review=self.call({"action":"preview","mode":"full","backup":False})
+        self.assertEqual(code,200)
+        self.assertFalse(review["can_queue"])
+        self.assertEqual(self.call(self.execute(review,mode="full",phrase="전체 초기화")),
+                         (409,{"error":"reset_plan_unavailable"}))
+        self.assertFalse(self.ops.reset_handoff.needs_drained_exit())
+
+    def test_memory_handoff_abandons_expired_or_undrained_without_backend(self):
+        from awqm.desktop_reset_handoff import DesktopResetHandoff
+        self.configure_execution_fixture()
+        clock=[0.0]
+        for case in ("expiry","no_explicit_exit","not_drained","abandoned"):
+            self.ops.reset_handoff=DesktopResetHandoff(clock=lambda:clock[0])
+            clock[0]=0.0
+            _,pending=self.call({"action":"preview","mode":"history","backup":False})
+            self.assertEqual(self.call(self.execute(pending))[0],202)
+            if case!="no_explicit_exit":
+                self.ops.reset_handoff.explicit_exit()
+            if case=="expiry":
+                clock[0]=180.0
+            if case=="abandoned":
+                self.ops.reset_handoff.abandon()
+            with patch("awqm.windows_history_reset.run_windows_desktop_history_reset") as run:
+                self.assertEqual(self.ops.reset_handoff.finish(drained=case!="not_drained"),
+                                 None if case=="abandoned" else "not_started")
+                run.assert_not_called()
+
+    def test_post_gate_rejects_new_work_and_never_claims_a_busy_drain(self):
+        from awqm.desktop_web import DesktopPostGate
+        gate=DesktopPostGate()
+        with gate.enter() as entered:
+            self.assertTrue(entered)
+            self.assertFalse(gate.drain(0))
+            with gate.enter() as subsequent:
+                self.assertFalse(subsequent)
+        self.assertTrue(gate.drain(0))
+
+    def test_interrupted_execution_does_not_retire_existing_startup_fence(self):
+        from awqm.data_reset_fence import RecoveryRequired,require_startup_clear
+        self.configure_execution_fixture()
+        _,pending=self.call({"action":"preview","mode":"history","backup":False})
+        self.assertEqual(self.call(self.execute(pending))[0],202)
+        self.ops.reset_handoff.explicit_exit()
+        marker=self.root/".awqm-reset-pending.json"
+        def native_interrupted(*args,**kwargs):
+            marker.write_bytes(b"synthetic interrupted fixture")
+            raise RecoveryRequired()
+        with patch("awqm.windows_history_reset.run_windows_desktop_history_reset",
+                   side_effect=native_interrupted) as run:
+            with self.assertRaises(RecoveryRequired):
+                self.ops.reset_handoff.finish(drained=True)
+            self.assertIsNone(self.ops.reset_handoff.finish(drained=True))
+            run.assert_called_once()
+        with self.assertRaises(RecoveryRequired):
+            require_startup_clear(self.root)
+        self.assertEqual(marker.read_bytes(),b"synthetic interrupted fixture")
