@@ -320,7 +320,7 @@ def hold_reset_stage_chain(approved_root, stage_name, owner_sid):
 @contextmanager
 def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
                                      root_identity, stage_identity, holding_identity,
-                                     data_identity=None):
+                                     data_identity=None, inserting_child=False):
     """Hold the exact NTFS directory topology of a reviewed Desktop recovery.
 
     Only bound directories are opened: root, intent's stage and holding,
@@ -345,7 +345,9 @@ def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
         raise RecoveryRequired()
     try:
         with ExitStack() as stack:
-            root, approved = stack.enter_context(_hold_approved_reset_root(root))
+            if type(inserting_child) is not bool:
+                raise RecoveryRequired()
+            root, approved = stack.enter_context(_hold_approved_reset_root(root, **({"inserting_child":True} if inserting_child else {})))
             if approved.identity != root_identity:
                 raise RecoveryRequired()
             entries = ((root/(".awqm-reset-stage-" + intent_id),stage_identity,owner_sid),
@@ -355,7 +357,8 @@ def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
             held = [approved]
             for path, expected, owner in entries:
                 obj = stack.enter_context(_hold_reset_handle(
-                    path,directory=True,volume=root_identity[0],acl_owner=owner))
+                    path,directory=True,volume=root_identity[0],acl_owner=owner,
+                    **({"move":"destination"} if inserting_child else {})))
                 if obj.identity != expected:
                     raise RecoveryRequired()
                 held.append(obj)
@@ -369,7 +372,7 @@ def hold_windows_mixed_recovery_dirs(approved_root, intent_id, owner_sid, *,
 
 
 @contextmanager
-def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid):
+def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid, *, inserting_child=False):
     """Keep one caller-selected private journal file immutable during inspection."""
     import win32file
 
@@ -378,7 +381,7 @@ def _hold_windows_reset_evidence(approved_root, leaf, expected_root, owner_sid):
             or not 0 <= expected_root[0] < 2**32 or not 0 < expected_root[1] < 2**64
             or type(owner_sid) is not str or not owner_sid):
         raise ValueError("unverified native reset evidence root")
-    with _hold_approved_reset_root(approved_root) as (root, root_object):
+    with _hold_approved_reset_root(approved_root, **({"inserting_child":True} if inserting_child else {})) as (root, root_object):
         if root_object.identity != expected_root:
             raise ValueError("native reset evidence root changed")
         with _hold_reset_handle(root/leaf,directory=False,volume=expected_root[0],
@@ -401,7 +404,7 @@ def read_held_windows_reset_marker(approved_root, expected_root, owner_sid):
 
 
 @contextmanager
-def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root, owner_sid):
+def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root, owner_sid, *, inserting_child=False):
     """Hold the one manifest assigned to the current Desktop reset intent."""
     if (type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}",intent_id)
             or type(owner_sid) is not str
@@ -409,7 +412,7 @@ def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root
             or tuple(p.casefold() for p in PureWindowsPath(approved_root).parts[-2:])!=("awqm","desktop")):
         raise ValueError("unverified native transfer manifest")
     with _hold_windows_reset_evidence(approved_root,".awqm-reset-transfer-"+intent_id,
-                                     expected_root,owner_sid) as data:
+                                     expected_root,owner_sid,**({"inserting_child":True} if inserting_child else {})) as data:
         yield data
 
 
@@ -880,3 +883,55 @@ def rename_held_reset_object(source, target_directory, leaf):
         raise OSError(f"held reset move not confirmed (NTSTATUS {status:#010x})")
     check_file()
     check_directory()
+
+
+def move_windows_mixed_reset_step(plan,intent,owner,payload,phases,*,rollback,authorized):
+    """Move one proven file atomically under the caller's durable owner gates.
+
+    The marker/manifest remain untouched even on completion or failure.
+    The entire observed group must match before and after this one move.
+    """
+    from .windows_reset_manifest import decode_windows_transfer,plan_windows_mixed_move
+    from .data_reset_fence import RecoveryRequired
+
+    if not callable(authorized) or authorized() is not True:
+        raise RecoveryRequired()
+    manifest=decode_windows_transfer(payload,plan,intent,owner)
+    step=plan_windows_mixed_move(plan,intent,owner,payload,phases,rollback=rollback)
+    topology=dict(root_identity=intent.root_identity,stage_identity=manifest.stage,
+                  holding_identity=manifest.holding)
+    def observe():
+        return observe_windows_mixed_reset_group(plan.root,intent.id,owner,manifest.records,**topology)
+    if observe()!=phases or authorized() is not True:
+        raise RecoveryRequired()
+    if step is None:
+        return phases
+    data_parent=next((row[1] for row in manifest.records if row[0].startswith("data/")),None)
+    volume=intent.root_identity[0]
+    live=PureWindowsPath(plan.root)/manifest.records[step.original_index][0]
+    try:
+        with hold_windows_mixed_recovery_dirs(plan.root,intent.id,owner,**topology,
+                data_identity=data_parent,inserting_child=True), ExitStack() as stack:
+            source=stack.enter_context(_hold_reset_move_endpoint(step.source,
+                expected_identity=step.receipt[0],directory=False,owner_sid=step.source_owner))
+            destination=stack.enter_context(_hold_reset_move_endpoint(step.target.parent,
+                expected_identity=step.destination_parent,directory=True,owner_sid=step.destination_owner))
+            if _read_reset_content_receipt(source,volume=volume)!=step.receipt:
+                raise RecoveryRequired()
+            with _hold_reset_file_slot(step.target.parent,step.target.name,volume=volume,
+                                       owner_sid=step.destination_owner) as existing:
+                if existing is not None:
+                    raise RecoveryRequired()
+            _require_no_windows_reset_companions(live,volume=volume)
+            if authorized() is not True:
+                raise RecoveryRequired()
+            rename_held_reset_object(source,destination,step.target.name)
+        if observe()!=step.after or authorized() is not True:
+            raise RecoveryRequired()
+        return step.after
+    except (OSError,ValueError):
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise RecoveryRequired() from None

@@ -343,3 +343,36 @@ def _windows_desktop_mixed_manifest(confirmed,intent,*,stage_identity,holding_id
         if type(getattr(exc,"winerror",None)) is not int:
             raise
         raise RecoveryRequired() from None
+
+
+def advance_windows_desktop_mixed_recovery(confirmed,intent,*,rollback,authorized):
+    """Perform one reversible approved native recovery step; retain the fence."""
+    from .data_reset import Mode
+    from .windows_reset_manifest import decode_windows_transfer
+    from .windows_security import (current_sid,hold_windows_reset_transfer_manifest,
+        observe_windows_mixed_reset_group,move_windows_mixed_reset_step)
+
+    if (type(confirmed) is not ResetPlan or confirmed.mode is not Mode.HISTORY
+            or type(rollback) is not bool):
+        raise RecoveryRequired()
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+            owner=current_sid()
+            with hold_windows_reset_transfer_manifest(confirmed.root,intent.id,
+                    intent.root_identity,owner,inserting_child=True) as raw:
+                manifest=decode_windows_transfer(raw,confirmed,intent,owner)
+                if revalidate() is not True:
+                    raise RecoveryRequired()
+                phases=observe_windows_mixed_reset_group(confirmed.root,intent.id,owner,
+                    manifest.records,root_identity=intent.root_identity,stage_identity=manifest.stage,
+                    holding_identity=manifest.holding)
+                if revalidate() is not True:
+                    raise RecoveryRequired()
+                return move_windows_mixed_reset_step(confirmed,intent,owner,raw,phases,
+                    rollback=rollback,authorized=revalidate)
+    except (OSError,ValueError):
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise RecoveryRequired() from None
