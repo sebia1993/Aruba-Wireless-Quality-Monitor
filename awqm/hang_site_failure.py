@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 from threading import RLock
 import time
 from uuid import uuid4
@@ -16,7 +17,7 @@ from .cli_command_keys import HANG_FAILURE_COMMANDS, HANG_FAILURE_PROBE
 from .collector import DENIED, UNSUPPORTED
 from .hang_observations import BSS, source_frame
 from .hang_optional import (Approval, CANDIDATE, COMMON, NOISE, EligibilityLost, ExecutedTargetTimeout,
-                            FailureRow, FailureTable)
+                            FailureRow, FailureTable, verified_failure_request)
 from .hang_roles import confirmed_md
 from .service_config import safe_path
 
@@ -68,17 +69,28 @@ def _parse_profiles(root):
     data = _read(root, MANIFEST)
     if not data:
         return {}
-    if (set(data) != {"version","nodes"} or type(data["version"]) is not int or data["version"] != 1
+    if (set(data) != {"version","nodes"} or type(data["version"]) is not int or data["version"] not in (1,2)
             or not isinstance(data["nodes"],list) or len(data["nodes"]) > 64):
         raise ValueError("HANG_SITE_MANIFEST_INVALID")
     output = {}
     required = {"owner","fingerprint","account","model","build","scope","revision","approved_utc","expires_utc",
                 "checks","physical_aps_compared","bulk_syntax","targeted_syntax","mac_syntax","quoted_names",
                 "idle_recurrence","count_recurrence","title","footer_label","columns","reasons"}
+    if data["version"] == 2:
+        required.add("approved_target_aps")
     for row in data["nodes"]:
         if not isinstance(row,dict) or set(row) != required:
             raise ValueError("HANG_SITE_SCOPE_INVALID")
         owner = str(ipaddress.ip_address(row["owner"]))
+        if data["version"] == 2:
+            targets = row["approved_target_aps"]
+            if (not isinstance(targets,list) or len(targets)>256
+                    or any(type(ap) is not str or not re.fullmatch(
+                        r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",ap,flags=re.ASCII)
+                        or int(ap.rsplit(":",6)[-6],16)&1 for ap in targets)
+                    or len(set(targets))!=len(targets)
+                    or bool(row["targeted_syntax"])!=bool(targets)):
+                raise ValueError("HANG_SITE_TARGET_SCOPE_INVALID")
         labels = ("account","model","build","scope","revision","title","footer_label")
         flags = ("mac_syntax","quoted_names","idle_recurrence","count_recurrence")
         if (owner in output or not all(_label(row[k]) for k in labels) or not all(type(row[k]) is bool for k in flags)
@@ -129,8 +141,9 @@ def node_setting(root, owner):
         active = p is not None and p["approved_utc"] <= time.time() < p["expires_utc"]
         setting = _options(root,p) if active else {}
         return dict(bulk_supported=bool(active and p["bulk_syntax"]),
-                    targeted_supported=bool(active and p["targeted_syntax"]),
-                    bulk_opt_in=setting.get("bulk") is True, targeted_opt_in=setting.get("targeted") is True)
+                    targeted_supported=bool(active and p["targeted_syntax"] and p.get("approved_target_aps")),
+                    bulk_opt_in=setting.get("bulk") is True, targeted_opt_in=bool(active and p.get("approved_target_aps") and setting.get("targeted") is True),
+                    targeted_scope_required=bool(active and p["targeted_syntax"] and not p.get("approved_target_aps")))
 
 
 def node_demotion(root, owner):
@@ -179,10 +192,10 @@ class SiteFailureAdapter:
                 return None
             s = _options(self.root,p)
             return Approval(owner, p["fingerprint"], p["build"], p["scope"], _tag(p), p["expires_utc"],
-                            bool(p["bulk_syntax"]),bool(p["targeted_syntax"]),s.get("bulk") is True,
-                            s.get("targeted") is True,p["idle_recurrence"],p["count_recurrence"],
+                            bool(p["bulk_syntax"]),bool(p["targeted_syntax"] and p.get("approved_target_aps")),s.get("bulk") is True,
+                            bool(p.get("approved_target_aps") and s.get("targeted") is True),p["idle_recurrence"],p["count_recurrence"],
                             p["bulk_syntax"],p["targeted_syntax"],p["mac_syntax"],p["quoted_names"],
-                            s.get("epoch",""))
+                            s.get("epoch",""),tuple(p.get("approved_target_aps",())))
 
     def supported_steps(self, approval):
         return {"targeted_failure"} if approval.targeted else set()
@@ -236,12 +249,84 @@ class SiteFailureAdapter:
     def open_targets(self, owner):
         return {s["ap_key"] for s in self.store.hang.open_states() if s["owner_wlc_ip"] == owner}
 
+    def _target_is_approved(self,approval,ap):
+        return bool(approval and approval.targeted and approval.target_opt_in and type(ap) is str
+                    and ap.startswith(self.site+":") and ap in approval.approved_target_aps)
+
     def target_permits(self, worker, incident, ap, step, session):
         if step != "targeted_failure":
             return False
+        owner = self.targets[worker.controller]
+        approval = self.approval(owner)
+        if not self._target_is_approved(approval,ap):
+            return False
         row = self.store.hang.ap_summary(ap)
         return bool(row and row["active_incident_id"] == incident and row["session_gen"] == session
-                    and row["owner_wlc_ip"] == self.targets[worker.controller] and ap in self._bss(worker))
+                    and row["owner_wlc_ip"] == owner and self.target_result_permits(worker,ap))
+
+    def _target_connection_clear(self,owner,controller,session,ap,now):
+        """Use only committed exact same-owner/session Down; never request it."""
+        from .ap_stability_store import digest
+        ledger = getattr(self.store,"stability",None)
+        if ledger is None:
+            return True
+        approval = self.approval(owner)
+        if not self._target_is_approved(approval,ap):
+            return False
+        try:
+            if not ledger.enabled:
+                return True
+            with ledger.read() as tx:
+                policy = tx.settings()
+                if not policy["enabled"]:
+                    return True
+                mark = tx.get("watermarks",ap,{})
+                since,deadline = mark.get("first_down"),mark.get("deadline")
+                if (mark.get("state")!="DOWN" or mark.get("trusted") is not True
+                        or mark.get("service")!="service" or mark.get("site")!=self.site
+                        or mark.get("controller")!=controller or mark.get("generation")!=session
+                        or mark.get("epoch")!=digest([owner,approval.key])
+                        or mark.get("kind")!="STATE_DOWN" or not mark.get("incident")
+                        or type(since) is not int or type(deadline) is not int
+                        or not policy.get("analysis_since",0)<=since<=now<=deadline
+                        or not any(x["site"]==mark.get("site") and x["scope"]==mark.get("scope")
+                                   and controller in x["controllers"] for x in policy["scopes"])):
+                    return True
+                starts=tx.rows("events",uid=ap,incident=mark["incident"],controller=controller,
+                    since=since,until=since,kind="STATE_DOWN",limit=2)
+                return not (len(starts)==1 and starts[0].get("segment")==mark.get("segment")
+                    and type(starts[0].get("weight")) is int and starts[0]["weight"]==1)
+        except (OSError,sqlite3.Error):
+            # An enabled ledger that cannot be verified cannot grant additional work.
+            return False
+
+    def target_result_permits(self,worker,ap):
+        owner = self.targets[worker.controller]
+        approval=self.approval(owner)
+        if not self._target_is_approved(approval,ap):
+            return False
+        session=f"{worker.instance_id}:{worker.generation}"
+        row=self.store.hang.ap_summary(ap)
+        if (not row or not row.get("active_incident_id") or row.get("session_gen")!=session
+                or row.get("owner_wlc_ip")!=owner or ap not in self.open_targets(owner)):
+            return False
+        scope=self._bss(worker)
+        if ap not in scope:
+            return False
+        if not approval.mac_syntax and (not scope[ap].name
+                or sum(v.name==scope[ap].name for v in scope.values())!=1):
+            return False
+        return self._target_connection_clear(owner,worker.controller,session,ap,int(worker.wall()))
+
+    def target_frame_permits(self,frame,ap):
+        approval=self.approval(frame.owner)
+        controllers=[name for name,owner in self.targets.items() if owner==frame.owner]
+        if not self._target_is_approved(approval,ap) or len(controllers)!=1:
+            return False
+        row=self.store.hang.ap_summary(ap)
+        return bool(row and row.get("active_incident_id") and row.get("session_gen")==frame.session
+            and row.get("owner_wlc_ip")==frame.owner and self._target_connection_clear(
+                frame.owner,controllers[0],frame.session,ap,frame.utc))
 
     def verified_ap_name(self, worker, ap):
         value = self._bss(worker).get(ap)
@@ -264,7 +349,7 @@ class SiteFailureAdapter:
                              self.is_demoted(owner,approval.revision))
         if ((bulk and path != "PATH_A_BULK_FAIL") or (not bulk and (path == "PATH_C_PASSIVE_ONLY"
                 or not policy.allow_targeted_detail or not approval.target_opt_in
-                or target not in self.open_targets(owner)))):
+                or not self.target_result_permits(worker,target)))):
             raise EligibilityLost("HANG_SITE_APPROVAL_REQUIRED")
         scope = self._bss(worker)
         if (bulk and not scope) or (not bulk and target not in scope):
@@ -272,17 +357,29 @@ class SiteFailureAdapter:
         base = p["bulk_syntax"] if bulk else p["targeted_syntax"]
         session = f"{worker.instance_id}:{worker.generation}"
         try:
+            expected = (verified_failure_request(base) if bulk else
+                verified_failure_request(base,wired_mac=":".join(target.rsplit(":",6)[-6:]),mac_syntax=True)
+                if approval.mac_syntax else verified_failure_request(base,ap_name=scope[target].name,
+                    quoted_names=approval.quoted_names))
+        except (KeyError,ValueError):
+            raise EligibilityLost("HANG_SITE_TARGET_SCOPE_INVALID") from None
+        if (wire_command != expected or (not bulk and not self.target_result_permits(worker,target))
+                or self.approval(owner)!=approval or self.policy()!=policy
+                or confirmed_md(worker.session)!=proof or self.verified_build(worker)!=build
+                or (bulk and self.is_demoted(owner,approval.revision))):
+            raise EligibilityLost("HANG_SITE_TARGET_SCOPE_INVALID")
+        try:
             reply = worker.session.run_response(base,target=(HANG_FAILURE_PROBE,wire_command),
                                                 timeout=timeout,idle_timeout=min(10,timeout))
         except DispatchedProbeTimeout as exc:
-            if not bulk and target and self.approval(owner) == approval and self.policy() == policy:
+            if not bulk and target and self.approval(owner) == approval and self.policy() == policy and self.target_result_permits(worker,target):
                 raise ExecutedTargetTimeout(f"{session}:{exc.sequence}",target,session) from None
             raise OSError("HANG_FAILURE_TABLE_TRANSPORT") from None
         except ShellError:
             raise OSError("HANG_FAILURE_TABLE_TRANSPORT") from None
         if (self.approval(owner) != approval or confirmed_md(worker.session) != proof or self.policy() != policy
                 or self.verified_build(worker) != build or (bulk and self.is_demoted(owner,approval.revision))
-                or (not bulk and target not in self.open_targets(owner))):
+                or (not bulk and not self.target_result_permits(worker,target))):
             raise EligibilityLost("HANG_SITE_APPROVAL_REQUIRED")
         ev, body = reply.evidence, reply.text
         out = FailureTable(owner,session,approval.scope,f"{session}:{ev.sequence}",int(worker.wall()),

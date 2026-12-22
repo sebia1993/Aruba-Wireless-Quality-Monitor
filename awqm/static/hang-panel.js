@@ -219,8 +219,12 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         ]),download);
       const measurements={client_count:"현재 단말 수",baseline:"기준선",baseline_samples:"기준 표본",observed_members:"관측 대상",
         missing_count:"누락",consecutive:"연속 표본",valid_duration_seconds:"유효 구간(초)",affected_count:"영향 대상",
-        tx_packets:"송신 패킷",rx_packets:"수신 패킷",port:"포트",unchanged_intervals:"변화 없는 구간"};
+        tx_packets:"송신 패킷",rx_packets:"수신 패킷",port:"포트",unchanged_intervals:"변화 없는 구간",
+        distinct_clients:"실패 관측 고유 단말",failed_attempts:"중복 제거 실패 시도",observed_bssid_count:"실패 관측 BSSID 수"};
       function measure([k,v]){
+        if(k==="attachment_counts"&&Array.isArray(v))return "이 관측의 BSSID별(익명): "+v.map((row,i)=>
+          "#"+(i+1)+" 고유 단말 "+row.distinct_clients+"대 · 실패 시도 "+
+            (Number.isFinite(row.failed_attempts)?row.failed_attempts+"회":"미측정")).join(" / ");
         if(k==="counter_changes")return Object.entries(v).map(([name,pair])=>name+" "+pair.join(" → ")).join(" · ");
         return (measurements[k]||k)+" "+(typeof v==="boolean"?(v?"예":"아니요"):v);
       }
@@ -303,9 +307,10 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         node.append(el("p","경로 A 자동 보류 · "+row.demotion.reason+" · "+time(row.demotion.at_utc)));
       }
       if(!row.bulk_supported && !row.targeted_supported && !row.bulk_opt_in && !row.targeted_opt_in){
-        node.textContent="경로 C · A/B 현장 근거 없음";
+        node.textContent=row.targeted_scope_required?"경로 C · 대상 AP별 승인 필요":"경로 C · A/B 현장 근거 없음";
         return node;
       }
+      if(row.targeted_scope_required)node.append(el("p","경로 B 보류 · 대상 AP별 승인 필요"));
       const bulk=el("input"), targeted=el("input");
       for(const [input,name,checked,supported] of [
         [bulk,"A · 전체 실패표",row.bulk_opt_in,row.bulk_supported && row.bulk_allowed],

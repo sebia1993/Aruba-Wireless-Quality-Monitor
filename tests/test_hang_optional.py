@@ -57,12 +57,34 @@ class FailureTests(unittest.TestCase):
         second_client = replace(attempt, stable_id="event-3", client_token="second")
         unrelated = replace(attempt, bssid="second-bssid", stable_id="event-4", client_token="third")
         events = self.feed(60, [attempt, retry, second_client, unrelated])
-        pairs = {(e["evidence"]["distinct_clients"], e["evidence"]["failed_attempts"]) for e in events}
-        self.assertEqual(pairs, {(2,3), (1,1)})
-        for event in events:
-            self.assertNotIn("new_distinct_clients", event["evidence"])
-            self.assertNotIn("event-", repr(event))
-            self.assertNotIn("second-bssid", repr(event))
+        # An AP/radio/run is one durable event, with separate anonymous
+        # BSSID scopes. No client or BSSID identity escapes to evidence.
+        self.assertEqual(len(events),1)
+        evidence=events[0]["evidence"]
+        self.assertNotIn("failed_attempts",evidence)
+        self.assertEqual(evidence["distinct_clients"],3)
+        self.assertCountEqual(evidence["attachment_counts"], [
+            {"distinct_clients":2,"failed_attempts":3},{"distinct_clients":1,"failed_attempts":1}])
+        for token in ("event-","second-bssid","first","second","third"):
+            self.assertNotIn(token,repr(events))
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from awqm.storage import Store
+        with TemporaryDirectory() as tmp:
+            ledger=Store(Path(tmp),recover=False)
+            try:
+                incident=ledger.hang.record_observations(events)[0]
+                saved=ledger.hang.detail(incident)["events"]
+                self.assertEqual(len(saved),1)
+                self.assertEqual(saved[0]["evidence"]["attachment_counts"],evidence["attachment_counts"])
+                public=ledger.hang.export(incident)["events"][0]["evidence"]
+                self.assertEqual(public["attachment_counts"],evidence["attachment_counts"])
+                later=self.feed(120,[replace(attempt,stable_id="event-5")])
+                self.assertEqual(ledger.hang.record_observations(later)[0],incident)
+                self.assertEqual(len(ledger.hang.detail(incident)["events"]),2)
+                ledger.hang.record_observations(later)
+                self.assertEqual(len(ledger.hang.detail(incident)["events"]),2)
+            finally:ledger.close()
 
     def test_h1_mixed_unquantified_attempts_report_no_exact_total(self):
         from awqm.hang_support import public_measurements
@@ -70,7 +92,7 @@ class FailureTests(unittest.TestCase):
         known = replace(row(client="first"), stable_id="event-1")
         legacy = row(client="second")
         events = self.feed(60, [known, legacy])
-        self.assertEqual(len(events), 2)
+        self.assertEqual(len(events), 1)
         for event in events:
             self.assertEqual(event["evidence"]["distinct_clients"], 2)
             self.assertNotIn("failed_attempts", public_measurements(event["evidence"]))

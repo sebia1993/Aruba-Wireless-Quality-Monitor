@@ -33,7 +33,7 @@ BASE = "show ap debug association-failure"
 
 def profile(now):
     return dict(owner=OWNER,fingerprint=KEY,account="fixture_reader",model="fixture",build="8.0.0.1",
-                scope="synthetic-scope",revision="review-1",approved_utc=now-60,expires_utc=now+3600,
+                approved_target_aps=[SITE_AP],scope="synthetic-scope",revision="review-1",approved_utc=now-60,expires_utc=now+3600,
                 checks=dict.fromkeys(CHECKS,True),physical_aps_compared=2,bulk_syntax=BASE,targeted_syntax=BASE,
                 mac_syntax=False,quoted_names=False,idle_recurrence=False,count_recurrence=False,
                 title="Synthetic failures",footer_label="Synthetic rows:",columns=dict(ap_name="AP",bssid="BSS",
@@ -53,7 +53,7 @@ class SiteFailureTests(unittest.TestCase):
             self.assertFalse(node_setting(root,OWNER)["bulk_supported"])
             with self.assertRaises(ValueError):
                 set_node_opt_in(root,OWNER,bulk=True,targeted=False)
-            (root/MANIFEST).write_text(json.dumps({"version":1,"nodes":[row]}),encoding="utf-8")
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[row]}),encoding="utf-8")
             adapter=SiteFailureAdapter(root,store,"lab",{"W1":OWNER},lambda:policy)
             worker=ControllerWorker("W1",Mock(),clock=lambda:now[0],wall=lambda:now[0],mode="standard")
             worker.session=Mock(spec=["transport","no_paging_status","run_response"])
@@ -148,7 +148,7 @@ class SiteFailureTests(unittest.TestCase):
                     adapter.read_verified(worker,"targeted_failure",SITE_AP,5,wire_command=BASE+" ap-name AP1")
                 self.assertFalse(option.still_allowed(worker,receipt.hang_scope))
             row["revision"]="new-review"
-            (root/MANIFEST).write_text(json.dumps({"version":1,"nodes":[row]}),encoding="utf-8")
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[row]}),encoding="utf-8")
             self.assertFalse(node_setting(root,OWNER)["targeted_opt_in"])
             self.assertFalse(node_setting(root,OWNER)["bulk_opt_in"])
             with self.assertRaises(ValueError):
@@ -164,14 +164,15 @@ class SiteFailureTests(unittest.TestCase):
             root=Path(folder)
             (root/"config").mkdir()
             now=int(time.time())
-            (root/MANIFEST).write_text(json.dumps({"version":1,"nodes":[profile(now)]}),encoding="utf-8")
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[profile(now)]}),encoding="utf-8")
             set_node_opt_in(root,OWNER,bulk=False,targeted=True)
-            adapter=SiteFailureAdapter(root,None,"fixture",{"W1":OWNER},lambda:policy)
+            adapter=SiteFailureAdapter(root,SimpleNamespace(hang=SimpleNamespace(ap_summary=lambda ap:dict(
+                active_incident_id="fixture",session_gen="fixture:3",owner_wlc_ip=OWNER))),"lab",{"W1":OWNER},lambda:policy)
             wire=BASE+" ap-name AP1"
             with patch("awqm.hang_site_failure.confirmed_md",return_value=(OWNER,KEY)), \
                     patch.object(adapter,"verified_build",return_value="8.0.0.1"), \
                     patch.object(adapter,"open_targets",return_value={SITE_AP}), \
-                    patch.object(adapter,"_bss",return_value={SITE_AP:object()}):
+                    patch.object(adapter,"_bss",return_value={SITE_AP:AP(members=frozenset({("1",BSSID)}),name="AP1")}):
                 for result in ("deadline","disconnect","closed_before_dispatch","send_failed"):
                     with self.subTest(result=result):
                         ch=InteractiveChannel([b"(LAB) [mynode] # "],{
@@ -210,3 +211,130 @@ class SiteFailureTests(unittest.TestCase):
         source["readings"][MEMBERSHIP]=replace(reading,data=rows+[{"type":"peer","address":"198.51.100.6",
                                                                    "state":"CONNECTED"}])
         self.assertIsNone(cluster_peers(e,"W1",targets,100))
+
+
+class TargetPhysicalApprovalTests(unittest.TestCase):
+    def test_legacy_manifest_preserves_bulk_but_never_targeted(self):
+        with TemporaryDirectory() as folder:
+            root=Path(folder); (root/"config").mkdir()
+            now=int(time.time()); row=profile(now); del row["approved_target_aps"]
+            (root/MANIFEST).write_text(json.dumps({"version":1,"nodes":[row]}))
+            self.assertTrue(node_setting(root,OWNER)["bulk_supported"])
+            self.assertFalse(node_setting(root,OWNER)["targeted_supported"])
+            self.assertTrue(node_setting(root,OWNER)["targeted_scope_required"])
+            with self.assertRaises(ValueError):
+                set_node_opt_in(root,OWNER,bulk=False,targeted=True)
+            self.assertTrue(set_node_opt_in(root,OWNER,bulk=True,targeted=False)["bulk_opt_in"])
+
+    def test_only_exact_ap_and_compiled_command_can_dispatch(self):
+        with TemporaryDirectory() as folder:
+            root=Path(folder); (root/"config").mkdir()
+            now=int(time.time()); row=profile(now)
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[row]}))
+            set_node_opt_in(root,OWNER,bulk=False,targeted=True)
+            other="lab:02:00:00:00:00:20"
+            policy=HangPolicy(enabled=True,allow_targeted_detail=True)
+            incident={"active_incident_id":"pending","session_gen":"fixture:3","owner_wlc_ip":OWNER}
+            store=SimpleNamespace(hang=SimpleNamespace(ap_summary=lambda ap:incident,open_states=lambda:[
+                dict(ap_key=ap,owner_wlc_ip=OWNER) for ap in (SITE_AP,other)]))
+            adapter=SiteFailureAdapter(root,store,"lab",{"W1":OWNER},lambda:policy)
+            worker=SimpleNamespace(controller="W1",instance_id="fixture",generation=3,session=Mock(),wall=lambda:now)
+            data=table(row["title"],list(row["columns"].values()),[],row["footer_label"]+"0")
+            worker.session.run_response.return_value=CliReply(data,ReceiveEvidence(BASE,source="ssh",sequence=1,
+               prompt_status="matched",no_paging_status="completed_no_error",received_bytes=len(data),elapsed_ms=4))
+            aps={SITE_AP:AP(members=frozenset({("1",BSSID)}),name="AP1"),
+                 other:AP(members=frozenset({("1","02:00:00:00:00:21")}),name="AP2")}
+            with patch("awqm.hang_site_failure.confirmed_md",return_value=(OWNER,KEY)), \
+                 patch.object(adapter,"verified_build",return_value=row["build"]),patch.object(adapter,"_bss",return_value=aps):
+                self.assertTrue(adapter.target_permits(worker,"pending",SITE_AP,"targeted_failure","fixture:3"))
+                self.assertFalse(adapter.target_permits(worker,"pending",other,"targeted_failure","fixture:3"))
+                for target,wire in ((other,BASE+" ap-name AP2"),(SITE_AP,BASE+" ap-name AP2")):
+                    with self.assertRaises(EligibilityLost):
+                        adapter.read_verified(worker,"targeted_failure",target,5,wire_command=wire)
+                worker.session.run_response.assert_not_called()
+                aps[other]=replace(aps[other],name="AP1")
+                with self.assertRaises(EligibilityLost):
+                    adapter.read_verified(worker,"targeted_failure",SITE_AP,5,wire_command=BASE+" ap-name AP1")
+                worker.session.run_response.assert_not_called()
+                aps[other]=replace(aps[other],name="AP2")
+                self.assertEqual(adapter.read_verified(worker,"targeted_failure",SITE_AP,5,
+                    wire_command=BASE+" ap-name AP1").status,"complete")
+                worker.session.run_response.assert_called_once()
+                row["approved_target_aps"]=[other]
+                (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[row]}))
+                self.assertFalse(node_setting(root,OWNER)["targeted_opt_in"])
+                with self.assertRaises(EligibilityLost):
+                    adapter.read_verified(worker,"targeted_failure",SITE_AP,5,wire_command=BASE+" ap-name AP1")
+                self.assertEqual(worker.session.run_response.call_count,1)
+
+    def test_queued_target_down_is_cancelled_without_cancelling_other_ap(self):
+        from awqm.ap_stability_store import digest
+        with TemporaryDirectory() as folder:
+            root=Path(folder); (root/"config").mkdir()
+            now=int(time.time()); row=profile(now)
+            other="lab:02:00:00:00:00:20";row["approved_target_aps"].append(other)
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[row]}))
+            set_node_opt_in(root,OWNER,bulk=False,targeted=True)
+            policy=HangPolicy(enabled=True,allow_targeted_detail=True)
+            with Store(root/"data",recover=False) as store:
+                worker=ControllerWorker("W1",Mock(),clock=lambda:now,wall=lambda:now,mode="standard")
+                worker.session=Mock()
+                for cmd in worker.schedule.polls: worker.schedule.due[cmd]=float("inf")
+                worker.schedule.protection.cpu(10,now)
+                session=f"{worker.instance_id}:{worker.generation}"
+                approval=SiteFailureAdapter(root,store,"lab",{"W1":OWNER},lambda:policy)
+                runtime=OptionalRuntime(approval,lambda:policy)
+                aps={SITE_AP:AP(members=frozenset({("1",BSSID)}),name="AP1"),
+                     other:AP(members=frozenset({("1","02:00:00:00:00:21")}),name="AP2")}
+                def incident(ap):
+                    return {"active_incident_id":"incident-"+ap,"session_gen":session,"owner_wlc_ip":OWNER}
+                store.stability.configure(dict(enabled=True,scopes=[dict(site="lab",scope="east",
+                    controllers=["W1"],skew=30,uptime_verified=False)]),
+                    version=0,actor="fixture",now=now-500,reason="synthetic")
+                with patch("awqm.hang_roles.confirmed_md_strict",return_value=(OWNER,KEY)), \
+                     patch("awqm.hang_site_failure.confirmed_md",return_value=(OWNER,KEY)), \
+                     patch.object(approval,"verified_build",return_value=row["build"]), \
+                     patch.object(approval,"_bss",return_value=aps), \
+                     patch.object(store.hang,"ap_summary",side_effect=incident), \
+                     patch.object(store.hang,"open_states",return_value=[dict(ap_key=ap,owner_wlc_ip=OWNER) for ap in aps]):
+                    for ap in aps:
+                        candidate=dict(ap_key=ap,owner_wlc_ip=OWNER,session_gen=session,stage="WATCH",
+                                       entry_reason="H02_RADIO_BSSID_MISSING")
+                        self.assertTrue(runtime.observe_candidate(candidate,"incident-"+ap,now,
+                            worker=worker,proof=(OWNER,KEY)))
+                    with store.stability.write() as tx:
+                        tx.put("watermarks",SITE_AP,dict(uid=SITE_AP,site="lab",scope="east",controller="W1",
+                           at=now-20,deadline=now+30,state="DOWN",trusted=True,service="service",generation=session,
+                           epoch=digest([OWNER,KEY]),kind="STATE_DOWN",segment="segment",incident="d"*32,
+                           first_down=now-20,last_down=now-20))
+                        tx.add("events","confirmed-down",dict(uid=SITE_AP,at=now-20,kind="STATE_DOWN",weight=1,
+                            controller="W1",incident="d"*32,segment="segment"))
+                    self.assertFalse(approval.target_permits(worker,"incident-"+SITE_AP,SITE_AP,
+                        "targeted_failure",session))
+                    scope=(approval.approval(OWNER).binding(),"targeted_failure",SITE_AP)
+                    self.assertFalse(runtime.still_allowed(worker,scope))
+                    self.assertIsNone(runtime.idle_turn(worker))
+                    worker.session.run_response.assert_not_called()
+                    self.assertTrue(approval.target_permits(worker,"incident-"+other,other,"targeted_failure",session))
+                    # The unrelated AP remains queued, and only its exact command is sent.
+                    data=table(row["title"],list(row["columns"].values()),[],row["footer_label"]+"0")
+                    worker.session.run_response.return_value=CliReply(data,ReceiveEvidence(BASE,source="ssh",
+                       sequence=1,prompt_status="matched",no_paging_status="completed_no_error",received_bytes=len(data),elapsed_ms=4))
+                    result=runtime.idle_turn(worker)
+                    self.assertIsNotNone(result)
+                    worker.session.run_response.assert_called_once()
+                    self.assertEqual(command(BASE,worker.session.run_response.call_args.kwargs["target"]),BASE+" ap-name AP2")
+
+    def test_version_two_invalid_scope_is_rejected_without_disclosing_list(self):
+        with TemporaryDirectory() as folder:
+            root=Path(folder); (root/"config").mkdir()
+            now=int(time.time())
+            for bad in ([],[SITE_AP,SITE_AP],["lab:02:00:00:00:00:GG"],["lab:01:00:00:00:00:10"],["lab:*"]):
+                row=profile(now);row["approved_target_aps"]=bad
+                (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[row]}))
+                with self.assertRaisesRegex(ValueError,"HANG_SITE_TARGET_SCOPE_INVALID"):
+                    node_setting(root,OWNER)
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[profile(now)]}))
+            state=node_setting(root,OWNER)
+            self.assertTrue(state["targeted_supported"])
+            self.assertNotIn(SITE_AP,json.dumps(state))

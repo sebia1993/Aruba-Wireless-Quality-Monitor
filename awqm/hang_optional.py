@@ -69,6 +69,7 @@ class Approval:
     mac_syntax: bool = False
     quoted_names: bool = False
     opt_epoch: str = ""
+    approved_target_aps: tuple[str, ...] = ()
 
     def binding(self):
         return sha256(repr(self).encode()).hexdigest()
@@ -229,6 +230,7 @@ class FailureEvidence:
         group_clients = {}
         ap_clients = {}
         quantities = {}
+        local_reasons = {}
         for row, quantity in events:
             if row.reason in COMMON:
                 group = row.ssid,row.reason
@@ -238,13 +240,19 @@ class FailureEvidence:
                 scope = attachment(row)
                 ap_clients.setdefault(scope,set()).add(row.client_token)
                 quantities.setdefault(scope,[]).append(quantity)
+                local_reasons.setdefault(scope[:2],set()).add(row.reason)
         grouped = set()
+        local_groups = {}
+        for scope in ap_clients:
+            local_groups.setdefault(scope[:2], []).append(scope)
+        local_emitted = set()
         result = []
         for row, _ in events:
             group = (row.ssid, row.reason)
             ap, radio = row.ap, row.radio
             measurements = {}
-            if row.reason in COMMON:
+            reason = row.reason
+            if reason in COMMON:
                 if len(affected[group]) < 2 or group in grouped:
                     continue
                 grouped.add(group)
@@ -252,25 +260,45 @@ class FailureEvidence:
                 # result ordering, the participating APs and the per-session client salt.
                 ap = "service-group:"+sha256(repr((table.owner,*group)).encode()).hexdigest()
                 radio = ""
-                clients = group_clients[group]
+                measurements["distinct_clients"] = len(group_clients[group])
             else:
-                scope = attachment(row)
-                clients = ap_clients[scope]
-                observations = quantities[scope]
-                if all(q is not None for q in observations):
-                    modes = {q[0] for q in observations}
-                    if modes == {"event"} or (modes == {"delta"} and len(observations) == len(clients)):
-                        count = sum(q[1] for q in observations)
-                        if count < 2**64:
-                            measurements["failed_attempts"] = count
+                key = (ap, radio)
+                if key in local_emitted:
+                    continue
+                local_emitted.add(key)
+                # One durable event per AP/radio/run. Counts remain separate for
+                # each BSSID; the anonymous order applies to this run ONLY.
+                # Never persist raw BSSID, client tokens or event identifiers.
+                scopes=sorted(local_groups[key])
+                measurements["observed_bssid_count"]=len(scopes)
+                measurements["distinct_clients"]=len(set().union(*(ap_clients[scope] for scope in scopes)))
+                reasons=local_reasons[key]
+                reason=next(r for r in ("AP_TIMEOUT","RESOURCE","UNKNOWN_REJECTION") if r in reasons)
+                if len(scopes)<=64:
+                    counts=[]
+                    for scope in scopes:
+                        clients=ap_clients[scope]
+                        observations=quantities[scope]
+                        counts_row={"distinct_clients":len(clients)}
+                        if all(q is not None for q in observations):
+                            modes={q[0] for q in observations}
+                            if modes=={"event"} or (modes=={"delta"} and len(observations)==len(clients)):
+                                count=sum(q[1] for q in observations)
+                                if len(clients)<=count<2**64:
+                                    counts_row["failed_attempts"]=count
+                        counts.append(counts_row)
+                    measurements["attachment_counts"]=counts
+                    if len(counts)==1:
+                        measurements.update(counts[0])
             result.append(dict(ap_key=ap, radio_id=radio, owner_wlc_ip=table.owner,
                                session_gen=table.session, run_id=table.run, observed_utc=table.utc,
                                source_cmd="targeted-association-failure" if targeted else "bulk-association-failure",
                                observation_quality="OBSERVED", stage="WATCH", entry_reason="WLC_ASSOC_FAILURE",
-                               diag_class="COMMON_SERVICE" if row.reason in COMMON else "UNKNOWN",
-                               evidence={"reason": row.reason, "distinct_clients": len(clients),
-                                         "affected_count": len(affected.get(group, ())) or 1,
-                                         "detection_path": PATH_B if targeted else PATH_A,
+                               event_type="WLC_ASSOC_FAILURE",
+                               diag_class="COMMON_SERVICE" if reason in COMMON else "UNKNOWN",
+                               evidence={"reason":reason,
+                                         "affected_count":len(affected.get(group, ())) or 1,
+                                         "detection_path":PATH_B if targeted else PATH_A,
                                          **measurements}))
         return result
 
@@ -594,7 +622,9 @@ class OptionalRuntime:
                 policy, approval = self.policy(), self.adapter.approval(owner)
                 if (frame.session != session or frame.mono-attempts[-1][1] > 300 or not policy.enabled
                         or not policy.allow_targeted_detail or not approval or not approval.target_opt_in
-                        or approval.binding() != binding or ap not in self.adapter.open_targets(owner)):
+                        or approval.binding() != binding or ap not in self.adapter.open_targets(owner)
+                        or callable(getattr(type(self.adapter),"target_frame_permits",None))
+                        and not self.adapter.target_frame_permits(frame,ap)):
                     del self.timeouts[key]
                     continue
                 target = frame.aps.get(ap)
@@ -633,7 +663,9 @@ class OptionalRuntime:
         if step == "bulk_failure":
             return mode == PATH_A and self.adapter.bulk_scope_ready(worker)
         return (mode != PATH_C and policy.allow_targeted_detail and approval.target_opt_in
-                and target in self.adapter.open_targets(proof[0]))
+                and target in self.adapter.open_targets(proof[0])
+                and (not callable(getattr(type(self.adapter),"target_result_permits",None))
+                     or self.adapter.target_result_permits(worker,target)))
 
     def wait_reasons(self, worker, proof):
         owner = proof[0]
@@ -724,6 +756,9 @@ class OptionalRuntime:
                         return None
                     wire = verified_failure_request(approval.targeted_syntax,ap_name=name,
                                                     quoted_names=approval.quoted_names)
+            if (target is not None and callable(getattr(type(self.adapter),"target_result_permits",None))
+                    and not self.adapter.target_result_permits(worker,target)):
+                raise EligibilityLost("HANG_SITE_TARGET_SCOPE_INVALID")
             table = self.adapter.read_verified(worker, step, target, timeout, wire_command=wire)
         except EligibilityLost:
             self.slots.stop_read(owner, "INVESTIGATION_SCOPE_CHANGED", now)

@@ -134,12 +134,14 @@ class HangWebTests(unittest.TestCase):
                        run_id="synthetic-failure", observed_utc=now,
                        source_cmd="targeted-association-failure", observation_quality="OBSERVED",
                        entry_reason="WLC_ASSOC_FAILURE", stage="WATCH",
-                       evidence={"reason":"AP_TIMEOUT","distinct_clients":2,"affected_count":1})
+                       evidence={"reason":"AP_TIMEOUT","distinct_clients":2,"affected_count":1,
+                                 "attachment_counts":[{"distinct_clients":2,"failed_attempts":3}]} )
         incident = ledger.record_observation(payload)
         with patch("awqm.hang_web.time.time", return_value=now):
             detail = self.get("detail?id=" + incident)[1]
         self.assertEqual("OBSERVED", detail["new_join_quality"])
         self.assertEqual("AP_TIMEOUT", detail["new_join_reason"])
+        self.assertEqual(detail["events"][0]["evidence"]["attachment_counts"],[{"distinct_clients":2,"failed_attempts":3}])
         self.assertEqual("UNKNOWN", detail["packet_stall_quality"])
 
     def test_unqualified_optional_path_cannot_be_enabled_or_mask_role_reason(self):
