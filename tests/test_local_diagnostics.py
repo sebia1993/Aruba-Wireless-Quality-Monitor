@@ -142,14 +142,49 @@ class LocalDiagnosticsTests(unittest.TestCase):
                     db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
                 lock = sqlite3.connect(store.root / "core.db", check_same_thread=False)
                 lock.execute("BEGIN IMMEDIATE")
-                timer = threading.Timer(0.10, lock.rollback)
+                stages=[]
+                origin=time.monotonic()
+                def stage(name):
+                    stages.append((name,round(time.monotonic()-origin,6)))
+                def release_lock():
+                    stage("fixture_release_enter")
+                    lock.rollback()
+                    stage("fixture_release_exit")
+                timer = threading.Timer(0.10, release_lock)
+                recover, pending, database = store.recover, store.pending_count, store._db
+                def trace_recover(*args,**kwargs):
+                    stage("recover_enter")
+                    try:return recover(*args,**kwargs)
+                    finally:stage("recover_exit")
+                def trace_pending(*args,**kwargs):
+                    stage("pending_enter")
+                    try:return pending(*args,**kwargs)
+                    finally:stage("pending_exit")
+                from contextlib import contextmanager
+                @contextmanager
+                def trace_db(path,**kwargs):
+                    final=kwargs.get("full_sync") is True and kwargs.get("deadline") is not None
+                    if final:stage("final_checkpoint_open")
+                    try:
+                        with database(path,**kwargs) as connection:
+                            if final:stage("final_checkpoint_enter")
+                            yield connection
+                    finally:
+                        if final:stage("final_checkpoint_exit")
                 if release_during_close:
                     timer.start()
                 try:
                     start = time.monotonic()
-                    with patch("awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5):
+                    with patch("awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5), \
+                         patch.object(store,"recover",side_effect=trace_recover), \
+                         patch.object(store,"pending_count",side_effect=trace_pending), \
+                         patch.object(store,"_db",side_effect=trace_db):
                         if release_during_close:
-                            self.diag.close_writer()
+                            try:self.diag.close_writer()
+                            except (sqlite3.Error,TimeoutError):
+                                print("Shutdown fixture stage timing:",{"elapsed":time.monotonic()-start,
+                                    "stages":stages[:64]},flush=True)
+                                raise
                         else:
                             with self.assertRaises((sqlite3.OperationalError, TimeoutError)):
                                 self.diag.close_writer()

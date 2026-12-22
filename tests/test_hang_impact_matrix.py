@@ -314,8 +314,8 @@ class ImpactMatrixTest(unittest.TestCase):
 
 
 class DurablePacketInvestigationTest(unittest.TestCase):
-    def test_one_durable_incident_job_can_admit_five_continuous_cohorts(self):
-        """Five receipts are needed: baseline, movement, then three flat intervals."""
+    def test_durable_packet_stall_recovery_and_new_incident(self):
+        """Each bounded job uses real incident IDs; recovery requires a later eligible job."""
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock, patch
         from awqm.storage import Store
@@ -346,6 +346,7 @@ class DurablePacketInvestigationTest(unittest.TestCase):
                 def open_targets(self,selected):
                     return {r["ap_key"] for r in store.hang.open_states() if r["owner_wlc_ip"]==selected}
                 def supported_steps(self,approval):return {"client_table"}
+                def has_prior_packet_activity(self,owner,ap,session):return True
                 def target_permits(self,worker,incident,target,step,s):
                     return store.hang.packet_incident_transition(owner,target,s,None,incident)
                 def packet_incident_transition(self,*args,**kw):
@@ -359,7 +360,7 @@ class DurablePacketInvestigationTest(unittest.TestCase):
                     i=len(reads); reads.append(now[0])
                     rows=[]
                     for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
-                        total=100+10*(min(i,1) if ssid=="Office" else i)
+                        total=100+10*(min(i,1) if ssid=="Office" and i<5 else i)
                         rows.append(PacketSample(owner,session,ap,radio,bss,"epoch",f"run-{i}",
                             now[0],now[0],{(f"opaque-{j}-{k}","association"):(total,total)
                             for k in range(4)},True,True))
@@ -371,8 +372,7 @@ class DurablePacketInvestigationTest(unittest.TestCase):
                 observation_quality="OBSERVED",entry_reason="H03_CLIENT_ANOMALY",stage="WATCH",evidence={})
             incident=store.hang.record_observation(seed)
             with patch("awqm.hang_roles.confirmed_md_strict",return_value=(owner,"key")):
-                self.assertTrue(runtime.slots.enqueue(incident,owner,ap,session,grant.binding(),now[0],
-                    "DATA",recent_activity=True,supported={"client_table"}))
+                self.assertTrue(runtime.observe_candidate(seed,incident,now[0],worker=worker,proof=(owner,"key")))
                 for i in range(5):
                     worker.schedule.protection.cpu(10,now[0])
                     reading=runtime.idle_turn(worker)
@@ -400,3 +400,49 @@ class DurablePacketInvestigationTest(unittest.TestCase):
                 now[0]+=61;worker.schedule.protection.cpu(10,now[0])
                 self.assertIsNone(runtime.idle_turn(worker))
                 self.assertEqual(len(reads),5)
+
+                # A reported fresh candidate is eligible at the ordinary
+                # cooldown boundary, not before. No time is spent sleeping.
+                now[0]=reads[-1]+599
+                runtime.observe_candidate(seed,incident,now[0],worker=worker,proof=(owner,"key"))
+                worker.schedule.protection.cpu(10,now[0])
+                self.assertIsNone(runtime.idle_turn(worker))
+                self.assertEqual(len(reads),5)
+                now[0]+=1
+                self.assertTrue(runtime.observe_candidate(seed,incident,now[0],worker=worker,proof=(owner,"key")))
+                first_bilateral=None
+                for i in range(5):
+                    worker.schedule.protection.cpu(10,now[0])
+                    reading=runtime.idle_turn(worker)
+                    self.assertIsNotNone(reading,f"missing recovery receipt {i+1}")
+                    if i==1:first_bilateral=now[0]
+                    if reading.data:
+                        self.assertTrue(all(x==incident for x in store.hang.record_observations(reading.data)))
+                    if i<4:
+                        self.assertIsNone(store.hang.detail(incident)["closed_utc"])
+                        now[0]+=61
+                self.assertEqual(len(reads),10)
+                self.assertEqual(now[0]-first_bilateral,183)
+                recovered=store.hang.detail(incident)
+                self.assertEqual(recovered["close_reason"],"RECOVERED_OBSERVED")
+                self.assertEqual(recovered["recovered_utc"],now[0])
+                self.assertFalse(runtime.packets.open)
+                self.assertIsNone(store.hang.ap_summary(ap)["active_incident_id"])
+
+                now[0]+=61
+                next_candidate={**seed,"run_id":"next-watch","observed_utc":now[0]}
+                next_incident=store.hang.record_observation(next_candidate)
+                self.assertNotEqual(next_incident,incident)
+                self.assertTrue(runtime.observe_candidate(next_candidate,next_incident,now[0],
+                    worker=worker,proof=(owner,"key")))
+                worker.schedule.protection.cpu(10,now[0])
+                fresh=runtime.idle_turn(worker)
+                self.assertIsNotNone(fresh)
+                self.assertEqual(fresh.data,[])
+                self.assertEqual(runtime.packet_incidents[owner,ap],next_incident)
+                self.assertEqual(store.hang.ap_summary(ap)["active_incident_id"],next_incident)
+                self.assertTrue(all(not qualified for _,_,qualified in runtime.packets.samples.values()))
+                projection=runtime.current_packet_impact(worker,ap)
+                self.assertEqual(projection["impact"],dict(pattern="insufficient",affected_clients=None,
+                    suspected_cells=0,normal_cells=0,unknown_cells=4))
+                self.assertTrue(all(cell["state"]=="unmeasured" for cell in projection["cells"]))
