@@ -25,6 +25,18 @@ def digest(path):
 def write_json(path,value):
     atomic_write_text(path,json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False))
 
+def _measure_volume(usage, target):
+    """Read capacity only; keep missing/malformed volumes distinct from full."""
+    try:
+        space = usage(target)
+        total, free = space.total, space.free
+    except (OSError, AttributeError, ValueError):
+        return None, None, "unknown"
+    if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**53 or total == 0:
+        return None, None, "unknown"
+    return total, free, disk_level(free, total)
+
+
 def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None):
     dst=Path(destination).resolve()
     if dst.exists() or dst==store.root.resolve() or store.root.resolve() in dst.parents:
@@ -393,6 +405,8 @@ class BackgroundMaintenance:
             "disk_level": level("disk_level"), "backup_disk_level": level("backup_disk_level"),
             "database_bytes": byte_count("database_bytes"), "data_free_bytes": byte_count("data_free_bytes"),
             "backup_free_bytes": byte_count("backup_free_bytes"),
+            "data_total_bytes": byte_count("data_total_bytes"),
+            "backup_total_bytes": byte_count("backup_total_bytes"),
             "core_backup_interval_days": None,
             "aggregate_backup_interval_days": None,
             "core_only": core_only,
@@ -551,19 +565,18 @@ class Maintenance:
         self.state.update(last_attempt=now,error=None)
         persist = not self.hold_reason
         try:
-            data_usage=self.usage(self.store.root)
-            level=disk_level(data_usage.free,data_usage.total)
+            data_total,data_free,level = _measure_volume(self.usage,self.store.root)
+            backup_total,backup_free,backup_level = _measure_volume(self.usage,self.backup_root)
+            self.state.update(disk_level=level,backup_disk_level=backup_level,
+                              data_free_bytes=data_free,backup_free_bytes=backup_free,
+                              data_total_bytes=data_total,backup_total_bytes=backup_total,
+                              database_bytes=None)
             if self.hold_reason:
-                # SQLite auto-checkpoints are disabled. Keep the WAL reusable
-                # even while retention and backup decisions are on hold.
-                if level != "critical" and not self.stop_requested.is_set():
+                # Keep WAL reusable only when the actual data volume is measured.
+                if level not in ("critical","unknown") and not self.stop_requested.is_set():
                     self.state["wal_checkpoint"] = self.store.checkpoint_wal(allow_truncate=False)
                 return dict(self.state)
-            backup_usage=self.usage(self.backup_root)
-            backup_level=disk_level(backup_usage.free,backup_usage.total)
-            self.state.update(disk_level=level,backup_disk_level=backup_level)
-            self.state.update(data_free_bytes=data_usage.free,backup_free_bytes=backup_usage.free,database_bytes=None)
-            if level == "critical":
+            if level in ("critical","unknown"):
                 # Report in memory; even a passive checkpoint and replacing
                 # maintenance.json can consume space at the wrong time.
                 persist = False

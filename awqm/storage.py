@@ -19,6 +19,7 @@ from weakref import WeakValueDictionary
 import re
 from .internal_diagnostics import record_suppressed_exception
 from .model import Radio
+from .storage_capacity import stop_floor_bytes
 from .previous_rf_reference import MAX_BASELINE_ROWS
 from .analysis import State
 from .service_config import safe_path
@@ -60,10 +61,11 @@ def day_start(day):
 
 def disk_level(free,total):
     """Both absolute and relative thresholds; no silent retention reduction."""
-    if total<=0:return "critical"
-    if free<=5*10**9 or free/total<=.05:return "critical"
-    if free<=10*10**9 or free/total<=.10:return "limited"
-    if free<=20*10**9 or free/total<=.20:return "warning"
+    if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**63 or total == 0:
+        return "critical"
+    if free<=stop_floor_bytes(total):return "critical"
+    if free<=10*10**9 or free*100<=total*10:return "limited"
+    if free<=20*10**9 or free*100<=total*20:return "warning"
     return "normal"
 
 def disk_level_with_recovery(previous, free, total):
