@@ -486,6 +486,48 @@ def _hold_reset_file_slot(directory, leaf, *, volume, owner_sid=None):
             yield _read_reset_content_receipt(obj,volume=volume)
 
 
+def inspect_locked_windows_reset_file(root, intent_id, relative, index, *,
+                                      original, replacement, volume, owner_sid):
+    """Read the exact three slots while the caller holds their parent directories.
+
+    Caller owns quiescence, verified directory/ancestor handles, proof and
+    companion-file checks. This observation does not authorize a move or
+    change the journal/startup fence.
+    """
+    from .data_reset import _MIXED_DATABASES
+    from .data_reset_journal import classify_mixed_transfer
+
+    if (type(intent_id) is not str or not re.fullmatch(r"[0-9a-f]{32}",intent_id)
+            or type(relative) is not str or relative not in _MIXED_DATABASES
+            or type(index) is not int or not 1 <= index <= len(_MIXED_DATABASES)
+            or type(volume) is not int or not 0 <= volume < 2**32
+            or type(owner_sid) is not str or not owner_sid):
+        raise ValueError("unverified Windows reset slots")
+    identities = []
+    for receipt in (original,replacement):
+        if (type(receipt) is not tuple or len(receipt) != 4
+                or type(receipt[0]) is not tuple or len(receipt[0]) != 2
+                or type(receipt[0][0]) is not int or receipt[0][0] != volume
+                or type(receipt[0][1]) is not int or not 0 < receipt[0][1] < 2**64
+                or type(receipt[1]) is not int or not 0 <= receipt[1] < 2**63
+                or type(receipt[3]) is not str or not re.fullmatch(r"[0-9a-f]{64}",receipt[3])):
+            raise ValueError("unverified Windows reset receipt")
+        identities.append(receipt[0])
+    if identities[0] == identities[1]:
+        raise ValueError("Windows reset receipts alias the same file")
+
+    live = root / relative
+    holding = root / (".awqm-reset-originals-" + intent_id)
+    stage = root / (".awqm-reset-stage-" + intent_id)
+    with ExitStack() as stack:
+        observed = (
+            stack.enter_context(_hold_reset_file_slot(live.parent,live.name,volume=volume)),
+            stack.enter_context(_hold_reset_file_slot(holding,f"{index:04d}.original",volume=volume,owner_sid=owner_sid)),
+            stack.enter_context(_hold_reset_file_slot(stage,f"{index:04d}.sqlite",volume=volume,owner_sid=owner_sid)),
+        )
+        return classify_mixed_transfer(original,replacement,observed)
+
+
 @contextmanager
 def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
     """Read only the numbered, expected bytes from held private NTFS files.

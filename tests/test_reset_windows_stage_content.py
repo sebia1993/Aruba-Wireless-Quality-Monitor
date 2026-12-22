@@ -114,6 +114,48 @@ class WindowsStageContent(unittest.TestCase):
                 with self.assertRaises(WinError), win._hold_reset_file_slot(self.root,"devices.sqlite3",volume=7):
                     self.fail("access denial mistaken for empty slot")
 
+    def test_three_slot_receipts_are_held_and_must_match(self):
+        from awqm.data_reset_fence import RecoveryRequired
+
+        iid = "a"*32
+        original = ((7,8),20,90,"a"*64)
+        replacement = ((7,9),21,91,"b"*64)
+        expected = [(self.root/"data","core.db",None),
+                    (self.root/(".awqm-reset-originals-"+iid),"0001.original",self.owner),
+                    (self.root/(".awqm-reset-stage-"+iid),"0001.sqlite",self.owner)]
+        active = []
+        def inspect(*,rel="data/core.db",idx=1,old=original,new=replacement):
+            return win.inspect_locked_windows_reset_file(self.root,iid,rel,idx,
+                original=old,replacement=new,volume=7,owner_sid=self.owner)
+        for observed,phase in (((original,None,replacement),"untouched"),
+                               ((None,original,replacement),"original_held"),
+                               ((replacement,original,None),"replacement_present"),
+                               ((replacement,original,replacement),None)):
+            @contextmanager
+            def slot(directory, leaf, *, volume, owner_sid=None):
+                i=len(active)
+                self.assertEqual((directory,leaf,owner_sid),expected[i])
+                self.assertEqual(volume,7)
+                active.append(i)
+                try:
+                    yield observed[i]
+                finally:
+                    self.assertEqual(active.pop(),i)
+            with self.subTest(phase=phase),patch.object(win,"_hold_reset_file_slot",side_effect=slot) as opening:
+                if phase is None:
+                    with self.assertRaises(RecoveryRequired):
+                        inspect()
+                else:
+                    self.assertEqual(inspect(),phase)
+                self.assertEqual(opening.call_count,3)
+                self.assertFalse(active)
+                opening.reset_mock()
+                for kwargs in ({"idx":0},{"idx":5},{"rel":"../devices.sqlite3"},
+                               {"new":((7,8),21,91,"b"*64)},{"new":((6,9),21,91,"b"*64)}):
+                    with self.assertRaises(ValueError):
+                        inspect(**kwargs)
+                opening.assert_not_called()
+
     def test_large_files_are_streamed_in_bounded_chunks(self):
         first = b"a" * (1024 * 1024)
         second = b"last"
