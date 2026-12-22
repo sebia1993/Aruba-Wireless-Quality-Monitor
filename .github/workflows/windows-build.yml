@@ -555,6 +555,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.offline_create_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify registration response loss does not repeat a committed append
+        run: python -m tools.settings_append_lost_reply_browser
       - name: Verify ten-device registration and actual collector handoff with synthetic shells
         run: python -m tools.settings_ten_device_adoption_browser
       - name: Actual synthetic diagnostic browser validation

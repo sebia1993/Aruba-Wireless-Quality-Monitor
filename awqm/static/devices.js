@@ -172,9 +172,16 @@ async function api(data, client=false) {
     body = [JSON.stringify(header), ...hosts.map(host => JSON.stringify(host))].join("\n");
   }
   const send=async signal=>{
-    const response=await fetch(client?"/api/desktop/clients":"/api/desktop/devices",{method:"POST",cache:"no-store",signal,
-      headers:{"Content-Type":type,"X-AWQM-Settings":token},body}).then(window.AwqmUnified.inspectDesktopResponse);
-    const value=await response.json();
+    let response, value;
+    try {
+      response=await fetch(client?"/api/desktop/clients":"/api/desktop/devices",{method:"POST",cache:"no-store",signal,
+        headers:{"Content-Type":type,"X-AWQM-Settings":token},body}).then(window.AwqmUnified.inspectDesktopResponse);
+      value=await response.json();
+    }catch(error){
+      if(data.action==="commit_device_registration"&&!error.desktopShutdown&&!error.sessionClosed)
+        throw Error("저장 확정 여부를 확인할 수 없습니다. 다시 저장하기 전에 최신 장비 목록을 확인하세요.");
+      throw error;
+    }
     const starting = !client && collectionStarts.has(data.action);
     if(!response.ok) {
       const sessionClosed = response.status === 401 || response.status === 403 || value.reason === "session_closed";
@@ -2074,7 +2081,7 @@ $("wizard-start").addEventListener("click", () => {
     act(async()=>{
       try{
         const result=await api(payload);
-        if(result.registered!==count)throw Error("등록 결과를 확인할 수 없습니다. 장비 목록을 다시 확인하세요.");
+        if(result.registered!==count)throw Error("저장 확정 여부를 확인할 수 없습니다. 다시 저장하기 전에 최신 장비 목록을 확인하세요.");
         stage=registrationStartResult(result,startCount);
         firstSetup=wizardProbed=edited=false;
         displayedConfig="";
@@ -2143,7 +2150,7 @@ $("append-confirm-review").addEventListener("click",()=>{
     const output=$("append-device-result");
     try{
       const saved=await api(payload);
-      if(saved.registered!==count)throw Error("등록 결과를 확인할 수 없습니다. 장비 목록을 다시 확인하세요.");
+      if(saved.registered!==count)throw Error("저장 확정 여부를 확인할 수 없습니다. 다시 저장하기 전에 최신 장비 목록을 확인하세요.");
       $("append-device-hosts").value="";
       batchAddressPreview=null;
       output.textContent=count+"대 등록 · 기존 장비와 계정 유지 · "+registrationStartResult(saved,startCount);
