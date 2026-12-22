@@ -597,9 +597,19 @@ class OptionalRuntime:
                         or approval.binding() != binding or ap not in self.adapter.open_targets(owner)):
                     del self.timeouts[key]
                     continue
-                if not 0 < frame.mono - attempts[-1][1] <= 150 or ap not in frame.aps:
+                target = frame.aps.get(ap)
+                if (frame.source != RADIO or not 0 < frame.mono - attempts[-1][1] <= 150
+                        or not target or not target.up or target.excluded):
                     continue
-                healthy_peer = any(k != ap and v.up and not v.excluded and v.radios for k,v in frame.aps.items())
+                # RADIO frames with a verified, active service row prove that
+                # another AP responded on this owner/session. Inventory slots,
+                # excluded bands and unmeasured entries do not prove a response.
+                healthy_peer = any(
+                    key != ap and peer.up and not peer.excluded and peer.members
+                    and any((slot, "") in peer.members and band not in peer.held_bands
+                            for slot, band, _ in peer.radios)
+                    for key, peer in frame.aps.items()
+                )
                 if target_timeout_evidence(attempts, owner, ap, session, True, True, healthy_peer):
                     results.append(dict(ap_key=ap, owner_wlc_ip=owner, session_gen=session, source_cmd=frame.source,
                                         run_id=frame.run, observed_utc=frame.utc, observation_quality="OBSERVED",

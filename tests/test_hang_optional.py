@@ -232,6 +232,35 @@ class BudgetTests(unittest.TestCase):
         self.assertIsNone(target_timeout_evidence(records, OWNER,AP,"g",True,False,True))
         self.assertEqual(target_timeout_evidence(records, OWNER,AP,"g",True,True,True), "H05_TARGET_TIMEOUT")
 
+    def test_h05_does_not_treat_inventory_or_unmeasured_radio_as_peer_response(self):
+        from awqm.hang_observations import ACTIVE, RADIO, AP as APReading, Frame
+
+        adapter = Mock()
+        adapter.approval.return_value = GREEN
+        adapter.open_targets.return_value = {AP}
+        runtime = OptionalRuntime(adapter, lambda: POLICY)
+        key = OWNER, AP, "g", GREEN.binding()
+        runtime.timeouts[key] = [
+            (run, t, OWNER, AP, "g", "TARGET_TIMEOUT") for run,t in (("one",10),("two",80))
+        ]
+        roster = APReading((("0","5GHz",40),))
+        peer = replace(roster, members=frozenset({("0","")}))
+        for source, observed, complete in (
+                (ACTIVE,roster,True), (RADIO,roster,True),
+                (RADIO,replace(peer,members=frozenset()),True),
+                (RADIO,replace(peer,excluded=True),True),
+                (RADIO,replace(peer,up=False),True),
+                (RADIO,replace(peer,held_bands=frozenset({"5GHz"})),True),
+                (RADIO,peer,False)):
+            frame = Frame(OWNER,"g",source,"fixture-run",1000,100,60,{AP:roster,OTHER:observed},complete)
+            with self.subTest(source=source, observed=observed, complete=complete):
+                self.assertEqual(runtime.confirm_timeouts(frame), [])
+                self.assertIn(key, runtime.timeouts)
+        frame = Frame(OWNER,"g",RADIO,"next-run",1005,105,60,{AP:roster,OTHER:peer},True)
+        self.assertEqual([r["entry_reason"] for r in runtime.confirm_timeouts(frame)], ["H05_TARGET_TIMEOUT"])
+        self.assertEqual(runtime.confirm_timeouts(frame), [])
+        adapter.execute.assert_not_called()
+
     def test_verified_adapter_runs_only_in_idle_worker_and_commits_normalized_evidence(self):
         adapter = Mock()
         adapter.approval.return_value = GREEN
