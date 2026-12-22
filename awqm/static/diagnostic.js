@@ -8307,9 +8307,21 @@ function incidentIndex(section,openPanel){
     const retry=button("사건 다시 조회",()=>load());
     if(action.hasChildNodes()||results.querySelector("details[open]"))action.replaceChildren();
     status.textContent="사건 기록을 확인하는 중입니다.";
+    // An async index response can insert rows above the already visible
+    // investigation disclosure. Anchor only the visible control at commit
+    // time, never the pre-request scroll position or a different view.
+    const captureToolAnchor=()=>{
+      const node=box.parentElement?.querySelector("#incident-investigation-tools > summary");
+      if(!active()||!node?.isConnected||window.scrollY<=0)return null;
+      const rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.top>=0&&rect.bottom<=innerHeight
+        ? {node,top:rect.top}:null;
+    };
+    let toolAnchor=null;
     try{
       const data=await request("/api/incidents/cases?"+p);
       if(!active())return;
+      toolAnchor=captureToolAnchor();
       if(data.observation_scope?.problem||history&&data.observation_scope?.history_basis==="membership_unconfirmed"){
         results.replaceChildren();status.replaceChildren(el("span","선택 범위의 당시 소속 근거 부족 · 총계 미확인"),retry);return;
       }
@@ -8367,7 +8379,15 @@ function incidentIndex(section,openPanel){
       if(data.page>1||data.total>data.size)nodes.push(renderObsPager(data.total,data.page,data.size,n=>{state.page=n;load();}));
       results.replaceChildren(...nodes);
     }catch{
-      if(active())status.replaceChildren(el("span","사건 집계 조회 불가 · 전체 건수 미확인"),retry);
+      if(active()){
+        toolAnchor??=captureToolAnchor();
+        status.replaceChildren(el("span","사건 집계 조회 불가 · 전체 건수 미확인"),retry);
+      }
+    }finally{
+      if(toolAnchor&&active()&&toolAnchor.node.isConnected){
+        const delta=toolAnchor.node.getBoundingClientRect().top-toolAnchor.top;
+        if(Math.abs(delta)>1)window.scrollBy({left:0,top:delta,behavior:"instant"});
+      }
     }
   }
   box.append(form,status,results,action);
