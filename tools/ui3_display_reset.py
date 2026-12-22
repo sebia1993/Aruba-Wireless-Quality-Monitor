@@ -1,5 +1,6 @@
 """Read-only synthetic evidence that a confirmed display reset preserves operator data."""
 import os
+import json
 from tools.ui3_routes import open_ap_mode, open_display_options
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,6 +50,24 @@ def exercise(page):
     off=keys.locator('[data-setting-value="false"]')
     on=keys.locator('[data-setting-value="true"]')
     help_dialog=page.get_by_role("dialog",name="키보드 단축키")
+    # Record only public control identifiers, never operator values or tokens.
+    # A hosted Service run lost focus immediately after the shortcut modal.
+    page.evaluate("""() => {
+      const describe = n => n ? {tag:n.tagName,id:n.id || '',
+        scale:n.getAttribute('data-scale') || '',
+        setting:n.getAttribute('data-setting-value') || ''} : null;
+      const trace = [];
+      for (const event of ['focusin','focusout','keydown','keyup','close','cancel']) {
+        document.addEventListener(event, e => {
+          trace.push({event,at:performance.now(),target:describe(e.target),
+            active:describe(document.activeElement),related:describe(e.relatedTarget),
+            dialog:!!document.querySelector('dialog[open]')});
+          if(trace.length>40) trace.shift();
+        },true);
+      }
+      window.__displayResetFocusTrace=()=>({trace,active:describe(document.activeElement),
+        hasFocus:document.hasFocus(),visibility:document.visibilityState});
+    }""")
     off.click()
     page.keyboard.press("?")
     expect(help_dialog).to_have_count(0)
@@ -63,7 +82,12 @@ def exercise(page):
         top.press("Enter")
         expect(root).to_have_attribute("data-font-scale",size)
         expect(top).to_have_attribute("aria-pressed","true")
-        expect(top).to_be_focused()
+        try:
+            expect(top).to_be_focused()
+        except AssertionError:
+            print("Display font focus trace",json.dumps(page.evaluate(
+                "() => window.__displayResetFocusTrace()"),ensure_ascii=True),flush=True)
+            raise
         expect(advanced.locator(f'[data-setting-value="{size}"]')).to_have_attribute("aria-pressed","true")
     advanced.locator('[data-setting-value="sm"]').click()
     expect(font.locator('[data-scale="sm"]')).to_have_attribute("aria-pressed","true")
