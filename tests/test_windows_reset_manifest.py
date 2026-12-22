@@ -1,0 +1,71 @@
+"""Local codec tests; no production profile, file mutation or native APIs."""
+import json
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+import unittest
+
+from awqm.data_reset import Mode, ResetPlan
+from awqm.data_reset_fence import RecoveryRequired
+from awqm.data_reset_journal import PendingReset
+from awqm.windows_reset_manifest import WindowsTransferManifest, decode_windows_transfer
+
+
+class WindowsManifest(unittest.TestCase):
+    def setUp(self):
+        self.owner = "S-1-5-21-10-20-30-1001"
+        self.plan = ResetPlan(Path(r"C:\Fixture\AWQM\desktop"), "desktop", Mode.HISTORY,
+            ("data/hourly-rf-v2.db",), ("devices.sqlite3","data/core.db"), "a"*64,
+            (("devices.sqlite3",(1,41,5,0,0)),("data/core.db",(1,42,5,0,0))),
+            5, True, 0, 0)
+        self.intent = PendingReset("b"*32,"desktop",Mode.HISTORY,(7,10),"a"*64,3,False,True)
+        now = datetime(2026,12,22,1,23,45,123456,tzinfo=timezone.utc)
+        def receipt(index, size=5):
+            return ((7,index),size,now,"c"*64)
+        self.manifest = WindowsTransferManifest(self.intent,self.owner,(7,11),(7,12),
+            (("data/core.db",(7,13),receipt(21),receipt(22,9)),
+             ("devices.sqlite3",(7,10),receipt(23),receipt(24,11))))
+        self.payload = self.manifest.bytes()
+
+    def decode(self, payload=None, **kw):
+        return decode_windows_transfer(self.payload if payload is None else payload,
+            kw.get("plan",self.plan),kw.get("intent",self.intent),kw.get("owner",self.owner))
+
+    def payload_with(self, transform):
+        value = json.loads(self.payload)
+        transform(value)
+        return (json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode("ascii")
+
+    def test_exact_native_plan_round_trips(self):
+        self.assertEqual(self.decode(),self.manifest)
+        self.assertEqual(self.decode().bytes(),self.payload)
+
+    def test_wrong_plan_operation_owner_mode_and_portable_intent_stop(self):
+        for options in ({"plan":replace(self.plan,signature="e"*64)},
+                        {"plan":replace(self.plan,mode=Mode.FULL)},
+                        {"intent":replace(self.intent,id="e"*32)},
+                        {"intent":replace(self.intent,root_identity=(7,50))},
+                        {"intent":replace(self.intent,native=False)},
+                        {"owner":"S-1-5-21-10-20-30-1002"}):
+            with self.subTest(options=options), self.assertRaises(RecoveryRequired):
+                self.decode(**options)
+
+    def test_alias_unknown_order_size_and_noncanonical_receipts_stop(self):
+        for transform in (
+            lambda x:x["records"].reverse(),
+            lambda x:x["records"][0].__setitem__(0,"data/other.db"),
+            lambda x:x["records"][1].__setitem__(1,[7,13]),
+            lambda x:x.__setitem__("stage",[7,10]),
+            lambda x:x["records"][0][2].__setitem__(0,[8,21]),
+            lambda x:x["records"][1][3].__setitem__(0,[7,21]),
+            lambda x:x["records"][1][2].__setitem__(1,True),
+            lambda x:x["records"][1][2].__setitem__(1,6),
+            lambda x:x["records"][1][2].__setitem__(2,"2026-00-00"),
+            lambda x:x["records"][1][2].__setitem__(3,"x"*64),
+        ):
+            with self.assertRaises(RecoveryRequired):
+                self.decode(self.payload_with(transform))
+        for bad in (self.payload[:-1], self.payload+b"\n", b" "*4096, b"",
+                    b'{"format":1,'+self.payload[1:]):
+            with self.assertRaises(RecoveryRequired):
+                self.decode(bad)
