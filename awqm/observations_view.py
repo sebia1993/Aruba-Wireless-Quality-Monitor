@@ -12,6 +12,7 @@ from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
 from .ap_stability import down_identity
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
+from .desktop_client_cohort import INCOMPATIBLE_MEASUREMENT
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
 from .model import number
@@ -649,6 +650,7 @@ def _client_total(ap):
             values = [r["clients"] for r in fresh
                       if r.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
                       and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1]
+            incompatible = proof[0] if proof and proof[3] == at and proof[0] in INCOMPATIBLE_MEASUREMENT else None
             full_proof = (proof and proof[3] == at and expected == len(fresh) == len(rows)
                           and all(r.get("client_count_basis") != "provenance_unavailable"
                                   and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1
@@ -665,8 +667,10 @@ def _client_total(ap):
                     values, state, reason = aligned, "confirmed", "association_cross_check"
                 else:
                     state, reason = "withheld", "association_mismatch"
+            elif not values and incompatible:
+                state, reason = "withheld", incompatible
             elif values and (len(values) != len(rows) or expected is not None and len(values) < expected):
-                state, reason = "partial", "radio_count_unaligned" if unaligned else "radio_count_missing"
+                state, reason = "partial", incompatible or ("radio_count_unaligned" if unaligned else "radio_count_missing")
             elif values:
                 state, reason = "radio_sum", "same_round_observed_radios"
                 if proof and proof[3] == at and proof[1] == len(values):

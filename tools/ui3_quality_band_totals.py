@@ -3,6 +3,11 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
+from awqm.incidents import Incidents
+from awqm.model import Radio
+from awqm.observations_view import summarize_aps
+from tools.ui3_routes import open_secondary
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
@@ -21,6 +26,13 @@ def main():
                 devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
                 from awqm.ap_client_usage import unique_ssid_counts
                 physical=next(iter(view.ap_index.values()))
+                ledger=Incidents(view.store, clock=lambda: 2002)
+                view.incidents=ledger
+                event_radio=Radio(physical+":0",physical,"DEMO-AP","WLC-1","5GHz",44,1999,91,5,-94)
+                with ledger.transaction() as db:
+                    case=ledger.observe(db,event_radio,"fixture",SimpleNamespace(status="DETECTED"),50)
+                [ap]=summarize_aps(view,source="desktop",band="5GHz")["rows"]
+                assert view.incident_detail(case)["comparison_ap"]==ap["id"]
                 wired=":".join(physical.split(":")[-6:])
                 inventory={"name":"DEMO-AP","ip":"192.0.2.20","mac":wired,"roles":"A"}
                 entries=[("Staff","5GHz",44,10),("Staff","2.4GHz",6,3),
@@ -47,6 +59,7 @@ def main():
                     page.locator("#nav [data-view=observations]").click()
                     row=page.locator('table[data-column-schema="obs-ap"] tbody tr')
                     expect(row).to_have_count(1)
+                    expect(row).to_contain_text("DEMO-AP")
                     expect(row).to_contain_text("16대")
                     page.locator("#obs-radio-filter-details > summary").click()
                     page.locator('[data-operator-band="5GHz"]').click()
@@ -71,9 +84,19 @@ def main():
                     staff.click()
                     expect(staff.locator("xpath=..").locator("tbody tr")).to_have_count(2)
                     assert "fixture-client-" not in detail.inner_text()
+                    page.locator("#close").click()
+                    open_secondary(page,"incidents")
+                    page.locator("#incident-investigation-tools > summary").click()
+                    incident=page.locator("#inc-current-formal").get_by_role("button",name="DEMO-AP",exact=True)
+                    incident.click(timeout=8000)
+                    expect(detail.get_by_role("heading",name="DEMO-AP · 현재 AP 요약",exact=True)).to_be_visible()
+                    expect(detail).to_contain_text("장애 발생 시점이 아닌 현재 수집 결과입니다.")
+                    incident_total=detail.get_by_text("AP 연결 단말 수",exact=True).locator("xpath=..")
+                    expect(incident_total.locator(":scope > span")).to_have_text("16대")
+                    assert "fixture-client-" not in detail.inner_text()
                     page.close()
                 assert not devices.monitor.requests
-        print("C01: 16 overall, 5GHz 12, ch44/91%/5%, summary 16, bands 12/4, SSID Staff13/Guest3, expandable BSSID; no extra SSH")
+        print("C01: 16 overall, 5GHz 12, ch44/91%/5%, summary/incident 16, bands 12/4, SSID Staff13/Guest3, expandable BSSID; no extra SSH")
     finally:
         fixture.doCleanups()
 if __name__=="__main__":

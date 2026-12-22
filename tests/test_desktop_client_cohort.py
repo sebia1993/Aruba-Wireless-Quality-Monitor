@@ -133,6 +133,56 @@ class DesktopClientCohortTests(unittest.TestCase):
             self.assertEqual(verify_corroborated_batch(
                 self.scope,inventory,attempts,{self.scope.ap_id:(self.encode(wrong),)},site="fixture",now=703),{})
 
+    def test_positive_incompatible_evidence_reaches_all_current_projections(self):
+        from hashlib import sha256
+        from awqm.desktop_client_cohort import verify_corroborated_batch
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.observations_view import ap_detail, summarize_aps
+
+        active, association, radio = self.attempts
+        current = 13*3600+19*60+58
+        stale = 13*3600+16*60+10
+        active, association, radio = tuple(
+            replace(a, meta=replace(a.meta,captured_at=current), source=a.source._replace(at=current))
+            for a in self.attempts)
+        inv = Receipt(self.owner,"inventory",self.inventory._replace(at=current-300))
+        missing = dict(radio.source.rows[0],clients=None,clients_reported=False)
+        for attempt, reason in (
+            (replace(association,source=association.source._replace(at=stale)), "association_stale"),
+            (replace(association,scope=replace(self.scope,run_id="d"*32),
+                     meta=replace(association.meta,run_id="d"*32)), "association_different_round"),
+            (replace(association,scope=replace(self.scope,owner=(*self.owner[:3],2))),
+             "association_different_owner"),
+            (replace(association,meta=replace(association.meta,parse_status="unsupported")), None),
+            (replace(association,source=association.source._replace(at=stale,rows=[
+                dict(row,ap_name="OTHER") for row in association.source.rows])), None),
+            (None,None),
+        ):
+            for direct in (False, True):
+                with self.subTest(reason=reason,direct=direct):
+                    r = radio if direct else replace(radio,source=radio.source._replace(rows=[missing]))
+                    attempts = (active,attempt,r) if attempt else (active,r)
+                    stored = replace(self.row, observed_at=current,
+                                     client_count_basis="radio_summary" if direct else "active_fallback")
+                    with TemporaryDirectory() as case_root, Store(Path(case_root),mode="diagnostic") as case_store:
+                        case_store.save(stored)
+                        encoded = case_store._encode(stored)[2]
+                        results = verify_corroborated_batch(self.scope,inv,attempts,
+                            {stored.ap_id:(encoded,)},site="fixture",now=current)
+                        self.assertEqual(results, {stored.ap_id:(reason,None,None,current)} if reason else {})
+                        view = DiagnosticView(case_store, lambda: current)
+                        envelope = {stored.ap_id:(stored.controller,results[stored.ap_id],
+                                    ((stored.radio_id,sha256(encoded.encode()).digest()),))} if results else {}
+                        view.publish({}, [(stored.radio_id,current)], desktop_ap_clients=envelope)
+                        [listing] = summarize_aps(view,source="desktop")["rows"]
+                        for item in (listing, *(ap_detail(view,listing["id"],source="desktop",role="admin",
+                                                          summary_only=summary) for summary in (False,True))):
+                            reading = item["operator_reading"]
+                            self.assertEqual(reading["total_clients"],2 if direct else None)
+                            expected = (reason or "radio_count_unaligned") if not direct else "same_round_observed_radios"
+                            self.assertEqual(reading["client_total"]["reason"],expected)
+                            self.assertNotIn("fixture-current-session",repr(reading))
+
     def test_same_round_duplicate_is_not_a_conflicting_association(self):
         producer = APClientSurgeSourceTests()
         active, association, radio = self.attempts

@@ -466,6 +466,9 @@ window.AwqmDiagnosticDom = (() => {
     else if(meta?.state==="withheld"){
       const labels={
         association_conflict:"단말 소속 충돌",
+        association_stale:"이전 회차 단말 근거",
+        association_different_round:"단말 근거 수집 회차 불일치",
+        association_different_owner:"단말 근거 수집 담당 불일치",
         association_mismatch:"Radio와 단말 목록 수 불일치",
         different_rounds:"수집 시점 불일치",
         unconfirmed_owner:"소속 장비 미확인",

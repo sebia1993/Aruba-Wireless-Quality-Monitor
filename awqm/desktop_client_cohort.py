@@ -23,6 +23,9 @@ INVENTORY = "show ap database long"
 _REQUIRED = frozenset((ACTIVE, ASSOCIATION, RADIO))
 _HEX = re.compile(r"[a-f0-9]{32}")
 _FRESH = 150
+INCOMPATIBLE_MEASUREMENT = frozenset((
+    "association_stale", "association_different_round", "association_different_owner",
+))
 
 
 @dataclass(frozen=True)
@@ -163,7 +166,7 @@ def verify_desktop_cohort(scope, current_scope, inventory, attempts, *, accepted
         return None
     proof = verify_corroborated_batch(scope, inventory, attempts, {scope.ap_id: committed},
                                       site=site, now=now).get(scope.ap_id)
-    if proof is None:
+    if proof is None or proof[0] in INCOMPATIBLE_MEASUREMENT:
         return None
     state, expected, clients, at = proof
     return {"state":state, "expected_radios":expected, "total_clients":clients, "observed_at":at}
@@ -175,25 +178,52 @@ def _measurement_sources(scope, attempts, now):
     sources = {}
     captures = set()
     snapshot_ids = set()
+    reasons = set()
     for attempt in attempts:
-        if not isinstance(attempt, DesktopAttempt) or attempt.scope != scope:
+        if not isinstance(attempt, DesktopAttempt) or not isinstance(attempt.scope, DesktopScope):
             return None
+        binding = attempt.scope
         meta, source = attempt.meta, attempt.source
         if (not isinstance(meta, CaptureMetadata) or not isinstance(meta.command, str)
                 or meta.command not in _REQUIRED or meta.command in sources
-                or meta.run_id != scope.run_id or not _token(meta.snapshot_id) or meta.snapshot_id in snapshot_ids
+                or not _token(meta.run_id) or meta.run_id != binding.run_id
+                or not _token(meta.snapshot_id) or meta.snapshot_id in snapshot_ids
                 or meta.mode != "routine" or meta.availability != "available" or meta.relation != "same_attempt"
                 or meta.transport_status != "complete" or meta.parse_status != "parsed" or meta.truncated is not False
-                or type(meta.captured_at) is not int or not 0 <= now-meta.captured_at <= _FRESH
+                or type(meta.captured_at) is not int or not 0 <= meta.captured_at <= now
                 or not isinstance(source, SurgeSource) or type(source.at) is not int
-                or not 0 <= source.at <= meta.captured_at or not 0 <= now-source.at <= _FRESH):
+                or not 0 <= source.at <= meta.captured_at):
             return None
+        stale = now-source.at > _FRESH or now-meta.captured_at > _FRESH
+        if meta.command == RADIO:
+            if binding != scope or stale:
+                return None
+        else:
+            # A different physical AP or unauthenticated/unidentified target
+            # is not affirmative evidence of a competing measurement.
+            if (binding.ap_id != scope.ap_id or not isinstance(binding.owner, tuple)
+                    or len(binding.owner) != 4 or binding.owner[1] != scope.owner[1]
+                    or any(not isinstance(value,str) or not value for value in binding.owner[:3])
+                    or type(binding.owner[3]) is not int or binding.owner[3] < 0
+                    or type(binding.identity_epoch) is not int or binding.identity_epoch < 0
+                    or not _token(binding.request_token)):
+                return None
+            if binding.owner != scope.owner or binding.identity_epoch != scope.identity_epoch:
+                reasons.add("association_different_owner")
+            elif binding.run_id != scope.run_id or binding.request_token != scope.request_token:
+                reasons.add("association_different_round")
+            elif stale:
+                reasons.add("association_stale")
         sources[meta.command] = source
         captures.add(meta.captured_at)
         snapshot_ids.add(meta.snapshot_id)
-    if len(captures) != 1:
+    if len(captures) != 1 and not reasons:
+        reasons.add("association_different_round")
+    if not _complete_radio(sources[RADIO]):
         return None
-    return sources if _complete_radio(sources[RADIO]) else None
+    return sources, next((reason for reason in (
+        "association_different_owner", "association_different_round", "association_stale",
+    ) if reason in reasons), None)
 
 
 def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, now):
@@ -207,11 +237,16 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
             or inventory.owner != scope.owner or type(now) is not int
             or not isinstance(committed, dict) or not 0 < len(committed) <= 6000):
         return {}
-    sources = _measurement_sources(scope, attempts, now)
-    if sources is None:
+    measurements = _measurement_sources(scope, attempts, now)
+    if measurements is None:
         return {}
+    sources, reason = measurements
     radio, active, association = (sources[c] for c in (RADIO, ACTIVE, ASSOCIATION))
-    if not comparable_count_sources(inventory.source, active, association, scope.owner[1], now):
+    # Recheck only structural eligibility for an already identified timing or
+    # scope discrepancy. Negative evidence is never a comparable count.
+    checked_active, checked_association = ((active._replace(at=now), association._replace(at=now))
+                                            if reason else (active, association))
+    if not comparable_count_sources(inventory.source, checked_active, checked_association, scope.owner[1], now):
         return {}
     scopes = comparable_active_scopes(inventory.source.rows, active.rows, scope.owner[1])
     if not scopes:
@@ -279,7 +314,10 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
             continue
         # Coverage is only a denominator for the verified direct subset.
         # It must never promote a partial sum to an AP-wide total.
-        if partial_roster:
+        if reason:
+            if name in associated or name in conflicted:
+                confirmed[ap_id] = (reason, None, None, radio.at)
+        elif partial_roster:
             confirmed[ap_id] = ("coverage", len(roster), None, radio.at)
         elif name in conflicted:
             confirmed[ap_id] = ("association_conflict", len(roster), None, radio.at)
