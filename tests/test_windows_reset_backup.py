@@ -105,11 +105,39 @@ class ResetBackupPolicy(TestCase):
         (self.root/"config").mkdir()
         destination=sandbox/"private destination"
         win32file.CreateDirectory(str(destination), _private_security(current_sid(), descendants=True))
+        def write_owner_protected(path, contents, *, new_only=True):
+            # A hosted elevated token may default new files to an admin-group
+            # owner, even beneath an owner-protected inheriting directory.
+            # Explicit native source ownership is a real admission requirement.
+            handle=win32file.CreateFile(str(path),win32con.GENERIC_WRITE,0,
+                _private_security(current_sid()),win32con.CREATE_NEW if new_only else win32con.TRUNCATE_EXISTING,
+                win32con.FILE_ATTRIBUTE_NORMAL,None)
+            try:
+                self.assertEqual(win32file.WriteFile(handle,contents),(0,len(contents)))
+                win32file.FlushFileBuffers(handle)
+            finally:
+                handle.Close()
+
         dbfile = self.root / "data/radio_5m_202612.db"
-        with closing(sqlite3.connect(dbfile)) as db:
+        seed=sandbox/"synthetic-source.sqlite"
+        with closing(sqlite3.connect(seed)) as db:
             db.execute(AGG_SCHEMA)
             db.commit()
-        original = dbfile.read_bytes()
+        original=seed.read_bytes()
+        write_owner_protected(dbfile,original)
+
+        @contextmanager
+        def fixture_phase():
+            # The real product must sanitize native failures. On this exact
+            # success-path fixture report stage and native error code only;
+            # never copy path text into CI output.
+            try:
+                yield
+            except Exception as exc:
+                from traceback import extract_tb
+                stages=" / ".join(frame.name for frame in extract_tb(exc.__traceback__)[-6:])
+                self.fail(f"native backup fixture failed: {type(exc).__name__} "
+                          f"code={getattr(exc,'winerror',None)} stage={stages}")
 
         @contextmanager
         def fixture_guard(plan, *, authorized):
@@ -123,7 +151,7 @@ class ResetBackupPolicy(TestCase):
                     policy = CollectionPolicy(business_interval=75)
                     policy_path = self.root / "config/collection-policy.json"
                     policy_raw = json.dumps(policy.to_dict()).encode()
-                    policy_path.write_bytes(policy_raw)
+                    write_owner_protected(policy_path,policy_raw,new_only=not policy_path.exists())
                     plan = preview(self.root, "desktop", mode)
                     with self.assertRaises(RecoveryRequired):
                         backup.review_windows_desktop_reset_backup(plan, self.root,
@@ -131,7 +159,8 @@ class ResetBackupPolicy(TestCase):
                     approved = backup.review_windows_desktop_reset_backup(plan, destination,
                                                                           authorized=lambda: True)
                     self.assertEqual(list(destination.glob(f"*{approved.snapshot_id}")), [])
-                    receipt = backup.create_windows_desktop_reset_backup(plan, approved, authorized=lambda: True)
+                    with patch.object(backup,"_native_errors",fixture_phase):
+                        receipt = backup.create_windows_desktop_reset_backup(plan, approved, authorized=lambda: True)
                     snapshot = destination / f"AWQM-reset-{approved.snapshot_id}"
                     self.assertEqual(dbfile.read_bytes(), original)
                     index = 2 if mode is Mode.FULL else 1
