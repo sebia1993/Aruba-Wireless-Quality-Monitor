@@ -58,6 +58,68 @@ def service_server(root, view, *, service_targets=()):
             thread.join()
 
 
+def open_joined_tray_case(page, devices, base, token, incident):
+    """Production balloon callback and window route, real browser and HTTP app.
+
+    The shell balloon and shell browser spawn are isolated test adapters.
+    The tray entry is intentionally read-only; operator edits subsequently
+    use the authorized Settings session on the very same local incident.
+    """
+    import sys
+    from unittest.mock import Mock, patch
+    from awqm.desktop_app import DesktopWindow
+
+    opened = Event()
+    destinations = []
+
+    def browser_open(url):
+        destinations.append(url)
+        opened.set()
+        return True
+
+    local_url = base + "#settings=" + token
+    window = object.__new__(DesktopWindow)
+    window.dashboard = SimpleNamespace(devices=devices,
+                                       browser_url=lambda url, **_: url)
+    window.browser = SimpleNamespace(open=browser_open, closed=Event())
+    window.url = local_url
+    window.hwnd = 0  # No host window posts.
+    window.live = window._first_controller = False
+    window._browser_pending = window._shutting_down = False
+    window.refresh = Mock()
+    window.tray_icon = Mock(registered=True)
+    window.tray_icon.show_alert.return_value = True
+    now = int(time.time())
+    modules = {} if sys.platform == "win32" else {
+        "pywintypes": SimpleNamespace(error=OSError),
+        "win32gui": SimpleNamespace(IsWindow=lambda hwnd: False),
+    }
+    with patch.dict(sys.modules, modules):
+        window.show_alert(dict(kind="hang_suspect", masked_tray=True, incident_id=incident,
+            observed_at=now, expires_at=now+60, symptom_type="data_stall"))
+        window._open_balloon_deep_link()
+        assert opened.wait(5), "tray route did not reach browser launch adapter"
+    assert destinations == [local_url + "&hang_incident=" + incident], "tray selected wrong case"
+    from urllib.parse import parse_qs, urlsplit
+
+    def case_request(response):
+        if not response.url.endswith("/api/desktop/analysis"):
+            return False
+        try:
+            source = urlsplit(response.request.post_data_json["source"])
+        except (KeyError, TypeError):
+            return False
+        return source.path == "/api/hang/detail" and parse_qs(source.query).get("id")==[incident]
+
+    with page.expect_response(case_request) as pending:
+        page.goto(destinations[0])
+    assert pending.value.ok
+    quick = page.get_by_role("region", name="AP 상태 요약")
+    expect(quick).to_contain_text("서비스 영향 미확인")
+    expect(page.get_by_role("button", name="기록 저장", exact=True)).to_have_count(0)
+    page.goto(local_url)
+
+
 def exercise(page, store):
     open_secondary(page, "incidents")
     page.locator("[data-case-kind=hang]").click()
@@ -287,8 +349,13 @@ def run():
         page = browser.new_page()
         errors = []
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
-        page.goto(base + "#settings=" + token)
+        selected = view.store.hang.list_incidents()[0]["incident_id"]
+        open_joined_tray_case(page, devices, base, token, selected)
         desktop_result = exercise(page, view.store)
+        verified_case = view.store.hang.detail(selected)
+        assert verified_case["service_impact"] == "RECOVERY_CONFIRMED"
+        desktop_result["same_incident_tray_to_retest"] = True
+        desktop_result["native_shell_balloon_and_spawn"] = "test_adapters"
         assert not devices.monitor.requests
         page.close()
         # A new profile opened by the tray sees only the selected incident.
