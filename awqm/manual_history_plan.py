@@ -178,7 +178,7 @@ class ManualHistoryPlanner:
             self._pending=(result,manifest,identity,self._clock()+90)
             return result
 
-    def authorize(self, receipt, days, kinds, *, owner, quiescent, approved):
+    def _consume_for_execution(self, receipt, days, kinds, *, owner, quiescent, approved):
         with self._lock:
             current=self._pending
             if not current or type(receipt) is not str or receipt!=current[0].receipt:
@@ -190,6 +190,9 @@ class ManualHistoryPlanner:
                 raise PlanRejected("history approval or scope changed")
             if self._read(result.days,result.kinds)[1]!=evidence or owner()!=identity or quiescent() is not True:
                 raise PlanRejected("history storage changed")
-            # Existing retirement cannot atomically delete arbitrary selected
-            # dates and preserve shared monthly/manifest/evidence semantics.
-            raise PlanRejected("history execution unavailable")
+            return result, evidence, identity
+
+    def authorize(self, receipt, days, kinds, *, owner, quiescent, approved):
+        self._consume_for_execution(receipt, days, kinds, owner=owner, quiescent=quiescent, approved=approved)
+        # The legacy path stays fail-closed: it has no held owner or path guard.
+        raise PlanRejected("history execution unavailable")
