@@ -113,7 +113,8 @@ def preview_location(kind, collection, backup, target, *, state_root,
            ((data,data_ids),(backups,backup_ids),(dest,dest_ids),(state,state_ids))) or next(dest.iterdir(),None) is not None:
         raise ValueError('storage selection changed during validation')
     source, other = (data, backups) if kind == 'collection' else (backups, data)
-    return LocationPreview(kind,source,other,dest,(data_ids,backup_ids,dest_ids,state_ids),
+    first_ids,second_ids=(data_ids,backup_ids) if kind == 'collection' else (backup_ids,data_ids)
+    return LocationPreview(kind,source,other,dest,(first_ids,second_ids,dest_ids,state_ids),
                            copy_bytes,space.total,space.free,remaining)
 
 
@@ -529,6 +530,250 @@ class LocationSelectionStore:
             atomic_write_bytes(self._path(),updated.encode())
             if self.read()!=updated:raise ValueError("location selection publication not verified")
             return updated
+
+
+    def select_backup(self,expected,stage,*,authorized,quiescent,usage=shutil.disk_usage):
+        """Keep collection selection unchanged and publish only a verified backup child."""
+        from .fs_safe import atomic_write_bytes,publish_new_directory
+        if type(expected) is not LocationSelection or type(stage) is not VerifiedBackupStage:
+            raise ValueError("exact backup location and stage receipts required")
+        loc=stage.manifest.location
+        allowed=_backup_gate(authorized,quiescent)
+        if (loc.kind!="backup" or stage.path.parent!=loc.target
+                or not _backup_stage_name(stage.path.name)):
+            raise ValueError("invalid staged backup path")
+
+        def check(path):
+            if self.read()!=expected or (loc.source,loc.other)!=(expected.backup,expected.collection):
+                raise ValueError("current backup location changed")
+            _check_backup_paths(loc,allowed,state_root=self.root,stage=path,stage_identity=stage.identity)
+            _backup_space(loc,usage)
+            if (_backup_inventory(loc.source,allowed)!=stage.manifest.snapshots
+                    or _backup_inventory(path,allowed)!=stage.snapshots
+                    or _backup_payload(stage.snapshots)!=_backup_payload(stage.manifest.snapshots)):
+                raise ValueError("backup source or verified copy changed")
+            _check_backup_paths(loc,allowed,state_root=self.root,stage=path,stage_identity=stage.identity)
+            _backup_space(loc,usage)
+            if self.read()!=expected or not allowed():
+                raise PermissionError("backup location approval changed")
+
+        with _SELECTION_LOCK:
+            check(stage.path)
+            destination=loc.target/"AWQM-backup"
+            publish_new_directory(stage.path,destination)
+            check(destination)
+            updated=LocationSelection(expected.collection,destination,
+                                      (expected.identities[0],stage.identity),expected.revision+1)
+            p=self._path()
+            p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            if self.read()!=expected or not allowed():raise PermissionError("backup location approval changed")
+            atomic_write_bytes(self._path(),updated.encode())
+            if self.read()!=updated:raise ValueError("backup location publication not verified")
+            return updated
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class ClosedBackupSnapshot:
+    name: str
+    identity: tuple
+    files: tuple
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class ClosedBackupManifest:
+    location: LocationPreview
+    snapshots: tuple
+    total_bytes: int
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class VerifiedBackupStage:
+    manifest: ClosedBackupManifest
+    path: Path
+    identity: tuple
+    snapshots: tuple
+
+
+def _backup_stage_name(name):
+    import re
+    return bool(re.fullmatch(r"\.awqm-backup-relocation-[0-9a-f]{32}\.partial",name))
+
+
+def _backup_gate(authorized,quiescent):
+    def allowed():
+        return (callable(authorized) and authorized() is True
+                and callable(quiescent) and quiescent() is True)
+    if not allowed():raise PermissionError("backup approval or quiescence changed")
+    return allowed
+
+
+def _check_backup_paths(location,allowed,*,state_root=None,stage=None,stage_identity=None):
+    if not allowed():raise PermissionError("backup approval or quiescence changed")
+    paths=(location.source,location.other,location.target)
+    if state_root is not None:paths+=Path(state_root),
+    if any(_directory(path)[1]!=identity for path,identity in zip(paths,location.identities)):
+        raise ValueError("backup relocation directory changed")
+    if stage is None:
+        if next(location.target.iterdir(),None) is not None:
+            raise ValueError("backup destination is no longer empty")
+    elif _directory(stage)[1]!=stage_identity or tuple(location.target.iterdir())!=(stage,):
+        raise ValueError("backup stage changed or destination no longer exclusive")
+
+
+def _backup_space(location,usage,required=0):
+    space=usage(location.target)
+    if (type(space.total) is not int or type(space.free) is not int
+            or not 0<=space.free<=space.total<2**63 or space.total!=location.target_total
+            or space.free-required<=stop_floor_bytes(space.total)):
+        raise ValueError("backup destination protection floor would be violated")
+
+
+def _backup_inventory(root,allowed):
+    import json,os,re,sqlite3
+    from .maintenance import verify,_validate_restored_incident_links
+    from .storage import DAY,MONTH
+    root_id=_directory(root)[1]
+    def names():
+        if not allowed():raise PermissionError("backup work resumed")
+        result=[]
+        for child in root.iterdir():
+            if len(result)>=10000 or not re.fullmatch(
+                    r"(?:manual-[0-9a-f]{32}|scheduled-[0-9]{1,12}-[0-9a-f]{12}|aggregate-[0-9]{1,12}-[0-9a-f]{8})",
+                    child.name):
+                raise ValueError("unrecognized or incomplete backup snapshot")
+            result.append(child.name)
+        return tuple(sorted(result))
+    def files(directory):
+        result=[]
+        for child in directory.iterdir():
+            if len(result)>=10001 or not (child.name in ("manifest.json","core.db","web-audit.db","interests.db")
+                    or DAY.fullmatch(child.name) or MONTH.fullmatch(child.name)):
+                raise ValueError("unrecognized backup file")
+            result.append(child.name)
+        return tuple(sorted(result))
+    original=names()
+    snapshots=[]
+    for name in original:
+        directory=root/name
+        identity=_directory(directory)[1]
+        entries=files(directory)
+        if not {"manifest.json","core.db"}<=set(entries):
+            raise ValueError("incomplete backup snapshot")
+        manifest_info=_data_stat((directory/"manifest.json").lstat())
+        if not 0<manifest_info[1]<=4*1024*1024:
+            raise ValueError("unsupported backup manifest size")
+        snapshot=tuple(_collection_file_proof(directory/leaf,quiescent=allowed) for leaf in entries)
+        def unique_fields(pairs):
+            result={}
+            for key,value in pairs:
+                if key in result:raise ValueError("duplicate backup manifest field")
+                result[key]=value
+            return result
+        try:
+            flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+            with os.fdopen(os.open(directory/"manifest.json",flags),"rb") as stream:
+                if _data_stat(os.fstat(stream.fileno()))!=manifest_info:
+                    raise ValueError("backup manifest changed")
+                raw=stream.read(manifest_info[1]+1)
+                if len(raw)!=manifest_info[1]:raise ValueError("backup manifest size changed")
+            parsed=json.loads(raw,object_pairs_hook=unique_fields)
+            receipt=verify(directory)
+            if (parsed!=receipt or (name.startswith("scheduled-")
+                    and (type(receipt.get("scheduled_slot")) is not int
+                         or receipt["scheduled_slot"]!=int(name.split("-")[1])))
+                    or (not name.startswith("scheduled-") and "scheduled_slot" in receipt)):
+                raise ValueError("backup manifest does not match snapshot kind")
+            _validate_restored_incident_links(directory/"core.db")
+        except (AttributeError,KeyError,TypeError,sqlite3.Error,RecursionError) as exc:
+            raise ValueError("backup manifest or database is not verifiable") from exc
+        if (set(entries)!=(set(receipt["files"])|{"manifest.json"})
+                or any(receipt["sha256"][f.name]!=f.sha256 for f in snapshot if f.name!="manifest.json")
+                or _directory(directory)[1]!=identity or files(directory)!=entries
+                or tuple(_collection_file_proof(directory/leaf,quiescent=allowed)
+                         for leaf in entries)!=snapshot):
+            raise ValueError("backup inventory or checksum changed")
+        snapshots.append(ClosedBackupSnapshot(name,identity,snapshot))
+    if _directory(root)[1]!=root_id or names()!=original:
+        raise ValueError("backup directory changed during verification")
+    return tuple(snapshots)
+
+
+def _backup_payload(snapshots):
+    return tuple((snap.name,tuple((f.name,f.size,f.sha256) for f in snap.files)) for snap in snapshots)
+
+
+def capture_closed_backup(location,*,quiescent):
+    """Verify an exact full backup inventory without changing source or destination."""
+    if type(location) is not LocationPreview or location.kind!="backup":
+        raise ValueError("exact backup preview required")
+    allowed=_backup_gate(lambda:True,quiescent)
+    _check_backup_paths(location,allowed)
+    snapshots=_backup_inventory(location.source,allowed)
+    total=sum(f.size for snap in snapshots for f in snap.files)
+    if total>location.copy_bytes:raise ValueError("backup exceeds approved copy estimate")
+    _check_backup_paths(location,allowed)
+    return ClosedBackupManifest(location,snapshots,total)
+
+
+def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
+                        usage=shutil.disk_usage,protected_roots=()):
+    """Exclusively copy verified snapshots. Partial stages never become selected."""
+    import os
+    from uuid import uuid4
+    if type(manifest) is not ClosedBackupManifest:
+        raise ValueError("exact closed backup inventory required")
+    allowed=_backup_gate(authorized,quiescent)
+    loc=manifest.location
+    current=prove_location_writable(loc,state_root=state_root,authorized=allowed,
+                                    usage=usage,protected_roots=protected_roots)
+    verified=capture_closed_backup(current,quiescent=allowed)
+    if (verified.snapshots!=manifest.snapshots or verified.total_bytes!=manifest.total_bytes
+            or current.target_total!=loc.target_total):
+        raise ValueError("backup changed after approved inventory")
+    _check_backup_paths(loc,allowed,state_root=state_root)
+    _backup_space(loc,usage,manifest.total_bytes)
+    stage=loc.target/(".awqm-backup-relocation-"+uuid4().hex+".partial")
+    stage.mkdir(mode=0o700)
+    stage_id=_directory(stage)[1]
+    remaining=manifest.total_bytes
+    def check():
+        _check_backup_paths(loc,allowed,state_root=state_root,stage=stage,stage_identity=stage_id)
+    for snapshot in manifest.snapshots:
+        check()
+        original=loc.source/snapshot.name
+        copied=stage/snapshot.name
+        if _directory(original)[1]!=snapshot.identity:raise ValueError("backup snapshot changed")
+        copied.mkdir(mode=0o700)
+        copied_id=_directory(copied)[1]
+        for expected in snapshot.files:
+            check();_backup_space(loc,usage,remaining)
+            if _directory(original)[1]!=snapshot.identity or _directory(copied)[1]!=copied_id:
+                raise ValueError("backup snapshot directory changed")
+            source=original/expected.name
+            wanted=expected.identity,expected.size,expected.modified_ns
+            if _data_stat(source.lstat())!=wanted:raise ValueError("backup source changed")
+            flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
+            with os.fdopen(os.open(source,flags),"rb") as incoming:
+                if _data_stat(os.fstat(incoming.fileno()))!=wanted:raise ValueError("backup source changed")
+                flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
+                with os.fdopen(os.open(copied/expected.name,flags,0o600),"wb") as outgoing:
+                    count=0
+                    for chunk in iter(lambda:incoming.read(1024*1024),b""):
+                        check();_backup_space(loc,usage,remaining-count)
+                        if count+len(chunk)>expected.size:raise ValueError("backup source grew")
+                        if outgoing.write(chunk)!=len(chunk):raise OSError("incomplete backup copy")
+                        count+=len(chunk)
+                    if count!=expected.size:raise ValueError("backup source shrank")
+                    outgoing.flush();os.fsync(outgoing.fileno())
+                if _data_stat(os.fstat(incoming.fileno()))!=wanted:raise ValueError("backup source changed")
+            remaining-=expected.size
+    check();_backup_space(loc,usage)
+    snapshots=_backup_inventory(stage,allowed)
+    if (_backup_payload(snapshots)!=_backup_payload(manifest.snapshots)
+            or _backup_inventory(loc.source,allowed)!=manifest.snapshots):
+        raise ValueError("backup source or staged copy changed")
+    check();_backup_space(loc,usage)
+    return VerifiedBackupStage(manifest,stage,stage_id,snapshots)
 
 
 from threading import RLock
