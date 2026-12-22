@@ -28,7 +28,33 @@ def main():
         page.locator("#settings-control-account").get_by_role("button").count()
         page.locator("#settings-control-account > summary").click()
         expect(page.locator("#v15-control-account-slot")).to_be_visible()
+        before=devices.profiles.list()
+        endpoint="**/api/desktop/devices"
+        def deny_read(status):
+            def handle(route):
+                if route.request.post_data_json.get("action")=="read":
+                    route.fulfill(status=status,json={"error":"synthetic status failure"})
+                else:
+                    route.continue_()
+            return handle
+        transient=deny_read(503)
+        page.route(endpoint,transient)
+        with page.expect_response(lambda response: response.status==503 and
+                                  response.url.endswith("/api/desktop/devices")):
+            page.evaluate("window.awqmRefreshDevices()")
+        expect(page.locator("#first-controller-wizard")).to_be_hidden()
+        expect(rows).to_have_count(2)
+        assert devices.profiles.list()==before
+        page.unroute(endpoint,transient)
+        page.evaluate("window.awqmRefreshDevices()")
+        expect(rows).to_have_count(2)
+        auth=deny_read(403)
+        page.route(endpoint,auth)
+        page.evaluate("window.awqmRefreshDevices()")
+        expect(page.locator("#content")).to_contain_text("인증 만료")
+        expect(page.locator("#first-controller-wizard")).to_be_hidden()
+        assert devices.profiles.list()==before
         assert not devices.monitor.requests
-    print("Registered list first, zero-device wizard first, advanced access preserved")
+    print("S01: zero-device wizard, existing roster, transient status failure/recovery and expiry; zero device requests")
 
 if __name__=="__main__": main()

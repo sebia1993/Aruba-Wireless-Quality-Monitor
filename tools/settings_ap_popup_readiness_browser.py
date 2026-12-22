@@ -35,6 +35,7 @@ def main():
                 scope={"site":"synthetic","scope":"one","controllers":[profile.id],"skew":60,"uptime_verified":True}
                 initial=stability.configure({"enabled":True,"shadow":True,"tray":False,"scopes":[scope]},version=0,**opts)
                 devices.dispatch({"action":"alerts","enabled":False})
+                baseline_collection=(devices.profiles.poll_interval(), devices.profiles.list())
                 page=browser.new_page()
                 with patch.object(diagnostics,"view",return_value=view), patch.object(
                         diagnostics,"status",side_effect=lambda:{**responses(),"writer_active":True}):
@@ -54,6 +55,10 @@ def main():
                         expect(draft).to_contain_text("저장 확인 불가")
                         expect(change).to_be_checked()
                         assert not devices.profiles.alerts_enabled()
+                        assert (devices.profiles.poll_interval(),devices.profiles.list())==baseline_collection
+                        with stability.read() as tx:
+                            assert tx.settings()==initial and not tx.rows("notifications")
+                        assert not devices.monitor.requests
                     cancel.click()
                     expect(change).not_to_be_checked()
                     expect(draft).to_contain_text("변경 취소")
