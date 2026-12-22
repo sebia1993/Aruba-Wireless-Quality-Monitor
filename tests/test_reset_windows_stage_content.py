@@ -125,9 +125,9 @@ class WindowsStageContent(unittest.TestCase):
         opened = []
         result = [2]
         @contextmanager
-        def hold(path, **opts):
+        def hold(path, *, directory, volume, acl_owner, move=None, read_content=False):
             opened.append(path)
-            self.assertEqual(opts, {"directory": False, "volume": 7})
+            self.assertEqual((directory,volume,acl_owner,move,read_content),(False,7,None,None,False))
             if result[0] is not None:
                 raise WinError(result[0])
             yield object()

@@ -570,7 +570,7 @@ def _require_no_windows_reset_companions(live, *, volume):
     for suffix in ("-wal", "-shm", "-journal"):
         candidate = live.with_name(live.name + suffix)
         try:
-            with _hold_reset_handle(candidate, directory=False, volume=volume):
+            with _hold_reset_handle(candidate, directory=False, volume=volume, acl_owner=None):
                 raise RecoveryRequired()
         except pywintypes.error as exc:
             if exc.winerror != ERROR_FILE_NOT_FOUND:
