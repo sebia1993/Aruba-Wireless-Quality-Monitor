@@ -1,4 +1,4 @@
-"""N03: real Desktop board with exact synthetic AP pagination boundaries."""
+"""N01 and N03: real Desktop board counts and synthetic pagination boundaries."""
 import os
 from pathlib import Path
 from datetime import datetime
@@ -14,30 +14,36 @@ from awqm.storage import Store
 from tools.desktop_http_fixture import server
 
 
-def committed_connection(view, at):
+def committed_connection(view, at, *, full=False):
     """One real ledger down, an identically named unknown with different identity, no route stubs."""
     led = view.store.stability
-    led.configure({"enabled":True,"scopes":[{"site":"test","scope":"east","controllers":["WLC-1"],
+    controllers=[f"WLC-{i}" for i in range(1,5)] if full else ["WLC-1"]
+    led.configure({"enabled":True,"scopes":[{"site":"test","scope":"east","controllers":controllers,
                                           "skew":30,"uptime_verified":False}]},
                   version=0,actor="fixture",reason="synthetic",now=at-120)
     with led.write() as tx:
         tx.put("peers","east",dict(at=at,state="success",scope="east"))
-        for suffix, state in (("00","DOWN"),("ee","UNKNOWN")):
+        states=(("00","DOWN"),("ee","UNKNOWN"))
+        if full:
+            states=(("00","DOWN"),("03","UNKNOWN")) + tuple(
+                (f"{i:02x}","UP") for i in range(1,128) if i!=3)
+        for suffix, state in states:
             uid="test:02:00:00:00:00:"+suffix
-            tx.put("watermarks",uid,dict(uid=uid,site="test",scope="east",controller="WLC-1",
-                name="TEST-AP-00",at=at,state=state,severity="warning" if state=="DOWN" else "normal",
+            controller=f"WLC-{int(suffix,16)//32+1}" if full else "WLC-1"
+            tx.put("watermarks",uid,dict(uid=uid,site="test",scope="east",controller=controller,
+                name=f"TEST-AP-{int(suffix,16):02}" if full else "TEST-AP-00",at=at,state=state,severity="warning" if state=="DOWN" else "normal",
                 risk="R0",metrics={},started_at=at-90,last_valid=at,deadline=at+660,
                 first_down=at-6 if state=="DOWN" else None))
             if state=="DOWN":
                 tx.add("events","fixture-down",dict(at=at-6,uid=uid,kind="STATE_DOWN",
-                         controller="WLC-1",previous_at=at-66))
+                         controller=controller,previous_at=at-66))
 
 
-def committed_hang(view, at):
+def committed_hang(view, at, *, suffixes=("00","01")):
     from awqm.hang_store import HangStore
 
     ledger = HangStore(view.store,clock=lambda:at)
-    for suffix in ("00","01"):
+    for suffix in suffixes:
         ledger.record_observation(dict(ap_key="test:02:00:00:00:00:"+suffix,
             owner_wlc_ip="192.0.2.1",cluster_group="test",session_gen="1",
             run_id="synthetic-hang-"+suffix,source_cmd="show ap active details",radio_id="",
@@ -46,9 +52,9 @@ def committed_hang(view, at):
 
     from awqm.hang_web import noc_hang_projection
     probe=HangStore(view.store,readonly=True).noc_current_rows(now=at,owner_windows=[("192.0.2.1",at-660,at+1)])
-    assert len(probe)==2, probe
+    assert len(probe)==len(suffixes), probe
     projected=noc_hang_projection(view,probe,owner_addresses={"WLC-1":"192.0.2.1"},admin=True)
-    assert len(projected)==2, (projected,view.meta.get("published_at"),at,
+    assert len(projected)==len(suffixes), (projected,view.meta.get("published_at"),at,
                               [(view.ap_index.get(r["id"]),r["freshness"],r["observed_at"]) for r in view.rows[:4]])
 
 
@@ -144,6 +150,57 @@ def verify_committed_service(pw, root, view, when):
                 expect(cards.first.get_by_role("cell",name="끊김 확인")).to_be_visible()
             finally:
                 page.close()
+
+
+
+def verify_exact_demo_counts(browser, url, key, at):
+    page=browser.new_page(viewport={"width":1366,"height":768})
+    page.clock.install(time=datetime.fromtimestamp(at+1))
+    try:
+        page.goto(url+"#settings="+key)
+        page.locator("#noc-mode").click()
+        panel=page.locator(".operator-noc")
+        expect(panel).to_be_visible()
+        page.evaluate("() => window.awqmRefreshOverview()")
+        counts=panel.locator(".operator-noc-counts dd")
+        expect(counts).to_have_text(["4 / 4대","126 / 128대","1대","1대","1대","1대"])
+        cards=panel.locator(".operator-noc-card")
+        expect(cards).to_have_count(4)
+        for name,status,action in (
+            ("TEST-AP-00","AP 끊김","AP 전원과 포트 확인"),
+            ("TEST-AP-01","Hang 의심","AP의 서비스 영향 확인"),
+            ("TEST-AP-02","위험 참고","RF 다음 조치: 서비스 영향 확인"),
+            ("TEST-AP-03","연결 확인 불가","수집 상태 확인 (끊김 아님)"),
+        ):
+            card=cards.filter(has=page.locator("strong",has_text=name))
+            expect(card).to_have_count(1)
+            expect(card).to_contain_text(status)
+            expect(card).to_contain_text(action)
+        first=cards.first
+        expect(first).to_contain_text("TEST-AP-00")
+        first.get_by_text("최근 24시간 연결 이력",exact=True).press("Enter")
+        expect(first.get_by_role("cell",name="끊김 확인")).to_be_visible()
+    finally:
+        page.close()
+
+
+def publish_exact_demo_case(view, at):
+    rows=[]
+    controllers={}
+    for i in range(128):
+        controller=f"WLC-{i//32+1}"
+        ap=f"test:02:00:00:00:00:{i:02x}"
+        rows.append(Radio(ap+":0",ap,f"TEST-AP-{i:02}",controller,"5GHz",44,
+                          at,91 if i==2 else 20,5,-96,16,source="aos8-cli-unvalidated"))
+        controllers[controller]={"pipeline":{"mode":"standard","generation":1,"connected":True,"commands":{
+            "show ap radio-summary":{"status":"success","last_success_at":at,
+                "last_success_generation":1,"sample_interval":60,"scheduled_interval":60}}},
+            "strict_fresh":True,"identified_count":32,"last_db_commit_at":at}
+    view.store.save_batch(rows)
+    view.publish({"coherent_controllers":4,"expected_controllers":4,
+                  "radio_observation":{"controllers":controllers}},[(r.radio_id,at) for r in rows])
+    committed_connection(view,at,full=True)
+    committed_hang(view,at,suffixes=("01",))
 
 
 def main():
@@ -292,8 +349,14 @@ def main():
                 committed_hang(view,at)
                 verify_committed_connection(browser,url,key,at+1)
                 verify_committed_service(pw,root/"https",view,at+1)
+            with Store(root/"demo-128",mode="diagnostic") as demo:
+                demo_at=int(time())-10
+                demo_view=DiagnosticView(demo,lambda:demo_at)
+                publish_exact_demo_case(demo_view,demo_at)
+                with patch.object(devices.operations.diagnostics,"view",return_value=demo_view):
+                    verify_exact_demo_counts(browser,url,key,demo_at)
             assert not devices.monitor.requests
-    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual committed Hang/connection/RF overlap plus Desktop and HTTPS operator/admin history verified (zero collector requests)")
+    print("NOC 0/1/12/13/14, deduplication, manual and auto page turns, and live shrink and actual 4-WLC/128-AP case (126 connected; 1 each Down/Hang/RF/unavailable), plus Desktop and HTTPS operator/admin overlap/history verified (zero collector requests)")
 
 
 if __name__=="__main__":
