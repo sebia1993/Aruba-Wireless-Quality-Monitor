@@ -947,10 +947,20 @@ class Profiles:
             _validate_username(username)
             _validate_password(password, required=True)
             plan = self._classify_device_batch(raw, registered)
-            if not plan["ready"]:
-                raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
+            self._require_ready_device_batch(plan)
             hosts = tuple(row["host"] for row in plan["entries"] if row["state"] == "new")
             return RegistrationInput(hosts, username, password, remember, revision, roster_revision)
+
+    @staticmethod
+    def _require_ready_device_batch(plan):
+        if plan["invalid_count"]:
+            invalid = [row for row in plan["entries"] if row["state"] == "invalid"]
+            locations = ", ".join(f'{row["row"]}행 {row["column"]}번째' for row in invalid[:8])
+            suffix = f" 외 {len(invalid)-8}건" if len(invalid)>8 else ""
+            raise ValueError(f"관리 IP 형식 오류 {len(invalid)}건: {locations}{suffix}. "
+                             "주소를 수정하거나 해당 항목을 제거한 뒤 다시 확인하세요.")
+        if not plan["ready"]:
+            raise ValueError("신규 주소를 한 번에 1대에서 20대까지 확인하세요.")
 
     @staticmethod
     def _classify_device_batch(raw, known):
@@ -959,7 +969,14 @@ class Profiles:
         entries, seen = [], set()
         counts = dict.fromkeys(("new", "registered", "duplicate", "invalid"), 0)
         for row, line in enumerate(raw.splitlines(), 1):
-            for column, word in enumerate(re.findall(r"[^\s,]+", line), 1):
+            # Preserve physical columns in TSV, even when earlier cells are blank.
+            # Other text keeps its existing whitespace/comma token positions.
+            if "\t" in line:
+                words = ((column, word) for column, cell in enumerate(line.split("\t"), 1)
+                         for word in re.findall(r"[^\s,]+", cell))
+            else:
+                words = enumerate(re.findall(r"[^\s,]+", line), 1)
+            for column, word in words:
                 if len(entries) >= 256:
                     raise ValueError("붙여넣은 주소가 너무 많습니다. 한 번에 20대씩 나눠 입력하세요.")
                 item = {"row": row, "column": column}
@@ -1042,8 +1059,7 @@ class Profiles:
                 raise ValueError("공통 조회 계정을 먼저 준비하세요.")
             registered=db.execute("SELECT id,host FROM profiles").fetchall()
             plan=self._classify_device_batch(raw,{host for _,host in registered})
-            if not plan["ready"]:
-                raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
+            self._require_ready_device_batch(plan)
             additions=self._new_shared_device_rows(
                 (entry["host"] for entry in plan["entries"] if entry["state"]=="new"),registered,shared[0])
             return self._stage_batch_rows(db, additions)
@@ -1076,8 +1092,7 @@ class Profiles:
         if type(remember) is not bool:
             raise ValueError("계정 보관 방식을 선택하세요.")
         plan=self._classify_device_batch(raw, set())
-        if not plan["ready"]:
-            raise ValueError("주소 오류를 수정하고 신규 주소를 한 번에 20대까지 확인하세요.")
+        self._require_ready_device_batch(plan)
         with self._lock:
             revision=secrets.token_bytes(16)
             with self._database() as db:

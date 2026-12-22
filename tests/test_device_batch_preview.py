@@ -34,6 +34,21 @@ class DeviceBatchPreviewTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual(len(p.list()), 1)
 
+    def test_excel_empty_cells_keep_invalid_cell_positions_in_preview_and_first_review(self):
+        with TemporaryDirectory() as base:
+            root = Path(base) / "unregistered"
+            profiles = Profiles(root)
+            raw = "\tbad-cell\r\n192.0.2.2\t\r\n\t192.0.2.3"
+            preview = profiles.preview_device_batch(raw)
+            self.assertEqual((preview["new_count"], preview["invalid_count"]), (2, 1))
+            self.assertEqual(preview["entries"][0], {"row": 1, "column": 2, "state": "invalid"})
+            self.assertEqual([r["column"] for r in preview["entries"]], [2, 1, 2])
+            with self.assertRaisesRegex(ValueError, "1행 2번째") as error:
+                profiles.registration_preview_input(raw, username="fixture",
+                                                   password="fixture-only", remember=False)
+            self.assertNotIn("bad-cell", str(error.exception))
+            self.assertFalse((root / "devices.sqlite3").exists())
+
     def test_boundary_is_distinct_new_count_and_never_truncates(self):
         with TemporaryDirectory() as base:
             p = Profiles(Path(base))
