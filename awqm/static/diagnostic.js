@@ -9260,6 +9260,16 @@ function settingsBackupPreviewPanel(){
   output.setAttribute("aria-live","polite");
   const generation=sessionGeneration;
   const active=()=>panel.isConnected&&!expired&&!document.body.dataset.sessionPending&&generation===sessionGeneration;
+  // A successful restore rebuilds this panel. Keep the operator's current
+  // disclosure open, without opening it on entry or affecting Service.
+  const renderRestoredBackup=()=>{
+    const wasOpen=desktopHost&&panel.closest("#settings-backup-primary")?.open===true;
+    render();
+    if(wasOpen&&!expired&&generation===sessionGeneration&&view==="settings"&&settingsTab==="data"){
+      const restored=$("settings-backup-primary");
+      if(restored){restored.open=true;restored.querySelector("summary")?.focus({preventScroll:true});}
+    }
+  };
   const names=Object.freeze({
     display:"화면 설정",referenceThresholds:"표시 임계치",overviewLayout:"카드 배치",columns:"관측 표",presets:"필터 프리셋",
     theme:"테마",font:"글꼴 크기",density:"표 행 간격",shortcuts:"단축키",highContrast:"고대비",drawerWidth:"상세 창 너비",
@@ -9388,7 +9398,7 @@ function settingsBackupPreviewPanel(){
             if(!active())return;
             dom.setColumnStore(fresh.columns||{},columns=>tableStore.save({columns}));
           }
-          dialog.close();render();
+          dialog.close();renderRestoredBackup();
           notice(tableSaved?"관측 표 설정을 복원했습니다.":"관측 표 설정에 변경이 없습니다.");
           return;
         }
@@ -9410,7 +9420,7 @@ function settingsBackupPreviewPanel(){
           const encoded=JSON.stringify(next.settings.presets);
           if(encoded.length>4096)throw Error("settings too large");
           localStorage.setItem(presetKey,encoded);
-          dialog.close();render();
+          dialog.close();renderRestoredBackup();
           notice("이 브라우저의 필터 프리셋을 복원했습니다.");
           return;
         }
@@ -9429,7 +9439,7 @@ function settingsBackupPreviewPanel(){
           chooseTheme(uiViewPrefs.theme??readLocal(themeKey));
         applyFontScale(uiViewPrefs.font);applyRowDensity(uiViewPrefs.density);
         applyOperatorContrast(uiViewPrefs.highContrast);resizeDrawer(uiViewPrefs.drawerWidth??420);
-        dialog.close();render();
+        dialog.close();renderRestoredBackup();
         notice("이 브라우저의 화면 설정을 복원했습니다.");
       }catch(error){
         if(active()&&shown.columns){

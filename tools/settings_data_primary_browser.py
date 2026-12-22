@@ -6,6 +6,28 @@ from playwright.sync_api import expect,sync_playwright
 from tools.browser_device_validation import server
 
 
+def check_restore_disclosure(page):
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
+    backup=page.locator('#settings-backup-primary')
+    panel=page.locator('#operator-backup-preview')
+    expect(backup).to_have_js_property('open',True)
+    panel.get_by_label('설정 백업 JSON 파일').set_input_files({
+        'name':'display.json','mimeType':'application/json',
+        'buffer':b'{"version":1,"settings":{"display":{"density":"roomy","font":"lg"}}}'})
+    panel.get_by_label('미리보기 방식').select_option('replace')
+    panel.get_by_role('button',name='이 브라우저에 적용').click()
+    page.get_by_role('dialog',name='화면 설정 복원 확인').get_by_role('button',name='적용',exact=True).click()
+    expect(page.locator('#notice')).to_contain_text('이 브라우저의 화면 설정을 복원했습니다.')
+    print('after restore disclosure open:',backup.evaluate('(element)=>element.open'),flush=True)
+    expect(backup).to_have_js_property('open',True)
+    expect(panel.get_by_role('button',name='필터 프리셋만 백업 다운로드')).to_be_visible()
+    page.get_by_role('tab',name='수집 및 알림').click()
+    page.get_by_role('tab',name='데이터 관리').click()
+    expect(backup).to_have_js_property('open',False)
+    expect(page.locator('#content [data-open-offline-analysis]')).to_have_count(1)
+
+
 def main():
     with TemporaryDirectory() as tmp,sync_playwright() as pw,server(Path(tmp)) as (url,token,devices),pw.chromium.launch(executable_path=os.environ.get('AWQM_TEST_CHROMIUM')) as b:
         page=b.new_page(viewport={'width':1366,'height':768});page.goto(url+'#settings='+token)
@@ -17,6 +39,8 @@ def main():
         backup=page.locator('#settings-backup-primary');backup.locator(':scope > summary').press('Enter')
         expect(panel).to_be_visible();expect(page.locator('#v15-unified-backup-panel')).to_be_visible()
         backup.locator(':scope > summary').press('Enter');expect(panel).to_be_hidden();expect(entry).to_be_visible()
+        page.set_viewport_size({"width":390,"height":840})
+        check_restore_disclosure(page)
         assert not devices.monitor.requests
     print('Data backup disclosure keyboard operation and one direct import entry PASS')
 
