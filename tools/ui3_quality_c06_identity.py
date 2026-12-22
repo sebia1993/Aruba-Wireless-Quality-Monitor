@@ -182,7 +182,7 @@ def main():
                     assert_reading(page,stale[tokens[1]],None,OWNER_A)
                     assert any(row["clients"]==22 for row in reopened.snapshot()["radios"])
             print("C06 PASS", "HTTPS Service" if service else "Desktop",
-                  "same-name exact scopes, moved 11→22, other unknown, AM/WIPS excluded, maintenance/stop/restart withheld")
+                  "same-name exact scopes, moved 11 to 22, other unknown, AM/WIPS excluded, maintenance/stop/restart withheld")
 
 
 if __name__=="__main__":
