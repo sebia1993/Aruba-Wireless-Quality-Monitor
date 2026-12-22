@@ -90,3 +90,96 @@ def decode_terminal_reset_evidence(payload,expected):
             or not 0<len(payload)<=4096 or payload!=expected.bytes()):
         raise RecoveryRequired()
     return expected
+
+
+@dataclass(frozen=True,repr=False)
+class TerminalCleanupTarget:
+    folder: str
+    leaf: str
+    receipt: tuple
+
+
+@dataclass(frozen=True,repr=False)
+class TerminalCleanupInventory:
+    """Immutable exact private objects and live paths to recheck before cleanup.
+
+    This is an inventory, not authorization to delete. Only the native
+    coordinator may act, while retaining the owner gates and original proof.
+    """
+    evidence: WindowsResetTerminalEvidence
+    directories: tuple
+    live: tuple
+    live_parents: tuple
+    targets: tuple
+
+
+def terminal_cleanup_inventory(plan,intent,owner,*,history_raw,custody_raw,
+                               mixed_raw,terminal_raw,disposition):
+    """Reconstruct the sealed end-state without requiring originals to exist.
+
+    A committed reset may discard only held originals. A rolled-back reset
+    may discard only staged replacements. The sealed manifest binds the
+    identity, size, mtime and digest of every such file.
+    """
+    commit=disposition=="commit"
+    history_phases=("held" if commit else "untouched",)*len(history_purge_paths(plan))
+    mixed_phases=("replacement_present" if commit else "untouched",)*len(plan.mixed_databases)
+    evidence=terminal_reset_evidence(plan,intent,owner,history_raw=history_raw,
+        custody_raw=custody_raw,mixed_raw=mixed_raw,history_phases=history_phases,
+        mixed_phases=mixed_phases,disposition=disposition)
+    decode_terminal_reset_evidence(terminal_raw,evidence)
+    directories=[];live=[];live_parents=[];targets=[]
+    if history_phases:
+        proof=decode_history_purge(history_raw,plan,intent,owner)
+        custody=decode_history_custody(custody_raw,proof)
+        folder=".awqm-reset-history-originals-"+intent.id
+        directories.append((folder,custody.holding))
+        for i,(relative,parent,original) in enumerate(proof.records,1):
+            live_parents.append((relative,parent))
+            live.append((relative,None if commit else original))
+            if commit:
+                targets.append(TerminalCleanupTarget(folder,f"{i:05d}.history-original",original))
+    if mixed_phases:
+        mixed=decode_windows_transfer(mixed_raw,plan,intent,owner)
+        stage=".awqm-reset-stage-"+intent.id
+        holding=".awqm-reset-originals-"+intent.id
+        directories.extend(((stage,mixed.stage),(holding,mixed.holding)))
+        for i,(relative,parent,original,replacement) in enumerate(mixed.records,1):
+            live_parents.append((relative,parent))
+            live.append((relative,replacement if commit else original))
+            if commit:
+                targets.append(TerminalCleanupTarget(holding,f"{i:04d}.original",original))
+            else:
+                targets.append(TerminalCleanupTarget(stage,f"{i:04d}.sqlite",replacement))
+    return TerminalCleanupInventory(evidence,tuple(directories),tuple(live),tuple(live_parents),tuple(targets))
+
+
+def next_terminal_cleanup(inventory,live,folders):
+    """Admit the next exact private receipt after a contiguous removed prefix.
+
+    Inputs are observations of already-held native directory/file identities;
+    None means proven file-not-found, never an inaccessible or unknown file.
+    Every private directory must remain present. Unknown files or a gap in
+    the cleanup sequence stop recovery instead of admitting a new target.
+    """
+    if (type(inventory) is not TerminalCleanupInventory or type(live) is not dict
+            or live!=dict(inventory.live) or type(folders) is not dict
+            or folders.keys()!=dict(inventory.directories).keys()):
+        raise RecoveryRequired()
+    expected={folder:{} for folder,_ in inventory.directories}
+    for item in inventory.targets:
+        expected[item.folder][item.leaf]=item.receipt
+    for folder,identity in inventory.directories:
+        entry=folders[folder]
+        if (type(entry) is not tuple or len(entry)!=2 or entry[0]!=identity
+                or type(entry[1]) is not dict or not entry[1].keys()<=expected[folder].keys()
+                or any(receipt!=expected[folder][leaf] for leaf,receipt in entry[1].items())):
+            raise RecoveryRequired()
+    first=None
+    for item in inventory.targets:
+        present=item.leaf in folders[item.folder][1]
+        if present and first is None:
+            first=item
+        elif not present and first is not None:
+            raise RecoveryRequired()
+    return first

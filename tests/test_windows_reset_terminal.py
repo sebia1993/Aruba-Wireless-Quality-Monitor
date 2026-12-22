@@ -154,3 +154,66 @@ class TerminalEvidence(unittest.TestCase):
             with self.assertRaises(RecoveryRequired):
                 gate.persist_windows_desktop_terminal(self.plan,self.intent,disposition='commit',authorized=lambda:True)
         self.assertEqual(active,[])
+
+
+class TerminalCleanupAdmission(TerminalEvidence):
+    def cleanup(self, disposition="commit", **extra):
+        from awqm.windows_reset_terminal import terminal_cleanup_inventory
+        params=dict(history_raw=self.proof.bytes(),custody_raw=self.custody.bytes(),
+                    mixed_raw=self.mixed.bytes())
+        ev=self.evidence(disposition=disposition,
+            history_phases=("held" if disposition=="commit" else "untouched",),
+            mixed_phases=("replacement_present" if disposition=="commit" else "untouched",))
+        params.update(terminal_raw=ev.bytes())
+        params.update(extra)
+        return terminal_cleanup_inventory(self.plan,self.intent,self.owner,
+                                           disposition=disposition,**params)
+
+    def test_commit_and_rollback_select_only_private_receipts(self):
+        commit=self.cleanup()
+        hid=self.intent.id
+        self.assertEqual([(row.folder,row.leaf,row.receipt[0]) for row in commit.targets],[
+            (".awqm-reset-history-originals-"+hid,"00001.history-original",(7,30)),
+            (".awqm-reset-originals-"+hid,"0001.original",(7,40))])
+        self.assertEqual(dict(commit.live),{"data/association.db":None,
+                                             "data/core.db":self.mixed.records[0][3]})
+        rollback=self.cleanup("rollback")
+        self.assertEqual([(row.folder,row.leaf,row.receipt[0]) for row in rollback.targets],[
+            (".awqm-reset-stage-"+hid,"0001.sqlite",(7,41))])
+        self.assertEqual(dict(rollback.live),{
+            "data/association.db":self.proof.records[0][2],"data/core.db":self.mixed.records[0][2]})
+        self.assertEqual(dict(commit.live_parents),{"data/association.db":(7,20),"data/core.db":(7,20)})
+        self.assertEqual(len(commit.directories),3)
+        self.assertEqual(len(rollback.directories),3)
+
+    def test_seal_mismatch_and_other_disposition_never_authorize_cleanup(self):
+        with self.assertRaises(RecoveryRequired):self.cleanup(terminal_raw=b"")
+        with self.assertRaises(RecoveryRequired):self.cleanup("rollback",terminal_raw=self.evidence().bytes())
+        with self.assertRaises(RecoveryRequired):self.cleanup(mixed_raw=None)
+
+    def test_observed_prefix_only_and_live_receipts_never_change(self):
+        from awqm.windows_reset_terminal import next_terminal_cleanup
+        inventory=self.cleanup()
+        live=dict(inventory.live)
+        folders={name:(identity,{}) for name,identity in inventory.directories}
+        for item in inventory.targets:
+            folders[item.folder][1][item.leaf]=item.receipt
+        first,second=inventory.targets
+        self.assertEqual(next_terminal_cleanup(inventory,live,folders),first)
+        # A crash after exactly one verified removal permits the second.
+        del folders[first.folder][1][first.leaf]
+        self.assertEqual(next_terminal_cleanup(inventory,live,folders),second)
+        del folders[second.folder][1][second.leaf]
+        self.assertIsNone(next_terminal_cleanup(inventory,live,folders))
+        # A gap or unexpected object, changed identity, or missing live file
+        # blocks the entire transaction rather than searching the filesystem.
+        folders[first.folder][1][first.leaf]=first.receipt
+        with self.assertRaises(RecoveryRequired):next_terminal_cleanup(inventory,live,folders)
+        folders[second.folder][1][second.leaf]=second.receipt
+        folders[first.folder][1]["unrelated"]=first.receipt
+        with self.assertRaises(RecoveryRequired):next_terminal_cleanup(inventory,live,folders)
+        del folders[first.folder][1]["unrelated"]
+        folders[first.folder]=((7,999),folders[first.folder][1])
+        with self.assertRaises(RecoveryRequired):next_terminal_cleanup(inventory,live,folders)
+        folders[first.folder]=(dict(inventory.directories)[first.folder],folders[first.folder][1])
+        with self.assertRaises(RecoveryRequired):next_terminal_cleanup(inventory,{"data/association.db":None,"data/core.db":None},folders)
