@@ -358,7 +358,10 @@ class OptionalSlots:
 
     def enqueue(self, incident, owner, ap, session, revision, now, profile, *, recent_activity=False, supported=None):
         plans = {"JOIN": ("targeted_failure", "radio_stats", "radio_stats"),
-                 "DATA": ("client_table",) * 4 + ("radio_stats",) * 2 if recent_activity else
+                 # A baseline plus observed movement plus three valid flat
+                 # intervals needs five separate receipts. The existing
+                 # eight-attempt/15-minute/CPU budgets remain unchanged.
+                 "DATA": ("client_table",) * 5 + ("radio_stats",) * 2 if recent_activity else
                          ("radio_stats", "targeted_failure"),
                  "UPLINK": ("port_status",) * 3, "CRASH": ("crash_info",)}
         with self.lock:

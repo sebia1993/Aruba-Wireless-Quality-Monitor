@@ -311,3 +311,92 @@ class ImpactMatrixTest(unittest.TestCase):
         self.assertFalse(tracker.shared)
         self.assertFalse(tracker.open)
         self.assertIn(("owner","ap","r","new"),tracker.samples)
+
+
+class DurablePacketInvestigationTest(unittest.TestCase):
+    def test_one_durable_incident_job_can_admit_five_continuous_cohorts(self):
+        """Five receipts are needed: baseline, movement, then three flat intervals."""
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from awqm.storage import Store
+        from awqm.hang_optional import OptionalRuntime, Approval
+        from awqm.hang_packets import PacketSample, PacketCohort
+        from awqm.service_config import HangPolicy
+        from awqm.worker import ControllerWorker
+        from awqm.ap_ssid_radio_grid import attach_packet_impact
+        from test_ap_ssid_radio_grid import Grid
+
+        with TemporaryDirectory() as folder, Store(folder,recover=False) as store:
+            now=[1000]
+            owner="192.0.2.4"
+            ap="lab:02:00:00:00:00:01"
+            worker=ControllerWorker("w",Mock(),clock=lambda:now[0],wall=lambda:now[0],mode="standard")
+            worker.session=Mock()
+            session=f"{worker.instance_id}:{worker.generation}"
+            bindings=(("r5","5GHz","Office","b1",44),("r5","5GHz","Guest","b2",44),
+                      ("r24","2.4GHz","Office","b3",6),("r24","2.4GHz","Guest","b4",6))
+            grant=Approval(owner,"key","build","scope","rev",3000,targeted=True,
+                target_opt_in=True,targeted_syntax="show failure",approved_target_aps=(ap,))
+            reads=[]
+            class Adapter:
+                def approval(self,selected):return grant if selected==owner else None
+                def verified_build(self,worker):return grant.build
+                def is_demoted(self,*args):return False
+                def demote(self,*args):raise AssertionError("unexpected demotion")
+                def open_targets(self,selected):
+                    return {r["ap_key"] for r in store.hang.open_states() if r["owner_wlc_ip"]==selected}
+                def supported_steps(self,approval):return {"client_table"}
+                def target_permits(self,worker,incident,target,step,s):
+                    return store.hang.packet_incident_transition(owner,target,s,None,incident)
+                def packet_incident_transition(self,*args,**kw):
+                    return store.hang.packet_incident_transition(*args,**kw)
+                def current_bssids(self,worker):return {(ap,r,b):True for r,_,_,b,_ in bindings}
+                def packet_impact_bindings(self,worker,target):return bindings if target==ap else ()
+                def has_verified_radio_error(self,sample):return True
+                def has_confirmed_data_failure(self,sample):return False
+                def read_verified(self,worker,step,target,timeout,*,wire_command):
+                    assert (step,target,wire_command)==("client_table",ap,None)
+                    i=len(reads); reads.append(now[0])
+                    rows=[]
+                    for j,(radio,band,ssid,bss,ch) in enumerate(bindings):
+                        total=100+10*(min(i,1) if ssid=="Office" else i)
+                        rows.append(PacketSample(owner,session,ap,radio,bss,"epoch",f"run-{i}",
+                            now[0],now[0],{(f"opaque-{j}-{k}","association"):(total,total)
+                            for k in range(4)},True,True))
+                    return PacketCohort(owner,session,ap,f"run-{i}",now[0],now[0],tuple(rows))
+            policy=HangPolicy(enabled=True,allow_targeted_detail=True,h03_min_active_clients=2)
+            runtime=OptionalRuntime(Adapter(),lambda:policy)
+            seed=dict(ap_key=ap,owner_wlc_ip=owner,session_gen=session,radio_id="r5",
+                source_cmd="association",run_id="initial-watch", observed_utc=now[0],
+                observation_quality="OBSERVED",entry_reason="H03_CLIENT_ANOMALY",stage="WATCH",evidence={})
+            incident=store.hang.record_observation(seed)
+            with patch("awqm.hang_roles.confirmed_md_strict",return_value=(owner,"key")):
+                self.assertTrue(runtime.slots.enqueue(incident,owner,ap,session,grant.binding(),now[0],
+                    "DATA",recent_activity=True,supported={"client_table"}))
+                for i in range(5):
+                    worker.schedule.protection.cpu(10,now[0])
+                    reading=runtime.idle_turn(worker)
+                    self.assertIsNotNone(reading,f"missing required same-job receipt {i+1}")
+                    if reading.data:
+                        self.assertTrue(all(x==incident for x in store.hang.record_observations(reading.data)))
+                    if i<4:now[0]+=61
+                self.assertEqual(len(reads),5)
+                projection=runtime.current_packet_impact(worker,ap)
+                self.assertEqual(projection["impact"]["pattern"],"ssid_multiple_bands")
+                self.assertEqual(projection["impact"]["affected_clients"],8)
+                self.assertEqual(store.hang.ap_summary(ap)["active_incident_id"],incident)
+                g=Grid();g.setUp()
+                g.bsses.append(dict(g.base,ssid="Guest",band="2.4GHz",channel="6",bssid="02:00:00:00:00:04"))
+                from datetime import datetime
+                from awqm.ap_ssid_radio_grid import ssid_radio_grid
+                for radio in g.radios:radio["observed_at"]=now[0]
+                for bss in g.bsses:bss["bss_at"]=datetime.fromtimestamp(now[0]).strftime("%Y-%m-%d %H:%M:%S")
+                g.slots["WLC-1"]["sources"][0]["last_success_at"]=now[0]
+                grid=ssid_radio_grid(g.radios,g.bsses,g.slots,owner="WLC-1",source="desktop",
+                                    current=True,now=now[0])
+                grid=attach_packet_impact(grid,projection,now=now[0],bss_at=now[0])
+                self.assertEqual(grid["impact"]["affected_clients"],8)
+                self.assertNotIn("opaque-",repr(grid))
+                now[0]+=61;worker.schedule.protection.cpu(10,now[0])
+                self.assertIsNone(runtime.idle_turn(worker))
+                self.assertEqual(len(reads),5)
