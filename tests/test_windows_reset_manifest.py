@@ -69,3 +69,30 @@ class WindowsManifest(unittest.TestCase):
                     b'{"format":1,'+self.payload[1:]):
             with self.assertRaises(RecoveryRequired):
                 self.decode(bad)
+
+    def test_capture_requires_bound_intent_and_source_versions_before_and_after(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm import data_reset_quiescence as guard
+        active=[]
+        @contextmanager
+        def lease(plan,intent,*,authorized):
+            self.assertIs(plan,self.plan);self.assertIs(intent,self.intent)
+            self.assertTrue(authorized());active.append(True)
+            try:yield lambda:bool(active)
+            finally:active.clear()
+        def sources(root,plan):
+            self.assertTrue(active);self.assertEqual((root,plan),(self.plan.root,self.plan))
+        with patch.object(guard,'read_windows_desktop_recovery_intent',side_effect=lease), \
+             patch('awqm.windows_security.current_sid',return_value=self.owner), \
+             patch('awqm.data_reset_journal._locked_source_versions',side_effect=sources) as checked, \
+             patch('awqm.windows_security.capture_windows_mixed_reset_group',return_value=self.manifest.records) as captured:
+            args=dict(stage_identity=self.manifest.stage,holding_identity=self.manifest.holding,
+                      data_identity=(7,13), expected_stage=((9,'c'*64),(11,'c'*64)),authorized=lambda:True)
+            result=guard.capture_windows_desktop_mixed_manifest(self.plan,self.intent,**args)
+            self.assertEqual(result,self.manifest)
+            self.assertEqual(checked.call_count,2)
+            self.assertEqual(captured.call_args.args[3],('data/core.db','devices.sqlite3'))
+            checked.side_effect=[None,RecoveryRequired()]
+            with self.assertRaises(RecoveryRequired):guard.capture_windows_desktop_mixed_manifest(self.plan,self.intent,**args)
+        self.assertEqual(active,[])

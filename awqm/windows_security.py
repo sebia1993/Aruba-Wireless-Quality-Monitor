@@ -689,6 +689,61 @@ def observe_windows_mixed_reset_group(root, intent_id, owner_sid, records, *,
         return phases
 
 
+def capture_windows_mixed_reset_group(root, intent_id, owner_sid, paths, expected_stage, *,
+                                      root_identity, stage_identity, holding_identity, data_identity=None):
+    """Capture initial native transfer receipts while all exact files are held.
+
+    The caller must hold quiescence, validate the original reviewed plan and
+    intent and supply hashes from verified staged copies. Never moves or
+    deletes files; does not persist or authorize a transfer.
+    """
+    from .data_reset import _MIXED_DATABASES
+    from .data_reset_fence import RecoveryRequired
+
+    if (type(paths) is not tuple or not 1 <= len(paths) <= len(_MIXED_DATABASES)
+            or any(type(path) is not str or path not in _MIXED_DATABASES for path in paths)
+            or paths != tuple(sorted(set(paths)))
+            or bool(data_identity is not None) != any(path.startswith("data/") for path in paths)
+            or type(expected_stage) is not tuple or len(expected_stage)!=len(paths)
+            or any(type(entry) is not tuple or len(entry)!=2 or type(entry[0]) is not int
+                   or not 0<=entry[0]<2**63 or type(entry[1]) is not str
+                   or not re.fullmatch(r"[0-9a-f]{64}",entry[1]) for entry in expected_stage)):
+        raise RecoveryRequired()
+    root=PureWindowsPath(root)
+    with hold_windows_mixed_recovery_dirs(root,intent_id,owner_sid,root_identity=root_identity,
+            stage_identity=stage_identity,holding_identity=holding_identity,data_identity=data_identity), ExitStack() as opened:
+        volume=root_identity[0]
+        stage=root/(".awqm-reset-stage-"+intent_id)
+        holding=root/(".awqm-reset-originals-"+intent_id)
+        expected_names=tuple(f"{i:04d}.sqlite" for i in range(1,len(paths)+1))
+        limit=len(paths)+1
+        def inventories_match():
+            return (_reset_stage_names(stage,limit)==expected_names
+                    and not _reset_stage_names(holding,limit))
+        if not inventories_match():
+            raise RecoveryRequired()
+        seen={root_identity,stage_identity,holding_identity,data_identity}
+        records=[]
+        for index,(relative,signature) in enumerate(zip(paths,expected_stage,strict=True),1):
+            live=root/relative
+            _require_no_windows_reset_companions(live,volume=volume)
+            original=opened.enter_context(_hold_reset_file_slot(live.parent,live.name,volume=volume))
+            replacement=opened.enter_context(_hold_reset_file_slot(stage,expected_names[index-1],volume=volume,owner_sid=owner_sid))
+            for receipt in (original,replacement):
+                if type(receipt) is not tuple or len(receipt)!=4 or receipt[0] in seen:
+                    raise RecoveryRequired()
+                seen.add(receipt[0])
+            if (replacement[1],replacement[3])!=signature:
+                raise RecoveryRequired()
+            parent=data_identity if relative.startswith("data/") else root_identity
+            records.append((relative,parent,original,replacement))
+        for relative in paths:
+            _require_no_windows_reset_companions(root/relative,volume=volume)
+        if not inventories_match():
+            raise RecoveryRequired()
+        return tuple(records)
+
+
 @contextmanager
 def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
     """Read only the numbered, expected bytes from held private NTFS files.

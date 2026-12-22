@@ -271,3 +271,43 @@ def inspect_windows_desktop_mixed_recovery(confirmed, intent, *, authorized):
         if type(getattr(exc,"winerror",None)) is not int:
             raise
         raise RecoveryRequired() from None
+
+
+def capture_windows_desktop_mixed_manifest(confirmed, intent, *, stage_identity, holding_identity,
+                                           data_identity=None, expected_stage, authorized):
+    """Read the initial native group under the original intent's owner gates.
+
+    No product dispatch or mutation. The independently verified staged
+    hashes must come from the preparation step, never a form. Evidence is
+    volatile until a protected durable write and exact native readback.
+    """
+    from .data_reset import Mode
+    from .data_reset_journal import _locked_source_versions
+    from .windows_reset_manifest import WindowsTransferManifest, decode_windows_transfer
+    from .windows_security import current_sid, capture_windows_mixed_reset_group
+
+    if type(confirmed) is not ResetPlan or confirmed.mode is not Mode.HISTORY:
+        raise RecoveryRequired()
+    try:
+        with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized) as revalidate:
+            owner=current_sid()
+            if revalidate() is not True:
+                raise RecoveryRequired()
+            _locked_source_versions(confirmed.root,confirmed)
+            rows=capture_windows_mixed_reset_group(confirmed.root,intent.id,owner,
+                    tuple(sorted(confirmed.mixed_databases)),expected_stage,
+                    root_identity=intent.root_identity,stage_identity=stage_identity,
+                    holding_identity=holding_identity,data_identity=data_identity)
+            _locked_source_versions(confirmed.root,confirmed)
+            if revalidate() is not True:
+                raise RecoveryRequired()
+            manifest=WindowsTransferManifest(intent,owner,stage_identity,holding_identity,rows)
+            return decode_windows_transfer(manifest.bytes(),confirmed,intent,owner)
+    except (OSError,ValueError) as exc:
+        if isinstance(exc,RecoveryRequired):
+            raise
+        raise RecoveryRequired() from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise RecoveryRequired() from None

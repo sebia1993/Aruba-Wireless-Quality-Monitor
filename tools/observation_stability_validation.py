@@ -169,6 +169,18 @@ def exercise(pw, root, desktop):
             return scrollY;
         }""")
         assert overview_scroll>0, overview_scroll
+        def overview_geometry():
+            return page.evaluate("""() => {
+              const nodes=[fixtureBoard[0],fixtureBoard[1],fixtureBoard[2],fixtureHistory];
+              return {scroll:scrollY, viewport:innerHeight,
+                      documentHeight:document.documentElement.scrollHeight,
+                      elements:nodes.map(node=> {
+                        const box=node.getBoundingClientRect();
+                        return [box.top,box.height];
+                      })};
+            }""")
+        initial_geometry=overview_geometry()
+
         def board_publication(tick):
             before = page.locator("#last-published").text_content()
             assert now + 10 <= page.evaluate("Date.now()/1000"), "future board fixture"
@@ -190,7 +202,9 @@ def exercise(pw, root, desktop):
             board_publication(tick)
             actual=page.evaluate("""() => [fixtureBoard.map(n=>n.isConnected),
               fixtureBoard[1].open,document.activeElement===fixtureBoard[2],scrollY]""")
-            assert actual==[[True,True,True],True,True,overview_scroll],(tick,actual,hourly_reads,page.evaluate("""()=>{
+            assert actual==[[True,True,True],True,True,overview_scroll],(
+                tick,actual,{"before":initial_geometry,"after":overview_geometry()},
+                hourly_reads,page.evaluate("""()=>{
               const newest=document.querySelector('.operator-hourly-strip button:not(:disabled)');
               return [fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];
