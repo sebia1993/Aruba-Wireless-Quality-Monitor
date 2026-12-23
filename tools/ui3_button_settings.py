@@ -89,7 +89,7 @@ def desktop_exercise(page):
     expand_settings_backup(page)
     expect(page.locator("#operator-unified-settings-bundle")).to_be_visible()
     expect(page.locator("#awqm-settings-version")).to_contain_text("현재 AWQM 버전")
-    page.get_by_role("button",name="설정으로 돌아가기").click()
+    tabs.get_by_role("tab",name="장비 및 계정").press("Enter")
     expect(tabs.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
     expect(tabs.get_by_role("tab")).to_have_count(3)
 

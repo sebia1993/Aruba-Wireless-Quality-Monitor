@@ -929,7 +929,12 @@ function renderTestResults() {
     const attention=unifiedShell?deviceAttentionState(slot):null;
     row.dataset.attention=attention?"true":"false";
     if(registration!=null) row.dataset.registrationReview=slot.collection_paused?"paused":attention?"needs-confirmation":"verified";
-    const reviewLabel=slot.collection_paused?"사용자 일시정지":attention?attentionLabel(attention):null;
+    // A generic attention grouping must not hide the verified live failure.
+    // A successful SSH login followed by CLI open failure is distinct from
+    // connection refusal, timeout, or an unattempted registration.
+    const reviewLabel=slot.collection_paused?"사용자 일시정지":
+      slot.status==="CLI 열기 실패"&&attention==="connection_failed"?connection:
+      attention?attentionLabel(attention):null;
     const verifiedNotStarted=unifiedShell&&["verified_mm","verified_wlc"].includes(registration)&&
       !slot.running&&slot.status==="수집 대기"&&!slot.observed_at&&slot.test_status==="untested";
     const observation=slot.collection_paused?"사용자 일시정지 · 미수집":attention?"확인 필요":
