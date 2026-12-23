@@ -59,4 +59,4 @@ def exercise(page,evidence=None,confirmed_case=None,view=None):
 
 if __name__=="__main__":
     baseline.exercise=exercise
-    baseline.main()
+    baseline.run()
