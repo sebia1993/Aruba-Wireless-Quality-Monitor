@@ -8558,6 +8558,11 @@ function incidentIndex(section,openPanel){
             if(r.review)details.append(el("p","검토 근거 #"+r.review.revision+" · "+kst(r.review.at)+" KST"));
             details.append(button(history&&state.end?"현재 원본 열기":"정책 근거 열기",()=>openIncident(r.id)));
           }
+          if(r.source==="hang_v15"){
+            const job={QUEUED:"대기",RUNNING:"진행 중",COMPLETED:"완료",FAILED:"실패",CANCELLED:"취소"}[r.action];
+            details.append(el("p","신고·조사 원본 사건 "+r.id),
+              el("p","조사 작업 상태 · "+(job||"미확인")));
+          }
           if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id,{readOnly:primaryScopeSelected()||Boolean(boardFilters.controller)})));
           if(r.source==="availability"&&r.ref&&r.controller&&!(history&&state.end))
             details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d",r.controller)));
@@ -8579,7 +8584,7 @@ function incidentIndex(section,openPanel){
             open.append(el("strong",r.name),el("p",owner,"obs-note"));
             if(r.target&&r.can_open&&r.controller)open.append(button("현재 AP 요약",()=>openApDetail(r.target,0,r.controller)));
             symptom.append(el("p",[sources[r.source],reason,r.recurrence?"반복 단절":null,r.common?"공통 사건 연계":null].filter(Boolean).join(" · ")),
-              el("p",r.started==null?"발생 미확인":kst(r.started)+" KST · "+downElapsed(Math.max(0,data.as_of-r.started)),"obs-note"));
+              el("p",r.started==null?"발생 미확인":kst(r.started)+" KST · 사건 경과 "+downElapsed(Math.max(0,data.as_of-r.started)),"obs-note"));
             const stage=r.workflow?.stage||"";
             const badge=el("span",outcome,"incident-stage-badge");
             badge.dataset.stage=stage;badge.dataset.impact=String(Boolean(r.impact));
