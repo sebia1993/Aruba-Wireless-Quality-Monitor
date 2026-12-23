@@ -20,6 +20,12 @@ class CandidateRouteTest(TestCase):
     def test_qualified_fixture_only_removes_selected_dates_and_never_replays(self):
         self._exercise("complete")
 
+    def test_native_writer_blocks_other_authenticated_http_and_closes_ui_store(self):
+        self._exercise("exclusive")
+
+    def test_stopped_writer_alone_does_not_admit_busy_or_unknown_device_owner(self):
+        self._exercise("busy")
+
     def test_changed_backup_bytes_after_acknowledgement_holds_original(self):
         self._exercise("backup")
 
@@ -33,7 +39,8 @@ class CandidateRouteTest(TestCase):
         root=fixture.state
         backup=fixture.backup.rename(fixture.backup.parent/("manual-"+"a"*32))
         devices=SimpleNamespace(closed=False,handoff_pending=False,lock=RLock(),
-                                service_status=lambda:"stopped",profiles=SimpleNamespace(root=root))
+                                service_status=lambda:"stopped",profiles=SimpleNamespace(root=root),
+                                batch=None,_exception_probe=None,_ownership=lambda:"idle")
         devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
         review=devices.operations._manual_history
         gate=review._candidate
@@ -48,11 +55,17 @@ class CandidateRouteTest(TestCase):
         self.addCleanup(server.shutdown)
         events=[]
         held=[True]
+        observed=[]
 
         @contextmanager
         def native(state,live,sid,*,file_names,authorized,quiescent):
             self.assertEqual((state,live,file_names),(root,fixture.live,(fixture.name,)))
             self.assertTrue(authorized() and quiescent())
+            if mode=="exclusive":
+                observed.append((lifecycle_status(),devices.operations._v15 is None))
+                if observed[-1]!=(423,True):
+                    from awqm.manual_history_plan import PlanRejected
+                    raise PlanRejected("unsafe fixture native admission")
             events.append("writer")
             class Lease:
                 def active(self):return held[0] and authorized() and quiescent()
@@ -86,6 +99,18 @@ class CandidateRouteTest(TestCase):
             finally:
                 conn.close()
 
+        def lifecycle_status():
+            conn=HTTPConnection("127.0.0.1",server.server_port,timeout=5)
+            try:
+                conn.request("POST","/api/desktop/lifecycle",body="{}",headers={
+                    "Content-Type":"application/json","Origin":f"http://127.0.0.1:{server.server_port}",
+                    "X-AWQM-Settings":"fixture-token"})
+                response=conn.getresponse()
+                response.read()
+                return response.status
+            finally:
+                conn.close()
+
         def files():
             return {p.relative_to(root):p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
@@ -116,9 +141,34 @@ class CandidateRouteTest(TestCase):
                 obj["created_at"]="2026-01-01T00:00:00+00:00"
                 marker.write_text(json.dumps(obj),encoding="utf-8")
                 original=files()
+            if mode=="busy":
+                for changes in ({"batch":object()}, {"_exception_probe":object()},
+                                {"_ownership":lambda:"unknown"}):
+                    old={name:getattr(devices,name) for name in changes}
+                    try:
+                        for name,value in changes.items():
+                            setattr(devices,name,value)
+                        self.assertEqual(post(run),(409,{"state":"not_ready"}))
+                        self.assertEqual(events,[])
+                        self.assertEqual(files(),original)
+                    finally:
+                        for name,value in old.items():
+                            setattr(devices,name,value)
+                self.assertEqual(post({"action":"cancel","receipt":run["receipt"]}),
+                                 (200,{"state":"cancelled"}))
+                self.assertEqual(post(run),(409,{"state":"stale"}))
+                return
+            if mode=="exclusive":
+                closed=[]
+                devices.operations._v15=SimpleNamespace(close=lambda:closed.append(True))
             status,result=post(run)
+            if mode=="exclusive":
+                self.assertEqual(observed,[(423,True)],
+                    "native admission must deny concurrent authenticated HTTP and close the UI store")
+                self.assertEqual(closed,[True])
+                self.assertEqual(lifecycle_status(),200)
             self.assertEqual(post(run),(409,{"state":"stale"}))
-            if mode=="complete":
+            if mode in ("complete","exclusive"):
                 self.assertEqual((status,result["state"]),(200,"completed"))
                 self.assertEqual(events,["writer","evidence","sqlite"])
                 self.assertEqual([row["deleted_rows"] for row in result["results"]],[1,1])

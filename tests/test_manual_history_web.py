@@ -61,14 +61,15 @@ class ManualHistoryWebTest(TestCase):
     def test_actual_desktop_loopback_enforces_origin_token_and_blocks_execution(self):
         import http.client
         import json
-        from threading import Thread
+        from threading import RLock,Thread
         from types import SimpleNamespace
         from awqm.desktop_web import desktop_server
         from awqm.desktop_operations import DesktopOperations
         from awqm.manual_history_web import ROUTE
 
         devices=SimpleNamespace(closed=False,handoff_pending=False,service_status=lambda:"stopped",
-                                profiles=SimpleNamespace(root=self.db.parent.parent))
+                                profiles=SimpleNamespace(root=self.db.parent.parent),lock=RLock(),
+                                batch=None,_exception_probe=None,_ownership=lambda:"idle")
         diagnostics=SimpleNamespace(status=lambda:{"writer_active":False})
         operations=devices.operations=DesktopOperations(devices,diagnostics)
         operations._manual_history=self.review

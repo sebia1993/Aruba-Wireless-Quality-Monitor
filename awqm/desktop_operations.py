@@ -1021,10 +1021,42 @@ class DesktopOperations:
                 return False
 
         def quiescent():
-            return authorized() and self.diagnostics.status().get("writer_active") is False
+            return (authorized() and not self.storage_fence.restart_required
+                    and self.devices.batch is None and self.devices._exception_probe is None
+                    and self.devices._ownership()=="idle"
+                    and self.diagnostics.status().get("writer_active") is False)
 
-        return self._manual_history.request(request.get("fields"),owner=owner,
-                                            authorized=authorized,quiescent=quiescent)
+        fields=request.get("fields")
+        from .manual_history_web import _body
+        from .manual_history_plan import PlanRejected
+        from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+        try:
+            action=_body(fields)["action"]
+        except (ValueError,RecursionError):
+            return 400,{"state":"invalid_request"}
+        if action in ("inventory","cancel"):
+            return self._manual_history.request(fields,owner=owner,
+                                                authorized=authorized,quiescent=quiescent)
+        # An explicitly stopped collector is not enough: the UI can still
+        # hold the HourlyRF connection or reopen it in another request.
+        # Reuse the relocation/restore fence, then the actual Desktop admission
+        # lock. Do not stop a writer or acquire the native lease implicitly.
+        with self.storage_fence.exclusive(), self.devices.lock:
+            if not authorized():
+                return 403,{"state":"access_denied"}
+            if not quiescent():
+                return 409,{"state":"not_ready"}
+            try:
+                require_raw_candidate_startup_clear(self.storage_paths.state)
+                if self._current_storage_paths()!=self.storage_paths:
+                    return 409,{"state":"not_ready"}
+                self.close()
+            except (OSError,ValueError,RuntimeError,PlanRejected,SqliteError):
+                return 409,{"state":"not_ready"}
+            if not quiescent():
+                return 409,{"state":"not_ready"}
+            return self._manual_history.request(fields,owner=owner,
+                                                authorized=authorized,quiescent=quiescent)
 
     def _current_storage_paths(self):
         from .storage_locations import resolve_runtime_storage_locations
