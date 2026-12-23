@@ -22,6 +22,10 @@ class Monitor:
     def configure_interval(self, seconds):
         self.interval = seconds
 
+    def storage_resume_status(self):
+        # No actual owner/writer or recoverable worker cohort in this HTTP fixture.
+        return {"requested":False,"held":0,"currently_eligible":0,"rejoin_available":False}
+
     def reset_login_block(self):
         pass
 

@@ -10,14 +10,13 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
+from tools.ui3_routes import open_settings_category
 
 
 def enter(page,url,key):
     page.set_default_timeout(7000)
     page.goto(url+"#settings="+key)
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="devices"]').click()
+    open_settings_category(page,"장비 관리")
 
 
 def main():

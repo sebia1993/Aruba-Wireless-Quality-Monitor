@@ -1,5 +1,6 @@
 """Exercise local settings drafts in actual Chromium without reaching any WLC."""
 from tempfile import TemporaryDirectory
+import os
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -150,6 +151,9 @@ def verify(browser):
         expect(page.locator("#alerts-enabled")).to_be_checked()
         def open_retention():
             open_settings_category(page, "데이터 관리")
+            details=page.locator("#settings-storage-details")
+            if details.count() and not details.evaluate("node=>node.open"):
+                details.locator(":scope > summary").click()
 
         open_retention()
         reference=page.locator("#raw-history-policy-reference")
@@ -173,6 +177,6 @@ def verify(browser):
 
 if __name__ == "__main__":
     with sync_playwright() as playwright:
-        with playwright.chromium.launch() as browser:
+        with playwright.chromium.launch(executable_path=os.environ.get('AWQM_TEST_CHROMIUM')) as browser:
             verify(browser)
     print("Settings draft Chromium: PASS (dirty/revert/cancel/navigation/save-only/zero WLC connections)")

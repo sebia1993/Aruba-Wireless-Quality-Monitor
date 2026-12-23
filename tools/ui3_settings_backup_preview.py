@@ -1,4 +1,5 @@
 """Synthetic browser coverage for the read-only settings backup preview."""
+import os
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,12 +11,12 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
+from tools.ui3_routes import open_settings_category
 
 
 def check(page):
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    from tools.ui3_routes import open_settings_backup
+    open_settings_backup(page)
     panel = page.locator("#operator-backup-preview")
     expect(panel).to_be_visible(timeout=5000)
     requests = []
@@ -250,12 +251,12 @@ def check_service_table_ui(page):
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
-        with server(root/"desktop") as (base, token, devices), pw.chromium.launch() as browser:
+        with server(root/"desktop") as (base, token, devices), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
             page = browser.new_page(viewport={"width": 390, "height": 840})
             page.goto(base+"#settings="+token)
             check(page)
             check_desktop_tables(page,devices)
-        with service_fixture(root/"service", synthetic_view(root/"records")) as (base, cert), pw.chromium.launch(args=[
+        with service_fixture(root/"service", synthetic_view(root/"records")) as (base, cert), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"), args=[
             "--ignore-certificate-errors-spki-list="+fixture_spki(cert)
         ]) as browser:
             for role in ("admin", "operator"):

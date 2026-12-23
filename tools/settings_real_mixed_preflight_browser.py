@@ -55,8 +55,7 @@ def main():
         page = browser.new_page()
         page.goto(url+"#settings="+key)
         page.locator('#nav [data-view="settings"]').click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-        page.locator('[data-settings-tab="devices"]').click()
+        expect(page.get_by_role("tab", name="장비 및 계정")).to_have_attribute("aria-selected", "true")
         start = page.locator("#preflight")
         post = []
         page.on("request", lambda req: post.append(json.loads(req.post_data or "{}"))

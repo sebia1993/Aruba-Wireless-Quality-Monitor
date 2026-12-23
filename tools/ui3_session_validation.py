@@ -1,4 +1,5 @@
 """Real loopback TLS, shared cookies, two roles, no production credentials."""
+import os
 from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import expand_advanced_settings
 import tempfile
@@ -150,7 +151,7 @@ def run():
         thread.start()
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)])
+                browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)])
                 try:
                     exercise(browser.new_context(), "https://" + cfg.authority, cert, auth)
                 finally:

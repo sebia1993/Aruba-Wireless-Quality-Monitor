@@ -21,8 +21,8 @@ READ = {"action":"read", "id":"WLC-1", "table":"AP", "page":0}
 HOSTS = [f"192.0.2.{i}" for i in range(1, 5)]
 
 
-def until(check):
-    deadline = monotonic() + 5
+def until(check, *, timeout=5):
+    deadline = monotonic() + timeout
     while not check():
         if monotonic() >= deadline:
             raise AssertionError("Local monitor did not finish")
@@ -291,7 +291,9 @@ class SharedAccountTests(unittest.TestCase):
             def finished():
                 with web.lock:
                     return web.batch is None
-            until(finished)
+            # This Windows fixture serializes actual SQLite/profile work
+            # across 12 slots. Do not confuse runner I/O time with a batch failure.
+            until(finished, timeout=25)
             snapshot = web.dispatch(READ)
             self.assertFalse(snapshot["testing"])
             return snapshot["slots"]

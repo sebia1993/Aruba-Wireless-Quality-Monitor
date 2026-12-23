@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
+from tools.ui3_routes import open_settings_category
 
 
 def main():
@@ -32,9 +33,7 @@ def main():
         page=browser.new_page()
         page.set_default_timeout(7000)
         page.goto(url+"#settings="+key)
-        page.locator('#nav [data-view="settings"]').click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-        page.locator('[data-settings-tab="devices"]').click()
+        open_settings_category(page,"장비 관리")
         login=page.get_by_role("button",name="전체 로그인 확인",exact=True)
         preflight=page.locator("#preflight")
         note=page.locator("#saved-check-scope")
@@ -53,9 +52,7 @@ def main():
         addresses.fill("\n".join(hosts))
         if login.is_disabled():
             page.reload()
-            page.locator('#nav [data-view="settings"]').click()
-            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-            page.locator('[data-settings-tab="devices"]').click()
+            open_settings_category(page,"장비 관리")
         for button,action in ((login,"test_all"),(preflight,"preflight_all")):
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and
                    r.request.method=="POST" and json.loads(r.request.post_data).get("action")==action) as reply:

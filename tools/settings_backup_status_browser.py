@@ -13,6 +13,7 @@ from awqm.storage import Store
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
+from tools.ui3_routes import open_settings_category
 
 NOW=1800000000
 
@@ -29,9 +30,13 @@ def cached(core, state):
 
 def data(page):
     page.set_default_timeout(7000)
-    page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="data"]').click()
+    open_settings_category(page,"데이터 관리")
+    primary=page.locator("#settings-backup-primary")
+    if primary.is_visible() and not primary.evaluate("node=>node.open"):
+        primary.locator(":scope > summary").click()
+    storage = page.locator("#settings-storage-details")
+    if storage.is_visible() and not storage.evaluate("node => node.open"):
+        storage.locator(":scope > summary").click()
 
 
 def field(page, name):

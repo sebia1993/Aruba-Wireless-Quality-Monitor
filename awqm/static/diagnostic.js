@@ -9399,6 +9399,8 @@ let settingsTab="home", diagScope="", restoring=false;
 const isSettings=v=>["settings","admin","operations"].includes(v);
 function normalizeSettingsTab(tab){
   const mapped=legacySettingsTabMap[tab]||tab;
+  if(desktopHost&&mapped==="home")return "devices";
+  if(desktopHost&&mapped==="quality")return "collection";
   return settingsKeys.includes(mapped)?mapped:null;
 }
 function syncSettingsTabs(){
@@ -9408,8 +9410,9 @@ function syncSettingsTabs(){
   settingsTab=activeTab;
   for(const b of settingsControls()){
     const key=b.dataset.settingsTab;
-    b.hidden=false;
-    const active=key===settingsTab;
+    b.hidden=desktopHost&&key==="quality";
+    if(key==="collection")b.textContent=desktopHost?"수집 및 알림":"수집 관리";
+    const active=!b.hidden&&key===settingsTab;
     if(b.getAttribute("role")==="tab"){
       b.setAttribute("aria-selected",String(active));
       b.tabIndex=active||!bar.querySelector('[data-settings-tab="'+settingsTab+'"]')&&key==="devices"?0:-1;
@@ -9714,6 +9717,16 @@ function settingsBackupPreviewPanel(){
   output.setAttribute("aria-live","polite");
   const generation=sessionGeneration;
   const active=()=>panel.isConnected&&!expired&&!document.body.dataset.sessionPending&&generation===sessionGeneration;
+  // A successful restore rebuilds this panel. Keep the operator's current
+  // disclosure open, without opening it on entry or affecting Service.
+  const renderRestoredBackup=()=>{
+    const wasOpen=desktopHost&&panel.closest("#settings-backup-primary")?.open===true;
+    render();
+    if(wasOpen&&!expired&&generation===sessionGeneration&&view==="settings"&&settingsTab==="data"){
+      const restored=$("settings-backup-primary");
+      if(restored){restored.open=true;restored.querySelector("summary")?.focus({preventScroll:true});}
+    }
+  };
   const names=Object.freeze({
     display:"화면 설정",referenceThresholds:"표시 임계치",overviewLayout:"카드 배치",columns:"관측 표",presets:"필터 프리셋",
     theme:"테마",font:"글꼴 크기",density:"표 행 간격",shortcuts:"단축키",highContrast:"고대비",drawerWidth:"상세 창 너비",
@@ -9842,7 +9855,7 @@ function settingsBackupPreviewPanel(){
             if(!active())return;
             dom.setColumnStore(fresh.columns||{},columns=>tableStore.save({columns}));
           }
-          dialog.close();render();
+          dialog.close();renderRestoredBackup();
           notice(tableSaved?"관측 표 설정을 복원했습니다.":"관측 표 설정에 변경이 없습니다.");
           return;
         }
@@ -9864,7 +9877,7 @@ function settingsBackupPreviewPanel(){
           const encoded=JSON.stringify(next.settings.presets);
           if(encoded.length>4096)throw Error("settings too large");
           localStorage.setItem(presetKey,encoded);
-          dialog.close();render();
+          dialog.close();renderRestoredBackup();
           notice("이 브라우저의 필터 프리셋을 복원했습니다.");
           return;
         }
@@ -9883,7 +9896,7 @@ function settingsBackupPreviewPanel(){
           chooseTheme(uiViewPrefs.theme??readLocal(themeKey));
         applyFontScale(uiViewPrefs.font);applyRowDensity(uiViewPrefs.density);
         applyOperatorContrast(uiViewPrefs.highContrast);resizeDrawer(uiViewPrefs.drawerWidth??420);
-        dialog.close();render();
+        dialog.close();renderRestoredBackup();
         notice("이 브라우저의 화면 설정을 복원했습니다.");
       }catch(error){
         if(active()&&shown.columns){
@@ -11016,6 +11029,9 @@ function openSettingsShortcut(target,focus){
   if(settingsTab!==target)return;
   const panel=focus?$(focus):null;
   if(!panel){$("settings-home-back").focus();return;}
+  for(let parent=panel.parentElement?.closest("details");parent;parent=parent.parentElement?.closest("details")){
+    parent.open=true;
+  }
   if(panel.tagName==="DETAILS"){panel.open=true;panel.querySelector("summary").focus();}
   else {panel.tabIndex=-1;panel.focus();}
 }
@@ -12092,6 +12108,13 @@ function showSettings(c){
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
   settingsTab=tab;
+  function appendQualitySettings(target){
+    if(window.AwqmV15Panels?.qualityPolicyPanel){
+      target.append(window.AwqmV15Panels.qualityPolicyPanel({canEdit:desktopHost||admin}));
+    }
+    if(availability)target.append(availability.settings());
+    target.append(referenceThresholdSettings());
+  }
 
   if(tab==="home"){
     const menu=el("nav",null,"settings-shortcut-grid");
@@ -12160,7 +12183,11 @@ function showSettings(c){
     }
     if(desktopHost){
       if(window.AwqmV15Panels?.controlAccountPanel){
-        c.append(window.AwqmV15Panels.controlAccountPanel({canEdit:true}));
+        const advanced=el("details");
+        advanced.id="settings-control-account";
+        advanced.append(el("summary","고급 · 제어 전용 계정"),
+          window.AwqmV15Panels.controlAccountPanel({canEdit:true}));
+        c.append(advanced);
       }
       return;
     }
@@ -12181,35 +12208,63 @@ function showSettings(c){
   if(tab==="collection"){
     if(window.AwqmV15Panels?.collectionPolicyPanel){
       c.append(window.AwqmV15Panels.collectionPolicyPanel({
-        canEdit:desktopHost||admin,
+        canEdit:desktopHost||admin,compactDesktop:desktopHost,
         cadenceOwner:()=>expired||(desktopHost&&operatorLocal?.handoff)?null:sessionGeneration,
         onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
       }));
     }
-    c.append(wlcPerDeviceCollectionSettingsPanel());
+    const perDevice=wlcPerDeviceCollectionSettingsPanel();
+    if(desktopHost){
+      const advanced=el("details",null,"panel");
+      advanced.id="settings-device-collection-advanced";
+      advanced.append(el("summary","고급 · 장비별 수집 및 보호 설정"),perDevice);
+      c.append(advanced);
+    }else c.append(perDevice);
     c.append(hangAdvancedDetails(desktopHost||admin));
+    if(desktopHost){
+      const advanced=el("details",null,"panel");
+      advanced.id="settings-collection-quality";
+      advanced.append(el("summary","고급 · RF 및 장애 판단 기준"));
+      appendQualitySettings(advanced);
+      c.append(advanced);
+    }
     return;
   }
 
   if(tab==="quality"){
-    if(window.AwqmV15Panels?.qualityPolicyPanel){
-      c.append(window.AwqmV15Panels.qualityPolicyPanel({canEdit:desktopHost||admin}));
-    }
-    if(availability)c.append(availability.settings());
-    c.append(referenceThresholdSettings());
+    appendQualitySettings(c);
     return;
   }
 
   if(tab==="data"){
-    if(desktopHost)c.append(desktopResetReviewPanel());
-    else if(admin)c.append(serviceResetScopePanel());
-    if(availability?.retentionSettings)c.append(availability.retentionSettings());
+    const bundle=unifiedSettingsBundlePanel(desktopHost||admin);
+    const backupHost=desktopHost?el("details",null,"panel"):c;
+    if(desktopHost){
+      backupHost.id="settings-backup-primary";
+      backupHost.append(el("summary","설정 백업 및 복원"));
+      c.append(backupHost);
+    }
+    if(bundle)backupHost.append(bundle);
+    if(availability?.retentionSettings){
+      const retention=availability.retentionSettings();
+      if(desktopHost&&retention.querySelector("h3"))retention.querySelector("h3").textContent="데이터 보관 기간 · AP 장애";
+      c.append(retention);
+    }
+    if(desktopHost){
+      const reset=el("details",null,"panel");reset.id="settings-reset-primary";
+      reset.append(el("summary","초기화 옵션 보기"),desktopResetReviewPanel());
+      c.append(reset);
+      const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
+      receipt.setAttribute("aria-label","보관 정책 저장 결과");
+      for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
+      c.append(receipt);renderRetentionReceipts();
+    }else if(admin){
+      c.append(serviceResetScopePanel());
+    }
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){
       c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),
         el("p","최근 관측 Radio 상세에서 대상을 추가한 뒤 여기에서 함께 내보냅니다. 한 Radio만 저장하려면 상세에서 바로 만들 수 있습니다.","obs-note"));
     }
-    const bundle=unifiedSettingsBundlePanel(desktopHost||admin);
-    if(bundle)c.append(bundle);
     const userSettingsHost=buildUserSettingsLegacyHost();
     const obsHost=el("div");
     if(desktopHost){
@@ -12252,12 +12307,12 @@ function showSettings(c){
       }
     }
     if(window.AwqmV15Panels?.unifiedDataBackupPanel){
-      c.append(window.AwqmV15Panels.unifiedDataBackupPanel({
+      backupHost.append(window.AwqmV15Panels.unifiedDataBackupPanel({
         userSettingsLegacyHost:userSettingsHost,
         observationDataNote:obsHost,
       }));
     }else{
-      c.append(userSettingsHost,obsHost);
+      backupHost.append(userSettingsHost,obsHost);
     }
   }
 }
@@ -13285,8 +13340,9 @@ function setLocation(v){
     if($("scope-note"))$("scope-note").textContent="";
     updateScopeBar();
     $("restore-target").hidden=!viewContext.get(v)?.target;
+    settingsTab=normalizeSettingsTab(settingsTab)||"devices";
     $("settings-tabs").hidden=!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
-    $("settings-home-back").hidden=!isSettings(v)||settingsTab==="home";
+    $("settings-home-back").hidden=!isSettings(v)||(desktopHost?["devices","collection","data"].includes(settingsTab):settingsTab==="home");
     const displayOptions=$("operator-display-settings");
     displayOptions.hidden=expired||!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
     if(displayOptions.hidden)displayOptions.open=false;
@@ -13550,6 +13606,9 @@ window.addEventListener("beforeprint",()=>{
 window.addEventListener("afterprint",()=>{delete document.body.dataset.dailyReportPrint;});
 function openOperatorShortcutHelp(){
   if(expired||detailRoute||document.body.dataset.sessionPending||document.querySelector("dialog[open]"))return;
+  // Native close() clears open synchronously but delivers close later.
+  // A rapid reopen must not leave a stale hidden node with the same ID.
+  document.querySelectorAll("dialog#operator-shortcut-help:not([open])").forEach(node=>node.remove());
   const returnFocus=document.activeElement, dialog=el("dialog",null,"operator-shortcut-help");
   const title=el("h2","키보드 단축키"), keys=el("dl");
   dialog.id="operator-shortcut-help";title.id="operator-shortcut-title";
@@ -13561,8 +13620,13 @@ function openOperatorShortcutHelp(){
   const close=el("button","닫기");close.type="button";close.onclick=()=>dialog.close();
   dialog.append(title,keys,el("p","입력 중에는 문자 단축키가 동작하지 않습니다. 환경 설정의 화면 표시 옵션에서 끌 수 있습니다."),close);
   dialog.addEventListener("close",()=>{
+    const focused=document.activeElement;
+    const needsFallback=!focused||focused===document.body||focused===document.documentElement||dialog.contains(focused);
     dialog.remove();
-    if(!expired&&returnFocus?.isConnected)returnFocus.focus({preventScroll:true});
+    // Native dialog.close() normally restores focus before its queued close
+    // event. Respect a new control selected during that interval.
+    if(needsFallback&&!expired&&!document.querySelector("dialog[open]")&&visibleOperatorControl(returnFocus))
+      returnFocus.focus({preventScroll:true});
   },{once:true});
   document.body.append(dialog);dialog.showModal();
 }
@@ -14490,6 +14554,9 @@ function applyFontScale(size){
   $("operator-font-scale").querySelectorAll("button").forEach(button=>{
     button.setAttribute("aria-pressed",String(button.dataset.scale===scale));
   });
+  $("v15-display-font")?.querySelectorAll("[data-setting-value]").forEach(button=>{
+    button.setAttribute("aria-pressed",String(button.dataset.settingValue===scale));
+  });
 }
 for(const button of $("operator-font-scale").querySelectorAll("button")){
   button.onclick=()=>{if(!expired){applyFontScale(button.dataset.scale);saveViewPreference({font:button.dataset.scale});}};
@@ -14844,7 +14911,7 @@ function mountDisplayOptions(){
     getState:()=>({
       theme:themeMode,
       apPageSize:uiViewPrefs.apPageSize||25,
-      font:uiViewPrefs.font||"md",
+      font:document.documentElement.dataset.fontScale||"md",
       density:uiViewPrefs.density||"compact",
       highContrast:uiViewPrefs.highContrast===true,
       shortcuts:uiViewPrefs.shortcuts!==false,
@@ -14925,7 +14992,12 @@ else{
   if(invalidPrivateBookmark(own))bookmarkFailure="저장된 조회 범위를 복원할 수 없습니다. 개인 북마크 형식을 확인하세요.";
   if(admitted||bookmarkFailure)kioskActive=false;
   const first=trayHangTarget?"incidents":bookmarkFailure?"overview":kioskActive?"noc":initial;
-  if(first==="settings"&&desktopHost&&location.pathname==="/devices")selectSettings("devices",false);
+  if(first==="settings"&&desktopHost){
+    // History state is tab-local, contains no device data, and is only used
+    // after the local shell has admitted this settings route.
+    const previousTab=history.state?.awqm==="settings"?normalizeSettingsTab(history.state.tab):null;
+    selectSettings(previousTab||"devices",false);
+  }
   else if(first!=="overview")navigate(first,false);
   else{if(unified)setLocation(view);render();refresh();}
   rememberRoute(true);

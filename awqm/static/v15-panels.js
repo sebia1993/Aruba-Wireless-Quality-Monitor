@@ -1657,7 +1657,12 @@ window.AwqmV15Panels = (() => {
 
     const diagTools = el("div", null, "panel-tools");
     if (opts.onOpenDiagnostics) diagTools.append(btn("수집 진단 화면 열기", () => opts.onOpenDiagnostics()));
-    box.append(status, persisted, draftNote, discardDraft, presetBar, plan, form, diagTools, selfDiagnosticsPanel());
+    const selfStatus=selfDiagnosticsPanel();
+    if(opts.compactDesktop){
+      const advanced=el("details");advanced.id="settings-self-diagnostics";
+      advanced.append(el("summary","고급 · AWQM 자체 상태"),selfStatus);
+      box.append(status,persisted,draftNote,discardDraft,presetBar,plan,form,diagTools,advanced);
+    }else box.append(status,persisted,draftNote,discardDraft,presetBar,plan,form,diagTools,selfStatus);
     void load();
     return box;
   }
