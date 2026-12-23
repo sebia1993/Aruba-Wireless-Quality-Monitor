@@ -809,6 +809,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
 
 _RESET_NOTICE_CODES = {
     "초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요.": "not_started",
+    "초기화를 시작하지 않았습니다. 제어 기록의 진행 중이거나 복구가 필요한 작업을 확인한 뒤 AWQM을 정상 종료하고 다시 미리보기를 확인하세요.": "control_pending",
     "초기화 결과를 확인하지 못했습니다.": "completion_unconfirmed",
     "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.": "recovery_required",
     ("초기화 처리는 완료됐지만 AWQM을 자동으로 다시 열지 못했습니다. "

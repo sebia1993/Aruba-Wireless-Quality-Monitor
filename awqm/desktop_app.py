@@ -1367,10 +1367,11 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             status = dashboard.finish_pending_reset(reconfirm=confirm_drained_reset_plan)
             if status == "completed":
                 restart_status = status
-            elif status in ("not_started", "unconfirmed"):
-                g.MessageBox(0, ("초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요."
-                    if status == "not_started" else "초기화 결과를 확인하지 못했습니다."),
-                    TITLE,c.MB_OK | c.MB_ICONWARNING)
+            elif status in ("not_started", "unconfirmed", "control_pending"):
+                notice={"not_started":"초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요.",
+                        "unconfirmed":"초기화 결과를 확인하지 못했습니다.",
+                        "control_pending":"초기화를 시작하지 않았습니다. 제어 기록의 진행 중이거나 복구가 필요한 작업을 확인한 뒤 AWQM을 정상 종료하고 다시 미리보기를 확인하세요."}
+                g.MessageBox(0, notice[status], TITLE,c.MB_OK | c.MB_ICONWARNING)
         except RecoveryRequired as exc:
             g.MessageBox(0, str(exc), reset_failure_dialog_title(exc), c.MB_OK | c.MB_ICONWARNING)
             raise SystemExit(1) from None

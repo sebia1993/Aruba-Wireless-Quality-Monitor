@@ -347,6 +347,27 @@ class PostDrainResetReview(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(self.file.read_bytes(),b"changed while dialog open")
 
+    def test_unresolved_control_ledger_returns_safe_retry_notice_without_marker(self):
+        from awqm.control_ledger import ControlRestoreBlocked
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset",
+                   side_effect=ControlRestoreBlocked("settings_restore_control_recovery_required")):
+            self.assertEqual(self.handoff.finish(drained=True), "control_pending")
+        self.assertEqual(self.file.read_bytes(), b"original")
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_control_ledger_failure_after_marker_requires_recovery_not_retry(self):
+        from awqm.control_ledger import ControlRestoreBlocked
+        from awqm.data_reset_fence import RecoveryRequired
+        marker=self.root/".awqm-reset-pending.json"
+        def fail_after_marker(*args,**kwargs):
+            marker.write_bytes(b"synthetic interrupted reset")
+            raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset",side_effect=fail_after_marker):
+            with self.assertRaises(RecoveryRequired):
+                self.handoff.finish(drained=True)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.file.read_bytes(), b"original")
+
     def test_existing_interrupted_marker_stops_without_reconfirmation(self):
         from awqm.data_reset_fence import RecoveryRequired
         marker=self.root/".awqm-reset-pending.json"

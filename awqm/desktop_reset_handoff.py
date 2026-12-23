@@ -5,6 +5,7 @@ from time import monotonic
 
 from .data_reset import Mode, ResetPlan, StalePlan, preview
 from .collection_owner import CollectionBusy
+from .control_ledger import ControlRestoreBlocked
 from .data_reset_fence import RecoveryRequired, ResetAdmissionFailure, require_startup_clear
 from .windows_security import current_sid
 
@@ -179,6 +180,12 @@ class DesktopResetHandoff:
                         return "not_started"
                     guard_failed=True
             return "not_started"
+        except ControlRestoreBlocked:
+            # If the marker was already installed, recovery stays fenced;
+            # never imply there was no mutation. Otherwise a normal clean
+            # shutdown/checkpoint and a new preview are required.
+            require_startup_clear(ticket.plan.root)
+            return "control_pending"
         except (StalePlan, CollectionBusy):
             return "not_started"
         finally:
