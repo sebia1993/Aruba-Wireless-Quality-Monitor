@@ -363,10 +363,11 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         ident = target_id(q["id"])
         record("ap_radio_view", ident)
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        evidence = {"review_rf_reference": ap_rf_list_reference()[0]} if callable(ap_rf_list_reference) else {}
         detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests,
                            controller=q.get("controller", ""), area_reference="area_reference" in q,
                            maintenance=q.get("maintenance",""), ap_client_surge=ap_client_surge, ap_loss=ap_loss,
-                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q)
+                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q, **evidence)
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
@@ -487,7 +488,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
                                     controller=q.get("controller",""), aliases=context.get("aliases"),
                                     registered=context.get("registered", ()))
         q = query_fields(path, {"section", "start", "end", "page"},
-                         ("size", "kind", "q", "controller", "notes", "focus", "impact"))
+                         ("size", "kind", "q", "controller", "notes", "focus", "impact", "workflow"))
         if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
             raise ValueError("invalid incident filters")
         if "impact" in q and (q["impact"] != "confirmed" or q["section"] != "current"):
@@ -495,7 +496,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
                           kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
                           page=int(q["page"]), size=int(q.get("size", 25)),
-                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q)
+                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q, workflow=q.get("workflow",""))
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":

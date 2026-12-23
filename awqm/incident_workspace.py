@@ -3,6 +3,7 @@ from collections import Counter
 import sqlite3
 
 from .diagnostic_view import _physical_ap
+from .ap_incident_review import WORKFLOW_STAGES,case_workflow,case_priority
 from .search_filters import validate_filters
 from .service_config import safe_path
 
@@ -132,13 +133,15 @@ def _hang(view, context, start, end):
                           AND (a.action_type='CONFIRM_IMPACT' OR
                                (a.action_type='RETEST' AND a.original_ap=1 AND a.retest_result='FAILURE'))),
                    (SELECT action_type FROM hang_operator_actions a WHERE a.incident_id=i.incident_id
-                    ORDER BY a.created_utc DESC, a.action_id DESC LIMIT 1)
+                    ORDER BY a.created_utc DESC, a.action_id DESC LIMIT 1),
+                   EXISTS(SELECT 1 FROM hang_operator_actions a WHERE a.incident_id=i.incident_id
+                          AND a.action_type='MITIGATION')
               FROM hang_incidents i WHERE i.updated_utc >= ? AND i.updated_utc < ?
             """, (start, end)).fetchmany(_MAX_CASES+1)
     if len(rows) > _MAX_CASES:
         raise RuntimeError("source capacity")
     for (ident, ap, owner, stage, impact, reason, close, first, auto, report, registered,
-         updated, ended, observed_recovery, service_recovery, note, confirmed, action) in rows:
+         updated, ended, observed_recovery, service_recovery, note, confirmed, action, actual_work) in rows:
         if ap.startswith("service-group:"):
             continue
         yield {"id": ident, "physical": ap, "controller": context.get("owners", {}).get(owner),
@@ -146,6 +149,7 @@ def _hang(view, context, start, end):
                "state": stage, "impact": bool(confirmed or impact == "IMPACT_CONFIRMED"),
                "service_state": impact, "observed_recovery": observed_recovery,
                "service_recovery": service_recovery, "working": action == "MITIGATION" and not ended,
+               "actual_work":bool(actual_work),
                "reason": reason, "close": close,
                "started": min((t for t in (first, auto, report, registered) if t is not None), default=updated),
                "updated": updated, "ended": ended, "noted": bool(note), "action": action,
@@ -158,7 +162,7 @@ def _v15(view, context, start, end):
     # Bind both AP and owner, and expose only its state, never commands/results.
     for row in _read(view, safe_path(context["root"], INVESTIGATION_DB), """
         WITH latest AS (
-            SELECT incident_id, physical_ap_id, owner_wlc_id, state,
+            SELECT incident_id, physical_ap_id, owner_wlc_id, state, started_at,
                    COALESCE(finished_at,started_at,approved_at) AS changed,
                    ROW_NUMBER() OVER (PARTITION BY incident_id,physical_ap_id,owner_wlc_id
                                       ORDER BY approved_at DESC,rowid DESC) AS seq
@@ -169,12 +173,13 @@ def _v15(view, context, start, end):
                i.state, COALESCE(i.first_auto_utc,i.first_report_utc,i.recorded_at) AS started,
                MAX(i.updated_at, COALESCE(j.changed,0)) AS updated, i.service_recovered_at AS ended,
                i.observed_recovered_at AS observed_recovery, i.service_impact_confirmed AS impact,
-               i.symptom_type AS reason, i.note!='' AS noted, j.state AS action,
+               i.symptom_type AS reason, i.note!='' AS noted, j.state AS action, j.started_at AS work_started,
                i.first_auto_utc IS NOT NULL AS suspected, i.first_auto_utc IS NULL AS reported
           FROM hang_incidents_v15 i LEFT JOIN latest j ON j.incident_id=i.incident_id
             AND i.physical_ap_id=j.physical_ap_id AND i.owner_wlc_id=j.owner_wlc_id AND j.seq=1
          WHERE MAX(i.updated_at, COALESCE(j.changed,0)) >= ? AND i.updated_at < ?""", (end, start, end)):
         row["working"] = row["action"] in ("QUEUED", "RUNNING") and row["ended"] is None
+        row["actual_work"] = row.pop("work_started",None) is not None
         yield row
 
 
@@ -235,6 +240,7 @@ def _availability(view, context, start, end):
                    "started": row.get("started_at"), "updated": row["at"], "ended": row.get("recovered_at"),
                    "state": row["state"], "reason": row["kind"], "suspected": True,
                    "action": task.get("state"), "assignee": task.get("assignee") if admin else None,
+                   "assignee_known": bool(admin and (task or not row.get("inspection"))),
                    "noted": bool(admin and task.get("note")), "recurrence": bool(row.get("recurrence")),
                    "common": bool(row.get("common")), "working": task.get("state") == "working"}
 
@@ -251,10 +257,12 @@ def _actions(view, context, start, end):
 
 
 def cases(view, context, *, section, start, end, page, size=25, kind="all", controller="",
-          query="", notes=False, focus=False, confirmed_only=False, _all_rows=False):
+          query="", notes=False, focus=False, confirmed_only=False, _all_rows=False, workflow=""):
     """Resolve identities once, then count, sort and page across the selected sources."""
     _page(query, page, size)
     validate_filters(controller, "")
+    if workflow not in ("","all",*(WORKFLOW_STAGES-{"closed"})) or workflow and section!="current":
+        raise ValueError("invalid incident workflow")
     if (section not in ("current", "history") or kind not in ("all", "hang", "availability", "rf")
             or not 0 <= start < end <= min(start+366*86400, 2**62)):
         raise ValueError("invalid incident scope")
@@ -362,7 +370,7 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
                 original["sources"].append({"source":source, "id":row["id"], "state":row["state"],
                                             "updated":row["updated"], "ended":row.get("ended")})
                 original["impact"] |= row["impact"]
-                for key in ("suspected", "noted", "working"):
+                for key in ("suspected", "noted", "working", "actual_work", "assignee_known"):
                     original[key] = bool(original.get(key) or row.get(key))
                 for key in ("assignee", "action", "close", "observed_recovery", "ended"):
                     if row.get(key) and (not original.get(key) or row["updated"] > original["updated"]):
@@ -377,12 +385,31 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
         counts = Counter({source: 0 for source in counts})
         for row in records:
             counts.update(source["source"] for source in row["sources"])
-    records.sort(key=lambda r: (-r["updated"], r["source"], r["id"]))
+    workflow_summary = None
+    if workflow:
+        for row in records:
+            row["workflow"] = case_workflow(row)
+        stages = Counter(row["workflow"]["stage"] for row in records)
+        impact = [row for row in records if row["impact"]]
+        workflow_summary={"total":len(records),"action_needed":stages["action_needed"],
+                          "working":stages["working"],"recovery_pending":stages["recovery_pending"],
+                          "held":stages["held"],"impact_confirmed":len(impact),
+                          "confirmed_aps":len({row["target"] for row in impact if row["target"]}),
+                          "unidentified_impact":sum(not row["target"] for row in impact)}
+        if workflow != "all":
+            records = [row for row in records if row["workflow"]["stage"]==workflow]
+            counts = Counter({source:0 for source in counts})
+            for row in records:
+                counts.update(source["source"] for source in row["sources"])
+        records.sort(key=case_priority)
+    else:
+        records.sort(key=lambda r: (-r["updated"], r["source"], r["id"]))
     incidents = [r for r in records if r["source"] != "reboot"]
     missing_proof = (section == "history" and scope and
                      not any(lo < end and hi > start for _, lo, hi in view.history_windows))
     return {"as_of": end-1, "total": len(records), "page": page, "size": size,
             **({"history_basis": "membership_unconfirmed"} if missing_proof else {}),
+            **({"workflow_summary":workflow_summary} if workflow_summary is not None else {}),
             "targets": len({r["target"] for r in incidents if r["target"]}),
             "unidentified": sum(not r["target"] for r in incidents),
             "confirmed": sum(r["impact"] for r in incidents),

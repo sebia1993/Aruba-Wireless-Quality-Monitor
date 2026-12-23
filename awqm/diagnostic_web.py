@@ -641,7 +641,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               rf_context=rf_ctx,
                                               command_periods=command_periods,
                                               ap_rf_list_reference=(lambda: _v15().ap_rf_list_reference())
-                                              if path.path == "/api/observations/aps" else None,
+                                              if path.path in ("/api/observations/aps","/api/observations/ap") else None,
                                               ap_client_surge=ap_client_surge if path.path in (
                                                   "/api/observations/aps", "/api/observations/ap",
                                               ) else None,

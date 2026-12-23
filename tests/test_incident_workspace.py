@@ -132,6 +132,30 @@ class WorkspaceTests(unittest.TestCase):
         with patch("awqm.incident_workspace._v15",return_value=[dict(row, started=self.now-66)]):
             self.assertEqual(self.read()["total"],3)
 
+    def test_workflow_summary_priority_and_filter_precede_pagination(self):
+        base={"physical":self.pid,"controller":"WLC-1","started":self.now-80,
+              "updated":self.now-5,"state":"OPEN"}
+        self.enterContext(patch("awqm.incident_workspace._hang",return_value=[
+            dict(base,id="H1",impact=True,actual_work=True)]))
+        self.enterContext(patch("awqm.incident_workspace._v15",return_value=[
+            dict(base,id="H1",impact=True,updated=self.now-1),
+            dict(base,id="H2",suspected=True,working=True,action="QUEUED"),
+            dict(base,id="H3",observed_recovery=self.now-2)]))
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[
+            dict(base,id="D1",reason="STATE_DOWN",assignee="tech",action="ack",updated=self.now)]))
+        self.enterContext(patch("awqm.incident_workspace._rf",return_value=[
+            dict(base,id="R1",state="PERSISTENT")]))
+        result=self.read(size=1,workflow="all")
+        self.assertEqual(result["workflow_summary"],{"total":5,"action_needed":3,
+            "working":1,"recovery_pending":1,"held":0,"impact_confirmed":1,
+            "confirmed_aps":1,"unidentified_impact":0})
+        self.assertEqual(result["rows"][0]["id"],"H1")
+        action=self.read(workflow="action_needed")
+        self.assertEqual([r["id"] for r in action["rows"]],["D1","H2","R1"])
+        self.assertEqual(action["total"],3)
+        self.assertEqual(action["workflow_summary"],result["workflow_summary"])
+        self.assertEqual(self.read(workflow="recovery_pending")["rows"][0]["id"],"H3")
+
     def test_confirmed_ap_route_filters_authoritative_records_before_page(self):
         item = {"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
                 "updated":self.now-5,"state":"INVESTIGATING","impact":False}

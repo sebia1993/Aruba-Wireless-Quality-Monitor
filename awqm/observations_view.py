@@ -16,6 +16,7 @@ from .ap_client_surge import APClientSurgeHistory, AP_MODEL
 from .desktop_client_cohort import INCOMPATIBLE_MEASUREMENT
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
+from .observation_scope import in_window
 from .model import number
 from .operator_ap_areas import AREA_ID, AREA_LIMIT, ap_area, area_filter_chips, area_groups, area_prefix, cochannel_reference, current_channel_rows
 from .operator_ap_weekly_stability import AP_STABILITY_AP_LIMIT, rank_weekly_stability
@@ -350,12 +351,14 @@ def _is_factory_ap_name(display_name, physical):
 
 
 def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None, controller_filter="",
-                              include_client_surge=False, include_loss=False, rf_reference=DEFAULT_RF_POLICY):
+                              include_client_surge=False, include_loss=False, rf_reference=DEFAULT_RF_POLICY, review_rf_reference=...):
     """Group stored view.rows strictly by verified physical AP identity (site:wired_mac).
 
     Never groups rows lacking a verified physical AP ID; those are returned
     separately under unidentified_stored so they are never merged by display name/IP.
     """
+    if review_rf_reference is ...:
+        review_rf_reference = rf_reference
     ap_meta_map, source_ap_list, bsses_by_ctrl_ap, _ = _index_desktop_aps_and_bsses(desktop_cache)
     groups = defaultdict(list)
     unidentified_stored = []
@@ -403,6 +406,11 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
                 row["controller"], row["id"], row["observed_at"], obs_att["status"], now,
             ) if row_cls.get("display_fresh") and rf_reference is not None
                 and rf_reference.policy_version == DEFAULT_RF_POLICY.policy_version else None,
+            "_incident_rf_reasons": view.incident_radio_review.current_reasons(
+                row["controller"],row["id"],physical,row,policy=review_rf_reference,
+                prior_allowed=lambda stamp: in_window(getattr(view,"history_windows",None),row["controller"],stamp),
+            ) if physical and current and row_cls.get("display_fresh")
+                and row_cls.get("observation_status")=="observed" else [],
             "_operator_baseline": view._operator_rf_baseline(row, bool(row_cls.get("display_fresh"))),
             "_operator_trend_basis": view._operator_rf_trend_basis(row, bool(row_cls.get("display_fresh"))),
         }
@@ -771,6 +779,11 @@ def _ap_operator_reading(ap, band, *, radio_channel=None, scoped=None, include_b
         reading["recent_change_at"] = recent_change_at
     reading["rf_grade"] = _ap_rf_grade(reading["level"], attention, len(fresh), len(rows))
     reading["reference_candidate_count"] = sum(status in ("watch", "danger") for status in statuses)
+    reading["review_rf_reasons"] = sorted(
+        [dict(reason,band=r.get("band"),channel=r.get("channel"),radio_id=r["id"])
+         for r in fresh if r.get("controller")==ap.get("controller")
+         for reason in r.get("_incident_rf_reasons",())] if not ap.get("_client_owner_conflict") else [],
+        key=lambda item:(item["kind"]!="rf_danger",item["metric"],item["band"],item["channel"] or 0,item["radio_id"]))
     # A partial cohort could be missing its busiest Radio. Do not report
     # headroom unless the selected cohort is complete and comparable.
     if (fresh and len(fresh) == len(rows)
@@ -1256,6 +1269,7 @@ def _ap_model_chips(view, matched, records, cache, selected):
 
 
 def _withhold_current_ap_counts(reading):
+    reading["review_rf_reasons"]=[]
     reading["total_clients"] = reading["partial_clients"] = None
     reading.pop("clients_by_band", None)
     reading["client_total"] = {
@@ -1912,7 +1926,7 @@ def ap_weekday_clients(view, ap_token, *, controller="", maintenance="", lookup=
 
 
 def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller="",
-              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None, summary_only=False):
+              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None, summary_only=False, review_rf_reference=DEFAULT_RF_POLICY):
     """Detailed read model for one verified physical AP (inventory, radios/RF, SSID/BSSID, clients, history)."""
     validate_filters(controller, "")
     effective_cache = desktop_cache if source == "desktop" else None
@@ -1927,6 +1941,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         records, _, _ = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
             controller_filter=controller, include_client_surge=surge_enabled, include_loss=loss_enabled or intermittent_enabled,
+            review_rf_reference=review_rf_reference,
         )
         target = next((r for r in records if r["id"] == ap_token), None)
         if target is None:
@@ -2014,7 +2029,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                 and maintenance_id(view, physical) not in maintenance_ids(maintenance)):
             inventory_recheck = pending(owner, now)
 
-    radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue")}
+    radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue", "_incident_rf_reasons")}
               for row in target["_radios"]]
     bsses = target["_bsses"]
     if source == "desktop":

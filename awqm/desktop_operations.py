@@ -1135,7 +1135,7 @@ class DesktopOperations:
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
-                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path=="/api/observations/aps" else None,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap") else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):

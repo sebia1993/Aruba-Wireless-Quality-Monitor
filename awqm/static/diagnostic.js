@@ -384,7 +384,7 @@ const availability = window.AwqmAvailability?.({
   retentionReceipt:desktopHost?window.awqmRetentionReceipt:null,
   show:()=>{
     incidentsHubState.tab="availability";
-    Object.assign(incidentIndexState.current,{kind:"availability",page:1,notes:false,focus:false,q:""});
+    Object.assign(incidentIndexState.current,{kind:"availability",page:1,notes:false,focus:false,q:"",workflow:"all"});
     clearDetail();
     if(view==="incidents")renderIncidentsHub($("content"));
     else navigate("incidents");
@@ -8245,7 +8245,7 @@ function rfAcknowledgment(item,published,tone,panel){
 }
 
 const incidentIndexState={
-  current:{kind:"all",page:1,q:"",notes:false,focus:false,confirmedOnly:false},
+  current:{kind:"all",page:1,q:"",notes:false,focus:false,confirmedOnly:false,workflow:"all"},
   history:{kind:"all",page:1,q:"",notes:false,days:30,end:""}
 };
 function incidentScopeParams(params){
@@ -8270,6 +8270,33 @@ function incidentIndex(section,openPanel){
   const sources={hang:"AP Hang",hang_v15:"Hang 신고·조사",availability:"AP 가용성",
     rf:"RF 정책 위험",reboot:"수동 재부팅",focus:"집중 관측"};
   const status=el("p",null,"obs-note"), results=el("div"), action=el("div");
+  const workflowGroup=el("div",null,"panel-tools incident-workflow");
+  workflowGroup.setAttribute("role","group");
+  workflowGroup.setAttribute("aria-label","현재 사건 처리 단계");
+  const workflowLabels={all:"현재 사건",action_needed:"조치 필요",working:"조치 중",
+    recovery_pending:"복구 확인 대기",held:"보류·예외"};
+  const stageButtons=new Map();
+  const stageLabel=el("p",null,"obs-note");
+  if(!history)for(const [key,label] of Object.entries(workflowLabels)){
+    const b=el("button",label+" 미확인");b.type="button";b.disabled=true;
+    b.onclick=()=>{state.workflow=key;state.page=1;void load();};
+    b.setAttribute("aria-pressed",String((state.workflow||"all")===key));
+    stageButtons.set(key,b);workflowGroup.append(b);
+  }
+  function showWorkflow(data){
+    const totals=data?.workflow_summary;
+    for(const [key,b] of stageButtons){
+      const value=totals?.[key==="all"?"total":key];
+      b.textContent=workflowLabels[key]+" "+(Number.isSafeInteger(value)?
+        (data.complete?value+"건":"확인 "+value+"건 · 전체 미확인"):"미확인");
+      b.disabled=!Number.isSafeInteger(value);
+      b.setAttribute("aria-pressed",String((state.workflow||"all")===key));
+    }
+    stageLabel.textContent=totals?
+      "서비스 영향 확인 "+totals.impact_confirmed+"건 · 식별 AP "+totals.confirmed_aps+"대"+
+      (totals.unidentified_impact?" · AP 연결 미확인 "+totals.unidentified_impact+"건":"")+
+      (data.complete?"":" · 일부 출처만 집계"):"처리 단계 전체 건수 미확인";
+  }
   status.setAttribute("role","status");
   const button=(label,fn)=>{
     const b=el("button",label);b.type="button";b.onclick=fn;return b;
@@ -8346,7 +8373,10 @@ function incidentIndex(section,openPanel){
     if(state.q)p.set("q",state.q);
     if(state.notes)p.set("notes","1");
     if(state.focus)p.set("focus","1");
-    if(!history&&state.confirmedOnly)p.set("impact","confirmed");
+    if(!history){
+      if(state.confirmedOnly)p.set("impact","confirmed");
+      p.set("workflow",state.workflow||"all");
+    }
     const retry=button("사건 다시 조회",()=>load());
     if(action.hasChildNodes()||results.querySelector("details[open]"))action.replaceChildren();
     status.textContent="사건 기록을 확인하는 중입니다.";
@@ -8366,10 +8396,12 @@ function incidentIndex(section,openPanel){
       if(!active())return;
       toolAnchor=captureToolAnchor();
       if(data.observation_scope?.problem||history&&data.observation_scope?.history_basis==="membership_unconfirmed"){
+        if(!history)showWorkflow(null);
         results.replaceChildren();status.replaceChildren(el("span","선택 범위의 당시 소속 근거 부족 · 총계 미확인"),retry);return;
       }
       if(!Array.isArray(data.rows)||!Array.isArray(data.failed)||!data.counts)throw Error("invalid case page");
       if(data.total>0&&(state.page-1)*data.size>=data.total){state.page=1;return load();}
+      if(!history)showWorkflow(data);
       const verifiedTargetSummary = !history&&state.confirmedOnly
         ? (data.complete&&data.unidentified===0 ? "식별된 장애 AP "+data.targets+"대" : "장애 AP 대수 미확인")
         : "대상 AP "+data.targets+"대";
@@ -8412,18 +8444,19 @@ function incidentIndex(section,openPanel){
           const basis=r.impact?"장애 확인":r.reported?"신고 · 영향 미확인":r.suspected?"장애 의심":"영향 미확인";
           const ended=r.ended?(r.state==="RECOVERED_CONFIRMED"?"복구 완료":"종료"):"";
           const outcome=r.history_unavailable?"과거 근거 복원 불가":
-            r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.working?"조치 중":"",basis,r.state,r.service_state].filter(Boolean).join(" · ");
+            r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.workflow?workflowLabels[r.workflow.stage]:r.working?"조치 중":"",basis,r.state,r.service_state].filter(Boolean).join(" · ");
           const reason=({STATE_DOWN:"Down",UPTIME_RESET:"재부팅 추정",MANUAL_SENT:"수동 재부팅 명령 전송",OPERATOR_REPORT:"운영자 신고"})[r.reason]||r.reason;
           const owner=r.owner_basis==="current_radio"?"현재 관측 "+r.controller+" (신고 당시 소속 미확인)":r.controller||"소속 미확인";
           return [kst(r.started),r.name+" · "+owner,
             [sources[r.source],reason,r.recurrence?"반복 단절":null,r.common?"공통 사건 연계":null].filter(Boolean).join(" · "),
-            outcome,[r.assignee,r.source==="rf"?incidentVerdict(r):r.action,r.close,r.noted?"메모 있음":""].filter(Boolean).join(" · ")||"—",kst(r.updated),details];
+            outcome,[r.assignee||(!history&&r.workflow?(r.workflow.assignee_state==="unassigned"?"미배정":"담당 미확인"):null),r.source==="rf"?incidentVerdict(r):r.action,r.close,r.noted?"메모 있음":""].filter(Boolean).join(" · ")||"—",kst(r.updated),details];
         })));
       if(data.page>1||data.total>data.size)nodes.push(renderObsPager(data.total,data.page,data.size,n=>{state.page=n;load();}));
       results.replaceChildren(...nodes);
     }catch{
       if(active()){
         toolAnchor??=captureToolAnchor();
+        if(!history)showWorkflow(null);
         status.replaceChildren(el("span","사건 집계 조회 불가 · 전체 건수 미확인"),retry);
       }
     }finally{
@@ -8433,7 +8466,7 @@ function incidentIndex(section,openPanel){
       }
     }
   }
-  box.append(form,status,results,action);
+  box.append(form,...(!history?[workflowGroup,stageLabel]:[]),status,results,action);
   box.reload=load;
   return box;
 }
@@ -8477,7 +8510,7 @@ async function renderIncidentsHub(parent){
   const openPanel=(next,reset=false)=>{
     if(expired||!hub.isConnected)return;
     if(next!=="history"||reset)incidentCutoff=null;
-    if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1});
+    if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1,workflow:"all"});
     incidentsHubState.hangGroup=null;
     incidentsHubState.tab=next;
     incidentsHubState.toolsOpen=reset;
@@ -8585,7 +8618,7 @@ async function renderIncidentsHub(parent){
           onOpenComparison:openV15Comparison,
           onOpenIncident:id=>{
             if(expired||!hub.isConnected||typeof id!=="string")return;
-            Object.assign(incidentIndexState.current,{kind:"all",q:id,page:1,notes:false,focus:false});
+            Object.assign(incidentIndexState.current,{kind:"all",q:id,page:1,notes:false,focus:false,workflow:"all"});
             openPanel("current");
           },
         }));
@@ -11251,7 +11284,7 @@ function openBoardKpi(kind,confirmedOnly=false){
     });
     incidentsHubState.tab="current";
     incidentsHubState.toolsOpen=kind==="suspected-ap";
-    Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly});
+    Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly,workflow:"all"});
     incidentsHubState.candidatePage=1;
     incidentsHubState.formalPage=1;
     incidentsHubState.autoRun=false;
