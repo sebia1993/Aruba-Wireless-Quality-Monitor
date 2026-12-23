@@ -550,6 +550,11 @@ class FullResetBeforeState(unittest.TestCase):
                         full.resume_windows_desktop_full_reset(plan, intent, phase="sealed",
                             disposition="commit", authorized=yes)
                     self.assertEqual(exc.exception.phase, "terminal")
+                    # A wrapped orchestration interruption must report the
+                    # inner verified support location, not the wrapper line.
+                    from awqm.data_reset_fence import reset_failure_dialog_title
+                    self.assertRegex(reset_failure_dialog_title(exc.exception),
+                                     r"^AWQM 초기화 \[history:[0-9]{1,4}\]$")
                     for phase,status in (("terminal", "completed"), ("closeout", "already_completed")):
                         result = full.resume_windows_desktop_full_reset(plan, intent, phase=phase,
                             disposition="commit", authorized=yes)

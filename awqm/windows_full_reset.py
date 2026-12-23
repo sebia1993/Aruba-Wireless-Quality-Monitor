@@ -558,11 +558,11 @@ def _full_custody_step(confirmed, intent, *, authorized, phases, rollback):
     except (OSError, ValueError) as exc:
         if isinstance(exc, RecoveryRequired):
             raise
-        raise RecoveryRequired() from None
+        raise RecoveryRequired() from exc
     except Exception as exc:
         if type(getattr(exc, "winerror", None)) is not int:
             raise
-        raise RecoveryRequired() from None
+        raise RecoveryRequired() from exc
 
 
 @dataclass(frozen=True, slots=True)

@@ -829,8 +829,9 @@ _RESET_ADMISSION_NOTICE = re.compile(
 
 def _reset_notice_code(text):
     if support := re.fullmatch(r"AWQM 초기화 \["
-            r"(fence|journal|guard|full|history|plan|terminal|native|handoff):([1-9][0-9]{0,3})\]", text):
-        return f"support.{support[1]}.{support[2]}"
+            r"(fence|journal|guard|full|history|plan|terminal|native|handoff):([1-9][0-9]{0,3})"
+            r"(?::(missing|access_denied|sharing|already_exists|ntstatus-[0-9a-f]{8}))?\]", text):
+        return f"support.{support[1]}.{support[2]}" + (f".{support[3]}" if support[3] else "")
     if match := _RESET_ADMISSION_NOTICE.fullmatch(text.replace("\r\n", "\n")):
         return match[1]
     return _RESET_NOTICE_CODES.get(text)

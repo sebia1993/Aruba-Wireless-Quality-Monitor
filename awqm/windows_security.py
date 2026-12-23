@@ -960,7 +960,9 @@ def rename_held_reset_object(source, target_directory, leaf, *, full_target=None
     if status==0xC0000035:  # STATUS_OBJECT_NAME_COLLISION
         raise FileExistsError("reset destination already exists")
     if status!=0:  # Includes STATUS_PENDING; do not assume or repeat a move.
-        raise OSError(f"held reset move not confirmed (NTSTATUS {status:#010x})")
+        error=OSError(f"held reset move not confirmed (NTSTATUS {status:#010x})")
+        error.reset_native_status=status
+        raise error
     check_file()
     check_directory()
 

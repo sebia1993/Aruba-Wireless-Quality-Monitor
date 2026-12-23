@@ -303,6 +303,12 @@ class UninstallTransportEvidenceTests(unittest.TestCase):
         self.assertNotIn("fixture", title)
         self.assertIsNone(_reset_notice_code(title.replace("fence", "private")))
 
+        self.assertEqual(_reset_notice_code("AWQM 초기화 [native:968:ntstatus-c0000022]"),
+                         "support.native.968.ntstatus-c0000022")
+        self.assertEqual(_reset_notice_code("AWQM 초기화 [native:968:sharing]"),
+                         "support.native.968.sharing")
+        self.assertIsNone(_reset_notice_code("AWQM 초기화 [native:968:private-path]"))
+
 class ResetReconfirmationFixtureTests(unittest.TestCase):
     def test_fixture_only_accepts_fixed_explicit_full_title_and_preview_message(self):
         from tools.installed_app_validation import _matches_reset_reconfirmation

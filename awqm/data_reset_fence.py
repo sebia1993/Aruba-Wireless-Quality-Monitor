@@ -119,13 +119,34 @@ def reset_failure_dialog_title(error):
     """Return the deepest bounded product support location, never a path or error text."""
     if not isinstance(error, RecoveryRequired):
         return "AWQM 초기화"
-    frame = error.__traceback__
     selected = None
-    for _ in range(64):
-        if frame is None:
+    category = None
+    visited = set()
+    # A valid RecoveryRequired may wrap the exact failing native step in
+    # an orchestration interruption. Follow explicit causes only; never
+    # print messages, arguments, filenames, or suppressed contexts.
+    for _ in range(8):
+        if id(error) in visited:
             break
-        label = _RESET_SUPPORT_MODULES.get(frame.tb_frame.f_globals.get("__name__"))
-        if label is not None and 0 < frame.tb_lineno < 10_000:
-            selected = f"{label}:{frame.tb_lineno}"
-        frame = frame.tb_next
-    return f"AWQM 초기화 [{selected}]" if selected else "AWQM 초기화"
+        visited.add(id(error))
+        frame = error.__traceback__
+        for _ in range(64):
+            if frame is None:
+                break
+            label = _RESET_SUPPORT_MODULES.get(frame.tb_frame.f_globals.get("__name__"))
+            if label is not None and 0 < frame.tb_lineno < 10_000:
+                selected = f"{label}:{frame.tb_lineno}"
+            frame = frame.tb_next
+        # Fixed categorical Win32 errors and the uint32 returned by our
+        # exact held rename operation are not file/owner information.
+        winerror = getattr(error, "winerror", None)
+        native_status = getattr(error, "reset_native_status", None)
+        if type(winerror) is int and winerror in _RESET_ADMISSION_CAUSES:
+            category = _RESET_ADMISSION_CAUSES[winerror]
+        if type(native_status) is int and 0 < native_status < 2**32:
+            category = f"ntstatus-{native_status:08x}"
+        cause = error.__cause__
+        if not isinstance(cause, (RecoveryRequired, OSError, ValueError)) and type(getattr(cause, "winerror", None)) is not int:
+            break
+        error = cause
+    return f"AWQM 초기화 [{selected}{':' + category if category else ''}]" if selected else "AWQM 초기화"

@@ -685,10 +685,10 @@ def _windows_desktop_terminal(confirmed,intent,*,disposition,authorized,durable)
             return result
     except (OSError,ValueError) as exc:
         if isinstance(exc,RecoveryRequired):raise
-        raise RecoveryRequired() from None
+        raise RecoveryRequired() from exc
     except Exception as exc:
         if type(getattr(exc,'winerror',None)) is not int:raise
-        raise RecoveryRequired() from None
+        raise RecoveryRequired() from exc
 
 
 def inspect_windows_desktop_terminal_cleanup(confirmed,intent,*,disposition,authorized):
