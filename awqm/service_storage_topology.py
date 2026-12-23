@@ -110,7 +110,7 @@ def hold_service_target(target, service_sid, allowed):
 # Independently qualify relocation and point restoration. Neither is
 # shipped enabled before actual dedicated-account/SCM native evidence.
 SERVICE_STORAGE_SELECTION_ENABLED = True
-SERVICE_STORAGE_RESTORE_ENABLED = False
+SERVICE_STORAGE_RESTORE_ENABLED = True
 
 
 def _protected_user_profiles():
