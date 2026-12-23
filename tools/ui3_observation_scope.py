@@ -3,8 +3,10 @@ from tools.ui3_routes import expand_ap_secondary, open_all_ap
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time
+from time import time, monotonic
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+import json
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -28,14 +30,79 @@ def verify(page, *, service):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     # The login form can return before the asynchronous startup route is
     # applied. Wait for the initial dashboard to mount before navigating.
-    expect(page.locator("#content .ui-kpi")).to_have_count(5)
-    page.locator("#nav [data-view=observations]").click()
-    expect(page.locator("body")).to_have_attribute("data-screen", "observations")
-    open_all_ap(page)
+    # Failure-only evidence: bounded route phases and counts; never log
+    # URLs, tokens, identifiers, raw query values or response row contents.
+    started=monotonic()
+    phases=[]
+    finished=[]
+    def classify(req):
+        path=urlsplit(req.url)
+        if req.method=="POST" and path.path=="/api/desktop/analysis":
+            try:path=urlsplit((req.post_data_json or {}).get("source",""))
+            except (TypeError,ValueError,AttributeError):return None
+        if path.path not in ("/api/operations/overview","/api/observations/aps"):
+            return None
+        if path.path=="/api/operations/overview":return {"route":"overview"}
+        params=parse_qs(path.query,keep_blank_values=True)
+        review=params.get("review",[""])[0]
+        return {"route":"aps","review":review if review in ("review","all","confirmed","unknown") else "other",
+                "filtered":any(k in params for k in ("q","controller","band","freshness","risk_status","scope_primary","scope_rf_group","pins_only"))}
+    def mark(phase,req,status=None):
+        category=classify(req)
+        if category:
+            phases.append({"at":round(monotonic()-started,3),"phase":phase,**category,"http":status})
+            if len(phases)>48:del phases[:-48]
+    def sent(req):mark("request",req)
+    def failed(req):mark("failed",req)
+    def response(resp):mark("response",resp.request,resp.status)
+    def complete(req):
+        mark("finished",req)
+        category=classify(req)
+        if category and category["route"]=="aps":
+            finished.append(req)
+            if len(finished)>8:del finished[:-8]
+    for name,listener in (("request",sent),("requestfailed",failed),("response",response),("requestfinished",complete)):
+        page.on(name,listener)
     primary = page.locator("#obs-hub-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
-    expect(primary).to_be_visible()
-    expect(table).to_have_count(8)
+    try:
+        expect(page.locator("#content .ui-kpi")).to_have_count(5)
+        page.locator("#nav [data-view=observations]").click()
+        expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+        open_all_ap(page)
+        expect(primary).to_be_visible()
+        expect(table).to_have_count(8)
+    except AssertionError:
+        completed=[]
+        for req in finished:
+            item=classify(req)
+            try:
+                reply=req.response()
+                item["http"]=reply.status
+                if reply.ok:
+                    value=reply.json()
+                    if type(value.get("total")) is int:item["total"]=value["total"]
+                    if type(value.get("rows")) is list:item["rows"]=len(value["rows"])
+                    scope=value.get("observation_scope")
+                    item["scope_problem"]=bool(isinstance(scope,dict) and scope.get("problem"))
+            except Exception:
+                item["receipt"]="unavailable"
+            completed.append(item)
+        dom=page.evaluate("""()=>({screen:document.body.dataset.screen||null,
+          hidden:document.hidden,busy:document.querySelector('#obs-hub .obs-hub-body')?.getAttribute('aria-busy'),
+          allSelected:document.querySelector('#obs-hub [data-ap-review-mode="all"]')?.getAttribute('aria-pressed'),
+          rows:document.querySelectorAll('table[data-column-schema="obs-ap"] tbody tr').length,
+          table:!!document.querySelector('table[data-column-schema="obs-ap"]'),
+          skeleton:!!document.querySelector('#obs-hub .operator-initial-wait'),
+          bookmark:!!document.querySelector('#bookmark-scope-check'),
+          failure:[...document.querySelectorAll('#obs-hub .obs-hub-status')].some(n=>n.textContent.includes('관측 자료를 불러오지 못했습니다')),
+          denied:[...document.querySelectorAll('#obs-hub .obs-hub-status')].some(n=>n.textContent.includes('조회 권한이 없습니다'))})""")
+        print("OBSERVATION_SCOPE_INITIAL_FAILURE",json.dumps({"service":service,"phases":phases,
+          "completed":completed,"dom":dom,"page_error_count":len(errors)}),flush=True)
+        raise
+    finally:
+        for name,listener in (("request",sent),("requestfailed",failed),("response",response),("requestfinished",complete)):
+            page.remove_listener(name,listener)
     expect(page.locator("#obs-scope-note")).to_contain_text("소속 미확인 1대")
     expect(primary).to_have_value("all")
     primary.select_option("group:east")
