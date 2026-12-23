@@ -16,7 +16,8 @@ import sys
 
 from .manual_history_plan import PlanRejected,_canonical_root
 from .manual_history_evidence import _closed_file
-from .manual_history_protection import _ledger_evidence,_OPTIONAL_DATA
+from .manual_history_protection import (_ledger_evidence,_OPTIONAL_DATA,_PINNABLE_METADATA,
+    _CONTROL_LEDGER,_dependency_path)
 from .manual_history_raw_candidate import (
     _check_before_mode_or_delete,_native_modes_only,_member_paths,_storage_mode,
     _verify_saved_point,execute_raw_delete_candidate,inspect_raw_terminal_candidate,
@@ -74,11 +75,13 @@ def _dependency_paths(state,intent,allowed):
         raise PlanRejected("raw dependency root changed")
     children,observed=_ledger_evidence(state,live,allowed)
     facts=dict(observed)
-    if set(facts)!={"core.db",*_OPTIONAL_DATA} or any(facts.get(name) is None for name in _OPTIONAL_DATA):
+    required={"core.db",*_OPTIONAL_DATA}
+    if (not required<=set(facts)<=required|_PINNABLE_METADATA|{_CONTROL_LEDGER}
+            or any(stamp is None for stamp in facts.values())):
         raise PlanRejected("all raw operator dependency slots must be pinnable")
     aggregate={f"radio_{tag}_{t.day[:6]}.db" for t in intent.targets for tag in ("5m","1h")}
-    names=tuple(sorted({*_OPTIONAL_DATA,*aggregate}))
-    files=tuple(live/name for name in names)
+    names=tuple(sorted((set(facts)-{"core.db"})|aggregate))
+    files=tuple(_dependency_path(state,live,name) for name in names)
     if any(_closed_file(path) is None for path in files):
         raise PlanRejected("raw retained aggregate dependency missing")
     return (state,live,control),files,children
@@ -89,6 +92,7 @@ def _pin_raw_dependencies(state,intent,sid,allowed):
     folders,files,children=_dependency_paths(state,intent,allowed)
     live,control=folders[1:]
     expected=set(children)
+    expected_control={path.name for path in files if path.parent==control}
     writer_names={"core.db",*(f"radio_{t.day}.db" for t in intent.targets)}
     transient={name+suffix for name in writer_names for suffix in ("-wal","-shm","-journal")}
     with _pin_existing_proof(folders,files,allowed=allowed,sid=sid,phase_parent=folders[0]) as pinned:
@@ -97,7 +101,7 @@ def _pin_raw_dependencies(state,intent,sid,allowed):
                 return False
             try:
                 visible={path.name for path in live.iterdir()}
-                return expected<=visible<=expected|transient and not any(control.iterdir())
+                return expected<=visible<=expected|transient and {path.name for path in control.iterdir()}==expected_control
             except (OSError,ValueError):
                 return False
         if not held() or _dependency_paths(state,intent,held)!=(folders,files,children):

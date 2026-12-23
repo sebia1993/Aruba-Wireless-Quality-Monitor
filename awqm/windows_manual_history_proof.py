@@ -9,7 +9,8 @@ import sys
 
 from .manual_history_evidence import _closed_file
 from .manual_history_plan import PlanRejected,_canonical_root,_stamp
-from .manual_history_protection import _HistoryProtection,_OPTIONAL_DATA
+from .manual_history_protection import (_HistoryProtection,_OPTIONAL_DATA,_PINNABLE_METADATA,
+    _CONTROL_LEDGER,_dependency_path,_control_members)
 from .windows_manual_history_lease import _handle_id,_pin
 from .windows_security import current_sid
 
@@ -17,7 +18,10 @@ from .windows_security import current_sid
 def _proof_paths(proof):
     backup_receipt=proof.binding[0][0][1]
     source_receipt=proof.binding[1][1]
-    if (set(name for name,_ in source_receipt)!={"core.db",*_OPTIONAL_DATA}
+    required={"core.db",*_OPTIONAL_DATA}
+    names_seen={name for name,_ in source_receipt}
+    if (not required<=names_seen<=required|_PINNABLE_METADATA|{_CONTROL_LEDGER}
+            or len(names_seen)!=len(source_receipt)
             or any(stamp is None for _,stamp in source_receipt)):
         # The read-only proof can describe absence, but this mutation boundary
         # cannot hold an absent ancillary SQLite slot against action-time drift.
@@ -31,7 +35,7 @@ def _proof_paths(proof):
             or any(not name or Path(name).name!=name or "/" in name or "\\" in name for name in backup_names)):
         raise PlanRejected("verified backup member set changed")
     folders=(proof.state,proof.live,proof.backup.parent,proof.backup,proof.state/"control")
-    files=tuple(proof.live/name for name,_ in source_receipt)+(
+    files=tuple(_dependency_path(proof.state,proof.live,name) for name,_ in source_receipt)+(
         proof.backup/"manifest.json",*(proof.backup/name for name in sorted(backup_names)))
     if any(proof.live/name in files for name in names):
         raise PlanRejected("aggregate target aliases proof")
@@ -130,7 +134,7 @@ def pin_reviewed_windows_history_proof(proof,expected_sid,*,allowed):
                 # appear during a transaction; every other drift aborts.
                 return (live in (expected_names,expected_names|{journal})
                         and {path.name for path in proof.backup.iterdir()}==backup_names
-                        and not any((proof.state/"control").iterdir()))
+                        and _control_members(proof.state,proof.binding[1][1]))
             if not active() or not all(proof.check(proof.plan,day,proof.plan.kinds[0],rows=rows)
                                       is not None for day,rows in proof.day_rows):
                 raise PlanRejected("pinned protection review changed")
@@ -194,7 +198,7 @@ def _pin_multishard_windows_proof(proof,expected_sid,*,allowed):
                 live={path.name for path in proof.live.iterdir()}
                 return (expected_names<=live<=expected_names|journals
                         and {path.name for path in proof.backup.iterdir()}==backup_names
-                        and not any((proof.state/"control").iterdir()))
+                        and _control_members(proof.state,proof.binding[1][1]))
             if not active() or not all(proof.check(proof.plan,day,kind,rows=rows) is not None
                                       for day,kind,rows in proof.day_rows):
                 raise PlanRejected("pinned aggregate shard proof changed")

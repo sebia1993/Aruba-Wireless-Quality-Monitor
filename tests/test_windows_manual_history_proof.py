@@ -120,7 +120,15 @@ class WindowsHistoryProofTest(TestCase):
                     db.executemany("INSERT INTO aggregate_manifest VALUES (?,1,1,1,1)",[(d,) for d in days])
                 verified_backup(store,backup,include_aggregates=True,
                                 usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
-            APFocusHistory(data/"ap-focus.db",lambda:now)
+            APFocusHistory(data/"ap-focus.db",lambda:now).set_location("a"*64,"Synthetic building")
+            from awqm.user_interests import UserInterests
+            UserInterests(data/"interests.db",clock=lambda:now)
+            with closing(sqlite3.connect(data/"interests.db")) as db,db:
+                db.execute("INSERT INTO physical_ap_aliases VALUES (?,?,?)",
+                           ("fixture-user","a"*64,"Synthetic AP"))
+            (data/"maintenance.json").write_text('{"status":"idle","last_attempt":123}',encoding="utf-8")
+            from awqm.control_ledger import ControlLedger
+            ControlLedger(state)
             HangInvestigationManager(state,clock=lambda:now)
             UserInterventionStore(data/"user-interventions.db")
             for path in data.iterdir():

@@ -103,6 +103,17 @@ class RawCoordinatorTests(TestCase):
         from awqm.manual_history_raw_candidate import _storage_mode
         root,data,backup,days,kept,now=self.fixture(self.enterContext(TemporaryDirectory()),native=True)
         self.dependencies(root,data,now)
+        from awqm.ap_focus_history import APFocusHistory
+        from awqm.user_interests import UserInterests
+        APFocusHistory(data/"ap-focus.db",lambda:now).set_location("a"*64,"Synthetic building")
+        UserInterests(data/"interests.db",clock=lambda:now)
+        with closing(sqlite3.connect(data/"interests.db")) as db,db:
+            db.execute("INSERT INTO physical_ap_interests VALUES (?,?,?)",
+                       ("fixture-user","a"*64,now))
+        (data/"maintenance.json").write_text('{"status":"idle","last_attempt":123}',encoding="utf-8")
+        from awqm.control_ledger import ControlLedger
+        ControlLedger(root)
+        control_bytes=(root/"control"/"control-ledger.db").read_bytes()
         original={p.name:p.read_bytes() for p in backup.iterdir()}
         preserved={p.name:p.read_bytes() for p in data.iterdir() if p.name not in {"core.db",*(f"radio_{d}.db" for d in days)}}
         modes=tuple(_storage_mode(data/name) for name in ("core.db",*(f"radio_{d}.db" for d in days)))
@@ -128,6 +139,7 @@ class RawCoordinatorTests(TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
         self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
         self.assertEqual({name:(data/name).read_bytes() for name in preserved},preserved)
+        self.assertEqual((root/"control"/"control-ledger.db").read_bytes(),control_bytes)
         self.assertTrue((root/(".awqm-raw-retirement-closed-"+"b"*32)).is_file())
 
     @skipUnless(sys.platform=="win32","requires real native NTFS and SQLite")

@@ -8,6 +8,7 @@ from dataclasses import dataclass,field
 from time import monotonic,time
 from hashlib import sha256
 from pathlib import Path
+import json
 import sqlite3
 
 from .ap_stability_store import TABLES as STABILITY_TABLES
@@ -29,7 +30,23 @@ _OPTIONAL_DATA={
     "hang-investigations.sqlite3":frozenset(("hang_incidents_v15","hang_investigations")),
     "user-interventions.db":frozenset(("user_interventions",)),
 }
-_STAMPED_CONTROLS=("control/control-ledger.db",)
+# These are independent, retained operator/presentation metadata. They are
+# never deletion targets, and existing files become deny-write/delete pins.
+# The three temporal operator ledgers remain mandatory native proof members.
+_PINNABLE_METADATA=frozenset(("interests.db","maintenance.json"))
+_CONTROL_LEDGER="control/control-ledger.db"
+_CONTROL_TABLES=frozenset(("control_meta","control_journal","control_actions",
+                          "control_locks","control_audit_mirror"))
+
+
+def _dependency_path(state,live,name):
+    # The only non-collection member is a fixed relative constant.
+    return state/_CONTROL_LEDGER if name==_CONTROL_LEDGER else live/name
+
+
+def _control_members(state, facts):
+    expected={"control-ledger.db"} if _CONTROL_LEDGER in dict(facts) else set()
+    return {path.name for path in (state/"control").iterdir()}==expected
 # Until aggregate-specific policy/incident references have wider coverage,
 # conservatively hold the latest 30 completed KST dates.
 _MIN_COMPLETE_DAYS=30
@@ -49,24 +66,89 @@ def _empty(db,tables):
             raise PlanRejected("protected incident or operator records present")
 
 
+def _independent_metadata(path, before, *, deadline, authorized):
+    if path.name=="interests.db":
+        from .user_interests import verify_schema
+        with _read(path,deadline,authorized) as db:
+            tables=_tables(db)
+            allowed={"user_interests","interest_key","physical_ap_interests",
+                     "physical_ap_aliases","dashboard_versions"}
+            if not {"user_interests"}<=tables<=allowed:
+                raise PlanRejected("unreviewed independent interest schema")
+            verify_schema(db)
+            if "dashboard_versions" in tables:
+                db.execute("SELECT scope,version FROM dashboard_versions LIMIT 0")
+    elif path.name=="maintenance.json":
+        if not 0<before[2]<=256*1024 or authorized() is not True:
+            raise PlanRejected("maintenance metadata unverified")
+        from .manual_history_evidence import _unique
+        with path.open("rb") as stream:
+            payload=stream.read(256*1024+1)
+        document=json.loads(payload.decode("utf-8-sig"),object_pairs_hook=_unique)
+        if len(payload)!=before[2] or type(document) is not dict:
+            raise PlanRejected("maintenance metadata unverified")
+        # Reuse the strict finite serialization boundary from Maintenance.
+        json.dumps(document,ensure_ascii=False,allow_nan=False).encode("utf-8")
+    else:
+        raise PlanRejected("unknown independent metadata")
+    if _closed_file(path)!=before or authorized() is not True:
+        raise PlanRejected("independent metadata changed")
+
+
+def _operator_dependencies(db,name,tables):
+    if name=="ap-focus.db":
+        _empty(db,tables-{"ap_location"})
+        # The sole independent AP location table maps a fingerprint to a
+        # label, never a date or observation key. Only admit the actual
+        # application schema, not an arbitrary table with that name.
+        if db.execute("SELECT 1 FROM ap_location LIMIT 1").fetchone():
+            columns=db.execute("PRAGMA table_xinfo(ap_location)").fetchall()
+            if [c[1:] for c in columns]!=[("fingerprint","TEXT",0,None,1,0),
+                                           ("location","TEXT",1,None,0,0)]:
+                raise PlanRejected("unknown independent location schema")
+        return
+    _empty(db,tables)
+
+
 def _ledger_evidence(state,live,authorized):
     deadline=monotonic()+3
     children=tuple(sorted(p.name for p in live.iterdir()))
     if len(children)>10000:
         raise PlanRejected("storage inventory exceeds protection review")
-    if any(name!="core.db" and name not in _OPTIONAL_DATA and not DAY.fullmatch(name)
+    if any(name!="core.db" and name not in _OPTIONAL_DATA and name not in _PINNABLE_METADATA and not DAY.fullmatch(name)
            and not MONTH.fullmatch(name) for name in children):
         raise PlanRejected("unreviewed collection data present")
-    # Control ledgers are never edited/read on this narrow path. If present,
-    # even an apparently unrelated retained entry must be reviewed elsewhere.
+    # An initialized but unused control ledger is not a date dependency.
+    # Verify its exact empty genesis and preserve it as a native pinned
+    # read-only member. Any action, journal, audit, pending restore or
+    # unfamiliar file remains a hard hold.
     control=state/"control"
+    control_fact=None
     if control.exists() or control.is_symlink():
         _canonical_root(control)
-        if any(control.iterdir()):
+        members={p.name for p in control.iterdir()}
+        if members not in (set(),{"control-ledger.db"}):
             raise PlanRejected("control history or unknown control files present")
-    for relative in _STAMPED_CONTROLS:
-        if _closed_file(state/relative) is not None:
-            raise PlanRejected("control history present")
+        if members:
+            path=state/_CONTROL_LEDGER
+            stamp=_closed_file(path)
+            if stamp is None:
+                raise PlanRejected("control proof unavailable")
+            from .control_ledger import CONTROL_SCHEMA_VERSION
+            with _read(path,deadline,authorized) as db:
+                if _tables(db)!=_CONTROL_TABLES:
+                    raise PlanRejected("unknown control schema")
+                _empty(db,_CONTROL_TABLES-{"control_meta"})
+                meta=dict(db.execute("SELECT key,value FROM control_meta"))
+                import re
+                identity=meta.pop("installation_id",None)
+                if (meta!={"schema_version":str(CONTROL_SCHEMA_VERSION),"restore_pending":"0",
+                           "last_seq":"0","last_hash":"GENESIS"}
+                        or not isinstance(identity,str) or not re.fullmatch("[a-f0-9]{32}",identity)):
+                    raise PlanRejected("control history present")
+            if _closed_file(path)!=stamp:
+                raise PlanRejected("control evidence changed")
+            control_fact=(_CONTROL_LEDGER,stamp)
     core=live/"core.db"
     before=_closed_file(core)
     if before is None or authorized() is not True:
@@ -88,11 +170,21 @@ def _ledger_evidence(state,live,authorized):
         with _read(path,deadline,authorized) as db:
             if _tables(db)!=tables:
                 raise PlanRejected("unreviewed operator ledger schema")
-            _empty(db,tables)
+            _operator_dependencies(db,name,tables)
+    for name in sorted(_PINNABLE_METADATA.intersection(children)):
+        path=live/name
+        before=_closed_file(path)
+        if before is None:
+            raise PlanRejected("independent metadata missing")
+        _independent_metadata(path,before,deadline=deadline,authorized=authorized)
+        observations.append((name,before))
+    if control_fact:
+        observations.append(control_fact)
     facts=tuple(observations)
     if (monotonic()>=deadline or authorized() is not True
             or tuple(sorted(p.name for p in live.iterdir()))!=children
-            or any(_closed_file(live/name)!=before for name,before in facts)):
+            or control.exists() and not _control_members(state,facts)
+            or any(_closed_file(_dependency_path(state,live,name))!=before for name,before in facts)):
         raise PlanRejected("live protection evidence changed")
     return children,facts
 

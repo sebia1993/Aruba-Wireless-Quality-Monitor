@@ -144,3 +144,65 @@ class BoundProtectionTest(TestCase):
         self.assertEqual([r.status for r in report],["completed","completed"])
         self.assertEqual(events,["native entered","proof entered","open SQLite","close SQLite",
                                  "proof left","native left"])
+
+    def test_independent_location_interest_and_maintenance_state_remain_byte_exact(self):
+        from awqm.ap_focus_history import APFocusHistory
+        from awqm.user_interests import UserInterests
+        location=APFocusHistory(self.live/"ap-focus.db",lambda:self.now)
+        location.set_location("a"*64,"Synthetic building")
+        UserInterests(self.live/"interests.db",clock=lambda:self.now)
+        with closing(sqlite3.connect(self.live/"interests.db")) as db,db:
+            db.execute("INSERT INTO physical_ap_interests VALUES (?,?,?)",
+                       ("fixture-user","a"*64,self.now))
+            db.execute("INSERT INTO physical_ap_aliases VALUES (?,?,?)",
+                       ("fixture-user","a"*64,"Synthetic AP"))
+        (self.live/"maintenance.json").write_text('{"status":"idle","last_attempt":123}',encoding="utf-8")
+        paths=[self.live/name for name in ("ap-focus.db","interests.db","maintenance.json")]
+        before={p:p.read_bytes() for p in paths}
+        proof=self.prove()
+        self.assertIsNotNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        self.assertEqual({p:p.read_bytes() for p in paths},before)
+        # A different independent metadata receipt is not interchangeable.
+        location.set_location("a"*64,"Changed synthetic building")
+        self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        proof=self.prove()
+        (self.live/"maintenance.json").write_text('{"status":NaN}',encoding="utf-8")
+        self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with self.assertRaises(PlanRejected):
+            self.prove()
+
+    def test_independent_metadata_does_not_allow_unknown_schema_or_operator_episode(self):
+        from awqm.ap_focus_history import APFocusHistory
+        from awqm.user_interests import UserInterests
+        focus=APFocusHistory(self.live/"ap-focus.db",lambda:self.now)
+        focus.set_location("a"*64,"Fixture")
+        self.prove()
+        focus.track("a"*64,"fixture","Fixture","5GHz")
+        with self.assertRaises(PlanRejected):
+            self.prove()
+        # A separate disposable profile's proof cannot admit an arbitrary
+        # unfamiliar SQLite table even if its filename is recognized.
+        (self.live/"ap-focus.db").unlink()
+        UserInterests(self.live/"interests.db",clock=lambda:self.now)
+        with closing(sqlite3.connect(self.live/"interests.db")) as db,db:
+            db.execute("CREATE TABLE foreign_dependency (payload TEXT)")
+        with self.assertRaises(PlanRejected):
+            self.prove()
+
+    def test_initialized_but_unused_control_ledger_is_retained_and_bound(self):
+        from awqm.control_ledger import ControlLedger
+        ControlLedger(self.state)
+        # POSIX unit fixtures use a file mutex; the target native Windows
+        # review uses the named global mutex, not this fixture-only file.
+        # No production metadata is touched.
+        (self.state/"control"/".control.lock").unlink(missing_ok=True)
+        path=self.state/"control"/"control-ledger.db"
+        before=path.read_bytes()
+        proof=self.prove()
+        self.assertEqual(path.read_bytes(),before)
+        self.assertIsNotNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("UPDATE control_meta SET value='1' WHERE key='restore_pending'")
+        self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with self.assertRaises(PlanRejected):
+            self.prove()
