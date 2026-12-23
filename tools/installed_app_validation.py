@@ -585,6 +585,32 @@ def _native_selector_role(text, kind, style):
     return None
 
 
+_REVIEW_REJECTION_TEXT = {
+    12:"제거 범위 또는 안전 조건을 확인하지 못했습니다. 프로그램 제거를 중단합니다. [AWQM review: 12]",
+    13:"현재 사용자 확인 또는 제거 권한을 검증하지 못했습니다. 프로그램 제거를 중단합니다. [AWQM review: 13]",
+    14:"데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]",
+}
+
+
+def _review_rejection_control(rows):
+    """Recognize only the exact Inno read-only error and its sole OK control.
+
+    The test driver may dismiss a known rejection, never select affirmative
+    data confirmation, and never act on a similar arbitrary dialog.
+    """
+    normalize=lambda value:" ".join(value.split())
+    messages={normalize(text) for _,_,kind,text in rows if kind!="button"}
+    codes=[code for code,text in _REVIEW_REJECTION_TEXT.items() if text in messages]
+    buttons=[(handle,ident,text.replace("&","").strip().casefold())
+             for handle,ident,kind,text in rows if kind=="button"]
+    if len(codes)!=1 or len(buttons)!=1:
+        return None
+    handle,ident,label=buttons[0]
+    if ident not in (1,2) or label not in ("ok","확인"):
+        return None
+    return codes[0],handle
+
+
 def _selector_radio_evidence(rows):
     """Interpret only three exact, visible native state readbacks by logical role."""
     if (len(rows)!=3 or {ident for ident,_,_ in rows}!={1101,1102,1103}
@@ -682,7 +708,10 @@ def seed_disposable_uninstall_preview(local, username, *, positive=False):
     with targets[0].open("xb"): pass
     with closing(sqlite3.connect(targets[0])) as db, db:
         db.execute("CREATE TABLE radio_raw(radio_id TEXT NOT NULL, observed_at INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(radio_id,observed_at))")
-        db.execute("INSERT INTO radio_raw VALUES(?,?,?)",("fixture-radio",946684800,"{}"))
+        payload=dict(radio_id="fixture-radio",ap_id="fixture:02:00:00:00:00:01",ap_name="fixture",
+            controller="WLC-1",band="5GHz",channel=44,observed_at=946684800,utilization=20.0,
+            interference=2.0,noise=-95.0,clients=2,source="aos8-cli-unvalidated",epoch="fixture",complete=True)
+        db.execute("INSERT INTO radio_raw VALUES(?,?,?)",("fixture-radio",946684800,json.dumps(payload,sort_keys=True)))
     for path,content in zip(targets[1:],(b'{}\n',b'synthetic unclassified\n')):
         with path.open("xb") as out: out.write(content)
     if positive:
@@ -885,17 +914,21 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                 label={"AWQM 제거 범위 선택":"selector","수집 이력 삭제 후 제거":"history",
                        "모든 데이터 삭제 후 제거":"full"}.get(caption.value,"other")
                 rows=children(hwnd,pid)
-                code=None
-                for _,_,value in rows:
-                    match=re.search(r"\[AWQM review: (12|13|14)\]$",value)
-                    if match:
-                        code=int(match[1])
-                        break
+                code=None; controls=[]; classification=[]
+                for control,ident,value in rows:
+                    match=re.search(r"\[AWQM review: (12|13|14)\]\s*$",value)
+                    if match:code=int(match[1])
+                    cls=ctypes.create_unicode_buffer(64)
+                    user.GetClassNameW(control,cls,len(cls))
+                    kind="button" if cls.value.casefold() in ("button","tbutton","tnewbutton") else "static"
+                    classification.append((control,ident,kind,value))
+                    if kind=="button":
+                        controls.append({"id":ident if -65535<=ident<=65535 else "other",
+                            "known_ok":value.replace("&","").strip().casefold() in ("ok","확인")})
                 categories.append({"owner":"clone" if pid==clone else "helper","window":label,
-                                   "support":code})
-                if pid==clone and code in (12,13,14):
-                    ok=[r[0] for r in rows if r[1]==1]
-                    if len(ok)==1:found.append((hwnd,ok[0],code))
+                                   "support":code,"controls":controls})
+                if pid==clone and (rejection:=_review_rejection_control(classification)):
+                    found.append((hwnd,rejection[1],rejection[0]))
             except (OSError,ValueError,TypeError):
                 pass
             return len(categories)<8
@@ -1027,9 +1060,23 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                         for name in before_data) or any(name.replace("\\","/") in
                         ("devices.sqlite3","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3") for name in before_data)):
                     raise RuntimeError("No-history negative case is not empty")
-                block=wait_for("Empty B was not blocked before affirmative confirmation",
-                    lambda:bounded_review_failure(clone_pid,helper_pid)[1],timeout=20)
-                if block[2]!=14 or second_confirmation(helper_pid) is not None or fence_visible() is not True:
+                try:
+                    block=wait_for("Empty B was not blocked before affirmative confirmation",
+                        lambda:bounded_review_failure(clone_pid,helper_pid)[1],timeout=20)
+                except TimeoutError:
+                    categories,block=bounded_review_failure(clone_pid,helper_pid)
+                    evidence={"choice":"B","second":second_observed,"windows":categories,
+                              "fence_live":fence_visible(),"profile_files":len(before_data),
+                              "clone_exited":tree.poll() is not None}
+                    if block and bounded_review_failure(clone_pid,helper_pid)[1]==block:
+                        user.PostMessageW(block[1],0x00F5,0,0)
+                        tree.wait(timeout=20)
+                    raise RuntimeError("Exact empty B rejection unavailable: "+json.dumps(evidence,sort_keys=True)) from None
+                # The Inno error is shown after the AWQM review helper has
+                # returned; its fence may already be released. The earlier
+                # selector/relaunch proof must still show the held mutex.
+                if (block[2]!=14 or second_confirmation(helper_pid) is not None
+                        or bounded_review_failure(clone_pid,helper_pid)[1]!=block):
                     raise RuntimeError("Empty B did not fail closed")
                 if not user.PostMessageW(block[1],0x00F5,0,0):
                     raise RuntimeError("Could not dismiss exact review rejection")
@@ -1540,8 +1587,10 @@ def _owned_reset_windows(owner):
     return rows
 
 
-def _matches_reset_reconfirmation(caption,body):
-    """Bound the only affirmative native action to the exact FULL fixture prompt."""
+def _matches_reset_reconfirmation(caption,body,*,mode="full"):
+    """Bind the affirmative native action to the exact requested fixture mode."""
+    if mode not in ("full","history"):return False
+    label={"full":"전체 초기화","history":"수집 이력 초기화"}[mode]
     return (caption=="AWQM 초기화 범위 재확인" and isinstance(body,str) and
             re.fullmatch(
                 r"수집 종료 후 초기화 대상이 변경되었습니다\. 아직 삭제하지 않았습니다\.\n"
@@ -1553,7 +1602,7 @@ def _matches_reset_reconfirmation(caption,body):
                 body.replace("\r\n","\n")) is not None)
 
 
-def _approve_disposable_reset_reconfirmation(owner,root,username):
+def _approve_disposable_reset_reconfirmation(owner,root,username,*,mode="full"):
     """Hosted synthetic standard-user fixture only; never a product route."""
     if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}",username,re.I):
         raise RuntimeError("Reset reconfirmation requires a disposable standard-user scope")
@@ -1589,7 +1638,7 @@ def _approve_disposable_reset_reconfirmation(owner,root,username):
         if owned(handle,"Static"):
             buf=ctypes.create_unicode_buffer(1024);count=ctypes.c_size_t()
             if user.SendMessageTimeoutW(handle,0x000D,len(buf),ctypes.addressof(buf),
-                    0x0002,60,ctypes.byref(count)) and _matches_reset_reconfirmation(title,buf.value):
+                    0x0002,60,ctypes.byref(count)) and _matches_reset_reconfirmation(title,buf.value,mode=mode):
                 matched.append(handle)
         return True
     user.EnumChildWindows(dialog,child,0)
@@ -1599,12 +1648,18 @@ def _approve_disposable_reset_reconfirmation(owner,root,username):
             or os.path.lexists(root/".awqm-reset-pending.json")):
         raise RuntimeError("Unrecognized or changed disposable reset scope review")
     if not user.PostMessageW(yes,0x00F5,0,0): # BM_CLICK exact Yes button
-        raise RuntimeError("Could not explicitly approve disposable FULL review")
+        raise RuntimeError("Could not explicitly approve exact disposable reset review")
     return True
 
 
-def verify_packaged_reset_restart(app, local, username, progress):
-    """Exercise FULL only in the hosted disposable standard user's AWQM profile."""
+def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None):
+    """Exercise the requested reset only in a disposable hosted user's profile."""
+    mode="history" if history_fixture is not None else "full"
+    label="수집 이력 초기화" if mode=="history" else "전체 초기화"
+    if mode=="history":
+        _check_disposable_fixture(history_fixture,local)
+        if not re.fullmatch(r"AWQM-CI-[0-9a-f]{32}",Path(__file__).resolve().parent.name,re.I):
+            raise RuntimeError("History confirmation requires hosted fixture")
     if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.IGNORECASE):
         raise RuntimeError("Reset qualification requires the disposable hosted user")
     root = local / "AWQM" / "desktop"
@@ -1613,12 +1668,17 @@ def verify_packaged_reset_restart(app, local, username, progress):
         raise RuntimeError("Unexpected preexisting reset state or profile scope")
     before_exe = hashlib.sha256(app.read_bytes()).hexdigest()
     proof = {}
+    prior_closeouts=set(root.glob(".awqm-reset-closeout-*"))
 
     def check(opener, base, token, _):
         check_live_dashboard(opener, base, token, None)
         desktop_api(opener, base, token)({"action": "configure", "username": "ci-reset-only",
             "password": secrets.token_urlsafe(18), "remember": False, "hosts": ["192.0.2.11"]})
-        proof.update(opener=opener, base=base, token=token)
+        selected=desktop_api(opener,base,token)({"action":"read","id":"WLC-1","table":"AP","page":0})
+        saved=[s["profile"] for s in selected["slots"] if s["profile"]]
+        if len(saved)!=1 or saved[0]["host"]!="192.0.2.11":
+            raise RuntimeError("Disposable configured device missing before reset")
+        proof.update(opener=opener, base=base, token=token,configured_id=saved[0]["id"])
 
     def run_reset(running):
         old_pid, process = running
@@ -1639,17 +1699,17 @@ def verify_packaged_reset_restart(app, local, username, progress):
         # Read the original actual standard-user profile before any reset
         # changes its objects. The bounded categorical evidence is useful
         # even when all following stages pass.
-        progress("packaged FULL original ACL categories " +
+        progress("packaged "+mode+" original ACL categories " +
                  json.dumps(_disposable_reset_acl_evidence(root,username),sort_keys=True))
-        progress("packaged FULL requesting exact preview")
-        code, preview = request({"action": "preview", "mode": "full", "backup": False})
+        progress("packaged "+mode+" requesting exact preview")
+        code, preview = request({"action": "preview", "mode": mode, "backup": False})
         if code != 200 or preview.get("can_queue") is not True or not Path(preview["local_folder"]).samefile(root):
-            raise RuntimeError("Packaged FULL not admitted for the synthetic standard-user data")
-        code, queued = request({"action": "execute", "mode": "full", "backup": False,
-                                "receipt": preview["receipt"], "confirmation": "전체 초기화"})
+            raise RuntimeError("Packaged reset not admitted for the synthetic standard-user data")
+        code, queued = request({"action": "execute", "mode": mode, "backup": False,
+                                "receipt": preview["receipt"], "confirmation": label})
         if code != 202 or queued.get("status") != "queued_for_explicit_exit":
-            raise RuntimeError("Packaged FULL did not queue for explicit exit")
-        progress("packaged FULL approved and queued; requesting exact old process exit")
+            raise RuntimeError("Packaged reset did not queue for explicit exit")
+        progress("packaged "+mode+" approved and queued; requesting exact old process exit")
         def get_window():
             handle = user32.FindWindowW("AWQM.Desktop", "Aruba Wireless Quality Monitor")
             pid = wintypes.DWORD()
@@ -1668,9 +1728,9 @@ def verify_packaged_reset_restart(app, local, username, progress):
                 wait_status=kernel.WaitForSingleObject(wintypes.HANDLE(process),150)
                 if wait_status!=258:
                     break
-                if not reconfirmed and _approve_disposable_reset_reconfirmation(old_pid,root,username):
+                if not reconfirmed and _approve_disposable_reset_reconfirmation(old_pid,root,username,mode=mode):
                     reconfirmed=True
-                    progress("packaged FULL exact changed post-drain scope explicitly reapproved")
+                    progress("packaged "+mode+" exact changed post-drain scope explicitly reapproved")
             if wait_status != 0:
                 try:
                     evidence = packaged_reset_exit_evidence(root, _owned_reset_windows(old_pid), old_pid)
@@ -1685,12 +1745,12 @@ def verify_packaged_reset_restart(app, local, username, progress):
             code = wintypes.DWORD()
             if not kernel.GetExitCodeProcess(wintypes.HANDLE(process), ctypes.byref(code)) or code.value:
                 raise RuntimeError("The pre-reset Desktop did not exit cleanly")
-            progress("packaged FULL old process exit verified; waiting for relaunch")
+            progress("packaged "+mode+" old process exit verified; waiting for relaunch")
             def fresh_window():
                 pair = get_window()
                 return pair if pair[1] not in (0, old_pid) else None
             new_hwnd, new_pid = wait_for("A new Desktop did not relaunch by itself", fresh_window)
-            progress("packaged FULL new dashboard window observed")
+            progress("packaged "+mode+" new dashboard window observed")
             new_handle = kernel.OpenProcess(0x00101000, False, new_pid)
             if not new_handle:
                 raise ctypes.WinError()
@@ -1703,17 +1763,32 @@ def verify_packaged_reset_restart(app, local, username, progress):
                                lambda: captured.read_text(encoding="utf-8").strip() if captured.exists() else None)
             url = urlsplit(address)
             if url.scheme != "http" or url.hostname != "127.0.0.1" or url.path != "/devices":
-                raise RuntimeError("FULL did not reopen the first-run device setup screen")
-            check_live_dashboard(opener, f"http://127.0.0.1:{url.port}", parse_qs(url.fragment)["settings"][0], None)
-            closeouts = tuple(root.glob(".awqm-reset-closeout-*"))
+                raise RuntimeError("Reset did not reopen the expected local setup/dashboard")
+            restored_base=f"http://127.0.0.1:{url.port}";restored_token=parse_qs(url.fragment)["settings"][0]
+            if mode=="full":
+                check_live_dashboard(opener,restored_base,restored_token,None)
+            else:
+                snapshot=desktop_api(opener,restored_base,restored_token)({"action":"read","id":proof["configured_id"],"table":"AP","page":0})
+                saved=[s["profile"] for s in snapshot["slots"] if s["profile"]]
+                if (len(saved)!=1 or saved[0]["id"]!=proof["configured_id"] or saved[0]["host"]!="192.0.2.11"
+                        or snapshot["table"]["total"] or any(s["running"] or s["observed_at"] is not None for s in snapshot["slots"])):
+                    raise RuntimeError("HISTORY failed to preserve the exact registered device or clear observations")
+                if (root/"data/radio_20000101.db").exists():
+                    raise RuntimeError("HISTORY did not retire the selected raw shard")
+                if (_fixture_digest(root/"config/collection.json")!=history_fixture.settings
+                        or _fixture_digest(root/"fixture-unclassified-preserve.txt")!=history_fixture.unknown
+                        or _fixture_digest(history_fixture.external)!=history_fixture.outside):
+                    raise RuntimeError("HISTORY did not preserve settings and unrelated fixtures")
+            closeouts = tuple(set(root.glob(".awqm-reset-closeout-*"))-prior_closeouts)
             if marker.exists() or len(closeouts) != 1 or json.loads(closeouts[0].read_bytes())["disposition"] != "commit":
-                raise RuntimeError("FULL did not retire the marker after a committed closeout")
+                raise RuntimeError("Reset did not retire the marker after a committed closeout")
             if hashlib.sha256(app.read_bytes()).hexdigest() != before_exe:
                 raise RuntimeError("Reset changed the installed executable")
             time.sleep(1.5)
             if get_window() != (new_hwnd,new_pid):
                 raise RuntimeError("The restarted Desktop instance was not stable")
-            return {"old_pid": old_pid, "new_pid": new_pid, "first_run": True,
+            return {"old_pid": old_pid, "new_pid": new_pid, "first_run": mode=="full","history_removed":mode=="history",
+                    "registered_devices_preserved":mode=="history","settings_preserved":mode=="history",
                     "collection_idle": True, "marker_retired": True, "exe_unchanged": True,
                     "post_drain_reconfirmed":reconfirmed}
         finally:
@@ -1724,7 +1799,7 @@ def verify_packaged_reset_restart(app, local, username, progress):
                         raise RuntimeError("Could not close the disposable relaunched Desktop")
                 kernel.CloseHandle(wintypes.HANDLE(new_handle))
 
-    progress("qualifying installed FULL reset, exact process exit and automatic relaunch")
+    progress("qualifying installed "+mode+" reset, exact process exit and automatic relaunch")
     return validate(app, app, progress=progress, check_dashboard=check, while_running=run_reset)
 
 
@@ -1791,7 +1866,7 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         progress("application exited cleanly")
         record["first_install"] = True
         if positive_choice is not None:
-            if positive_choice not in ("B","C") or full or prior_rc is not None:
+            if positive_choice not in ("B","C","HISTORY") or full or prior_rc is not None:
                 raise RuntimeError("Invalid positive hosted uninstall trial")
             record["desktop_shortcut_icon"]=verify_desktop_shortcut(desktop,app,source_icon)
             # The real prior FULL trial supplies a clean disposable app data
@@ -1799,9 +1874,14 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress)
             progress("seeding exact disposable positive history and preservation fixtures")
             expected=seed_disposable_uninstall_preview(local,username,positive=True)
-            progress("qualifying actual native data uninstall "+positive_choice)
-            record["native_data_uninstall"]=probe_registered_uninstaller_cancel(app,local,
-                programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=positive_choice,positive_fixture=expected)
+            if positive_choice=="HISTORY":
+                progress("qualifying actual packaged HISTORY reset and preserved registration")
+                record["packaged_history_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,history_fixture=expected)
+                uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
+            else:
+                progress("qualifying actual native data uninstall "+positive_choice)
+                record["native_data_uninstall"]=probe_registered_uninstaller_cancel(app,local,
+                    programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=positive_choice,positive_fixture=expected)
             record.update(passed=True,installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest())
             return
         if full:

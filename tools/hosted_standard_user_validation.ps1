@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [switch]$FieldRC,
       [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
-      [ValidateSet('B','C')][string]$DataUninstallChoice,
+      [ValidateSet('B','C','HISTORY')][string]$DataUninstallChoice,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -137,7 +137,12 @@ try {
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($DataUninstallChoice) {
+    if ($DataUninstallChoice -eq 'HISTORY') {
+        $proof = $result.packaged_history_reset_restart
+        $qualified = $result.first_install -and $proof.history_removed -and $proof.registered_devices_preserved -and
+            $proof.settings_preserved -and $proof.collection_idle -and $proof.marker_retired -and $proof.exe_unchanged -and
+            $proof.old_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.old_pid -ne $proof.new_pid
+    } elseif ($DataUninstallChoice) {
         $proof = $result.native_data_uninstall
         $qualified = $result.first_install -and $proof.choice -eq $DataUninstallChoice -and
             $proof.history_removed -and $proof.unknown_preserved -and $proof.outside_preserved -and

@@ -152,6 +152,20 @@ class RegisteredUninstallerTests(unittest.TestCase):
                 runner.assert_not_called()
                 self.assertFalse((root/"evidence").exists())
 
+    def test_review_rejection_resolves_only_exact_clone_error_and_single_ok(self):
+        from tools.installed_app_validation import _review_rejection_control
+        text="데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]"
+        evidence=[(1,200,"static",text),(2,1,"button","&OK")]
+        self.assertEqual(_review_rejection_control(evidence),(14,2))
+        self.assertEqual(_review_rejection_control([(1,200,"static",text+"\r\n"),(3,2,"button","확인")]),(14,3))
+        for rows in (evidence+[(4,1,"button","OK")],
+                     [(1,200,"static","other [AWQM review: 14]"),(2,1,"button","OK")],
+                     [(1,200,"static",text),(2,1,"static","OK")],
+                     [(1,200,"static",text),(2,6,"button","Yes")],
+                     evidence+[(9,7,"button","No")]):
+            with self.subTest(rows=rows):
+                self.assertIsNone(_review_rejection_control(rows))
+
     def test_numbered_uninstaller_requires_existing_file_in_expected_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             local = Path(directory)
