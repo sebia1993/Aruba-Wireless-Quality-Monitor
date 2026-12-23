@@ -337,8 +337,10 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             if not authorized(deep=True):return Outcome.BLOCKED
             verification_stage="copy"
             receipt=create_service_external_backup(proof,reviewed,authorized=authorized)
+            verification_stage="bind-backup"
             proof=bind_backed_service_transaction(proof,receipt)
             message=_preview_message(proof.plan,operation,mode,backup=True)+"\n"+disclosure
+        verification_stage="final-confirmation"
         if _ask(_TITLE,message+"\n\n위 범위와 선택한 백업 방식으로 초기화를 진행하시나요?") is not True:
             return Outcome.CANCELLED
         if not authorized(deep=True):return Outcome.BLOCKED

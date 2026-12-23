@@ -188,11 +188,23 @@ def exercise(app,fixture,choice,*,affirm,cancel_picker=False):
     separate=wait_for("Separate explicit manager backup consent missing",backup_confirmation,timeout=30)
     require(not list(destination.iterdir()) and backup_confirmation()==separate and
             user.PostMessageW(separate[1],0x00F5,0,0),"Cannot explicitly approve exact backup copy")
+    final_observations=[]
     def final():
         here=modal()
         if here is None or here[1]!=initial[1]:return None
         h=here[0];controls=rows(h);labels=" ".join(r[3] for r in controls)
         expected="서비스 수집 이력 초기화" if choice=="B" else "서비스 전체 초기화"
+        import re
+        diag=re.search(r"\[fixture-stage:([a-z-]+);native-stage:([a-z-]+);error:([A-Za-z]+);shape:([01])\]",labels)
+        observation={"mode":expected in labels,"destination":f"검증된 외부 백업 위치: {destination}" in labels,
+            "files":f"삭제 파일: {fixture.target_counts[choice][0]}개" in labels,
+            "mixed":f"혼합 DB 일부 기록: {fixture.target_counts[choice][1]}개" in labels,
+            "final_prompt":"선택한 백업 방식" in labels,"blocked":"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다." in labels}
+        if diag:observation["diagnostic"]={"stage":diag[1],"native_stage":diag[2],"error":diag[3],"selected_fixture_shape":diag[4]=="1"}
+        if final_observations!=[observation]:
+            final_observations[:]=[observation]
+            print(json.dumps({"final_approval_controls":observation},sort_keys=True),flush=True)
+        if observation["blocked"]:raise RuntimeError("Native registered backup/final review blocked; no deletion approved")
         if (expected not in labels or "%ProgramData%" not in labels or "검증된 외부 부분 백업을 사용합니다." not in labels
             or f"검증된 외부 백업 위치: {destination}" not in labels
             or "Windows 서비스 등록·실행 계정·접근 권한과 설치 파일은 유지합니다." not in labels
@@ -203,12 +215,12 @@ def exercise(app,fixture,choice,*,affirm,cancel_picker=False):
         return h,buttons[6 if affirm else 2][0][0]
     confirm=wait_for("Exact registered Service reset confirmation missing",final,timeout=45)
     fixture.assert_before()
-    fixture.verify_snapshot(destination)
+    fixture.verify_snapshot(destination,choice)
     require(final()==confirm and user.PostMessageW(confirm[1],0x00F5,0,0),"Cannot confirm/cancel exact manager reset")
     if not affirm:
         proc.wait(timeout=45)
         fixture.assert_before()
-        fixture.verify_snapshot(destination)
+        fixture.verify_snapshot(destination,choice)
         require(registration_exists() and _fixture_digest(app)==app_digest,"Manager cancel altered installation")
         return {"cancelled":True,"data_byte_exact":True,"registration_unchanged":True}
     def success():

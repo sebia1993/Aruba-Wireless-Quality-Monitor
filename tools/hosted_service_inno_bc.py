@@ -128,7 +128,7 @@ class QualificationFixture:
                     from awqm.service_reset_backup_native import hold_sealed_service_backup_destination
                     with hold_sealed_service_backup_destination(proof,authorized=lambda:True) as held:
                         require(held(),"Exact sealed external copy not verified")
-                self.verify_snapshot(actual)
+                self.verify_snapshot(actual,choice)
                 require(actual.name.startswith("AWQM-BC-External-"),"Non-fixture backup destination")
 
     def create_destination(self):
@@ -142,7 +142,7 @@ class QualificationFixture:
         win32file.CreateDirectory(str(dest),_private_security(self.administrator_sid,descendants=True))
         return dest
 
-    def verify_snapshot(self,destination):
+    def verify_snapshot(self,destination,choice):
         require_qualification_host()
         require(destination.parent.parent==Path(self.root.anchor)
                 and re.fullmatch(r"AWQM-BC-ExternalParent-[0-9a-f]{24}",destination.parent.name)
@@ -155,13 +155,23 @@ class QualificationFixture:
         require(manifest["format"]=="awqm-reset-logical-partial-snapshot-1"
                 and manifest["scope"]=="partial-backup-only","Missing partial backup disclosure")
         leaves={"snapshot.json"}
-        require(len(manifest["files"])==1 and manifest["files"][0][0]==_AGGREGATE,
-                "Unexpected synthetic external coverage")
+        expected=(_AGGREGATE,"management_continuity") if choice=="B" else (_AGGREGATE,)
+        require(tuple(row[0] for row in manifest["files"])==expected,"Unexpected synthetic external coverage")
         for row in manifest["files"]:
-            require(row[0] not in (_KNOWN,_CREDENTIAL,_CONFIG,_UNKNOWN) and re.fullmatch(r"[0-9]{4}\.db",row[1]),
-                    "Unexpected source exported in synthetic backup")
             copied=folders[0]/row[1]
-            require(copied.is_file() and _fixture_digest(copied)==row[5]==self.records[_AGGREGATE],"Backup payload changed")
+            require(copied.is_file() and _fixture_digest(copied)==row[5],"Backup payload changed")
+            if row[0]==_AGGREGATE:
+                require(row[1]=="0001.db" and row[5]==self.records[_AGGREGATE],"Aggregate copy changed")
+            elif row[0]=="management_continuity":
+                from awqm.reset_management_capsule import decode_management_continuity
+                require(choice=="B" and row[1]=="0002.continuity.json" and row[2:5]==[None,None,None],
+                        "Mixed backup did not use sanitized projection")
+                payload=copied.read_bytes();decoded=decode_management_continuity(payload)
+                require(decoded["intervals"]==[[1,1,1,1,2]] and decoded["restore"]=="offline_review_only",
+                        "Sanitized management continuity differs from fixture")
+                require(all(secret not in payload for secret in (b"fixture",b"synthetic",b"keep",b"retained_config",b"192.0.2")),
+                        "Raw registry/credential data escaped projection")
+            else:raise RuntimeError("Unexpected source exported in synthetic backup")
             leaves.add(row[1])
         require(set(p.name for p in folders[0].iterdir())==leaves and len(leaves)>1,
                 "External snapshot missing or foreign file")
@@ -189,7 +199,7 @@ def seed_fixture(root,account,sid,*,registration=None):
         db.execute("INSERT INTO radio_aggregate VALUES("+",".join("?" for _ in AGG_COLUMNS)+")",row)
         db.commit()
     with closing(sqlite3.connect(root/_MIXED)) as db:
-        db.executescript("CREATE TABLE management_area_windows(area,slot,host,lo,hi);"
+        db.executescript("CREATE TABLE management_area_windows(area TEXT NOT NULL,slot TEXT NOT NULL,host TEXT NOT NULL,lo INTEGER NOT NULL,hi INTEGER NOT NULL,PRIMARY KEY(area,slot,host,lo));"
                          "INSERT INTO management_area_windows VALUES('fixture','one','synthetic',1,2);"
                          "CREATE TABLE retained_config(key,value);"
                          "INSERT INTO retained_config VALUES('fixture','keep');")
