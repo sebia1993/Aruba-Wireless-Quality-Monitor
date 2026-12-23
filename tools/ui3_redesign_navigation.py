@@ -14,11 +14,17 @@ from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
+from tools.ui3_ap_failure_diagnostics import ap_failure_diagnostics
 from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode, open_display_options, expand_ap_secondary
 
 
 def verify(page, service):
+    with ap_failure_diagnostics(page, "redesign-navigation", service):
+        _verify(page, service)
+
+
+def _verify(page, service):
     errors, downloads = [], []
     page.on("pageerror", lambda error: errors.append(type(error).__name__))
     page.on("download", lambda item: downloads.append(item.suggested_filename))
