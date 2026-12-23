@@ -58,7 +58,7 @@ class UninstallEntrySourceTests(unittest.TestCase):
         src=Path(__file__).resolve().parents[1]/"tools/windows-installer.iss"
         code=src.read_text(encoding="utf-8-sig")
         cls.dialog,remaining=code.split("function ConfirmProgramOnlyUninstall: Boolean;",1)[1].split(
-            "function InitializeUninstall: Boolean;",1)
+            "function ServiceRegistrationAbsent: Boolean;",1)
         cls.entry,cls.pre_remove=remaining.split("procedure CurUninstallStepChanged",1)
 
     def test_interactive_cancel_and_unsupported_modes_fail_closed(self):
@@ -75,8 +75,10 @@ class UninstallEntrySourceTests(unittest.TestCase):
 
     def test_exact_pre_uninstall_native_selector_and_fail_closed_outcomes(self):
         for expected in (
-            "CurUninstallStep = usUninstall", "(not UninstallSilent) and (not IsAdminInstallMode)",
-            "'--internal-uninstall-review'", "SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode",
+            "CurUninstallStep = usUninstall", "(not UninstallSilent)",
+            "'--internal-uninstall-review'", "'--internal-service-uninstall-review'",
+            "SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode",
+            "IsAdminInstallMode and (ReviewCode = 13)", "ServiceRegistrationAbsent and ConfirmProgramOnlyUninstall",
             "(ReviewCode <> 0) and (ReviewCode <> 10)", "Abort;",
         ):
             self.assertIn(expected,self.pre_remove)
@@ -86,6 +88,9 @@ class UninstallEntrySourceTests(unittest.TestCase):
 
     def test_silent_path_retains_service_guard_without_dialog_or_data_reset(self):
         self.assertIn("RegKeyExists(HKLM, 'SYSTEM\\CurrentControlSet\\Services\\AWQM')",self.entry)
-        self.assertLess(self.entry.index("Exit;"),self.entry.index("Result := ConfirmProgramOnlyUninstall;"))
-        self.assertIn("if (not UninstallSilent) and IsAdminInstallMode then\n    Result := ConfirmProgramOnlyUninstall;",self.entry)
-        self.assertNotRegex(self.entry,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+        self.assertIn("ExpandConstant('{sys}\\sc.exe')",self.entry)
+        self.assertIn("'query \"AWQM\"'",self.entry)
+        self.assertIn("ScmCode = 1060",self.entry)
+        self.assertNotIn("ConfirmProgramOnlyUninstall",self.entry)
+        self.assertEqual(self.entry.count("Exec("),1)
+        self.assertNotRegex(self.entry,r"(?i)\b(shellexec|deletefile|deltree|regdeletevalue)\s*\(")

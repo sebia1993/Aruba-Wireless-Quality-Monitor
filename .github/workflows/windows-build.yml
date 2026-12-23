@@ -235,10 +235,11 @@ jobs:
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v0.47.0/AWQM-Setup.exe' -OutFile $baseline
           if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ine '15732fb9827aa7ebae58d36f26d545ca257fa5a9e99ea6974d3ecb100afe75ec') { throw 'Pinned baseline SHA-256 mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -Output standard-user-launch.json
-      - name: Confirm B and C native removal under separate disposable standard users
+      - name: Confirm default A, B and C native removal under separate disposable standard users
         shell: pwsh
         run: |
           $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice A -Output standard-user-program-uninstall.json
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice B -Output standard-user-history-uninstall.json
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice C -Output standard-user-full-uninstall.json
       - name: Confirm packaged HISTORY reset and same-user settings preservation
@@ -303,6 +304,7 @@ jobs:
           name: AWQM-standard-user-launch-evidence
           path: |
             standard-user-launch.json
+            standard-user-program-uninstall.json
             standard-user-history-uninstall.json
             standard-user-history-reset.json
             standard-user-full-uninstall.json
@@ -318,7 +320,7 @@ jobs:
   installed-app:
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -392,6 +394,9 @@ jobs:
           $proc = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
           if ($proc.ExitCode -ne 0 -or (Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $shortcut)) { throw 'Uninstall did not remove installed app and shortcut' }
 
+      - name: Qualify real elevated machine uninstall with B/C gated and A preserving data
+        run: python -m tools.hosted_admin_inno_validation installer/AWQM.exe admin-inno-validation.json
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -399,6 +404,7 @@ jobs:
           path: |
             device-settings-result.json
             device-settings-result.error.txt
+            admin-inno-validation.json
           if-no-files-found: warn
           retention-days: 3
 

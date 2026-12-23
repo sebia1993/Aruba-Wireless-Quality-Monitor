@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [switch]$FieldRC,
       [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
-      [ValidateSet('B','C','HISTORY')][string]$DataUninstallChoice,
+      [ValidateSet('A','B','C','HISTORY')][string]$DataUninstallChoice,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -145,12 +145,15 @@ try {
     } elseif ($DataUninstallChoice) {
         $proof = $result.native_data_uninstall
         $qualified = $result.first_install -and $proof.choice -eq $DataUninstallChoice -and
-            $proof.history_removed -and $proof.unknown_preserved -and $proof.outside_preserved -and
+            $proof.unknown_preserved -and $proof.outside_preserved -and
             $proof.program_removed -and $proof.registration_removed
-        if ($DataUninstallChoice -eq 'B') {
-            $qualified = $qualified -and $proof.settings_preserved -and !$proof.settings_removed
+        if ($DataUninstallChoice -eq 'A') {
+            $qualified = $qualified -and $proof.history_preserved -and !$proof.history_removed -and $proof.settings_preserved -and !$proof.settings_removed -and
+                $result.native_reinstall.same_candidate -and $result.native_reinstall.registered_device_preserved -and $result.native_reinstall.history_preserved
+        } elseif ($DataUninstallChoice -eq 'B') {
+            $qualified = $qualified -and $proof.history_removed -and $proof.settings_preserved -and !$proof.settings_removed
         } else {
-            $qualified = $qualified -and $proof.settings_removed -and !$proof.settings_preserved
+            $qualified = $qualified -and $proof.history_removed -and $proof.settings_removed -and !$proof.settings_preserved
         }
     } elseif ($FieldRC) {
         $proof = $result.previous_rc_upgrade

@@ -198,33 +198,63 @@ begin
   end;
 end;
 
+function ServiceRegistrationAbsent: Boolean;
+var
+  ScmCode: Integer;
+begin
+  { Both the exact machine registry and SCM must confirm absence. A failed
+    query, pending registration deletion or inaccessible service blocks. }
+  Result := False;
+  if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AWQM') then Exit;
+  ScmCode := 0;
+  if Exec(ExpandConstant('{sys}\sc.exe'), 'query "AWQM"', '', SW_HIDE,
+      ewWaitUntilTerminated, ScmCode) then
+    Result := ScmCode = 1060;
+end;
+
 function InitializeUninstall: Boolean;
 begin
-  Result := not ((CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) and RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AWQM'));
+  Result := True;
+  if IsAdminInstallMode or
+      (CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) then
+    Result := IsAdminInstallMode and
+      (CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) and
+      ServiceRegistrationAbsent;
   if not Result then begin
     if not UninstallSilent then
-      MsgBox('서비스를 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
+      MsgBox('서비스를 정상 중지하고 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
     Exit;
   end;
-  { Unattended uninstall retains the existing program-only behavior. }
-  if (not UninstallSilent) and IsAdminInstallMode then
-    Result := ConfirmProgramOnlyUninstall;
+  { No data operation or separate choice occurs before Inno's startup confirmation. }
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunKey, Saved: String;
   ReviewCode: Integer;
+  ReviewArgument: String;
 begin
   { Run the native selector only at the documented pre-uninstall step,
     after the ordinary uninstall startup confirmation. The same helper
     keeps live transport custody through selection and data confirmation.
     Abort before program removal on every result except verified A/B/C. }
-  if (CurUninstallStep = usUninstall) and (not UninstallSilent) and (not IsAdminInstallMode) then begin
+  if (CurUninstallStep = usUninstall) and IsAdminInstallMode and not ServiceRegistrationAbsent then
+    Abort;
+  if (CurUninstallStep = usUninstall) and (not UninstallSilent) then begin
     ReviewCode := 12;
-    if not Exec(ExpandConstant('{app}\AWQM.exe'), '--internal-uninstall-review',
+    if IsAdminInstallMode then ReviewArgument := '--internal-service-uninstall-review'
+    else ReviewArgument := '--internal-uninstall-review';
+    if not Exec(ExpandConstant('{app}\AWQM.exe'), ReviewArgument,
         ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode) then
       ReviewCode := 12;
+    { Only explicit early transport unavailability (no native selector was
+      shown) may offer a fresh A-only decision. Never downgrade a selected
+      or failed B/C review to program-only removal. }
+    if IsAdminInstallMode and (ReviewCode = 13) then begin
+      if ServiceRegistrationAbsent and ConfirmProgramOnlyUninstall then ReviewCode := 0
+      else ReviewCode := 11;
+    end;
+    if IsAdminInstallMode and not ServiceRegistrationAbsent then Abort;
     if (ReviewCode <> 0) and (ReviewCode <> 10) then begin
       if ReviewCode = 14 then
         MsgBox('데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]', mbError, MB_OK)

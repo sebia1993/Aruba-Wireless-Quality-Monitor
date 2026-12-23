@@ -384,17 +384,27 @@ class ResetReconfirmationFixtureTests(unittest.TestCase):
 class DisposablePositiveUninstallProofTests(unittest.TestCase):
     def test_positive_proof_separates_B_and_C_and_rejects_external_or_unconfirmed(self):
         from tools.installed_app_validation import DisposableUninstallProof,verify_positive_uninstall_fixture
-        for mode in ("B","C"):
+        for mode in ("A","B","C"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 local=Path(tmp);root=local/"AWQM"/"desktop";(root/"config").mkdir(parents=True)
                 external=local/"awqm-fixture-external-preserve.txt"
                 unknown=root/"fixture-unclassified-preserve.txt";settings=root/"config/collection.json"
                 for f in (external,unknown):f.write_bytes(b"keep")
-                if mode=="B":settings.write_bytes(b"{}")
+                if mode in ("A","B"):settings.write_bytes(b"{}")
+                history=root/"data/radio_20000101.db"
+                if mode=="A":
+                    history.parent.mkdir();history.write_bytes(b"keep")
                 keep=hashlib.sha256(b"keep").hexdigest()
-                proof=DisposableUninstallProof(root,external,"unused",hashlib.sha256(b"{}").hexdigest(),keep,keep)
+                proof=DisposableUninstallProof(root,external,hashlib.sha256(b"keep").hexdigest(),hashlib.sha256(b"{}").hexdigest(),keep,keep)
                 result=verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
                 self.assertEqual(result["settings_removed"],mode=="C")
+                self.assertEqual(result["history_preserved"],mode=="A")
+                self.assertEqual(result["history_removed"],mode!="A")
+                if mode=="A":
+                    history.write_bytes(b"changed")
+                    with self.assertRaises(RuntimeError):
+                        verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
+                    history.write_bytes(b"keep")
                 self.assertTrue(result["unknown_preserved"] and result["outside_preserved"])
                 with self.assertRaises(RuntimeError):
                     verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=False)
@@ -428,13 +438,34 @@ class DisposablePositiveUninstallProofTests(unittest.TestCase):
                      lambda:None,wait=lambda message,probe,timeout:probe())
 
 class ReinstallScopeTests(unittest.TestCase):
+    def test_persisted_fixture_snapshot_detects_credential_revision_or_missing_trust(self):
+        from tools.installed_app_validation import _synthetic_registration_snapshot
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            with sqlite3.connect(root/"devices.sqlite3") as db:
+                db.executescript("""CREATE TABLE profiles(id TEXT,host TEXT);
+                    CREATE TABLE ssh_host_keys(host TEXT,port INTEGER,fingerprint TEXT);
+                    CREATE TABLE shared_account(id INTEGER,revision BLOB,credential BLOB);
+                    INSERT INTO profiles VALUES('WLC-1','192.0.2.11');
+                    INSERT INTO shared_account VALUES(1,X'01',X'02');""")
+            before=_synthetic_registration_snapshot(root,seed_pin=True)
+            self.assertEqual(before,_synthetic_registration_snapshot(root))
+            with sqlite3.connect(root/"devices.sqlite3") as db:
+                db.execute("UPDATE shared_account SET revision=X'03'")
+            self.assertNotEqual(before,_synthetic_registration_snapshot(root))
+            with sqlite3.connect(root/"devices.sqlite3") as db:
+                db.execute("DELETE FROM ssh_host_keys")
+            with self.assertRaises(RuntimeError): _synthetic_registration_snapshot(root)
+
     def test_reinstall_exact_b_retains_and_c_fresh_only(self):
         from tools.installed_app_validation import _reinstall_expected_profile
         profile={"id":"WLC-1","host":"192.0.2.11"}
         self.assertEqual(_reinstall_expected_profile("B",profile),profile)
         self.assertIsNot(_reinstall_expected_profile("B",profile),profile)
         self.assertIsNone(_reinstall_expected_profile("C",profile))
-        for choice,fixture in (("A",profile),("B",{"id":"WLC-1","host":"192.0.2.12"}),
+        self.assertEqual(_reinstall_expected_profile("A",profile),profile)
+        for choice,fixture in (("D",profile),("B",{"id":"WLC-1","host":"192.0.2.12"}),
                                ("C",{"id":"unknown","host":"192.0.2.11"}),
                                ("C",{**profile,"other_device":"unexpected"})):
             with self.assertRaises(RuntimeError):_reinstall_expected_profile(choice,fixture)

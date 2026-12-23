@@ -679,14 +679,20 @@ def _check_disposable_fixture(proof,local):
 
 def verify_positive_uninstall_fixture(proof,choice,*,program_removed,registration_removed):
     """Observe the actual result; never delete or change any fixture member."""
-    if (type(proof) is not DisposableUninstallProof or choice not in ("B","C")
+    if (type(proof) is not DisposableUninstallProof or choice not in ("A","B","C")
             or program_removed is not True or registration_removed is not True):
         raise RuntimeError("Program and registration removal not verified")
     root=proof.root
-    if os.path.lexists(root/".awqm-reset-pending.json") or os.path.lexists(root/"data/radio_20000101.db"):
+    if os.path.lexists(root/".awqm-reset-pending.json"):
+        raise RuntimeError("Terminal closeout not verified")
+    history=root/"data/radio_20000101.db"
+    if choice=="A":
+        if _fixture_digest(history)!=proof.history:
+            raise RuntimeError("Program-only removal changed history")
+    elif os.path.lexists(history):
         raise RuntimeError("History removal or terminal closeout not verified")
     settings=root/"config/collection.json"
-    if choice=="B":
+    if choice in ("A","B"):
         if _fixture_digest(settings)!=proof.settings:
             raise RuntimeError("History-only removal changed settings")
     elif os.path.lexists(settings):
@@ -694,7 +700,7 @@ def verify_positive_uninstall_fixture(proof,choice,*,program_removed,registratio
     if (_fixture_digest(root/"fixture-unclassified-preserve.txt")!=proof.unknown
             or _fixture_digest(proof.external)!=proof.outside):
         raise RuntimeError("Unclassified or outside fixture changed")
-    return dict(choice=choice,history_removed=True,settings_preserved=choice=="B",
+    return dict(choice=choice,history_removed=choice!="A",history_preserved=choice=="A",settings_preserved=choice in ("A","B"),
                 settings_removed=choice=="C",unknown_preserved=True,outside_preserved=True,
                 program_removed=True,registration_removed=True)
 
@@ -779,7 +785,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                                         positive_fixture=None, empty_history=False):
     """Observe installed chain; affirmative B/C is restricted to seeded hosted data."""
     positive=positive_fixture is not None
-    if (data_choice not in (None,"B","C") or positive and data_choice not in ("B","C")
+    if (data_choice not in (None,"A","B","C") or positive and data_choice not in ("A","B","C") or data_choice=="A" and not positive
             or type(empty_history) is not bool or empty_history and (positive or data_choice!="B")):
         raise ValueError("unsupported disposable preview choice")
     import winreg
@@ -1091,9 +1097,99 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                     and modal()==(hwnd,clone_pid,helper_pid) and fence_visible() is True):
                 actual={"status":"relaunch_blocked_during_verified_helper","code":0,
                         "selector_default":"A","all_three_choices":True}
+        def arm_positive():
+            _check_disposable_fixture(positive_fixture,local)
+            clone_path,clone_token=inspect(clone_pid)
+            clone_path=clone_path.resolve(strict=True)
+            st=clone_path.stat()
+            clone_identity=(st.st_dev,st.st_ino,st.st_size,_fixture_digest(clone_path))
+            if clone_token!=own or not all(clone_evidence(clone_pid)[0]):
+                raise RuntimeError("Positive native clone identity changed")
+            # Keep synchronization-only process handles tied to
+            # both already verified PIDs before any affirmative click.
+            # Unlike the original launcher, the native clone owns the
+            # transferred Desktop mutex through its final dialog.
+            for pid in (clone_pid,helper_pid):
+                process_handle=kernel.OpenProcess(0x100000|0x1000,False,pid)
+                if not process_handle:
+                    raise RuntimeError("Exact native clone/helper exit cannot be observed")
+                positive_process_handles.append(process_handle)
+                if token(process_handle)!=own or kernel.WaitForSingleObject(process_handle,0)!=258:
+                    raise RuntimeError("Native clone/helper no longer matches live identity")
+            return clone_path,clone_identity
+
+        def complete_positive(clone_path,clone_identity):
+            # Inno interactive success may require closing one final
+            # information dialog. Only its already verified clone,
+            # exact current token, program-absent state and successful
+            # localized text permit clicking the single OK control.
+            completion_state={"original_exited":False,"clone_wait":"unknown","helper_wait":"unknown","matched_ok":False,"clone_window_seen":False,"verified_window":False,"known_success_text":False}
+            dismissed=set()
+            def complete():
+                original_exited=tree.poll() is not None
+                clone_wait,helper_wait=[kernel.WaitForSingleObject(handle,0) for handle in positive_process_handles]
+                wait_names={0:"exited",258:"running"}
+                completion_state.update(original_exited=original_exited,
+                    clone_wait=wait_names.get(clone_wait,"unknown"),helper_wait=wait_names.get(helper_wait,"unknown"))
+                if _native_uninstall_exit_ready(original_exited,clone_wait,helper_wait):return True
+                if clone_wait!=258 or app.exists() or shortcut.exists():return False
+                found=[]
+                @visitor
+                def visit(hwnd,_):
+                    if owner_pid(hwnd)!=clone_pid or not user.IsWindowVisible(hwnd):return True
+                    completion_state["clone_window_seen"]=True
+                    try:
+                        image,tok=inspect(clone_pid);info=image.stat()
+                        if (tok!=own or not image.samefile(clone_path) or
+                                (info.st_dev,info.st_ino,info.st_size,_fixture_digest(image))!=clone_identity):
+                            return True
+                        completion_state["verified_window"]=True
+                        rows=children(hwnd,clone_pid);label=" ".join(r[2] for r in rows)
+                        title=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,title,len(title))
+                        classified=[];controls=[]
+                        for control,ident,value in rows:
+                            cls=ctypes.create_unicode_buffer(64)
+                            user.GetClassNameW(control,cls,len(cls))
+                            kind="button" if cls.value.casefold() in ("button","tbutton","tnewbutton") else "static"
+                            classified.append((control,ident,kind,value))
+                            if kind=="button":
+                                controls.append({"id":ident if -65535<=ident<=65535 else "other",
+                                    "known_ok":value.replace("&","").strip().casefold() in ("ok","확인")})
+                        success=("Aruba Wireless Quality Monitor" in title.value+" "+label
+                                 and ("successfully removed" in label.lower() or "성공적으로 제거" in label))
+                        completion_state["known_success_text"]|=success
+                        if success:completion_state["success_button_categories"]=controls
+                        if (ok:=_uninstall_success_control(title.value,classified)) is not None:
+                            found.append((hwnd,ok))
+                    except (OSError,ValueError,RuntimeError):pass
+                    return True
+                user.EnumWindows(visit,0)
+                completion_state["matched_ok"]=len(found)==1
+                if len(found)==1 and found[0] not in dismissed:
+                    if user.PostMessageW(found[0][1],0x00F5,0,0):dismissed.add(found[0])
+                return False
+            try:
+                wait_for("Native uninstaller did not complete after affirmative fixture review",complete,timeout=120)
+            except TimeoutError:
+                raise RuntimeError("Exact native clone/helper completion unavailable: "+json.dumps(completion_state,sort_keys=True)) from None
+            if tree.returncode!=0:
+                raise RuntimeError("Native data uninstall returned failure")
+            exit_codes=[]
+            for handle in positive_process_handles:
+                code=wintypes.DWORD()
+                if not kernel.GetExitCodeProcess(handle,ctypes.byref(code)):
+                    raise RuntimeError("Native clone/helper exit result unverified")
+                exit_codes.append(code.value)
+            # The installed review helper communicates verified B/C
+            # success to Inno using code 10; selector A uses 0 only.
+            if exit_codes[0]!=0 or exit_codes[1] not in ((0,) if data_choice=="A" else (0,10)):
+                raise RuntimeError("Native clone/helper returned unexpected completion code")
+            actual["data_preview_confirmed"]=data_choice
+            actual["clone_helper_exit_verified"]=True
+
         if data_choice and actual["status"]=="relaunch_blocked_during_verified_helper":
-            chosen={"B":1102,"C":1103}[data_choice]
-            if modal()!=(hwnd,clone_pid,helper_pid) or not user.PostMessageW(selectors[chosen],0x00F5,0,0):
+            chosen={"A":1101,"B":1102,"C":1103}[data_choice]
+            if modal()!=(hwnd,clone_pid,helper_pid) or (data_choice!="A" and not user.PostMessageW(selectors[chosen],0x00F5,0,0)):
                 raise RuntimeError("Could not choose the disposable data review")
             def selected_choice():
                 if modal()!=(hwnd,clone_pid,helper_pid):
@@ -1106,9 +1202,13 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                     values[ident]=got.value
                 return values=={ident:int(ident==chosen) for ident in (1101,1102,1103)}
             wait_for("Selected data review did not settle",selected_choice,timeout=5)
+            if data_choice=="A":
+                clone_path,clone_identity=arm_positive()
             if not selected_choice() or not user.PostMessageW(selectors[1001],0x00F5,0,0):
                 raise RuntimeError("Could not enter only the exact second review")
-            if empty_history:
+            if data_choice=="A":
+                complete_positive(clone_path,clone_identity)
+            elif empty_history:
                 if (any(re.fullmatch(r"data[\\/]radio_(?:[0-9]{8}|(?:5m|1h)_[0-9]{6})\.db",name)
                         for name in before_data) or any(name.replace("\\","/") in
                         ("devices.sqlite3","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3") for name in before_data)):
@@ -1156,97 +1256,14 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                 if second_confirmation(helper_pid)!=confirm or fence_visible() is not True:
                     raise RuntimeError("Second confirmation no longer belongs to the held helper")
                 if positive:
-                    _check_disposable_fixture(positive_fixture,local)
-                    clone_path,clone_token=inspect(clone_pid)
-                    clone_path=clone_path.resolve(strict=True)
-                    st=clone_path.stat()
-                    clone_identity=(st.st_dev,st.st_ino,st.st_size,_fixture_digest(clone_path))
-                    if clone_token!=own or not all(clone_evidence(clone_pid)[0]):
-                        raise RuntimeError("Positive native clone identity changed")
-                    # Keep synchronization-only process handles tied to
-                    # both already verified PIDs before any affirmative click.
-                    # Unlike the original launcher, the native clone owns the
-                    # transferred Desktop mutex through its final dialog.
-                    for pid in (clone_pid,helper_pid):
-                        process_handle=kernel.OpenProcess(0x100000|0x1000,False,pid)
-                        if not process_handle:
-                            raise RuntimeError("Exact native clone/helper exit cannot be observed")
-                        positive_process_handles.append(process_handle)
-                        if token(process_handle)!=own or kernel.WaitForSingleObject(process_handle,0)!=258:
-                            raise RuntimeError("Native clone/helper no longer matches live identity")
+                    clone_path,clone_identity=arm_positive()
                 if not user.PostMessageW(confirm[1],0x00F5,0,0):
                     raise RuntimeError("Could not choose the exact second confirmation")
                 if not positive:
                     tree.wait(timeout=20)
                     actual["data_preview_cancelled"]=data_choice
                 else:
-                    # Inno interactive success may require closing one final
-                    # information dialog. Only its already verified clone,
-                    # exact current token, program-absent state and successful
-                    # localized text permit clicking the single OK control.
-                    completion_state={"original_exited":False,"clone_wait":"unknown","helper_wait":"unknown","matched_ok":False,"clone_window_seen":False,"verified_window":False,"known_success_text":False}
-                    dismissed=set()
-                    def complete():
-                        original_exited=tree.poll() is not None
-                        clone_wait,helper_wait=[kernel.WaitForSingleObject(handle,0) for handle in positive_process_handles]
-                        wait_names={0:"exited",258:"running"}
-                        completion_state.update(original_exited=original_exited,
-                            clone_wait=wait_names.get(clone_wait,"unknown"),helper_wait=wait_names.get(helper_wait,"unknown"))
-                        if _native_uninstall_exit_ready(original_exited,clone_wait,helper_wait):return True
-                        if clone_wait!=258 or app.exists() or shortcut.exists():return False
-                        found=[]
-                        @visitor
-                        def visit(hwnd,_):
-                            if owner_pid(hwnd)!=clone_pid or not user.IsWindowVisible(hwnd):return True
-                            completion_state["clone_window_seen"]=True
-                            try:
-                                image,tok=inspect(clone_pid);info=image.stat()
-                                if (tok!=own or not image.samefile(clone_path) or
-                                        (info.st_dev,info.st_ino,info.st_size,_fixture_digest(image))!=clone_identity):
-                                    return True
-                                completion_state["verified_window"]=True
-                                rows=children(hwnd,clone_pid);label=" ".join(r[2] for r in rows)
-                                title=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,title,len(title))
-                                classified=[];controls=[]
-                                for control,ident,value in rows:
-                                    cls=ctypes.create_unicode_buffer(64)
-                                    user.GetClassNameW(control,cls,len(cls))
-                                    kind="button" if cls.value.casefold() in ("button","tbutton","tnewbutton") else "static"
-                                    classified.append((control,ident,kind,value))
-                                    if kind=="button":
-                                        controls.append({"id":ident if -65535<=ident<=65535 else "other",
-                                            "known_ok":value.replace("&","").strip().casefold() in ("ok","확인")})
-                                success=("Aruba Wireless Quality Monitor" in title.value+" "+label
-                                         and ("successfully removed" in label.lower() or "성공적으로 제거" in label))
-                                completion_state["known_success_text"]|=success
-                                if success:completion_state["success_button_categories"]=controls
-                                if (ok:=_uninstall_success_control(title.value,classified)) is not None:
-                                    found.append((hwnd,ok))
-                            except (OSError,ValueError,RuntimeError):pass
-                            return True
-                        user.EnumWindows(visit,0)
-                        completion_state["matched_ok"]=len(found)==1
-                        if len(found)==1 and found[0] not in dismissed:
-                            if user.PostMessageW(found[0][1],0x00F5,0,0):dismissed.add(found[0])
-                        return False
-                    try:
-                        wait_for("Native B/C uninstaller did not complete after affirmative fixture review",complete,timeout=120)
-                    except TimeoutError:
-                        raise RuntimeError("Exact native clone/helper completion unavailable: "+json.dumps(completion_state,sort_keys=True)) from None
-                    if tree.returncode!=0:
-                        raise RuntimeError("Native data uninstall returned failure")
-                    exit_codes=[]
-                    for handle in positive_process_handles:
-                        code=wintypes.DWORD()
-                        if not kernel.GetExitCodeProcess(handle,ctypes.byref(code)):
-                            raise RuntimeError("Native clone/helper exit result unverified")
-                        exit_codes.append(code.value)
-                    # The installed review helper communicates verified B/C
-                    # success to Inno using code 10; selector A uses 0 only.
-                    if exit_codes[0]!=0 or exit_codes[1] not in (0,10):
-                        raise RuntimeError("Native clone/helper returned unexpected completion code")
-                    actual["data_preview_confirmed"]=data_choice
-                    actual["clone_helper_exit_verified"]=True
+                    complete_positive(clone_path,clone_identity)
     finally:
         for process_handle in positive_process_handles:
             kernel.CloseHandle(process_handle)
@@ -1772,6 +1789,23 @@ def _validated_reset_entry(address, mode):
     return f"http://127.0.0.1:{url.port}", url.path, tokens["settings"][0]
 
 
+def _installed_reset_identity(app,local):
+    """Exact current-user native install evidence; never emit paths or registry values."""
+    import winreg
+    registration=r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,registration) as key:
+        registered=Path(winreg.QueryValueEx(key,"InstallLocation")[0])
+        uninstaller=verified_uninstaller(registered,Path(winreg.QueryValueEx(key,"UninstallString")[0].strip('"')),app,local)
+        version=winreg.QueryValueEx(key,"DisplayVersion")
+        values=tuple(sorted(winreg.EnumValue(key,i) for i in range(winreg.QueryInfoKey(key)[1])))
+    desktop=known_folder(0x10,"B4BFCC3A-DB2C-424C-B029-7FE99A87C641")
+    programs=known_folder(0x02,"A77F5D77-2E2B-44C3-A6A2-ABA601054A51")
+    return {"exe":_fixture_digest(app),"version_file":_fixture_digest(app.with_name("VERSION.txt")),
+            "display_version":version,"registration":values,"uninstaller":_fixture_digest(uninstaller),
+            "desktop_shortcut":_fixture_digest(desktop/"Aruba Wireless Quality Monitor.lnk"),
+            "start_shortcut":_fixture_digest(programs/"Aruba Wireless Quality Monitor.lnk")}
+
+
 def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None):
     """Exercise the requested reset only in a disposable hosted user's profile."""
     mode="history" if history_fixture is not None else "full"
@@ -1786,19 +1820,22 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
     marker = root / ".awqm-reset-pending.json"
     if marker.exists() or not root.resolve().is_relative_to(local.resolve()):
         raise RuntimeError("Unexpected preexisting reset state or profile scope")
-    before_exe = hashlib.sha256(app.read_bytes()).hexdigest()
+    before_install = _installed_reset_identity(app,local)
     proof = {}
     prior_closeouts=set(root.glob(".awqm-reset-closeout-*"))
 
     def check(opener, base, token, _):
         check_live_dashboard(opener, base, token, None)
         desktop_api(opener, base, token)({"action": "configure", "username": "ci-reset-only",
-            "password": secrets.token_urlsafe(18), "remember": False, "hosts": ["192.0.2.11"]})
+            "password": secrets.token_urlsafe(18), "remember": True, "hosts": ["192.0.2.11"]})
         selected=desktop_api(opener,base,token)({"action":"read","id":"WLC-1","table":"AP","page":0})
         saved=[s["profile"] for s in selected["slots"] if s["profile"]]
         if len(saved)!=1 or saved[0]["host"]!="192.0.2.11":
             raise RuntimeError("Disposable configured device missing before reset")
-        proof.update(opener=opener, base=base, token=token,configured_id=saved[0]["id"])
+        if selected["account"]!={"username":"ci-reset-only","remember":True,"has_password":True}:
+            raise RuntimeError("Synthetic native reset remembered account unavailable")
+        proof.update(opener=opener, base=base, token=token,configured_id=saved[0]["id"],
+                     registration=_synthetic_registration_snapshot(root,seed_pin=True))
 
     def run_reset(running):
         old_pid, process = running
@@ -1894,6 +1931,9 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
                 if (len(saved)!=1 or saved[0]["id"]!=proof["configured_id"] or saved[0]["host"]!="192.0.2.11"
                         or snapshot["table"]["total"] or any(s["running"] or s["observed_at"] is not None for s in snapshot["slots"])):
                     raise RuntimeError("HISTORY failed to preserve the exact registered device or clear observations")
+                if (snapshot["account"]!={"username":"ci-reset-only","remember":True,"has_password":True}
+                        or _synthetic_registration_snapshot(root)!=proof["registration"]):
+                    raise RuntimeError("HISTORY failed to preserve protected account and trust")
                 if (root/"data/radio_20000101.db").exists():
                     raise RuntimeError("HISTORY did not retire the selected raw shard")
                 if (_fixture_digest(root/"config/collection.json")!=history_fixture.settings
@@ -1903,15 +1943,18 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
             closeouts = tuple(set(root.glob(".awqm-reset-closeout-*"))-prior_closeouts)
             if marker.exists() or len(closeouts) != 1 or json.loads(closeouts[0].read_bytes())["disposition"] != "commit":
                 raise RuntimeError("Reset did not retire the marker after a committed closeout")
-            if hashlib.sha256(app.read_bytes()).hexdigest() != before_exe:
-                raise RuntimeError("Reset changed the installed executable")
+            after_install=_installed_reset_identity(app,local)
+            unchanged={key:after_install[key]==value for key,value in before_install.items()}
+            if not all(unchanged.values()):
+                raise RuntimeError("Reset changed installed identity: "+",".join(key for key,ok in unchanged.items() if not ok))
             time.sleep(1.5)
             if get_window() != (new_hwnd,new_pid):
                 raise RuntimeError("The restarted Desktop instance was not stable")
             return {"old_pid": old_pid, "new_pid": new_pid, "first_run": mode=="full","history_removed":mode=="history",
                     "registered_devices_preserved":mode=="history","settings_preserved":mode=="history",
                     "collection_idle": True, "marker_retired": True, "exe_unchanged": True,
-                    "post_drain_reconfirmed":reconfirmed}
+                    "post_drain_reconfirmed":reconfirmed,"installed_identity_unchanged":unchanged,
+                    "remembered_account_preserved":mode=="history","remembered_account_cleared":mode=="full"}
         finally:
             if new_handle:
                 if get_window() == (new_hwnd,new_pid):
@@ -1926,12 +1969,39 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
 
 def _reinstall_expected_profile(choice, profile):
     """Only preserve the exact synthetic registration for history-only B."""
-    if (choice not in ("B","C") or type(profile) is not dict
+    if (choice not in ("A","B","C") or type(profile) is not dict
             or set(profile)!={"id","host"} or not isinstance(profile["id"],str)
             or not re.fullmatch(r"(?:WLC|MM)-[1-9][0-9]*",profile["id"])
             or profile["host"]!="192.0.2.11"):
         raise RuntimeError("Exact disposable registration proof required")
-    return dict(profile) if choice=="B" else None
+    return dict(profile) if choice in ("A","B") else None
+
+
+def _synthetic_registration_snapshot(root, *, seed_pin=False):
+    """Logical proof of exact persisted credential and simulated trust; never expose either."""
+    path=root/"devices.sqlite3"
+    pin="SHA256:"+"A"*43
+    with closing(sqlite3.connect(path.resolve(strict=True).as_uri()+("?mode=rw" if seed_pin else "?mode=ro"),uri=True)) as db,db:
+        if seed_pin:
+            db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",("192.0.2.11",pin))
+        profile=db.execute("SELECT id,host FROM profiles ORDER BY id").fetchall()
+        keys=db.execute("SELECT host,port,fingerprint FROM ssh_host_keys").fetchall()
+        account=db.execute("SELECT revision,credential FROM shared_account WHERE id=1").fetchone()
+        if (len(profile)!=1 or profile[0][1]!="192.0.2.11" or keys!=[("192.0.2.11",22,pin)]
+                or account is None or not all(account)):
+            raise RuntimeError("Synthetic persisted account and trust evidence missing")
+        return profile,keys,account
+
+
+def _check_retained_registered_account(opener,base,token,expected):
+    state=desktop_api(opener,base,token)({"action":"read","id":expected["id"],"table":"AP","page":0})
+    saved=[slot["profile"] for slot in state["slots"] if slot["profile"]]
+    if (len(saved)!=1 or any(saved[0][k]!=expected[k] for k in ("id","host"))
+            or state["account"]!={"username":"ci-reinstall-only","remember":True,"has_password":True}
+            or state["table"]["total"] or any(slot["running"] or slot["observed_at"] is not None for slot in state["slots"])):
+        raise RuntimeError("Reinstalled native fixture did not preserve exact remembered account and idle device")
+    if any("fingerprint" in profile or "known_hosts" in profile for profile in saved):
+        raise RuntimeError("Native fixture exposed private trust configuration")
 
 
 def _seed_registered_uninstall_device(app,local,username,progress):
@@ -1950,12 +2020,14 @@ def _seed_registered_uninstall_device(app,local,username,progress):
         check_live_dashboard(opener,base,token,None)
         call=desktop_api(opener,base,token)
         call({"action":"configure","username":"ci-reinstall-only",
-              "password":secrets.token_urlsafe(18),"remember":False,"hosts":["192.0.2.11"]})
+              "password":secrets.token_urlsafe(18),"remember":True,"hosts":["192.0.2.11"]})
         state=call({"action":"read","id":"WLC-1","table":"AP","page":0})
         saved=[r["profile"] for r in state["slots"] if r["profile"]]
         if (len(saved)!=1 or saved[0]["host"]!="192.0.2.11"
                 or state["table"]["total"] or any(r["running"] or r["observed_at"] is not None for r in state["slots"])):
             raise RuntimeError("Synthetic registration must be unstarted and exact")
+        if state["account"]!={"username":"ci-reinstall-only","remember":True,"has_password":True}:
+            raise RuntimeError("Synthetic Windows remembered account not available")
         result.update(id=saved[0]["id"],host=saved[0]["host"])
     validate(app,app,progress=progress,check_dashboard=check)
     _reinstall_expected_profile("B",result)
@@ -2025,7 +2097,7 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         progress("application exited cleanly")
         record["first_install"] = True
         if positive_choice is not None:
-            if positive_choice not in ("B","C","HISTORY") or full or prior_rc is not None:
+            if positive_choice not in ("A","B","C","HISTORY") or full or prior_rc is not None:
                 raise RuntimeError("Invalid positive hosted uninstall trial")
             record["desktop_shortcut_icon"]=verify_desktop_shortcut(desktop,app,source_icon)
             # The real prior FULL trial supplies a clean disposable app data
@@ -2040,20 +2112,33 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             else:
                 progress("registering one exact synthetic unstarted device before uninstall")
                 profile=_seed_registered_uninstall_device(app,local,username,progress)
+                account_before=_synthetic_registration_snapshot(expected.root,seed_pin=True)
                 _check_disposable_fixture(expected,local)
                 progress("qualifying actual native data uninstall "+positive_choice)
                 record["native_data_uninstall"]=probe_registered_uninstaller_cancel(app,local,
                     programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=positive_choice,positive_fixture=expected)
+                if positive_choice=="C":
+                    if os.path.lexists(expected.root/"devices.sqlite3"):
+                        raise RuntimeError("Full uninstall left the synthetic account database")
+                elif _synthetic_registration_snapshot(expected.root)!=account_before:
+                    raise RuntimeError("Native restricted uninstall changed protected account or trust")
                 # Only after the original, clone, helper and singleton release
                 # are independently proven, reinstall the same candidate.
                 progress("reinstalling exact candidate after native "+positive_choice)
                 retained=_reinstall_expected_profile(positive_choice,profile)
                 validate(installer.resolve(strict=True),app,installer=True,
-                         expected_profile=retained,progress=progress)
+                         expected_profile=retained,progress=progress,
+                         check_dashboard=_check_retained_registered_account if retained else check_live_dashboard)
+                if retained and _synthetic_registration_snapshot(expected.root)!=account_before:
+                    raise RuntimeError("Reinstall changed protected account or trust")
+                if positive_choice=="A":
+                    _check_disposable_fixture(expected,local)
                 record["native_reinstall"]={"same_candidate":True,"fresh_launch":True,
-                    "registered_device_preserved":positive_choice=="B",
+                    "registered_device_preserved":positive_choice in ("A","B"),
+                    "history_preserved":positive_choice=="A",
                     "registered_device_absent":positive_choice=="C",
-                    "no_observations":True}
+                    "no_observations":True,"retained_account_and_trust_verified":bool(retained),
+                    "full_account_removed":positive_choice=="C"}
                 uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
             record.update(passed=True,installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest())
             return

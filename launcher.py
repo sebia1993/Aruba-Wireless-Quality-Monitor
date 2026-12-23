@@ -36,6 +36,11 @@ def main():
         # verified live native uninstaller chain owns the actual selector.
         from awqm.windows_uninstall_selector import run_native_uninstall_selection
         raise SystemExit(run_native_uninstall_selection())
+    if sys.argv[1:] == ["--internal-service-uninstall-review"]:
+        # Exact argument-free machine uninstall selector; live elevated
+        # Inno parent/clone/image and explicit local confirmations required.
+        from awqm.windows_uninstall_selector import run_native_service_uninstall_selection
+        raise SystemExit(run_native_service_uninstall_selection())
     if sys.argv[1:] == ["--internal-uninstall-attestation"]:
         # No data operations or command-supplied paths: only the registered
         # exact native helper's real parent chain may reserve its own clone.
