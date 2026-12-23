@@ -449,6 +449,8 @@ def _probe_uninstall_native():
         ("OpenMutexW", (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR), wintypes.HANDLE),
         ("CloseHandle", (wintypes.HANDLE,), wintypes.BOOL),
         ("GetCurrentProcess", (), wintypes.HANDLE),
+        ("WaitForSingleObject", (wintypes.HANDLE,wintypes.DWORD), wintypes.DWORD),
+        ("GetExitCodeProcess", (wintypes.HANDLE,ctypes.POINTER(wintypes.DWORD)),wintypes.BOOL),
         ("CreateToolhelp32Snapshot", (wintypes.DWORD, wintypes.DWORD), wintypes.HANDLE),
         ("QueryFullProcessImageNameW", (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
                                         ctypes.POINTER(wintypes.DWORD)), wintypes.BOOL),
@@ -675,6 +677,12 @@ def verify_positive_uninstall_fixture(proof,choice,*,program_removed,registratio
     return dict(choice=choice,history_removed=True,settings_preserved=choice=="B",
                 settings_removed=choice=="C",unknown_preserved=True,outside_preserved=True,
                 program_removed=True,registration_removed=True)
+
+
+def _native_uninstall_exit_ready(original_exited,clone_wait,helper_wait):
+    """The original launcher can exit before its Inno clone and helper."""
+    return (original_exited is True and type(clone_wait) is int and clone_wait==0
+            and type(helper_wait) is int and helper_wait==0)
 
 
 def _verify_positive_lifecycle(observed,before,actual,choice,fence_visible,*,wait=wait_for):
@@ -984,6 +992,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
     before_hash=hashlib.sha256(app.read_bytes()).digest()
     tree=subprocess.Popen([str(uninstaller)])
     observed=None
+    positive_process_handles=[]
     actual={"status":"not_observed","code":None}
     relaunch={"owner":"not_used","state":"not_attempted","relaunch":"not_attempted"}
     try:
@@ -1134,6 +1143,17 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                     clone_identity=(st.st_dev,st.st_ino,st.st_size,_fixture_digest(clone_path))
                     if clone_token!=own or not all(clone_evidence(clone_pid)[0]):
                         raise RuntimeError("Positive native clone identity changed")
+                    # Keep synchronization-only process handles tied to
+                    # both already verified PIDs before any affirmative click.
+                    # Unlike the original launcher, the native clone owns the
+                    # transferred Desktop mutex through its final dialog.
+                    for pid in (clone_pid,helper_pid):
+                        process_handle=kernel.OpenProcess(0x100000|0x1000,False,pid)
+                        if not process_handle:
+                            raise RuntimeError("Exact native clone/helper exit cannot be observed")
+                        positive_process_handles.append(process_handle)
+                        if token(process_handle)!=own or kernel.WaitForSingleObject(process_handle,0)!=258:
+                            raise RuntimeError("Native clone/helper no longer matches live identity")
                 if not user.PostMessageW(confirm[1],0x00F5,0,0):
                     raise RuntimeError("Could not choose the exact second confirmation")
                 if not positive:
@@ -1144,34 +1164,63 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                     # information dialog. Only its already verified clone,
                     # exact current token, program-absent state and successful
                     # localized text permit clicking the single OK control.
+                    completion_state={"original_exited":False,"clone_wait":"unknown","helper_wait":"unknown","matched_ok":False,"clone_window_seen":False,"verified_window":False,"known_success_text":False}
+                    dismissed=set()
                     def complete():
-                        if tree.poll() is not None:return True
-                        if app.exists() or shortcut.exists():return False
+                        original_exited=tree.poll() is not None
+                        clone_wait,helper_wait=[kernel.WaitForSingleObject(handle,0) for handle in positive_process_handles]
+                        wait_names={0:"exited",258:"running"}
+                        completion_state.update(original_exited=original_exited,
+                            clone_wait=wait_names.get(clone_wait,"unknown"),helper_wait=wait_names.get(helper_wait,"unknown"))
+                        if _native_uninstall_exit_ready(original_exited,clone_wait,helper_wait):return True
+                        if clone_wait!=258 or app.exists() or shortcut.exists():return False
                         found=[]
                         @visitor
                         def visit(hwnd,_):
                             if owner_pid(hwnd)!=clone_pid or not user.IsWindowVisible(hwnd):return True
+                            completion_state["clone_window_seen"]=True
                             try:
                                 image,tok=inspect(clone_pid);info=image.stat()
                                 if (tok!=own or not image.samefile(clone_path) or
                                         (info.st_dev,info.st_ino,info.st_size,_fixture_digest(image))!=clone_identity):
                                     return True
+                                completion_state["verified_window"]=True
                                 rows=children(hwnd,clone_pid);label=" ".join(r[2] for r in rows)
                                 title=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,title,len(title))
                                 ok=[r[0] for r in rows if r[1]==1]
-                                if (len(ok)==1 and "Aruba Wireless Quality Monitor" in title.value+" "+label
-                                        and ("successfully removed" in label.lower() or "성공적으로 제거" in label)):
-                                    found.append(ok[0])
+                                success=("Aruba Wireless Quality Monitor" in title.value+" "+label
+                                         and ("successfully removed" in label.lower() or "성공적으로 제거" in label))
+                                completion_state["known_success_text"]|=success
+                                if len(ok)==1 and success:
+                                    found.append((hwnd,ok[0]))
                             except (OSError,ValueError,RuntimeError):pass
                             return True
                         user.EnumWindows(visit,0)
-                        if len(found)==1:user.PostMessageW(found[0],0x00F5,0,0)
+                        completion_state["matched_ok"]=len(found)==1
+                        if len(found)==1 and found[0] not in dismissed:
+                            if user.PostMessageW(found[0][1],0x00F5,0,0):dismissed.add(found[0])
                         return False
-                    wait_for("Native B/C uninstaller did not complete after affirmative fixture review",complete,timeout=120)
+                    try:
+                        wait_for("Native B/C uninstaller did not complete after affirmative fixture review",complete,timeout=120)
+                    except TimeoutError:
+                        raise RuntimeError("Exact native clone/helper completion unavailable: "+json.dumps(completion_state,sort_keys=True)) from None
                     if tree.returncode!=0:
                         raise RuntimeError("Native data uninstall returned failure")
+                    exit_codes=[]
+                    for handle in positive_process_handles:
+                        code=wintypes.DWORD()
+                        if not kernel.GetExitCodeProcess(handle,ctypes.byref(code)):
+                            raise RuntimeError("Native clone/helper exit result unverified")
+                        exit_codes.append(code.value)
+                    # The installed review helper communicates verified B/C
+                    # success to Inno using code 10; selector A uses 0 only.
+                    if exit_codes[0]!=0 or exit_codes[1] not in (0,10):
+                        raise RuntimeError("Native clone/helper returned unexpected completion code")
                     actual["data_preview_confirmed"]=data_choice
+                    actual["clone_helper_exit_verified"]=True
     finally:
+        for process_handle in positive_process_handles:
+            kernel.CloseHandle(process_handle)
         pair=modal()
         if pair:
             if not user.PostMessageW(pair[0],0x0010,0,0):

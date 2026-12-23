@@ -361,6 +361,12 @@ class DisposablePositiveUninstallProofTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
 
+    def test_native_launcher_exit_alone_does_not_qualify_clone_or_helper(self):
+        from tools.installed_app_validation import _native_uninstall_exit_ready
+        self.assertTrue(_native_uninstall_exit_ready(True,0,0))
+        for original,clone,helper in ((True,258,0),(True,0,258),(True,0xffffffff,0),(False,0,0)):
+            self.assertFalse(_native_uninstall_exit_ready(original,clone,helper))
+
     def test_positive_lifecycle_requires_actual_confirmation_and_waits_for_real_fence_release(self):
         from tools.installed_app_validation import _verify_positive_lifecycle
         for state in (False,True,None):
