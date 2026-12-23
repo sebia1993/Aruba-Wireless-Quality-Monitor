@@ -396,6 +396,65 @@ class RawCoordinatorTests(TestCase):
             with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
 
+    @skipUnless(sys.platform=="win32","requires real native HTTP and NTFS protected writer")
+    def test_hosted_native_raw_exact_http_review_and_preserved_aggregates(self):
+        from threading import RLock,Thread
+        from http.client import HTTPConnection
+        import json
+        from awqm.desktop_operations import DesktopOperations
+        from awqm.desktop_web import desktop_server
+        from awqm.manual_history_web import ROUTE
+        from awqm.manual_history_raw_review import build_raw_selection_protection
+        root,data,backup,days,kept,now=self.fixture(self.enterContext(TemporaryDirectory()),native=True)
+        self.dependencies(root,data,now)
+        before_backup={p.name:p.read_bytes() for p in backup.iterdir()}
+        before_retained={p.name:p.read_bytes() for p in data.iterdir()
+                         if p.name not in ("core.db",*(f"radio_{day}.db" for day in days))}
+        devices=SimpleNamespace(closed=False,handoff_pending=False,lock=RLock(),
+            service_status=lambda:"stopped",profiles=SimpleNamespace(root=root),
+            batch=None,_exception_probe=None,_ownership=lambda:"idle")
+        devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
+        review=devices.operations._manual_history
+        review._planner._wall_clock=lambda:now
+        review._backups._prove=lambda *args,**kwargs:build_raw_selection_protection(*args,**kwargs,wall_clock=lambda:now)
+        server=self.enterContext(desktop_server(0,settings_token="fixture-token",devices=devices))
+        thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.02},daemon=True)
+        thread.start();self.addCleanup(thread.join,3);self.addCleanup(server.shutdown)
+        def post(action,*,token="fixture-token",**fields):
+            c=HTTPConnection("127.0.0.1",server.server_port,timeout=60)
+            try:
+                c.request("POST","/api/desktop/analysis",body=json.dumps(dict(source=ROUTE,
+                    fields={"payload":json.dumps(dict(action=action,**fields))})),headers={
+                    "Content-Type":"application/json","Origin":f"http://127.0.0.1:{server.server_port}",
+                    "X-AWQM-Settings":token})
+                reply=c.getresponse()
+                return reply.status,json.loads(reply.read())
+            finally:c.close()
+        with (patch("awqm.manual_history_raw_candidate.RAW_NATIVE_ROUTE_QUALIFIED",True),
+              patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+              patch("awqm.collection_owner.NAME",r"Global\AWQM-raw-http-test-"+uuid4().hex),
+              patch("awqm.desktop_app.service_state",return_value="stopped")):
+            self.assertEqual(post("preview",token="invalid",days=list(days),kinds=["raw"])[0],403)
+            code,preview=post("preview",days=list(days),kinds=["raw"])
+            self.assertEqual(code,200,preview)
+            receipt=preview["receipt"]
+            code,choices=post("backup_choices",receipt=receipt)
+            self.assertEqual(code,200,choices);self.assertEqual(len(choices["backup_choices"]),1)
+            code,verified=post("backup_select",receipt=receipt,backup_id=choices["backup_choices"][0]["id"])
+            self.assertEqual(code,200,verified)
+            code,ack=post("backup_acknowledge",receipt=receipt,backup_receipt=verified["backup_receipt"],acknowledged=True)
+            self.assertEqual(code,200,ack);self.assertTrue(ack["execution_available"])
+            code,result=post("approve",receipt=receipt,days=list(days),kinds=["raw"],approved=True)
+            self.assertEqual((code,result.get("state")),(200,"completed"),result)
+            self.assertEqual([(row["day"],row["deleted_rows"]) for row in result["results"]],[(day,1) for day in days])
+            self.assertEqual(post("approve",receipt=receipt,days=list(days),kinds=["raw"],approved=True)[0],409)
+        require_raw_candidate_startup_clear(root)
+        self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},before_backup)
+        self.assertEqual({name:(data/name).read_bytes() for name in before_retained},before_retained)
+        for day in (*days,kept):
+            with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
+
     @skipUnless(sys.platform=="win32","requires actual native protected recovery")
     def test_native_startup_prompt_cancel_then_explicit_recovery_without_second_delete(self):
         from awqm import windows_raw_coordinator as coordinator
