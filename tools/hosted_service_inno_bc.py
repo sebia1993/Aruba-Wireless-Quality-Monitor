@@ -34,7 +34,7 @@ _AGGREGATE="data/radio_5m_202612.db"
 _MIXED="devices.sqlite3"
 _UNKNOWN="fixture-unclassified-preserve.txt"
 _SITE="hosted-manager-verification"
-_REF="refs/heads/verify/awqm-service-manager-reset"
+_REF="refs/heads/verify/awqm-service-manager-backup"
 _JOB="service-manager-verify"
 
 
@@ -135,14 +135,18 @@ class QualificationFixture:
         from awqm.windows_reset_prepare import _private_security
         import win32file
         require_qualification_host()
-        dest=Path(self.root.anchor)/("AWQM-BC-External-"+secrets.token_hex(12))
-        require(not dest.exists(),"Synthetic backup destination already exists")
+        parent=Path(self.root.anchor)/("AWQM-BC-ExternalParent-"+secrets.token_hex(12))
+        dest=parent/("AWQM-BC-External-"+secrets.token_hex(12))
+        require(not parent.exists() and not dest.exists(),"Synthetic backup destination already exists")
+        win32file.CreateDirectory(str(parent),_private_security(self.administrator_sid,descendants=True))
         win32file.CreateDirectory(str(dest),_private_security(self.administrator_sid,descendants=True))
         return dest
 
     def verify_snapshot(self,destination):
         require_qualification_host()
-        require(destination.parent==Path(self.root.anchor) and destination.name.startswith("AWQM-BC-External-"),
+        require(destination.parent.parent==Path(self.root.anchor)
+                and re.fullmatch(r"AWQM-BC-ExternalParent-[0-9a-f]{24}",destination.parent.name)
+                and re.fullmatch(r"AWQM-BC-External-[0-9a-f]{24}",destination.name),
                 "Unexpected synthetic backup destination")
         folders=list(destination.iterdir())
         require(len(folders)==1 and folders[0].is_dir() and re.fullmatch(r"AWQM-reset-[0-9a-f]{32}",folders[0].name),

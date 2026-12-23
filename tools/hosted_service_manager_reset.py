@@ -19,7 +19,7 @@ from tools.hosted_scm_validation import provision_account
 from tools.installed_app_validation import _probe_uninstall_native,wait_for
 
 
-def exercise(app,fixture,choice,*,affirm):
+def exercise(app,fixture,choice,*,affirm,cancel_picker=False):
     require_qualification_host()
     fixture.assert_before()
     app_digest=_fixture_digest(app)
@@ -88,13 +88,113 @@ def exercise(app,fixture,choice,*,affirm):
     history="수집 이력 초기화 (장비·계정·설정·메모 보존)"
     full="전체 초기화 (서비스 데이터·장비 계정 삭제)"
     select_radio(history if choice=="B" else full,full if choice=="B" else history)
-    select_radio("백업 없이 진행","검증 가능한 부분 백업을 외부 폴더에 저장")
+    destination=fixture.create_destination()
+    if not cancel_picker:
+        from awqm.service_reset_host_backend import review_host_admin_service_transaction
+        from awqm.service_reset_admission import Operation
+        from awqm.data_reset import Mode
+        from awqm import service_reset_backup_native as native
+        try:
+            base=review_host_admin_service_transaction(Operation.RESET, Mode.HISTORY if choice=="B" else Mode.FULL,
+                        authorized=lambda:True)
+            reviewed=native.review_service_external_backup(base,destination,authorized=lambda:True,partial_acknowledged=True)
+            require(Path(reviewed.destination)==destination and not list(destination.iterdir()),
+                    "Independent registered destination review changed scope")
+        except Exception as exc:
+            kind=type(exc).__name__
+            if kind not in ("RecoveryRequired","StalePlan","OSError","PermissionError","ValueError","RuntimeError","TypeError"):
+                kind="other"
+            print(json.dumps({"independent_destination_review":False,"native_stage":native.VERIFICATION_BACKUP_STAGE,
+                              "error":kind}),flush=True)
+            raise RuntimeError("Read-only exact intended registered destination admission failed") from None
+        print(json.dumps({"independent_destination_review":True,"destination_empty":True}),flush=True)
+    select_radio("검증 가능한 부분 백업을 외부 폴더에 저장","백업 없이 진행")
+    # Real native Shell tree owned by exact installed manager. No path supplied
+    # to the product invocation, only user-facing native chooser selection.
+    user.EnumWindows.argtypes=(visitor,wintypes.LPARAM)
+    observations=[]
+    def folder_dialog():
+        found=[];observed=[]
+        @visitor
+        def visit(h,_):
+            if pid(h)!=initial[1] or not user.IsWindowVisible(h):return True
+            controls=rows(h);prompt="기존의 별도 보호된 백업 폴더 선택" in " ".join(r[3] for r in controls)
+            trees=[];edits=[]
+            for c,_,_,_,_ in controls:
+                cls=ctypes.create_unicode_buffer(64);user.GetClassNameW(c,cls,len(cls))
+                if cls.value.casefold()=="systreeview32":trees.append(c)
+                if cls.value.casefold()=="edit":edits.append(c)
+            ok=[c for c,i,button,_,_ in controls if button and i==1]
+            cancel=[c for c,i,button,_,_ in controls if button and i==2]
+            observed.append({"prompt":prompt,"tree_count":len(trees),"edit_count":len(edits),"ok_count":len(ok),"cancel_count":len(cancel)})
+            if prompt and len(trees)==len(edits)==len(ok)==len(cancel)==1:found.append((h,edits[0],ok[0],cancel[0]))
+            return True
+        user.EnumWindows(visit,0)
+        if observed!=observations:
+            observations[:]=observed
+            print(json.dumps({"folder_chooser_controls":observed},sort_keys=True),flush=True)
+        try:
+            image,authority=inspect(initial[1]);launch,lt=inspect(proc.pid)
+            if authority!=own or lt!=own or not image.samefile(app) or not launch.samefile(app):return None
+            if initial[1]!=proc.pid and parents().get(initial[1])!=proc.pid:return None
+        except (OSError,ValueError,RuntimeError,TypeError):return None
+        return found[0] if len(found)==1 else None
+    folder=wait_for("Native exact manager folder chooser unavailable",folder_dialog,timeout=30)
+    require(folder_dialog()==folder,"Folder selector identity changed")
+    typed=ctypes.create_unicode_buffer(str(destination));result=ctypes.c_size_t()
+    require(folder_dialog()==folder and user.SendMessageTimeoutW(folder[1],0x000C,0,
+        ctypes.addressof(typed),2,500,ctypes.byref(result)),"Cannot type exact synthetic registered destination")
+    def typed_folder():
+        if folder_dialog()!=folder:return None
+        buf=ctypes.create_unicode_buffer(2048);received=ctypes.c_size_t()
+        if not user.SendMessageTimeoutW(folder[1],0x000D,len(buf),ctypes.addressof(buf),2,100,ctypes.byref(received)):return None
+        return folder if buf.value==str(destination) and user.IsWindowEnabled(folder[3] if cancel_picker else folder[2]) else None
+    entered=wait_for("Exact registered folder edit did not settle",typed_folder,timeout=10)
+    require(typed_folder()==entered and user.PostMessageW(entered[3] if cancel_picker else entered[2],0x00F5,0,0),
+            "Cannot confirm/cancel exact registered destination")
+    if cancel_picker:
+        proc.wait(timeout=40)
+        fixture.assert_before()
+        require(not list(destination.iterdir()) and registration_exists() and _fixture_digest(app)==app_digest,
+                "Registered folder cancellation altered data/program or copied payload")
+        return {"native_picker_cancelled":True,"destination_empty":True,"data_byte_exact":True}
+    approval_observations=[]
+    def backup_confirmation():
+        here=modal()
+        if here is None or here[1]!=initial[1]:
+            folder_dialog()
+            if proc.poll() is not None:raise RuntimeError("Registered manager exited before copy review")
+            return None
+        h=here[0];controls=rows(h);labels=" ".join(r[3] for r in controls)
+        import re
+        diag=re.search(r"\[fixture-stage:([a-z-]+);native-stage:([a-z-]+);error:([A-Za-z]+);shape:([01])\]",labels)
+        fields={"coverage":"외부 백업 가능" in labels,"credentials":"계정·자격 증명 제외" in labels,
+                "destination_label":"검증된 외부 백업 위치:" in labels,"exact_destination":f"검증된 외부 백업 위치: {destination}" in labels,
+                "copy_prompt":"선택한 외부 보호 폴더에 백업을 생성하시나요?" in labels,
+                "blocked":"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다." in labels}
+        if diag:fields["diagnostic"]={"stage":diag[1],"native_stage":diag[2],"error":diag[3],"selected_fixture_shape":diag[4]=="1"}
+        if approval_observations!=[fields]:
+            approval_observations[:]=[fields]
+            print(json.dumps({"copy_approval_controls":fields},sort_keys=True),flush=True)
+        if fields["blocked"]:raise RuntimeError("Native registered destination review blocked before copy")
+        if fields["copy_prompt"] and fields["destination_label"] and not fields["exact_destination"]:
+            raise RuntimeError("Native registered review returned different destination; copy not approved")
+        if ("외부 백업 가능" not in labels or "계정·자격 증명 제외" not in labels
+            or f"검증된 외부 백업 위치: {destination}" not in labels
+            or "선택한 외부 보호 폴더에 백업을 생성하시나요?" not in labels):return None
+        ok=[c for c,ident,button,label,style in controls if button and ident==6]
+        cancel=[c for c,ident,button,label,style in controls if button and ident==2 and style==1]
+        return (h,ok[0]) if len(ok)==len(cancel)==1 else None
+    separate=wait_for("Separate explicit manager backup consent missing",backup_confirmation,timeout=30)
+    require(not list(destination.iterdir()) and backup_confirmation()==separate and
+            user.PostMessageW(separate[1],0x00F5,0,0),"Cannot explicitly approve exact backup copy")
     def final():
         here=modal()
         if here is None or here[1]!=initial[1]:return None
         h=here[0];controls=rows(h);labels=" ".join(r[3] for r in controls)
         expected="서비스 수집 이력 초기화" if choice=="B" else "서비스 전체 초기화"
-        if (expected not in labels or "%ProgramData%" not in labels or "백업 없이 진행합니다." not in labels
+        if (expected not in labels or "%ProgramData%" not in labels or "검증된 외부 부분 백업을 사용합니다." not in labels
+            or f"검증된 외부 백업 위치: {destination}" not in labels
             or "Windows 서비스 등록·실행 계정·접근 권한과 설치 파일은 유지합니다." not in labels
             or f"삭제 파일: {fixture.target_counts[choice][0]}개" not in labels
             or f"혼합 DB 일부 기록: {fixture.target_counts[choice][1]}개" not in labels):return None
@@ -103,10 +203,12 @@ def exercise(app,fixture,choice,*,affirm):
         return h,buttons[6 if affirm else 2][0][0]
     confirm=wait_for("Exact registered Service reset confirmation missing",final,timeout=45)
     fixture.assert_before()
+    fixture.verify_snapshot(destination)
     require(final()==confirm and user.PostMessageW(confirm[1],0x00F5,0,0),"Cannot confirm/cancel exact manager reset")
     if not affirm:
         proc.wait(timeout=45)
         fixture.assert_before()
+        fixture.verify_snapshot(destination)
         require(registration_exists() and _fixture_digest(app)==app_digest,"Manager cancel altered installation")
         return {"cancelled":True,"data_byte_exact":True,"registration_unchanged":True}
     def success():
@@ -120,12 +222,12 @@ def exercise(app,fixture,choice,*,affirm):
         ok=[c for c,_,button,label,_ in controls if button and label.replace("&","").strip().casefold() in ("ok","확인")]
         return (h,ok[0]) if len(ok)==1 else None
     done=wait_for("Verified registered Service reset outcome unavailable",success,timeout=110)
-    fixture.assert_after(choice)
+    fixture.assert_after(choice,backup=True,destination=destination)
     require(registration_exists() and _fixture_digest(app)==app_digest and success()==done,
             "Registered Service/program changed after reset")
     require(user.PostMessageW(done[1],0x00F5,0,0),"Cannot dismiss verified reset")
     proc.wait(timeout=40)
-    fixture.assert_after(choice)
+    fixture.assert_after(choice,backup=True)
     return {"completed":True,"exact_terminal":True,"registration_unchanged":True,"program_preserved":True,
             "service_started":False,"full_reconfigure_notice":choice=="C"}
 
@@ -159,6 +261,7 @@ def main():
         del password
         proof=read_registration("AWQM",app.parent,sid,expected_state="stopped")
         fixture=seed_fixture(root,account,sid,registration=proof)
+        picker_cancelled=exercise(app,fixture,choice,affirm=False,cancel_picker=True)
         cancelled=exercise(app,fixture,choice,affirm=False)
         accepted=exercise(app,fixture,choice,affirm=True)
         require(read_registration("AWQM",app.parent,sid,expected_state="stopped")==proof,
@@ -166,7 +269,7 @@ def main():
         result={"qualification_only":True,"not_product_release":True,"source_ref":_REF,
                 "source_sha":os.environ.get("GITHUB_SHA"),"installer_sha256":hashlib.sha256(installer.read_bytes()).hexdigest(),
                 "mode":choice,"actual_registered_disabled_service":True,"no_service_start":True,
-                "cancellation":cancelled,"affirmative":accepted}
+                "picker_cancellation":picker_cancelled,"cancellation":cancelled,"affirmative":accepted}
         output.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
         print(json.dumps(result,sort_keys=True),flush=True)
     finally:

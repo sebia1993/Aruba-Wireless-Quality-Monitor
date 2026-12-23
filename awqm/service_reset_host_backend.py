@@ -21,7 +21,7 @@ from .service_reset_cleanup import _resume_native_service_transaction
 import os
 SERVICE_EXECUTION_QUALIFIED=(os.environ.get("GITHUB_ACTIONS")=="true"
     and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-    and os.environ.get("GITHUB_REF")=="refs/heads/verify/awqm-service-manager-reset"
+    and os.environ.get("GITHUB_REF")=="refs/heads/verify/awqm-service-manager-backup"
     and os.environ.get("GITHUB_JOB")=="service-manager-verify")
 
 
@@ -30,7 +30,7 @@ def _require_verification_fixture(proof):
     from .service_config import load_config
     from .service_reset_admission import _native_service_root
     if (not SERVICE_EXECUTION_QUALIFIED or proof.plan.root!=_native_service_root()
-            or proof.seal.operation!=Operation.RESET.value or proof.seal.registration.state!="stopped" or proof.intent.backup):
+            or proof.seal.operation!=Operation.RESET.value or proof.seal.registration.state!="stopped"):
         raise StalePlan("verification-only synthetic Service scope required")
     cfg=load_config(proof.plan.root)
     if cfg.site!="hosted-manager-verification" or not re.fullmatch(r"\.\\AwqmBc[0-9a-f]{12}",cfg.account):
