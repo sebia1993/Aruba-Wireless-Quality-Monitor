@@ -288,8 +288,7 @@ class ModernProtectionTests(TestCase):
             finally:c.close()
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
               patch("awqm.collection_owner.NAME","Global\\AWQM-modern-http-test-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped"),
-              patch("awqm.manual_history_candidate._MODERN_ROUTE_QUALIFIED",True)):
+              patch("awqm.desktop_app.service_state",return_value="stopped")):
             before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file() and p!=path}
             code,preview=post("preview",days=["20261111"],kinds=["modern_rf"])
             self.assertEqual(code,200,preview)
