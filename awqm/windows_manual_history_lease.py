@@ -281,6 +281,21 @@ def windows_desktop_raw_lease(state,collection,expected_sid,*,days,authorized,qu
 @contextmanager
 def windows_desktop_modern_rf_lease(state,collection,expected_sid,*,authorized,quiescent):
     """Exact single modern RF candidate; never accepts an arbitrary basename."""
+    with _desktop_modern_mixed_lease(state,collection,expected_sid,legacy_names=(),
+            authorized=authorized,quiescent=quiescent) as pinned:
+        yield pinned
+
+@contextmanager
+def windows_desktop_mixed_rf_lease(state,collection,expected_sid,*,legacy_names,authorized,quiescent):
+    """Private candidate: pin modern and exactly the reviewed legacy members."""
+    members=_member_names(legacy_names)
+    if len(members)>9:raise PlanRejected("mixed writer limit exceeded")
+    with _desktop_modern_mixed_lease(state,collection,expected_sid,legacy_names=members,
+            authorized=authorized,quiescent=quiescent) as pinned:
+        yield pinned
+
+@contextmanager
+def _desktop_modern_mixed_lease(state,collection,expected_sid,*,legacy_names,authorized,quiescent):
     if (sys.platform!="win32" or not callable(authorized) or not callable(quiescent)
             or type(expected_sid) is not str or current_sid()!=expected_sid):
         raise PlanRejected("native modern RF writer unavailable")
@@ -299,11 +314,12 @@ def windows_desktop_modern_rf_lease(state,collection,expected_sid,*,authorized,q
                 return (service_state() in ("stopped","missing") and current.revision==0
                         and _canonical_root(state)==(state,identity)
                         and _canonical_root(current.collection)==(collection,collection_id))
-            with _pin_native_members(collection,(_FILE,),allowed,acl_owner=expected_sid) as pinned:
-                path=collection/_FILE
+            with _pin_native_members(collection,(_FILE,*legacy_names),allowed,acl_owner=expected_sid) as pinned:
                 @contextmanager
-                def connect():
+                def connect(name=_FILE):
                     from .manual_history_evidence import _closed_file
+                    if name not in (_FILE,*legacy_names):raise PlanRejected("unreviewed mixed writer")
+                    path=collection/name
                     if pinned.active() is not True or _closed_file(path) is None or pinned._busy:
                         raise PlanRejected("modern RF writer no longer exclusively pinned")
                     pinned._busy=True

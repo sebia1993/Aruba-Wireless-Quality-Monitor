@@ -70,7 +70,7 @@ class ModernProtectionTests(TestCase):
             db.execute("INSERT INTO aggregate_manifest VALUES ('20261111',1,1,1,1)")
         with self.assertRaises(PlanRejected): self.prove()
 
-    def test_mixed_readonly_exact_retired_legacy_and_modern_backup(self):
+    def _mixed_fixture(self):
         from awqm.manual_history_mixed_protection import inspect_mixed_history_protection
         path=self.data/"radio_1h_202611.db"
         with closing(sqlite3.connect(path)) as db,db:
@@ -90,6 +90,10 @@ class ModernProtectionTests(TestCase):
         def proof():
             return inspect_mixed_history_protection(self.state,snapshot,("20261111",),
                 owner=lambda:"fixture" if self.allowed else None,quiescent=lambda:True,wall_clock=lambda:self.now)
+        return path,snapshot,proof
+
+    def test_mixed_readonly_exact_retired_legacy_and_modern_backup(self):
+        path,snapshot,proof=self._mixed_fixture()
         before={p:p.read_bytes() for p in self.state.rglob("*") if p.is_file()}
         result=proof()
         self.assertEqual([(r.day,r.kind,r.rows) for r in result.legacy_rows],[("20261111","hourly",1)])
@@ -98,6 +102,52 @@ class ModernProtectionTests(TestCase):
         with closing(sqlite3.connect(path)) as db,db:
             db.execute("UPDATE radio_aggregate SET utilization_sum=99 WHERE bucket=?",(day_start("20261111"),))
         with self.assertRaises(PlanRejected):proof()
+
+    def _mixed_execute(self,*,native):
+        from awqm.windows_manual_history_mixed import MixedHistoryApproval,_execute,execute_windows_mixed_history
+        from unittest.mock import patch
+        from uuid import uuid4
+        path,snapshot,prove=self._mixed_fixture()
+        modern=self.data/"hourly-rf-v2.db"
+        retained=self._retained_modern()
+        before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*")
+                if p.is_file() and p not in (path,modern)}
+        sid=self._native_fixture_acl() if native else None
+        proof=prove()
+        days=("20261111",)
+        approval=MixedHistoryApproval(proof,owner="fixture",days=days,approved=True)
+        @contextmanager
+        def connect(name):
+            with closing(sqlite3.connect((self.data/name).as_uri()+"?mode=rw",uri=True)) as db:yield db
+        @contextmanager
+        def lease():yield SimpleNamespace(active=lambda:True,connect=connect)
+        @contextmanager
+        def pin():yield lambda:True
+        if native:
+            with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
+                  patch("awqm.collection_owner.NAME","Global\\AWQM-mixed-test-"+uuid4().hex),
+                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                outcome=execute_windows_mixed_history(proof,approval,owner="fixture",days=days,expected_sid=sid)
+        else:outcome=_execute(proof,approval,owner="fixture",days=days,lease=lease,pin=pin)
+        self.assertEqual(outcome,"completed")
+        self.assertFalse(proof.current())
+        with self.assertRaises(PlanRejected):approval.consume(proof,owner="fixture",days=days)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),[(day_start("20261112"),)])
+        from awqm.manual_history_modern_evidence import _PARTITIONS
+        with closing(sqlite3.connect(modern)) as db:
+            for table,column in _PARTITIONS:
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {column}<?",(day_start("20261112"),)).fetchone(),(0,))
+        self.assertEqual(self._retained_modern(),retained)
+        self.assertEqual(before,{p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*")
+                                if p.is_file() and p not in (path,modern)})
+
+    def test_private_mixed_approval_consumes_once_and_preserves_unselected(self):
+        self._mixed_execute(native=False)
+
+    @skipUnless(sys.platform=="win32","requires native mixed NTFS lease")
+    def test_hosted_native_mixed_approval_holds_all_writers(self):
+        self._mixed_execute(native=True)
 
     def test_core_latest_and_operator_evidence_are_not_unchecked(self):
         with closing(sqlite3.connect(self.data/"core.db")) as db,db:
