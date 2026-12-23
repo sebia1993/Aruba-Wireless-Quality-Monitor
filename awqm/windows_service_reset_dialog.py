@@ -127,7 +127,9 @@ def _pick_backup_destination():
     from win32com.shell import shell
     pythoncom.CoInitialize()
     try:
-        result=shell.SHBrowseForFolder(0,None,"기존의 별도 보호된 백업 폴더 선택",0x1|0x40|0x200)
+        # Native edit box permits typing/pasting; returned path still receives
+        # exact holding, validation and explicit backup-creation approval.
+        result=shell.SHBrowseForFolder(0,None,"기존의 별도 보호된 백업 폴더 선택",0x1|0x10|0x40|0x200)
         if not result or not result[0]:return None
         value=shell.SHGetPathFromIDList(result[0])
         return Path(value) if value else None
@@ -317,7 +319,7 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             destination=_pick_backup_destination()
             if destination is None:return Outcome.CANCELLED
             reviewed=review_service_external_backup(proof,destination,authorized=authorized,partial_acknowledged=True)
-            disclosure=(f"외부 백업 가능 {len(coverage.selected)}개 / 계정·자격 증명 제외 {len(coverage.credentials)}개 / "
+            disclosure=(f"검증된 외부 백업 위치: {reviewed.destination}\n외부 백업 가능 {len(coverage.selected)}개 / 계정·자격 증명 제외 {len(coverage.credentials)}개 / "
                 f"기타 미지원 {len(coverage.unsupported)}개. 모든 삭제 항목을 복원할 수 있는 백업은 아닙니다.")
             if _ask(_TITLE,disclosure+"\n\n선택한 외부 보호 폴더에 백업을 생성하시나요?") is not True:
                 return Outcome.CANCELLED

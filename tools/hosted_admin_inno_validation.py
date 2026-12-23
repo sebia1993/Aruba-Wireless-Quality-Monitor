@@ -40,7 +40,7 @@ def require_absent_service():
     require(result.returncode==1060,"Hosted administrator fixture requires absent SCM registration")
 
 
-def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False,fixture=None,recovery=None,backed=False):
+def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False,fixture=None,recovery=None,backed=False,cancel_picker=False):
     # Positive Service B/C is compiled and exercised only in the separate
     # hosted verification reference, never the normal product qualification.
     positive=data_choice is not None
@@ -49,7 +49,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
         require_qualification_host()
         require(type(fixture) is QualificationFixture and data_choice in ("B","C")
                 and not affirm_a and type(affirm_data) is bool,"Unavailable positive verification fixture")
-        require(recovery in (None,"commit","rollback") and type(backed) is bool and not (recovery and backed),
+        require(recovery in (None,"commit","rollback") and type(backed) is bool and not (recovery and backed) and (not cancel_picker or backed and not affirm_data),
                 "Independent verification cases required")
         fixture.assert_before(pending=bool(recovery))
     elif fixture is not None or affirm_data:
@@ -300,15 +300,18 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                         if pid(h)!=helper_pid or not user.IsWindowVisible(h):return True
                         rows=children(h)
                         prompt="기존의 별도 보호된 백업 폴더 선택" in " ".join(r[3] for r in rows)
-                        trees=[]
+                        trees=[];edits=[]
                         for c,_,kind,label,style in rows:
                             cls=ctypes.create_unicode_buffer(64)
                             user.GetClassNameW(c,cls,len(cls))
                             if cls.value.casefold()=="systreeview32":trees.append(c)
+                            if cls.value.casefold()=="edit":edits.append(c)
                         ok=[c for c,ident,kind,label,style in rows if kind=="button" and ident==1]
                         cancel=[c for c,ident,kind,label,style in rows if kind=="button" and ident==2]
-                        observed.append({"prompt":prompt,"tree_count":len(trees),"ok_count":len(ok),"cancel_count":len(cancel)})
-                        if prompt and len(trees)==len(ok)==len(cancel)==1:found.append((h,trees[0],ok[0]))
+                        observed.append({"prompt":prompt,"tree_count":len(trees),"edit_count":len(edits),
+                                         "ok_count":len(ok),"cancel_count":len(cancel)})
+                        if prompt and len(trees)==len(edits)==len(ok)==len(cancel)==1:
+                            found.append((h,edits[0],ok[0],cancel[0]))
                         return True
                     user.EnumWindows(visit,0)
                     if observed!=folder_observations:
@@ -323,43 +326,31 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                             if bt!=own or not bootstrap.samefile(app) or ancestry.get(p)!=clone_pid:return None
                     except (OSError,ValueError,RuntimeError,TypeError):return None
                     return found[0] if len(found)==1 else None
-                folder=wait_for("Native protected external folder chooser unavailable",folder_dialog,timeout=30)
-                require(folder_dialog()==folder,"Native folder chooser identity changed")
-                # BIF_EDITBOX is intentionally unset in the product, so there
-                # is no edit field to type into. Exercise its actual Shell tree
-                # via Windows UI Automation, selecting only the exact unique
-                # synthetic folder under its fixed drive.
-                powershell=Path(os.environ["WINDIR"])/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
-                script=Path(__file__).with_name("hosted_select_service_backup_folder.ps1").resolve(strict=True)
-                selected=subprocess.run([str(powershell),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
-                    "-File",str(script),"-Window",str(folder[0]),"-HelperPid",str(helper_pid),
-                    "-Destination",str(destination)],capture_output=True,text=True,timeout=45)
-                try:observation=json.loads(selected.stdout)
-                except (ValueError,TypeError):observation={}
-                # Expose a bounded stderr category only, never native text or paths.
-                errors=selected.stderr.casefold()
-                error_categories=[tag for tag,needle in (
-                    ("parser_error","parsererror"),("unexpected_token","unexpected token"),
-                    ("missing_end_parenthesis","missingendparenthesis"),("missing_expression","missingexpression"),
-                    ("type_not_found","typenotfound"),("assembly","cannot add type"),
-                    ("method_invocation","methodinvocationexception"),("command_not_found","commandnotfoundexception"),
-                    ("parameter_binding","parameterbindingexception"),("authorization","unauthorizedaccess"),
-                    ("fixture_guard","exact disposable backup fixture unavailable"),
-                    ("script_controlled_failure","native synthetic destination tree selection did not complete"))
-                    if needle in errors]
-                print(json.dumps({"native_tree_selection":observation,"stderr_categories":error_categories,
-                    "exit_code":selected.returncode,"nonempty_stderr":bool(errors)},sort_keys=True),flush=True)
-                require(selected.returncode==0 and all(observation.get(key) is True for key in
-                    ("drive_found","leaf_found","leaf_selected","tree_observed"))
-                    and observation.get("stage")=="complete" and observation.get("error_kind")=="none",
-                    "Exact native synthetic destination not selected")
-                require(folder_dialog()==folder and user.IsWindowEnabled(folder[2])
-                        and user.PostMessageW(folder[2],0x00F5,0,0),"Could not accept exact selected directory")
+                folder=wait_for("Native editable protected folder chooser unavailable",folder_dialog,timeout=30)
+                # A real supported native text box, not a fixture product API.
+                typed=ctypes.create_unicode_buffer(str(destination));result=ctypes.c_size_t()
+                require(folder_dialog()==folder and user.SendMessageTimeoutW(folder[1],0x000C,0,
+                    ctypes.addressof(typed),2,500,ctypes.byref(result)),"Cannot type exact synthetic destination")
+                def typed_folder():
+                    if folder_dialog()!=folder:return None
+                    text=ctypes.create_unicode_buffer(2048);received=ctypes.c_size_t()
+                    if not user.SendMessageTimeoutW(folder[1],0x000D,len(text),ctypes.addressof(text),2,100,ctypes.byref(received)):return None
+                    return folder if text.value==str(destination) and user.IsWindowEnabled(folder[3] if cancel_picker else folder[2]) else None
+                entered=wait_for("Exact typed destination did not settle",typed_folder,timeout=10)
+                require(typed_folder()==entered and user.PostMessageW(entered[3] if cancel_picker else entered[2],0x00F5,0,0),
+                        "Cannot confirm/cancel exact native destination")
+                if cancel_picker:
+                    tree.wait(timeout=30)
+                    fixture.assert_before()
+                    require(not list(destination.iterdir()) and app.is_file() and _fixture_digest(app)==original_hash
+                            and registration_exists(),"Native folder cancellation altered data/program or copied payload")
+                    return {"native_picker_cancelled":True,"destination_empty":True,"data_byte_exact":True}
                 def backup_confirmation():
                     h=service_dialog()
                     if not h:return None
                     rows=children(h);labels=" ".join(r[3] for r in rows)
                     if ("외부 백업 가능" not in labels or "계정·자격 증명 제외" not in labels
+                        or f"검증된 외부 백업 위치: {destination}" not in labels
                         or "선택한 외부 보호 폴더에 백업을 생성하시나요?" not in labels):return None
                     ok=[c for c,ident,kind,label,style in rows if kind=="button" and ident==6]
                     cancel=[c for c,ident,kind,label,style in rows if kind=="button" and ident==2 and style==1]
@@ -373,6 +364,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 rows=children(h);labels=" ".join(text for _,_,_,text,_ in rows)
                 expected="서비스 수집 이력 초기화" if data_choice=="B" else "서비스 전체 초기화"
                 if (expected not in labels or "%ProgramData%" not in labels or ("검증된 외부 부분 백업을 사용합니다." if backed else "백업 없이 진행합니다.") not in labels
+                        or backed and f"검증된 외부 백업 위치: {destination}" not in labels
                         or "삭제 파일:" not in labels or "선택한 백업 방식" not in labels
                         or f"삭제 파일: {fixture.target_counts[data_choice][0]}개" not in labels
                         or f"혼합 DB 일부 기록: {fixture.target_counts[data_choice][1]}개" not in labels):

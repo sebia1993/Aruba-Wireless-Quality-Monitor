@@ -37,11 +37,6 @@ jobs:
           python -c "from awqm.service_reset_host_backend import SERVICE_EXECUTION_QUALIFIED; assert SERVICE_EXECUTION_QUALIFIED is True"
           if ($LASTEXITCODE -ne 0) { throw 'Verification gate not active in exact dedicated job' }
           if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Source SHA mismatch' }
-      - name: Parse exact native Windows PowerShell folder driver before build
-        shell: pwsh
-        run: |
-          & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tools/hosted_check_service_folder_script.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build private qualification EXE - never upload executable
         shell: pwsh
         run: |

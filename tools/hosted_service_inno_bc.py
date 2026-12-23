@@ -254,6 +254,11 @@ def main():
             evidence={"marker":_fixture_digest(root/".awqm-reset-pending.json")}
             evidence.update({p.name:_fixture_digest(p) for p in root.glob(".awqm-reset-service-*")})
             require(len(evidence)==3,"Exact native pending marker/seal/transaction missing")
+        picker_cancelled=None
+        if backed:
+            picker_cancelled=probe_selector(uninstaller,app,affirm_a=False,data_choice=choice,affirm_data=False,
+                                            fixture=fixture,backed=True,cancel_picker=True)
+            fixture.assert_before()
         cancelled=probe_selector(uninstaller,app,affirm_a=False,data_choice=choice,affirm_data=False,fixture=fixture,
                                  recovery=recovery,backed=backed)
         fixture.assert_before(pending=bool(recovery))
@@ -271,7 +276,7 @@ def main():
         result={"qualification_only":True,"not_product_release":True,"source_ref":_REF,
                 "source_sha":os.environ.get("GITHUB_SHA"),"installer_sha256":hashlib.sha256(installer.read_bytes()).hexdigest(),
                 "mode":choice,"case":case,"direct_invocation_blocked":True,"synthetic_account":True,"scm_absent":True,
-                "protected_files":True,"cancellation":cancelled,"affirmative":accepted}
+                "protected_files":True,"picker_cancellation":picker_cancelled,"cancellation":cancelled,"affirmative":accepted}
         output.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
         print(json.dumps(result,sort_keys=True),flush=True)
     finally:
