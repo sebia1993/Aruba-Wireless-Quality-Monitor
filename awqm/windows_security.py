@@ -1352,12 +1352,17 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
         live = {}
         for relative, identity in inventory.live_parents:
             path = PureWindowsPath(relative)
-            if full and len(path.parts) == 2:
-                parent = root / path.parts[0]
-                obj = parents.get(parent)
-                if obj is None:
-                    obj = stack.enter_context(_hold_reset_handle(parent,directory=True,volume=volume,acl_owner=None))
-                    parents[parent] = obj
+            if full and len(path.parts) in (2,3):
+                from .windows_full_reset import _allowed_source
+                if not _allowed_source(relative):raise RecoveryRequired()
+                for i in range(1,len(path.parts)):
+                    parent=root.joinpath(*path.parts[:i])
+                    obj=parents.get(parent)
+                    if obj is None:
+                        obj=stack.enter_context(_hold_reset_handle(parent,directory=True,volume=volume,acl_owner=None))
+                        if obj.identity==root_object.identity or obj.identity in {p.identity for p in parents.values()}:
+                            raise RecoveryRequired()
+                        parents[parent]=obj
             elif len(path.parts) == 1 and (full or relative in _MIXED_DATABASES):
                 parent, obj = root, root_object
             elif len(path.parts) == 2 and path.parts[0] == "data" and relative == f"data/{path.name}":

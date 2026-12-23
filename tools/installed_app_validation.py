@@ -1497,7 +1497,7 @@ _RESET_ADMISSION_NOTICE = re.compile(
     r"prepare_(?:root|plan|marker)|guard_(?:acquire|owner|revalidate|release))\."
     r"(?:missing|access_denied|sharing|already_exists|attestation|stale_inventory|stale_scope|stale_confirmation|"
     r"acl_owner|acl_grant|acl_null|acl_shape|acl_unprotected|object_identity|metadata_fields|metadata_shape|path_volume)"
-    r"(?:\.(?:root|config|control|data|logs|secrets))?)\]"
+    r"(?:\.(?:root|config|control|data|logs|secrets|backup))?)\]"
 )
 
 

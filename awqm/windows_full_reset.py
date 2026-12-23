@@ -41,10 +41,17 @@ class WindowsFullResetBeforeState:
 
 
 def _allowed_source(relative):
-    if type(relative) is not str or relative in _EXCLUDED or not _known_root_file(relative):
+    if type(relative) is not str or relative in _EXCLUDED:
         return False
-    parts = relative.split("/")
-    return len(parts) <= 2 and (len(parts) == 1 or parts[0] in _DIRECTORIES)
+    parts=relative.split("/")
+    if len(parts)==3 and parts[0]=="backup":
+        # The canonical persisted reset-plan grammar already admits only
+        # archive names and recognized manifest members. The live owner
+        # guard independently reconstructs the manifest/hash-reviewed plan.
+        from .windows_reset_plan import _name_allowed
+        try:return _name_allowed(relative)
+        except ValueError:return False
+    return _known_root_file(relative) and len(parts)<=2 and (len(parts)==1 or parts[0] in _DIRECTORIES)
 
 
 def _full_reset_sources(plan, *, backup):
@@ -74,7 +81,7 @@ def _full_reset_sources(plan, *, backup):
         sizes[name] = identity[2]
     if set(sizes) != unique_paths or sum(sizes.values()) > _MAX_BYTES:
         raise RecoveryRequired()
-    return tuple((name, sizes[name]) for name in sorted(paths))
+    return tuple((name, sizes[name]) for name in sorted(paths,key=lambda n:(n.endswith("/manifest.json"),n)))
 
 
 def _full_reset_sources_for_intent(plan, intent):
@@ -112,9 +119,9 @@ def _classify_full_guard(stage):
 def capture_windows_desktop_full_before_state(confirmed, *, backup, authorized):
     """Validate current admission and hash the exact reviewed allowlisted files.
 
-    A recognized managed backup archive creates an unsupported plan and is
-    never silently omitted. Unclassified items are not enumerated or opened
-    here; the existing owner guard validates the original preview. The
+    Recognized managed backup members are held under their exact nested
+    parent chain. Unclassified items are not enumerated or opened here;
+    the existing owner guard validates the original preview. The
     receipts remain advisory and expire with that review.
     """
     sources = _full_reset_sources(confirmed, backup=backup)
@@ -157,21 +164,22 @@ def _capture_full(confirmed, sources, owner, authorized, *, expected_root=None):
             if authorized() is not True:
                 raise RecoveryRequired()
             pieces = relative.split("/")
-            directory = pieces[0] if len(pieces) == 2 else ""
-            if directory not in directory_objects:
-                with classify_reset_admission("capture_parent"):
-                    folder = parents.enter_context(_hold_reset_handle(root / directory,
-                        directory=True, volume=volume, acl_owner=None))
-                if folder.identity in seen:
-                    raise RecoveryRequired()
-                directory_objects[directory] = folder
-                seen.add(folder.identity)
-            folder = directory_objects[directory]
+            directory="/".join(pieces[:-1])
+            for i in range(1,len(pieces)):
+                ancestor="/".join(pieces[:i])
+                if ancestor not in directory_objects:
+                    with classify_reset_admission("capture_parent"):
+                        folder=parents.enter_context(_hold_reset_handle(root/ancestor,
+                            directory=True,volume=volume,acl_owner=None))
+                    if folder.identity in seen:raise RecoveryRequired()
+                    directory_objects[ancestor]=folder
+                    seen.add(folder.identity)
+            folder=directory_objects[directory]
             candidate = root.joinpath(*pieces)
             with ExitStack() as opened:
                 # Fixed directory category only; never include the name,
                 # full path, SID, ACL or underlying native exception.
-                with classify_reset_admission("capture_file",target_group=directory or "root"):
+                with classify_reset_admission("capture_file",target_group=(pieces[0] if pieces[0] in _DIRECTORIES else "backup" if directory.startswith("backup/") else "root")):
                     source = opened.enter_context(_hold_reset_handle(
                         candidate, directory=False, volume=volume, acl_owner=owner, read_content=True))
                 with classify_reset_admission("capture_identity"):
@@ -472,9 +480,15 @@ def _observe_full_custody(plan, custody):
         states = []
         for index, (relative, expected_parent, original) in enumerate(proof.records, 1):
             directory = relative.rpartition("/")[0]
-            if directory not in parents:
-                parents[directory] = stack.enter_context(_hold_reset_handle(root / directory,
-                    directory=True, volume=volume, acl_owner=None))
+            parts=relative.split("/")[:-1]
+            for i in range(1,len(parts)+1):
+                ancestor="/".join(parts[:i])
+                if ancestor not in parents:
+                    opened=stack.enter_context(_hold_reset_handle(root/ancestor,directory=True,
+                        volume=volume,acl_owner=None))
+                    if opened.identity in {p.identity for p in parents.values()}|{holding.identity}:
+                        raise RecoveryRequired()
+                    parents[ancestor]=opened
             if parents[directory].identity != expected_parent:
                 raise RecoveryRequired()
             current = _receipt_or_missing(root / relative, proof.owner, volume, original)
@@ -500,12 +514,18 @@ def _move_full_verified(plan, custody, index, *, rollback, revalidate):
         if base.identity != proof.intent.root_identity:
             raise RecoveryRequired()
         volume = base.identity[0]
-        parent = stack.enter_context(_hold_reset_handle(root / directory, directory=True,
-            volume=volume, acl_owner=None, move="destination" if rollback else None)) if directory else base
+        parent=base
+        ancestors={base.identity}
+        parts=relative.split("/")[:-1]
+        for i in range(1,len(parts)+1):
+            parent=stack.enter_context(_hold_reset_handle(root/"/".join(parts[:i]),directory=True,
+                volume=volume,acl_owner=None,move="destination" if rollback and i==len(parts) else None))
+            if parent.identity in ancestors:raise RecoveryRequired()
+            ancestors.add(parent.identity)
         holding_path = root / holding_leaf
         holding = stack.enter_context(_hold_reset_handle(holding_path, directory=True, volume=volume,
             acl_owner=proof.owner, move=None if rollback else "destination"))
-        if parent.identity != parent_identity or holding.identity != custody.holding:
+        if parent.identity != parent_identity or holding.identity != custody.holding or holding.identity in ancestors:
             raise RecoveryRequired()
         live = root / relative
         stored = holding_path / _full_transfer_leaf((relative, index, False))

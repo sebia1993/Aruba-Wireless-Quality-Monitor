@@ -45,6 +45,46 @@ class FullResetBeforeState(unittest.TestCase):
                                                                        authorized=lambda: True)
             guard.assert_not_called()
 
+    def test_managed_archive_has_exact_names_and_pinned_nested_ancestors(self):
+        archive="backup/core-1000-deadbeef"
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            point=root/archive
+            point.mkdir(parents=True)
+            data=b"synthetic backup"
+            (point/"core.db").write_bytes(data)
+            (point/"manifest.json").write_bytes(b"synthetic manifest")
+            plan=self.plan(root,archive+"/core.db",archive+"/manifest.json")
+            self.assertEqual(full._full_reset_sources(plan,backup=False),
+                ((archive+"/core.db",len(data)),(archive+"/manifest.json",18)))
+            for forbidden in (archive+"/arbitrary.pdf","backup/other/manifest.json",
+                              archive+"/../manifest.json",archive+"/radio_1h_202611.db"):
+                self.assertFalse(full._allowed_source(forbidden))
+            paths=(root,root/"backup",point,point/"core.db",point/"manifest.json")
+            objects={path:SimpleNamespace(identity=(7,i+1),size=path.stat().st_size,
+                         handle=str(i)) for i,path in enumerate(paths)}
+            held=set()
+            @contextmanager
+            def hold_root(_):
+                held.add(root)
+                yield root,objects[root]
+                held.remove(root)
+            @contextmanager
+            def hold(path,*,directory,volume,acl_owner,read_content=False):
+                self.assertIn(path.parent,held)
+                held.add(path);yield objects[path];held.remove(path)
+            with patch.multiple(full,_hold_approved_reset_root=hold_root,_hold_reset_handle=hold,
+                   current_sid=lambda:"S-1-5-21-11",
+                   _read_reset_content_receipt=lambda obj,**_: (obj.identity,obj.size,"fixture","a"*64),
+                   _reset_handle_metadata=lambda handle,**_: next(o for o in objects.values() if o.handle==handle)):
+                captured=full._capture_full(plan,full._full_reset_sources(plan,backup=False),
+                    "S-1-5-21-11",lambda:True)
+                self.assertEqual([row[1] for row in captured.records],[objects[point].identity]*2)
+                objects[point].identity=objects[root/"backup"].identity
+                with self.assertRaises(RecoveryRequired):
+                    full._capture_full(plan,full._full_reset_sources(plan,backup=False),
+                        "S-1-5-21-11",lambda:True)
+
     def test_native_receipts_require_exact_parent_and_disallow_aliased_identity(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

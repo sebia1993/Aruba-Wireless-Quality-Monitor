@@ -58,7 +58,7 @@ _RESET_ATTESTATION_CAUSES = {
     "unverified reset stage handle information": "metadata_shape",
     "unverified reset staging path or volume": "path_volume",
 }
-_RESET_TARGET_GROUPS = frozenset(("root", "config", "control", "data", "logs", "secrets"))
+_RESET_TARGET_GROUPS = frozenset(("root", "config", "control", "data", "logs", "secrets", "backup"))
 
 
 class ResetAdmissionFailure(RecoveryRequired):
