@@ -129,3 +129,51 @@ class RawCoordinatorTests(TestCase):
         self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
         self.assertEqual({name:(data/name).read_bytes() for name in preserved},preserved)
         self.assertTrue((root/(".awqm-raw-retirement-closed-"+"b"*32)).is_file())
+
+    @skipUnless(sys.platform=="win32","requires real native NTFS and SQLite")
+    def test_native_revocation_before_or_after_commit_fences_restart_without_retry(self):
+        from awqm import windows_raw_coordinator as coordinator
+        from awqm.windows_security import current_sid
+        for after_commit in (False,True):
+            with self.subTest(after_commit=after_commit), TemporaryDirectory() as temporary:
+                root,data,backup,days,kept,now=self.fixture(temporary,native=True)
+                self.dependencies(root,data,now)
+                original={p.name:p.read_bytes() for p in backup.iterdir()}
+                owner=lambda:"native disposable interrupted review"
+                allowed=[True]; quiescent=lambda:allowed[0]
+                planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+                rec=planner.preview(days,("raw",),owner=owner,quiescent=quiescent)
+                real_execute=coordinator.execute_raw_delete_candidate
+                calls=[]
+                def interrupt(*args,**kwargs):
+                    calls.append(True)
+                    if not after_commit:
+                        allowed[0]=False
+                    result=real_execute(*args,**kwargs)
+                    allowed[0]=False
+                    return result
+                with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+                      patch("awqm.collection_owner.NAME","Global\\AWQM-raw-coordinator-"+uuid4().hex),
+                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch.object(coordinator,"execute_raw_delete_candidate",side_effect=interrupt)):
+                    with self.assertRaises(PlanRejected):
+                        coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
+                            expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True,operation="c"*32)
+                    self.assertEqual(calls,[True])
+                    with self.assertRaises(PlanRejected):
+                        require_raw_candidate_startup_clear(root)
+                    # Restored consent alone must not retry or clear an unclosed transaction.
+                    allowed[0]=True
+                    with self.assertRaises(PlanRejected):
+                        coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
+                            expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True,operation="c"*32)
+                    self.assertEqual(calls,[True])
+                with closing(sqlite3.connect(data/"core.db")) as db:
+                    for day in days:
+                        self.assertEqual(db.execute("SELECT retired FROM aggregate_manifest WHERE day=?",(day,)).fetchone(),(int(after_commit),))
+                for day in (*days,kept):
+                    with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(not after_commit or day==kept),))
+                self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+                self.assertTrue((root/".awqm-raw-retirement-qualification").is_dir())
+                self.assertFalse((root/(".awqm-raw-retirement-closed-"+"c"*32)).exists())

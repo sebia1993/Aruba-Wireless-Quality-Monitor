@@ -655,7 +655,23 @@ def verify(output):
             expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
             open_command_browser(page)
             expect(page.locator("#source-results")).to_contain_text("2건 확인")
-            expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+            try:
+                expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+            except AssertionError:
+                # Synthetic IDs and bounded categories only: never include profile,
+                # password, address, response body, or UI text in CI diagnostics.
+                evidence = page.evaluate("""() => ({
+                    testing: snapshot?.testing === true, busy: busy === true,
+                    rows: [...document.querySelectorAll('#test-results tr[data-id]')].map(
+                        r => ({id:r.dataset.id,status:r.dataset.testStatus,connected:r.dataset.connected === 'true'})),
+                    slots: (snapshot?.slots || []).map(s => ({id:s.id,status:s.test_status,running:s.running === true}))
+                })""")
+                evidence["checks"] = {id: devices.checks.get(id, "untested") for id in ids}
+                evidence["requested"] = [id for id, _probe in list(devices.monitor.requests) if id in ids]
+                evidence["observed"] = {id: bool(devices.monitor.state(id).get("observed_at")) for id in ids}
+                evidence["batch_active"] = devices.batch is not None
+                print("SYNTHETIC_DEVICE_RESULT_READINESS " + json.dumps(evidence, sort_keys=True), flush=True)
+                raise
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
             expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
             name_denied = page.locator("#test-results tr[data-id=WLC-6]")
