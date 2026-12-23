@@ -39,6 +39,16 @@ class ResetBackupSeal(unittest.TestCase):
         with self.assertRaises(RecoveryRequired):
             require_backed_history_matches_custody(self.receipt,((self.name,None,((10,21),7,100,"d"*64)),))
 
+    def test_backup_only_receipt_never_authorizes_complete_custody_even_if_rows_match(self):
+        from awqm.reset_backup_logical import review_reset_backup_coverage
+        review=replace(self.receipt.review,partial_coverage=review_reset_backup_coverage(self.plan))
+        partial=replace(self.receipt,review=review)
+        with self.assertRaises(RecoveryRequired):
+            encode(self.plan,self.intent,partial)
+        with self.assertRaises(RecoveryRequired):
+            require_backed_history_matches_custody(partial,
+                ((self.name,None,((10,21),7,100,"c"*64)),))
+
     def test_reject_bad_seal_and_other_owner_or_intent(self):
         raw = encode(self.plan,self.intent,self.receipt)
         for blob in (raw+b"\n", raw.replace(b'"format":1',b'"format":1,"format":1'), raw[:20], raw.replace(b"c"*64,b"d"*64,1)):

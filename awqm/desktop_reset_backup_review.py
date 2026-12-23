@@ -71,7 +71,7 @@ class DesktopResetBackupReview:
         if type(owner) is not str or not owner or type(receipt) is not str or len(receipt)!=32:
             raise StalePlan("reset backup review no longer applies")
 
-    def review(self, plan, destination, *, owner, reset_receipt, authorized):
+    def review(self, plan, destination, *, owner, reset_receipt, authorized, partial=False):
         self._key(owner,reset_receipt)
         if not callable(authorized) or authorized() is not True:
             raise StalePlan("reset backup review no longer applies")
@@ -83,11 +83,14 @@ class DesktopResetBackupReview:
             if self._pending_proof is not None and self._pending_proof[0]==owner:
                 self._pending_proof=None
             result={"coverage":coverage.public(),"destination_verified":False,"can_queue":False}
-            if not coverage.selected or coverage.credentials or coverage.unsupported:
+            excluded = bool(coverage.credentials or coverage.unsupported)
+            if type(partial) is not bool or not coverage.selected or partial != excluded:
                 return {**result,"backup_hold":"unsupported_coverage"}
-            native=self._probe(plan,destination,authorized=authorized)
+            options = {"partial_coverage":coverage} if partial else {}
+            native=self._probe(plan,destination,authorized=authorized,**options)
             if (type(native) is not WindowsResetBackupReview or native.plan_signature!=plan.signature
-                    or native.destination!=destination or authorized() is not True):
+                    or native.destination!=destination or native.partial_coverage!=options.get("partial_coverage")
+                    or authorized() is not True):
                 raise RecoveryRequired()
             # Stage only from verified source/destination. The actual user
             # acknowledgement happens in acknowledge(), never by routing here.
@@ -96,7 +99,7 @@ class DesktopResetBackupReview:
             return {**result,"destination_verified":True,"backup_receipt":token,"can_backup_only":True,
                     "backup_hold":"transaction_not_connected"}
 
-    def _take(self, plan, owner, reset_receipt, backup_receipt, acknowledged, authorized):
+    def _take(self, plan, owner, reset_receipt, backup_receipt, acknowledged, authorized, partial_acknowledged=False):
         self._key(owner,reset_receipt)
         if acknowledged is not True or not callable(authorized) or authorized() is not True:
             raise StalePlan("reset backup acknowledgement required")
@@ -104,27 +107,32 @@ class DesktopResetBackupReview:
         if (offer is None or (offer.owner,offer.reset_receipt,offer.consent)!=(owner,reset_receipt,backup_receipt)
                 or offer.plan!=plan or offer.deadline<=self._clock()):
             raise StalePlan("reset backup review no longer applies")
+        partial=offer.native.partial_coverage
+        if type(partial_acknowledged) is not bool or partial_acknowledged!=(partial is not None):
+            raise StalePlan("partial backup acknowledgement required")
         self._offer=None
-        fresh=self._probe(plan,offer.native.destination,authorized=authorized)
+        options={"partial_coverage":partial} if partial is not None else {}
+        fresh=self._probe(plan,offer.native.destination,authorized=authorized,**options)
         if (type(fresh) is not WindowsResetBackupReview or fresh.plan_signature!=offer.native.plan_signature
                 or fresh.owner!=offer.native.owner or fresh.root!=offer.native.root
                 or fresh.destination!=offer.native.destination
                 or fresh.destination_identity!=offer.native.destination_identity
+                or fresh.partial_coverage!=partial
                 or authorized() is not True):
             raise StalePlan("reset backup destination changed")
         return offer
 
-    def acknowledge(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized):
+    def acknowledge(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized, partial_acknowledged=False):
         with self._lock:
-            self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized)
+            self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized,partial_acknowledged)
         return {"state":"approved_not_queued","can_queue":False}
 
-    def queue_backup_only(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized):
+    def queue_backup_only(self, plan, *, owner, reset_receipt, backup_receipt, acknowledged, authorized, partial_acknowledged=False):
         """Queue only backup creation; exact one-use review and no retry."""
         with self._lock:
             if self._job is not None and self._job[2]["state"]=="running":
                 raise StalePlan("a backup is already running")
-            offer=self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized)
+            offer=self._take(plan,owner,reset_receipt,backup_receipt,acknowledged,authorized,partial_acknowledged)
             job=token_urlsafe(24)
             self._job=(owner,job,{"state":"running","reset_queued":False})
             self._pending_proof=(owner,reset_receipt,job)
@@ -142,8 +150,9 @@ class DesktopResetBackupReview:
                         if (type(got) is WindowsResetBackupReceipt and got.review==offer.native
                                 and len(got.rows)==len(review_reset_backup_coverage(offer.plan).selected)
                                 and alive()):
-                            verified=got
-                            result={"state":"verified","reset_queued":False,
+                            if offer.native.partial_coverage is None:
+                                verified=got
+                            result={"state":"verified" if offer.native.partial_coverage is None else "verified_partial","reset_queued":False,
                                     "snapshot_folder":"AWQM-reset-"+offer.native.snapshot_id}
                 except Exception:
                     # Native errors may contain private paths. Report only a

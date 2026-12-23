@@ -10656,8 +10656,11 @@ function desktopResetReviewPanel(){
           &&coverage.focus_observations_exclude_notes===true;
         const coreTimingCapsule=coverage.included_core_radio_timing_review_only===1;
         const hangTimingCapsule=coverage.included_hang_timing_relations_review_only===1;
-        const unsupported=coverage.excluded_unsupported!==0||coverage.excluded_credentials!==0
+        const knownExclusions=["excluded_credentials","excluded_unsupported"].every(k=>Number.isSafeInteger(coverage[k])&&coverage[k]>=0);
+        const partial=knownExclusions&&(coverage.excluded_unsupported>0||coverage.excluded_credentials>0);
+        const unsupported=!knownExclusions
           ||!(coverage.included_radio>0||coverage.included_collection_policy>0||managementCapsule||focusCapsule||coreTimingCapsule||hangTimingCapsule);
+        if(partial)dialog.append(el("p","일부 항목만 별도로 백업할 수 있습니다. 이 백업은 전체 복구 수단이 아니며 초기화를 예약하거나 실행하지 않습니다.","obs-note"));
         dialog.append(el("p",
           "백업 범위: 월별 Radio 집계 "+labelCount("included_radio")+"개 · 가져올 수 있는 수집 정책 "+labelCount("included_collection_policy")+
           "개 · 자격 증명 포함 가능으로 제외 "+labelCount("excluded_credentials")+"개 · 복구 미지원 "+labelCount("excluded_unsupported")+
@@ -10678,34 +10681,39 @@ function desktopResetReviewPanel(){
           const destination=el("input");destination.type="text";destination.maxLength=260;destination.autocomplete="off";
           const verify=el("button","선택한 저장 위치 확인");verify.type="button";verify.disabled=true;
           const consentBox=el("input");consentBox.type="checkbox";consentBox.disabled=true;
-          const acknowledge=el("button","백업 파일만 만들기");acknowledge.type="button";acknowledge.disabled=true;
+          const partialConsent=el("input");partialConsent.type="checkbox";partialConsent.disabled=true;
+          const acknowledge=el("button",partial?"선택된 일부 백업 파일만 만들기":"백업 파일만 만들기");acknowledge.type="button";acknowledge.disabled=true;
           const result=el("p","초기화 범위 밖의 기존 전용 폴더만 입력하세요. 이 단계에서는 파일을 만들지 않습니다.");
           result.setAttribute("role","status");
           let backupReceipt=null,pathVersion=0,jobStarted=false;
           const updateBackup=()=>{
             verify.disabled=submitting||jobStarted||!destination.value||Boolean(backupReceipt);
             consentBox.disabled=submitting||!backupReceipt;
-            acknowledge.disabled=submitting||jobStarted||!backupReceipt||!consentBox.checked;
+            partialConsent.disabled=submitting||!backupReceipt;
+            acknowledge.disabled=submitting||jobStarted||!backupReceipt||!consentBox.checked||(partial&&!partialConsent.checked);
             destination.disabled=jobStarted;
           };
           dialog.append(label("사용자가 선택한 백업 폴더",destination),verify,
-            label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox),acknowledge,result);
+            label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox));
+          if(partial)dialog.append(label("제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다",partialConsent));
+          dialog.append(acknowledge,result);
           destination.addEventListener("input",()=>{
-            pathVersion++;backupReceipt=null;consentBox.checked=false;
+            pathVersion++;backupReceipt=null;consentBox.checked=false;partialConsent.checked=false;
             result.textContent="저장 위치가 변경되었습니다. 파일이 생성되지 않았습니다.";
             updateBackup();
           });
           consentBox.addEventListener("change",updateBackup);
+          partialConsent.addEventListener("change",updateBackup);
           verify.addEventListener("click",async()=>{
             if(!active()||submitting||!destination.value||!dialog.open)return;
             const version=pathVersion;
             submitting=true;updateBackup();
             try{
               const checked=await post({action:"backup_destination_review",receipt:review.receipt,
-                mode:plan.mode,destination:destination.value});
+                mode:plan.mode,destination:destination.value,...(partial?{partial:true}:{})});
               if(!dialog.open||version!==pathVersion||!active())return;
               if(checked.destination_verified!==true||typeof checked.backup_receipt!=="string")throw Error("unavailable");
-              backupReceipt=checked.backup_receipt;consentBox.checked=false;
+              backupReceipt=checked.backup_receipt;consentBox.checked=false;partialConsent.checked=false;
               result.textContent="로컬 전용 백업 폴더를 확인했습니다. 아직 백업과 초기화는 실행되지 않았습니다.";
             }catch{if(dialog.open&&version===pathVersion)result.textContent="이 백업 위치를 검증할 수 없습니다. 위치, 소유권, 수집 중지 상태를 확인해 주세요.";}
             finally{submitting=false;updateBackup();}
@@ -10715,7 +10723,9 @@ function desktopResetReviewPanel(){
             try{
               const state=await post({action:"backup_only_status",job});
               if(!active())return;
-              const text=state.state==="verified"?
+              const text=state.state==="verified_partial"?
+                "일부 백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 제외 항목은 복구되지 않으며 초기화하지 않았습니다.":
+                state.state==="verified"?
                 "백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 초기화하거나 삭제하지 않았습니다.":
                 state.state==="running"?"백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.":
                 "백업을 검증하지 못했습니다. 원본은 보존됐습니다. 선택 폴더의 미검증 사본은 복원에 사용하지 마세요.";
@@ -10733,12 +10743,12 @@ function desktopResetReviewPanel(){
             }
           }
           acknowledge.addEventListener("click",async()=>{
-            if(!active()||submitting||!backupReceipt||!consentBox.checked||!dialog.open)return;
+            if(!active()||submitting||!backupReceipt||!consentBox.checked||(partial&&!partialConsent.checked)||!dialog.open)return;
             const token=backupReceipt;
             backupReceipt=null;submitting=true;updateBackup();
             try{
               const approved=await post({action:"backup_create_only",receipt:review.receipt,mode:plan.mode,
-                backup_receipt:token,acknowledged:true});
+                backup_receipt:token,acknowledged:true,...(partial?{partial_acknowledged:true}:{})});
               if(approved.state!=="running"||typeof approved.job!=="string")throw Error("unavailable");
               jobStarted=true;
               if(dialog.open)result.textContent="백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.";

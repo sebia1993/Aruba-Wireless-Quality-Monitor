@@ -182,3 +182,34 @@ class ResetBackupPolicy(TestCase):
                         verify_windows_desktop_reset_backup(plan, approved, receipt, authorized=lambda: True)
                     self.assertEqual(dbfile.read_bytes(), original)
                     self.assertEqual((snapshot / f"{index:04d}.db").read_bytes(), original)
+
+            # Mixed FULL deliberately verifies only the portable subset.
+            # Use the same handle-protected native readback, never reset.
+            from awqm.reset_backup_logical import review_reset_backup_coverage
+            (self.root/'secrets').mkdir()
+            secret=self.root/'secrets/control-cred-desktop.json'
+            write_owner_protected(secret,b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
+            unsupported=self.root/'data/core.db'
+            write_owner_protected(unsupported,b'SYNTHETIC-UNSUPPORTED-DO-NOT-EXPORT')
+            plan=preview(self.root,'desktop',Mode.FULL)
+            coverage=review_reset_backup_coverage(plan)
+            self.assertTrue(coverage.credentials and coverage.unsupported)
+            with self.assertRaises(RecoveryRequired):
+                backup.review_windows_desktop_reset_backup(plan,destination,authorized=lambda: True)
+            approved=backup.review_windows_desktop_reset_backup(plan,destination,authorized=lambda: True,
+                partial_coverage=coverage)
+            with patch.object(backup,"_native_errors",fixture_phase):
+                receipt=backup.create_windows_desktop_reset_backup(plan,approved,authorized=lambda: True)
+            snapshot=destination/f"AWQM-reset-{approved.snapshot_id}"
+            self.assertEqual(tuple(row[0] for row in receipt.rows),coverage.selected)
+            self.assertEqual({p.name for p in snapshot.iterdir()},{"0001.policy.json","0002.db","snapshot.json"})
+            manifest=json.loads((snapshot/"snapshot.json").read_bytes())
+            self.assertEqual(manifest["scope"],"partial-backup-only")
+            self.assertEqual(manifest["coverage"],coverage.public())
+            for member in snapshot.iterdir():
+                self.assertNotIn(b"SYNTHETIC-SECRET-DO-NOT-EXPORT",member.read_bytes())
+                self.assertNotIn(b"SYNTHETIC-UNSUPPORTED-DO-NOT-EXPORT",member.read_bytes())
+            self.assertEqual(verify_windows_desktop_reset_backup(plan,approved,receipt,authorized=lambda: True),receipt)
+            self.assertEqual(secret.read_bytes(),b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
+            self.assertEqual(unsupported.read_bytes(),b'SYNTHETIC-UNSUPPORTED-DO-NOT-EXPORT')
+            self.assertFalse((self.root/".awqm-reset-pending.json").exists())

@@ -122,7 +122,8 @@ def encode_windows_reset_backup_seal(plan, intent, receipt):
         raise RecoveryRequired()
     review = receipt.review
     _check_binding(plan,intent)
-    if review.plan_signature != plan.signature or review.root != intent.root_identity:
+    if (review.partial_coverage is not None or review.plan_signature != plan.signature
+            or review.root != intent.root_identity):
         raise RecoveryRequired()
     value = dict(format=1, intent=intent.bytes().decode("ascii"), state=str(plan.root), owner=review.owner,
                  destination=str(review.destination), destination_id=review.destination_identity,
@@ -149,7 +150,8 @@ def decode_windows_reset_backup_seal(raw, plan, intent, owner):
 
 
 def require_backed_history_matches_custody(receipt, records):
-    if type(receipt) is not WindowsResetBackupReceipt or type(records) is not tuple:
+    if (type(receipt) is not WindowsResetBackupReceipt or type(records) is not tuple
+            or type(receipt.review) is not WindowsResetBackupReview or receipt.review.partial_coverage is not None):
         raise RecoveryRequired()
     try:
         reviewed = tuple((path, identity, size, digest)

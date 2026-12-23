@@ -891,6 +891,11 @@ class DesktopOperations:
         if action in ("backup_destination_review","backup_acknowledge","backup_create_only"):
             required=({"action","receipt","mode","destination"} if action=="backup_destination_review" else
                       {"action","receipt","mode","backup_receipt","acknowledged"})
+            partial_key="partial" if action=="backup_destination_review" else "partial_acknowledged"
+            if partial_key in fields:
+                if fields[partial_key] is not True:
+                    return 400,{"error":"invalid_reset_backup_review"}
+                required.add(partial_key)
             if (fields.keys()!=required or type(fields["receipt"]) is not str
                     or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
                     or action!="backup_destination_review" and (type(fields["backup_receipt"]) is not str
@@ -913,13 +918,13 @@ class DesktopOperations:
                 if action=="backup_destination_review":
                     destination=Path(str(parse_local_destination(fields["destination"])))
                     result=self._reset_backup_review.review(plan,destination,owner=owner,
-                        reset_receipt=fields["receipt"],authorized=admitted)
+                        reset_receipt=fields["receipt"],authorized=admitted,partial=fields.get("partial",False))
                 else:
                     select=(self._reset_backup_review.queue_backup_only if action=="backup_create_only"
                             else self._reset_backup_review.acknowledge)
                     result=select(plan,owner=owner,reset_receipt=fields["receipt"],
                         backup_receipt=fields["backup_receipt"],acknowledged=fields["acknowledged"],
-                        authorized=admitted)
+                        authorized=admitted,partial_acknowledged=fields.get("partial_acknowledged",False))
                 return (202 if action=="backup_create_only" else 200),result
             except StalePlan:
                 return 409,{"error":"reset_preview_changed"}

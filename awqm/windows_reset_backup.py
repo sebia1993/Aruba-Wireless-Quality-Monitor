@@ -23,7 +23,7 @@ from .reset_management_capsule import (REGISTRY_HISTORY, decode_management_conti
                                       render_management_continuity)
 from .reset_focus_capsule import FOCUS_HISTORY, decode_focus_observation_capsule, render_focus_observation_capsule
 from .reset_core_hang_capsule import (CORE_HISTORY, HANG_HISTORY, decode_core_hang_capsule, render_core_hang_capsule)
-from .reset_backup_logical import ResetBackupCoverage, radio_aggregate, render_collection_policy
+from .reset_backup_logical import ResetBackupCoverage, radio_aggregate, render_collection_policy, review_reset_backup_coverage
 from .storage import AGG_COLUMNS
 from .windows_full_reset import _full_reset_sources
 from .windows_history_purge import history_purge_paths
@@ -47,6 +47,7 @@ class WindowsResetBackupReview:
     destination: Path
     destination_identity: tuple
     snapshot_id: str
+    partial_coverage: ResetBackupCoverage | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -57,7 +58,7 @@ class WindowsResetBackupReceipt:
     rows: tuple = field(repr=False)
 
 
-def _approved_sources(plan, *, allow_registry_projection=False):
+def _approved_sources(plan, *, allow_registry_projection=False, partial_coverage=None):
     if type(plan) is not ResetPlan or plan.scope != "desktop":
         raise RecoveryRequired()
     if plan.mode is Mode.FULL:
@@ -68,9 +69,17 @@ def _approved_sources(plan, *, allow_registry_projection=False):
             paths = tuple(sorted((*paths,*plan.mixed_databases)))
     else:
         raise RecoveryRequired()
+    if partial_coverage is not None:
+        coverage = review_reset_backup_coverage(plan)
+        if (type(partial_coverage) is not ResetBackupCoverage or partial_coverage != coverage
+                or not coverage.selected or not (coverage.credentials or coverage.unsupported)):
+            raise RecoveryRequired()
+        # This does not alter the ResetPlan or authorize partial custody.
+        paths = coverage.selected
+        allow_registry_projection = True
     try:
         identities = dict(plan.identities)
-        if ((plan.mixed_databases and not (allow_registry_projection is True and plan.mode is Mode.HISTORY
+        if ((plan.mixed_databases and partial_coverage is None and not (allow_registry_projection is True and plan.mode is Mode.HISTORY
                                            and set(plan.mixed_databases)<=_OBSERVATION_EXPORTS.keys()
                                            and len(plan.mixed_databases)==len(set(plan.mixed_databases))))
                 or not 1 <= len(paths) <= _MAX_FILES
@@ -142,11 +151,11 @@ def _holding_destination(plan, destination, owner):
         yield folder, held
 
 
-def review_windows_desktop_reset_backup(plan, destination, *, authorized):
+def review_windows_desktop_reset_backup(plan, destination, *, authorized, partial_coverage=None):
     """Read-only exact destination review; name chosen internally, not by web input."""
     import secrets
 
-    _approved_sources(plan,allow_registry_projection=True)
+    _approved_sources(plan,allow_registry_projection=True,partial_coverage=partial_coverage)
     if type(destination) is not type(Path()) or not callable(authorized):
         raise RecoveryRequired()
     with _native_errors(), windows_reset_guard(plan, authorized=authorized) as revalidate:
@@ -157,17 +166,16 @@ def review_windows_desktop_reset_backup(plan, destination, *, authorized):
                 raise RecoveryRequired()
             revalidate()
             return WindowsResetBackupReview(plan.signature, owner, root.identity, destination,
-                                            target.identity, secrets.token_hex(16))
+                                            target.identity, secrets.token_hex(16), partial_coverage)
 
 
 def _admit(plan, review, authorized):
-    selected = _approved_sources(plan,allow_registry_projection=True)
     if (type(review) is not WindowsResetBackupReview or review.plan_signature != plan.signature
             or type(review.snapshot_id) is not str or not re.fullmatch(r"[a-f0-9]{32}", review.snapshot_id)
             or type(review.destination) is not type(Path()) or not callable(authorized)
             or authorized() is not True):
         raise RecoveryRequired()
-    return selected
+    return _approved_sources(plan,allow_registry_projection=True,partial_coverage=review.partial_coverage)
 
 
 def _refuse_sidecars(path, volume):
@@ -279,7 +287,12 @@ def _payload(review, directory, rows):
     # private receipt, not the external logical snapshot manifest.
     public_rows=tuple((_OBSERVATION_EXPORTS[row[0]],row[1],None,None,None,row[5],row[6])
                       if row[0] in _OBSERVATION_EXPORTS else row for row in rows)
-    return (json.dumps({"format": "awqm-reset-logical-snapshot-3" if projected else "awqm-reset-logical-snapshot-2",
+    partial = review.partial_coverage
+    disclosure = ({"coverage": partial.public(), "scope": "partial-backup-only"}
+                  if partial is not None else {})
+    return (json.dumps({"format": "awqm-reset-logical-partial-snapshot-1" if partial is not None
+                         else "awqm-reset-logical-snapshot-3" if projected else "awqm-reset-logical-snapshot-2",
+                         **disclosure,
                         "reset_plan": review.plan_signature, "owner": review.owner,
                         "source_root": review.root, "destination": review.destination_identity,
                         "snapshot": review.snapshot_id, "directory": directory, "files": public_rows},

@@ -60,6 +60,12 @@ def preview(root, scope, mode):
     root=Path(root)
     require_startup_clear(root)
     inventory=plan_owned_files(root,scope)
+    return _preview_inventory(root,scope,mode,inventory)
+
+
+def _preview_inventory(root,scope,mode,inventory):
+    """Build the same typed reset plan after a trusted ownership inventory."""
+    require_startup_clear(root)
     purge,mixed,receipts=[],[],[]
     size=0
     for name in inventory.owned:
