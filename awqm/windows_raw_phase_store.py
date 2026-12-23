@@ -1,0 +1,220 @@
+"""Native append-only raw retirement evidence; no production writer or clear entry.
+
+The coordinator must already own the exact stopped Desktop raw lease and
+backup proof. This candidate records only phases and deliberately cannot
+remove the startup fence or invoke a SQL mutation.
+"""
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+import sys
+
+from .manual_history_plan import PlanRejected, _canonical_root, _stamp
+from .manual_history_raw_candidate import (
+    _CHAIN, _FENCE, _LIMIT, RawIntent, decode_raw_phase, encode_raw_phase,
+)
+from .windows_manual_history_lease import _handle_acl, _handle_id, _pin
+from .windows_security import current_sid
+
+
+def _checked_chain(payloads):
+    if not 1 <= len(payloads) <= 4:
+        raise PlanRejected("native raw phase chain incomplete")
+    intent = previous = None
+    for payload in payloads:
+        current, phase = decode_raw_phase(payload)
+        if previous is None:
+            if phase != "prepared":
+                raise PlanRejected("native raw initial phase missing")
+            intent = current
+        elif current != intent or phase not in _CHAIN.get(previous, ()):
+            raise PlanRejected("native raw phase chain changed")
+        previous = phase
+    return intent, previous
+
+
+def _private_acl(handle, sid):
+    import win32security as sec
+    _handle_acl(handle, sid)
+    sd = sec.GetSecurityInfo(handle, sec.SE_FILE_OBJECT,
+                            sec.OWNER_SECURITY_INFORMATION | sec.DACL_SECURITY_INFORMATION)
+    if (sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()) != sid
+            or not sd.GetSecurityDescriptorControl()[0] & sec.SE_DACL_PROTECTED):
+        raise PlanRejected("raw phase object must have protected owner ACL")
+
+
+def _security(sid):
+    import pywintypes
+    import win32security as sec
+    attrs = pywintypes.SECURITY_ATTRIBUTES()
+    attrs.bInheritHandle = False
+    attrs.SECURITY_DESCRIPTOR = sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)", sec.SDDL_REVISION_1)
+    return attrs
+
+
+class WindowsRawPhaseCandidateStore:
+    """Private current-SID evidence on fixed NTFS, append-only and never adopted blindly."""
+
+    def __init__(self, state, *, expected_sid, owner_tag, active):
+        if (sys.platform != "win32" or not callable(active) or active() is not True
+                or type(expected_sid) is not str or current_sid() != expected_sid
+                or type(owner_tag) is not str):
+            raise PlanRejected("native raw phase scope unavailable")
+        self.root, self.identity = _canonical_root(Path(state))
+        self.collection, self.collection_identity = _canonical_root(self.root / "data")
+        self.folder = self.root / _FENCE
+        self.sid, self.owner_tag, self.active = expected_sid, owner_tag, active
+        self.folder_identity = None
+
+    def _check(self, intent=None):
+        if (self.active() is not True or current_sid() != self.sid
+                or _canonical_root(self.root) != (self.root, self.identity)
+                or _canonical_root(self.collection) != (self.collection, self.collection_identity)):
+            raise PlanRejected("native raw phase owner changed")
+        if intent is not None:
+            if (type(intent) is not RawIntent or intent.owner_tag != self.owner_tag
+                    or intent.root_id != self.collection_identity):
+                raise PlanRejected("native raw phase intent changed")
+            encode_raw_phase(intent, "prepared")
+
+    @contextmanager
+    def _owner_root(self):
+        import win32api, win32con, win32file
+        self._check()
+        if win32file.GetDriveType(self.root.anchor) != win32con.DRIVE_FIXED:
+            raise PlanRejected("native raw phase requires fixed NTFS")
+        volume = win32api.GetVolumeInformation(self.root.anchor)
+        if len(volume) != 5 or volume[4] != "NTFS":
+            raise PlanRejected("native raw phase requires fixed NTFS")
+        serial = volume[1] & 0xffffffff
+        with ExitStack() as stack:
+            records = []
+            for path in (*reversed(self.root.parents), self.root):
+                before = _stamp(path, directory=True)
+                if before is None:
+                    raise PlanRejected("native raw phase root disappeared")
+                handle, identity = stack.enter_context(_pin(
+                    path, directory=True, volume=serial,
+                    owner=self.sid if path == self.root else None))
+                if identity[1] != before[1] or _stamp(path, directory=True) != before:
+                    raise PlanRejected("native raw phase root changed")
+                records.append((path, handle, identity, before[:2]))
+
+            def still():
+                self._check()
+                if any(_handle_id(handle, directory=True, volume=serial) != identity
+                       or _stamp(path, directory=True)[:2] != stamp
+                       for path, handle, identity, stamp in records):
+                    raise PlanRejected("native raw phase root changed")
+            still()
+            yield serial, still
+
+    @contextmanager
+    def _phase_dir(self, volume, still):
+        still()
+        before = _stamp(self.folder, directory=True)
+        if before is None:
+            raise PlanRejected("native raw phase fence absent")
+        with _pin(self.folder, directory=True, volume=volume, owner=self.sid) as (handle, identity):
+            _private_acl(handle, self.sid)
+            if identity[1] != before[1] or (self.folder_identity is not None and self.folder_identity != identity):
+                raise PlanRejected("native raw phase fence changed")
+            self.folder_identity = identity
+
+            def verify():
+                still()
+                _private_acl(handle, self.sid)
+                if (_handle_id(handle, directory=True, volume=volume) != identity
+                        or _stamp(self.folder, directory=True)[:2] != before[:2]):
+                    raise PlanRejected("native raw phase fence changed")
+            verify()
+            yield verify
+
+    def _read(self, volume, verify):
+        import win32file
+        verify()
+        names = tuple(sorted(p.name for p in self.folder.iterdir()))
+        if not 1 <= len(names) <= 4 or names != tuple(f"{i:02d}.json" for i in range(len(names))):
+            raise PlanRejected("native raw phase files changed")
+        payloads, records, identities = [], [], set()
+        with ExitStack() as pinned:
+            for name in names:
+                path = self.folder / name
+                before = _stamp(path)
+                if before is None or not 0 < before[2] <= _LIMIT:
+                    raise PlanRejected("native raw phase size invalid")
+                handle, identity = pinned.enter_context(_pin(
+                    path, directory=False, volume=volume, owner=self.sid, share_write=False))
+                _private_acl(handle, self.sid)
+                if identity in identities or identity[1] != before[1]:
+                    raise PlanRejected("native raw phase object changed")
+                identities.add(identity)
+                status, data = win32file.ReadFile(handle, before[2])
+                if status or type(data) is not bytes or len(data) != before[2] or _stamp(path) != before:
+                    raise PlanRejected("native raw phase read incomplete")
+                records.append((path,handle,identity,before))
+                payloads.append(data)
+            verify()
+            if (tuple(sorted(p.name for p in self.folder.iterdir())) != names
+                    or any(_stamp(path)!=before or _handle_id(handle,directory=False,volume=volume)!=identity
+                           for path,handle,identity,before in records)):
+                raise PlanRejected("native raw phase membership changed")
+            result = _checked_chain(payloads)
+            self._check(result[0])
+            return result, len(names)
+
+    def _append(self, intent, phase, index, volume, verify):
+        import win32con, win32file
+        payload = encode_raw_phase(intent, phase)
+        verify()
+        path = self.folder / f"{index:02d}.json"
+        handle = win32file.CreateFile(
+            str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE | win32con.READ_CONTROL,
+            0, _security(self.sid), win32con.CREATE_NEW,
+            win32con.FILE_ATTRIBUTE_NORMAL | win32con.FILE_FLAG_WRITE_THROUGH |
+            win32file.FILE_FLAG_OPEN_REPARSE_POINT, None)
+        try:
+            _private_acl(handle, self.sid)
+            native = _handle_id(handle, directory=False, volume=volume)
+            status, written = win32file.WriteFile(handle, payload)
+            if status or written != len(payload):
+                raise PlanRejected("native raw phase write incomplete")
+            win32file.FlushFileBuffers(handle)
+            win32file.SetFilePointer(handle, 0, win32con.FILE_BEGIN)
+            status, readback = win32file.ReadFile(handle, len(payload))
+            if status or readback != payload or _handle_id(handle, directory=False, volume=volume) != native:
+                raise PlanRejected("native raw phase readback changed")
+        finally:
+            handle.Close()
+        verify()
+
+    def begin(self, intent):
+        from .storage_locations import _mkdir_storage_stage
+        self._check(intent)
+        with self._owner_root() as (volume, still):
+            # Exclusive creation only. Even an empty or malformed fence stops
+            # future startup; there is no cleanup on failure.
+            _mkdir_storage_stage(self.folder, desktop_private=True)
+            with self._phase_dir(volume, still) as verify:
+                self._append(intent, "prepared", 0, volume, verify)
+                if self._read(volume, verify) != ((intent, "prepared"), 1):
+                    raise PlanRejected("native raw phase not durable")
+
+    def read(self):
+        with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
+            return self._read(volume, verify)[0]
+
+    def advance(self, intent, phase):
+        self._check(intent)
+        with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
+            (known, prior), index = self._read(volume, verify)
+            if known != intent or phase not in _CHAIN.get(prior, ()) or index >= 4:
+                raise PlanRejected("native raw phase transition rejected")
+            self._append(intent, phase, index, volume, verify)
+            if self._read(volume, verify) != ((intent, phase), index + 1):
+                raise PlanRejected("native raw phase transition unverified")
+
+    def finish(self, intent):
+        # A separately-qualified protected terminal rename and re-attestation
+        # is needed before releasing startup. Never clear it in this slice.
+        raise PlanRejected("native raw terminal release is not qualified")

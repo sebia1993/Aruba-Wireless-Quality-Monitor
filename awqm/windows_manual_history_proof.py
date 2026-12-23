@@ -39,7 +39,7 @@ def _proof_paths(proof):
 
 
 @contextmanager
-def _pin_existing_proof(folders,files,*,allowed,sid):
+def _pin_existing_proof(folders,files,*,allowed,sid,phase_parent=None):
     import win32api
     import win32con
     import win32file
@@ -52,6 +52,11 @@ def _pin_existing_proof(folders,files,*,allowed,sid):
             raise PlanRejected("proof data not on NTFS")
         return info[1]&0xffffffff
 
+    # Only the exact outer state root may permit directory write sharing
+    # so the separately held raw phase store can add its private fence.
+    # Backup descendants and all files remain deny-write and deny-delete.
+    if phase_parent is not None and (phase_parent != folders[0] or phase_parent in files):
+        raise PlanRejected("unverified phase parent")
     typed={}
     for folder in folders:
         if _canonical_root(folder)[0]!=folder:
@@ -73,7 +78,7 @@ def _pin_existing_proof(folders,files,*,allowed,sid):
             if before is None:
                 raise PlanRejected("pinned proof slot disappeared")
             handle,native=handles.enter_context(_pin(path,directory=directory,volume=volume,
-                owner=sid if owned else None,share_write=False))
+                owner=sid if owned else None,share_write=directory and path==phase_parent))
             now=_stamp(path,directory=True) if directory else _closed_file(path)
             if native in seen or now!=before or now[1]!=native[1]:
                 raise PlanRejected("unexpected proof file identity")
@@ -237,3 +242,78 @@ def execute_protected_windows_shards(planner,receipt,days,kinds,*,proof,expected
 
     return execute_atomic_aggregate_shards(planner,receipt,days,kinds,owner=owner,
         quiescent=quiescent,approved=approved,guard=guard,protection=proof.check)
+
+
+def _raw_backup_binding(state, backup, intent, allowed):
+    """Read and bind a complete selected raw-inclusive saved point, no writer."""
+    import json
+    from hashlib import sha256
+    from .manual_history_raw_candidate import RawIntent, encode_raw_phase
+    from .manual_history_protection import _backup_binding
+    from .manual_history_evidence import _MANIFEST_MAX, _unique
+
+    if type(intent) is not RawIntent or allowed() is not True:
+        raise PlanRejected("raw backup approval unavailable")
+    encode_raw_phase(intent, "prepared")
+    state, sid = _canonical_root(Path(state))
+    live, lid = _canonical_root(state / "data")
+    backup, bid = _canonical_root(Path(backup))
+    if (lid != intent.root_id or bid != intent.backup_id
+            or backup.parent != _canonical_root(state / "backup")[0]
+            or len({sid, lid, bid}) != 3):
+        raise PlanRejected("raw backup root changed")
+    days = tuple(t.day for t in intent.targets)
+    raw_names = tuple(f"radio_{day}.db" for day in days)
+    required = {"core.db", *raw_names,
+                *(f"radio_{tag}_{day[:6]}.db" for day in days for tag in ("5m", "1h"))}
+    binding = _backup_binding(backup, raw_names[0], allowed)
+    names = {name for name, _ in binding[0][1]}
+    if (binding[1] != intent.backup_digest or not required <= names
+            or {p.name for p in backup.iterdir()} != names | {"manifest.json"}):
+        raise PlanRejected("raw backup members changed")
+    with (backup / "manifest.json").open("rb") as stream:
+        marker = stream.read(_MANIFEST_MAX + 1)
+    if (len(marker) > _MANIFEST_MAX or sha256(marker).hexdigest() != binding[1]
+            or json.loads(marker,object_pairs_hook=_unique).get("include_raw") is not True
+            or allowed() is not True):
+        raise PlanRejected("raw-inclusive backup changed")
+    files = (backup / "manifest.json", *(backup / n for n in sorted(names)))
+    return (state, backup.parent, backup), files, binding
+
+
+@contextmanager
+def pin_reviewed_windows_raw_backup(state, backup, intent, expected_sid, *, allowed):
+    """Keep every verified saved-point member read-only-pinned throughout raw candidate.
+
+    This is not a production writer and grants no phase authority. The caller
+    still needs a live native raw writer lease, separately held operator
+    dependency evidence and the exact protected phase chain.
+    """
+    if (sys.platform != "win32" or type(expected_sid) is not str
+            or current_sid() != expected_sid or not callable(allowed)
+            or allowed() is not True):
+        raise PlanRejected("native raw saved-point hold unavailable")
+    try:
+        folders, files, exact = _raw_backup_binding(state, backup, intent, allowed)
+        with _pin_existing_proof(folders,files,allowed=allowed,sid=expected_sid,phase_parent=folders[0]) as pinned:
+            if (_raw_backup_binding(state,backup,intent,pinned) != (folders,files,exact)):
+                raise PlanRejected("raw backup changed before native hold")
+            names={p.name for p in files}
+
+            def active():
+                if not pinned() or current_sid()!=expected_sid:
+                    return False
+                try:
+                    return ({p.name for p in folders[-1].iterdir()} == names
+                            and _canonical_root(folders[-1])[1] == intent.backup_id)
+                except (OSError,ValueError,TypeError):
+                    return False
+            if not active():
+                raise PlanRejected("raw saved-point hold changed")
+            yield active
+    except (PlanRejected,OSError,ValueError,TypeError,RecursionError):
+        raise PlanRejected("native raw saved-point hold unavailable") from None
+    except Exception as exc:
+        if type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise PlanRejected("native raw saved-point hold unavailable") from None

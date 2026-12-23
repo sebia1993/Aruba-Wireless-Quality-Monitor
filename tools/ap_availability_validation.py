@@ -216,6 +216,45 @@ def exercise(page, role):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
 
 
+
+def exercise_storage_path_wrapping(page):
+    """Render realistic Windows path strings through the actual Desktop UI."""
+    collection = r"C:\Users\SyntheticRunner\AppData\Local\Temp\tmp12345678\desktop\AWQM"
+    backup = collection + r"\backup"
+    pattern = "**/api/desktop/analysis"
+
+    def paths(route):
+        body = route.request.post_data_json
+        if (body.get("source") not in ("/api/operations/backup-location",
+                                       "/api/operations/collection-location") or "fields" in body):
+            return route.continue_()
+        result = route.fetch()
+        value = result.json()
+        value.update(collection=collection, backup=backup)
+        route.fulfill(response=result, json=value)
+
+    page.route(pattern, paths)
+    original = page.viewport_size
+    try:
+        page.reload()
+        open_settings_category(page, "데이터 관리")
+        backup_panel = page.locator("#desktop-backup-location")
+        collection_panel = page.locator("#desktop-collection-location")
+        collection_panel.locator("summary").click()
+        for panel in (backup_panel, collection_panel):
+            expect(panel).to_contain_text(collection)
+            expect(panel).to_contain_text(backup)
+        for width in (1366, 980, 1920):
+            page.set_viewport_size({"width": width, "height": original["height"]})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"), width
+            for panel in (backup_panel, collection_panel):
+                assert panel.locator(":scope > p").evaluate_all(
+                    "nodes => nodes.every(n => n.scrollWidth <= n.clientWidth+1)"), width
+    finally:
+        page.unroute(pattern, paths)
+        page.set_viewport_size(original)
+
+
 def exercise_simultaneous_down(page, base, token, view):
     now = int(view.clock())
     with view.store.stability.write() as tx:
@@ -343,6 +382,8 @@ def run():
             else:
                 login(page, url, role)
             exercise(page, role)
+            if role == "desktop":
+                exercise_storage_path_wrapping(page)
             page.close()
         page = browser.new_page(viewport={"width": 1366, "height": 768})
         page.on("pageerror", lambda err: errors.append(str(err)))

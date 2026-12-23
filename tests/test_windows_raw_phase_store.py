@@ -1,0 +1,82 @@
+"""Candidate phase evidence, real NTFS only in a disposable private root."""
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+
+from awqm.manual_history_plan import PlanRejected, _canonical_root, _stamp
+from awqm.manual_history_raw_candidate import RawIntent, RawTarget, encode_raw_phase, require_raw_candidate_startup_clear
+from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore, _checked_chain
+
+
+def _intent(root=(1,10),core=(1,11),shard=(1,12),backup=(1,13)):
+    return RawIntent("a"*32,sha256(b"fixture").hexdigest(),root,core,
+                     (RawTarget("20261130",shard,(1,1,1,0),"b"*64),),
+                     ("wal","wal"),backup,"c"*64)
+
+
+class NativePhaseCodec(TestCase):
+    def test_chain_rejects_skipped_phase_changed_intent_and_duplicate(self):
+        intent=_intent()
+        payload=lambda phase:encode_raw_phase(intent,phase)
+        self.assertEqual(_checked_chain([payload("prepared"),payload("delete_mode_verified"),
+                                         payload("committed"),payload("modes_restored")]),
+                         (intent,"modes_restored"))
+        for chain in ([],[payload("delete_mode_verified")],
+                      [payload("prepared"),payload("committed")],
+                      [payload("prepared"),encode_raw_phase(replace(intent,operation="d"*32),"rolled_back")],
+                      [payload("prepared"),payload("prepared")]):
+            with self.subTest(chain=len(chain)), self.assertRaises(PlanRejected):
+                _checked_chain(chain)
+
+    @skipUnless(sys.platform!="win32","portable denial")
+    def test_non_windows_never_creates_native_fence(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            (root/"data").mkdir()
+            with self.assertRaises(PlanRejected):
+                WindowsRawPhaseCandidateStore(root,expected_sid="fixture",owner_tag="x",active=lambda:True)
+            require_raw_candidate_startup_clear(root)
+
+    @skipUnless(sys.platform=="win32","requires fixed native NTFS")
+    def test_real_private_native_phase_sequence_revoke_and_no_terminal_clear(self):
+        from awqm.storage_locations import _mkdir_storage_stage
+        from awqm.windows_security import current_sid
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()/"private-fixture"
+            _mkdir_storage_stage(root,desktop_private=True)
+            data=root/"data";_mkdir_storage_stage(data,desktop_private=True)
+            for p in (data/"core.db",data/"radio_20261130.db",root/"backup"):
+                p.write_bytes(b"disposable")
+            _,rid=_canonical_root(data)
+            intent=_intent(rid,_stamp(data/"core.db")[:2],_stamp(data/"radio_20261130.db")[:2],
+                           _stamp(root/"backup")[:2])
+            allow=[True]
+            p=WindowsRawPhaseCandidateStore(root,expected_sid=current_sid(),owner_tag=intent.owner_tag,active=lambda:allow[0])
+            p.begin(intent)
+            self.assertEqual(p.read(),(intent,"prepared"))
+            with self.assertRaises(PlanRejected):
+                p.advance(intent,"committed")
+            p.advance(intent,"delete_mode_verified")
+            allow[0]=False
+            with self.assertRaises(PlanRejected):
+                p.advance(intent,"committed")
+            allow[0]=True
+            p.advance(intent,"rolled_back")
+            p.advance(intent,"modes_restored")
+            self.assertEqual(p.read(),(intent,"modes_restored"))
+            with self.assertRaises(PlanRejected):
+                p.finish(intent)
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+            self.assertEqual(tuple(sorted(x.name for x in p.folder.iterdir())),
+                             ("00.json","01.json","02.json","03.json"))
+            self.assertEqual((data/"core.db").read_bytes(),b"disposable")
+            self.assertEqual((data/"radio_20261130.db").read_bytes(),b"disposable")
+            (p.folder/"unexpected.json").write_bytes(b"synthetic tamper")
+            with self.assertRaises(PlanRejected):
+                p.read()
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)

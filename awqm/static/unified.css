@@ -1146,6 +1146,8 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 .v15-header-wlc-list li { display:flex; align-items:center; justify-content:space-between; gap:.5rem; font-size:.86rem; }
 .v15-backup-cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap:.85rem; margin-top:.65rem; }
 .v15-backup-card { display:flex; flex-direction:column; gap:.5rem; }
+/* Windows paths may contain no browser line-break opportunities. Keep full path text readable. */
+:is(#desktop-backup-location,#desktop-collection-location) > p { overflow-wrap:anywhere; }
 
 
 
