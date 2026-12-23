@@ -613,6 +613,26 @@ def _review_rejection_control(rows):
     return codes[0],handle
 
 
+def _uninstall_success_control(title, rows):
+    """Dismiss only a verified clone's final informational success dialog.
+
+    TaskDialog/Inno control IDs can differ on Windows. Never infer a
+    confirmation from an ID; require the sole native OK/확인 label and the
+    known app success message. The caller additionally verifies process
+    identity, completed program removal and all other terminal evidence.
+    """
+    if type(title) is not str or len(rows)>64:return None
+    app="Aruba Wireless Quality Monitor"
+    texts=[" ".join(text.split()) for _,_,kind,text in rows if kind!="button" and text.strip()]
+    text=" ".join(texts)
+    if (app not in title+" "+text or not ("successfully removed" in text.casefold() or "성공적으로 제거" in text)
+            or any(word in text.casefold() for word in ("restart","reboot","confirm deletion","do you want","다시 시작","재부팅","삭제할까요"))):
+        return None
+    buttons=[(handle,text.replace("&","").strip().casefold()) for handle,_,kind,text in rows if kind=="button"]
+    if len(buttons)!=1 or buttons[0][1] not in ("ok","확인"):return None
+    return buttons[0][0]
+
+
 def _selector_radio_evidence(rows):
     """Interpret only three exact, visible native state readbacks by logical role."""
     if (len(rows)!=3 or {ident for ident,_,_ in rows}!={1101,1102,1103}
@@ -1187,12 +1207,21 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                                 completion_state["verified_window"]=True
                                 rows=children(hwnd,clone_pid);label=" ".join(r[2] for r in rows)
                                 title=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,title,len(title))
-                                ok=[r[0] for r in rows if r[1]==1]
+                                classified=[];controls=[]
+                                for control,ident,value in rows:
+                                    cls=ctypes.create_unicode_buffer(64)
+                                    user.GetClassNameW(control,cls,len(cls))
+                                    kind="button" if cls.value.casefold() in ("button","tbutton","tnewbutton") else "static"
+                                    classified.append((control,ident,kind,value))
+                                    if kind=="button":
+                                        controls.append({"id":ident if -65535<=ident<=65535 else "other",
+                                            "known_ok":value.replace("&","").strip().casefold() in ("ok","확인")})
                                 success=("Aruba Wireless Quality Monitor" in title.value+" "+label
                                          and ("successfully removed" in label.lower() or "성공적으로 제거" in label))
                                 completion_state["known_success_text"]|=success
-                                if len(ok)==1 and success:
-                                    found.append((hwnd,ok[0]))
+                                if success:completion_state["success_button_categories"]=controls
+                                if (ok:=_uninstall_success_control(title.value,classified)) is not None:
+                                    found.append((hwnd,ok))
                             except (OSError,ValueError,RuntimeError):pass
                             return True
                         user.EnumWindows(visit,0)
@@ -1874,6 +1903,44 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
     return validate(app, app, progress=progress, check_dashboard=check, while_running=run_reset)
 
 
+def _reinstall_expected_profile(choice, profile):
+    """Only preserve the exact synthetic registration for history-only B."""
+    if (choice not in ("B","C") or type(profile) is not dict
+            or set(profile)!={"id","host"} or not isinstance(profile["id"],str)
+            or not re.fullmatch(r"(?:WLC|MM)-[1-9][0-9]*",profile["id"])
+            or profile["host"]!="192.0.2.11"):
+        raise RuntimeError("Exact disposable registration proof required")
+    return dict(profile) if choice=="B" else None
+
+
+def _seed_registered_uninstall_device(app,local,username,progress):
+    """Use the actual installed app API to register one RFC 5737 test endpoint.
+
+    Registration does not start or attempt a device connection. The fixture
+    must be the actual disposable current Windows user, as independently
+    verified by standard_user_trial and the native affirmative selector.
+    """
+    if (os.name!="nt" or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}",username,re.I)
+            or username.casefold()!=os.environ.get("USERNAME","").casefold()
+            or not local.samefile(os.environ["LOCALAPPDATA"])):
+        raise RuntimeError("Disposable exact registration required")
+    result={}
+    def check(opener,base,token,_):
+        check_live_dashboard(opener,base,token,None)
+        call=desktop_api(opener,base,token)
+        call({"action":"configure","username":"ci-reinstall-only",
+              "password":secrets.token_urlsafe(18),"remember":False,"hosts":["192.0.2.11"]})
+        state=call({"action":"read","id":"WLC-1","table":"AP","page":0})
+        saved=[r["profile"] for r in state["slots"] if r["profile"]]
+        if (len(saved)!=1 or saved[0]["host"]!="192.0.2.11"
+                or state["table"]["total"] or any(r["running"] or r["observed_at"] is not None for r in state["slots"])):
+            raise RuntimeError("Synthetic registration must be unstarted and exact")
+        result.update(id=saved[0]["id"],host=saved[0]["host"])
+    validate(app,app,progress=progress,check_dashboard=check)
+    _reinstall_expected_profile("B",result)
+    return result
+
+
 def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,
                         operations_manifest=None, unresponsive=False, positive_choice=None):
     record = {"passed": False}
@@ -1950,9 +2017,23 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                 record["packaged_history_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,history_fixture=expected)
                 uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
             else:
+                progress("registering one exact synthetic unstarted device before uninstall")
+                profile=_seed_registered_uninstall_device(app,local,username,progress)
+                _check_disposable_fixture(expected,local)
                 progress("qualifying actual native data uninstall "+positive_choice)
                 record["native_data_uninstall"]=probe_registered_uninstaller_cancel(app,local,
                     programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=positive_choice,positive_fixture=expected)
+                # Only after the original, clone, helper and singleton release
+                # are independently proven, reinstall the same candidate.
+                progress("reinstalling exact candidate after native "+positive_choice)
+                retained=_reinstall_expected_profile(positive_choice,profile)
+                validate(installer.resolve(strict=True),app,installer=True,
+                         expected_profile=retained,progress=progress)
+                record["native_reinstall"]={"same_candidate":True,"fresh_launch":True,
+                    "registered_device_preserved":positive_choice=="B",
+                    "registered_device_absent":positive_choice=="C",
+                    "no_observations":True}
+                uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
             record.update(passed=True,installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest())
             return
         if full:

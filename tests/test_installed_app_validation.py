@@ -385,3 +385,34 @@ class DisposablePositiveUninstallProofTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             _verify_positive_lifecycle((True,True,True,True,True),False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"},"B",
                      lambda:None,wait=lambda message,probe,timeout:probe())
+
+class ReinstallScopeTests(unittest.TestCase):
+    def test_reinstall_exact_b_retains_and_c_fresh_only(self):
+        from tools.installed_app_validation import _reinstall_expected_profile
+        profile={"id":"WLC-1","host":"192.0.2.11"}
+        self.assertEqual(_reinstall_expected_profile("B",profile),profile)
+        self.assertIsNot(_reinstall_expected_profile("B",profile),profile)
+        self.assertIsNone(_reinstall_expected_profile("C",profile))
+        for choice,fixture in (("A",profile),("B",{"id":"WLC-1","host":"192.0.2.12"}),
+                               ("C",{"id":"unknown","host":"192.0.2.11"}),
+                               ("C",{**profile,"other_device":"unexpected"})):
+            with self.assertRaises(RuntimeError):_reinstall_expected_profile(choice,fixture)
+
+class KnownSuccessCompletionTests(unittest.TestCase):
+    def test_exact_success_dialog_sole_native_ok_controls_not_id_guess(self):
+        from tools.installed_app_validation import _uninstall_success_control
+        rows=[(1,0,"static","Aruba Wireless Quality Monitor was successfully removed from your computer."),
+              (7,2,"button","OK")]
+        self.assertEqual(_uninstall_success_control("Aruba Wireless Quality Monitor",rows),7)
+        self.assertEqual(_uninstall_success_control("Aruba Wireless Quality Monitor",[
+            (1,0,"static","Aruba Wireless Quality Monitor가 성공적으로 제거되었습니다."),
+            (8,43,"button","확인")]),8)
+        for title,controls in (
+            ("Other",[(1,0,"static","Other was successfully removed"),(7,2,"button","OK")]),
+            ("Aruba Wireless Quality Monitor",rows+[(8,6,"button","Yes")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static","Confirm deletion?"),(7,2,"button","OK")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static",rows[0][3]),(7,2,"static","OK")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static",rows[0][3]),(7,2,"button","Continue")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static",rows[0][3]),(7,2,"button","OK"),(8,0,"static","Restart now?")])):
+            with self.subTest(title=title,controls=controls):
+                self.assertIsNone(_uninstall_success_control(title,controls))

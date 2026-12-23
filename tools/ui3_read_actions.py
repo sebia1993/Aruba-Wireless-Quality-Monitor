@@ -48,7 +48,7 @@ def verify():
         assert before["sessions"] == 4 and before["commands"] > 0
         errors, downloads = [], {}
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
             try:
                 page = browser.new_page(viewport={"width": 1366, "height": 768}, accept_downloads=True)
                 page.set_default_timeout(12000)
@@ -82,8 +82,15 @@ def verify():
                 page.on("response", observe_response)
                 page.on("requestfailed", observe_failed)
                 page.on("pageerror", observe_error)
+                page.bring_to_front()
                 document = page.goto(url + "/#settings=" + token)
                 startup["document_http"] = document.status if document is not None else None
+                # Product does not start read polling in a hidden background
+                # tab. A normal foreground tab is the qualification fixture;
+                # observe real visibility, never spoof document.hidden.
+                page.bring_to_front()
+                startup["visibility"] = page.evaluate("document.visibilityState")
+                page.wait_for_function("document.visibilityState === 'visible' && typeof window.awqmRefreshDevices === 'function'")
                 cards = page.locator(".controller-card")
                 try:
                     expect(cards).to_have_count(4)
