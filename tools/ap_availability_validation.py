@@ -193,20 +193,26 @@ def exercise(page, role):
     open_settings_category(page, "데이터 관리")
     retention = page.locator("#availability-retention")
     expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
-    if role == "admin":
-        retention.get_by_label("장애 이력 보존일").fill("100")
-        retention.get_by_label("장애 데이터 자동 정리").check()
-        retention.get_by_label("변경 사유").fill("독립 보관 정책 합성 검증")
-        retention.get_by_role("button", name="정리 미리보기").click()
-        expect(retention).to_contain_text("미리보기 완료")
-        retention.get_by_role("button", name="AP 보관 정책 저장").click()
-        expect(retention).to_contain_text("AP 보관 정책 저장 확인")
-        page.reload()
-        open_settings_category(page, "데이터 관리")
-        expect(retention.get_by_label("장애 이력 보존일")).to_have_value("100")
-        expect(retention.get_by_label("장애 데이터 자동 정리")).to_be_checked()
-    else:
-        expect(retention.get_by_label("장애 이력 보존일")).to_be_disabled()
+    expect(retention.get_by_label("장애 이력 보존일")).to_be_disabled()
+    expect(retention.get_by_label("상세 진단 보존일")).to_be_disabled()
+    expect(retention).to_contain_text("자동 정리하지 않습니다")
+    expect(retention.get_by_label("장애 데이터 자동 정리")).to_have_count(0)
+    expect(retention.get_by_role("button",name="AP 보관 정책 저장")).to_have_count(0)
+    page.reload()
+    open_settings_category(page,"데이터 관리")
+    expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
+    if not page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"):
+        # Privacy-bounded geometry only, preserve exactly the original no-overflow gate.
+        geometry=page.evaluate("""() => {
+          const root=document.documentElement; const w=innerWidth;
+          const offenders=Array.from(document.querySelectorAll("body *")).filter(e=>{
+            const r=e.getBoundingClientRect(); return r.width>0&&r.right>w+1;
+          }).sort((a,b)=>b.getBoundingClientRect().right-a.getBoundingClientRect().right).slice(0,8)
+          .map(e=>({tag:e.tagName,id:/^[a-zA-Z0-9_-]{1,80}$/.test(e.id)?e.id:"",
+            right:Math.round(e.getBoundingClientRect().right),width:Math.round(e.getBoundingClientRect().width)}));
+          return {viewport:w,scrollWidth:root.scrollWidth,offenders};
+        }""")
+        print("AP_DATA_OVERFLOW "+json.dumps({"role":role,"geometry":geometry},sort_keys=True),flush=True)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
 
 

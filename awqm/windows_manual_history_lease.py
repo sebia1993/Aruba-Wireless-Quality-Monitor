@@ -141,8 +141,34 @@ class _PinnedWriters:
             self._busy=False
 
 
+def _raw_member_names(days):
+    # Raw candidate is explicitly limited to nine dates plus the central
+    # manifest database. No caller supplies an arbitrary filename.
+    if type(days) is not tuple or not 1<=len(days)<=9:
+        raise PlanRejected("unverified raw writer membership")
+    for day in days:
+        _date(day)
+    if len(set(days))!=len(days):
+        raise PlanRejected("duplicate raw writer member")
+    return ("core.db",*(f"radio_{day}.db" for day in sorted(days)))
+
+
 @contextmanager
 def _native_session(root,names,allowed,*,acl_owner):
+    with _pin_native_members(root,_member_names(names),allowed,acl_owner=acl_owner) as pinned:
+        yield pinned
+
+
+@contextmanager
+def _native_raw_session(root,days,allowed,*,acl_owner):
+    # Expose only the live attestation, not an aggregate writer or arbitrary
+    # file handles. A separate protected native phase store is still required.
+    with _pin_native_members(root,_raw_member_names(days),allowed,acl_owner=acl_owner) as pinned:
+        yield pinned.active
+
+
+@contextmanager
+def _pin_native_members(root,leaves,allowed,*,acl_owner):
     import win32api
     import win32con
     import win32file
@@ -154,7 +180,6 @@ def _native_session(root,names,allowed,*,acl_owner):
     if len(info)!=5 or info[4]!="NTFS":
         raise PlanRejected("history writer requires fixed NTFS")
     volume=info[1]&0xffffffff
-    leaves=_member_names(names)
     with ExitStack() as stack:
         records=[];seen=set()
         for path,directory in [*((part,True) for part in (*reversed(canonical.parents),canonical)),
@@ -216,3 +241,36 @@ def windows_desktop_aggregate_lease(state, collection, expected_sid, *, file_nam
         if not isinstance(exc,(OSError,ValueError,RuntimeError,sqlite3.Error)) and type(getattr(exc,"winerror",None)) is not int:
             raise
         raise PlanRejected("native Desktop writer unavailable") from None
+
+@contextmanager
+def windows_desktop_raw_lease(state,collection,expected_sid,*,days,authorized,quiescent):
+    """Candidate-only current-owner raw scope; no data mutation or phase authority."""
+    _raw_member_names(days)
+    if (sys.platform!="win32" or not callable(authorized) or not callable(quiescent)
+            or type(expected_sid) is not str or current_sid()!=expected_sid):
+        raise PlanRejected("native raw Desktop writer unavailable")
+    try:
+        state,identity=_canonical_root(Path(state))
+        collection,collection_id=_canonical_root(Path(collection))
+        if _canonical_root(_native_desktop_state())!=(state,identity):
+            raise PlanRejected("not the current native Desktop state root")
+        with local_collection_lease(),settings_restore_guard(state,strict_global=True):
+            def allowed():
+                if (authorized() is not True or quiescent() is not True
+                        or current_sid()!=expected_sid):
+                    return False
+                from .desktop_app import service_state
+                current=resolve_runtime_storage_locations(state,owner="desktop")
+                return (service_state() in ("stopped","missing") and current.revision==0
+                        and _canonical_root(state)==(state,identity)
+                        and _canonical_root(current.collection)==(collection,collection_id))
+            with _native_raw_session(collection,days,allowed,acl_owner=expected_sid) as held:
+                if held() is not True:
+                    raise PlanRejected("native raw writer no longer pinned")
+                yield held
+    except PlanRejected:
+        raise
+    except Exception as exc:
+        if not isinstance(exc,(OSError,ValueError,RuntimeError,sqlite3.Error)) and type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise PlanRejected("native raw Desktop writer unavailable") from None

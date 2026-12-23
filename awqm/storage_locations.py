@@ -1089,6 +1089,8 @@ def require_desktop_startup_storage(state_root, startup):
     state=_runtime_state_directory(state_root)
     if type(startup) is not RuntimeStorageLocations or startup.state!=state:
         raise ValueError("invalid Desktop startup storage")
+    from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+    require_raw_candidate_startup_clear(state)
     current=resolve_runtime_storage_locations(state,owner="desktop")
     from .service_config import safe_path
     if startup.collection!=safe_path(state,"data") and startup.collection.name!="AWQM-data":

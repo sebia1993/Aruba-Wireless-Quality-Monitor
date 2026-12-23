@@ -526,7 +526,9 @@ class BackgroundMaintenance:
             "core_backup_interval_days": None,
             "aggregate_backup_interval_days": None,
             "core_only": core_only,
-            "retention_enabled": bool(raw_days in (7, 14, 30) or retention_enabled and not core_only),
+            # Legacy selections remain readable for migration/audit but
+            # never activate periodic deletion in the approved manual-only flow.
+            "retention_enabled": False,
             "retention_days": retention_days,
             "archive_expiration_days": None if core_only else archive_days,
             "last_retention_attempt": timestamp("last_retention_attempt"),

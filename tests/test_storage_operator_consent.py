@@ -102,3 +102,18 @@ class StorageOperatorConsent(unittest.TestCase):
             self.assertIsNone(state["data_total_bytes"])
             self.assertEqual(state["backup_total_bytes"],60*10**9)
             self.assertFalse(worker.path.exists())
+
+    def test_public_maintenance_never_advertises_legacy_automatic_deletion_as_enabled(self):
+        from awqm.maintenance import BackgroundMaintenance
+        for core_only in (True,False):
+            reporter=object.__new__(BackgroundMaintenance)
+            reporter.maintenance=SimpleNamespace(core_only=core_only,hold_reason=None)
+            reporter.last={"status":"ok","raw_history_days":7,"last_retention_attempt":123,
+                           "last_archive_retention_attempt":124,"raw_history_backup_at":125}
+            reporter.pending=None
+            status=reporter.web_status(True,30)
+            self.assertIs(status["retention_enabled"],False)
+            self.assertEqual(status["last_retention_attempt"],123)
+            self.assertEqual(status["last_archive_retention_attempt"],124)
+            self.assertEqual(status["last_protection_backup"],125)
+            self.assertIs(status["policy_editable"],False)

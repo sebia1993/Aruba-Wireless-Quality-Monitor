@@ -11295,12 +11295,6 @@ function showSettings(c){
   }
 
   if(tab==="data"){
-    if(desktopHost){
-      const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
-      receipt.setAttribute("aria-label","보관 정책 저장 결과");
-      for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
-      c.append(receipt);renderRetentionReceipts();
-    }
     if(availability?.retentionSettings)c.append(availability.retentionSettings());
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){
       c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),

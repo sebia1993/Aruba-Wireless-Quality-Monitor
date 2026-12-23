@@ -608,8 +608,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise stable live observations in Desktop and authenticated Service
         run: python -m tools.observation_stability_validation
-      - name: Verify saved cadence, raw retention and the upgrade notice
+      - name: Verify saved cadence, historical policy and the upgrade notice
         run: python -m tools.ui3_settings_draft
+      - name: Verify manual-only collection history policy and AP permissions
+        run: |
+          python -m tools.storage_manual_only_policy_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_retention_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_watch_mutation_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify explicit manual and scheduled backup paths
         run: |
           python -m tools.manual_backup_browser

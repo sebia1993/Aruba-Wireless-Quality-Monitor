@@ -440,6 +440,8 @@ class LocalDiagnostics:
         else:
             require_desktop_startup_storage(startup_storage.state,startup_storage)
             self.root=Path(root).absolute()
+        from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+        require_raw_candidate_startup_clear(startup_storage.state)
         if self.root!=startup_storage.collection:
             raise ValueError("desktop diagnostics do not match approved storage")
         self.storage_paths=startup_storage

@@ -261,3 +261,49 @@ class RuntimeStorageLocations(unittest.TestCase):
             self.assertEqual(self.record.read_bytes(),record)
             self.assertEqual(external.exists(),replaced)
             if replaced:self.assertEqual(list(external.iterdir()),[])
+
+class RawRetirementStartupFence(unittest.TestCase):
+    def test_unresolved_raw_phase_blocks_startup_without_opening_or_rewriting_marker(self):
+        from awqm.manual_history_raw_candidate import _FENCE
+        from awqm.device_web import DeviceWeb
+        from awqm.device_profiles import Profiles
+        with TemporaryDirectory() as tmp:
+            state=Path(tmp).resolve()/"AWQM"/"desktop"
+            state.mkdir(parents=True)
+            startup=locations.resolve_runtime_storage_locations(state,owner="desktop")
+            marker=state/_FENCE
+            marker.write_bytes(b"untrusted unresolved phase")
+            before=marker.read_bytes()
+            with patch("awqm.local_diagnostics.LocalDiagnostics") as diagnostics:
+                with self.assertRaisesRegex(ValueError,"raw retirement phase"):
+                    DeviceWeb(Profiles(state))
+                diagnostics.assert_not_called()
+            with self.assertRaisesRegex(ValueError,"raw retirement phase"):
+                locations.require_desktop_startup_storage(state,startup)
+            self.assertEqual(marker.read_bytes(),before)
+            self.assertFalse((state/"data").exists())
+            self.assertFalse((state/"devices.sqlite3").exists())
+            # Read-only topology inspection is allowed by the native recovery
+            # holder; it must never create or remove/validate marker content.
+            self.assertEqual(locations.resolve_runtime_storage_locations(state,owner="desktop"),startup)
+            marker.unlink()
+            marker.mkdir()
+            with self.assertRaisesRegex(ValueError,"raw retirement phase"):
+                locations.require_desktop_startup_storage(state,startup)
+            self.assertTrue(marker.is_dir())
+            marker.rmdir()
+            self.assertEqual(locations.require_desktop_startup_storage(state,startup),startup)
+
+    def test_unresolved_raw_phase_blocks_direct_diagnostics_before_data_access(self):
+        from awqm.manual_history_raw_candidate import _FENCE
+        from awqm.local_diagnostics import LocalDiagnostics
+        with TemporaryDirectory() as tmp:
+            state=Path(tmp).resolve()/"AWQM"/"desktop"
+            data=state/"data"
+            state.mkdir(parents=True)
+            marker=state/_FENCE
+            marker.mkdir()
+            with self.assertRaisesRegex(ValueError,"raw retirement phase"):
+                LocalDiagnostics(data,profiles=lambda:())
+            self.assertTrue(marker.is_dir())
+            self.assertFalse((data/"core.db").exists())

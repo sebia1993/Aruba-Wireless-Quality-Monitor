@@ -136,3 +136,127 @@ class WindowsHistoryLeaseTest(TestCase):
                 with self.assertRaises(PlanRejected), held.connect(root,target.name,day="20261111"):
                     self.fail("changed object was opened")
                 self.assertEqual(target.read_bytes(),b"fixture file")
+
+class WindowsRawHistoryLeaseTest(TestCase):
+    def test_raw_membership_is_core_and_exact_unique_days_only(self):
+        from awqm.windows_manual_history_lease import _raw_member_names
+        self.assertEqual(_raw_member_names(("20261201","20261130")),
+                         ("core.db","radio_20261130.db","radio_20261201.db"))
+        for days in ((),("20261131",),("20261130","20261130"),("202611",),
+                     ("../20261130",),("20261130.db",),["20261130"],("20261130",)*10):
+            with self.subTest(days=days),self.assertRaises(PlanRejected):
+                _raw_member_names(days)
+
+    def test_raw_lease_rejects_wrong_native_scope_before_owner_or_file_access(self):
+        from unittest.mock import patch
+        from awqm.windows_manual_history_lease import windows_desktop_raw_lease
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve()
+            state=base/"AWQM"/"desktop"; data=state/"data"; data.mkdir(parents=True)
+            other=base/"other"; other.mkdir()
+            module="awqm.windows_manual_history_lease."
+            with (patch(module+"sys.platform","win32"),patch(module+"current_sid",return_value="fixture-sid"),
+                  patch(module+"_native_desktop_state",return_value=other),
+                  patch(module+"local_collection_lease") as lease,
+                  patch(module+"_native_raw_session") as raw):
+                with self.assertRaises(PlanRejected), windows_desktop_raw_lease(
+                        state,data,"fixture-sid",days=("20261130",),authorized=lambda:True,
+                        quiescent=lambda:True):
+                    self.fail("another profile received raw lease")
+                lease.assert_not_called();raw.assert_not_called()
+
+    def test_raw_guard_holds_exact_owner_global_control_and_current_scope(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.windows_manual_history_lease import windows_desktop_raw_lease
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve()
+            state=base/"AWQM"/"desktop"; data=state/"data"; data.mkdir(parents=True)
+            other=base/"other"; other.mkdir()
+            active={"sid":"fixture-sid","idle":True,"approved":True,"revision":0,
+                    "collection":data,"service":"stopped"}
+            events=[]
+            @contextmanager
+            def owner():
+                events.append("owner in")
+                try:yield
+                finally:events.append("owner out")
+            @contextmanager
+            def control(root,*,strict_global):
+                self.assertEqual(root,state); self.assertIs(strict_global,True)
+                events.append("control in")
+                try:yield
+                finally:events.append("control out")
+            @contextmanager
+            def raw(root,days,allowed,*,acl_owner):
+                self.assertEqual((root,days,acl_owner),(data,("20261130",),"fixture-sid"))
+                self.assertTrue(allowed())
+                events.append("raw in")
+                try:yield allowed
+                finally:events.append("raw out")
+            module="awqm.windows_manual_history_lease."
+            with (patch(module+"sys.platform","win32"),patch(module+"current_sid",side_effect=lambda:active["sid"]),
+                  patch(module+"_native_desktop_state",return_value=state),
+                  patch(module+"local_collection_lease",side_effect=owner),
+                  patch(module+"settings_restore_guard",side_effect=control),
+                  patch(module+"_native_raw_session",side_effect=raw),
+                  patch(module+"resolve_runtime_storage_locations",side_effect=lambda *a,**kw:
+                        SimpleNamespace(revision=active["revision"],collection=active["collection"])),
+                  patch("awqm.desktop_app.service_state",side_effect=lambda:active["service"])):
+                with windows_desktop_raw_lease(state,data,"fixture-sid",days=("20261130",),
+                        authorized=lambda:active["approved"],quiescent=lambda:active["idle"]) as held:
+                    self.assertTrue(held())
+                    for key,value in (("sid","foreign"),("idle",False),("approved",False),
+                                      ("revision",1),("collection",other),("service","running")):
+                        prior=active[key];active[key]=value
+                        self.assertFalse(held(),key)
+                        active[key]=prior
+                        self.assertTrue(held(),key)
+            self.assertEqual(events,["owner in","control in","raw in","raw out","control out","owner out"])
+
+    @skipUnless(sys.platform=="win32","requires native NTFS handles")
+    def test_real_raw_core_and_two_shards_are_pinned_across_writer_and_revocation(self):
+        from ntsecuritycon import DELETE
+        from pywintypes import error as NativeError
+        import win32api,win32file,win32con
+        from awqm.windows_manual_history_lease import _native_raw_session
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            if (win32file.GetDriveType(root.anchor)!=win32con.DRIVE_FIXED
+                    or win32api.GetVolumeInformation(root.anchor)[4]!="NTFS"):
+                self.skipTest("fixed NTFS fixture required")
+            days=("20261130","20261201")
+            files=(root/"core.db",*(root/f"radio_{day}.db" for day in days))
+            for p in files:
+                with closing(sqlite3.connect(p)) as c,c:
+                    c.execute("CREATE TABLE fixture(value INTEGER)")
+                    c.execute("INSERT INTO fixture VALUES(1)")
+            def deletion_handle(path):
+                return win32file.CreateFile(str(path),DELETE,
+                    win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE|win32con.FILE_SHARE_DELETE,
+                    None,win32con.OPEN_EXISTING,win32file.FILE_FLAG_OPEN_REPARSE_POINT,None)
+            for p in files:deletion_handle(p).Close()
+            active=[True]
+            with _native_raw_session(root,days,lambda:active[0],acl_owner=None) as held:
+                self.assertTrue(held())
+                self.assertTrue(callable(held))
+                for p in files:
+                    with self.assertRaises(NativeError) as blocked:
+                        deletion_handle(p).Close()
+                    self.assertEqual(blocked.exception.winerror,32)
+                # The same-process synthetic SQLite writer may update each exact
+                # slot; this verifies only shares, never operator deletion.
+                with closing(sqlite3.connect(files[0])) as db,db:
+                    db.execute("ATTACH DATABASE ? AS day1",(str(files[1]),))
+                    db.execute("ATTACH DATABASE ? AS day2",(str(files[2]),))
+                    for name in ("main","day1","day2"):
+                        db.execute(f"UPDATE {name}.fixture SET value=2")
+                self.assertTrue(held())
+                active[0]=False
+                self.assertFalse(held())
+            self.assertFalse(held())
+            for p in files:
+                deletion_handle(p).Close()
+                with closing(sqlite3.connect(p)) as db:
+                    self.assertEqual(db.execute("SELECT value FROM fixture").fetchone(),(2,))

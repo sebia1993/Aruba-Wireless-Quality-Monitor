@@ -131,6 +131,8 @@ class Dashboard:
             try:
                 from .device_web import DeviceWeb
                 profiles = self.profiles
+                from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+                require_raw_candidate_startup_clear(profiles.root)
                 port = profiles.dashboard_port()
                 with ExitStack() as startup:
                     server = startup.enter_context(desktop_server(

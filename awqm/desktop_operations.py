@@ -58,6 +58,8 @@ class DesktopOperations:
             startup_storage=resolve_runtime_storage_locations(self.root,owner="desktop")
         else:
             require_desktop_startup_storage(self.root,startup_storage)
+        from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+        require_raw_candidate_startup_clear(startup_storage.state)
         self.storage_paths=startup_storage
         self.capacity = Capacity(self.storage_paths.collection,backup_selection=self._backup_capacity_selection,
             growth=getattr(diagnostics,"storage_growth",None),storage_revision=self.storage_paths.revision,

@@ -98,6 +98,8 @@ class DeviceWeb:
         self.profiles = profiles if profiles is not None else Profiles()
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.profiles.root,owner="desktop")
+        from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+        require_raw_candidate_startup_clear(self.storage_paths.state)
         self.core_only = core_only_enabled(self.profiles.root) if core_only is None else bool(core_only)
         from .desktop_operations import DesktopOperations
         from .local_diagnostics import LocalDiagnostics
