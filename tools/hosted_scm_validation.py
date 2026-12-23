@@ -1749,8 +1749,7 @@ def _native_runtime_control_child_process(root,probe_root,account,password,mode)
     require_hosted()
     require(scm_info()[1]==1,"Native runtime child requires stopped frozen Service")
     runtime=probe_root/"python";source=probe_root/"source"
-    env=subprocess.list2cmdline([str(runtime/"python.exe"),"-B","-m","tools.hosted_scm_validation",
-                               "--runtime-control-child",mode])
+    env=subprocess.list2cmdline([str(runtime/"python.exe"),"-I","-B",str(source/"runtime-control-bootstrap.py"),mode])
     token=sec.LogonUser(account,".",password,win32con.LOGON32_LOGON_SERVICE,win32con.LOGON32_PROVIDER_DEFAULT)
     privileges=sec.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_ADJUST_PRIVILEGES|win32con.TOKEN_QUERY)
     old=sec.AdjustTokenPrivileges(privileges,False,[(sec.LookupPrivilegeValue(None,name),win32con.SE_PRIVILEGE_ENABLED)
@@ -1760,7 +1759,10 @@ def _native_runtime_control_child_process(root,probe_root,account,password,mode)
         for name in ("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_JOB","GITHUB_REF_NAME",
                      "GITHUB_EVENT_NAME","GITHUB_REPOSITORY","AWQM_NATIVE_PROOF_VARIANT"):
             child_env[name]=os.environ[name]
-        child_env.update(PYTHONNOUSERSITE="1",PYTHONDONTWRITEBYTECODE="1",TEMP=str(root/"logs"),TMP=str(root/"logs"))
+        for key in tuple(child_env):
+            if key.casefold() in {"programdata","pythonhome","pythonpath","temp","tmp"}:
+                child_env.pop(key)
+        child_env.update(ProgramData=str(root.parent),TEMP=str(root/"logs"),TMP=str(root/"logs"))
         try:
             process,thread,_,_=win32process.CreateProcessAsUser(token,str(runtime/"python.exe"),env,None,None,
                 False,win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,child_env,str(source),win32process.STARTUPINFO())
@@ -1805,18 +1807,58 @@ def verify_native_runtime_control(root,account,password,service_sid,evidence):
     (source/"tools").mkdir();shutil.copy2(Path(__file__),source/"tools/hosted_scm_validation.py")
     if (here/"tools/__init__.py").is_file():
         shutil.copy2(here/"tools/__init__.py",source/"tools/__init__.py")
+    # Absolute, stdlib-only bootstrap under isolated interpreter mode. Record
+    # startup before importing application dependencies. Do not emit raw
+    # traceback text, environment values or file locations.
+    bootstrap=source/"runtime-control-bootstrap.py"
+    bootstrap.write_text('''import json,os,sys
+from pathlib import Path
+marker=Path(os.environ["ProgramData"])/"AWQM"/"logs"/"native-runtime-control-bootstrap.json"
+def report(stage,**extra):
+    marker.write_text(json.dumps({"stage":stage,**extra}),encoding="utf-8")
+report("python_started")
+try:
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from tools.hosted_scm_validation import _runtime_control_probe_child
+    report("application_imported")
+    code=_runtime_control_probe_child(sys.argv[1])
+    report("child_completed",exit_code=code)
+except BaseException as exc:
+    import traceback
+    frames=traceback.extract_tb(exc.__traceback__)
+    allowed={"runtime-control-bootstrap.py","hosted_scm_validation.py","service_config.py",
+             "windows_security.py","service_storage_binding.py","service_storage_security.py"}
+    report("child_exception",error_type=type(exc).__name__,
+           source_frames=[f"{Path(f.filename).name}:{f.name}:{f.lineno}" for f in frames[-5:]
+                          if Path(f.filename).name in allowed and f.name.isidentifier()])
+    code=4
+raise SystemExit(code)
+''',encoding="utf-8")
     from awqm.update_snapshot import _walk
     _,files,dirs=_walk(probe_root,check_program_acl)
     evidence["probe_program_private_acl_verified"]=True
     evidence["probe_program_entry_count"]=len(files)+len(dirs)+1
     def invoke(mode):
-        require(not old.exists(),"Stale native child proof result")
+        bootstrap_result=root/"logs/native-runtime-control-bootstrap.json"
+        require(not old.exists() and not bootstrap_result.exists(),"Stale native child proof result")
+        from awqm.service_storage_security import open_service_stage_file
+        with open_service_stage_file(bootstrap_result,service_sid) as marker:
+            marker.write(b'{"stage":"not_started"}');marker.flush();os.fsync(marker.fileno())
+        check_acl(bootstrap_result,service_sid)
+        original_identity=(bootstrap_result.stat().st_dev,bootstrap_result.stat().st_ino)
         rc=_native_runtime_control_child_process(root,probe_root,account,password,mode)
+        require(bootstrap_result.is_file() and
+                (bootstrap_result.stat().st_dev,bootstrap_result.stat().st_ino)==original_identity,
+                "Runtime bootstrap evidence changed identity")
+        status=json.loads(bootstrap_result.read_text("utf-8"))
+        check_acl(bootstrap_result,service_sid);bootstrap_result.unlink()
         if old.is_file():
             data=json.loads(old.read_text("utf-8"))
             check_acl(old,service_sid);old.unlink()
             evidence[mode]=data
         else:evidence[mode]={"result":"missing"}
+        evidence[mode]["native_child_exit_code"]=rc
+        evidence[mode]["bootstrap"]=status
         require(rc==0 and evidence[mode].get("result")=="pass","Native runtime-control child did not pass")
     def descriptor(path):
         flags=sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION
