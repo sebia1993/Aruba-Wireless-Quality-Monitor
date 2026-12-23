@@ -292,38 +292,55 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 # Only the exact helper's native folder chooser may receive a
                 # synthetic existing protected directory. No caller path is
                 # passed to the product or selection helper.
+                folder_observations=[]
                 def folder_dialog():
-                    found=[]
+                    found=[];observed=[]
                     @visitor
                     def visit(h,_):
                         if pid(h)!=helper_pid or not user.IsWindowVisible(h):return True
                         rows=children(h)
-                        if "기존의 별도 보호된 백업 폴더 선택" not in " ".join(r[3] for r in rows):return True
-                        edits=[]
+                        prompt="기존의 별도 보호된 백업 폴더 선택" in " ".join(r[3] for r in rows)
+                        trees=[]
                         for c,_,kind,label,style in rows:
                             cls=ctypes.create_unicode_buffer(64)
                             user.GetClassNameW(c,cls,len(cls))
-                            if cls.value.casefold()=="edit":edits.append(c)
+                            if cls.value.casefold()=="systreeview32":trees.append(c)
                         ok=[c for c,ident,kind,label,style in rows if kind=="button" and ident==1]
-                        if len(edits)==len(ok)==1:found.append((h,edits[0],ok[0]))
+                        cancel=[c for c,ident,kind,label,style in rows if kind=="button" and ident==2]
+                        observed.append({"prompt":prompt,"tree_count":len(trees),"ok_count":len(ok),"cancel_count":len(cancel)})
+                        if prompt and len(trees)==len(ok)==len(cancel)==1:found.append((h,trees[0],ok[0]))
                         return True
                     user.EnumWindows(visit,0)
+                    if observed!=folder_observations:
+                        folder_observations[:]=observed
+                        print(json.dumps({"folder_chooser_controls":observed},sort_keys=True),flush=True)
                     try:
                         member,ht=inspect(helper_pid)
                         if ht!=own or not member.samefile(app) or not clone(clone_pid):return None
+                        ancestry=parents();p=ancestry.get(helper_pid)
+                        if p!=clone_pid:
+                            bootstrap,bt=inspect(p)
+                            if bt!=own or not bootstrap.samefile(app) or ancestry.get(p)!=clone_pid:return None
                     except (OSError,ValueError,RuntimeError,TypeError):return None
                     return found[0] if len(found)==1 else None
                 folder=wait_for("Native protected external folder chooser unavailable",folder_dialog,timeout=30)
-                typed=ctypes.create_unicode_buffer(str(destination));result=ctypes.c_size_t()
-                require(folder_dialog()==folder and user.SendMessageTimeoutW(folder[1],0x000C,0,ctypes.addressof(typed),2,500,ctypes.byref(result)),
-                        "Could not enter synthetic protected directory")
-                def typed_folder():
-                    if folder_dialog()!=folder:return None
-                    text=ctypes.create_unicode_buffer(1024);received=ctypes.c_size_t()
-                    if not user.SendMessageTimeoutW(folder[1],0x000D,len(text),ctypes.addressof(text),2,100,ctypes.byref(received)):return None
-                    return folder if text.value==str(destination) and user.IsWindowEnabled(folder[2]) else None
-                entered=wait_for("Exact typed protected destination not ready",typed_folder,timeout=10)
-                require(typed_folder()==entered and user.PostMessageW(entered[2],0x00F5,0,0),"Could not accept exact protected directory")
+                require(folder_dialog()==folder,"Native folder chooser identity changed")
+                # BIF_EDITBOX is intentionally unset in the product, so there
+                # is no edit field to type into. Exercise its actual Shell tree
+                # via Windows UI Automation, selecting only the exact unique
+                # synthetic folder under its fixed drive.
+                powershell=Path(os.environ["WINDIR"])/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+                script=Path(__file__).with_name("hosted_select_service_backup_folder.ps1").resolve(strict=True)
+                selected=subprocess.run([str(powershell),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+                    "-File",str(script),"-Window",str(folder[0]),"-HelperPid",str(helper_pid),
+                    "-Destination",str(destination)],capture_output=True,text=True,timeout=45)
+                try:observation=json.loads(selected.stdout)
+                except (ValueError,TypeError):observation={}
+                print(json.dumps({"native_tree_selection":observation},sort_keys=True),flush=True)
+                require(selected.returncode==0 and observation=={"drive_found":True,"leaf_found":True,
+                    "leaf_selected":True,"tree_observed":True},"Exact native synthetic destination not selected")
+                require(folder_dialog()==folder and user.IsWindowEnabled(folder[2])
+                        and user.PostMessageW(folder[2],0x00F5,0,0),"Could not accept exact selected directory")
                 def backup_confirmation():
                     h=service_dialog()
                     if not h:return None
