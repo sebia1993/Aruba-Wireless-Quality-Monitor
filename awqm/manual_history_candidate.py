@@ -14,7 +14,12 @@ class NativeHistoryCandidate:
 
     def available(self, review):
         from .manual_history_atomic import _aggregate_members
-        if _NATIVE_ROUTE_QUALIFIED is not True or sys.platform!="win32":
+        if sys.platform!="win32":
+            return False
+        if review.kinds==("raw",):
+            from .manual_history_raw_candidate import RAW_NATIVE_ROUTE_QUALIFIED
+            return RAW_NATIVE_ROUTE_QUALIFIED is True and 1<=len(review.days)<=9
+        if _NATIVE_ROUTE_QUALIFIED is not True:
             return False
         try:
             return bool(_aggregate_members(review.days,review.kinds))
@@ -25,12 +30,29 @@ class NativeHistoryCandidate:
         from .manual_history_multishard_protection import MultiHistoryProtection
         from .windows_manual_history_proof import execute_protected_windows_aggregate, execute_protected_windows_shards
         from .windows_security import current_sid
+        from .manual_history_raw_review import RawSelectionProtection
+        from .manual_history_execution import AggregateDayResult
 
         if not self.available(proof.plan) or approved is not True:
             raise PlanRejected("native history action is not qualified")
         with self._local_guard():
             if owner() is None or quiescent() is not True:
                 raise PlanRejected("native history owner no longer quiescent")
+            if type(proof) is RawSelectionProtection:
+                from secrets import token_hex
+                from .windows_raw_coordinator import run_protected_windows_raw_candidate
+                if (receipt!=proof.plan.receipt or days!=proof.plan.days
+                        or kinds!=("raw",) or owner()!=proof.owner_identity):
+                    raise PlanRejected("raw execution scope differs from reviewed approval")
+                proof.validate(owner=owner,quiescent=quiescent,wall_clock=planner._wall_clock)
+                result=run_protected_windows_raw_candidate(planner,receipt,days,state=proof.state,
+                    backup=proof.backup,expected_sid=current_sid(),owner=owner,quiescent=quiescent,
+                    approved=True,operation=token_hex(16))
+                if result!={"state":"completed","deleted_rows":sum(count for _,count in proof.review.rows_by_day),
+                            "actual_reclaimed_bytes":None}:
+                    return tuple(AggregateDayResult(day,"raw","unconfirmed",None) for day in days)
+                return tuple(AggregateDayResult(day,"raw","completed",count)
+                             for day,count in proof.review.rows_by_day)
             execute=execute_protected_windows_shards if type(proof) is MultiHistoryProtection else execute_protected_windows_aggregate
             return execute(planner,receipt,days,kinds,proof=proof,
                 expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True)

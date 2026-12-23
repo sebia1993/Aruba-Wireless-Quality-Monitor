@@ -11,6 +11,7 @@ from time import monotonic
 from .manual_history_evidence import _MANIFEST_MAX
 from .manual_history_plan import HistoryPreview,PlanRejected,_canonical_root,_stamp
 from .manual_history_multishard_protection import build_aggregate_selection_protection
+from .manual_history_raw_review import build_raw_selection_protection
 
 _POINT=re.compile(r"(?:manual-[a-f0-9]{32}|scheduled-[0-9]{1,12}-[a-f0-9]{12}|aggregate-[0-9]{1,12}-[a-f0-9]{8})\Z")
 
@@ -21,6 +22,7 @@ class _Point:
     identity: tuple
     manifest: tuple
     created: str
+    includes_raw: bool
 
 
 def _observe(path):
@@ -44,12 +46,18 @@ def _observe(path):
     stamp=datetime.fromisoformat(text)
     if stamp.utcoffset() is None:
         raise PlanRejected("invalid backup creation date")
-    return _Point(root,identity,(before,sha256(raw).hexdigest()),stamp.isoformat(timespec="seconds"))
+    return _Point(root,identity,(before,sha256(raw).hexdigest()),stamp.isoformat(timespec="seconds"),obj.get("include_raw") is True)
+
+
+def build_history_selection_protection(state,backup,plan,*,owner,quiescent):
+    if plan.kinds==("raw",):
+        return build_raw_selection_protection(state,backup,plan,owner=owner,quiescent=quiescent)
+    return build_aggregate_selection_protection(state,backup,plan,owner=owner,quiescent=quiescent)
 
 
 class ManualHistoryBackupChoice:
     """One current review, no deletion capability or persistent approval."""
-    def __init__(self,state,*,prove=build_aggregate_selection_protection,clock=monotonic):
+    def __init__(self,state,*,prove=build_history_selection_protection,clock=monotonic):
         self._state=Path(state)
         self._prove=prove
         self._clock=clock
@@ -64,6 +72,8 @@ class ManualHistoryBackupChoice:
         self.clear()
         if type(plan) is not HistoryPreview or type(owner) is not str or not owner or authorized() is not True:
             raise PlanRejected("no current history preview")
+        if "raw" in plan.kinds and (plan.kinds!=("raw",) or not 1<=len(plan.days)<=9):
+            raise PlanRejected("raw dates require their own bounded approval")
         try:
             root,identity=_canonical_root(self._state/"backup")
             paths=[]
@@ -78,7 +88,7 @@ class ManualHistoryBackupChoice:
                     raise PlanRejected("backup review owner changed")
                 try:
                     point=_observe(path)
-                    if point.folder.parent==root:
+                    if point.folder.parent==root and (plan.kinds!=("raw",) or point.includes_raw):
                         points.append(point)
                 except (OSError,ValueError,TypeError,RecursionError):
                     continue

@@ -279,3 +279,52 @@ class RawCoordinatorTests(TestCase):
                 for day in (*days,kept):
                     with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
+
+    @skipUnless(sys.platform=="win32","requires native protected raw writer")
+    def test_exact_opaque_approval_route_reaches_native_raw_writer_once(self):
+        from contextlib import nullcontext
+        from awqm.manual_history_candidate import NativeHistoryCandidate
+        from awqm.manual_history_raw_review import build_raw_selection_protection
+        from awqm.manual_history_web import ManualHistoryReview
+        from awqm.windows_security import current_sid
+        root,data,backup,days,kept,now=self.fixture(self.enterContext(TemporaryDirectory()),native=True)
+        self.dependencies(root,data,now)
+        original={p.name:p.read_bytes() for p in backup.iterdir()}
+        planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+        gate=NativeHistoryCandidate(nullcontext)
+        review=ManualHistoryReview(planner,state_root=root,candidate=gate)
+        # Only virtual clock and exact native known-folder discovery,
+        # disposable mutex name and route qualification are fixture seams.
+        # Real NTFS handles, current SID, strict global guard and SQLite stay real.
+        review._backups._prove=lambda *args,**kwargs:build_raw_selection_protection(
+            *args,**kwargs,wall_clock=lambda:now)
+        def ask(value,owner="fixture"):
+            return review.request(value,owner=owner,authorized=lambda:True,quiescent=lambda:True)
+        with (patch.object(gate,"available",return_value=True),
+              patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+              patch("awqm.collection_owner.NAME","Global\\AWQM-raw-approved-route-"+uuid4().hex),
+              patch("awqm.desktop_app.service_state",return_value="stopped")):
+            status,plan=ask({"action":"preview","days":list(days),"kinds":["raw"]})
+            self.assertEqual(status,200)
+            receipt=plan["receipt"]
+            _,points=ask({"action":"backup_choices","receipt":receipt})
+            self.assertEqual(len(points["backup_choices"]),1)
+            opaque=points["backup_choices"][0]["id"]
+            self.assertNotIn(str(backup),str(points))
+            self.assertEqual(ask({"action":"backup_select","receipt":receipt,"backup_id":opaque},owner="other")[0],409)
+            status,selected=ask({"action":"backup_select","receipt":receipt,"backup_id":opaque})
+            self.assertEqual(status,200)
+            self.assertEqual(ask({"action":"backup_acknowledge","receipt":receipt,
+                                  "backup_receipt":selected["backup_receipt"],"acknowledged":True})[1],
+                                  {"state":"backup_acknowledged_not_queued","execution_available":True})
+            request={"action":"approve","receipt":receipt,"days":list(days),"kinds":["raw"],"approved":True}
+            status,result=ask(request)
+            self.assertEqual((status,result["state"]),(200,"completed"))
+            self.assertEqual([(row["day"],row["deleted_rows"]) for row in result["results"]],
+                             [(day,1) for day in days])
+            self.assertEqual(ask(request),(409,{"state":"stale"}))
+        self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+        require_raw_candidate_startup_clear(root)
+        for day in (*days,kept):
+            with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))

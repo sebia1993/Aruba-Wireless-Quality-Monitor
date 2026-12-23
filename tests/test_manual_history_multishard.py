@@ -148,3 +148,65 @@ class AggregateShardSelection(TestCase):
             self.assertEqual(file_names,self.names)
             return _native_session(root,file_names,self.idle,acl_owner=None)
         self.assertEqual([r.status for r in self.execute(guard)],["completed"]*4)
+
+    @skipUnless(sys.platform=="win32","requires native NTFS protected cross-month route")
+    def test_native_protected_four_shard_route_preserves_all_unselected_and_backup(self):
+        from contextlib import nullcontext
+        from uuid import uuid4
+        from unittest.mock import patch
+        import win32security as sec
+        from awqm.ap_focus_history import APFocusHistory
+        from awqm.hang_investigation import HangInvestigationManager
+        from awqm.user_interventions import UserInterventionStore
+        from awqm.windows_security import current_sid
+        from awqm.manual_history_candidate import NativeHistoryCandidate
+        from awqm.manual_history_web import ManualHistoryReview
+
+        sid=current_sid()
+        (self.state/"control").mkdir()
+        self.backup=self.backup.rename(self.backup.parent/("manual-"+"e"*32))
+        APFocusHistory(self.data/"ap-focus.db",lambda:self.now)
+        HangInvestigationManager(self.state,clock=lambda:self.now)
+        UserInterventionStore(self.data/"user-interventions.db")
+        for name in ("ap-focus.db","hang-investigations.sqlite3","user-interventions.db"):
+            with closing(sqlite3.connect(self.data/name)) as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(),("delete",))
+        dacl={directory:sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)",sec.SDDL_REVISION_1).GetSecurityDescriptorDacl()
+            for directory,flags in ((False,""),(True,"OICI"))}
+        for path in sorted((self.state,*self.state.rglob("*")),key=lambda p:len(p.parts),reverse=True):
+            sec.SetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
+                sec.DACL_SECURITY_INFORMATION|sec.PROTECTED_DACL_SECURITY_INFORMATION,
+                None,None,dacl[path.is_dir()],None)
+        original={p.name:p.read_bytes() for p in self.backup.iterdir()}
+        retained={p.name:p.read_bytes() for p in self.data.iterdir() if p.name not in self.names}
+        planner=ManualHistoryPlanner(self.data,wall_clock=lambda:self.now)
+        gate=NativeHistoryCandidate(nullcontext)
+        review=ManualHistoryReview(planner,state_root=self.state,candidate=gate)
+        review._backups._prove=lambda *a,**k:build_aggregate_selection_protection(*a,**k,wall_clock=lambda:self.now)
+        def ask(value):
+            return review.request(value,owner="fixture",authorized=lambda:True,quiescent=self.idle)
+        with (patch.object(gate,"available",return_value=True),
+              patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
+              patch("awqm.collection_owner.NAME","Global\\AWQM-selected-shards-"+uuid4().hex),
+              patch("awqm.desktop_app.service_state",return_value="stopped")):
+            status,plan=ask({"action":"preview","days":list(self.days),"kinds":list(self.kinds)})
+            self.assertEqual(status,200)
+            receipt=plan["receipt"]
+            status,points=ask({"action":"backup_choices","receipt":receipt})
+            self.assertEqual(status,200)
+            self.assertEqual(len(points["backup_choices"]),1)
+            status,proof=ask({"action":"backup_select","receipt":receipt,"backup_id":points["backup_choices"][0]["id"]})
+            self.assertEqual(status,200)
+            self.assertEqual(ask({"action":"backup_acknowledge","receipt":receipt,
+                "backup_receipt":proof["backup_receipt"],"acknowledged":True})[1],
+                {"state":"backup_acknowledged_not_queued","execution_available":True})
+            request={"action":"approve","receipt":receipt,"days":list(self.days),"kinds":list(self.kinds),"approved":True}
+            status,result=ask(request)
+            self.assertEqual((status,result["state"]),(200,"completed"))
+            self.assertEqual([(row["day"],row["kind"],row["deleted_rows"]) for row in result["results"]],
+                [(day,kind,1) for day in self.days for kind in self.kinds])
+            self.assertEqual(ask(request),(409,{"state":"stale"}))
+        self.assertEqual(self.read_all(),{n:(day_start(self.other[n[-9:-3]]),) for n in self.names})
+        self.assertEqual({p.name:p.read_bytes() for p in self.backup.iterdir()},original)
+        self.assertEqual({p.name:p.read_bytes() for p in self.data.iterdir() if p.name not in self.names},retained)

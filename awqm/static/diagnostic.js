@@ -10952,19 +10952,23 @@ function localManualHistoryPanel(){
     finally{busy=false;load.disabled=false;update();}
   });
   function backupReview(plan){
-    if(plan.kinds.length!==1||plan.kinds[0]==="raw"||new Set(plan.days.map(day=>day.slice(0,6))).size!==1)return;
+    if(plan.kinds.includes("raw")&&(plan.kinds.length!==1||plan.days.length>9)){
+      backupPanel.replaceChildren(el("p","Radio 원시는 집계와 별도로 한 번에 9일 이하를 직접 선택해 검토하세요.","obs-note"));return;
+    }
     const choices=el("button","검토할 백업 후보 보기"),select=el("select"),
-      verify=el("button","선택한 백업 검증"),ack=el("button","이 백업 검토만 확인"),message=el("p");
-    for(const button of [choices,verify,ack])button.type="button";
+      verify=el("button","선택한 백업 검증"),ack=el("button","이 백업 검토만 확인"),message=el("p"),
+      final=el("button","선택한 날짜 삭제");
+    for(const button of [choices,verify,ack,final])button.type="button";
+    final.hidden=true;final.disabled=true;
     message.setAttribute("role","status");message.setAttribute("aria-label","백업 검토 상태");
-    let token=null,locked=false;
+    let token=null,locked=false,ready=false;
     const stamp=revision,current=()=>active()&&stamp===revision&&receipt===plan.receipt;
     const adjust=()=>{choices.disabled=locked;select.disabled=locked||select.options.length<2;
-      verify.disabled=locked||!select.value;ack.disabled=locked||!token;};
+      verify.disabled=locked||!select.value;ack.disabled=locked||!token;final.hidden=!ready;final.disabled=locked||!ready;};
     const blank=el("option","백업을 직접 선택하세요.");blank.value="";select.append(blank);
-    backupPanel.replaceChildren(choices,label("선택 날짜 검토용 백업",select),verify,ack,message);
+    backupPanel.replaceChildren(choices,label("선택 날짜 검토용 백업",select),verify,ack,final,message);
     adjust();
-    select.addEventListener("change",()=>{token=null;message.textContent="백업이 변경되었습니다. 다시 검증하세요.";adjust();});
+    select.addEventListener("change",()=>{token=null;ready=false;message.textContent="백업이 변경되었습니다. 다시 검증하세요.";adjust();});
     async function act(fields,success){
       if(locked||!current())return;
       locked=true;adjust();
@@ -10973,7 +10977,7 @@ function localManualHistoryPanel(){
       finally{locked=false;if(current())adjust();}
     }
     choices.addEventListener("click",()=>{
-      token=null;select.replaceChildren(blank);
+      token=null;ready=false;select.replaceChildren(blank);
       act({action:"backup_choices"},data=>{
         for(const point of data.backup_choices||[]){
           const option=el("option",point.created_at);option.value=point.id;select.append(option);
@@ -10983,7 +10987,7 @@ function localManualHistoryPanel(){
       });
     });
     verify.addEventListener("click",()=>{
-      token=null;
+      token=null;ready=false;
       act({action:"backup_select",backup_id:select.value},value=>{
         if(value.verified_backup!==true||typeof value.backup_receipt!=="string")throw Error("unavailable");
         token=value.backup_receipt;
@@ -10994,8 +10998,42 @@ function localManualHistoryPanel(){
       act({action:"backup_acknowledge",backup_receipt:token,acknowledged:true},value=>{
         token=null;
         if(value.state!=="backup_acknowledged_not_queued")throw Error("unavailable");
-        message.textContent="백업 검토를 확인했습니다. 수집 이력 삭제는 실행하거나 예약하지 않았습니다.";
+        ready=value.execution_available===true;
+        message.textContent="백업 검토를 확인했습니다. 수집 이력 삭제는 실행하거나 예약하지 않았습니다."+
+          (ready?" 삭제하려면 선택한 날짜와 자료를 마지막으로 승인하세요.":"");
       });
+    });
+    final.addEventListener("click",async()=>{
+      if(locked||!ready||!current())return;
+      const counts=plan.selected_rows_by_kind.map(([kind,count])=>`${names[kind]||kind} ${integer(count)}건`).join(" · ");
+      const question=`선택한 날짜: ${plan.days.map(dateText).join(", ")}\n삭제 대상: ${counts}\n검증된 백업은 유지됩니다. 실제 확보 용량은 미확인입니다. 정말 이 날짜의 자료만 삭제하시겠습니까?`;
+      if(!window.confirm(question)||!current())return;
+      // The exact one-time backend receipt, dates and kinds are still
+      // authoritative. Do not allow a second action while the result is unknown.
+      locked=true;ready=false;busy=true;adjust();
+      const others=[first,last,load,review,reset,...types,...days.querySelectorAll("input")];
+      const disabled=others.map(control=>control.disabled);
+      others.forEach(control=>{control.disabled=true;});
+      message.textContent="선택한 날짜만 정리 중입니다. 결과가 확인되기 전에는 다시 요청하지 마세요.";
+      try{
+        const value=await send({action:"approve",receipt:plan.receipt,days:plan.days,kinds:plan.kinds,approved:true});
+        if(current()){
+          if(value.state!=="completed"||!Array.isArray(value.results)||value.results.length!==plan.days.length*plan.kinds.length||
+             value.results.some(row=>row.status!=="completed"||!Number.isSafeInteger(row.deleted_rows)))throw Error("unconfirmed");
+          output.textContent=`선택한 날짜 ${plan.days.length}개, ${integer(value.results.reduce((sum,row)=>sum+row.deleted_rows,0))}건 정리 완료. 실제 확보 용량은 미확인입니다. 기간을 다시 집계하세요.`;
+          receipt=null;chosen.clear();types.forEach(input=>{input.checked=false;});days.replaceChildren();kinds.disabled=true;
+          backupPanel.replaceChildren();
+        }
+      }catch{
+        if(current()){
+          receipt=null;output.textContent="정리 완료를 확인하지 못했습니다. 자동 재시도하지 않습니다. 저장소와 이전 작업의 복구 상태를 확인하세요.";
+          backupPanel.replaceChildren();chosen.clear();days.replaceChildren();kinds.disabled=true;types.forEach(input=>{input.checked=false;});
+        }
+      }finally{
+        locked=false;busy=false;
+        others.forEach((control,i)=>{if(control.isConnected)control.disabled=disabled[i];});
+        update();if(current())adjust();
+      }
     });
   }
   review.addEventListener("click",async()=>{

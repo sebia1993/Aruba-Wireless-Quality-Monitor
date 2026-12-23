@@ -78,3 +78,75 @@ class RawBackupReview(TestCase):
             db.execute("CREATE INDEX idx_aggregate_radio_time ON radio_aggregate(bucket,radio_id)")
             with self.assertRaises(PlanRejected):
                 _schema(db)
+
+    def test_raw_saved_point_is_selectable_by_opaque_choice_without_mutation(self):
+        from awqm.manual_history_backup_choice import ManualHistoryBackupChoice
+        from awqm.manual_history_web import ManualHistoryReview
+        import json
+        self.backup=self.backup.rename(self.backup.parent/("manual-"+"b"*32))
+        not_raw=self.backup.parent/("manual-"+"c"*32)
+        not_raw.mkdir()
+        marker=json.loads((self.backup/"manifest.json").read_bytes())
+        marker["include_raw"]=False
+        (not_raw/"manifest.json").write_text(json.dumps(marker))
+        before=self.snapshot()
+        review=ManualHistoryReview(self.planner,state_root=self.root)
+        def ask(value):
+            return review.request(value,owner="fixture",authorized=lambda:True,quiescent=self.idle)
+        status,plan=ask({"action":"preview","days":list(self.days),"kinds":["raw"]})
+        self.assertEqual(status,200)
+        receipt=plan["receipt"]
+        status,offered=ask({"action":"backup_choices","receipt":receipt})
+        self.assertEqual(status,200)
+        self.assertEqual(len(offered["backup_choices"]),1)
+        chosen=offered["backup_choices"][0]["id"]
+        self.assertNotIn(self.backup.name,str(offered))
+        status,proof=ask({"action":"backup_select","receipt":receipt,"backup_id":chosen})
+        self.assertEqual(status,200)
+        self.assertEqual(proof["raw_rows_by_day"],tuple((day,1) for day in self.days))
+        self.assertFalse(proof["execution_available"])
+        self.assertEqual(ask({"action":"backup_acknowledge","receipt":receipt,
+                              "backup_receipt":proof["backup_receipt"],"acknowledged":True}),
+                         (200,{"state":"backup_acknowledged_not_queued","execution_available":False}))
+        self.assertEqual(ask({"action":"approve","receipt":receipt,"days":list(self.days),"kinds":["raw"],"approved":True})[0],409)
+        self.assertEqual(self.snapshot(),before)
+
+    def test_raw_candidate_dispatch_uses_only_review_bound_point_and_exact_rows(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from awqm.manual_history_candidate import NativeHistoryCandidate
+        from awqm.manual_history_raw_review import build_raw_selection_protection
+        plan=self.planner.preview(self.days,("raw",),owner=self.owner,quiescent=self.idle)
+        proof=build_raw_selection_protection(self.root,self.backup,plan,
+                 owner=self.owner,quiescent=self.idle,wall_clock=lambda:self.now)
+        gate=NativeHistoryCandidate(nullcontext)
+        self.assertFalse(gate.available(plan))  # not yet released
+        before=self.snapshot()
+        with (patch.object(gate,"available",return_value=True),
+              patch("awqm.windows_security.current_sid",return_value="fixture-sid"),
+              patch("awqm.windows_raw_coordinator.run_protected_windows_raw_candidate",
+                    return_value={"state":"completed","deleted_rows":2,"actual_reclaimed_bytes":None}) as run):
+            rows=gate.execute(self.planner,plan.receipt,plan.days,plan.kinds,proof=proof,
+                owner=self.owner,quiescent=self.idle,approved=True)
+            self.assertEqual([(row.day,row.kind,row.status,row.deleted_rows,row.reclaim_bytes) for row in rows],
+                             [(day,"raw","completed",1,None) for day in self.days])
+            self.assertEqual(run.call_args.args,(self.planner,plan.receipt,plan.days))
+            self.assertEqual(run.call_args.kwargs["backup"],self.backup)
+            self.assertEqual(run.call_args.kwargs["state"],self.root)
+            self.assertTrue(run.call_args.kwargs["approved"])
+            for days,kinds,owner in (((self.days[0],),plan.kinds,self.owner),
+                                     (plan.days,("hourly",),self.owner),
+                                     (plan.days,plan.kinds,lambda:"other-owner")):
+                with self.assertRaises(PlanRejected):
+                    gate.execute(self.planner,plan.receipt,days,kinds,proof=proof,
+                        owner=owner,quiescent=self.idle,approved=True)
+            run.assert_called_once()
+            marker=self.backup/"manifest.json"
+            original=marker.read_bytes()
+            marker.write_bytes(original+b" ")
+            with self.assertRaises(PlanRejected):
+                gate.execute(self.planner,plan.receipt,plan.days,plan.kinds,proof=proof,
+                    owner=self.owner,quiescent=self.idle,approved=True)
+            run.assert_called_once()
+            marker.write_bytes(original)
+        self.assertEqual(self.snapshot(),before)

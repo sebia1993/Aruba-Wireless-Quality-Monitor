@@ -1,5 +1,5 @@
 """Read-only proof for a separate raw-date approval; never a deletion adapter."""
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from itertools import zip_longest
 import json
 from pathlib import Path
@@ -180,3 +180,49 @@ def review_raw_date_backup(state,backup,plan,*,owner,quiescent,wall_clock=time):
         return RawDateReview(tuple(rows),blocked)
     except (OSError,ValueError,TypeError,sqlite3.Error,RecursionError,OverflowError):
         raise PlanRejected("complete selected raw backup evidence unavailable") from None
+
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class RawSelectionProtection:
+    """Private exact backup binding, not a user-supplied writer path."""
+    plan: HistoryPreview=field(repr=False)
+    state: Path=field(repr=False)
+    backup: Path=field(repr=False)
+    root_ids: tuple=field(repr=False)
+    binding: tuple=field(repr=False)
+    owner_identity: str=field(repr=False)
+    review: RawDateReview
+
+    def public(self):
+        return self.review.public()
+
+    def validate(self,*,owner,quiescent,wall_clock=time):
+        def active():
+            return owner()==self.owner_identity and quiescent() is True
+        if not active():
+            raise PlanRejected("raw backup approval owner changed")
+        if tuple(_canonical_root(path)[1] for path in (self.state,self.state/"data",self.backup))!=self.root_ids:
+            raise PlanRejected("raw approved roots changed")
+        first=f"radio_{self.plan.days[0]}.db"
+        if (_backup_binding(self.backup,first,active)!=self.binding
+                or review_raw_date_backup(self.state,self.backup,self.plan,owner=owner,
+                      quiescent=quiescent,wall_clock=wall_clock)!=self.review
+                or _backup_binding(self.backup,first,active)!=self.binding or not active()):
+            raise PlanRejected("raw selected backup evidence changed")
+        return True
+
+
+def build_raw_selection_protection(state,backup,plan,*,owner,quiescent,wall_clock=time):
+    identity=owner()
+    def active():
+        return type(identity) is str and bool(identity) and owner()==identity and quiescent() is True
+    if not active():
+        raise PlanRejected("raw backup approval owner unavailable")
+    review=review_raw_date_backup(state,backup,plan,owner=owner,quiescent=quiescent,wall_clock=wall_clock)
+    state,sid=_canonical_root(Path(state));live,lid=_canonical_root(state/"data")
+    backup,bid=_canonical_root(Path(backup))
+    binding=_backup_binding(backup,f"radio_{plan.days[0]}.db",active)
+    result=RawSelectionProtection(plan,state,backup,(sid,lid,bid),binding,identity,review)
+    result.validate(owner=owner,quiescent=quiescent,wall_clock=wall_clock)
+    return result
