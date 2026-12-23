@@ -151,8 +151,8 @@ try {
     if ($DataUninstallChoice -in @('RECOVERY_HISTORY','RECOVERY_FULL')) {
         $proof=$result.packaged_partial_recovery
         $qualified=$result.first_install -and $proof.background_fenced -and $proof.decline_unchanged -and $proof.actual_prompt -and $proof.marker_retired -and $proof.fresh_exact_relaunch -and $proof.external_preserved
-        if ($DataUninstallChoice -eq 'RECOVERY_HISTORY') { $qualified=$qualified -and $proof.exact_disposition -eq 'rollback' -and $proof.phase -eq 'sealed' -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved }
-        else { $qualified=$qualified -and $proof.exact_disposition -eq 'commit' -and $proof.phase -eq 'closeout' -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed }
+        if ($DataUninstallChoice -eq 'RECOVERY_HISTORY') { $qualified=$qualified -and $proof.exact_disposition -eq 'rollback' -and $proof.phase -eq 'sealed' -and $proof.rich_fixture.automatic_events_preserved -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved }
+        else { $qualified=$qualified -and $proof.exact_disposition -eq 'commit' -and $proof.phase -eq 'closeout' -and $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed }
     } elseif ($DataUninstallChoice -eq 'BACKED_FULL') {
         $proof = $result.packaged_full_reset_restart
         $qualified = $result.first_install -and $proof.first_run -and $proof.marker_retired -and $proof.collection_idle -and $proof.exe_unchanged -and $proof.backed_partial_verified -and $proof.backed_cancellation_unchanged -and $proof.external_backups_preserved -eq 2 -and $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed
@@ -210,7 +210,9 @@ try {
             $result.uninstall_data_preview_cancel.C.actual_clone_lifetime.profile_byte_exact
     }
     $icon = $result.desktop_shortcut_icon
-    if ($DataUninstallChoice) {
+    # Recovery-only trials have their own exact native semantic evidence.
+    # All normal uninstall/reset choices still require their prior FULL trial.
+    if ($DataUninstallChoice -and $DataUninstallChoice -notin @('RECOVERY_HISTORY','RECOVERY_FULL')) {
         $fullRich = $result.packaged_full_reset_restart.rich_fixture
         $qualified = $qualified -and $fullRich.automatic_events_removed -and $fullRich.manual_records_removed -and $fullRich.internal_backup_removed
     }
