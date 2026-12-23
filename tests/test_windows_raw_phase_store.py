@@ -8,7 +8,7 @@ from unittest import TestCase, skipUnless
 
 from awqm.manual_history_plan import PlanRejected, _canonical_root, _stamp
 from awqm.manual_history_raw_candidate import RawIntent, RawTarget, encode_raw_phase, require_raw_candidate_startup_clear, decode_raw_phase, _FENCE, _CLOSEOUT
-from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore, _checked_chain, _checked_terminal_outcome
+from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore, _checked_chain, _checked_terminal_outcome, _raw_archive_packet
 
 
 def _intent(root=(1,10),core=(1,11),shard=(1,12),backup=(1,13)):
@@ -43,6 +43,19 @@ class NativePhaseCodec(TestCase):
                       [phase("prepared"),phase("modes_restored")]):
             with self.assertRaises(PlanRejected):
                 _checked_terminal_outcome(chain,intent)
+
+    def test_archive_packet_only_exact_intent_leaf_and_never_replaces(self):
+        import struct
+        intent=_intent()
+        leaf,packet=_raw_archive_packet(123,intent)
+        self.assertEqual(leaf,".awqm-raw-retirement-receipt-"+intent.operation)
+        self.assertEqual(struct.unpack_from("<I4xQI",packet),(0,123,len(leaf.encode("utf-16-le"))))
+        self.assertEqual(packet[20:-4].decode("utf-16-le"),leaf)
+        for parent in (0,-1,True,2**64-1):
+            with self.assertRaises(PlanRejected):
+                _raw_archive_packet(parent,intent)
+        with self.assertRaises(PlanRejected):
+            _raw_archive_packet(123,replace(intent,operation="../"+intent.operation))
 
     def test_closeout_guard_blocks_startup_even_after_phase_folder_moves(self):
         with TemporaryDirectory() as tmp:
@@ -122,10 +135,23 @@ class NativePhaseCodec(TestCase):
                 p.read()
             with self.assertRaises(PlanRejected):
                 require_raw_candidate_startup_clear(root)
+            with self.assertRaises(PlanRejected):
+                p.archive_terminal(intent)
             (p.folder/"unexpected.json").unlink()
-            # Synthetic interruption after moving the directory only: even
-            # absence of the old name cannot release the startup guard.
-            p.folder.rename(archive)
+            allow[0]=False
+            with self.assertRaises(PlanRejected):
+                p.archive_terminal(intent)
+            allow[0]=True
+            archive.mkdir()
+            with self.assertRaises(PlanRejected):
+                p.archive_terminal(intent)
+            archive.rmdir()
+            expected={f.name:f.read_bytes() for f in p.folder.iterdir()}
+            self.assertEqual(p.archive_terminal(intent),"rolled_back")
+            self.assertFalse(p.folder.exists())
+            self.assertEqual({f.name:f.read_bytes() for f in archive.iterdir()},expected)
+            # Native archive is only a candidate intermediate state. Even
+            # absence of the old name cannot release the closeout guard.
             with self.assertRaises(PlanRejected):
                 require_raw_candidate_startup_clear(root)
             with self.assertRaises(PlanRejected):

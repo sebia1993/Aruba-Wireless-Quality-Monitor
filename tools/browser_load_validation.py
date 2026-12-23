@@ -226,7 +226,7 @@ class RadioSearchError(RuntimeError):
         super().__init__("dashboard search failed")
 
 
-async def render_read(page, url, query):
+async def render_read(page, url, query, *, timing=None):
     def target(response):
         location = urlsplit(response.url)
         return (location.netloc == urlsplit(url).netloc and location.path == "/api/radios"
@@ -235,9 +235,12 @@ async def render_read(page, url, query):
                     "service_scope": ["all"]})
     start = time.perf_counter()
     await page.locator("#obs-hub-query").fill(query)
+    filled=time.perf_counter()
     async with page.expect_response(target) as pending:
         await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+    clicked=time.perf_counter()
     status = (await pending.value).status
+    received=time.perf_counter()
     if status != 200:
         raise RadioSearchError(status)
     try:
@@ -258,8 +261,13 @@ async def render_read(page, url, query):
             pass
         raise
     # Include a rendering opportunity after the correct DOM was observed.
+    dom=time.perf_counter()
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    return start, time.perf_counter()
+    paint=time.perf_counter()
+    if timing is not None:
+        timing.update(kind="search" if query else "full",fill=filled-start,clicked=clicked-start,
+                      response=received-start,dom=dom-start,paint=paint-start)
+    return start,paint
 
 
 async def publication_during_read(page, signal, url, view, publish):
@@ -365,10 +373,21 @@ async def active_collection(pages, signals, url, view, report):
         while not finished.is_set():
             cycle = metrics["read_rounds"]
             queries = ["" if (n + cycle) % 2 == 0 else f"DEMO-AP-{n*199+11+cycle%4:04d}" for n in range(USERS)]
+            stages=[{} for _ in pages]
             async with operator_actions:
-                intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+                intervals = await asyncio.gather(*(render_read(page,url,query,timing=stage)
+                                                 for page,query,stage in zip(pages,queries,stages)))
             require(max(a for a, b in intervals) < min(b for a, b in intervals), "operator reads did not overlap")
             samples.extend(b-a for a, b in intervals)
+            slow=metrics.setdefault("slow_active_reads",[])
+            for index,((a,b),stage) in enumerate(zip(intervals,stages,strict=True)):
+                requests=[{key: (round(value-(a-boundary_start),6) if key!="status" else value)
+                           for key,value in item.items()}
+                          for item in browser_per_page[index]
+                          if a-boundary_start<=item["request"]<=b-boundary_start]
+                slow.append({"round":cycle,"session":index,**{k:round(v,6) if type(v) is float else v for k,v in stage.items()},
+                             "radio_requests":requests[-4:]})
+            slow[:]=sorted(slow,key=lambda item:item["paint"],reverse=True)[:16]
             metrics["read_rounds"] += 1
             await asyncio.sleep(0.75)
 

@@ -47,6 +47,17 @@ def _checked_terminal_outcome(payloads, expected):
     return terminal
 
 
+def _raw_archive_packet(parent, intent):
+    import struct
+    encode_raw_phase(intent,"prepared")
+    if type(parent) is not int or not 0<parent<2**64-1:
+        raise PlanRejected("native raw archive parent invalid")
+    leaf=".awqm-raw-retirement-receipt-"+intent.operation
+    raw=leaf.encode("utf-16-le")
+    # Win64 FILE_RENAME_INFORMATION, zero replacement flags, exact one leaf.
+    return leaf,struct.pack("<I4xQI",0,parent,len(raw))+raw+b"\0"*4
+
+
 def _private_acl(handle, sid):
     import win32security as sec
     _handle_acl(handle, sid)
@@ -94,7 +105,7 @@ class WindowsRawPhaseCandidateStore:
             encode_raw_phase(intent, "prepared")
 
     @contextmanager
-    def _owner_root(self):
+    def _owner_root(self, *, include_handle=False):
         import win32api, win32con, win32file
         self._check()
         if win32file.GetDriveType(self.root.anchor) != win32con.DRIVE_FIXED:
@@ -123,7 +134,10 @@ class WindowsRawPhaseCandidateStore:
                        for path, handle, identity, stamp in records):
                     raise PlanRejected("native raw phase root changed")
             still()
-            yield serial, still
+            if include_handle:
+                yield serial,still,records[-1][1]
+            else:
+                yield serial,still
 
     @contextmanager
     def _phase_dir(self, volume, still):
@@ -146,16 +160,17 @@ class WindowsRawPhaseCandidateStore:
             verify()
             yield verify
 
-    def _read(self, volume, verify, *, terminal_for=None):
+    def _read(self, volume, verify, *, terminal_for=None, folder=None, fingerprint=False):
         import win32file
+        folder=self.folder if folder is None else folder
         verify()
-        names = tuple(sorted(p.name for p in self.folder.iterdir()))
+        names = tuple(sorted(p.name for p in folder.iterdir()))
         if not 1 <= len(names) <= 4 or names != tuple(f"{i:02d}.json" for i in range(len(names))):
             raise PlanRejected("native raw phase files changed")
         payloads, records, identities = [], [], set()
         with ExitStack() as pinned:
             for name in names:
-                path = self.folder / name
+                path = folder / name
                 before = _stamp(path)
                 if before is None or not 0 < before[2] <= _LIMIT:
                     raise PlanRejected("native raw phase size invalid")
@@ -171,14 +186,17 @@ class WindowsRawPhaseCandidateStore:
                 records.append((path,handle,identity,before))
                 payloads.append(data)
             verify()
-            if (tuple(sorted(p.name for p in self.folder.iterdir())) != names
+            if (tuple(sorted(p.name for p in folder.iterdir())) != names
                     or any(_stamp(path)!=before or _handle_id(handle,directory=False,volume=volume)!=identity
                            for path,handle,identity,before in records)):
                 raise PlanRejected("native raw phase membership changed")
             result = _checked_chain(payloads)
             self._check(result[0])
             if terminal_for is not None:
-                return _checked_terminal_outcome(payloads, terminal_for), len(names)
+                result=_checked_terminal_outcome(payloads,terminal_for),len(names)
+                if fingerprint:
+                    return result,tuple((identity,data) for (_,_,identity,_),data in zip(records,payloads,strict=True))
+                return result
             return result, len(names)
 
     def _append(self, intent, phase, index, volume, verify):
@@ -277,6 +295,93 @@ class WindowsRawPhaseCandidateStore:
                     raise PlanRejected("native raw terminal outcome changed")
                 guard()
                 return outcome
+
+    def archive_terminal(self,intent):
+        """Move the terminal journal to its exact private receipt leaf.
+
+        This candidate deliberately keeps the independent closeout fence,
+        including on successful archive. Neither this procedure nor failure
+        recovery grants collection startup, deletion or a new raw writer.
+        """
+        import win32con as c
+        import win32file as f
+        from ntsecuritycon import DELETE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES
+        from .desktop_backup_delete import _nt_relative_rename_status
+        self._check(intent)
+        with self._owner_root(include_handle=True) as (volume,still,parent),ExitStack() as held:
+            leaf,request=_raw_archive_packet(int(parent),intent)
+            archive=self.root/leaf
+            if _stamp(archive,directory=True) is not None:
+                raise PlanRejected("native raw archive already exists")
+            guard_stamp=_stamp(self.closeout,directory=True)
+            if guard_stamp is None:
+                raise PlanRejected("native raw closeout fence absent")
+            guard,guard_id=held.enter_context(_pin(self.closeout,directory=True,volume=volume,owner=self.sid,
+                                                   share_write=False))
+            _private_acl(guard,self.sid)
+            if guard_id[1]!=guard_stamp[1] or tuple(p.name for p in self.closeout.iterdir())!=("00.json",):
+                raise PlanRejected("native raw closeout changed")
+            receipt=self.closeout/"00.json"
+            stamp=_stamp(receipt)
+            if stamp is None or not 0<stamp[2]<=_LIMIT:
+                raise PlanRejected("native raw closeout receipt absent")
+            receipt_handle,rid=held.enter_context(_pin(receipt,directory=False,volume=volume,owner=self.sid,
+                                                      share_write=False))
+            _private_acl(receipt_handle,self.sid)
+            status,payload=f.ReadFile(receipt_handle,stamp[2])
+            if status or len(payload)!=stamp[2] or rid[1]!=stamp[1] or _stamp(receipt)!=stamp:
+                raise PlanRejected("native raw closeout receipt changed")
+            known,outcome=decode_raw_phase(payload)
+            if known!=intent or outcome not in ("committed","rolled_back"):
+                raise PlanRejected("native raw closeout receipt invalid")
+            def guard_check():
+                still()
+                _private_acl(guard,self.sid)
+                _private_acl(receipt_handle,self.sid)
+                if (_handle_id(guard,directory=True,volume=volume)!=guard_id
+                        or _stamp(self.closeout,directory=True)!=guard_stamp
+                        or tuple(p.name for p in self.closeout.iterdir())!=("00.json",)
+                        or _handle_id(receipt_handle,directory=False,volume=volume)!=rid
+                        or _stamp(receipt)!=stamp):
+                    raise PlanRejected("native raw closeout changed")
+            guard_check()
+            before=_stamp(self.folder,directory=True)
+            if before is None:
+                raise PlanRejected("native raw phase fence absent")
+            source=f.CreateFile(str(self.folder),DELETE|c.READ_CONTROL|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
+                                c.FILE_SHARE_READ,None,c.OPEN_EXISTING,
+                                f.FILE_FLAG_OPEN_REPARSE_POINT|c.FILE_FLAG_BACKUP_SEMANTICS,None)
+            try:
+                _private_acl(source,self.sid)
+                source_id=_handle_id(source,directory=True,volume=volume)
+                if source_id[1]!=before[1] or (self.folder_identity is not None and source_id!=self.folder_identity):
+                    raise PlanRejected("native raw phase fence changed")
+                def phase_check(path):
+                    guard_check()
+                    _private_acl(source,self.sid)
+                    if (_handle_id(source,directory=True,volume=volume)!=source_id
+                            or _stamp(path,directory=True)!=before):
+                        raise PlanRejected("native raw phase object changed")
+                result,fingerprint=self._read(volume,lambda:phase_check(self.folder),terminal_for=intent,
+                                              fingerprint=True)
+                if result[0]!=outcome:
+                    raise PlanRejected("native raw archive outcome changed")
+                phase_check(self.folder)
+                if _stamp(archive,directory=True) is not None:
+                    raise PlanRejected("native raw archive already exists")
+                status=_nt_relative_rename_status(source,request)
+                if status!=0:
+                    raise PlanRejected("native raw archive rename unconfirmed")
+                if _stamp(self.folder,directory=True) is not None:
+                    raise PlanRejected("native raw phase source still present")
+                phase_check(archive)
+                if self._read(volume,lambda:phase_check(archive),terminal_for=intent,
+                              folder=archive,fingerprint=True)!=(result,fingerprint):
+                    raise PlanRejected("native raw archive evidence changed")
+                guard_check()
+                return outcome
+            finally:
+                source.Close()
 
     def finish(self, intent):
         # A separately-qualified protected terminal rename and re-attestation

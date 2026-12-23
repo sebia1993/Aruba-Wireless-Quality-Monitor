@@ -277,12 +277,11 @@ def _quarantine_rename_packet(parent,leaf):
     return struct.pack("<I4xQI",0,parent,len(raw))+raw+b"\0"*4
 
 
-def _rename_to_held_parent(handle,parent,leaf):
-    """Native handle-relative no-replace rename, same pinned backup parent."""
+def _nt_relative_rename_status(handle,request):
+    """Submit an already scope-validated, no-replace Win64 request."""
     import ctypes
-    if parent is None or ctypes.sizeof(ctypes.c_void_p)!=8:
-        raise ValueError("held Win64 backup parent required")
-    request=_quarantine_rename_packet(int(parent),leaf)
+    if ctypes.sizeof(ctypes.c_void_p)!=8:
+        raise ValueError("held Win64 parent required")
     class IoStatusBlock(ctypes.Structure):
         _fields_=[("status_or_pointer",ctypes.c_void_p),("information",ctypes.c_size_t)]
     rename=ctypes.WinDLL("ntdll").NtSetInformationFile
@@ -291,7 +290,16 @@ def _rename_to_held_parent(handle,parent,leaf):
     rename.restype=ctypes.c_int32
     payload=ctypes.create_string_buffer(request,len(request))
     result=IoStatusBlock()
-    status=rename(int(handle),ctypes.byref(result),ctypes.byref(payload),len(request),10)&0xffffffff
+    return rename(int(handle),ctypes.byref(result),ctypes.byref(payload),len(request),10)&0xffffffff
+
+
+def _rename_to_held_parent(handle,parent,leaf):
+    """Native handle-relative no-replace rename, same pinned backup parent."""
+    import ctypes
+    if parent is None or ctypes.sizeof(ctypes.c_void_p)!=8:
+        raise ValueError("held Win64 backup parent required")
+    request=_quarantine_rename_packet(int(parent),leaf)
+    status=_nt_relative_rename_status(handle,request)
     if status==0xC0000035:
         raise FileExistsError("backup quarantine destination already exists")
     if status!=0:
