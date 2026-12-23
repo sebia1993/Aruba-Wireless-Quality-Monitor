@@ -216,7 +216,7 @@ jobs:
   standard-user-launch:
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -248,6 +248,18 @@ jobs:
         run: |
           $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice HISTORY -Output standard-user-history-reset.json
+      - name: Confirm actual packaged partial backed HISTORY and FULL in separate disposable users
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice BACKED_HISTORY -Output standard-user-backed-history.json
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice BACKED_FULL -Output standard-user-backed-full.json
+      - name: Confirm actual packaged interrupted partial recovery, decline and relaunch in separate disposable users
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice RECOVERY_HISTORY -Output standard-user-recovery-history.json
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice RECOVERY_FULL -Output standard-user-recovery-full.json
       - name: Upgrade the previous public v1.0.13 release under a fresh standard user
         shell: pwsh
         run: |
@@ -337,6 +349,10 @@ jobs:
             standard-user-program-uninstall.json
             standard-user-history-uninstall.json
             standard-user-history-reset.json
+            standard-user-backed-history.json
+            standard-user-backed-full.json
+            standard-user-recovery-history.json
+            standard-user-recovery-full.json
             standard-user-full-uninstall.json
             standard-user-rc-upgrade.json
             standard-user-ui3.json

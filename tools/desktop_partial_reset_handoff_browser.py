@@ -11,7 +11,7 @@ from tools.desktop_http_fixture import server
 from tools.settings_backup_status_browser import data
 
 
-def main():
+def exercise(mode):
     with TemporaryDirectory() as tmp,sync_playwright() as pw:
         with server(Path(tmp)/"AWQM"/"desktop") as (url,key,devices):
             ops=devices.operations;root=Path(tmp).resolve()/"reset-preview"/"AWQM"/"desktop"
@@ -25,7 +25,7 @@ def main():
                 return WindowsResetBackupReview(plan.signature,"S-1-5-21-1",(1,2),destination,(3,4),"f"*32,partial_coverage)
             def writer(plan,review,*,authorized):
                 assert authorized()
-                return WindowsResetBackupReceipt(review,(3,5),(3,6),(("fixture",),))
+                return WindowsResetBackupReceipt(review,(3,5),(3,6),tuple(("fixture",) for _ in review.partial_coverage.selected))
             controller=DesktopResetBackupReview(probe=probe,writer=writer,verify=lambda plan,review,receipt,**kw:receipt)
             handoff=DesktopResetHandoff(partial_enabled=True)
             with (patch.object(ops,"root",root),patch.object(ops,"_reset_backup_review",controller),
@@ -37,17 +37,23 @@ def main():
                   pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
                 page=browser.new_page();page.goto(url+"#settings="+key);data(page)
                 panel=page.locator("#desktop-reset-review")
-                panel.get_by_label("초기화 범위").select_option("full");panel.get_by_label("백업 여부").select_option("yes")
+                panel.get_by_label("초기화 범위").select_option(mode.value);panel.get_by_label("백업 여부").select_option("yes")
                 panel.get_by_role("button",name="초기화 미리보기").click()
                 dialog=page.get_by_role("dialog",name="초기화 범위 확인")
-                from awqm.data_reset import preview,Mode
+                from awqm.data_reset import preview
                 from awqm.reset_backup_logical import review_reset_backup_coverage
-                coverage=review_reset_backup_coverage(preview(root,"desktop",Mode.FULL))
-                omitted=len(coverage.credentials)+len(coverage.unsupported)
-                assert omitted>=2
+                coverage=review_reset_backup_coverage(preview(root,"desktop",mode))
+                omitted=coverage.omissions
+                if mode.value=="history":
+                    assert len(coverage.review_only)==1 and not coverage.credentials and not coverage.unsupported
+                else:
+                    assert omitted>=2
+                phrase="수집 이력 초기화" if mode.value=="history" else "전체 초기화"
                 expect(dialog).to_contain_text(f"자격 증명 포함 가능으로 제외 {len(coverage.credentials)}개")
                 expect(dialog).to_contain_text(f"복구 미지원 {len(coverage.unsupported)}개")
-                final=dialog.get_by_label(f"별도 최종 승인: 제외된 {omitted}개 항목은 이 백업에서 복원할 수 없음을 확인합니다")
+                expect(dialog).to_contain_text(f"원본 복원 불가 검토용 요약 {len(coverage.review_only)}개")
+                final_label=(f"별도 최종 승인: 제외 또는 요약된 {omitted}개 항목의 삭제되는 원본은 이 백업에서 복원할 수 없음을 확인합니다" if coverage.review_only else f"별도 최종 승인: 제외된 {omitted}개 항목은 이 백업에서 복원할 수 없음을 확인합니다")
+                final=dialog.get_by_label(final_label,exact=True)
                 queue=dialog.get_by_role("button",name="종료 시 초기화 예약")
                 expect(final).to_be_disabled();expect(queue).to_be_disabled()
                 dialog.get_by_label("사용자가 선택한 백업 폴더").fill(r"D:\fixture\approved")
@@ -56,10 +62,13 @@ def main():
                 dialog.get_by_label("이 위치와 표시된 백업 범위를 확인했습니다").check()
                 create=dialog.get_by_role("button",name="선택된 일부 백업 파일만 만들기")
                 expect(create).to_be_disabled()
-                dialog.get_by_label("제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다").check();create.click()
+                first_label=("제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다" if coverage.review_only else "제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다")
+                dialog.get_by_label(first_label,exact=True).check();create.click()
                 expect(dialog).to_contain_text("일부 백업 검증 완료")
+                if coverage.review_only:
+                    expect(dialog).to_contain_text("제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 복구되지 않으며 초기화하지 않았습니다.")
                 expect(final).to_be_enabled();expect(final).not_to_be_checked();expect(queue).to_be_disabled()
-                dialog.get_by_label("확인 문구 입력: 전체 초기화").fill("전체 초기화")
+                dialog.get_by_label(f"확인 문구 입력: {phrase}").fill(phrase)
                 expect(queue).to_be_disabled();assert not handoff.needs_drained_exit();runner.assert_not_called()
                 final.check();expect(queue).to_be_enabled();queue.click()
                 expect(dialog).to_have_count(0)
@@ -70,6 +79,12 @@ def main():
                 handoff.explicit_exit();assert handoff.finish(drained=True) is None;runner.assert_not_called()
                 assert {p:p.read_bytes() for p in original}==original
                 assert not (root/".awqm-reset-pending.json").exists()
-    print("Partial V3 candidate browser: omitted counts, independent first/final consent, queue/revoke; original bytes unchanged")
+    print(f"Partial V3 {mode.value} candidate browser: omitted counts, independent first/final consent, queue/revoke; original bytes unchanged")
+
+def main():
+    from awqm.data_reset import Mode
+    for mode in (Mode.HISTORY,Mode.FULL):
+        exercise(mode)
+
 
 if __name__=="__main__":main()

@@ -83,6 +83,42 @@ class ResetBackupPolicy(TestCase):
         with self.assertRaises(RecoveryRequired):
             _check_closed_aggregate(supported)
 
+    def test_actual_monthly_aggregate_schema_and_only_exact_known_secondary_index(self):
+        from awqm.model import Radio
+        from awqm.storage import Store
+        root=self.root/'data'
+        with Store(root,recover=False) as store:
+            self.assertTrue(store.save(Radio("fixture-radio","fixture-ap","fixture","WLC-1","5GHz",44,
+                               946771200,20.,2.,-95.,2,"aos8-cli-unvalidated")))
+            self.assertEqual(store.aggregate_day("20000102",946900000),{"5m":1,"1h":1})
+        for prefix in ("5m","1h"):
+            path=root/f"radio_{prefix}_200001.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("PRAGMA journal_mode=DELETE")
+            before=path.read_bytes()
+            _check_closed_aggregate(path)
+            self.assertEqual(path.read_bytes(),before)
+            for sql in (
+                "CREATE INDEX idx_aggregate_radio_time ON radio_aggregate(bucket,radio_id)",
+                "CREATE UNIQUE INDEX idx_aggregate_radio_time ON radio_aggregate(radio_id,bucket)",
+                "CREATE INDEX idx_aggregate_radio_time ON radio_aggregate(radio_id,bucket) WHERE valid>0",
+                "CREATE INDEX idx_aggregate_radio_time ON radio_aggregate(lower(radio_id),bucket)",
+                "CREATE INDEX idx_aggregate_radio_time ON radio_aggregate(radio_id COLLATE NOCASE,bucket)"):
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("DROP INDEX idx_aggregate_radio_time")
+                    db.execute(sql)
+                    db.commit()
+                before=path.read_bytes()
+                with self.subTest(sql=sql),self.assertRaises(RecoveryRequired):
+                    _check_closed_aggregate(path)
+                self.assertEqual(path.read_bytes(),before)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("DROP INDEX idx_aggregate_radio_time")
+                db.execute("CREATE INDEX idx_aggregate_radio_time ON radio_aggregate(radio_id,bucket)")
+                db.execute("CREATE INDEX unknown_index ON radio_aggregate(valid)")
+                db.commit()
+            with self.assertRaises(RecoveryRequired):_check_closed_aggregate(path)
+
     @skipUnless(sys.platform == "win32", "requires native fixed NTFS backup destination")
     def test_native_snapshot_exact_readback_exclusive_and_mismatch(self):
         import win32api

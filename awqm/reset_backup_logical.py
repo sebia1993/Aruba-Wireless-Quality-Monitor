@@ -31,11 +31,23 @@ class ResetBackupCoverage:
     unsupported: tuple
     retained_count: int
 
+    @property
+    def review_only(self):
+        # These capsules deliberately cannot restore deleted detail. Count
+        # them separately from files wholly excluded from the external copy.
+        return tuple(name for name in self.selected if name in
+                     (REGISTRY_HISTORY,FOCUS_HISTORY,CORE_HISTORY,HANG_HISTORY))
+
+    @property
+    def omissions(self):
+        return len(self.credentials)+len(self.unsupported)+len(self.review_only)
+
     def public(self):
         return {"included_radio": sum(radio_aggregate(p) for p in self.selected),
                 "included_collection_policy": int(POLICY_FILE in self.selected),
                 "excluded_credentials": len(self.credentials),
                 "excluded_unsupported": len(self.unsupported),
+                **({"review_only_projections":len(self.review_only)} if self.review_only else {}),
                 "kept_by_reset": self.retained_count,
                 **({"included_management_continuity": 1,
                     "management_continuity_restore": "offline_review_only",

@@ -36,7 +36,7 @@ class LogicalResetBackupTests(unittest.TestCase):
         history = review_reset_backup_coverage(preview(self.root, "desktop", Mode.HISTORY))
         self.assertEqual(history.public(), {"included_radio": 1, "included_collection_policy": 0,
             "excluded_credentials": 0, "excluded_unsupported": 0, "kept_by_reset": 2,
-            "included_focus_observations": 1, "focus_observations_restore": "offline_review_only",
+            "review_only_projections":1, "included_focus_observations": 1, "focus_observations_restore": "offline_review_only",
             "focus_observations_exclude_notes": True})
 
     def test_policy_export_parses_exact_fields_and_uses_existing_restore_format(self):

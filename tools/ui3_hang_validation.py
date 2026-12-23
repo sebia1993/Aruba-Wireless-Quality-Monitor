@@ -118,7 +118,15 @@ def open_joined_tray_case(page, devices, base, token, incident):
     quick = page.get_by_role("region", name="AP 상태 요약")
     expect(quick).to_contain_text("서비스 영향 미확인")
     expect(page.get_by_role("button", name="기록 저장", exact=True)).to_have_count(0)
-    page.goto(local_url)
+    # A fragment-only goto returns while the previous, read-only tray document
+    # still owns its visible quality navigation. The real hashchange handler
+    # reloads to admit the ordinary Settings session. Wait for that document,
+    # not an old incident button, before the operator chooses the next screen.
+    previous_document = page.evaluate("performance.timeOrigin")
+    with page.expect_event("domcontentloaded"):
+        page.goto(local_url)
+    assert page.evaluate("performance.timeOrigin") != previous_document
+    expect(page.locator('#nav [data-view="observations"]')).to_be_enabled()
 
 
 def save_first_report(page, panel, store):

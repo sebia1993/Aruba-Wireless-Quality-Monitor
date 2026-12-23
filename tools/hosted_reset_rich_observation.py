@@ -8,6 +8,7 @@ import sqlite3
 import stat
 
 FILES = ("data/radio_20000102.db","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3",
+         "data/radio_5m_200001.db","data/radio_1h_200001.db",
          "backup/core-1000-deadbeef/core.db","backup/core-1000-deadbeef/manifest.json")
 BACKUP = FILES[-2:]
 AUTO_TABLES = ("latest","hang_events","ap_stability_events")
@@ -112,6 +113,7 @@ def observe(root,mode,manifest,*,restarted=False):
         if not ok:raise RuntimeError("Rich fixture result did not match requested native scope")
     if mode in ("C","FULL"):
         require(not os.path.lexists(radio))
+        require(all(not os.path.lexists(root/name) for name in FILES[4:6]))
         require(all(not os.path.lexists(root/name) for name in BACKUP))
         for path,tables in ((core,EMPTY_TABLES["data/core.db"]),(focus,EMPTY_TABLES["data/ap-focus.db"]),(inv,EMPTY_TABLES["data/hang-investigations.sqlite3"])):
             if not restarted:
@@ -124,11 +126,13 @@ def observe(root,mode,manifest,*,restarted=False):
     require(_rows(focus,"SELECT location FROM ap_location")==[("fixture location",)])
     if mode=="A":
         require(_hash(radio)==manifest[FILES[0]])
+        require(all(_hash(root/name)==manifest[name] for name in FILES[4:6]))
         require(all(_count(core,t)>0 for t in AUTO_TABLES))
         require(_rows(core,"SELECT note FROM hang_operator_actions WHERE request_id='rich-report'")==[("rich operator note",)])
         require(_count(inv,"hang_incidents_v15")>0 and _count(inv,"hang_investigations")>0)
         require(_rows(focus,"SELECT final_down,final_up FROM episode")==[(29.0,44.0)])
         return dict(automatic_events_preserved=True,manual_records_preserved=True,internal_backup_preserved=True)
+    require(all(not os.path.lexists(root/name) for name in FILES[4:6]))
     require(not os.path.lexists(radio) and all(_count(core,t)==0 for t in AUTO_TABLES))
     require(_rows(core,"SELECT note FROM reset_retained_actions WHERE request_id='rich-report'")==[("rich operator note",)])
     require(_rows(focus,"SELECT provider_epoch,final_down,final_up FROM episode")==[(None,None,None)])
