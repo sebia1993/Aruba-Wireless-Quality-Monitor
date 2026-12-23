@@ -18,6 +18,7 @@ from .manual_history_raw_candidate import (
     _check_before_mode_or_delete,_native_modes_only,_member_paths,_storage_mode,
     _verify_saved_point,execute_raw_delete_candidate,inspect_raw_terminal_candidate,
     make_raw_candidate_intent,require_raw_candidate_startup_clear,
+    encode_raw_phase,_read_terminal_without_writing,_verify_restored_terminal,
 )
 from .windows_manual_history_lease import windows_desktop_raw_lease
 from .windows_manual_history_proof import _pin_existing_proof,pin_reviewed_windows_raw_backup
@@ -120,3 +121,85 @@ def run_protected_windows_raw_candidate(planner,receipt,days,*,state,backup,expe
                     raise PlanRejected("native raw transaction did not commit")
                 return {"state":"completed","deleted_rows":sum(t.manifest[2] for t in intent.targets),
                         "actual_reclaimed_bytes":None}
+
+
+
+def recover_protected_windows_raw_candidate(intent,*,state,backup,expected_sid,
+                                            owner,quiescent,approved):
+    """Candidate-only explicit reconciliation, never a second DELETE.
+
+    The caller supplies an already reviewed exact durable intent, not file
+    names or arbitrary SQL. Unresolved journals, mixed results, changed owner
+    or saved point, and incomplete evidence retain the startup fence.
+    """
+    if (approved is not True or sys.platform!="win32" or not callable(owner)
+            or not callable(quiescent) or type(expected_sid) is not str
+            or current_sid()!=expected_sid):
+        raise PlanRejected("separate native raw recovery approval unavailable")
+    encode_raw_phase(intent,"prepared")
+    identity=owner()
+    if (type(identity) is not str or not identity or quiescent() is not True
+            or sha256(identity.encode()).hexdigest()!=intent.owner_tag):
+        raise PlanRejected("native raw recovery owner changed")
+    deadline=monotonic()+90
+    def allowed():
+        return (monotonic()<deadline and owner()==identity and quiescent() is True
+                and current_sid()==expected_sid)
+    state,_=_canonical_root(Path(state))
+    live,live_identity=_canonical_root(state/"data")
+    if live_identity!=intent.root_id:
+        raise PlanRejected("native raw recovery scope changed")
+    days=tuple(t.day for t in intent.targets)
+    with windows_desktop_raw_lease(state,live,expected_sid,days=days,
+                                   authorized=allowed,quiescent=quiescent) as lease:
+        def native():
+            return allowed() is True and lease() is True
+        with pin_reviewed_windows_raw_backup(state,backup,intent,expected_sid,allowed=native) as saved:
+            with _pin_raw_dependencies(state,intent,expected_sid,saved) as dependencies:
+                def active():
+                    return dependencies() is True and saved() is True and native() is True
+                phase=WindowsRawPhaseCandidateStore(state,expected_sid=expected_sid,
+                    owner_tag=intent.owner_tag,active=active)
+                def present(path):
+                    try:
+                        path.lstat()
+                        return True
+                    except FileNotFoundError:
+                        return False
+                if not active():
+                    raise PlanRejected("native raw recovery proof revoked")
+                guard_present=present(phase.closeout)
+                if present(phase.folder):
+                    known,stage=phase.read()
+                    if known!=intent:
+                        raise PlanRejected("native raw recovery intent changed")
+                    def permit(value,required):
+                        return value==intent and active() and phase.read()==(intent,required)
+                    if guard_present and stage!="modes_restored":
+                        raise PlanRejected("native raw recovery closeout phase mismatch")
+                    if stage in ("prepared","delete_mode_verified"):
+                        outcome=_read_terminal_without_writing(live,intent,active)
+                        if stage=="prepared" and outcome!="rolled_back":
+                            raise PlanRejected("native raw data changed before commit admission")
+                        phase.advance(intent,outcome)
+                        stage=outcome
+                    if stage in ("committed","rolled_back"):
+                        if _read_terminal_without_writing(live,intent,active)!=stage:
+                            raise PlanRejected("native raw recovery outcome changed")
+                        _native_modes_only(live,intent,phase=stage,held=permit)
+                        _verify_saved_point(backup,intent,active)
+                        phase.advance(intent,"modes_restored")
+                    outcome=phase.terminal_outcome(intent)
+                    _verify_restored_terminal(live,backup,intent,outcome,active)
+                    if not guard_present and phase.prepare_closeout(intent)!=outcome:
+                        raise PlanRejected("native raw recovery receipt unverified")
+                    if phase.archive_terminal(intent)!=outcome:
+                        raise PlanRejected("native raw recovery archive unverified")
+                elif guard_present:
+                    outcome=phase.verify_archived_terminal(intent,backup)
+                else:
+                    raise PlanRejected("native raw recovery fence absent")
+                if not active() or phase.closeout_terminal_candidate(intent,backup)!=outcome:
+                    raise PlanRejected("native raw recovery closeout not proved")
+                require_raw_candidate_startup_clear(state)
+                return outcome

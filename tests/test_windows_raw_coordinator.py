@@ -177,3 +177,105 @@ class RawCoordinatorTests(TestCase):
                 self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
                 self.assertTrue((root/".awqm-raw-retirement-qualification").is_dir())
                 self.assertFalse((root/(".awqm-raw-retirement-closed-"+"c"*32)).exists())
+
+    def test_recovery_requires_new_explicit_approval_before_native_scope_access(self):
+        from awqm.windows_raw_coordinator import recover_protected_windows_raw_candidate
+        with patch("awqm.windows_raw_coordinator._canonical_root") as lookup:
+            with self.assertRaises(PlanRejected):
+                recover_protected_windows_raw_candidate(None,state=Path("unused"),backup=Path("unused"),
+                    expected_sid="fixture",owner=lambda:"fixture",quiescent=lambda:True,approved=False)
+            lookup.assert_not_called()
+
+    @skipUnless(sys.platform=="win32","requires real native NTFS and SQLite")
+    def test_native_explicit_recovery_reconciles_known_interrupted_terminal_without_delete(self):
+        from awqm import windows_raw_coordinator as coordinator
+        from awqm.windows_security import current_sid
+        from awqm.manual_history_raw_candidate import _storage_mode
+        for after_commit in (False,True):
+            with self.subTest(after_commit=after_commit), TemporaryDirectory() as temporary:
+                root,data,backup,days,kept,now=self.fixture(temporary,native=True)
+                self.dependencies(root,data,now)
+                original={p.name:p.read_bytes() for p in backup.iterdir()}
+                paths=tuple(data/name for name in ("core.db",*(f"radio_{d}.db" for d in days)))
+                modes=tuple(_storage_mode(p) for p in paths)
+                owner=lambda:"same reviewed native recovery owner"
+                allowed=[True]; quiescent=lambda:allowed[0]
+                planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+                rec=planner.preview(days,("raw",),owner=owner,quiescent=quiescent)
+                real_execute=coordinator.execute_raw_delete_candidate
+                intents=[]
+                def interrupt(live,intent,**kwargs):
+                    intents.append(intent)
+                    if not after_commit:
+                        allowed[0]=False
+                    result=real_execute(live,intent,**kwargs)
+                    allowed[0]=False
+                    return result
+                with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+                      patch("awqm.collection_owner.NAME","Global\\AWQM-raw-recovery-"+uuid4().hex),
+                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch.object(coordinator,"execute_raw_delete_candidate",side_effect=interrupt)):
+                    with self.assertRaises(PlanRejected):
+                        coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
+                            expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True,operation="d"*32)
+                    self.assertEqual(len(intents),1)
+                    allowed[0]=True
+                    with self.assertRaises(PlanRejected):
+                        coordinator.recover_protected_windows_raw_candidate(intents[0],state=root,backup=backup,
+                            expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=False)
+                    with self.assertRaises(PlanRejected):
+                        require_raw_candidate_startup_clear(root)
+                    outcome=coordinator.recover_protected_windows_raw_candidate(intents[0],state=root,backup=backup,
+                        expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True)
+                    self.assertEqual(len(intents),1)
+                self.assertEqual(outcome,"committed" if after_commit else "rolled_back")
+                require_raw_candidate_startup_clear(root)
+                self.assertEqual(tuple(_storage_mode(p) for p in paths),modes)
+                self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+                with closing(sqlite3.connect(data/"core.db")) as db:
+                    for day in days:
+                        self.assertEqual(db.execute("SELECT retired FROM aggregate_manifest WHERE day=?",(day,)).fetchone(),(int(after_commit),))
+                for day in (*days,kept):
+                    with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(not after_commit or day==kept),))
+
+    @skipUnless(sys.platform=="win32","requires real native NTFS and SQLite")
+    def test_native_recovery_completes_protected_receipt_without_second_delete(self):
+        from awqm import windows_raw_coordinator as coordinator
+        from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore
+        from awqm.windows_security import current_sid
+        for interruption in ("archive_terminal","closeout_terminal_candidate"):
+            with self.subTest(interruption=interruption), TemporaryDirectory() as temporary:
+                root,data,backup,days,kept,now=self.fixture(temporary,native=True)
+                self.dependencies(root,data,now)
+                original={p.name:p.read_bytes() for p in backup.iterdir()}
+                owner=lambda:"native receipt recovery owner"
+                planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+                rec=planner.preview(days,("raw",),owner=owner,quiescent=lambda:True)
+                intents=[]
+                def interrupted(_phase,intent,*args,**kwargs):
+                    intents.append(intent)
+                    raise PlanRejected("synthetic stopped before next protected receipt step")
+                with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+                      patch("awqm.collection_owner.NAME","Global\\AWQM-raw-receipt-"+uuid4().hex),
+                      patch("awqm.desktop_app.service_state",return_value="stopped")):
+                    with patch.object(WindowsRawPhaseCandidateStore,interruption,interrupted):
+                        with self.assertRaises(PlanRejected):
+                            coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
+                                expected_sid=current_sid(),owner=owner,quiescent=lambda:True,approved=True,operation="e"*32)
+                    self.assertEqual(len(intents),1)
+                    self.assertTrue((root/".awqm-raw-retirement-closeout").is_file())
+                    self.assertEqual((root/".awqm-raw-retirement-qualification").is_dir(),interruption=="archive_terminal")
+                    self.assertEqual((root/(".awqm-raw-retirement-receipt-"+"e"*32)).is_dir(),interruption=="closeout_terminal_candidate")
+                    with self.assertRaises(PlanRejected):
+                        require_raw_candidate_startup_clear(root)
+                    with patch.object(coordinator,"execute_raw_delete_candidate") as execute:
+                        outcome=coordinator.recover_protected_windows_raw_candidate(intents[0],state=root,backup=backup,
+                            expected_sid=current_sid(),owner=owner,quiescent=lambda:True,approved=True)
+                        execute.assert_not_called()
+                    self.assertEqual(outcome,"committed")
+                require_raw_candidate_startup_clear(root)
+                self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+                for day in (*days,kept):
+                    with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
