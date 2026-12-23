@@ -14,3 +14,12 @@ class InheritedAclQualification(TestCase):
                          replace(stage,explicit_count=1)):
             with self.subTest(mismatch=mismatch),self.assertRaises(RecoveryRequired):
                 require_equivalent_parents(source,mismatch)
+
+    def test_fixture_move_leaves_use_existing_strict_native_target_abi(self):
+        from awqm.windows_security import _reset_rename_request
+        for leaf in ("0001.original","0002.sqlite","devices.sqlite3"):
+            payload=_reset_rename_request(123,leaf)
+            self.assertIn(leaf.encode("utf-16-le"),payload)
+        for unsupported in ("00001.original","00002.sqlite","arbitrary.txt","../devices.sqlite3"):
+            with self.assertRaises(ValueError):
+                _reset_rename_request(123,unsupported)

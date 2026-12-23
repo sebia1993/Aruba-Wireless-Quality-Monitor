@@ -23,8 +23,12 @@ class StalePlan(ValueError):
 
 _MIXED_DATABASES=frozenset({"data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3","devices.sqlite3"})
 _HISTORY_FILES=frozenset({"data/association.db","data/hourly-rf-v2.db","data/maintenance.json"})
-_RETAIN_HISTORY=("등록 장비·계정","정책·관심 AP·위치","수동 조치·감사 기록","내부 백업")
-_RETAIN_FULL=("직접 내보낸 파일","다른 Windows 계정 또는 설치 범위","외부 SSH 원본과 브라우저 저장값")
+# The anonymous restore projection also carries historical manual-origin
+# incidents and terminal investigation relationships. Whole-file history
+# removal would lose those retained operator records. Only FULL admits this
+# exact local file; neither mode traverses external selected storage.
+_RETAIN_HISTORY=("등록 장비·계정","정책·관심 AP·위치","수동 조치·감사 기록","복원된 조사 이력 보관본","내부 백업","외부 지정 수집·백업 폴더")
+_RETAIN_FULL=("직접 내보낸 파일","다른 Windows 계정 또는 설치 범위","외부 지정 수집·백업 폴더","외부 SSH 원본과 브라우저 저장값")
 
 
 @dataclass(frozen=True)

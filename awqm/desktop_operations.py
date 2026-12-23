@@ -930,6 +930,41 @@ class DesktopOperations:
                 return 409,{"error":"reset_preview_changed"}
             except (OSError,ValueError,RecoveryRequired):
                 return 409,{"error":"reset_backup_destination_unavailable"}
+        if fields.get("action") == "execute_partial":
+            required={"action","receipt","mode","backup_job","confirmation","final_omissions_confirmed","omitted_count"}
+            if (fields.keys()!=required or type(fields["receipt"]) is not str
+                    or fields["mode"] not in ("history","full") or type(fields["backup_job"]) is not str
+                    or fields["confirmation"]!=RESET_CONFIRMATION[Mode(fields["mode"])]
+                    or fields["final_omissions_confirmed"] is not True
+                    or type(fields["omitted_count"]) is not int or fields["omitted_count"]<1):
+                return 400,{"error":"invalid_reset_review"}
+            if (not _is_windows() or self.reset_handoff is None
+                    or getattr(self.reset_handoff,"partial_enabled",False) is not True):
+                return 409,{"error":"reset_partial_native_unavailable"}
+            if self._reset_backup_review.running():return 409,{"error":"reset_backup_running"}
+            def admitted():
+                authorize()
+                return self._reset_runtime_idle()
+            try:
+                root=_root(self.root,"desktop")
+                if root!=_native_scope_root("desktop") or not admitted():return 409,{"error":"reset_local_scope_unavailable"}
+                mode=Mode(fields["mode"])
+                plan=self._reset_confirmations.inspect(owner,fields["receipt"],mode=mode,scope="desktop",backup=True)
+                if plan.root!=root or preview(root,"desktop",mode)!=plan:return 409,{"error":"reset_preview_changed"}
+                coverage=review_reset_backup_coverage(plan)
+                if not coverage.selected or len(coverage.credentials)+len(coverage.unsupported)!=fields["omitted_count"]:
+                    return 409,{"error":"reset_preview_changed"}
+                validate_reset_plan_support(plan,backup=True,partial=True)
+                if self._reset_confirmations.consume(owner,fields["receipt"],mode=mode,scope="desktop",backup=True)!=plan:
+                    return 409,{"error":"reset_preview_changed"}
+                preparation=self._reset_backup_review.take_verified_partial_for_prearm(plan,owner=owner,
+                    reset_receipt=fields["receipt"],job=fields["backup_job"],final_confirmed=True,
+                    final_omissions_confirmed=True,authorized=admitted)
+                if not admitted() or not self.reset_handoff.queue(plan,session=owner,receipt=fields["receipt"],
+                        partial_preparation=preparation,partial_job=fields["backup_job"]):return 409,{"error":"reset_local_scope_unavailable"}
+                return 202,{"status":"queued_for_explicit_exit","expires_in_seconds":180}
+            except StalePlan:return 409,{"error":"reset_preview_changed"}
+            except (OSError,ValueError,RecoveryRequired):return 409,{"error":"reset_plan_unavailable"}
         if fields.get("action") == "execute":
             required = {"action","receipt","mode","backup","confirmation"}
             if fields.get("backup") is True and "backup_job" in fields:
@@ -1002,7 +1037,15 @@ class DesktopOperations:
             public={"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],
                     "local_folder":str(root),"can_queue":runnable}
             if fields["backup"]:
-                public["backup_coverage"]=review_reset_backup_coverage(plan).public()
+                coverage=review_reset_backup_coverage(plan)
+                public["backup_coverage"]=coverage.public()
+                if (_is_windows() and getattr(self.reset_handoff,"partial_enabled",False) is True
+                        and self._reset_runtime_idle() and coverage.selected and (coverage.credentials or coverage.unsupported)):
+                    try:
+                        validate_reset_plan_support(plan,backup=True,partial=True)
+                        public["can_queue_verified_partial_backup"]=True
+                    except RecoveryRequired:
+                        pass
                 if (_is_windows() and getattr(self.reset_handoff,"backed_enabled",False) is True
                         and self._reset_runtime_idle()):
                     try:

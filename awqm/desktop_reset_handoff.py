@@ -14,18 +14,25 @@ _HANDOFF_LIFETIME = 180
 # Keep the shipped route fail-closed until the exact hosted NTFS candidate
 # verifies both backed dispositions and the post-drain handoff.
 BACKED_RESET_NATIVE_QUALIFIED = False
+# V3 partial custody and startup recovery require their own native proof.
+PARTIAL_RESET_NATIVE_QUALIFIED = False
 
 
-def validate_reset_plan_support(plan, *, backup):
+def validate_reset_plan_support(plan, *, backup, partial=False):
     """Reject unsupported backup and unhandled FULL targets before issuing reset work."""
     from .windows_full_reset import _full_reset_sources
     from .windows_history_purge import history_purge_paths
     from .data_reset_stage import _STAGES
-    if type(plan) is not ResetPlan or plan.scope != "desktop" or type(backup) is not bool:
+    if type(plan) is not ResetPlan or plan.scope != "desktop" or type(backup) is not bool or type(partial) is not bool or partial and not backup:
         raise RecoveryRequired()
     if backup:
         from .windows_reset_backup import _approved_sources
-        _approved_sources(plan)
+        if partial:
+            from .reset_backup_logical import review_reset_backup_coverage
+            _approved_sources(plan,partial_coverage=review_reset_backup_coverage(plan))
+            validate_reset_plan_support(plan,backup=False)
+        else:
+            _approved_sources(plan)
         return
     if plan.mode is Mode.FULL:
         _full_reset_sources(plan, backup=False)
@@ -47,32 +54,55 @@ class _Ticket:
     session: str = field(repr=False)
     receipt: str = field(repr=False)
     backup_evidence: object = field(default=None,repr=False)
+    partial_preparation: object = field(default=None,repr=False)
 
 
 class DesktopResetHandoff:
     """One ticket, no persistent authorization, no user-supplied filesystem path."""
-    def __init__(self, *, clock=monotonic, backed_enabled=BACKED_RESET_NATIVE_QUALIFIED):
+    def __init__(self, *, clock=monotonic, backed_enabled=BACKED_RESET_NATIVE_QUALIFIED, partial_enabled=PARTIAL_RESET_NATIVE_QUALIFIED):
         self._lock = Lock()
         self._clock = clock
         self._ticket = None
         self._explicit_exit = False
         self._running = False
         self._backed_enabled = backed_enabled is True
+        self._partial_enabled = partial_enabled is True
 
     @property
     def backed_enabled(self):
         return self._backed_enabled
 
-    def queue(self, plan, *, session, receipt, backup_evidence=None):
+    @property
+    def partial_enabled(self):
+        return self._partial_enabled
+
+    def queue(self, plan, *, session, receipt, backup_evidence=None, partial_preparation=None, partial_job=None):
         backed = backup_evidence is not None
-        if backed and not self._backed_enabled:
+        partial = partial_preparation is not None
+        if backed and partial or backed and not self._backed_enabled or partial and not self._partial_enabled or not partial and partial_job is not None:
             return False
-        validate_reset_plan_support(plan, backup=backed)
+        validate_reset_plan_support(plan,backup=backed or partial,**({"partial":True} if partial else {}))
         sid = current_sid()
+        if partial:
+            from .windows_partial_reset_seal import PartialResetPreparation,PartialResetConsent,bind_partial_reset_consent
+            from .windows_reset_backup import WindowsResetBackupReceipt,WindowsResetBackupReview
+            from .reset_backup_logical import review_reset_backup_coverage
+            if (type(partial_preparation) is not PartialResetPreparation
+                    or type(partial_preparation.approval) is not PartialResetConsent
+                    or type(partial_preparation.receipt) is not WindowsResetBackupReceipt
+                    or type(partial_preparation.receipt.review) is not WindowsResetBackupReview
+                    or partial_preparation.receipt.review.owner!=sid
+                    or partial_preparation.receipt.review.plan_signature!=plan.signature
+                    or partial_preparation.receipt.review.partial_coverage!=review_reset_backup_coverage(plan)
+                    or partial_preparation.approval!=bind_partial_reset_consent(plan,partial_preparation.receipt,
+                        owner_session=session,reset_receipt=receipt,job=partial_job,
+                        partial_acknowledged=True,final_confirmed=True)):
+                return False
         if backed:
             from .windows_reset_backup import WindowsResetBackupReceipt, WindowsResetBackupReview
             if (type(backup_evidence) is not WindowsResetBackupReceipt
                     or type(backup_evidence.review) is not WindowsResetBackupReview
+                    or backup_evidence.review.partial_coverage is not None
                     or backup_evidence.review.owner != sid or backup_evidence.review.plan_signature != plan.signature):
                 return False
         if (type(sid) is not str or not sid or type(session) is not str or not session
@@ -82,7 +112,7 @@ class DesktopResetHandoff:
             now = self._clock()
             if self._explicit_exit or self._running or (self._ticket and self._ticket.deadline > now):
                 return False
-            self._ticket = _Ticket(plan, sid, now + _HANDOFF_LIFETIME, session, receipt,backup_evidence)
+            self._ticket = _Ticket(plan, sid, now + _HANDOFF_LIFETIME, session, receipt,backup_evidence,partial_preparation)
             return True
 
     def cancel(self, *, session, receipt):
@@ -119,6 +149,14 @@ class DesktopResetHandoff:
         def authorized():
             return active and current_sid() == ticket.sid
         try:
+            if ticket.partial_preparation is not None:
+                if not self._partial_enabled:
+                    return "not_started"
+                # The drained candidate reopens held native original custody
+                # and selected backup evidence; never reinterpret it as V1.
+                from .windows_partial_reset_coordinator import run_partial_reset_candidate
+                return "completed" if run_partial_reset_candidate(ticket.plan,ticket.partial_preparation,
+                    authorized=authorized).status=="completed" else "unconfirmed"
             if ticket.backup_evidence is not None:
                 if not self._backed_enabled:
                     return "not_started"

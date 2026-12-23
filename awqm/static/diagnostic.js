@@ -10666,6 +10666,8 @@ function desktopResetReviewPanel(){
       const consent=el("p",review.backup?"백업 후 초기화 선택 · 일반 백업은 저장 비밀번호와 개인 키를 보존하지 않습니다.":"백업 없이 초기화 선택");
       const exit=el("button","취소");exit.type="button";exit.autofocus=true;
       let queued=false,submitting=false,failed=false,verifiedBackupJob=null;
+      const partialResetAvailable=review.can_queue_verified_partial_backup===true;
+      const omittedCount=partialResetAvailable?(review.backup_coverage.excluded_credentials+review.backup_coverage.excluded_unsupported):0;
       let updateResetQueue=()=>{};
       dialog.append(title,scope,counts,capacity,keep,consent);
       if(review.backup){
@@ -10756,7 +10758,7 @@ function desktopResetReviewPanel(){
               if(dialog.open)result.textContent=text;
               if(state.state==="running")setTimeout(()=>loadBackupOnly(job,attempts+1),1000);
               else if(dialog.open){
-                if(state.state==="verified"&&review.can_queue_verified_backup===true){
+                if((state.state==="verified"&&review.can_queue_verified_backup===true)||(state.state==="verified_partial"&&partialResetAvailable)){
                   verifiedBackupJob=job;updateResetQueue();
                 }else jobStarted=false;
                 updateBackup();
@@ -10781,23 +10783,31 @@ function desktopResetReviewPanel(){
           });
         }
       }
-      if(review.can_queue||review.can_queue_verified_backup===true){
+      if(review.can_queue||review.can_queue_verified_backup===true||partialResetAvailable){
         const phrase=plan.mode==="full"?"전체 초기화":"수집 이력 초기화";
         const input=el("input");input.type="text";input.autocomplete="off";
         const queue=el("button","종료 시 초기화 예약");queue.type="button";queue.disabled=true;
         const feedback=el("p");feedback.setAttribute("role","status");
+        const finalOmissions=el("input");finalOmissions.type="checkbox";finalOmissions.disabled=true;
+        if(partialResetAvailable)dialog.append(el("p","최종 확인: 제외된 "+omittedCount+"개 항목은 외부 백업에 없지만 표시된 초기화 대상에는 포함됩니다. 백업 파일만 생성한 승인과 별개로 확인해야 합니다.","obs-note"),
+          label("별도 최종 승인: 제외된 "+omittedCount+"개 항목은 이 백업에서 복원할 수 없음을 확인합니다",finalOmissions));
         dialog.append(el("p","예약 후 3분 안에 트레이에서 AWQM 종료를 선택하면 앱이 모든 수집·저장 작업을 닫은 뒤 초기화합니다. 브라우저를 닫거나 Windows를 종료하는 경우에는 실행하지 않습니다.","obs-note"),
           label("확인 문구 입력: "+phrase,input),queue,feedback);
-        updateResetQueue=()=>{queue.disabled=submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob);};
-        input.addEventListener("input",updateResetQueue);
+        updateResetQueue=()=>{
+          finalOmissions.disabled=submitting||!verifiedBackupJob;
+          queue.disabled=submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob)||(partialResetAvailable&&!finalOmissions.checked);
+        };
+        input.addEventListener("input",updateResetQueue);finalOmissions.addEventListener("change",updateResetQueue);
         dialog.addEventListener("cancel",event=>{if(submitting)event.preventDefault();});
         queue.addEventListener("click",async()=>{
-          if(!active()||submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob))return;
-          submitting=true;queue.disabled=exit.disabled=input.disabled=true;
+          if(!active()||submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob)||(partialResetAvailable&&!finalOmissions.checked))return;
+          submitting=true;queue.disabled=exit.disabled=input.disabled=finalOmissions.disabled=true;
           try{
-            const answer=await post({action:"execute",receipt:review.receipt,mode:plan.mode,
-              backup:review.backup,confirmation:input.value,
-              ...(review.backup?{backup_job:verifiedBackupJob}:{})});
+            const answer=await post(partialResetAvailable?
+              {action:"execute_partial",receipt:review.receipt,mode:plan.mode,confirmation:input.value,
+                backup_job:verifiedBackupJob,final_omissions_confirmed:true,omitted_count:omittedCount}:
+              {action:"execute",receipt:review.receipt,mode:plan.mode,backup:review.backup,confirmation:input.value,
+                ...(review.backup?{backup_job:verifiedBackupJob}:{})});
             if(answer.status!=="queued_for_explicit_exit")throw Error("reset_review_unavailable");
             queued=true;
             if(!active()){

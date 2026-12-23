@@ -50,6 +50,55 @@ class ResetPlanTests(unittest.TestCase):
         self.assertNotIn("report.csv",str(history.public()))
         self.assertTrue((self.service/"devices.sqlite3").is_file())
 
+    def test_anonymous_investigation_archive_is_full_local_only_and_history_retained(self):
+        from awqm.windows_full_reset import _full_reset_sources
+        from awqm.windows_history_purge import history_purge_paths
+        from awqm.reset_backup_logical import review_reset_backup_coverage
+        from awqm.windows_reset_plan import _name_allowed
+        archive="data/investigation-history-v1.db"
+        # Projection includes both historical manual-origin decisions and
+        # automatic observations. Never purge the whole archive in HISTORY.
+        local=self.file(archive,b"anonymous manual and automatic history")
+        sidecar=self.file(archive+"-wal",b"synthetic local SQLite sidecar")
+        authority=self.file("data/hang-investigations.sqlite3",b"live operator authority")
+        controls=self.file("control/control-ledger.db",b"live controls")
+        ordinary=self.file("data/association.db",b"ordinary observation")
+        pointer=self.file("config/storage-locations.json",b"external selection metadata")
+        external=self.file("investigation-history-v1.db",b"external active archive",root=self.home/"external"/"AWQM-data")
+        backup=self.file("investigation-history-v1.db",b"original verified backup",root=self.home/"external"/"AWQM-backup")
+        original_backup=self.file("backup/operator-copy/investigation-history-v1.db",b"original local backup")
+        other_user=self.file(archive,b"other Windows scope",root=self.service)
+        unrelated=self.file("data/investigation-history-v2.db",b"unrecognized name")
+        disguised=self.file("config/investigation-history-v1.db",b"wrong directory")
+        objects=(local,sidecar,authority,controls,ordinary,pointer,external,backup,original_backup,other_user,unrelated,disguised)
+        before={p:p.read_bytes() for p in objects}
+        history=preview(self.desktop,"desktop",Mode.HISTORY)
+        self.assertIn(archive,dict(history.identities))
+        self.assertIn(archive+"-wal",dict(history.identities))
+        self.assertNotIn(archive,history.purge_files+history.mixed_databases)
+        self.assertNotIn(archive+"-wal",history.purge_files+history.mixed_databases)
+        self.assertIn("data/hang-investigations.sqlite3",history.mixed_databases)
+        self.assertNotIn("control/control-ledger.db",history.purge_files+history.mixed_databases)
+        self.assertEqual(history_purge_paths(history),("data/association.db",))
+        full=preview(self.desktop,"desktop",Mode.FULL)
+        self.assertIn(archive,full.purge_files);self.assertIn(archive+"-wal",full.purge_files)
+        self.assertIn(archive,dict(_full_reset_sources(full,backup=False)))
+        self.assertTrue(_name_allowed(archive));self.assertFalse(_name_allowed("config/investigation-history-v1.db"))
+        self.assertNotIn("config/storage-locations.json",full.purge_files)
+        self.assertNotIn("backup/operator-copy/investigation-history-v1.db",full.purge_files)
+        self.assertNotIn("data/investigation-history-v2.db",full.purge_files)
+        self.assertNotIn("config/investigation-history-v1.db",full.purge_files)
+        self.assertIn(archive,review_reset_backup_coverage(full).unsupported)
+        self.assertNotIn(archive,review_reset_backup_coverage(full).selected)
+        self.assertEqual({p:p.read_bytes() for p in objects},before)
+
+    def test_investigation_archive_hardlink_cannot_admit_external_target(self):
+        external=self.file("investigation-history-v1.db",root=self.home/"external"/"AWQM-data")
+        path=self.desktop/"data/investigation-history-v1.db";path.parent.mkdir(parents=True)
+        os.link(external,path)
+        with self.assertRaises(ScopeUnsafe):preview(self.desktop,"desktop",Mode.FULL)
+        self.assertEqual(external.read_bytes(),b"fixture")
+
     def test_scope_and_symlink_cannot_change_target(self):
         other=self.file("external.db",root=self.home)
         self.desktop.mkdir(parents=True)

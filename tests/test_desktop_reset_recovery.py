@@ -63,6 +63,59 @@ class DesktopResetRecovery(unittest.TestCase):
         self.assertFalse(offer_native_reset_recovery())
         self.assertIn("확인하지 못했습니다", self.box.call_args.args[1])
 
+    def test_partial_gate_decline_and_bound_native_dispositions(self):
+        from awqm.desktop_reset_handoff import PARTIAL_RESET_NATIVE_QUALIFIED
+        self.assertFalse(PARTIAL_RESET_NATIVE_QUALIFIED)
+        self.inspect.return_value=FinalizingReset("a"*32,Mode.FULL,"rollback",phase="sealed",partial=True)
+        with patch("awqm.windows_partial_reset_coordinator.resume_partial_reset_candidate") as resume:
+            self.assertFalse(offer_native_reset_recovery());resume.assert_not_called()
+            with patch("awqm.desktop_reset_handoff.PARTIAL_RESET_NATIVE_QUALIFIED",True):
+                self.box.return_value=self.constants.IDNO
+                self.assertFalse(offer_native_reset_recovery());resume.assert_not_called()
+                self.box.return_value=self.constants.IDYES
+                resume.return_value=SimpleNamespace(status="completed")
+                self.assertTrue(offer_native_reset_recovery())
+                args=resume.call_args.kwargs
+                self.assertEqual((args["phase"],args["disposition"]),("sealed","rollback"))
+                self.assertTrue(args["authorize"]("a"*32,"sealed","rollback"))
+                self.assertFalse(args["authorize"]("a"*32,"sealed","commit"))
+                self.assertFalse(args["authorize"]("b"*32,"sealed","rollback"))
+                self.inspect.return_value=FinalizingReset("a"*32,Mode.FULL,"commit",phase="terminal",partial=True)
+                self.assertTrue(offer_native_reset_recovery())
+                args=resume.call_args.kwargs
+                self.assertTrue(args["authorize"]("a"*32,"terminal","commit"))
+                self.assertFalse(args["authorize"]("a"*32,"terminal","rollback"))
+        self.resume.assert_not_called()
+
+    def test_partial_startup_discovery_offers_only_authenticated_terminal_disposition(self):
+        from pathlib import Path
+        from awqm.desktop_reset_recovery import _inspect_partial_finalizing_reset
+        from awqm.data_reset_journal import PendingReset
+        intent=PendingReset("a"*32,"desktop",Mode.FULL,(1,2),"b"*64,1,True,native=True,partial_backup=True)
+        plan=SimpleNamespace(mode=Mode.FULL)
+        with (patch("awqm.uninstall_scope.owned_file",side_effect=lambda root,name:object() if "terminal" in name else None),
+              patch("awqm.windows_partial_reset_coordinator.load_partial_reset_candidate",return_value=(plan,intent)),
+              patch("awqm.data_reset_quiescence.classify_windows_desktop_terminal_cleanup",side_effect=lambda p,i,disposition,authorized:True if disposition=="commit" else (_ for _ in ()).throw(RecoveryRequired())),
+              patch("awqm.windows_security.current_sid",return_value="sid"),
+              patch("awqm.windows_partial_reset_coordinator.resume_partial_reset_candidate") as resume):
+            self.assertEqual(_inspect_partial_finalizing_reset(Path("ignored"),intent,"sid"),
+                FinalizingReset(intent.id,Mode.FULL,"commit",phase="terminal",partial=True))
+            resume.assert_not_called()
+        with (patch("awqm.uninstall_scope.owned_file",return_value=None),
+              patch("awqm.windows_partial_reset_disarm.disarm_partial_reset_candidate",side_effect=RecoveryRequired()),
+              patch("awqm.windows_partial_reset_coordinator.load_partial_reset_candidate",return_value=(plan,intent)) as load,
+              patch("awqm.windows_full_reset.inspect_windows_desktop_full_custody",return_value=("held",))):
+            self.assertEqual(_inspect_partial_finalizing_reset(Path("ignored"),intent,"sid"),
+                FinalizingReset(intent.id,Mode.FULL,"rollback",phase="sealed",partial=True))
+            self.assertEqual(load.call_args.kwargs["disposition"],"rollback")
+            self.assertEqual(load.call_args.kwargs["phase"],"sealed")
+        with (patch("awqm.uninstall_scope.owned_file",return_value=None),
+              patch("awqm.windows_partial_reset_disarm.disarm_partial_reset_candidate",return_value="available") as disarm,
+              patch("awqm.windows_partial_reset_coordinator.load_partial_reset_candidate") as load):
+            self.assertEqual(_inspect_partial_finalizing_reset(Path("ignored"),intent,"sid"),
+                FinalizingReset(intent.id,Mode.FULL,"disarm",phase="pre_custody",partial=True))
+            self.assertFalse(disarm.call_args.kwargs["finish"]);load.assert_not_called()
+
 
 class FinalizingEvidence(unittest.TestCase):
     def test_disposition_from_exact_closeout_and_scope_rechecked(self):

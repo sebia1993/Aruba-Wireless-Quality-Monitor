@@ -19,6 +19,7 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_routes import open_secondary
+from tools.overview_anchor_geometry import assert_overview_anchors
 
 
 def verify_name_search(query, names):
@@ -39,6 +40,8 @@ def verify_name_search(query, names):
         for name in expected:
             expect(names.filter(has_text=name)).to_have_count(1)
         assert sorted(names.all_text_contents()) == expected
+
+
 
 
 def exercise(pw, root, desktop):
@@ -150,7 +153,16 @@ def exercise(pw, root, desktop):
         board.locator(".wlc-coverage-detail > summary").click()
         mini = board.locator(".operator-mini-trend").first
         expect(mini).to_be_visible()
+        delayed_history=[]
+        def defer_mini_history(route):
+            if not delayed_history and ("/api/history?" in route.request.url
+                    or "/api/history?" in (route.request.post_data or "")):
+                delayed_history.append(route)
+            else:
+                route.continue_()
+        page.route("**/api/**",defer_mini_history)
         mini.locator("summary").click()
+        expect(mini.get_by_text("저장 RF 지표 조회 중",exact=True)).to_be_visible()
         hourly_reads=[]
         page.on("request",lambda r: hourly_reads.append(r.url) if
                 "/api/rf/hourly" in r.url or "/api/rf/hourly" in (r.post_data or "") else None)
@@ -172,14 +184,24 @@ def exercise(pw, root, desktop):
         def overview_geometry():
             return page.evaluate("""() => {
               const nodes=[fixtureBoard[0],fixtureBoard[1],fixtureBoard[2],fixtureHistory];
+              const box=node=>{const r=node.getBoundingClientRect();return [r.top,r.height];};
               return {scroll:scrollY, viewport:innerHeight,
                       documentHeight:document.documentElement.scrollHeight,
-                      elements:nodes.map(node=> {
-                        const box=node.getBoundingClientRect();
-                        return [box.top,box.height];
-                      })};
+                      elements:nodes.map(box),
+                      anchors:[fixtureBoard[2],fixtureHistory.querySelector(':scope > summary')].map(box)};
             }""")
         initial_geometry=overview_geometry()
+        assert len(delayed_history)==1
+        delayed_history[0].continue_()
+        page.unroute("**/api/**",defer_mini_history)
+        expect(mini.locator(".operator-rf-sparkline")).to_be_visible()
+        page.clock.run_for(100)
+        settled_geometry=overview_geometry()
+        assert settled_geometry["documentHeight"]>initial_geometry["documentHeight"], (
+            "deferred real history did not expand the fixture",initial_geometry,settled_geometry)
+        assert_overview_anchors(initial_geometry,settled_geometry)
+        print("controlled late mini trend geometry",{"before":initial_geometry,"after":settled_geometry},flush=True)
+        previous_geometry=settled_geometry
 
         def board_publication(tick):
             before = page.locator("#last-published").text_content()
@@ -200,15 +222,22 @@ def exercise(pw, root, desktop):
             page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
         for tick in range(1, 6):
             board_publication(tick)
+            page.clock.run_for(100)
             actual=page.evaluate("""() => [fixtureBoard.map(n=>n.isConnected),
-              fixtureBoard[1].open,document.activeElement===fixtureBoard[2],scrollY]""")
-            assert actual==[[True,True,True],True,True,overview_scroll],(
-                tick,actual,{"before":initial_geometry,"after":overview_geometry()},
+              fixtureBoard[1].open,document.activeElement===fixtureBoard[2],
+              fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
+              fixtureBoard[2].closest('.operator-hourly-strip')===fixtureHourly]""")
+            after_geometry=overview_geometry()
+            assert actual==[[True,True,True],True,True,True,True,True,True],(
+                tick,actual,{"before":initial_geometry,"after":after_geometry},
                 hourly_reads,page.evaluate("""()=>{
               const newest=document.querySelector('.operator-hourly-strip button:not(:disabled)');
               return [fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];
             }"""))
+            assert_overview_anchors(initial_geometry,after_geometry)
+            assert_overview_anchors(previous_geometry,after_geometry)
+            previous_geometry=after_geometry
         assert len(hourly_reads)==1, hourly_reads
         # Also preserve focus inside the async-owned disclosure itself.
         mini.locator("summary").focus()

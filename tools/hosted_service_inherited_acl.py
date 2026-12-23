@@ -76,7 +76,7 @@ def qualify_inherited_fixture(service_sid,*,protect_fixture_root,set_fixture_own
         live=root/"live";stage=root/"stage"
         live.mkdir();stage.mkdir()
         source=live/"devices.sqlite3"; source.write_bytes(b"AWQM synthetic inherited ACL original")
-        candidate=stage/"00002.sqlite"; candidate.write_bytes(b"AWQM synthetic inherited ACL candidate")
+        candidate=stage/"0002.sqlite"; candidate.write_bytes(b"AWQM synthetic inherited ACL candidate")
         # Owner setup only on newly created disposable synthetic objects.
         # Never set or protect the inherited DACL itself.
         set_fixture_owner(root)
@@ -127,12 +127,12 @@ def qualify_inherited_fixture(service_sid,*,protect_fixture_root,set_fixture_own
                             or (target_parent/target_leaf).exists()):
                         raise RecoveryRequired()
                     rename_held_reset_object(obj,target,target_leaf)
-        move(source,stage,"00001.original",original_receipt,parents)
+        move(source,stage,"0001.original",original_receipt,parents)
         # Simulated restart: reconstruct independent native observation from
         # protected persisted fixture evidence, not from open original handles.
         if journal.read_bytes()!=stamp:raise RecoveryRequired()
         if source.exists():raise RecoveryRequired()
-        held_path=stage/"00001.original"
+        held_path=stage/"0001.original"
         with _hold_approved_reset_root(root) as (_,base),ExitStack() as stack:
             if base.identity!=root_id:raise RecoveryRequired()
             for folder,expected in zip((live,stage),parents,strict=True):
@@ -185,11 +185,11 @@ def qualify_inherited_fixture(service_sid,*,protect_fixture_root,set_fixture_own
         # Actual inherited original -> private hold, separate inherited
         # replacement -> private stage -> live, then reverse both. Native
         # same-volume moves must preserve all flags/ACE digests exactly.
-        move_private(source,private,"00001.original",original_receipt,original_acl)
-        move_private(candidate,private,"00002.sqlite",replacement_receipt,replacement_acl)
-        move_private(private/"00002.sqlite",live,"devices.sqlite3",replacement_receipt,replacement_acl)
-        move_private(source,private,"00002.sqlite",replacement_receipt,replacement_acl)
-        move_private(private/"00002.sqlite",stage,"00002.sqlite",replacement_receipt,replacement_acl)
-        move_private(private/"00001.original",live,"devices.sqlite3",original_receipt,original_acl)
+        move_private(source,private,"0001.original",original_receipt,original_acl)
+        move_private(candidate,private,"0002.sqlite",replacement_receipt,replacement_acl)
+        move_private(private/"0002.sqlite",live,"devices.sqlite3",replacement_receipt,replacement_acl)
+        move_private(source,private,"0002.sqlite",replacement_receipt,replacement_acl)
+        move_private(private/"0002.sqlite",stage,"0002.sqlite",replacement_receipt,replacement_acl)
+        move_private(private/"0001.original",live,"devices.sqlite3",original_receipt,original_acl)
         if any(private.iterdir()) or journal.read_bytes()!=stamp:raise RecoveryRequired()
         print("Inherited Service DACL fixture: equivalent parents, private staging, exact original/replacement ACL and rollback, reopened receipt exact; product gate unchanged",flush=True)

@@ -560,7 +560,11 @@ jobs:
       - name: Reactivate an existing desktop dashboard tab in isolated Windows Chromium
         run: python -m tools.desktop_browser_validation --channel chrome
       - name: Verify explicit backup-only consent without reset or deletion
-        run: python -m tools.desktop_reset_backup_review_browser
+        run: |
+          python -m tools.desktop_reset_backup_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_partial_reset_handoff_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual synthetic diagnostic browser validation
         run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Check unified dashboard at two display sizes, scales and themes

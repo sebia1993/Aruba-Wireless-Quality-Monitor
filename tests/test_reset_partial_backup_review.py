@@ -119,6 +119,46 @@ class ExplicitPartialBackup(TestCase):
         self.assertEqual(call({**create,"partial_acknowledged":True})[0],409)
         writer.assert_called_once()
         self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+        from awqm.desktop_reset_handoff import DesktopResetHandoff
+        final={**base,"action":"execute_partial","backup_job":started["job"],"confirmation":"전체 초기화",
+               "final_omissions_confirmed":True,"omitted_count":len(self.coverage.credentials)+len(self.coverage.unsupported)}
+        self.assertEqual(call(final)[0],409) # native gate stays false by default
+        ops.reset_handoff=DesktopResetHandoff(partial_enabled=True) # qualification fixture only
+        self.enterContext(patch("awqm.desktop_reset_handoff.current_sid",return_value="S-1-5-21-1"))
+        run=self.enterContext(patch("awqm.windows_partial_reset_coordinator.run_partial_reset_candidate",return_value=SimpleNamespace(status="completed")))
+        ops._reset_backup_review._verify=Mock(side_effect=lambda plan,review,receipt,**kw:receipt)
+        self.assertEqual(call({**final,"final_omissions_confirmed":False})[0],400)
+        self.assertEqual(call({**final,"omitted_count":999})[0],409)
+        self.assertEqual(call(final,token="bad")[0],403)
+        self.assertEqual(call(final)[0],202)
+        self.assertEqual(call(final)[0],409)
+        run.assert_not_called()
+        self.assertEqual(call({"action":"cancel_pending","receipt":base["receipt"]})[0],200)
+        ops.reset_handoff.explicit_exit()
+        self.assertIsNone(ops.reset_handoff.finish(drained=True))
+        run.assert_not_called()
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+        # A new exact copy and a separate final acknowledgement are mandatory.
+        ops.reset_handoff=DesktopResetHandoff(partial_enabled=True)
+        _,new=call({"action":"preview","mode":"full","backup":True})
+        self.assertTrue(new["can_queue_verified_partial_backup"])
+        self.assertFalse(new.get("can_queue_verified_backup",False))
+        next_base={"mode":"full","receipt":new["receipt"]}
+        _,dest=call({**next_base,"action":"backup_destination_review","destination":r"D:\backup\outside","partial":True})
+        code,job=call({**next_base,"action":"backup_create_only","backup_receipt":dest["backup_receipt"],"acknowledged":True,"partial_acknowledged":True})
+        self.assertEqual(code,202)
+        ops._reset_backup_review._job_thread.join(2)
+        self.assertEqual(call({"action":"backup_only_status","job":job["job"]})[1]["state"],"verified_partial")
+        run.assert_not_called()
+        new_final={**final,**next_base,"backup_job":job["job"]}
+        self.assertEqual(call(new_final)[0],202)
+        run.assert_not_called()
+        ops.reset_handoff.explicit_exit()
+        self.assertEqual(ops.reset_handoff.finish(drained=True),"completed")
+        self.assertIsNone(ops.reset_handoff.finish(drained=True))
+        run.assert_called_once(); self.assertIs(type(run.call_args.args[1]),__import__("awqm.windows_partial_reset_seal",fromlist=["PartialResetPreparation"]).PartialResetPreparation)
+        self.assertTrue(all((self.root/p).exists() for p in self.plan.purge_files))
 
     def test_one_use_private_partial_prearm_approval_cannot_be_replayed_or_used_for_v1(self):
         from awqm.windows_partial_reset_seal import PartialResetPreparation
