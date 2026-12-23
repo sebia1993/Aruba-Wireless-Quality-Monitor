@@ -337,8 +337,10 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 try:observation=json.loads(selected.stdout)
                 except (ValueError,TypeError):observation={}
                 print(json.dumps({"native_tree_selection":observation},sort_keys=True),flush=True)
-                require(selected.returncode==0 and observation=={"drive_found":True,"leaf_found":True,
-                    "leaf_selected":True,"tree_observed":True},"Exact native synthetic destination not selected")
+                require(selected.returncode==0 and all(observation.get(key) is True for key in
+                    ("drive_found","leaf_found","leaf_selected","tree_observed"))
+                    and observation.get("stage")=="complete" and observation.get("error_kind")=="none",
+                    "Exact native synthetic destination not selected")
                 require(folder_dialog()==folder and user.IsWindowEnabled(folder[2])
                         and user.PostMessageW(folder[2],0x00F5,0,0),"Could not accept exact selected directory")
                 def backup_confirmation():
