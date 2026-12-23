@@ -178,6 +178,46 @@ class RawCoordinatorTests(TestCase):
                 self.assertTrue((root/".awqm-raw-retirement-qualification").is_dir())
                 self.assertFalse((root/(".awqm-raw-retirement-closed-"+"c"*32)).exists())
 
+    def test_durable_recovery_owner_is_bound_to_windows_identity_not_browser_session(self):
+        from awqm.windows_raw_coordinator import raw_recovery_owner_tag
+        root,data,*_=self.fixture(self.enterContext(TemporaryDirectory()))
+        other_root,other_data,*_=self.fixture(self.enterContext(TemporaryDirectory()))
+        sid="S-1-5-21-100-200-300-1001"
+        tag=raw_recovery_owner_tag(root,sid)
+        self.assertEqual(tag,raw_recovery_owner_tag(root,sid))
+        self.assertNotEqual(tag,raw_recovery_owner_tag(other_root,sid))
+        self.assertNotEqual(tag,raw_recovery_owner_tag(root,"S-1-5-21-100-200-300-1002"))
+        self.assertNotIn(sid,tag)
+        self.assertEqual(len(tag),64)
+
+    def test_recovery_saved_point_is_discovered_from_exact_identity_and_manifest(self):
+        from awqm.windows_raw_coordinator import find_raw_recovery_saved_point
+        root,data,backup,days,kept,now=self.fixture(self.enterContext(TemporaryDirectory()))
+        owner=lambda:"fixture"
+        planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+        rec=planner.preview(days,("raw",),owner=owner,quiescent=lambda:True)
+        intent=make_raw_candidate_intent(planner,rec.receipt,days,state=root,backup=backup,
+                    owner=owner,quiescent=lambda:True,approved=True,operation="a"*32)
+        self.assertEqual(find_raw_recovery_saved_point(root,intent,allowed=lambda:True),backup)
+        from shutil import copytree
+        copytree(backup,backup.parent/("manual-"+"b"*32))
+        self.assertEqual(find_raw_recovery_saved_point(root,intent,allowed=lambda:True),backup)
+        with self.assertRaises(PlanRejected):
+            find_raw_recovery_saved_point(root,intent,allowed=lambda:False)
+        marker=backup/"manifest.json"
+        original=marker.read_bytes()
+        marker.write_bytes(original+b" ")
+        with self.assertRaises(PlanRejected):
+            find_raw_recovery_saved_point(root,intent,allowed=lambda:True)
+
+    def test_recovery_discovery_requires_a_live_native_owner_before_reading(self):
+        from awqm.windows_raw_coordinator import discover_protected_raw_recovery
+        with patch("awqm.windows_raw_coordinator._canonical_root") as lookup:
+            with self.assertRaises(PlanRejected):
+                discover_protected_raw_recovery(state=Path("unused"),expected_sid="fixture",
+                    owner=lambda:None,quiescent=lambda:False)
+            lookup.assert_not_called()
+
     def test_recovery_requires_new_explicit_approval_before_native_scope_access(self):
         from awqm.windows_raw_coordinator import recover_protected_windows_raw_candidate
         with patch("awqm.windows_raw_coordinator._canonical_root") as lookup:
@@ -225,8 +265,17 @@ class RawCoordinatorTests(TestCase):
                             expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=False)
                     with self.assertRaises(PlanRejected):
                         require_raw_candidate_startup_clear(root)
-                    outcome=coordinator.recover_protected_windows_raw_candidate(intents[0],state=root,backup=backup,
-                        expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True)
+                    # A restarted Desktop has a newly authenticated web owner.
+                    # Durable scope is still the original Windows SID and root.
+                    owner_after_restart=lambda:"new independently authenticated recovery session"
+                    actual_intent,actual_backup,stage=coordinator.discover_protected_raw_recovery(
+                        state=root,expected_sid=current_sid(),owner=owner_after_restart,quiescent=quiescent)
+                    self.assertEqual((actual_intent,actual_backup),(intents[0],backup))
+                    self.assertEqual(stage,"delete_mode_verified")
+                    with patch.object(coordinator,"execute_raw_delete_candidate") as execute_again:
+                        outcome=coordinator.recover_protected_windows_raw_candidate(actual_intent,state=root,backup=actual_backup,
+                            expected_sid=current_sid(),owner=owner_after_restart,quiescent=quiescent,approved=True)
+                        execute_again.assert_not_called()
                     self.assertEqual(len(intents),1)
                 self.assertEqual(outcome,"committed" if after_commit else "rolled_back")
                 require_raw_candidate_startup_clear(root)
@@ -269,8 +318,12 @@ class RawCoordinatorTests(TestCase):
                     self.assertEqual((root/(".awqm-raw-retirement-receipt-"+"e"*32)).is_dir(),interruption=="closeout_terminal_candidate")
                     with self.assertRaises(PlanRejected):
                         require_raw_candidate_startup_clear(root)
+                    discovered,saved,stage=coordinator.discover_protected_raw_recovery(
+                        state=root,expected_sid=current_sid(),owner=owner,quiescent=lambda:True)
+                    self.assertEqual((discovered,saved),(intents[0],backup))
+                    self.assertIn(stage,("modes_restored","archived"))
                     with patch.object(coordinator,"execute_raw_delete_candidate") as execute:
-                        outcome=coordinator.recover_protected_windows_raw_candidate(intents[0],state=root,backup=backup,
+                        outcome=coordinator.recover_protected_windows_raw_candidate(discovered,state=root,backup=saved,
                             expected_sid=current_sid(),owner=owner,quiescent=lambda:True,approved=True)
                         execute.assert_not_called()
                     self.assertEqual(outcome,"committed")

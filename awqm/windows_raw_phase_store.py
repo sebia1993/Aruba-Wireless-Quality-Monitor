@@ -288,6 +288,33 @@ class WindowsRawPhaseCandidateStore:
         with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
             return self._read(volume, verify)[0]
 
+    def read_pending_recovery(self):
+        """Read only protected restart evidence, including the archive-only boundary."""
+        import win32file
+        with self._owner_root() as (volume,still):
+            if _stamp(self.folder,directory=True) is not None:
+                with self._phase_dir(volume,still) as verify:
+                    return self._read(volume,verify)[0]
+            before=_closeout_stamp(self.closeout)
+            if before is None:
+                raise PlanRejected("native raw recovery evidence absent")
+            with _pin(self.closeout,directory=False,volume=volume,owner=self.sid,
+                      share_write=False) as (handle,identity):
+                _private_acl(handle,self.sid)
+                status,raw=win32file.ReadFile(handle,before[2])
+                if (status or type(raw) is not bytes or len(raw)!=before[2]
+                        or identity[1]!=before[1] or _closeout_stamp(self.closeout)!=before):
+                    raise PlanRejected("raw closeout recovery receipt changed")
+                intent,outcome=decode_raw_phase(raw)
+                self._check(intent)
+                still()
+                if (outcome not in ("committed","rolled_back")
+                        or self.folder.exists() or self.folder.is_symlink()
+                        or _handle_id(handle,directory=False,volume=volume)!=identity
+                        or _closeout_stamp(self.closeout)!=before):
+                    raise PlanRejected("raw closeout recovery receipt unverified")
+                return intent,"archived"
+
     def advance(self, intent, phase):
         self._check(intent)
         with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
