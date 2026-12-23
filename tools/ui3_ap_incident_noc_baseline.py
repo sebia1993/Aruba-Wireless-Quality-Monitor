@@ -1,0 +1,83 @@
+"""A05/A06: actual AP-entry default must not automatically include normal APs.
+
+Synthetic saved observations only. Before/after captures are optional and use
+the identical scope. No extra SSH, fabricated API results, or operating data.
+"""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from tools.browser_device_validation import server
+from tools.ui3_ap_area_health_cards import sample_view
+from tools.ui3_routes import open_secondary
+
+
+def exercise(page, evidence=None):
+    page.set_default_timeout(12000)
+    page.locator("#nav [data-view=observations]").click()
+    cards = page.get_by_role("group", name="AP 상태별 조회")
+    expect(cards).to_be_visible()
+    listing = page.locator('table[data-column-schema="obs-ap"] tbody')
+    expect(listing).to_be_visible()
+    # Snapshot the entry before switching views; normal rows may not be in
+    # future default result. Explicit full-list retrieval must retain them.
+    labels = cards.get_by_role("button").all_text_contents()
+    initial = listing.inner_text()
+    def capture(name):
+        if evidence:
+            page.screenshot(path=str(evidence / (name+".png")),full_page=True)
+    capture("app-01")
+    full = cards.get_by_role("button", name="전체 AP", exact=False)
+    full.click()
+    normal = listing.get_by_role("button", name="AP-3F-03", exact=True)
+    expect(normal).to_be_visible()
+    normal.click()
+    drawer = page.locator("#detailBody")
+    expect(drawer.get_by_role("heading", name="AP-3F-03 · AP 요약")).to_be_visible()
+    capture("app-02")
+    page.keyboard.press("Escape")
+    open_secondary(page,"incidents")
+    expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
+    expect(page.locator("#incident-index")).to_be_visible()
+    capture("app-03")
+    page.locator("#nav [data-view=overview]").click()
+    page.locator("#noc-mode").click()
+    expect(page.locator(".operator-noc")).to_be_visible()
+    capture("app-04")
+    # The requested initial default is the review set, not all APs. A
+    # measured normal AP is a negative control; it remains on explicit All.
+    assert "AP-3F-03" not in initial, (
+        "A05/A06 baseline: normal AP is shown on initial AP list; "
+        f"existing entry labels: {labels!r}")
+    assert any("확인 필요" in label for label in labels), labels
+    assert any("장애 확정" in label for label in labels), labels
+
+
+def main():
+    evidence = os.environ.get("AWQM_AP_INCIDENT_EVIDENCE")
+    target = Path(evidence) if evidence else None
+    if target:
+        target.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        root = Path(tmp)
+        view = sample_view(root/"records")
+        try:
+            with server(root/"desktop") as (url,token,devices), pw.chromium.launch(
+                    executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
+                devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
+                with patch.object(devices.operations.diagnostics,"view",return_value=view):
+                    page=browser.new_page(viewport={"width":1366,"height":768})
+                    page.goto(url+"#settings="+token)
+                    try:
+                        exercise(page,target)
+                    finally:
+                        assert not devices.monitor.requests
+        finally:
+            view.store.close()
+
+
+if __name__=="__main__":
+    main()
