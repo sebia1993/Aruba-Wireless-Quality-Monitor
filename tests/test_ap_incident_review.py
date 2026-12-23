@@ -267,3 +267,32 @@ class SharedNocReviewTests(TestCase):
         self.assertEqual(narrow["cases"]["total"],2)
         self.assertFalse(narrow["cases"]["complete"])
         self.assertNotIn("case-unknown",[row["id"] for row in narrow["confirmed_cases"]])
+
+class ApDetailReviewTests(TestCase):
+    def test_current_detail_composes_reasons_with_exact_case_and_withholds_down_count(self):
+        from awqm.ap_incident_review import project_ap_detail
+        detail=dict(id="a",ap_name="AP-F",controller="w",published_at=100,
+            operator_reading=dict(fresh_rows=1,scope_rows=1,total_clients=8,
+                client_total=dict(state="confirmed",observed_at=60),
+                review_rf_reasons=[dict(kind="rf_danger",metric="utilization",value=89,first_at=60,last_at=60)]))
+        context=dict(publication=100,coverage=dict(incidents="ready",connection="observed",hang="ready"),
+            connections=[dict(ap_token="a",controller="w",state="disconnected",down_since=80,last_valid=100,ref="r",occurrences=2)],
+            hangs=[dict(ap_token="a",controller="w",observed_at=90,incident_id="h")],
+            incidents=[dict(id="case",source="availability",controller="w",target="a",impact=True,started=80,updated=90),
+                       dict(id="foreign",source="availability",controller="other",target="a",impact=True)])
+        result=project_ap_detail(detail,context,maintained=False)
+        self.assertEqual([r["kind"] for r in result["review"]["reasons"]],["impact","down","hang","repeat","rf_danger"])
+        self.assertEqual(result["review"]["service_impact"],"confirmed")
+        self.assertEqual(result["review"]["cases"],[dict(id="case",source="availability",controller="w",started=80,updated=90)])
+        self.assertEqual(result["prior_client_total"],dict(count=8,observed_at=60,basis="confirmed"))
+        self.assertIsNone(result["operator_reading"]["total_clients"])
+        self.assertEqual(detail["operator_reading"]["total_clients"],8)
+        self.assertTrue(result["review"]["unknown"] is False)
+        stale=project_ap_detail(detail,dict(context,publication=101),maintained=False)
+        self.assertEqual(stale["review"]["representative"],"unknown")
+        self.assertEqual(stale["review"]["service_impact"],"unconfirmed")
+        self.assertEqual(stale["review"]["cases"],[])
+        self.assertIsNone(stale["operator_reading"]["total_clients"])
+        held=project_ap_detail(detail,context,maintained=True)
+        self.assertEqual([r["kind"] for r in held["review"]["reasons"]],["impact"])
+        self.assertEqual(held["review"]["service_impact"],"confirmed")

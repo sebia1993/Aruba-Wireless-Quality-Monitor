@@ -2007,11 +2007,14 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             summary = ap_summary(target, meta, source=source, available=available,
                                  cache=effective_cache, now=now)
             maintained = maintenance_id(view, physical) in maintenance_ids(maintenance)
-            counts = _client_total(target)
+            current_reading = _ap_operator_reading(target, "", include_bands=False)
+            counts = {key: current_reading.get(key) for key in ("total_clients","partial_clients","client_total",
+                "fresh_rows","scope_rows","oldest_observed_at","review_rf_reasons")}
             if maintained or summary["status"] != "current":
                 counts = {"total_clients": None, "partial_clients": None,
                           "client_total": {"state": "delayed", "reason": "no_current_count",
-                                           "valid_radios": 0, "expected_radios": None, "observed_at": None}}
+                                           "valid_radios": 0, "expected_radios": None, "observed_at": None},
+                          "fresh_rows":0,"scope_rows":current_reading["scope_rows"],"review_rf_reasons":[]}
             summary["maintained"] = maintained
             summary["operator_reading"] = counts
             return summary

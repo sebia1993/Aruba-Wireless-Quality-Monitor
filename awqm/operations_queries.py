@@ -381,6 +381,12 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
                            controller=q.get("controller", ""), area_reference="area_reference" in q,
                            maintenance=q.get("maintenance",""), ap_client_surge=ap_client_surge, ap_loss=ap_loss,
                            ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q, **evidence)
+        if detail is not None and role in ("admin","operator") and incident_context is not None:
+            from .ap_incident_review import load_review_context, project_ap_detail
+            ctx = load_review_context(view, incident_context, controller=detail["controller"])
+            maintained = (detail.get("maintained") is True or
+                          detail.get("maintenance_id") in maintenance_ids(q.get("maintenance","")))
+            detail = project_ap_detail(detail, ctx, maintained=maintained)
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))

@@ -1279,7 +1279,7 @@ async function openIncidentApSummary(id,origin){
       const total=el("div");
       total.append(el("strong","AP 연결 단말 수"),dom.apClientTotal(summary.operator_reading,
         {current:summary.status==="current",maintained:summary.maintained===true}));
-      panel.append(total);
+      panel.append(apReviewOverview(summary,{total}));
     }
     panel.append(el("h4","SSID 상태 및 고유 단말 수"));
     panel.append(summary.ssids.length?table(["SSID","관측 상태","고유 단말 수"],summary.ssids.map(row=>[
@@ -4197,6 +4197,67 @@ function physicalApHangHistory(detail, apToken, current){
   });
   return panel;
 }
+function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
+  const review=detail.review||{}, kind=review.representative||"unknown";
+  const labels={impact:"서비스 영향 확인",down:"AP Down",hang:"Hang 의심",repeat:"Up/Down 반복",
+    rf_danger:"RF 위험",rf_watch:"RF 주의 연속",maintained:"계획 점검",
+    unknown:"판정 미확인",no_current_reason:"현재 확인 사유 없음"};
+  const next={impact:"진행 중인 사건과 실제 조치를 확인하세요.",down:"전환 이력과 현장 전원·포트를 확인하세요.",
+    hang:"신규 접속과 기존 단말 통신 근거를 확인하세요.",repeat:"최근 24시간 연결 전환 이력을 확인하세요.",
+    rf_danger:"RF 추세와 동일 채널 관측을 비교하세요.",rf_watch:"같은 지표의 연속 관측과 다음 수집을 확인하세요.",
+    unknown:"소속 WLC의 수집 기록과 마지막 유효 자료를 확인하세요.",maintained:"계획 점검 상태를 확인하세요.",
+    no_current_reason:"기존 관측을 유지하되 현장 상태와 비교하세요."};
+  const section=el("section",null,"obs-detail-section ap-incident-summary");
+  section.setAttribute("aria-label","현재 문제와 판단 근거");
+  section.dataset.tone=["impact","down","rf_danger"].includes(kind)?"bad":
+    ["hang","repeat","rf_watch"].includes(kind)?"warn":kind==="no_current_reason"?"ok":"muted";
+  section.append(el("h4","현재 문제 · "+(labels[kind]||labels.unknown)),
+    el("p",kind==="no_current_reason"?"저장된 유효 근거에서 현재 확인 사유가 없습니다. 실제 정상 여부는 별도 확인이 필요합니다.":
+      kind==="unknown"?"유효한 근거가 부족하여 현재 문제를 판단할 수 없습니다.":
+      kind==="maintained"?"계획 점검으로 일반 확인 목록에서 제외됩니다. 미종료 확정 사건은 유지됩니다.":
+      "현재 저장 관측에서 "+(labels[kind]||labels.unknown)+" 상태가 확인되었습니다. 원인은 별도 확인이 필요합니다."));
+  const stamp=review.last_valid||detail.operator_reading?.oldest_observed_at;
+  section.append(el("p","최근 유효 시각: "+(Number.isSafeInteger(stamp)?kst(stamp)+" KST":"미확인")+
+    (review.unknown?" · 일부 출처 미확인 / 해당 구간의 지속 시간 미확정":""),"obs-note"));
+  const reasons=Array.isArray(review.reasons)?review.reasons:[];
+  if(reasons.length){
+    const list=el("ul",null,"ap-incident-reasons");
+    for(const reason of reasons){
+      let text=labels[reason.kind]||"근거 미확인";
+      if(reason.metric)text+=" · "+({utilization:"사용률",interference:"간섭률",noise:"NF"}[reason.metric]||"측정값")+
+        " "+reason.value+(reason.metric==="noise"?" dBm":"%")+" · "+(reason.band||"대역 미확인")+" CH "+(reason.channel??"미확인");
+      if(Number.isSafeInteger(reason.first_at))text+=" · 최초 "+kst(reason.first_at)+" KST";
+      if(Number.isSafeInteger(reason.last_at))text+=" · 최근 "+kst(reason.last_at)+" KST";
+      if(Number.isSafeInteger(reason.observed_seconds))text+=" · 유효 관측 "+reason.observed_seconds+"초";
+      if(Number.isSafeInteger(reason.occurrences))text+=" · 최근 24시간 "+reason.occurrences+"회";
+      const item=el("li",text);
+      if(typeof actions[reason.kind]==="function"){
+        const button=el("button","근거 보기");button.type="button";button.addEventListener("click",actions[reason.kind]);item.append(" ",button);
+      }
+      list.append(item);
+    }
+    section.append(list);
+  }
+  const impact={confirmed:"서비스 영향 확인",not_confirmed:"서비스 영향 확인 근거 없음",unconfirmed:"서비스 영향 미확인"};
+  section.append(el("p",impact[review.service_impact]||impact.unconfirmed,"ap-incident-impact"));
+  if(total)section.append(total);
+  const prior=detail.prior_client_total;
+  if(Number.isSafeInteger(prior?.count)&&Number.isSafeInteger(prior.observed_at))
+    section.append(el("p","이탈 전 확인 단말 "+prior.count+"대 · "+kst(prior.observed_at)+" KST (현재·피해 단말 수 아님)","obs-note"));
+  section.append(el("p","다음 확인: "+(next[kind]||next.unknown)));
+  if(typeof actions[kind]==="function"&&!reasons.length){
+    const link=el("button","관련 근거 보기");link.type="button";link.onclick=actions[kind];section.append(link);
+  }
+  for(const event of review.cases||[]){
+    const detail=el("p","현재 사건 · "+event.id+
+      (Number.isSafeInteger(event.started)?" · 발생 "+kst(event.started)+" KST":"")+
+      (Number.isSafeInteger(event.updated)?" · 처리 갱신 "+kst(event.updated)+" KST":""));
+    if(caseLink){const link=el("button","진행 중인 사건 보기");link.type="button";link.onclick=()=>caseLink(event);detail.append(" ",link);}
+    section.append(detail);
+  }
+  return section;
+}
+
 async function openApDetail(apToken,trendHours=0,controller=boardFilters.controller||"",clientMatch=null){
   if(!unified?.operatorApToken(apToken)||expired)return;
   apDetailRead?.abort();
@@ -4213,7 +4274,8 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
   out.replaceChildren(el("p","물리 AP 상세 조회 중"));
   try{
     const params=new URLSearchParams({id:apToken});
-    if(!detailRoute&&!boardFilters.cluster_group){params.set("area_reference","1");applyMaintenanceScope(params);}
+    if(!detailRoute&&!boardFilters.cluster_group)params.set("area_reference","1");
+    applyMaintenanceScope(params);
     if(controller)params.set("controller",controller);
     const requestedAt=performance.now();
     const d=await readJson(scopeRequestPath("/api/observations/ap?"+params),readController.signal);
@@ -4725,15 +4787,29 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
         heading.scrollIntoView({block:"nearest"});
       };
       links.append(button);
+      return button;
     }
     openSection("단말·사용량",clientElements,desktopHost?valid=>{
       const extra=el("div");
       extra.append(clientTablePanel(apToken,d,valid),apTrafficEvidencePanel(d,apToken,valid));
       return extra;
     }:null);
-    openSection("이력·조치",historyElements);
+    const historySection=openSection("이력·조치",historyElements);
+    const rfEvidence=()=>{if(current()&&!goHistory.disabled)goHistory.click();};
+    const historyEvidence=()=>{if(current())historySection.click();};
+    const caseLink=event=>{
+      if(!current()||!["hang","hang_v15","availability","rf"].includes(event.source)||!event.id||event.controller!==d.controller)return;
+      saveV15ReturnState({selected:{kind:"ap",id:apToken,physical:true}});
+      const kind={hang:"hang",hang_v15:"hang",availability:"availability",rf:"rf"}[event.source];
+      Object.assign(incidentIndexState.current,{kind,page:1,q:event.id,notes:false,focus:false,confirmedOnly:false,
+        workflow:"all",exactCase:{id:event.id,source:event.source,controller:event.controller}});
+      Object.assign(incidentsHubState,{tab:"current",toolsOpen:false,hangGroup:null,autoRun:false});
+      navigate("incidents");
+    };
+    const overview=apReviewOverview(d,{total:summaryTotal,actions:{down:historyEvidence,hang:historyEvidence,
+      repeat:historyEvidence,rf_danger:rfEvidence,rf_watch:rfEvidence,unknown:()=>{if(current())goDiag.click();}},caseLink});
     // Keep the operating summary ahead of optional equipment and historical evidence.
-    summary.append(summaryTotal,radioSec,ssidSec,links,currentTools,equipment,more);
+    summary.append(overview,radioSec,ssidSec,links,currentTools,equipment,more);
     out.append(summary,sub);
   }catch(e){
     if(current())out.replaceChildren(el("p","물리 AP 상세 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
@@ -7260,7 +7336,8 @@ async function renderObservationsHub(parent){
           const trend=maintained?null:op.trend;
           const priorNormal=maintained?null:op.prior_normal;
           if(maintained){
-            state.replaceChildren(operatorMaintenanceBadge(ap.maintenance_id,ap.ap_name));
+            if(review?.confirmed)state.append(operatorMaintenanceBadge(ap.maintenance_id,ap.ap_name));
+            else state.replaceChildren(operatorMaintenanceBadge(ap.maintenance_id,ap.ap_name));
           }else{
             const grade=apRfGradeBadge(op.rf_grade,b);
             if(grade)state.append(grade);
@@ -8425,7 +8502,7 @@ function incidentIndex(section,openPanel){
       const exact=!history?state.exactCase:null;
       const shown=exact?data.rows.filter(row=>row.id===exact.id&&row.source===exact.source&&row.controller===exact.controller):data.rows;
       if(exact){
-        nodes.push(el("p","NOC에서 선택한 정확한 사건 · "+exact.id),
+        nodes.push(el("p","선택한 정확한 사건 · "+exact.id),
           button("전체 현재 사건",()=>{state.exactCase=null;state.q="";query.value="";state.page=1;void load();}));
       }
       if(!shown.length)nodes.push(el("p",exact?"선택한 원본 사건을 현재 범위에서 다시 확인할 수 없습니다.":data.complete?"조건에 맞는 사건 기록이 없습니다. 보존 범위와 수집 공백을 확인하세요.":"확인된 기록이 없습니다. 미조회 출처가 있습니다."));
@@ -11531,6 +11608,7 @@ async function openNocApSummary(ref,opener,scope){
   $("close").focus({preventScroll:true});
   try{
     const q=new URLSearchParams({id:ref.id,controller:ref.controller,summary:"1"});
+    applyMaintenanceScope(q);
     const summary=await readJson(scopeRequestPath("/api/observations/ap?"+q),read.signal);
     if(!current())return;
     if(summary.summary!==true||summary.identity_verified!==true||summary.id!==ref.id||

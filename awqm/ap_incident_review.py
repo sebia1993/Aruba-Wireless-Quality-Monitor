@@ -239,6 +239,47 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
     return counts,selected
 
 
+def project_ap_detail(detail, context, *, maintained):
+    """Use exactly the list's decision for one authorized physical AP.
+
+    Cases are an opaque source/controller/id triple, not a name match.
+    A publication race withholds the display count and decision.
+    """
+    ctx = context or {}
+    valid = type(detail.get("published_at")) is int and ctx.get("publication") == detail["published_at"]
+    coverage = ctx.get("coverage", {}) if valid else {}
+    row = dict(detail, maintenance_active=bool(maintained))
+    if not valid:
+        from .observations_view import _withhold_current_ap_counts
+        reading = dict(row.get("operator_reading") or {})
+        _withhold_current_ap_counts(reading)
+        reading.update(fresh_rows=0)
+        reading.pop("client_reference", None)
+        reading.pop("client_peak_radio", None)
+        row["operator_reading"] = reading
+    _, rows = project_ap_review([row], connections=ctx.get("connections", ()) if valid else (),
+        hangs=ctx.get("hangs", ()) if valid else (), incidents=ctx.get("incidents", ()) if valid else (), mode="all")
+    projected = rows[0]
+    review = projected["review"]
+    # Lack of incident evidence must not be described as no service impact.
+    review["service_impact"] = ("confirmed" if review["confirmed"] else
+        "not_confirmed" if coverage.get("incidents") == "ready" else "unconfirmed")
+    if not maintained and (not valid or coverage.get("connection") != "observed" or
+            coverage.get("hang") != "ready" or coverage.get("incidents") != "ready"):
+        review["unknown"] = True
+        if not review["reasons"]:
+            review["representative"] = "unknown"
+    review["coverage"] = dict(coverage)
+    review["cases"] = [{k: item.get(k) for k in ("id","source","controller","started","updated")}
+        for item in ctx.get("incidents", ()) if valid and item.get("target") == detail["id"]
+        and item.get("controller") == detail["controller"] and item.get("impact")
+        and not item.get("observed_recovery") and item.get("source") in ("hang","hang_v15","availability","rf")
+        and isinstance(item.get("id"), str)]
+    review["cases"].sort(key=lambda case: (case["source"],case["id"],case["controller"]))
+    projected.pop("maintenance_active", None)
+    return projected
+
+
 def link_review_inventory(view, ledger):
     """Keep a service ledger identity independent when Radio has never arrived.
     Resolve cross-namespace wired MAC only with a unique retained owner; a
@@ -295,7 +336,7 @@ def load_review_context(view, context, *, controller="", narrow=False):
     now = int(view.clock())
     with view.lock:
         stamp = view.meta.get("published_at")
-    result = dict(connections=[],hangs=[],incidents=[],complete=False,
+    result = dict(connections=[],hangs=[],incidents=[],complete=False,publication=stamp,
                   coverage={"connection":"unavailable","hang":"unavailable","incidents":"unavailable"},
                   unlinked_connection=0,unlinked_cases=0)
     if not context.get("owner"):

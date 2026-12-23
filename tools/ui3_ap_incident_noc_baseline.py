@@ -47,7 +47,18 @@ def exercise(page, evidence=None):
     normal.click()
     drawer = page.locator("#detailBody")
     expect(drawer.get_by_role("heading", name="AP-3F-03 · AP 요약")).to_be_visible()
+    summary=drawer.get_by_role("region",name="현재 문제와 판단 근거")
+    expect(summary).to_be_visible()
+    expect(summary).to_contain_text("다음 확인:")
+    expect(summary).to_contain_text("서비스 영향")
+    expect(summary).not_to_contain_text("서비스 영향 확인 상태")
     capture("app-02")
+    page.keyboard.press("Escape")
+    listing.get_by_role("button",name="AP-3F-01",exact=True).click()
+    expect(drawer.get_by_role("heading",name="AP-3F-01 · AP 요약")).to_be_visible()
+    expect(summary).to_contain_text("AP Down")
+    expect(summary).to_contain_text("미측정")
+    capture("app-02-composite")
     page.keyboard.press("Escape")
     open_secondary(page,"incidents")
     expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
@@ -100,6 +111,10 @@ def main():
                 tx.put("watermarks",uid,dict(uid=uid,site="fixture",scope="east",controller="WLC-1",
                     service="service",name="Ledger fixture Down",at=now,deadline=now+600,
                     state="DOWN",severity="warning",risk="R0",last_valid=now,metrics={}))
+                matched="fixture:02:00:00:00:00:01"
+                tx.put("watermarks",matched,dict(uid=matched,site="fixture",scope="east",controller="WLC-1",
+                    service="service",name="AP-3F-01",at=now,deadline=now+600,state="DOWN",
+                    severity="warning",risk="R0",last_valid=now,down_since=now-30,metrics={}))
                 tx.put("peers","east",dict(at=now,state="success",scope="east"))
             with server(root/"desktop") as (url,token,devices), pw.chromium.launch(
                     executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
