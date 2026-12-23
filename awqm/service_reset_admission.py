@@ -37,14 +37,27 @@ def require_default_service_storage(root):
     reparse-point or directory records block the same way. Missing config
     after an already sealed FULL transaction is permitted.
     """
-    from .service_config import safe_path
-    for relative in ("config/storage-locations.json","config/observation-restore-pointer.json"):
+    from pathlib import Path
+    import stat
+    config=Path(root)/"config"
+    try:
+        meta=config.lstat()
+    except FileNotFoundError:
+        # A previously sealed default FULL reset can remove configuration.
+        return
+    except OSError:
+        raise SelectedServiceStorageNotAdmitted("Service storage location or restore record not admitted") from None
+    if (not stat.S_ISDIR(meta.st_mode)
+            or getattr(meta,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise SelectedServiceStorageNotAdmitted("Service configuration directory cannot be verified")
+    for name in ("storage-locations.json","observation-restore-pointer.json"):
         try:
-            path=safe_path(root,relative)
-            path.lstat()
+            # lstat only: never follow the record to any other data path or
+            # open its contents, even if the record itself is a reparse point.
+            (config/name).lstat()
         except FileNotFoundError:
             continue
-        except (OSError,ValueError):
+        except OSError:
             raise SelectedServiceStorageNotAdmitted("Service storage location or restore record not admitted") from None
         raise SelectedServiceStorageNotAdmitted("Service storage location or restore record not admitted")
 
