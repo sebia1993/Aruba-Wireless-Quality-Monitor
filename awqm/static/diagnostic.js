@@ -8512,7 +8512,10 @@ function incidentIndex(section,openPanel){
     // time, never the pre-request scroll position or a different view.
     const captureToolAnchor=()=>{
       const node=box.parentElement?.querySelector("#incident-investigation-tools > summary");
-      if(!active()||!node?.isConnected||window.scrollY<=0)return null;
+      if(!active()||!node?.isConnected)return null;
+      // The disclosure can already be visible near the bottom at scrollY=0.
+      // Preserve that real on-screen position when a delayed index inserts
+      // rows above; zero scroll is not evidence of an invisible control.
       const rect=node.getBoundingClientRect();
       // A partially clipped disclosure is still usable. Fractional CSS
       // pixels at Windows scaling/forced colors must not drop its anchor.

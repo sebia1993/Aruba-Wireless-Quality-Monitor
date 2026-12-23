@@ -19,7 +19,7 @@ from tools.desktop_http_fixture import server
 from tools.ui3_noc_pager import publish_exact_demo_case
 
 
-def exercise(page, url, key, stamp, *, touch, delay_cases=False):
+def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=False):
     page.set_default_timeout(6500)
     page.clock.install(time=datetime.fromtimestamp(stamp + 1, tz=timezone.utc))
     errors = []
@@ -114,6 +114,18 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
         assert held,"case route not captured"
         geometry="""node=>{const r=node.getBoundingClientRect();return {
           top:r.top,bottom:r.bottom,viewport:innerHeight,scrollY:window.scrollY}}"""
+        original_size=page.viewport_size
+        if delay_at_top:
+            # Deterministic extra case: the actual control is visible at the
+            # lower edge while the page has never been scrolled. Adapt only
+            # viewport height, not content or measurements; restore it after
+            # the asynchronous layout assertion.
+            page.evaluate("() => window.scrollTo(0,0)")
+            bottom=summary.evaluate("n=>n.getBoundingClientRect().bottom")
+            page.set_viewport_size({"width":original_size["width"],"height":max(300,int(bottom)+2)})
+            page.evaluate("() => window.scrollTo(0,0)")
+            assert abs(page.evaluate("window.scrollY"))<=1
+            assert summary.evaluate("n=>{let r=n.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1}")
         before=summary.evaluate(geometry)
         with page.expect_response(lambda r:r.request.post_data_json and str(r.request.post_data_json.get("source","")).startswith("/api/incidents/cases?")):
             held[0].continue_()
@@ -121,6 +133,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
         after=summary.evaluate(geometry)
         print("X02_DELAYED_CASE_GEOMETRY",json.dumps({"before":before,"after":after}),flush=True)
         assert abs(after["top"]-before["top"])<=2, "visible investigation control shifted after async index response"
+        if delay_at_top:page.set_viewport_size(original_size)
         page.unroute("**/api/desktop/analysis",delay_case)
     activate(summary)
     action = page.locator("#inc-current-formal").get_by_role("button", name="TEST-AP-02", exact=True)
@@ -151,6 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", type=int, choices=range(14), help="Run one numbered diagnostic case.")
     parser.add_argument("--evidence", type=Path, help="Directory for screenshots of layout failures.")
+    parser.add_argument("--top-only", action="store_true", help="Run only the extra zero-scroll delayed index case.")
     args = parser.parse_args()
     if args.evidence:
         args.evidence.mkdir(parents=True, exist_ok=True)
@@ -175,7 +189,7 @@ def main():
             with ledger.transaction() as db:
                 ledger.observe(db, radio, "fixture", SimpleNamespace(status="DETECTED"), 50)
             with patch.object(devices.operations.diagnostics, "view", return_value=view):
-                for width, height, dpr, touch, forced in cases:
+                for width, height, dpr, touch, forced in ([] if args.top_only else cases):
                     page = browser.new_page(
                         viewport={"width": int(width/dpr), "height": int(height/dpr)},
                         device_scale_factor=dpr, has_touch=touch,
@@ -194,6 +208,11 @@ def main():
                     print(json.dumps({"size": [width, height], "scale": dpr,
                                       "touch": touch, "forced_colors": forced, "screens": 4}),
                           flush=True)
+                if args.case is None or args.top_only:
+                    page=browser.new_page(viewport={"width":1366,"height":768},forced_colors="active")
+                    try:exercise(page,url,key,stamp,touch=False,delay_cases=True,delay_at_top=True)
+                    finally:page.close()
+                    print("X02 extra zero-scroll delayed case passed",flush=True)
             assert not devices.monitor.requests
     print("X02 synthetic Desktop: four screens, zero collector requests; native Windows DPI not tested.")
 

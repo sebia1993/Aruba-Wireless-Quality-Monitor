@@ -1,5 +1,5 @@
 """Verify persisted contrast, non-color cues and unchanged RF evidence."""
-from tools.ui3_routes import open_ap_mode, open_display_options
+from tools.ui3_routes import open_ap_mode, open_display_options, open_all_ap
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -21,6 +21,9 @@ def check(page):
     def grades():
         nav.locator("[data-view=observations]").click()
         open_ap_mode(page, "ap")
+        # Compare all grades, including normal and one-time caution, by
+        # explicitly entering the full inventory under the new review default.
+        open_all_ap(page)
     def badge(i):
         return page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(
             has_text=f"DEMO-RF-{i}").locator(".ap-rf-grade")
