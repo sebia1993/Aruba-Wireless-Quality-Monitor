@@ -39,7 +39,7 @@ class MultiHistoryProtection:
                     or type(rows) is not int or not self._authorized() or not _old(day,self.wall_clock)):
                 return None
             if (tuple(_canonical_root(path)[1] for path in (self.state,self.live,self.backup))!=self.root_ids
-                    or _backup_binding(self.backup,self.file_names[0],self._authorized)!=self.binding[0]
+                    or _backup_binding(self.backup,self.file_names[0],self._authorized,aggregate_state=self.state)!=self.binding[0]
                     or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days,retired_raw=True)!=self.binding[1]):
                 return None
             evidence=inspect_aggregate_deletion_evidence(self.live,self.backup,day,kind,
@@ -74,7 +74,7 @@ def build_aggregate_selection_protection(state,backup,plan,*,owner,quiescent,wal
         backup_root,_=_canonical_root(state/"backup")
         if backup.parent!=backup_root or len({sid,lid,bid})!=3:
             raise PlanRejected("backup is outside reviewed Desktop layout")
-        saved=_backup_binding(backup,names[0],allowed)
+        saved=_backup_binding(backup,names[0],allowed,aggregate_state=state)
         if not set(names)<=set(name for name,_ in saved[0][1]):
             raise PlanRejected("one or more reviewed shards absent in selected backup")
         ledger=_ledger_evidence(state,live,allowed,days=plan.days,retired_raw=True)

@@ -258,7 +258,7 @@ def _ledger_evidence(state,live,authorized,*,days=(),modern_target=None,retired_
     return children,facts
 
 
-def _backup_binding(backup,name,authorized):
+def _backup_binding(backup,name,authorized,*,aggregate_state=None):
     path=backup/"manifest.json"
     before=_stamp(path)
     if before is None or not 0<before[2]<=_MANIFEST_MAX:
@@ -271,6 +271,15 @@ def _backup_binding(backup,name,authorized):
     if (first!=last or len(first)!=before[2] or _stamp(path)!=before or verified[0]!=before
             or authorized() is not True):
         raise PlanRejected("reviewed backup manifest changed")
+    if aggregate_state is not None:
+        from .storage_locations import desktop_backup_binding
+        manifest=json.loads(first)
+        # Legacy unbound snapshots remain subject to the existing exact
+        # local-root/ACL/byte proof; never accept an explicitly foreign or
+        # Service-owned saved point as if it were the Desktop owner's.
+        if ("service_binding" in manifest or "desktop_binding" in manifest
+                and manifest["desktop_binding"]!=desktop_backup_binding(aggregate_state)):
+            raise PlanRejected("aggregate backup owner changed")
     return verified,sha256(first).hexdigest()
 
 
@@ -302,7 +311,7 @@ class _HistoryProtection:
                     or not self._authorized() or not _old(day,self.wall_clock)):
                 return None
             if (tuple(_canonical_root(path)[1] for path in (self.state,self.live,self.backup))!=self.root_ids
-                    or _backup_binding(self.backup,self.file_name,self._authorized)!=self.binding[0]
+                    or _backup_binding(self.backup,self.file_name,self._authorized,aggregate_state=self.state)!=self.binding[0]
                     or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days,retired_raw=True)!=self.binding[1]):
                 return None
             evidence=inspect_aggregate_deletion_evidence(self.live,self.backup,day,kind,
@@ -349,7 +358,7 @@ def build_history_protection(state,backup,plan,*,owner,quiescent,wall_clock=time
         before=_closed_file(file)
         if before is None:
             raise PlanRejected("selected aggregate missing")
-        proof_bundle=_backup_binding(backup,name,allowed)
+        proof_bundle=_backup_binding(backup,name,allowed,aggregate_state=state)
         ledger=_ledger_evidence(state,live,allowed,days=plan.days,retired_raw=True)
         deadline=monotonic()+4
         with _read(file,deadline,allowed) as db:

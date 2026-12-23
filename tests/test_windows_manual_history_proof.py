@@ -220,34 +220,60 @@ class WindowsHistoryProofTest(TestCase):
                 denied=apply(plan,proof,expected="S-1-5-18" if sid!="S-1-5-18" else "S-1-5-19")
                 self.assertEqual(Counter(r.status for r in denied),{"failed":2})
                 self.assertEqual(files(),before)
-                # Positive path also traverses the release-gated review handler;
-                # Windows SID, handles, exclusion and SQLite stay completely real.
-                from contextlib import nullcontext
-                from awqm.manual_history_candidate import NativeHistoryCandidate
-                from awqm.manual_history_web import ManualHistoryReview
-                route=ManualHistoryReview(planner,state_root=state,candidate=NativeHistoryCandidate(nullcontext))
+                # Positive path traverses real authenticated loopback HTTP,
+                # exact source gate (not patched) and native proof/SQLite.
+                from threading import RLock,Thread
+                from http.client import HTTPConnection
+                import json
+                from awqm.desktop_operations import DesktopOperations
+                from awqm.desktop_web import desktop_server
+                from awqm.manual_history_web import ROUTE
+                from awqm.manual_history_candidate import _NATIVE_ROUTE_QUALIFIED
+                self.assertIs(_NATIVE_ROUTE_QUALIFIED,True)
+                devices=SimpleNamespace(closed=False,handoff_pending=False,lock=RLock(),
+                    service_status=lambda:"stopped",profiles=SimpleNamespace(root=state),
+                    batch=None,_exception_probe=None,_ownership=lambda:"idle")
+                devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
+                route=devices.operations._manual_history
+                route._planner._wall_clock=lambda:now
                 route._backups._prove=lambda *a,**kw:build_history_protection(*a,**kw,wall_clock=lambda:now)
-                def request(fields):
-                    return route.request(fields,owner="fixture-owner",
-                        authorized=lambda:owner()=="fixture-owner",quiescent=quiescent)
-                with patch("awqm.manual_history_candidate._NATIVE_ROUTE_QUALIFIED",True):
-                    code,plan=request({"action":"preview","days":list(days),"kinds":["hourly"]})
-                    self.assertEqual(code,200)
-                    base={"receipt":plan["receipt"]}
-                    code,candidates=request(base|{"action":"backup_choices"})
-                    self.assertEqual(code,200)
-                    code,selected=request(base|{"action":"backup_select","backup_id":candidates["backup_choices"][0]["id"]})
-                    self.assertEqual(code,200)
-                    code,ack=request(base|{"action":"backup_acknowledge","backup_receipt":selected["backup_receipt"],
-                                           "acknowledged":True})
-                    self.assertEqual((code,ack["execution_available"]),(200,True))
-                    self.assertEqual(files(),before)
-                    approval=base|{"action":"approve","days":list(days),"kinds":["hourly"],"approved":True}
-                    code,report=request(approval)
-                    self.assertEqual((code,report["state"]),(200,"completed"),report)
-                    self.assertEqual([(r["day"],r["status"],r["deleted_rows"]) for r in report["results"]],
-                                     [(day,"completed",1) for day in days])
-                    self.assertEqual(request(approval),(409,{"state":"stale"}))
+                with desktop_server(0,settings_token="fixture-token",devices=devices) as server:
+                    thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.02},daemon=True)
+                    thread.start()
+                    try:
+                        def request(fields,token="fixture-token"):
+                            c=HTTPConnection("127.0.0.1",server.server_port,timeout=60)
+                            try:
+                                c.request("POST","/api/desktop/analysis",body=json.dumps(dict(source=ROUTE,
+                                    fields={"payload":json.dumps(fields)})),headers={
+                                    "Content-Type":"application/json","Origin":f"http://127.0.0.1:{server.server_port}",
+                                    "X-AWQM-Settings":token})
+                                reply=c.getresponse()
+                                return reply.status,json.loads(reply.read())
+                            finally:c.close()
+                        wanted={"action":"preview","days":list(days),"kinds":["hourly"]}
+                        self.assertEqual(request(wanted,token="invalid")[0],403)
+                        code,plan=request(wanted)
+                        self.assertEqual(code,200,plan)
+                        base={"receipt":plan["receipt"]}
+                        code,candidates=request(base|{"action":"backup_choices"})
+                        self.assertEqual(code,200)
+                        code,selected=request(base|{"action":"backup_select","backup_id":candidates["backup_choices"][0]["id"]})
+                        self.assertEqual(code,200,selected)
+                        code,ack=request(base|{"action":"backup_acknowledge","backup_receipt":selected["backup_receipt"],
+                                               "acknowledged":True})
+                        self.assertEqual((code,ack["execution_available"]),(200,True))
+                        self.assertEqual(files(),before)
+                        approval=base|{"action":"approve","days":list(days),"kinds":["hourly"],"approved":True}
+                        code,report=request(approval,token="invalid")
+                        self.assertEqual(code,403)
+                        code,report=request(approval)
+                        self.assertEqual((code,report["state"]),(200,"completed"),report)
+                        self.assertEqual([(r["day"],r["status"],r["deleted_rows"]) for r in report["results"]],
+                                         [(day,"completed",1) for day in days])
+                        self.assertEqual(request(approval),(409,{"state":"stale"}))
+                    finally:
+                        server.shutdown();thread.join(3)
             with closing(sqlite3.connect(target)) as db:
                 self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),[(kept,)])
             after=files()

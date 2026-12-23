@@ -431,8 +431,9 @@ class RawCoordinatorTests(TestCase):
                 reply=c.getresponse()
                 return reply.status,json.loads(reply.read())
             finally:c.close()
-        with (patch("awqm.manual_history_raw_candidate.RAW_NATIVE_ROUTE_QUALIFIED",True),
-              patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+        from awqm.manual_history_raw_candidate import RAW_NATIVE_ROUTE_QUALIFIED
+        self.assertIs(RAW_NATIVE_ROUTE_QUALIFIED,True)
+        with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
               patch("awqm.collection_owner.NAME",r"Global\AWQM-raw-http-test-"+uuid4().hex),
               patch("awqm.desktop_app.service_state",return_value="stopped")):
             self.assertEqual(post("preview",token="invalid",days=list(days),kinds=["raw"])[0],403)

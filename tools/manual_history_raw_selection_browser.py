@@ -10,6 +10,7 @@ from awqm.manual_history_plan import ManualHistoryPlanner
 from awqm.manual_history_web import ManualHistoryReview
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store,day_start
+from awqm.storage_locations import desktop_backup_binding
 from tools.browser_device_validation import server
 from tools.settings_backup_status_browser import data
 
@@ -28,8 +29,10 @@ def run_case(qualified=False):
                                  utilization=10,interference=2,noise=-95,clients=1,source="aos8-cli-unvalidated",epoch="e"))
             for day in days:
                 store.aggregate_day(day,day_start("20261103"))
+            (state/"backup").mkdir()
             verified_backup(store,state/"backup"/("manual-"+"a"*32),include_aggregates=True,
-                include_raw=True,usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+                include_raw=True,usage=lambda _:SimpleNamespace(total=10**12,free=10**11),
+                desktop_binding=desktop_backup_binding(state),authorized=lambda:True)
         before={p.relative_to(state):p.read_bytes() for p in state.rglob("*") if p.is_file()}
         calls=[]
         class FixtureCandidate:

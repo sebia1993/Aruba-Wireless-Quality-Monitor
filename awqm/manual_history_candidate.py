@@ -5,7 +5,9 @@ from .manual_history_plan import PlanRejected
 
 # Release source gate: never override through a setting, request or environment.
 # Change only after the exact hosted native transaction proof is green.
-_NATIVE_ROUTE_QUALIFIED=False
+# Hosted native positive aggregate writer and review passed in #784;
+# exact final source must pass the authenticated HTTP + Windows six jobs.
+_NATIVE_ROUTE_QUALIFIED=True
 # Hosted Windows #770, abf50d5e7dd644120bb7bed26e90b359dcddb8a1:
 # exact authenticated HTTP approval and native writer ran successfully;
 # all six jobs passed. Only independently reviewed modern-only dates.

@@ -144,10 +144,13 @@ class RawBackupReview(TestCase):
         proof=build_raw_selection_protection(self.root,self.backup,plan,
                  owner=self.owner,quiescent=self.idle,wall_clock=lambda:self.now)
         gate=NativeHistoryCandidate(nullcontext)
-        self.assertFalse(gate.available(plan))  # not yet released
+        import sys
+        self.assertEqual(gate.available(plan),sys.platform=="win32")
+        mark=desktop_backup_binding(self.root)
         before=self.snapshot()
         with (patch.object(gate,"available",return_value=True),
               patch("awqm.windows_security.current_sid",return_value="fixture-sid"),
+              patch("awqm.storage_locations.desktop_backup_binding",return_value=mark),
               patch("awqm.windows_raw_coordinator.run_protected_windows_raw_candidate",
                     return_value={"state":"completed","deleted_rows":2,"actual_reclaimed_bytes":None}) as run):
             rows=gate.execute(self.planner,plan.receipt,plan.days,plan.kinds,proof=proof,

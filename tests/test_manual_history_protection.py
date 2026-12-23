@@ -86,6 +86,18 @@ class BoundProtectionTest(TestCase):
             self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),
                              [(day_start("20261112"),)])
 
+    def test_legacy_aggregate_explicit_foreign_owner_is_denied(self):
+        import json
+        from awqm.storage_locations import desktop_backup_binding
+        manifest=self.backup/"manifest.json"
+        original=json.loads(manifest.read_text())
+        self.assertIsNotNone(self.prove())  # legacy unbound, same-root evidence remains admissible
+        for mark in ("desktop-v1:"+"f"*64,"desktop-v1:"+"0"*64):
+            manifest.write_text(json.dumps({**original,"desktop_binding":mark}))
+            with self.assertRaises(PlanRejected):self.prove()
+        manifest.write_text(json.dumps({**original,"desktop_binding":desktop_backup_binding(self.state)}))
+        self.assertIsNotNone(self.prove())
+
     def test_retired_empty_raw_is_bound_and_cannot_change_after_approval(self):
         from awqm.storage import RAW_SCHEMA
         raw=self.live/f"radio_{self.days[0]}.db"

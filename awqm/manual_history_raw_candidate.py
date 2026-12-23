@@ -18,7 +18,10 @@ from .manual_history_plan import PlanRejected,_canonical_root,_date
 from .manual_history_raw_review import _raw_row,_raw_schema,_storage_mode
 from .storage import day_start
 
-RAW_NATIVE_ROUTE_QUALIFIED=False
+# Candidate-only qualification: actual authenticated HTTP + native raw
+# transaction succeeded on hosted Windows #791 and #793 (243ace9, 145febe).
+# Final gate-enabled suite must pass in full before this candidate is merged.
+RAW_NATIVE_ROUTE_QUALIFIED=True
 _PHASES=("prepared","delete_mode_verified","committed","rolled_back","modes_restored")
 _LIMIT=16384
 _MAX_TOTAL=500000

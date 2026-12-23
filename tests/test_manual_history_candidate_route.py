@@ -44,7 +44,8 @@ class CandidateRouteTest(TestCase):
         devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
         review=devices.operations._manual_history
         gate=review._candidate
-        self.assertFalse(gate.available(fixture.plan))
+        import sys
+        self.assertEqual(gate.available(fixture.plan),sys.platform=="win32")
         self.assertIsNotNone(review._backups)
         review._backups._prove=lambda *args,**kwargs:build_history_protection(*args,**kwargs,
             wall_clock=lambda:fixture.now)
