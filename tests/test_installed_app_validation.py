@@ -235,6 +235,26 @@ class PackagedResetExitEvidenceTests(unittest.TestCase):
             self.assertEqual(packaged_reset_exit_evidence(root, ((41, "#32770", ("not allowlisted",)),),
                                                            41)["notices"], ["other_dialog"])
 
+class ResetAclDiagnosticEvidenceTests(unittest.TestCase):
+    def test_only_fixed_acl_categories_are_returned(self):
+        from tools.installed_app_validation import _bounded_reset_acl_evidence
+        valid = {"group": "control", "owner": "current", "principal": "builtin_users",
+                 "origin": "inherited", "rights": "read_or_metadata"}
+        result = _bounded_reset_acl_evidence([valid, valid])
+        self.assertEqual(result, [valid])
+
+    def test_raw_identifiers_and_unknown_fields_are_never_returned(self):
+        from tools.installed_app_validation import _bounded_reset_acl_evidence
+        valid = {"group": "control", "owner": "current", "principal": "authenticated_users",
+                 "origin": "explicit", "rights": "write_or_control"}
+        for key, value in (("principal", "S-1-5-21-private"), ("group", "private/path"),
+                           ("owner", "secret"), ("rights", "0x1f01ff"), ("origin", "actual name")):
+            with self.subTest(key=key):
+                self.assertEqual(_bounded_reset_acl_evidence([{**valid, key: value}]), [])
+        self.assertEqual(_bounded_reset_acl_evidence([{**valid, "path": "private"}]), [])
+        self.assertEqual(_bounded_reset_acl_evidence([valid]*129), [])
+
+
 class UninstallTransportEvidenceTests(unittest.TestCase):
     def test_reports_only_fixed_native_evidence_and_never_grants_permission(self):
         from tools.installed_app_validation import uninstall_transport_evidence

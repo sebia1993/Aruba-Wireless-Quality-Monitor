@@ -862,6 +862,99 @@ def packaged_reset_exit_evidence(root, windows, owner):
             "pending": os.path.lexists(root / ".awqm-reset-pending.json"), "proofs": sorted(proofs)}
 
 
+_ACL_EVIDENCE_FIELDS = {
+    "group": {"root", "config", "control", "data", "logs", "secrets"},
+    "owner": {"current", "system_or_admin", "other"},
+    "principal": {"everyone", "builtin_users", "authenticated_users", "creator_owner",
+                  "application_packages", "local_service", "network_service", "other"},
+    "origin": {"inherited", "explicit", "inherit_only"},
+    "rights": {"read_or_metadata", "write_or_control"},
+}
+
+
+def _bounded_reset_acl_evidence(rows):
+    """Return only finite synthetic qualification categories, never identity or path."""
+    if type(rows) is not list or len(rows) > 128:
+        return []
+    result = []
+    for row in rows:
+        if (type(row) is not dict or set(row) != set(_ACL_EVIDENCE_FIELDS)
+                or any(type(value) is not str or value not in _ACL_EVIDENCE_FIELDS[key]
+                       for key,value in row.items())):
+            return []
+        if row not in result:
+            result.append(dict(row))
+    return result
+
+
+def _disposable_reset_acl_evidence(root, username):
+    """Read ACL metadata only in the exact disposable hosted user's profile.
+
+    This is evidence for diagnosing a rejected gate, not approval to relax
+    it or change permissions. PowerShell is stock on the trial machine.
+    """
+    if (sys.platform != "win32" or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username,re.I)
+            or username.casefold() != os.environ.get("USERNAME","").casefold()
+            or root != Path(os.environ.get("LOCALAPPDATA","")) / "AWQM" / "desktop"):
+        return {"status":"scope_unverified","grants":[]}
+    inspect = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$root = Get-Item -LiteralPath $env:AWQM_ACL_FIXTURE_ROOT -Force
+if (($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'fixture reparse' }
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$trusted = @($current, 'S-1-5-18', 'S-1-5-32-544')
+$principals = @{
+  'S-1-1-0'='everyone'; 'S-1-5-32-545'='builtin_users'; 'S-1-5-11'='authenticated_users';
+  'S-1-3-0'='creator_owner'; 'S-1-15-2-1'='application_packages';
+  'S-1-15-2-2'='application_packages'; 'S-1-5-19'='local_service'; 'S-1-5-20'='network_service'
+}
+$rows = @()
+foreach ($group in @('root','config','control','data','logs','secrets')) {
+    $folder = if ($group -eq 'root') { $root } else {
+        Get-Item -LiteralPath (Join-Path $root.FullName $group) -Force -ErrorAction SilentlyContinue
+    }
+    if (!$folder) { continue }
+    if (!$folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+    $items = @(Get-ChildItem -LiteralPath $folder.FullName -File -Force | Select-Object -First 129)
+    if ($items.Count -gt 128) { throw 'fixture inventory bound' }
+    foreach ($item in $items) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $acl = Get-Acl -LiteralPath $item.FullName
+        $owner = $acl.GetOwner($sidType).Value
+        $ownerKind = if ($owner -eq $current) {'current'} elseif ($owner -in $trusted) {'system_or_admin'} else {'other'}
+        foreach ($ace in $acl.GetAccessRules($true,$true,$sidType)) {
+            $principal = $ace.IdentityReference.Value
+            if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or $principal -in $trusted) { continue }
+            $kind = if ($principals.ContainsKey($principal)) {$principals[$principal]} else {'other'}
+            $origin = if ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) {'inherit_only'} elseif ($ace.IsInherited) {'inherited'} else {'explicit'}
+            # Same write/delete/control mask as the conservative program ACL check.
+            $rights = if ([long]$ace.FileSystemRights -band 0x520D0156) {'write_or_control'} else {'read_or_metadata'}
+            $candidate=[pscustomobject]@{group=$group; owner=$ownerKind; principal=$kind; origin=$origin; rights=$rights}
+            if ($rows.Count -ge 128) { throw 'fixture ACL bound' }
+            $rows += $candidate
+        }
+    }
+}
+ConvertTo-Json -InputObject @($rows) -Compress
+"""
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", inspect],
+            env={**os.environ, "AWQM_ACL_FIXTURE_ROOT": str(root)}, capture_output=True,
+            encoding="utf-8-sig", timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            return {"status":"unavailable","grants":[]}
+        rows=json.loads(result.stdout)
+        grants=_bounded_reset_acl_evidence(rows)
+        if not grants and rows != []:
+            return {"status":"unavailable","grants":[]}
+        return {"status":"read","grants":grants}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"status":"unavailable","grants":[]}
+
+
 def _owned_reset_windows(owner):
     """Read bounded same-PID native status text, never post or dismiss dialogs."""
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -1048,6 +1141,10 @@ def verify_packaged_reset_restart(app, local, username, progress):
                     evidence = packaged_reset_exit_evidence(root, _owned_reset_windows(old_pid), old_pid)
                 except (OSError, ValueError, AttributeError):
                     evidence = {"diagnostic": "unavailable"}
+                # The packaged process supplied a bounded denial. This
+                # independent read never modifies ACLs or confirms a reset.
+                if any(".acl_grant." in code for code in evidence.get("notices", ())):
+                    evidence["acl_categories"] = _disposable_reset_acl_evidence(root, username)
                 raise RuntimeError("The pre-reset Desktop did not exit; "
                                    + json.dumps({"wait": wait_status, **evidence}, sort_keys=True))
             code = wintypes.DWORD()
