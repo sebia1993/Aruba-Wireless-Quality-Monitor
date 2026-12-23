@@ -39,6 +39,10 @@ _OBSERVATION_EXPORTS = {REGISTRY_HISTORY:"management_continuity",FOCUS_HISTORY:"
                         CORE_HISTORY:"core_radio_timing_only", HANG_HISTORY:"hang_timing_relations_only"}
 
 
+# Hosted-verifier-only diagnostics: fixed categorical stages, thread-local.
+from contextvars import ContextVar
+_NATIVE_BACKUP_STAGE = ContextVar("native_backup_stage",default="not_started")
+
 @dataclass(frozen=True, slots=True, repr=False)
 class WindowsResetBackupReview:
     plan_signature: str
@@ -269,8 +273,22 @@ def _check_closed_aggregate(path):
             db.execute("PRAGMA trusted_schema=OFF")
             schema = db.execute(
                 "SELECT type, name, tbl_name FROM sqlite_schema ORDER BY type,name").fetchall()
-            if schema != [("index", "sqlite_autoindex_radio_aggregate_1", "radio_aggregate"),
-                          ("table", "radio_aggregate", "radio_aggregate")]:
+            base = [("index", "sqlite_autoindex_radio_aggregate_1", "radio_aggregate"),
+                    ("table", "radio_aggregate", "radio_aggregate")]
+            # Store._aggregate_resolution creates this exact read index on
+            # actual monthly partitions. Permit it only with the ordinary,
+            # non-unique/non-partial, ascending BINARY radio_id,bucket keys.
+            known_index = ("index", "idx_aggregate_radio_time", "radio_aggregate")
+            if schema == [known_index, *base]:
+                indexes = db.execute("PRAGMA index_list(radio_aggregate)").fetchall()
+                if (len(indexes)!=2 or {tuple(row[1:]) for row in indexes} != {
+                        ("idx_aggregate_radio_time",0,"c",0),
+                        ("sqlite_autoindex_radio_aggregate_1",1,"pk",0)}
+                        or db.execute("PRAGMA index_xinfo(idx_aggregate_radio_time)").fetchall() != [
+                            (0,1,"radio_id",0,"BINARY",1),(1,0,"bucket",0,"BINARY",1),
+                            (2,-1,None,0,"BINARY",0)]):
+                    raise RecoveryRequired()
+            elif schema != base:
                 raise RecoveryRequired()
             if tuple(row[1] for row in db.execute("PRAGMA table_info(radio_aggregate)")) != AGG_COLUMNS:
                 raise RecoveryRequired()
@@ -301,6 +319,7 @@ def _payload(review, directory, rows):
 
 @contextmanager
 def _held_review(plan, review, authorized, *, fenced_postcondition=None):
+    _NATIVE_BACKUP_STAGE.set("admit_and_guard")
     selected = _admit(plan, review, authorized)
     with _native_errors(), windows_reset_guard(plan, authorized=authorized) as revalidate:
         if current_sid() != review.owner:
@@ -309,14 +328,18 @@ def _held_review(plan, review, authorized, *, fenced_postcondition=None):
         # root directory must permit insertion while all original files and
         # external copies remain share-read and protected against deletion.
         root_options={"inserting_child":True} if fenced_postcondition is not None else {}
+        _NATIVE_BACKUP_STAGE.set("hold_roots")
         with _hold_approved_reset_root(plan.root,**root_options) as (source, root), _holding_destination(
                 plan, review.destination, review.owner) as (destination, target):
             if (root.identity != review.root or target.identity != review.destination_identity
                     or root.identity == target.identity):
                 raise RecoveryRequired()
+            _NATIVE_BACKUP_STAGE.set("hold_sources")
             with _held_sources(plan, source, root, review.owner, selected, authorized) as sources:
+                _NATIVE_BACKUP_STAGE.set("revalidate_source")
                 revalidate()
                 yield destination / ("AWQM-reset-" + review.snapshot_id), sources
+                _NATIVE_BACKUP_STAGE.set("post_copy_source_revalidate")
                 if fenced_postcondition is None:
                     revalidate()
                 elif fenced_postcondition() is not True:
@@ -372,6 +395,7 @@ def _create_held_snapshot(path,sources,review,authorized):
     import win32file as files
     if authorized() is not True:
         raise RecoveryRequired()
+    _NATIVE_BACKUP_STAGE.set("create_snapshot_folder")
     files.CreateDirectory(str(path), _private_security(review.owner, descendants=True))
     volume = review.destination_identity[0]
     with _hold_reset_handle(path, directory=True, volume=volume, acl_owner=review.owner,
@@ -382,19 +406,24 @@ def _create_held_snapshot(path,sources,review,authorized):
         for i, (name, original, source) in enumerate(sources, 1):
             leaf = _leaf(name, i)
             if name==POLICY_FILE or name in _OBSERVATION_EXPORTS:
+                _NATIVE_BACKUP_STAGE.set("project_review_only_source" if name in _OBSERVATION_EXPORTS else "project_policy")
                 original_digest, projection = _source_projection(name,original,source,review.root[0])
                 stream = io.BytesIO(projection)
+                _NATIVE_BACKUP_STAGE.set("copy_projection")
                 identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
                     size=len(projection), read=lambda count: (0, stream.read(count)), authorized=authorized)
                 if digest != sha256(projection).hexdigest():
                     raise RecoveryRequired()
             else:
+                _NATIVE_BACKUP_STAGE.set("copy_aggregate")
                 identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
                     size=source.size, read=lambda count: files.ReadFile(source.handle, count),
                     authorized=authorized)
                 original_digest = digest
+                _NATIVE_BACKUP_STAGE.set("validate_aggregate_schema")
                 _check_closed_aggregate(path / leaf)
             rows.append((name, leaf, source.identity, source.size, original_digest, digest, identity))
+        _NATIVE_BACKUP_STAGE.set("write_manifest")
         payload = _payload(review, directory.identity, rows)
         manifest, digest = _copy_new(path / _MANIFEST, owner=review.owner, dest_volume=volume,
             size=len(payload), read=lambda count: (0, payload[:count]), authorized=authorized)
@@ -419,6 +448,7 @@ def _hold_verified_windows_reset_backup(plan, review, receipt, *, authorized, fe
 @contextmanager
 def _hold_verified_snapshot(path,sources,review,receipt,authorized):
     """Shared exact destination proof, with scope-specific originals held."""
+    _NATIVE_BACKUP_STAGE.set("verify_snapshot_folder")
     with ExitStack() as stack:
         volume = review.destination_identity[0]
         owner = review.owner
@@ -432,8 +462,10 @@ def _hold_verified_snapshot(path,sources,review,receipt,authorized):
             raise RecoveryRequired()
         for i, ((name, original, source), row) in enumerate(zip(sources, receipt.rows, strict=True), 1):
             leaf = _leaf(name, i)
+            _NATIVE_BACKUP_STAGE.set("verify_projection" if name in _OBSERVATION_EXPORTS else "verify_source_digest")
             original_digest,projection = _source_projection(name,original,source,review.root[0])
             digest = original_digest if projection is None else sha256(projection).hexdigest()
+            _NATIVE_BACKUP_STAGE.set("verify_copied_bytes")
             copied = stack.enter_context(_hold_reset_handle(path / leaf, directory=False, volume=volume,
                                                            acl_owner=owner, read_content=True))
             check_reset_stage_handle_acl(copied.handle, owner, require_protected=True)
@@ -448,6 +480,7 @@ def _hold_verified_snapshot(path,sources,review,receipt,authorized):
             # independently encoded and decoded by the existing restore codec.
             seen.add(identity)
             leaves.add(leaf)
+        _NATIVE_BACKUP_STAGE.set("verify_manifest")
         marker = stack.enter_context(_hold_reset_handle(path / _MANIFEST, directory=False, volume=volume,
                                                        acl_owner=owner, read_content=True))
         check_reset_stage_handle_acl(marker.handle, owner, require_protected=True)

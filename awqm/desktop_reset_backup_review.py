@@ -157,10 +157,15 @@ class DesktopResetBackupReview:
                             verified=got
                             result={"state":"verified" if offer.native.partial_coverage is None else "verified_partial","reset_queued":False,
                                     "snapshot_folder":"AWQM-reset-"+offer.native.snapshot_id}
-                except Exception:
-                    # Native errors may contain private paths. Report only a
-                    # categorical result, and leave any unverified copy alone.
-                    pass
+                except Exception as exc:
+                    # Verifier-only categorical stages. Never disclose paths,
+                    # tokens, messages, original content or owner identity.
+                    from .windows_reset_backup import _NATIVE_BACKUP_STAGE
+                    result["diagnostic"]={"stage":_NATIVE_BACKUP_STAGE.get(),
+                        "error_kind":type(exc).__name__ if type(exc).__name__ in
+                        ("RecoveryRequired","StalePlan","CollectionBusy","OSError","ValueError","TypeError","error","ResetAdmissionFailure") else "other"}
+                    winerror=getattr(exc,"winerror",None)
+                    if winerror in (2,3,5,32,33,80,183):result["diagnostic"]["winerror"]=winerror
                 finally:
                     with self._lock:
                         if self._pending_proof==(owner,reset_receipt,job):

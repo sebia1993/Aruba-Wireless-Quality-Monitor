@@ -11178,7 +11178,9 @@ function desktopResetReviewPanel(){
           };
           dialog.append(label("사용자가 선택한 백업 폴더",destination),verify,
             label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox));
-          if(partial)dialog.append(label("제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다",partialConsent));
+          if(partial)dialog.append(label(reviewOnly>0?
+            "제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다":
+            "제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다",partialConsent));
           dialog.append(acknowledge,result);
           destination.addEventListener("input",()=>{
             pathVersion++;backupReceipt=null;consentBox.checked=false;partialConsent.checked=false;
@@ -11207,7 +11209,9 @@ function desktopResetReviewPanel(){
               const state=await post({action:"backup_only_status",job});
               if(!active())return;
               const text=state.state==="verified_partial"?
-                "일부 백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 제외 항목은 복구되지 않으며 초기화하지 않았습니다.":
+                "일부 백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · "+(reviewOnly>0?
+                  "제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 복구되지 않으며 초기화하지 않았습니다.":
+                  "제외 항목은 복구되지 않으며 초기화하지 않았습니다."):
                 state.state==="verified"?
                 "백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 초기화하거나 삭제하지 않았습니다.":
                 state.state==="running"?"백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.":
@@ -11248,7 +11252,9 @@ function desktopResetReviewPanel(){
         const feedback=el("p");feedback.setAttribute("role","status");
         const finalOmissions=el("input");finalOmissions.type="checkbox";finalOmissions.disabled=true;
         if(partialResetAvailable)dialog.append(el("p","최종 확인: 제외되거나 검토용 요약만 제공되는 "+omittedCount+"개 항목의 삭제되는 원본은 이 외부 백업에서 복원할 수 없습니다. 백업 파일만 생성한 승인과 별개로 확인해야 합니다.","obs-note"),
-          label("별도 최종 승인: "+((review.backup_coverage?.review_only_projections||0)>0?"제외 또는 요약된 ":"제외된 ")+omittedCount+"개 항목은 이 백업에서 복원할 수 없음을 확인합니다",finalOmissions));
+          label("별도 최종 승인: "+((review.backup_coverage?.review_only_projections||0)>0?
+            "제외 또는 요약된 "+omittedCount+"개 항목의 삭제되는 원본은 이 백업에서 복원할 수 없음을 확인합니다":
+            "제외된 "+omittedCount+"개 항목은 이 백업에서 복원할 수 없음을 확인합니다"),finalOmissions));
         dialog.append(el("p","예약 후 3분 안에 트레이에서 AWQM 종료를 선택하면 앱이 모든 수집·저장 작업을 닫은 뒤 초기화합니다. 브라우저를 닫거나 Windows를 종료하는 경우에는 실행하지 않습니다.","obs-note"),
           label("확인 문구 입력: "+phrase,input),queue,feedback);
         updateResetQueue=()=>{

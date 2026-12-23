@@ -1929,7 +1929,13 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
                     if status!=200:raise RuntimeError("Backup status unavailable")
                     return result if result.get("state")!="running" else None
                 result=wait_for("Native backup did not finish",terminal,timeout=60)
-                if result.get("state")!="verified_partial" or result.get("reset_queued") is not False or not unchanged():raise RuntimeError("Backup copy unverified or original changed: "+str(result.get("state")))
+                if result.get("state")!="verified_partial" or result.get("reset_queued") is not False or not unchanged():
+                    added=set(external.iterdir())-old
+                    facts={"state":result.get("state"),"original_bytes_unchanged":unchanged(),
+                           "new_folders":len(added),"members":sum(len(tuple(p.iterdir())) for p in added if p.is_dir()),
+                           "manifest_present":sum((p/"snapshot.json").is_file() for p in added if p.is_dir()),
+                           "native_diagnostic":result.get("diagnostic",{})}
+                    raise RuntimeError("Backup copy unverified or original changed: "+json.dumps(facts,sort_keys=True))
                 name=result.get("snapshot_folder","")
                 if not re.fullmatch(r"AWQM-reset-[0-9a-f]{32}",name):raise RuntimeError("Wrong synthetic backup directory")
                 folder=external/name
