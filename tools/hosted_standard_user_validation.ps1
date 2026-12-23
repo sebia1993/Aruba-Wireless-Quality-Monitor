@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [switch]$FieldRC,
       [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
-      [ValidateSet('A','B','C','HISTORY','BACKED_HISTORY','BACKED_FULL')][string]$DataUninstallChoice,
+      [ValidateSet('A','B','C','HISTORY','BACKED_HISTORY','BACKED_FULL','RECOVERY_HISTORY','RECOVERY_FULL')][string]$DataUninstallChoice,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -121,6 +121,9 @@ try {
         & $python -m tools.hosted_reset_rich_fixture $richSource
         if ($LASTEXITCODE -ne 0) { throw 'Exact-source rich fixture generation failed' }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'hosted_reset_rich_observation.py') -Destination $root
+        if ($DataUninstallChoice -in @('RECOVERY_HISTORY','RECOVERY_FULL')) {
+            Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm') -Destination (Join-Path $root 'awqm') -Recurse
+        }
     }
     & icacls.exe $root /grant ("*" + $sid + ':(OI)(CI)RX') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture read ACL failed' }
@@ -145,7 +148,12 @@ try {
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($DataUninstallChoice -eq 'BACKED_FULL') {
+    if ($DataUninstallChoice -in @('RECOVERY_HISTORY','RECOVERY_FULL')) {
+        $proof=$result.packaged_partial_recovery
+        $qualified=$result.first_install -and $proof.background_fenced -and $proof.decline_unchanged -and $proof.actual_prompt -and $proof.marker_retired -and $proof.fresh_exact_relaunch -and $proof.external_preserved
+        if ($DataUninstallChoice -eq 'RECOVERY_HISTORY') { $qualified=$qualified -and $proof.exact_disposition -eq 'rollback' -and $proof.phase -eq 'sealed' -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved }
+        else { $qualified=$qualified -and $proof.exact_disposition -eq 'commit' -and $proof.phase -eq 'closeout' -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed }
+    } elseif ($DataUninstallChoice -eq 'BACKED_FULL') {
         $proof = $result.packaged_full_reset_restart
         $qualified = $result.first_install -and $proof.first_run -and $proof.marker_retired -and $proof.collection_idle -and $proof.exe_unchanged -and $proof.backed_partial_verified -and $proof.backed_cancellation_unchanged -and $proof.external_backups_preserved -eq 2 -and $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed
     } elseif ($DataUninstallChoice -in @('HISTORY','BACKED_HISTORY')) {

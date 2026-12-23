@@ -1831,6 +1831,163 @@ def _import_hosted_rich_fixture(local,username):
     return manifest
 
 
+def verify_packaged_partial_recovery_startup(app,local,username,progress,*,mode,rich_manifest,registered):
+    """Actual installed startup after authentic native partial fixture interruption.
+
+    The private fixture creates only synthetic custody under the same unique
+    standard user's real known-folder root, with no scope/token mocks.
+    """
+    from hosted_reset_rich_observation import observe
+    from awqm import data_reset_quiescence as native
+    from awqm.data_reset import Mode,preview
+    from awqm.reset_backup_logical import review_reset_backup_coverage
+    from awqm.windows_reset_backup import review_windows_desktop_reset_backup,create_windows_desktop_reset_backup
+    from awqm.windows_reset_prepare import _private_security
+    from awqm.windows_security import current_sid
+    from awqm.windows_partial_reset_seal import bind_partial_reset_consent,PartialResetPreparation
+    from awqm.windows_partial_reset_prearm import arm_partial_reset_candidate
+    from awqm.windows_partial_reset_coordinator import prepare_partial_reset_custody_candidate
+    import win32file,win32gui as g,win32con as c,win32process
+    root=local/"AWQM"/"desktop"
+    fixture=Path(__file__).resolve().parent
+    if (not re.fullmatch(r"AWQM-CI-[0-9a-f]{32}",fixture.name,re.I)
+            or not fixture.parent.samefile(os.environ["ProgramData"])
+            or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}",username,re.I)
+            or username.casefold()!=os.environ.get("USERNAME","").casefold()
+            or ctypes.windll.shell32.IsUserAnAdmin() or native._native_scope_root("desktop")!=root
+            or native._desktop_scm_state()!="missing" or g.FindWindow("AWQM.Desktop",None)
+            or not app.samefile(local/"Programs/AWQM/AWQM.exe")):
+        raise RuntimeError("Packaged recovery fixture scope not admitted")
+    mark=root/".awqm-reset-pending.json"
+    if mark.exists():raise RuntimeError("Unexpected existing marker")
+    allow=lambda:True
+    sid=current_sid()
+    external=local/("AWQM-CI-Backup-"+uuid.uuid4().hex)/"approved"
+    external.parent.mkdir()
+    win32file.CreateDirectory(str(external),_private_security(sid,descendants=True))
+    before_registration=_synthetic_registration_snapshot(root,seed_pin=True)
+    plan=preview(root,"desktop",Mode(mode)); coverage=review_reset_backup_coverage(plan)
+    if not coverage.selected or not coverage.omissions:raise RuntimeError("Partial fixture has no explicit omissions")
+    originals={name:_fixture_digest(root/name) for name in plan.purge_files+plan.mixed_databases}
+    before_install=_installed_reset_identity(app,local)
+    review=review_windows_desktop_reset_backup(plan,external,authorized=allow,partial_coverage=coverage)
+    receipt=create_windows_desktop_reset_backup(plan,review,authorized=allow)
+    snapshot=external/("AWQM-reset-"+review.snapshot_id)
+    external_hashes={p.name:_fixture_digest(p) for p in snapshot.iterdir()}
+    approval=bind_partial_reset_consent(plan,receipt,owner_session="synthetic-hosted-startup",reset_receipt="r"*32,job="j"*32,
+        partial_acknowledged=True,final_confirmed=True)
+    armed=arm_partial_reset_candidate(plan,PartialResetPreparation(receipt,approval),authorized=allow)
+    intent=armed.intent
+    prepare_partial_reset_custody_candidate(plan,intent,authorized=allow)
+    if mode=="history":
+        # Actual interrupted transfer: one selected original moved; exact
+        # authenticated sealed rollback is the only recoverable disposition.
+        native.advance_windows_desktop_history_custody(plan,intent,rollback=False,authorized=allow)
+        if plan.mixed_databases:native.advance_windows_desktop_mixed_recovery(plan,intent,rollback=False,authorized=allow)
+        phase,disposition="sealed","rollback"
+    else:
+        from awqm.windows_full_reset import inspect_windows_desktop_full_custody,advance_windows_desktop_full_custody
+        state=inspect_windows_desktop_full_custody(plan,intent,authorized=allow)
+        for _ in plan.purge_files:
+            state=advance_windows_desktop_full_custody(plan,intent,state,rollback=False,authorized=allow)
+        if state!=("held",)*len(plan.purge_files):raise RuntimeError("Native fixture incomplete")
+        native.persist_windows_desktop_terminal(plan,intent,disposition="commit",authorized=allow)
+        from awqm.windows_history_reset import _cleanup
+        # Leave a true final-closeout marker (crash immediately before
+        # retiring control proofs). Do not fabricate a marker or erase data.
+        _cleanup(plan,intent,"commit",allow,len(plan.purge_files),0)
+        phase,disposition="closeout","commit"
+    from awqm.desktop_reset_recovery import inspect_finalizing_reset
+    actual=inspect_finalizing_reset(allow_partial=True)
+    if (actual.operation_id,actual.phase,actual.disposition)!=(intent.id,phase,disposition):raise RuntimeError("Authentic fixture phase mismatch")
+    before_marker=mark.read_bytes()
+    # Snapshot current live original presence/digests (some are now held).
+    interrupted={name:_fixture_digest(root/name) if (root/name).exists() else None for name in originals}
+    def unchanged():
+        return mark.read_bytes()==before_marker and all((_fixture_digest(root/name) if (root/name).exists() else None)==digest for name,digest in interrupted.items()) and all(_fixture_digest(snapshot/leaf)==digest for leaf,digest in external_hashes.items())
+    def dialog_for(proc):
+        hwnd=g.FindWindow("#32770","AWQM 초기화 복구")
+        if hwnd and g.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1]==proc.pid:return hwnd
+        return None
+    mode_label="수집 이력 초기화" if mode=="history" else "전체 초기화"
+    phase_label="보관된 원본 원복" if phase=="sealed" else "최종 정리"
+    outcome="기존 원복 완료 처리" if disposition=="rollback" else "기존 초기화 완료 처리"
+    def approve_dialog(proc,approve):
+        hwnd=wait_for("Installed exact recovery prompt absent",lambda:dialog_for(proc),timeout=30)
+        texts=[]
+        g.EnumChildWindows(hwnd,lambda h,_:texts.append(g.GetWindowText(h)) or True,None)
+        matches=sum(all(token in text for token in (intent.id,mode_label,phase_label,outcome)) for text in texts)==1
+        if not matches:raise RuntimeError("Packaged prompt did not disclose exact phase/disposition")
+        if g.FindWindow("AWQM.Desktop",None):raise RuntimeError("Dashboard appeared before recovery consent")
+        button=g.GetDlgItem(hwnd,c.IDYES if approve else c.IDNO)
+        if not button or win32process.GetWindowThreadProcessId(button)[1]!=proc.pid:raise RuntimeError("Wrong recovery control")
+        g.PostMessage(button,0x00F5,0,0) # BM_CLICK
+    with tempfile.TemporaryDirectory(prefix="awqm-recovery-browser-") as temp:
+        captured=Path(temp)/"url.txt"
+        os.environ["AWQM_CAPTURE_FILE"]=str(captured)
+        os.environ["BROWSER"]=f'"{Path(sys.executable).as_posix()}" "{Path(__file__).resolve().as_posix()}" --capture %s'
+        progress("actual packaged recovery: background denied")
+        proc=subprocess.Popen([str(app),"--start-in-tray"],cwd=app.parent)
+        try:
+            if proc.wait(timeout=30)!=0 or captured.exists() or not unchanged() or g.FindWindow("AWQM.Desktop",None):raise RuntimeError("Background startup bypassed fence")
+        finally:
+            # Test-only process hygiene: on an unexpected blocked background
+            # prompt terminate only this exact disposable candidate process.
+            if proc.poll() is None:proc.terminate();proc.wait(timeout=10)
+        progress("actual packaged recovery: separate user decline")
+        proc=subprocess.Popen([str(app)],cwd=app.parent)
+        try:
+            approve_dialog(proc,False)
+            if proc.wait(timeout=30)!=0 or captured.exists() or not unchanged() or g.FindWindow("AWQM.Desktop",None):raise RuntimeError("Declined startup changed protected state")
+        finally:
+            if proc.poll() is None:proc.terminate();proc.wait(timeout=10)
+        progress("actual packaged recovery: affirmative exact disposition")
+        proc=subprocess.Popen([str(app)],cwd=app.parent);recovery_pid=proc.pid
+        approved=False
+        try:
+            approve_dialog(proc,True);approved=True
+            if proc.wait(timeout=60)!=0:raise RuntimeError("Recovery process failed")
+        finally:
+            if not approved and proc.poll() is None:proc.terminate();proc.wait(timeout=10)
+        hwnd=wait_for("A fresh dashboard did not auto-relaunch",lambda:g.FindWindow("AWQM.Desktop",None),timeout=30)
+        pid=win32process.GetWindowThreadProcessId(hwnd)[1]
+        kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+        kernel.OpenProcess.argtypes=(wintypes.DWORD,wintypes.BOOL,wintypes.DWORD);kernel.OpenProcess.restype=wintypes.HANDLE
+        kernel.QueryFullProcessImageNameW.argtypes=(wintypes.HANDLE,wintypes.DWORD,wintypes.LPWSTR,ctypes.POINTER(wintypes.DWORD))
+        kernel.WaitForSingleObject.argtypes=(wintypes.HANDLE,wintypes.DWORD)
+        kernel.CloseHandle.argtypes=(wintypes.HANDLE,)
+        handle=kernel.OpenProcess(0x101000,False,pid)
+        if not handle or pid==recovery_pid:raise RuntimeError("New exact installed process unavailable")
+        try:
+            image=ctypes.create_unicode_buffer(32768);length=wintypes.DWORD(len(image))
+            if not kernel.QueryFullProcessImageNameW(handle,0,image,ctypes.byref(length)) or not Path(image.value).samefile(app):raise RuntimeError("Unexpected relaunched executable")
+            if mark.exists():raise RuntimeError("Startup fence remains after recovery")
+            address=wait_for("Relaunched dashboard did not request browser",lambda:captured.read_text(encoding="utf-8").strip() if captured.exists() else None)
+            base,path,token=_validated_reset_entry(address,mode)
+            opener=build_opener(ProxyHandler({}))
+            with opener.open(base+path,timeout=5) as reply:
+                if reply.status!=200:raise RuntimeError("Recovery dashboard unavailable")
+            # The restarted app can legitimately recreate empty DBs. Verify
+            # original raw aggregate bytes on rollback; semantic removal on commit.
+            if mode=="history":
+                for name,digest in originals.items():
+                    if name in plan.purge_files and _fixture_digest(root/name)!=digest:raise RuntimeError("Rollback failed exact raw byte retention")
+                result=observe(root,"A",rich_manifest,restarted=True)
+                _check_retained_registered_account(opener,base,token,registered)
+                if _synthetic_registration_snapshot(root)!=before_registration:raise RuntimeError("Rollback changed remembered account or trust")
+            else:
+                check_live_dashboard(opener,base,token,None)
+                result=observe(root,"FULL",rich_manifest,restarted=True)
+            if any(_fixture_digest(snapshot/leaf)!=digest for leaf,digest in external_hashes.items()) or _installed_reset_identity(app,local)!=before_install:raise RuntimeError("External backup or exact install changed")
+            return {"background_fenced":True,"decline_unchanged":True,"actual_prompt":True,"exact_disposition":disposition,
+                    "phase":phase,"marker_retired":True,"fresh_exact_relaunch":True,"external_preserved":True,"rich_fixture":result}
+        finally:
+            if g.FindWindow("AWQM.Desktop",None)==hwnd:
+                g.PostMessage(hwnd,c.WM_COMMAND,105,0)
+                if kernel.WaitForSingleObject(handle,20000)!=0:raise RuntimeError("Fresh disposable dashboard did not close")
+            kernel.CloseHandle(handle)
+
+
 def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None, rich_manifest=None, backed=False):
     """Exercise the requested reset only in a disposable hosted user's profile."""
     mode="history" if history_fixture is not None else "full"
@@ -2202,12 +2359,20 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         progress("application exited cleanly")
         record["first_install"] = True
         if positive_choice is not None:
-            if positive_choice not in ("A","B","C","HISTORY","BACKED_HISTORY","BACKED_FULL") or full or prior_rc is not None:
+            if positive_choice not in ("A","B","C","HISTORY","BACKED_HISTORY","BACKED_FULL","RECOVERY_HISTORY","RECOVERY_FULL") or full or prior_rc is not None:
                 raise RuntimeError("Invalid positive hosted uninstall trial")
             record["desktop_shortcut_icon"]=verify_desktop_shortcut(desktop,app,source_icon)
             # The real prior FULL trial supplies a clean disposable app data
             # root and closes all resources before seeding a known raw shard.
+            registered=(_seed_registered_uninstall_device(app,local,username,progress)
+                        if positive_choice in ("RECOVERY_HISTORY","RECOVERY_FULL") else None)
             rich=_import_hosted_rich_fixture(local,username)
+            if positive_choice in ("RECOVERY_HISTORY","RECOVERY_FULL"):
+                sys.dont_write_bytecode=True
+                record["packaged_partial_recovery"]=verify_packaged_partial_recovery_startup(app,local,username,progress,
+                    mode="history" if positive_choice=="RECOVERY_HISTORY" else "full",rich_manifest=rich,registered=registered)
+                record.update(installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest(),passed=True)
+                return
             record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,rich_manifest=rich,backed=positive_choice=="BACKED_FULL")
             if positive_choice=="BACKED_FULL":
                 record.update(installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest(),passed=True)
