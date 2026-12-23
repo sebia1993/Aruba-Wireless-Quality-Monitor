@@ -17,6 +17,7 @@ from secrets import token_urlsafe
 from .storage import day_for, day_start
 
 _KINDS=("raw","five_minute","hourly")
+_SELECTION_KINDS=(*_KINDS,"modern_rf")
 _MAX_DAYS=366
 _MAX_SELECTION=31
 
@@ -172,12 +173,42 @@ class ManualHistoryPlanner:
     @staticmethod
     def _selection(days,kinds):
         if (type(days) is not tuple or not 1<=len(days)<=_MAX_SELECTION
-                or type(kinds) is not tuple or not kinds or not all(type(x) is str and x in _KINDS for x in kinds)):
+                or type(kinds) is not tuple or not kinds or not all(type(x) is str and x in _SELECTION_KINDS for x in kinds)):
             raise PlanRejected("invalid history selection")
         for value in days:_date(value)
         if len(set(days))!=len(days) or len(set(kinds))!=len(kinds):
             raise PlanRejected("duplicate history selection")
-        return tuple(sorted(days)),tuple(k for k in _KINDS if k in kinds)
+        if "modern_rf" in kinds and kinds!=("modern_rf",):
+            raise PlanRejected("modern RF requires its own exact date proof")
+        return tuple(sorted(days)),tuple(k for k in _SELECTION_KINDS if k in kinds)
+
+    def _selection_snapshot(self,days,kinds):
+        if kinds==("modern_rf",):
+            from .manual_history_modern_evidence import _FILE,_PARTITIONS,_schema,_validate_boundaries,_windows
+            from .manual_history_evidence import _closed_file,_read
+            root,identity=_canonical_root(self._root);path=root/_FILE
+            stamp=_closed_file(path)
+            if stamp is None:
+                raise PlanRejected("modern RF file unavailable")
+            deadline=monotonic()+5
+            try:
+                with _read(path,deadline,lambda:True) as db:
+                    _schema(db);_validate_boundaries(db,_windows(days))
+                    rows=tuple((day,tuple((table,db.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE {column}>=? AND {column}<?",
+                        (day_start(day),day_start(day)+86400)).fetchone()[0])
+                        for table,column in _PARTITIONS)) for day in days)
+                # Every selected date must have real modern rows. Do not
+                # silently accept a zero-row date in a multi-date request.
+                if (any(not any(count for _,count in tables) for _,tables in rows)
+                        or _closed_file(path)!=stamp or _canonical_root(root)!=(root,identity)):
+                    raise PlanRejected("modern reviewed dates empty or changed")
+                return (("modern_rf",sum(count for _,tables in rows for _,count in tables)),),(identity,stamp,rows)
+            except (OSError,sqlite3.Error) as exc:
+                raise PlanRejected("modern RF preview unavailable") from exc
+        inv,manifest=self._read(days,kinds)
+        fields={"raw":"raw_rows","five_minute":"five_minute_rows","hourly":"hourly_rows"}
+        return tuple((kind,sum(getattr(day,fields[kind]) or 0 for day in inv.days)) for kind in kinds),manifest
 
     def preview(self, days, kinds, *, owner, quiescent):
         days,kinds=self._selection(days,kinds)
@@ -188,11 +219,9 @@ class ManualHistoryPlanner:
             identity=owner()
             if not identity or quiescent() is not True:
                 raise PlanRejected("current storage owner or quiescence unverified")
-            inv,manifest=self._read(days,kinds)
+            rows,manifest=self._selection_snapshot(days,kinds)
             if owner()!=identity or quiescent() is not True:
                 raise PlanRejected("storage owner changed")
-            fields={"raw":"raw_rows","five_minute":"five_minute_rows","hourly":"hourly_rows"}
-            rows=tuple((kind,sum(getattr(day,fields[kind]) or 0 for day in inv.days)) for kind in kinds)
             if not any(count for _,count in rows):raise PlanRejected("no selected history records")
             result=HistoryPreview(token_urlsafe(32),days,kinds,rows)
             self._pending=(result,manifest,identity,self._clock()+90)
@@ -213,7 +242,7 @@ class ManualHistoryPlanner:
                     or owner()!=current[2] or quiescent() is not True or self._clock()>=current[3]):
                 raise PlanRejected("matching current preview required")
             result,evidence,identity,deadline=current
-            if (self._read(result.days,result.kinds)[1]!=evidence or owner()!=identity
+            if (self._selection_snapshot(result.days,result.kinds)[1]!=evidence or owner()!=identity
                     or quiescent() is not True or self._clock()>=deadline):
                 raise PlanRejected("history storage changed")
             return result
@@ -228,7 +257,7 @@ class ManualHistoryPlanner:
             if (approved is not True or self._clock()>=deadline or owner()!=identity or quiescent() is not True
                     or self._selection(days,kinds)!=(result.days,result.kinds)):
                 raise PlanRejected("history approval or scope changed")
-            if self._read(result.days,result.kinds)[1]!=evidence or owner()!=identity or quiescent() is not True:
+            if self._selection_snapshot(result.days,result.kinds)[1]!=evidence or owner()!=identity or quiescent() is not True:
                 raise PlanRejected("history storage changed")
             return result, evidence, identity
 

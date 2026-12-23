@@ -50,6 +50,9 @@ def _observe(path):
 
 
 def build_history_selection_protection(state,backup,plan,*,owner,quiescent):
+    if plan.kinds==("modern_rf",):
+        from .manual_history_modern_protection import build_modern_selection_protection
+        return build_modern_selection_protection(state,backup,plan,owner=owner,quiescent=quiescent)
     if plan.kinds==("raw",):
         return build_raw_selection_protection(state,backup,plan,owner=owner,quiescent=quiescent)
     return build_aggregate_selection_protection(state,backup,plan,owner=owner,quiescent=quiescent)

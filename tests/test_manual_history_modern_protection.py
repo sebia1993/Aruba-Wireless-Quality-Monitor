@@ -125,16 +125,12 @@ class ModernProtectionTests(TestCase):
         with self.assertRaises(PlanRejected):
             _execute(proof,approval,owner="fixture",days=("20261111",),lease=lease,pin=pin)
 
-    @skipUnless(sys.platform=="win32","requires native fixed NTFS lease")
-    def test_hosted_native_modern_exact_writer_and_backup_pin(self):
-        from unittest.mock import patch
-        from uuid import uuid4
+    def _native_fixture_acl(self):
         import win32api
         import win32con
         import win32file
         import win32security as sec
         from awqm.windows_security import current_sid
-        from awqm.windows_manual_history_modern import ModernHistoryApproval,execute_windows_modern_history
         if (win32file.GetDriveType(self.state.anchor)!=win32con.DRIVE_FIXED
                 or win32api.GetVolumeInformation(self.state.anchor)[4]!="NTFS"):
             self.skipTest("fixed NTFS fixture required")
@@ -147,6 +143,14 @@ class ModernProtectionTests(TestCase):
             sec.SetNamedSecurityInfo(str(file),sec.SE_FILE_OBJECT,
                 sec.DACL_SECURITY_INFORMATION|sec.PROTECTED_DACL_SECURITY_INFORMATION,
                 None,None,dacl[file.is_dir()],None)
+        return sid
+
+    @skipUnless(sys.platform=="win32","requires native fixed NTFS lease")
+    def test_hosted_native_modern_exact_writer_and_backup_pin(self):
+        from unittest.mock import patch
+        from uuid import uuid4
+        from awqm.windows_manual_history_modern import ModernHistoryApproval,execute_windows_modern_history
+        sid=self._native_fixture_acl()
         path=self.data/"hourly-rf-v2.db"
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(),("wal",))
@@ -159,4 +163,143 @@ class ModernProtectionTests(TestCase):
             approval=ModernHistoryApproval(proof,owner="fixture",days=("20261111",),approved=True)
             self.assertEqual(execute_windows_modern_history(proof,approval,owner="fixture",
                 days=("20261111",),expected_sid=sid),"completed")
+            self._assert_selected_only(before,retained)
+
+    def test_typed_modern_web_preview_and_backup_consent_do_not_enable_unqualified_writer(self):
+        from awqm.manual_history_plan import ManualHistoryPlanner
+        from awqm.manual_history_web import ManualHistoryReview
+        from awqm.manual_history_candidate import NativeHistoryCandidate
+        from contextlib import nullcontext
+        backup=self.point.parent/("manual-"+"a"*32)
+        self.point.rename(backup)
+        review=ManualHistoryReview(ManualHistoryPlanner(self.data,wall_clock=lambda:self.now),
+                    state_root=self.state,candidate=NativeHistoryCandidate(nullcontext))
+        def call(action,**fields):
+            return review.request(dict(action=action,**fields),owner="fixture",
+                         authorized=lambda:self.allowed,quiescent=lambda:True)
+        before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file()}
+        self.assertEqual(call("preview",days=["20261111"],kinds=["modern_rf","raw"])[0],409)
+        code,preview=call("preview",days=["20261111"],kinds=["modern_rf"])
+        self.assertEqual(code,200,preview)
+        self.assertGreater(dict(preview["selected_rows_by_kind"])["modern_rf"],0)
+        token=preview["receipt"]
+        code,choices=call("backup_choices",receipt=token)
+        self.assertEqual(code,200,choices)
+        self.assertEqual(len(choices["backup_choices"]),1)
+        code,verified=call("backup_select",receipt=token,backup_id=choices["backup_choices"][0]["id"])
+        self.assertEqual(code,200,verified)
+        self.assertTrue(verified["verified_backup"])
+        code,ack=call("backup_acknowledge",receipt=token,backup_receipt=verified["backup_receipt"],acknowledged=True)
+        self.assertEqual(code,200,ack)
+        self.assertFalse(ack["execution_available"])
+        self.assertEqual(call("approve",receipt=token,days=["20261111"],kinds=["modern_rf"],approved=True)[0],409)
+        self.assertEqual(call("approve",receipt=token,days=["20261111"],kinds=["modern_rf"],approved=True)[0],409)
+        self.assertEqual(before,{p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file()})
+
+    def test_typed_modern_candidate_uses_exact_one_use_receipt_and_preserves_other_dates(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        from awqm.manual_history_plan import ManualHistoryPlanner
+        from awqm.manual_history_web import ManualHistoryReview
+        from awqm.manual_history_candidate import NativeHistoryCandidate
+        from awqm.windows_manual_history_modern import _execute
+        self.point.rename(self.point.parent/("manual-"+"a"*32))
+        path=self.data/"hourly-rf-v2.db"
+        retained=self._retained_modern()
+        before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file() and p!=path}
+        gate=NativeHistoryCandidate(nullcontext)
+        review=ManualHistoryReview(ManualHistoryPlanner(self.data,wall_clock=lambda:self.now),
+                              state_root=self.state,candidate=gate)
+        def request(action,**fields):
+            return review.request(dict(action=action,**fields),owner="fixture",
+                         authorized=lambda:self.allowed,quiescent=lambda:True)
+        def approve_point():
+            code,preview=request("preview",days=["20261111"],kinds=["modern_rf"])
+            self.assertEqual(code,200,preview)
+            receipt=preview["receipt"]
+            code,choices=request("backup_choices",receipt=receipt)
+            self.assertEqual(code,200,choices)
+            code,verified=request("backup_select",receipt=receipt,backup_id=choices["backup_choices"][0]["id"])
+            self.assertEqual(code,200,verified)
+            code,ack=request("backup_acknowledge",receipt=receipt,backup_receipt=verified["backup_receipt"],acknowledged=True)
+            self.assertEqual(code,200,ack)
+            self.assertTrue(ack["execution_available"])
+            return receipt
+        @contextmanager
+        def connect():
+            with closing(sqlite3.connect(path)) as db:yield db
+        @contextmanager
+        def lease():yield SimpleNamespace(active=lambda:True,connect=connect)
+        @contextmanager
+        def pin():yield lambda:True
+        invoked=[]
+        def execute(proof,approval,*,owner,days,expected_sid):
+            invoked.append((owner,days))
+            return _execute(proof,approval,owner=owner,days=days,lease=lease,pin=pin)
+        with (patch.object(gate,"available",return_value=True),
+              patch("awqm.windows_security.current_sid",return_value="fixture"),
+              patch("awqm.windows_manual_history_modern.execute_windows_modern_history",side_effect=execute)):
+            receipt=approve_point()
+            self.assertEqual(request("approve",receipt=receipt,days=["20261112"],kinds=["modern_rf"],approved=True)[0],409)
+            self.assertEqual(invoked,[])
+            receipt=approve_point()
+            code,result=request("approve",receipt=receipt,days=["20261111"],kinds=["modern_rf"],approved=True)
+            self.assertEqual(code,200,result)
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(len(result["results"]),1)
+            self.assertGreater(result["results"][0]["deleted_rows"],0)
+            self.assertEqual(invoked,[("fixture",("20261111",))])
+            self.assertEqual(request("approve",receipt=receipt,days=["20261111"],kinds=["modern_rf"],approved=True)[0],409)
+        self._assert_selected_only(before,retained)
+
+    @skipUnless(sys.platform=="win32","requires exact native NTFS and normal local HTTP owner")
+    def test_hosted_modern_candidate_exact_http_approval_and_native_writer(self):
+        from unittest.mock import patch
+        from threading import RLock,Thread
+        from http.client import HTTPConnection
+        from uuid import uuid4
+        import json
+        from awqm.desktop_operations import DesktopOperations
+        from awqm.desktop_web import desktop_server
+        from awqm.manual_history_web import ROUTE
+        self.point.rename(self.point.parent/("manual-"+"a"*32))
+        sid=self._native_fixture_acl()
+        devices=SimpleNamespace(closed=False,handoff_pending=False,lock=RLock(),
+            service_status=lambda:"stopped",profiles=SimpleNamespace(root=self.state),
+            batch=None,_exception_probe=None,_ownership=lambda:"idle")
+        devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
+        server=self.enterContext(desktop_server(0,settings_token="fixture-token",devices=devices))
+        thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.02},daemon=True)
+        thread.start();self.addCleanup(thread.join,3);self.addCleanup(server.shutdown)
+        path=self.data/"hourly-rf-v2.db"
+        retained=self._retained_modern()
+        def post(action,*,token="fixture-token",**fields):
+            c=HTTPConnection("127.0.0.1",server.server_port,timeout=45)
+            try:
+                c.request("POST","/api/desktop/analysis",body=json.dumps(dict(source=ROUTE,
+                    fields={"payload":json.dumps(dict(action=action,**fields))})),headers={
+                    "Content-Type":"application/json","Origin":f"http://127.0.0.1:{server.server_port}",
+                    "X-AWQM-Settings":token})
+                resp=c.getresponse()
+                return resp.status,json.loads(resp.read())
+            finally:c.close()
+        with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
+              patch("awqm.collection_owner.NAME","Global\\AWQM-modern-http-test-"+uuid4().hex),
+              patch("awqm.desktop_app.service_state",return_value="stopped"),
+              patch("awqm.manual_history_candidate._MODERN_ROUTE_QUALIFIED",True)):
+            before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file() and p!=path}
+            code,preview=post("preview",days=["20261111"],kinds=["modern_rf"])
+            self.assertEqual(code,200,preview)
+            receipt=preview["receipt"]
+            self.assertEqual(post("approve",token="wrong",receipt=receipt,days=["20261111"],
+                         kinds=["modern_rf"],approved=True)[0],403)
+            code,choices=post("backup_choices",receipt=receipt)
+            self.assertEqual(code,200,choices)
+            code,verified=post("backup_select",receipt=receipt,backup_id=choices["backup_choices"][0]["id"])
+            self.assertEqual(code,200,verified)
+            code,ack=post("backup_acknowledge",receipt=receipt,backup_receipt=verified["backup_receipt"],acknowledged=True)
+            self.assertEqual(code,200,ack);self.assertTrue(ack["execution_available"])
+            code,result=post("approve",receipt=receipt,days=["20261111"],kinds=["modern_rf"],approved=True)
+            self.assertEqual(code,200,result);self.assertEqual(result["state"],"completed")
+            self.assertEqual(post("approve",receipt=receipt,days=["20261111"],kinds=["modern_rf"],approved=True)[0],409)
             self._assert_selected_only(before,retained)

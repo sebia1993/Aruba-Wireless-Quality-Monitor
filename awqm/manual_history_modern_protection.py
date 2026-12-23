@@ -97,3 +97,26 @@ def build_modern_history_protection(state,backup,days,*,owner,quiescent,wall_clo
         return ModernHistoryProtection(bound,inventory,combined,owner,quiescent,wall_clock)
     except (OSError,ValueError,sqlite3.Error,TypeError,RuntimeError,RecursionError) as exc:
         raise PlanRejected("complete modern-only protection unavailable") from exc
+
+@dataclass(frozen=True,slots=True,repr=False)
+class ModernHistorySelectionProof:
+    plan:object
+    protection:ModernHistoryProtection
+
+    def public(self):
+        return {"verified_backup":True,"selected_rows_by_kind":self.plan.selected_rows_by_kind,
+                "actual_reclaimed_bytes":None,"modern_only":True}
+
+
+def build_modern_selection_protection(state,backup,plan,*,owner,quiescent):
+    from .manual_history_plan import HistoryPreview
+    if type(plan) is not HistoryPreview or plan.kinds!=("modern_rf",):
+        raise PlanRejected("exact modern-only plan required")
+    protected=build_modern_history_protection(state,backup,plan.days,owner=owner,quiescent=quiescent)
+    counts=protected.bound.selection.counts
+    total=sum(count for _,rows in counts for _,count in rows)
+    if (tuple(day for day,_ in counts)!=plan.days
+            or any(not any(count for _,count in rows) for _,rows in counts)
+            or plan.selected_rows_by_kind!=(("modern_rf",total),)):
+        raise PlanRejected("modern backup differs from reviewed selection")
+    return ModernHistorySelectionProof(plan,protected)

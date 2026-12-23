@@ -39,11 +39,12 @@ def main():
                 verified_backup(store,state/"backup"/("manual-"+"a"*32),include_aggregates=True,
                     usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
             from awqm.hourly_rf_store import HourlyRFStore
-            now=day_start("20261113")
+            now=day_start("20261113")+7200
             modern=HourlyRFStore(path,clock=lambda:now)
             modern.ingest_samples([dict(site="fixture",physical_ap_id="fixture:02:00:00:00:00:01",
-                radio_id="fixture-radio",band="5GHz",observed_at=now-3600,ap_name="fixture",
-                owner_wlc_id="WLC-1",utilization=20,interference=2,noise=-96,clients=3)])
+                radio_id="fixture-radio",band="5GHz",observed_at=stamp,ap_name="fixture",
+                owner_wlc_id="WLC-1",utilization=20,interference=2,noise=-96,clients=3)
+                for stamp in (day_start("20261113")-3600,now-3600)])
             modern.close()
             for file in path.glob("*.db"):
                 with closing(sqlite3.connect(file)) as db:
@@ -68,8 +69,12 @@ def main():
                 panel.get_by_role("checkbox",name="2026-11-14",exact=False).check()
                 expect(panel.get_by_role("checkbox",name="2026-11-12",exact=False)).not_to_be_checked()
                 expect(panel.get_by_role("checkbox",name="2026-11-12",exact=False)).to_be_disabled()
-                expect(panel.get_by_text("별도 이력 보유",exact=False)).to_contain_text("통합 삭제는 확인 필요")
-                expect(panel.get_by_role("checkbox",name="2026-11-13",exact=False)).to_be_disabled()
+                expect(panel.get_by_text("별도 이력 보유",exact=False).filter(has_text="통합 삭제는 확인 필요")).to_have_count(1)
+                expect(panel.get_by_text("별도 이력 보유",exact=False).filter(has_text="별도 품질 날짜 검토 가능")).to_have_count(1)
+                expect(panel.get_by_role("checkbox",name="2026-11-13",exact=False)).to_be_enabled()
+                panel.get_by_role("checkbox",name="2026-11-13",exact=False).click()
+                expect(panel.get_by_role("checkbox",name="2026-11-13",exact=False)).not_to_be_checked()
+                expect(panel.get_by_role("status",name="이력 검토 상태")).to_contain_text("서로 다른 검토")
                 panel.get_by_role("checkbox",name="1시간 집계",exact=True).check()
                 panel.get_by_role("button",name="선택 내용 확인").click()
                 expect(panel.get_by_role("status",name="이력 검토 상태")).to_contain_text(
@@ -87,6 +92,17 @@ def main():
                 expect(status).to_contain_text("삭제는 실행하거나 예약하지 않았습니다.")
                 panel.get_by_role("button",name="선택·검토 취소").click()
                 expect(panel.get_by_text("선택 날짜 0개",exact=True)).to_be_visible()
+                panel.get_by_role("checkbox",name="2026-11-13",exact=False).check()
+                panel.get_by_role("checkbox",name="품질 이력 전체 (별도 RF 날짜)",exact=True).check()
+                panel.get_by_role("button",name="선택 내용 확인").click()
+                expect(panel.get_by_role("status",name="이력 검토 상태")).to_contain_text("검토 대상: 2026-11-13. 품질 이력 전체")
+                panel.get_by_role("button",name="검토할 백업 후보 보기").click()
+                expect(picker.locator("option")).to_have_count(2)
+                picker.select_option(index=1)
+                panel.get_by_role("button",name="선택한 백업 검증").click()
+                expect(panel.get_by_role("status",name="백업 검토 상태")).to_contain_text("보호 범위를 확인할 수 없습니다")
+                expect(panel.get_by_role("button",name="선택한 날짜 삭제")).to_be_hidden()
+                panel.get_by_role("button",name="선택·검토 취소").click()
                 assert monthly.read_bytes()==before
                 assert (path/"hourly-rf-v2.db").read_bytes()==modern_before
                 assert not devices.monitor.requests

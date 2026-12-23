@@ -6,6 +6,7 @@ from .manual_history_plan import PlanRejected
 # Release source gate: never override through a setting, request or environment.
 # Change only after the exact hosted native transaction proof is green.
 _NATIVE_ROUTE_QUALIFIED=False
+_MODERN_ROUTE_QUALIFIED=False
 
 
 class NativeHistoryCandidate:
@@ -16,6 +17,8 @@ class NativeHistoryCandidate:
         from .manual_history_atomic import _aggregate_members
         if sys.platform!="win32":
             return False
+        if review.kinds==("modern_rf",):
+            return _MODERN_ROUTE_QUALIFIED is True and 1<=len(review.days)<=31
         if review.kinds==("raw",):
             from .manual_history_raw_candidate import RAW_NATIVE_ROUTE_QUALIFIED
             return RAW_NATIVE_ROUTE_QUALIFIED is True and 1<=len(review.days)<=9
@@ -32,12 +35,30 @@ class NativeHistoryCandidate:
         from .windows_security import current_sid
         from .manual_history_raw_review import RawSelectionProtection
         from .manual_history_execution import AggregateDayResult
+        from .manual_history_modern_protection import ModernHistorySelectionProof
+        from .windows_manual_history_modern import ModernHistoryApproval,execute_windows_modern_history
 
         if not self.available(proof.plan) or approved is not True:
             raise PlanRejected("native history action is not qualified")
         with self._local_guard():
             if owner() is None or quiescent() is not True:
                 raise PlanRejected("native history owner no longer quiescent")
+            if type(proof) is ModernHistorySelectionProof:
+                plan,current,identity=planner._consume_for_execution(receipt,days,kinds,
+                    owner=owner,quiescent=quiescent,approved=True)
+                protected=proof.protection
+                if (plan!=proof.plan or kinds!=("modern_rf",)
+                        or protected.bound.owner_identity!=identity
+                        or protected.bound.selection.days!=days
+                        or protected.bound.selection.live_stamp!=current[1]
+                        or protected.bound.selection.counts!=current[2]):
+                    raise PlanRejected("modern protected proof differs from the reviewed plan")
+                grant=ModernHistoryApproval(protected,owner=identity,days=days,approved=True)
+                outcome=execute_windows_modern_history(protected,grant,owner=identity,days=days,
+                                                       expected_sid=current_sid())
+                return tuple(AggregateDayResult(day,"modern_rf",outcome,
+                    sum(count for _,count in rows) if outcome=="completed" else None)
+                    for day,rows in protected.bound.selection.counts)
             if type(proof) is RawSelectionProtection:
                 from secrets import token_hex
                 from .windows_raw_coordinator import run_protected_windows_raw_candidate
