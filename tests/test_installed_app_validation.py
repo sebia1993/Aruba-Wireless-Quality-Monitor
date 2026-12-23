@@ -308,6 +308,9 @@ class UninstallTransportEvidenceTests(unittest.TestCase):
         self.assertEqual(_reset_notice_code("AWQM 초기화 [native:968:sharing]"),
                          "support.native.968.sharing")
         self.assertIsNone(_reset_notice_code("AWQM 초기화 [native:968:private-path]"))
+        self.assertEqual(_reset_notice_code("AWQM 초기화 [native:168:acl-owner_rights-08-existing-held_file]"),
+                         "support.native.168.acl-owner_rights-08-existing-held_file")
+        self.assertIsNone(_reset_notice_code("AWQM 초기화 [native:168:acl-S-1-5-21-08-existing-held_file]"))
 
 class ResetReconfirmationFixtureTests(unittest.TestCase):
     def test_fixture_only_accepts_fixed_explicit_full_title_and_preview_message(self):

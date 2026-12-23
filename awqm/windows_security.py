@@ -165,7 +165,15 @@ def check_reset_stage_handle_acl(handle, owner_sid, *, require_protected=True):
             if (not require_protected and principal=="S-1-3-4"
                     and ace[0][1]==0x10):
                 continue
-            raise ValueError("unexpected reset stage ACL grant")
+            error=ValueError("unexpected reset stage ACL grant")
+            kind={"S-1-3-4":"owner_rights","S-1-3-0":"creator_owner","S-1-1-0":"everyone",
+                  "S-1-5-32-545":"builtin_users","S-1-5-11":"authenticated_users",
+                  "S-1-15-2-1":"application_packages"}.get(principal,"other")
+            error.reset_acl_kind=kind
+            flags=ace[0][1]
+            error.reset_acl_flags=flags if type(flags) is int and 0<=flags<=255 else None
+            error.reset_acl_scope="protected" if require_protected else "existing"
+            raise error
 
 
 
@@ -233,7 +241,22 @@ def _hold_reset_handle(path, *, directory, volume, acl_owner, move=None, read_co
     try:
         found = _reset_handle_metadata(handle, directory=directory, volume=volume)
         if acl_owner is not None:
-            check_reset_stage_handle_acl(handle, acl_owner, require_protected=directory)
+            try:
+                check_reset_stage_handle_acl(handle, acl_owner, require_protected=directory)
+            except ValueError as exc:
+                if getattr(exc,"reset_acl_kind",None) is not None:
+                    import re
+                    internal=r"\.awqm-reset-full-originals-[0-9a-f]{32}"
+                    if re.fullmatch(internal,path.parent.name):
+                        region="held_file"
+                    elif re.fullmatch(internal,path.name):
+                        region="held_dir"
+                    elif path.name.startswith(".awqm-reset-"):
+                        region="proof"
+                    else:
+                        region="live"
+                    exc.reset_acl_location=region
+                raise
         yield found
     finally:
         handle.Close()

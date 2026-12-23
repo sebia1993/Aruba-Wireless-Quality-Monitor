@@ -92,6 +92,18 @@ class ResetWindowsAcl(unittest.TestCase):
                     pass
             self.assertEqual(path.read_bytes(),b"synthetic")
 
+    def test_rejected_grant_names_only_bounded_alias_and_flags(self):
+        with self.assertRaisesRegex(ValueError,"unexpected reset stage ACL grant") as caught:
+            self.check([((0,8),0x1f01ff,"S-1-3-4")],protected=False,required=False)
+        failure=caught.exception
+        self.assertEqual(failure.reset_acl_kind,"owner_rights")
+        self.assertEqual(failure.reset_acl_flags,8)
+        self.assertEqual(failure.reset_acl_scope,"existing")
+        with self.assertRaises(ValueError) as foreign:
+            self.check([((0,0),0x1f01ff,"S-1-5-21-123-456-789-1002")],protected=False,required=False)
+        self.assertEqual(foreign.exception.reset_acl_kind,"other")
+        self.assertNotIn("1002",str(foreign.exception))
+
     def test_wrong_owner_public_grant_and_nonprotected_directory_fail(self):
         self.assertRaises(ValueError, self.check, [], owner=EVERYONE)
         self.assertRaises(ValueError, self.check, [((0,0),1,EVERYONE)])

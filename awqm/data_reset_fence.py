@@ -145,6 +145,16 @@ def reset_failure_dialog_title(error):
             category = _RESET_ADMISSION_CAUSES[winerror]
         if type(native_status) is int and 0 < native_status < 2**32:
             category = f"ntstatus-{native_status:08x}"
+        acl_kind=getattr(error,"reset_acl_kind",None)
+        acl_flags=getattr(error,"reset_acl_flags",None)
+        acl_scope=getattr(error,"reset_acl_scope",None)
+        acl_location=getattr(error,"reset_acl_location","unknown")
+        if (acl_kind in ("owner_rights","creator_owner","everyone","builtin_users",
+                         "authenticated_users","application_packages","other")
+                and type(acl_flags) is int and 0<=acl_flags<=255
+                and acl_scope in ("protected","existing")
+                and acl_location in ("held_file","held_dir","proof","live","unknown")):
+            category=f"acl-{acl_kind}-{acl_flags:02x}-{acl_scope}-{acl_location}"
         cause = error.__cause__
         if not isinstance(cause, (RecoveryRequired, OSError, ValueError)) and type(getattr(cause, "winerror", None)) is not int:
             break
