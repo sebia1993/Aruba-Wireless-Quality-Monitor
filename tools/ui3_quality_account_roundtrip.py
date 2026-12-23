@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit, parse_qs
 import os
 from playwright.sync_api import expect, sync_playwright
+from tools.ui3_routes import open_all_ap
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login, submit_form
 from tools.ui3_wlc_scope_tabs import synthetic_view
@@ -20,7 +21,8 @@ def start(page):
     second.click()
     expect(second).to_have_attribute("aria-pressed","true")
     page.locator('#nav [data-view="observations"]').click()
-    open_ap_mode(page,"ap")
+    open_ap_mode(page, "ap")
+    open_all_ap(page)
     row=page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="TEST-SECOND-AP")
     expect(row).to_have_count(1)
     return row

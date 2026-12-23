@@ -1,4 +1,5 @@
 """Browser acceptance for applied observation filters (synthetic local records only)."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode, expand_ap_filters
 import tempfile
 import time
@@ -22,6 +23,7 @@ def exercise(page, *, service=False):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     chips = page.get_by_role("group", name="적용 중인 필터")
     query = page.locator("#obs-hub-query")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
@@ -117,6 +119,7 @@ def exercise(page, *, service=False):
     expect(policy).to_have_value("")
     expect(chips.get_by_role("button", name="WLC: WLC-1 해제")).to_be_visible()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     expect(chips.get_by_role("button", name="검색: TEST-AP 해제")).to_be_visible()
     params = request_params(lambda: chips.get_by_role("button", name="모두 초기화").click())
     if service:

@@ -1,5 +1,5 @@
 """Synthetic loopback regression checks for live observations and table settings."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, open_all_ap
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -108,6 +108,7 @@ def check_desktop(browser, root, view):
 
         page.locator('#nav [data-view="observations"]').click()
         tab("ap")
+        open_all_ap(page)
         # Start can open the default AP view before this synthetic cache update.
         refresh()
         # Unidentified cache entries stay out of the verified physical AP list.
@@ -145,6 +146,7 @@ def check_desktop(browser, root, view):
         expect(other.locator('table[data-column-schema="obs-radios"]')).to_be_visible()
         # The second session edits the AP schema; actually open AP from the persisted Radio tab.
         open_ap_mode(other, "ap")
+        open_all_ap(other)
         expect(other.locator('.column-settings[data-schema="obs-ap"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
         change_column(other, "obs-ap", "모델 / 그룹")

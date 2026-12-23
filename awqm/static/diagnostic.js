@@ -169,10 +169,10 @@ function toggleNocDetail(){
   btn.textContent=nocDetailed?"간단 보기":"관제 상세";
   render();syncNocClock();
   // Simple NOC omits RF summaries. Load the detailed scope immediately.
-  if(nocDetailed){
-    if(boardOverviewRequest){revision++;busy=false;}
-    void refresh();
-  }
+  if(boardOverviewRequest){revision++;busy=false;}
+  // Detailed -> compact also needs the current incident projection; the
+  // detailed overview intentionally omits that separately scoped evidence.
+  void refresh();
 }
 const rfViewState={groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:0,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null,inFlightGroups:null};
 function resetRfViewState(){
@@ -629,7 +629,7 @@ function operatorCopyField(kind,value,active,visible=value){
 function operatorScreenShareState(){
   if(view==="overview")return {view};
   if(view==="observations")return {view,tab:observationKey(),band:obsHubState.band,quick:obsHubState.quickRadio,
-    area:obsHubState.areaGrouped===true,sort:obsHubState.radioSort};
+    area:obsHubState.areaGrouped===true,sort:obsHubState.radioSort,review:obsHubState.reviewMode};
   if(view==="incidents")return {view,tab:incidentsHubState.tab,
     band:incidentsHubState.candidateBand,quick:incidentsHubState.candidateMode};
   return null;
@@ -1076,6 +1076,7 @@ function saveV15ReturnState(extra={}){
     view,
     obsTab:obsHubState.tab,
     apSubView:obsHubState.apSubView,
+    reviewMode:obsHubState.reviewMode,
     q:obsHubState.q,
     controller:obsHubState.controller,
     band:obsHubState.band,
@@ -1094,6 +1095,7 @@ function restoreV15ReturnState(){
   if(prev.view==="observations"){
     obsHubState.tab=prev.obsTab;
     obsHubState.apSubView=prev.apSubView||"physical";
+    obsHubState.reviewMode=["all","confirmed","unknown"].includes(prev.reviewMode)?prev.reviewMode:"review";
     obsHubState.q=prev.q||"";
     obsHubState.controller=prev.controller||"";
     obsHubState.band=prev.band||"";
@@ -4219,6 +4221,11 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
   const stamp=review.last_valid||detail.operator_reading?.oldest_observed_at;
   section.append(el("p","최근 유효 시각: "+(Number.isSafeInteger(stamp)?kst(stamp)+" KST":"미확인")+
     (review.unknown||review.coverage_incomplete?" · 일부 출처 미확인 / 해당 구간의 지속 시간 미확정":""),"obs-note"));
+  const impact={confirmed:"서비스 영향 확인",not_confirmed:"서비스 영향 확인 근거 없음",unconfirmed:"서비스 영향 미확인"};
+  const primary=el("div",null,"ap-incident-primary");
+  primary.append(el("p",impact[review.service_impact]||impact.unconfirmed,"ap-incident-impact"));
+  if(total)primary.append(total);
+  section.append(primary,el("p","다음 확인: "+(next[kind]||next.unknown)));
   const reasons=Array.isArray(review.reasons)?review.reasons:[];
   if(reasons.length){
     const list=el("ul",null,"ap-incident-reasons");
@@ -4239,13 +4246,9 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
     }
     section.append(list);
   }
-  const impact={confirmed:"서비스 영향 확인",not_confirmed:"서비스 영향 확인 근거 없음",unconfirmed:"서비스 영향 미확인"};
-  section.append(el("p",impact[review.service_impact]||impact.unconfirmed,"ap-incident-impact"));
-  if(total)section.append(total);
   const prior=detail.prior_client_total;
   if(Number.isSafeInteger(prior?.count)&&Number.isSafeInteger(prior.observed_at))
     section.append(el("p","이탈 전 확인 단말 "+prior.count+"대 · "+kst(prior.observed_at)+" KST (현재·피해 단말 수 아님)","obs-note"));
-  section.append(el("p","다음 확인: "+(next[kind]||next.unknown)));
   if(typeof actions[kind]==="function"&&!reasons.length){
     const link=el("button","관련 근거 보기");link.type="button";link.onclick=actions[kind];section.append(link);
   }
@@ -5842,6 +5845,8 @@ async function renderObservationsHub(parent){
         if(expired||!card.isConnected)return;
         clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;
         obsHubState.reviewMode=mode;obsHubState.pinsOnly=false;obsHubState.quickRadio="";
+        for(const choice of statusCards.querySelectorAll("[data-ap-review-mode]"))
+          choice.setAttribute("aria-pressed",String(choice.dataset.apReviewMode===mode));
         obsHubState.page=1;freshSel.value="";riskSel.value="";
         readHubControls();loadObsTab();
       };
@@ -8417,10 +8422,14 @@ function incidentIndex(section,openPanel){
     });
     follow.id="incident-open-followup";form.append(follow);
   }
-  if(!history && state.confirmedOnly){
+  if(!history){
     const mode=el("div",null,"panel-tools");
-    mode.append(el("strong","장애 AP · 서비스 영향 확인 기록"),
+    if(state.confirmedOnly)mode.append(el("strong","장애 AP · 서비스 영향 확인 기록"),
       button("전체 사건 보기",()=>{state.confirmedOnly=false;openPanel("current",true);}));
+    else mode.append(button("서비스 영향 확인 사건만",()=>{
+      state.confirmedOnly=true;state.page=1;state.workflow="all";state.exactCase=null;
+      openPanel("current");
+    }));
     form.append(mode);
   }
   const query=el("input");query.type="search";query.value=state.q;
@@ -11387,6 +11396,7 @@ function applySafeBookmark(shared){
     const tab=shared.tab;
     Object.assign(obsHubState,{tab:["wlc","client","rf-cluster"].includes(tab)?tab:"ap",
       apSubView:["radios","ssids"].includes(tab)?tab:"physical",
+      reviewMode:tab==="ap"&&["all","confirmed","unknown"].includes(shared.review)?shared.review:"review",
       band:shared.band||"",quickRadio:shared.quick||"",radioSort:shared.sort||"severity",
       areaGrouped:shared.area===true,q:"",controller:"",areaId:"",areaChannel:null,rfGroup:"",ssidKind:"all",page:1});
   }else if(shared?.view==="incidents"){
@@ -11441,6 +11451,9 @@ function jumpObservation(kind,controller=boardFilters.controller||""){
     return;
   }
   obsHubState.tabQueries[observationKey()]=obsHubState.q;
+  // A total AP KPI represents the complete inventory of its explicit
+  // source scope, not the separate default AP investigation list.
+  if(kind==="ap"){obsHubState.reviewMode="all";obsHubState.pinsOnly=false;}
   obsHubState.tab=["radios","ssids"].includes(kind)?"ap":kind;
   obsHubState.apSubView=["radios","ssids"].includes(kind)?kind:"physical";
   obsHubState.q="";obsHubState.tabQueries[kind]="";obsHubState.controller=controller;obsHubState.page=1;
@@ -12195,7 +12208,7 @@ function navigate(v,push=true,internal=false){
   setLocation(v);
   snapshot=null;if(!sameBoard)overviewData=null;overviewError="";
   let action=render();
-  if(boardView(v)&&(!sameBoard||v==="noc"&&overviewData.rf_clusters===null)){
+  if(boardView(v)&&(!sameBoard||v==="noc")){
     action=refresh(true);
 
   }
@@ -12629,7 +12642,7 @@ if(unified){
           return;
         }
         privateBookmarkEpoch++;areaBookmarkEpoch++;privatePrimaryBookmark=privateWlcBookmark=privateAreaBookmark=null;pendingPrivateBookmark=null;
-        const saved=desktopHost?own?.screen:unified.operatorReadShare(location.hash.slice(1));
+        const saved=own?.screen||unified.operatorReadShare(location.hash.slice(1));
         if(saved?.view===e.state.awqm){
           applySafeBookmark(saved);
           // A public share has no private bookmark. Its full filters already

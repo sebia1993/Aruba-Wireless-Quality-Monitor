@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tools.ui3_routes import open_all_ap
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
@@ -58,6 +59,7 @@ def exercise(page, paths):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
     # RF trend moved to AP detail. Keep the real initial and six-hour history requests.
     page.locator("#nav [data-view=observations]").click()
+    open_all_ap(page)
     page.locator("[data-physical-ap]").first.click()
     page.locator("#detailBody").get_by_text("더보기",exact=True).press("Enter")
     trend=page.locator("#detailBody .operator-mini-trend").first

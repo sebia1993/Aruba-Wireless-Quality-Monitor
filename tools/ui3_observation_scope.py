@@ -1,5 +1,5 @@
 """REQ-11/15. Drive Desktop and authenticated Service with synthetic local publications only."""
-from tools.ui3_routes import expand_ap_secondary
+from tools.ui3_routes import expand_ap_secondary, open_all_ap
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +31,7 @@ def verify(page, *, service):
     expect(page.locator("#content .ui-kpi")).to_have_count(5)
     page.locator("#nav [data-view=observations]").click()
     expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+    open_all_ap(page)
     primary = page.locator("#obs-hub-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(primary).to_be_visible()
@@ -319,10 +320,12 @@ def verify_observed_primary(page, view, store, now, targets):
 
 
     page.locator("#nav [data-view=observations]").click()
+    open_all_ap(page)
     expect(page.locator("#obs-hub-scope")).to_have_value(chosen)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
     expect(page.locator("#obs-panel")).to_contain_text("west-only")
     page.reload()
+    open_all_ap(page)
     expect(page.locator("#global-cluster-scope")).to_have_value(chosen)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
     clock = view.clock

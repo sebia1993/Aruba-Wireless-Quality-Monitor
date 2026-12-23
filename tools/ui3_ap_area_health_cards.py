@@ -1,4 +1,5 @@
 """Exercise AP-name area cards and keyboard drilldown in synthetic browsers."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +35,7 @@ def sample_view(root):
 def check(page):
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
     groups = page.locator(".operator-area-group")
     expect(groups).to_have_count(2)

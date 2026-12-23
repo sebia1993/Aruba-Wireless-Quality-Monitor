@@ -56,7 +56,11 @@ def main():
                     total=page.locator(".ap-summary-total")
                     expect(total).to_contain_text("16대")
                     expect(total).to_be_in_viewport(ratio=1)
-                    expect(page.locator("#detailBody h4").filter(has_text="Radio · RF 관측")).to_be_in_viewport()
+                    expect(page.locator(".ap-incident-summary h4")).to_be_in_viewport()
+                    expect(page.locator(".ap-incident-summary").get_by_text("다음 확인:",exact=False)).to_be_in_viewport()
+                    rf_heading=page.locator("#detailBody h4").filter(has_text="Radio · RF 관측")
+                    rf_heading.scroll_into_view_if_needed()
+                    expect(rf_heading).to_be_in_viewport()
                     assert page.locator(".ap-summary-radio .table-wrap").evaluate(
                         "box => box.scrollWidth <= box.clientWidth + 1"), "AP Radio evidence requires horizontal scrolling"
                     equipment=page.locator(".ap-summary-equipment")
@@ -64,7 +68,9 @@ def main():
                     expect(page.locator(".operator-ap-note-editor")).to_be_hidden()
                     if screenshot := os.environ.get("AWQM_AP_SUMMARY_SCREENSHOT"):
                         page.screenshot(path=screenshot)
-                    expect(page.locator("#detailBody h4").filter(has_text="SSID별 연결")).to_be_in_viewport()
+                    ssid_heading=page.locator("#detailBody h4").filter(has_text="SSID별 연결")
+                    ssid_heading.scroll_into_view_if_needed()
+                    expect(ssid_heading).to_be_in_viewport()
                     equipment.get_by_text("장비·메모", exact=True).press("Enter")
                     expect(page.locator(".operator-ap-note-editor")).to_be_visible()
                     equipment.get_by_text("장비·메모", exact=True).press("Enter")

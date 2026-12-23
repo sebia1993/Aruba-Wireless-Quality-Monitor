@@ -223,6 +223,7 @@ window.AwqmUnified = (() => {
         radio&&tab==="ap"&&state.quick==="factory_name"))p.set("quick",state.quick);
     if(view==="observations"&&tab==="ap"&&state.area===true)p.set("area","1");
     if(radio&&(["severity","name",...metricSorts].includes(state.sort)||tab==="ap"&&apOnlySorts.includes(state.sort)))p.set("sort",state.sort);
+    if(view==="observations"&&tab==="ap"&&["all","confirmed","unknown"].includes(state.review))p.set("review",state.review);
     return p.toString();
   }
   function operatorReadShare(hash){
@@ -234,6 +235,7 @@ window.AwqmUnified = (() => {
     if(p.has("quick"))result.quick=p.get("quick");
     if(p.has("area"))result.area=p.get("area")==="1";
     if(p.has("sort"))result.sort=p.get("sort");
+    if(p.has("review"))result.review=p.get("review");
     const encoded=operatorShareFragment(result);
     if(!encoded)return null;
     const accepted=new URLSearchParams(encoded);
@@ -3237,7 +3239,7 @@ window.AwqmUnified = (() => {
     signal.append(node("small","출처별 AP 수는 중복될 수 있습니다. RF 후보는 실제 장애 판정이 아닙니다."));
     root.append(signal);
     if(f.review){
-      const review=f.review, confirmed=node("section",null,"operator-noc-signal");
+      const review=f.review, confirmed=node("section",null,"operator-noc-confirmed-summary");
       confirmed.setAttribute("aria-label","서비스 영향 확인 장애");
       const known=review.cases?.impact_confirmed;
       const caseComplete=f.current&&review.cases?.complete===true;

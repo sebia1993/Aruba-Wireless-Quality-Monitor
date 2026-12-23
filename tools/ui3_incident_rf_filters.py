@@ -89,9 +89,12 @@ def check(browser, url, *, service=False):
     expect(page.get_by_role("list", name="이상 의심 AP 상세 목록")).to_be_visible()
     page.locator('#nav [data-view="observations"]').click()
     status_cards=page.get_by_role("group",name="AP 상태별 조회")
-    status_cards.get_by_role("button",name="이상 의심 AP",exact=True).press("Enter")
+    page.locator("#ap-secondary-tools > summary").click()
+    page.get_by_role("button",name="현재 장애 기록",exact=True).press("Enter")
+    from tools.ui3_routes import expand_incident_tools
     current = page.locator("[data-inc-tab=current]")
     expect(current).to_be_focused()
+    expand_incident_tools(page)
     if current.get_attribute("aria-selected") != "true":
         current.click()
     panel = page.locator("#inc-current-candidates")

@@ -102,3 +102,19 @@ def open_ap_equipment(surface):
     summary.wait_for(state="visible")
     if panel.get_attribute("open") is None:
         summary.press("Enter")
+
+
+def open_all_ap(page):
+    """Explicitly select the complete inventory for existing AP list tests.
+
+    AP incident review is intentionally the default and can be empty.
+    Preserve each inventory assertion by navigating the actual All AP control.
+    """
+    from playwright.sync_api import expect
+    card=page.locator('#obs-hub [data-ap-review-mode="all"]')
+    expect(card).to_be_visible()
+    expect(page.locator("#obs-hub .obs-hub-body")).to_have_attribute("aria-busy","false")
+    if card.get_attribute("aria-pressed")!="true":
+        card.click()
+    expect(card).to_have_attribute("aria-pressed","true")
+    expect(page.locator("#obs-hub .obs-hub-body")).to_have_attribute("aria-busy","false")
