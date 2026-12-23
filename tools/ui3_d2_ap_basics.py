@@ -58,8 +58,8 @@ def check(page, base, token, width):
     assert page.locator(".obs-hub-top").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
     cards = page.get_by_role("group", name="AP 상태별 조회")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_contain_text("5대")
-    expect(cards.get_by_role("button")).to_have_count(3)
-    for label in ("이상 의심 AP","장애 AP"):
+    expect(cards.get_by_role("button")).to_have_count(4)
+    for label in ("확인 필요 AP","장애 확정 AP","수집 미확인"):
         expect(cards.get_by_role("button",name=label,exact=True)).to_be_visible()
     down=page.locator("#obs-open-down")
     summary.press("Enter")
@@ -81,6 +81,8 @@ def check(page, base, token, width):
     expect(filter_summary).to_have_text("필터 (1)")
     page.get_by_role("button", name="대역: 5 GHz 해제").click()
     expect(filter_summary).to_have_text("필터")
+    from tools.ui3_routes import open_all_ap
+    open_all_ap(page)
     query=page.locator("#obs-hub-query")
     ap_rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     query.fill("02:00:00:00:00:02")
@@ -121,7 +123,11 @@ def check(page, base, token, width):
     expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
     expect(ap_rows).to_have_count(4)
-    cards.get_by_role("button", name="장애 AP", exact=True).press("Enter")
+    cards.get_by_role("button", name="장애 확정 AP", exact=True).press("Enter")
+    expect(cards.get_by_role("button",name="장애 확정 AP",exact=True)).to_have_attribute("aria-pressed","true")
+    summary.press("Enter")
+    page.get_by_role("button",name="현재 장애 기록",exact=True).click()
+    page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
     expect(page.locator("#incident-index")).to_contain_text("장애 AP · 서비스 영향 확인 기록")
     expect(page.locator("#incidents-hub").get_by_role("button", name="새로고침", exact=True)).to_be_visible()
     expect(page.get_by_role("tab", name="현재 장애")).to_have_attribute("aria-selected","true")
@@ -147,10 +153,12 @@ def check_http_failure(page):
     pending=dict(hit,id="fixture-suspected",physical="fixture:02:00:00:00:00:02",impact=False,suspected=True)
     outside=dict(hit,id="fixture-outside",controller="WLC-2",name="WRONG-WLC-AP")
     with patch("awqm.incident_workspace._hang",return_value=[hit,pending,outside]):
+        page.locator("#ap-secondary-tools > summary").click()
+        page.get_by_role("button",name="현재 장애 기록",exact=True).click()
         with page.expect_response(lambda res: "/api/incidents/cases?" in res.url and
                                   "section=current" in res.url and "impact=confirmed" in res.url and
                                   "controller=WLC-1" in res.url) as response:
-            cards.get_by_role("button",name="장애 AP",exact=True).click()
+            page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
         assert [(row["id"],row["impact"]) for row in response.value.json()["rows"]]==[("fixture-confirmed",True)]
         expect(page.get_by_role("tab",name="현재 장애")).to_be_focused()
         index=page.locator("#incident-index")

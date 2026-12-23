@@ -91,6 +91,11 @@ class DesktopOperations:
         self._focus_handles = {}
         self._focus_epoch = token_hex(16)
         self._v15 = None
+        from .data_reset import Confirmations
+        from .desktop_reset_backup_review import DesktopResetBackupReview
+        self._reset_confirmations=Confirmations()
+        self._reset_backup_review=DesktopResetBackupReview()
+        self.reset_handoff = None
 
     @property
     def v15(self):
@@ -550,6 +555,13 @@ class DesktopOperations:
                 and not getattr(self.devices, "handoff_pending", False)):
             result.update(hang_web.noc_current(view,self.root,filters,admin=True,
                 owners={p.id:p.host for p in self.devices.profiles.list()}))
+            from .ap_incident_review import noc_review_frame
+            try:
+                result["incident_review"]=noc_review_frame(view,self._incident_context(),filters,
+                    source="desktop",rf_list_reference=self.v15.ap_rf_list_reference(),
+                    desktop_cache=self.desktop_observation_cache())
+            except (OSError, ValueError, RuntimeError, SqliteError, AttributeError):
+                result["incident_review"]={"schema":1,"state":"unavailable"}
         if getattr(view, "observation_scope", None) is not None:
             # Do not substitute the unscoped delegated ledger in Service mode.
             if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
@@ -871,6 +883,267 @@ class DesktopOperations:
                 return 202, {"queued": True}
         raise ValueError("unknown hang route")
 
+    def _desktop_reset_review(self,path,request,owner,authorize):
+        """Local one-use approval; the browser never executes a native reset."""
+        from .data_reset import Mode,StalePlan,preview
+        from .desktop_reset_handoff import RESET_CONFIRMATION,validate_reset_plan_support
+        from .data_reset_fence import RecoveryRequired
+        from .data_reset_journal import _root
+        from .data_reset_quiescence import _is_windows,_native_scope_root
+        from .desktop_reset_backup_review import parse_local_destination
+        from .reset_backup_logical import review_reset_backup_coverage
+        from pathlib import Path
+        import json
+        if not owner or not callable(authorize):
+            raise ExportDenied("local session changed")
+        authorize()
+        if path.query:
+            return 409,{"error":"reset_local_scope_unavailable"}
+        fields=request.get("fields")
+        if type(fields) is dict and fields.keys()=={"payload"}:
+            from .offline_analysis_http import _unique_keys
+            try:
+                if type(fields["payload"]) is not str or len(fields["payload"])>1024:
+                    raise ValueError
+                fields=json.loads(fields["payload"],object_pairs_hook=_unique_keys)
+            except (ValueError,RecursionError):
+                return 400,{"error":"invalid_reset_review"}
+        if type(fields) is not dict:
+            return 400,{"error":"invalid_reset_review"}
+        action=fields.get("action")
+        from .reset_storage_scope import default_reset_storage_scope, reset_storage_recovery_clear
+        if action not in ("cancel","cancel_pending"):
+            if not reset_storage_recovery_clear(self.root):
+                return 409,{"error":"history_recovery_pending"}
+            if not default_reset_storage_scope(self.root):
+                return 409,{"error":"reset_storage_scope_unavailable"}
+        if action=="retained_operator_records":
+            if fields.keys()!={"action","group"} or fields["group"]!="actions":
+                return 400,{"error":"invalid_retained_operator_review"}
+            from .retained_history_review import retained_history,RetainedHistoryUnavailable
+            from .collection_owner import local_collection_lease,CollectionBusy
+            from .control_ledger import settings_restore_guard,ControlLedgerError
+            try:
+                root=_root(self.root,"desktop")
+                if _is_windows() and root!=_native_scope_root("desktop"):
+                    return 409,{"error":"retained_operator_records_unavailable"}
+                def admitted():
+                    authorize()
+                    return self._reset_runtime_idle()
+                with self.devices.lock,self.diagnostics._lock:
+                    if not admitted():
+                        return 409,{"error":"retained_operator_records_unavailable"}
+                    # The same cross-session collection and control fences
+                    # protect a stopped Desktop read from reset/restart/SSH.
+                    with local_collection_lease(),settings_restore_guard(root,strict_global=True):
+                        result=retained_history(root,fields["group"],authorized=admitted)
+                        if not admitted():
+                            return 409,{"error":"retained_operator_records_unavailable"}
+                        return 200,result
+            except (OSError,ValueError,CollectionBusy,ControlLedgerError,RetainedHistoryUnavailable):
+                return 409,{"error":"retained_operator_records_unavailable"}
+        if action in ("cancel","cancel_pending"):
+            if fields.keys()!={"action","receipt"} or type(fields["receipt"]) is not str:
+                return 400,{"error":"invalid_reset_review"}
+            authorize()
+            # Revocation does not touch data; service ownership can only gate a new reset.
+            if action=="cancel":
+                cancelled=self._reset_confirmations.cancel(owner,fields["receipt"])
+                self._reset_backup_review.cancel(owner,fields["receipt"])
+            else:
+                cancelled=self.reset_handoff is not None and self.reset_handoff.cancel(
+                    session=owner,receipt=fields["receipt"])
+            if not cancelled:
+                return 409,{"error":"reset_preview_changed"}
+            return 200,{"cancelled":True}
+        if action=="backup_only_status":
+            if fields.keys()!={"action","job"} or type(fields["job"]) is not str:
+                return 400,{"error":"invalid_reset_backup_review"}
+            try:
+                authorize()
+                return 200,self._reset_backup_review.status(owner,fields["job"])
+            except StalePlan:
+                return 409,{"error":"reset_preview_changed"}
+        if self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+            return 409,{"error":"reset_local_scope_unavailable"}
+        if action in ("backup_destination_review","backup_acknowledge","backup_create_only"):
+            required=({"action","receipt","mode","destination"} if action=="backup_destination_review" else
+                      {"action","receipt","mode","backup_receipt","acknowledged"})
+            partial_key="partial" if action=="backup_destination_review" else "partial_acknowledged"
+            if partial_key in fields:
+                if fields[partial_key] is not True:
+                    return 400,{"error":"invalid_reset_backup_review"}
+                required.add(partial_key)
+            if (fields.keys()!=required or type(fields["receipt"]) is not str
+                    or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
+                    or action!="backup_destination_review" and (type(fields["backup_receipt"]) is not str
+                                                        or fields["acknowledged"] is not True)):
+                return 400,{"error":"invalid_reset_backup_review"}
+            def admitted():
+                authorize()
+                return self._reset_runtime_idle()
+            if not _is_windows() or not admitted():
+                return 409,{"error":"reset_local_scope_unavailable"}
+            try:
+                root=_root(self.root,"desktop")
+                if root!=_native_scope_root("desktop"):
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                mode=Mode(fields["mode"])
+                plan=self._reset_confirmations.inspect(owner,fields["receipt"],mode=mode,
+                                                       scope="desktop",backup=True)
+                if plan.root!=root or preview(root,"desktop",mode)!=plan:
+                    return 409,{"error":"reset_preview_changed"}
+                if action=="backup_destination_review":
+                    destination=Path(str(parse_local_destination(fields["destination"])))
+                    result=self._reset_backup_review.review(plan,destination,owner=owner,
+                        reset_receipt=fields["receipt"],authorized=admitted,partial=fields.get("partial",False))
+                else:
+                    select=(self._reset_backup_review.queue_backup_only if action=="backup_create_only"
+                            else self._reset_backup_review.acknowledge)
+                    result=select(plan,owner=owner,reset_receipt=fields["receipt"],
+                        backup_receipt=fields["backup_receipt"],acknowledged=fields["acknowledged"],
+                        authorized=admitted,partial_acknowledged=fields.get("partial_acknowledged",False))
+                return (202 if action=="backup_create_only" else 200),result
+            except StalePlan:
+                return 409,{"error":"reset_preview_changed"}
+            except (OSError,ValueError,RecoveryRequired):
+                return 409,{"error":"reset_backup_destination_unavailable"}
+        if fields.get("action") == "execute_partial":
+            required={"action","receipt","mode","backup_job","confirmation","final_omissions_confirmed","omitted_count"}
+            if (fields.keys()!=required or type(fields["receipt"]) is not str
+                    or fields["mode"] not in ("history","full") or type(fields["backup_job"]) is not str
+                    or fields["confirmation"]!=RESET_CONFIRMATION[Mode(fields["mode"])]
+                    or fields["final_omissions_confirmed"] is not True
+                    or type(fields["omitted_count"]) is not int or fields["omitted_count"]<1):
+                return 400,{"error":"invalid_reset_review"}
+            if (not _is_windows() or self.reset_handoff is None
+                    or getattr(self.reset_handoff,"partial_enabled",False) is not True):
+                return 409,{"error":"reset_partial_native_unavailable"}
+            if self._reset_backup_review.running():return 409,{"error":"reset_backup_running"}
+            def admitted():
+                authorize()
+                return self._reset_runtime_idle()
+            try:
+                root=_root(self.root,"desktop")
+                if root!=_native_scope_root("desktop") or not admitted():return 409,{"error":"reset_local_scope_unavailable"}
+                mode=Mode(fields["mode"])
+                plan=self._reset_confirmations.inspect(owner,fields["receipt"],mode=mode,scope="desktop",backup=True)
+                if plan.root!=root or preview(root,"desktop",mode)!=plan:return 409,{"error":"reset_preview_changed"}
+                coverage=review_reset_backup_coverage(plan)
+                if not coverage.selected or coverage.omissions!=fields["omitted_count"]:
+                    return 409,{"error":"reset_preview_changed"}
+                validate_reset_plan_support(plan,backup=True,partial=True)
+                if self._reset_confirmations.consume(owner,fields["receipt"],mode=mode,scope="desktop",backup=True)!=plan:
+                    return 409,{"error":"reset_preview_changed"}
+                preparation=self._reset_backup_review.take_verified_partial_for_prearm(plan,owner=owner,
+                    reset_receipt=fields["receipt"],job=fields["backup_job"],final_confirmed=True,
+                    final_omissions_confirmed=True,authorized=admitted)
+                if not admitted() or not self.reset_handoff.queue(plan,session=owner,receipt=fields["receipt"],
+                        partial_preparation=preparation,partial_job=fields["backup_job"]):return 409,{"error":"reset_local_scope_unavailable"}
+                return 202,{"status":"queued_for_explicit_exit","expires_in_seconds":180}
+            except StalePlan:return 409,{"error":"reset_preview_changed"}
+            except (OSError,ValueError,RecoveryRequired):return 409,{"error":"reset_plan_unavailable"}
+        if fields.get("action") == "execute":
+            required = {"action","receipt","mode","backup","confirmation"}
+            if fields.get("backup") is True and "backup_job" in fields:
+                required.add("backup_job")
+            if (fields.keys() != required
+                    or type(fields["receipt"]) is not str or type(fields["mode"]) is not str
+                    or fields["mode"] not in ("history","full") or type(fields["backup"]) is not bool
+                    or type(fields["confirmation"]) is not str
+                    or fields["confirmation"] != RESET_CONFIRMATION[Mode(fields["mode"])]):
+                return 400,{"error":"invalid_reset_review"}
+            if fields["backup"] and (self.reset_handoff is None
+                                     or getattr(self.reset_handoff,"backed_enabled",False) is not True):
+                return 409,{"error":"reset_backup_not_verified"}
+            if fields["backup"] and type(fields.get("backup_job")) is not str:
+                return 400,{"error":"invalid_reset_backup_review"}
+            if self._reset_backup_review.running():
+                return 409,{"error":"reset_backup_running"}
+            if not _is_windows() or self.reset_handoff is None:
+                return 409,{"error":"reset_local_scope_unavailable"}
+            try:
+                root=_root(self.root,"desktop")
+                if root != _native_scope_root("desktop") or not self._reset_runtime_idle():
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                mode=Mode(fields["mode"])
+                authorize()
+                plan=self._reset_confirmations.consume(owner,fields["receipt"],mode=mode,
+                                                       scope="desktop",backup=fields["backup"])
+                if plan.root!=root or preview(root,"desktop",mode)!=plan:
+                    return 409,{"error":"reset_preview_changed"}
+                validate_reset_plan_support(plan,backup=fields["backup"])
+                authorize()
+                def admitted():
+                    authorize()
+                    return self._reset_runtime_idle()
+                if not admitted():
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                evidence = {}
+                if fields["backup"]:
+                    evidence["backup_evidence"] = self._reset_backup_review.take_verified_for_drained_handoff(
+                        plan,owner=owner,reset_receipt=fields["receipt"],job=fields["backup_job"],
+                        final_confirmed=True,authorized=admitted)
+                if not admitted() or not self.reset_handoff.queue(
+                        plan,session=owner,receipt=fields["receipt"],**evidence):
+                    return 409,{"error":"reset_local_scope_unavailable"}
+                return 202,{"status":"queued_for_explicit_exit","expires_in_seconds":180}
+            except StalePlan:
+                return 409,{"error":"reset_preview_changed"}
+            except (OSError,ValueError,RecoveryRequired):
+                return 409,{"error":"reset_plan_unavailable"}
+        if (fields.keys()!={"action","mode","backup"} or fields["action"]!="preview"
+                or type(fields["mode"]) is not str or fields["mode"] not in ("history","full")
+                or type(fields["backup"]) is not bool):
+            return 400,{"error":"invalid_reset_review"}
+        try:
+            root=_root(self.root,"desktop")
+            if _is_windows() and root!=_native_scope_root("desktop"):
+                return 409,{"error":"reset_local_scope_unavailable"}
+            plan=preview(root,"desktop",Mode(fields["mode"]))
+            authorize()
+            if self.devices.closed or self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+                return 409,{"error":"reset_local_scope_unavailable"}
+            receipt=self._reset_confirmations.issue(owner,plan,backup=fields["backup"])
+            runnable=False
+            if _is_windows() and self.reset_handoff is not None and not fields["backup"]:
+                try:
+                    validate_reset_plan_support(plan,backup=False)
+                    runnable=self._reset_runtime_idle()
+                except RecoveryRequired:
+                    pass
+            public={"receipt":receipt,"plan":plan.public(),"backup":fields["backup"],
+                    "local_folder":str(root),"can_queue":runnable}
+            if fields["backup"]:
+                coverage=review_reset_backup_coverage(plan)
+                public["backup_coverage"]=coverage.public()
+                if (_is_windows() and getattr(self.reset_handoff,"partial_enabled",False) is True
+                        and self._reset_runtime_idle() and coverage.selected and (coverage.omissions)):
+                    try:
+                        validate_reset_plan_support(plan,backup=True,partial=True)
+                        public["can_queue_verified_partial_backup"]=True
+                    except RecoveryRequired:
+                        pass
+                if (_is_windows() and getattr(self.reset_handoff,"backed_enabled",False) is True
+                        and self._reset_runtime_idle()):
+                    try:
+                        validate_reset_plan_support(plan,backup=True)
+                        public["can_queue_verified_backup"]=True
+                    except RecoveryRequired:
+                        pass
+            return 200,public
+        except (OSError,ValueError,RecoveryRequired):
+            return 409,{"error":"reset_preview_unavailable"}
+
+    def _reset_runtime_idle(self):
+        from .reset_storage_scope import default_reset_storage_scope
+        return (default_reset_storage_scope(self.root) and not self.storage_fence.restart_required
+                and not self.devices.closed and not self.devices.handoff_pending
+                and self.devices.batch is None and self.devices._exception_probe is None
+                and self.devices._ownership()=="idle"
+                and self._service_state() in ("missing","stopped")
+                and self.diagnostics.status().get("writer_active") is False)
+
     def _storage_threshold_settings(self,request,owner,authorize):
         import json
         from .control_ledger import settings_restore_guard
@@ -971,6 +1244,10 @@ class DesktopOperations:
                 return 409, {"error":"backup_schedule_not_admitted"}
             return 200, describe(updated, now)
 
+    def _reset_storage_clear(self):
+        from .reset_storage_scope import reset_clear_for_history
+        return reset_clear_for_history(self.root) and not (self.reset_handoff is not None and self.reset_handoff.pending())
+
     def _manual_backup(self,request,owner,authorize):
         """One-use owner-bound preview, confirmation and asynchronous status."""
         import json
@@ -1004,6 +1281,7 @@ class DesktopOperations:
                 status=background.manual_backup_status(saved[2]) if saved and saved[:2]==(owner,runtime) else None
                 return 200, status or {"state":"idle","at":None}
             if fields=={"action":"preview"}:
+                if not self._reset_storage_clear():return 409,{"state":"reset_recovery_pending"}
                 if saved and saved[:2]==(owner,runtime) and background.manual_backup_status(saved[2])=={"state":"running","at":None}:
                     return 409,{"error":"manual_backup_running"}
                 token=token_hex(24)
@@ -1018,7 +1296,8 @@ class DesktopOperations:
             self._manual_backup_offer=None
             if fields["action"]=="cancel":return 200,{"state":"cancelled"}
             job=token_hex(24)
-            if not background.submit_manual_backup(job,authorized=admitted):
+            if not self._reset_storage_clear():return 409,{"state":"reset_recovery_pending"}
+            if not background.submit_manual_backup(job,authorized=lambda:admitted() and self._reset_storage_clear()):
                 return 409,{"error":"manual_backup_running_or_unavailable"}
             self._manual_backup_job=(owner,runtime,job)
             return 202,{"state":"running","at":None}
@@ -1035,8 +1314,9 @@ class DesktopOperations:
             except (ExportDenied, OSError, RuntimeError):
                 return False
 
+        reset_clear=self._reset_storage_clear
         def quiescent():
-            return (authorized() and not self.storage_fence.restart_required
+            return (reset_clear() and authorized() and not self.storage_fence.restart_required
                     and self.devices.batch is None and self.devices._exception_probe is None
                     and self.devices._ownership()=="idle"
                     and self.diagnostics.status().get("writer_active") is False)
@@ -1049,6 +1329,8 @@ class DesktopOperations:
             action=_body(fields)["action"]
         except (ValueError,RecursionError):
             return 400,{"state":"invalid_request"}
+        if action!="cancel" and not reset_clear():
+            return 409,{"state":"reset_recovery_pending"}
         if action in ("inventory","cancel"):
             return self._manual_history.request(fields,owner=owner,
                                                 authorized=authorized,quiescent=quiescent)
@@ -1057,6 +1339,8 @@ class DesktopOperations:
         # Reuse the relocation/restore fence, then the actual Desktop admission
         # lock. Do not stop a writer or acquire the native lease implicitly.
         with self.storage_fence.exclusive(), self.devices.lock:
+            if not reset_clear():
+                return 409,{"state":"reset_recovery_pending"}
             if not authorized():
                 return 403,{"state":"access_denied"}
             if not quiescent():
@@ -1159,7 +1443,7 @@ class DesktopOperations:
                 return False
 
         def quiescent():
-            return (authorized() and not self.devices.handoff_pending
+            return (self._reset_storage_clear() and authorized() and not self.devices.handoff_pending
                     and self._service_state() in ("missing","stopped")
                     and self.devices.batch is None and self.devices._exception_probe is None
                     and self.devices._ownership()=="idle"
@@ -1170,6 +1454,7 @@ class DesktopOperations:
                 return 200,{"state":"cancelled"}
             if action=="status":
                 return 200,coordinator.status(owner,fields["job"])
+            if not self._reset_storage_clear():return 409,{"state":"reset_recovery_pending"}
             if action=="preview":
                 return 200,coordinator.preview(parse_windows_backup_target(fields["target"]),
                     owner=owner,authorized=authorized,quiescent=quiescent)
@@ -1249,7 +1534,7 @@ class DesktopOperations:
                 return False
 
         def quiescent():
-            return (authorized() and self._service_state() in ("missing","stopped")
+            return (self._reset_storage_clear() and authorized() and self._service_state() in ("missing","stopped")
                     and self.devices.batch is None and self.devices._exception_probe is None
                     and self.devices._ownership()=="idle"
                     and self.diagnostics.status().get("writer_active") is False)
@@ -1293,6 +1578,7 @@ class DesktopOperations:
             if action=="cancel":
                 self._restore_resume.cancel(owner)
                 return 200,coordinator.cancel(owner,fields["receipt"])
+            if not self._reset_storage_clear():return 409,{"state":"reset_recovery_pending"}
             if action=="rollback_preview":
                 self._restore_resume.cancel(owner)
                 return 200,coordinator.preview_rollback(owner=owner,authorized=authorized,quiescent=quiescent)
@@ -1320,7 +1606,7 @@ class DesktopOperations:
                 return False
 
         def quiescent():
-            return (authorized() and self.devices.batch is None and self.devices._exception_probe is None
+            return (self._reset_storage_clear() and authorized() and self.devices.batch is None and self.devices._exception_probe is None
                     and self.devices._ownership()=="idle"
                     and self.diagnostics.status().get("writer_active") is False)
 
@@ -1343,8 +1629,13 @@ class DesktopOperations:
                 fields=json.loads(fields["payload"],object_pairs_hook=_unique_keys)
             except (ValueError,RecursionError):
                 return 400,{"state":"invalid_request"}
+        if type(fields) is dict and fields.get("action")=="cancel" and fields.keys()=={"action","receipt"}:
+            if not authorized():return 409,{"state":"backup_delete_unavailable"}
+            return self._backup_delete.cancel_offer(owner,fields["receipt"])
+        if not self._reset_storage_clear():return 409,{"state":"reset_recovery_pending"}
         return self._backup_delete.request(fields,owner=owner,authorize=active,
                                            select=self._current_storage_paths,lease=lease)
+
 
     def dispatch(self, request, *, restore_owner=None, authorize_restore=None):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
@@ -1352,6 +1643,9 @@ class DesktopOperations:
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path=="/api/operations/data-reset-review":
+            with self.storage_fence.exclusive(), self.devices.lock:
+                return self._desktop_reset_review(path,request,restore_owner,authorize_restore)
         if path.path==OBSERVATION_RESTORE_ROUTE:
             if path.query:raise ValueError("invalid observation restore route")
             return self._desktop_observation_restore(request,restore_owner,authorize_restore)
@@ -1668,14 +1962,14 @@ class DesktopOperations:
                 )
             elif path.path == "/api/observations/ap":
                 cache=lambda: self.desktop_observation_cache(include_ap_summary=True)
-            elif path.path.startswith("/api/observations/"):
+            elif path.path.startswith("/api/observations/") or (path.path=="/api/incidents/cases" and "noc_cohort=1" in path.query.split("&")):
                 cache = self.desktop_observation_cache
             surge_lookup = (getattr(self.devices.monitor, "ap_client_surge_reference", None)
                             if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 incident_context=self._incident_context() if path.path in
-                ("/api/incidents/targets", "/api/incidents/cases") else None,
+                ("/api/incidents/targets", "/api/incidents/cases", "/api/observations/aps", "/api/observations/ap") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
@@ -1696,7 +1990,7 @@ class DesktopOperations:
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
-                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path=="/api/observations/aps" else None,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap","/api/incidents/cases") else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):

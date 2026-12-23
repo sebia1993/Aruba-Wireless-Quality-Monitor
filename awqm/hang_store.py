@@ -720,6 +720,9 @@ class HangStore:
             raise ValueError("HANG_REVISION_INVALID")
         ident = _text(p.get("incident_id"))
         with self._write() as db:
+            from .data_reset_history import action_is_retained
+            if action_is_retained(db, "hang", request):
+                raise HangConflict("HANG_REQUEST_ID_REUSED")
             replay = _one(db, "SELECT incident_id, request_hash FROM hang_operator_actions WHERE request_id=?", (request,))
             if replay:
                 if not hmac.compare_digest(replay["request_hash"], digest):
@@ -908,7 +911,7 @@ class HangStore:
             return {r.pop("ap_key"): r for r in rows}
 
 
-    def noc_current_rows(self, *, now, owner_windows):
+    def noc_current_rows(self, *, now, owner_windows, review=False):
         """Read a bounded list of current badges for already-proven owner intervals.
 
         None means the scope, ledger or full result was not available; it must
@@ -918,6 +921,7 @@ class HangStore:
                 or type(owner_windows) not in (tuple,list) or not 1 <= len(owner_windows) <= 128):
             return None
         owners = set()
+        owner_starts = {}
         for window in owner_windows:
             if type(window) not in (tuple,list) or len(window) != 3:
                 return None
@@ -927,6 +931,7 @@ class HangStore:
                     or not 0 <= start <= now < end < 2**63):
                 return None
             owners.add(owner)
+            owner_starts[owner] = start
         predicate = " OR ".join(
             ["(s.owner_wlc_ip=? AND s.last_valid_utc>=? AND s.last_valid_utc<?)"] * len(owners))
         owner_params = tuple(value for window in owner_windows for value in window)
@@ -934,9 +939,27 @@ class HangStore:
         with self._read() as db:
             if db is None:
                 return None
-            rows = _rows(db, f"""SELECT s.ap_key, s.owner_wlc_ip, s.stage, s.last_valid_utc, s.active_incident_id
+            # Review-only interval joins the exact, still-open incident
+            # to its matching physical AP/current owner. Its earliest
+            # automatic observation may predate the authorized owner window;
+            # that timestamp is then withheld, not clamped or guessed.
+            first = (""", (SELECT i.first_observed_utc FROM hang_incidents i
+              WHERE i.incident_id=s.active_incident_id AND i.ap_key=s.ap_key
+                AND i.owner_wlc_ip=s.owner_wlc_ip AND i.closed_utc IS NULL
+                AND i.first_observed_utc>COALESCE(json_extract(s.snapshot_json,'$.policy_excluded_utc'),-1))
+                AS first_observed_utc""" if review else "")
+            rows = _rows(db, f"""SELECT s.ap_key, s.owner_wlc_ip, s.stage, s.last_valid_utc, s.active_incident_id {first}
                 FROM hang_ap_state s WHERE ({predicate}) AND s.ap_key NOT LIKE 'service-group:%' AND {eligible}
                 ORDER BY s.last_valid_utc DESC, s.ap_key LIMIT 129""", (*owner_params,*badge_params))
+        if review:
+            for row in rows:
+                lo,last=row.get("first_observed_utc"),row.get("last_valid_utc")
+                if (type(lo) not in (int,float) or type(last) not in (int,float)
+                        or not math.isfinite(lo) or not math.isfinite(last)
+                        or not owner_starts[row["owner_wlc_ip"]] <= lo <= last
+                        or lo!=int(lo) or last!=int(last)):
+                    row["first_observed_utc"]=None
+                else:row["first_observed_utc"]=int(lo)
         return rows if len(rows) <= 128 else None
 
 

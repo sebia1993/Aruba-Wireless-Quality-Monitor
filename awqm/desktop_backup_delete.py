@@ -37,6 +37,17 @@ class DesktopBackupDelete:
         self._listed = None
         self._offer = None
 
+    def cancel_offer(self,owner,receipt):
+        # Cancellation is memory-only; it remains possible when native
+        # recovery fences prohibit opening or touching backup files.
+        if not owner or type(receipt) is not str or len(receipt)!=48:return 400,{"state":"invalid_request"}
+        with self._lock:
+            offered=self._offer
+            if not offered or offered[-2]!=receipt or offered[0].owner!=owner:return 409,{"state":"backup_delete_unavailable"}
+            self._offer=None
+            self._listed=None
+            return 200,{"state":"cancelled"}
+
     def request(self, fields, *, owner, authorize, select, lease):
         if type(fields) is not dict or type(fields.get("action")) is not str:
             return 400, {"state": "invalid_request"}

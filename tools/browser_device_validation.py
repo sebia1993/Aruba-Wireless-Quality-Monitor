@@ -737,6 +737,7 @@ def verify(output):
             # trust inventory. Real first-contact pin persistence is tested
             # separately; hostname writes and all seven starts still run here.
             devices.monitor.provision_existing_trust(addresses.splitlines())
+            before_registration = time.monotonic()
             with device_batch_stage_trace(page, devices):
                 page.once("dialog",lambda dialog: dialog.accept())
                 with page.expect_response(lambda rsp: rsp.request.method == "POST"
@@ -752,7 +753,26 @@ def verify(output):
                 expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
                 open_command_browser(page)
                 expect(page.locator("#source-results")).to_contain_text("2건 확인")
-                expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+                try:
+                    expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+                except AssertionError:
+                    # Fixed synthetic counters only. Keep the assertion and its
+                    # timeout unchanged; don't include host, text, account or URL.
+                    rows = page.locator("#test-results tr[data-test-status]").evaluate_all(
+                        """rows => rows.map(row => {
+                          const value=row.dataset.testStatus;
+                          return /^[a-z_]{1,28}$/.test(value)?value:'other';
+                        })""")
+                    started = sum(not probe for _,probe in devices.monitor.requests)
+                    print(json.dumps({
+                        "failure_stage":"registration_test_result_count",
+                        "since_registration_ms":round((time.monotonic()-before_registration)*1000),
+                        "fixture_starts":started,
+                        "ui_test_statuses":rows,
+                        "snapshot_testing":page.evaluate("() => snapshot?.testing === true"),
+                        "snapshot_slots":page.evaluate("() => snapshot?.slots?.length ?? 0"),
+                    }),flush=True)
+                    raise
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
             expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
             name_denied = page.locator("#test-results tr[data-id=WLC-6]")

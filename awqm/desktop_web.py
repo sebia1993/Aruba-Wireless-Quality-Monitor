@@ -8,7 +8,7 @@ import secrets
 from . import desktop_clients
 import json
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Condition
 import sqlite3
 from time import monotonic
 
@@ -45,6 +45,33 @@ _OFFLINE_CREATE_SLOTS = BoundedSemaphore(1)
 _WLC_METADATA_BACKUP_PATH = "/api/desktop/wlc-metadata-backup"
 _WLC_METADATA_BODY_BYTES = 2 * MAX_BACKUP_BYTES + 1024
 
+
+
+class DesktopPostGate:
+    """Stop new POST work and bound the wait for already admitted handlers."""
+    def __init__(self):
+        self._condition = Condition()
+        self._admitting = True
+        self._running = 0
+
+    @contextmanager
+    def enter(self):
+        with self._condition:
+            accepted = self._admitting
+            if accepted:
+                self._running += 1
+        try:
+            yield accepted
+        finally:
+            if accepted:
+                with self._condition:
+                    self._running -= 1
+                    self._condition.notify_all()
+
+    def drain(self, timeout):
+        with self._condition:
+            self._admitting = False
+            return self._condition.wait_for(lambda: self._running == 0, timeout=timeout)
 
 _STATIC = Path(__file__).resolve().parent / "static"
 _ROUTES = {
@@ -163,6 +190,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return {**header, "hosts": hosts}
 
     def do_POST(self):
+        with self.server.post_gate.enter() as accepted:
+            if not accepted:
+                return self._json(503, {"error": "desktop_shutdown"})
+            return self._handle_post()
+
+    def _handle_post(self):
         fence=getattr(getattr(getattr(self.server,"devices",None),"operations",None),"storage_fence",None)
         supplied=self.headers.get("X-AWQM-Settings","")
         if (not isinstance(fence,DesktopStorageFence) or not supplied.isascii()
@@ -361,7 +394,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                         raise ExportDenied("local session changed")
                     return self._json(200,result)
                 from .ap_detail_host import USAGE_ROUTES
-                if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/backup-schedule", "/api/operations/storage-threshold", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location", "/api/operations/collection-location", "/api/operations/observation-restore", "/api/operations/observation-restore-review", "/api/operations/backup-delete")
+                if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/data-reset-review", "/api/operations/backup-schedule", "/api/operations/storage-threshold", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location", "/api/operations/collection-location", "/api/operations/observation-restore", "/api/operations/observation-restore-review", "/api/operations/backup-delete")
                                                 or source.partition("?")[0] in USAGE_ROUTES):
                     server, owner = self.server, self.server.client_owner
                     def authorize_restore():
@@ -471,6 +504,7 @@ def desktop_server(
             raise
         server = bind(0)
     with server:
+        server.post_gate = DesktopPostGate()
         server.offline_views = OfflineViews()
         server.settings_token = settings_token
         server.lifecycle = lifecycle

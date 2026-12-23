@@ -43,8 +43,15 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     }""")
     if dark_palette != (theme == "dark"):
         raise AssertionError("Application palette does not follow the selected system theme")
-    observed = page.evaluate("([innerWidth,innerHeight,devicePixelRatio,visualViewport.scale])")
     expected = (width / dpi / zoom, height / dpi / zoom, dpi * zoom, 1)
+    # CDP device metrics and browser zoom can become visible on the next
+    # render; wait for the exact expected geometry rather than sample stale
+    # coordinates from the previous display profile.
+    page.wait_for_function("""expected => {
+      const actual = [innerWidth,innerHeight,devicePixelRatio,visualViewport.scale];
+      return actual.every((value,i)=>Math.abs(value-expected[i])<=[1,1,.02,.02][i]);
+    }""", arg=list(expected))
+    observed = page.evaluate("([innerWidth,innerHeight,devicePixelRatio,visualViewport.scale])")
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
@@ -59,6 +66,16 @@ def check_page(page, views, width, height, dpi, zoom, theme):
             hub = page.get_by_role("navigation", name="설정 바로가기", exact=True)
             hub.get_by_role("button", name="데이터 관리", exact=True).click()
             expect(page.get_by_role("tab", name="데이터 관리", exact=True)).to_have_attribute("aria-selected", "true")
+        if view == "observations":
+            # The default review list may legitimately be empty when the seeded
+            # AP has no current verified incident. Enter the explicit inventory
+            # scope before asserting row geometry; keep the row assertion.
+            review = page.locator('#obs-hub [data-ap-review-mode="review"]')
+            expect(review).to_be_visible()
+            all_ap = page.locator('#obs-hub [data-ap-review-mode="all"]')
+            expect(all_ap).to_be_visible()
+            all_ap.click()
+            expect(all_ap).to_have_attribute("aria-pressed", "true")
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.
         # Check individual controls too: a clipped button inside an overflow-

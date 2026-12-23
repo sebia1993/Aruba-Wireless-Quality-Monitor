@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from ipaddress import IPv4Network
 from pathlib import Path
+import os
 import re
 from tempfile import TemporaryDirectory
 import threading
@@ -308,18 +309,65 @@ def _verify_desktop(pw):
         rank_b_srv = query_rf_rankings(devices.operations.diagnostics.view(), group=gid_b, band="5GHz", preset="24h")
         tok_b = rank_b_srv["utilization"][0]["radio_token"]
 
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
         try:
             ctx = browser.new_context(viewport={"width": 1366, "height": 768}, accept_downloads=True)
             p = ctx.new_page()
             p.set_default_timeout(8000)
             errors = []
             p.on("pageerror", lambda e: errors.append(f"{type(e).__name__}: {e}"))
+            # Bounded synthetic diagnostic: timestamps and endpoint categories
+            # only. Do not log URLs, settings tokens, request bodies or device IDs.
+            started=time.monotonic()
+            phases=[]
+            payloads=[]
+            def mark(phase,category,status=None):
+                phases.append((round(time.monotonic()-started,3),phase,category,status))
+                if len(phases)>96:del phases[:-96]
+            def category(req):
+                if req.method!="POST":return None
+                if req.url.endswith("/api/desktop/analysis"):
+                    try:
+                        source=(req.post_data_json or {}).get("source","").split("?")[0]
+                    except Exception:return "analysis_unclassified"
+                    return "overview" if source=="/api/operations/overview" else "analysis_other"
+                if req.url.endswith("/api/desktop/devices"):return "devices"
+                return None
+            def trace_request(req,phase):
+                name=category(req)
+                if name:mark(phase,name)
+            def overview_response(response):
+                name=category(response.request)
+                if name:mark("response",name,response.status)
+                if name=="overview":payloads.append(response.status)
+            p.on("request",lambda req:trace_request(req,"request"))
+            p.on("requestfailed",lambda req:trace_request(req,"requestfailed"))
+            p.on("requestfinished",lambda req:trace_request(req,"requestfinished"))
+            p.on("response",overview_response)
             p.goto(base + "#settings=" + token)
+            p.bring_to_front()
+            # Select the actual visible Overview entry after startup instead
+            # of treating presence of navigation nodes as rendered content.
+            overview_tab=p.locator("#nav [data-view=overview]")
+            expect(overview_tab).to_be_visible()
+            overview_tab.click()
+            mark("route_clicked","overview")
 
             # Overview: 3 nav buttons, 5 KPI cards, 2 RF cluster cards + 3 unconfirmed WLCs
             expect(p.locator("#nav button")).to_have_count(3)
-            expect(p.locator("#content .ui-kpi")).to_have_count(5)
+            try:expect(p.locator("#content .ui-kpi")).to_have_count(5)
+            except AssertionError:
+                print("Cluster overview evidence",{"http_statuses":payloads[-12:],"pageerrors":errors[-8:],
+                      "overview_selected":overview_tab.get_attribute("aria-current"),
+                      "content_kpi_count":p.locator("#content .ui-kpi").count(),"phases":phases,
+                      "dom":p.evaluate("""()=>({screen:document.body.dataset.screen||null,
+                          hidden:document.hidden,ready:document.readyState,
+                          busy:document.querySelector('#content')?.getAttribute('aria-busy'),
+                          waiting:!!document.querySelector('#content .operator-initial-wait'),
+                          bookmark:!!document.querySelector('#bookmark-scope-check'),
+                          skeleton:!!document.querySelector('#content [aria-hidden=true]'),
+                          shutdown:!!document.querySelector('#desktop-shutdown-status')})""")},flush=True)
+                raise
             expect(p.locator(".operator-summary")).to_have_count(0)
             expect(p.locator(".wlc-cluster-panel .wlc-coverage")).to_contain_text("관측")
             expect(p.locator(".wlc-coverage")).to_contain_text("마지막 게시")
@@ -580,7 +628,7 @@ def _verify_service_https(pw):
             thread = threading.Thread(target=srv.serve_forever, daemon=True)
             thread.start()
             url = "https://" + cfg.authority
-            browser = pw.chromium.launch(args=[f"--ignore-certificate-errors-spki-list={fixture_spki(cert)}"])
+            browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=[f"--ignore-certificate-errors-spki-list={fixture_spki(cert)}"])
             try:
                 ctx = browser.new_context(viewport={"width": 1366, "height": 768}, accept_downloads=True)
                 p = ctx.new_page()

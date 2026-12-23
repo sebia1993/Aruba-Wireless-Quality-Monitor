@@ -7,9 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+from urllib.parse import urlsplit
 from types import SimpleNamespace
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 from awqm.audit import AuditLog
 from awqm.auth import Auth
@@ -117,7 +118,52 @@ def open_joined_tray_case(page, devices, base, token, incident):
     quick = page.get_by_role("region", name="AP 상태 요약")
     expect(quick).to_contain_text("서비스 영향 미확인")
     expect(page.get_by_role("button", name="기록 저장", exact=True)).to_have_count(0)
-    page.goto(local_url)
+    # A fragment-only goto returns while the previous, read-only tray document
+    # still owns its visible quality navigation. The real hashchange handler
+    # reloads to admit the ordinary Settings session. Wait for that document,
+    # not an old incident button, before the operator chooses the next screen.
+    previous_document = page.evaluate("performance.timeOrigin")
+    with page.expect_event("domcontentloaded"):
+        page.goto(local_url)
+    assert page.evaluate("performance.timeOrigin") != previous_document
+    expect(page.locator('#nav [data-view="observations"]')).to_be_enabled()
+
+
+def save_first_report(page, panel, store):
+    """Capture bounded failure-only milestones; never print request data."""
+    observed = []
+    allowed = {"/api/hang/action": "write", "/api/hang/detail": "readback"}
+
+    def receipt(response):
+        try:
+            req = response.request
+            path = urlsplit(req.url).path
+            if path == "/api/desktop/analysis":
+                path = urlsplit(req.post_data_json.get("source", "")).path
+            kind = allowed.get(path)
+            if kind and len(observed) < 12:
+                observed.append({"stage":kind, "http_status":response.status})
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+    page.on("response", receipt)
+    try:
+        panel.get_by_role("button", name="기록 저장", exact=True).click()
+        expect(panel).to_contain_text("연결 후 통신 불가")
+        # The form selector already contains the label: require a saved row.
+        expect(panel.get_by_role("cell", name="연결 후 통신 불가", exact=True)).to_have_count(1)
+    except (AssertionError, TimeoutError):
+        rows = store.hang.list_incidents()
+        detail = {"source":"synthetic", "step":"first_report",
+                  "observed_http":observed,
+                  "revision":rows[0].get("current_revision") if len(rows)==1 else None,
+                  "incident_count":len(rows),
+                  "detail_present":bool(panel.count()),
+                  "form_present":bool(panel.get_by_role("button",name="기록 저장",exact=True).count())}
+        print("HANG_FIRST_REPORT_FAILURE " + json.dumps(detail), flush=True)
+        raise
+    finally:
+        page.remove_listener("response", receipt)
 
 
 def exercise(page, store):
@@ -140,10 +186,7 @@ def exercise(page, store):
     expect(evidence).to_contain_text("기준선 10")
     panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
     panel.get_by_label("실제 접수 시각", exact=False).fill("2025-01-02T12:34:00")
-    panel.get_by_role("button", name="기록 저장", exact=True).click()
-    expect(panel).to_contain_text("연결 후 통신 불가")
-    # Wait for the new event and action rows (the symptom selector already contains its label).
-    expect(panel.get_by_role("cell", name="연결 후 통신 불가", exact=True)).to_have_count(1)
+    save_first_report(page, panel, store)
     item = store.hang.list_incidents()[0]
     assert item["first_report_utc"] == 1735788840, item["first_report_utc"]
     assert item["first_registered_utc"] > item["first_report_utc"]

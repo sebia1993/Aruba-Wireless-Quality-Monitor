@@ -1,4 +1,5 @@
 """Synthetic Chromium checks of UI 3 observation tabs, table preferences and expired scopes."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode, expand_ap_secondary, expand_ap_filters
 from tools.ui3_routes import open_secondary
 import json
@@ -74,6 +75,7 @@ def check_observations(browser, url):
         assert radio.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
             "n => n.scrollWidth <= n.clientWidth + 1"), "default Radio columns overflow at 1366px"
         open_ap_mode(page, "ap")
+        open_all_ap(page)
         physical=page.locator('table[data-column-schema="obs-ap"]')
         expect(physical.locator("thead th:visible")).to_have_text([
             "AP명","대역 / 채널","채널 사용률 (%)","간섭률 (%)","AP 연결 단말 수","관측 상태"])

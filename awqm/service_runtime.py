@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 import hashlib,ipaddress,json,time,shutil,threading,sqlite3,sys
 from .web_config import load_web_config
+from .data_reset_fence import require_startup_clear, reset_startup_fence
 from . import observed_defaults as defaults
 from .quality_ledger import QualityLedger
 from .live_clients import LiveClients
@@ -615,10 +616,11 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
 
 
 def run_service(root,stop,on_ready=None):
+    require_startup_clear(root)
     cfg=load_config(root)
     sid=check_identity(cfg.account);check_layout(cfg)
     status_path = safe_path(cfg.root,"logs/service-status.json")
-    with (exclusive(cfg.root), collection_lease(),
+    with (exclusive(cfg.root), collection_lease(), reset_startup_fence(cfg.root),
           install_runtime_crash_guards(status_path.parent),
           service_lifetime(stop, status_path, time.time) as resources):
         storage_paths=_service_runtime_storage(cfg,verified_sid=sid)

@@ -14,6 +14,13 @@ from awqm.storage import Store
 from tools.desktop_http_fixture import server
 
 
+def show_source_evidence(page):
+    """Exercise the original source list via the actual secondary NOC control."""
+    panel=page.locator(".operator-noc")
+    panel.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).click()
+    expect(panel).to_have_attribute("data-evidence-mode","true")
+
+
 def committed_connection(view, at, *, full=False):
     """One real ledger down, an identically named unknown with different identity, no route stubs."""
     led = view.store.stability
@@ -84,6 +91,7 @@ def verify_committed_connection(browser,url,key,when):
         hang_rows=overview["hang_noc"]["rows"]
         assert len(hang_rows)==2 and down["noc_match"] in {row["noc_match"] for row in hang_rows}, overview["hang_noc"]
         assert "192.0.2." not in repr(hang_rows)
+        show_source_evidence(page)
         cards=page.locator(".operator-noc .operator-noc-card")
         expect(cards).to_have_count(3)
         expect(cards.first).to_contain_text("AP 끊김")
@@ -130,6 +138,7 @@ def verify_committed_service(pw, root, view, when):
                 assert len(hang_rows)==2 and "192.0.2." not in repr(hang_rows)
                 if role=="operator":
                     assert all(row["name"].startswith("AP-") and "TEST-" not in row["name"] for row in hang_rows)
+                show_source_evidence(page)
                 cards=page.locator(".operator-noc .operator-noc-card")
                 expect(cards).to_have_count(3)
                 expect(cards.first).to_contain_text("AP 끊김")
@@ -183,7 +192,8 @@ def verify_exact_demo_counts(browser, url, key, at, view):
         panel=page.locator(".operator-noc")
         expect(panel).to_be_visible()
         page.evaluate("() => window.awqmRefreshOverview()")
-        counts=panel.locator(".operator-noc-counts dd")
+        show_source_evidence(page)
+        counts=panel.locator('[aria-label="관제 현황 집계"] dd')
         expect(counts).to_have_text(["4 / 4대","126 / 128대","1대","1대","1대","1대"])
         cards=panel.locator(".operator-noc-card")
         expect(cards).to_have_count(4)
@@ -300,7 +310,8 @@ def main():
                 auto=panel.locator('[data-focus-key="noc-auto-turn"]')
                 interval=panel.get_by_label("자동 넘김 간격",exact=True)
                 expect(panel).to_be_visible()
-                overview=panel.locator(".operator-noc-counts")
+                show_source_evidence(page)
+                overview=panel.locator('[aria-label="관제 현황 집계"]')
                 expect(overview.locator("dt")).to_have_text(["수집 WLC","연결 / 감시 AP","AP 끊김","Hang 의심","RF 후보","연결 확인 불가"])
                 expect(overview.locator("div").filter(has=page.locator("dt",has_text="연결 / 감시 AP")).locator("dd")).to_have_text("미확인")
                 expect(cards).to_have_count(0)
@@ -384,6 +395,7 @@ def main():
                 merged_page.route("**/api/desktop/analysis",synthetic_reads)
                 merged_page.goto(url+"#settings="+key)
                 merged_page.locator("#noc-mode").click()
+                show_source_evidence(merged_page)
                 cards=merged_page.locator(".operator-noc .operator-noc-card")
                 expect(cards).to_have_count(2)
                 expect(cards.first).to_contain_text("AP 끊김")

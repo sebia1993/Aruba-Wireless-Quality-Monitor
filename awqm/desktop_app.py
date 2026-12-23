@@ -11,10 +11,12 @@ import webbrowser
 
 from . import __version__
 from .desktop_endpoint import approved_endpoint
+from .data_reset_fence import RecoveryRequired, require_startup_clear, reset_failure_dialog_title
 from .desktop_browser import DesktopBrowser
 from .desktop_panels import DesktopPanels
 from . import desktop_preferences
 from .desktop_web import desktop_server
+from .desktop_reset_handoff import DesktopResetHandoff
 from .internal_diagnostics import install_runtime_crash_guards, record_suppressed_exception
 from .tray_icon import TrayIcon, tray_asset_dir
 from .watchdog import ThreadWatchdog
@@ -57,6 +59,9 @@ class Dashboard:
         self._closed = False
         self._lifecycle = "running"
         self._close_lock = threading.Lock()
+        self._reset_handoff = DesktopResetHandoff()
+        self._reset_post_drained = False
+        self._reset_drained = False
 
     def __enter__(self):
         return self
@@ -73,6 +78,13 @@ class Dashboard:
         with self._close_lock:
             if not self._closed:
                 self._lifecycle = "shutdown_requested"
+                self._reset_handoff.explicit_exit()
+
+    def abandon_pending_reset(self):
+        self._reset_handoff.abandon()
+
+    def finish_pending_reset(self, *, reconfirm=None):
+        return self._reset_handoff.finish(drained=self._reset_drained,reconfirm=reconfirm)
 
     def lifecycle(self):
         with self._close_lock:
@@ -87,15 +99,17 @@ class Dashboard:
         # Context exit can be concurrent after the bounded OS grace expires.
         try:
             self.resources.close()
+            self._reset_drained = self._reset_post_drained
         finally:
             self.server_thread = None
 
     def __exit__(self, *exc):
         self.close()
 
-    def _close_devices(self):
+    def _close_devices(self, *, require_confirmation=False):
         try:
-            if self.devices.close() is False:
+            result = self.devices.close()
+            if result is False or (require_confirmation and result is not True):
                 raise RuntimeError("수집 또는 저장소 종료 확인 실패")
         except Exception:
             with self._close_lock:
@@ -131,6 +145,7 @@ class Dashboard:
             try:
                 from .device_web import DeviceWeb
                 profiles = self.profiles
+                require_startup_clear(profiles.root)
                 from .manual_history_raw_candidate import require_raw_candidate_startup_clear
                 require_raw_candidate_startup_clear(profiles.root)
                 port = profiles.dashboard_port()
@@ -140,6 +155,7 @@ class Dashboard:
                         lifecycle=self.lifecycle))
                     devices = DeviceWeb(profiles=profiles, service_status=service_state)
                     self.devices = devices
+                    devices.operations.reset_handoff = self._reset_handoff
                     server.devices = devices
                     self._listener_watch = ThreadWatchdog()
                     server.service_actions = self._listener_watch.heartbeat
@@ -154,7 +170,21 @@ class Dashboard:
                         thread.join()
 
                     def close_local_runtime():
-                        if self.lifecycle() == "shutdown_requested":
+                        if self._reset_handoff.needs_drained_exit():
+                            # No HTTP work is allowed to outlive the approved
+                            # reset handoff, including a request admitted before
+                            # the exit transition. Wait only a bounded period.
+                            try:
+                                stop_listener()
+                                post_drained = server.post_gate.drain(timeout=5.0)
+                            finally:
+                                self._close_devices(require_confirmation=True)
+                            background = devices._ap_thread
+                            if background is not None:
+                                background.join(timeout=2.0)
+                            self._reset_post_drained = bool(
+                                post_drained and (background is None or not background.is_alive()))
+                        elif self.lifecycle() == "shutdown_requested":
                             # Keep the authenticated listener usable during explicit drain.
                             try:
                                 self._close_devices()
@@ -569,6 +599,7 @@ class DesktopWindow:
     TRAY_HELP, TRAY_SUMMARY, SERVICE_GUIDANCE = 114, 115, 116
     PAUSE, LOG, WIDGET, AUTOSTART, PORT, PORT_LABEL, SAVE_PORT = range(117, 124)
     COPY_ADDRESS, VERSION, FALLBACK, AUTOSTART_ON, AUTOSTART_OFF = range(124, 129)
+    SERVICE_RESET = 129
     states = {"missing": "미등록", "stopped": "중지됨", "running": "실행 중", "starting": "시작 중",
               "stopping": "중지 중", "other": "전환 중", "unknown": "확인할 수 없음"}
 
@@ -790,6 +821,9 @@ class DesktopWindow:
     def management_menu_items(self):
         """The tray and the visible no-tray fallback expose the same controls."""
         status = self.states.get(self.state, self.states["unknown"])
+        from .service_reset_host_backend import execution_qualified
+        from .service_reset_admission import Operation
+        from .data_reset import Mode
         service = (
             (self.TRAY_SUMMARY, f"이 PC의 서비스: {status}", False),
             (self.REFRESH, "새로 고침", True),
@@ -797,6 +831,8 @@ class DesktopWindow:
              and prepared_service() else "등록 안내", self.state == "missing" and self.manager is None),
             (self.START, "시작", bool(self.installed) and self.state == "stopped" and self.manager is None),
             (self.STOP, "중지", bool(self.installed) and self.state == "running" and self.manager is None),
+            (self.SERVICE_RESET, "서비스 데이터 초기화·복구",
+             execution_qualified(Operation.RESET,Mode.HISTORY) and bool(self.installed) and self.state == "stopped" and self.manager is None),
         )
         startup_available = bool(desktop_preferences.startup_command())
         try:
@@ -1017,7 +1053,7 @@ class DesktopWindow:
         try:
             result = shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS, hwnd=self.hwnd,
                 lpVerb="runas", lpFile=str(self.installed), lpParameters="--manager " + action,
-                lpDirectory=str(self.installed.parent), nShow=c.SW_SHOWNORMAL if action == "install" else c.SW_HIDE)
+                lpDirectory=str(self.installed.parent), nShow=c.SW_SHOWNORMAL if action in ("install","data-reset") else c.SW_HIDE)
             self.manager = result["hProcess"]
             self.refresh()
             g.SetWindowText(self.controls[self.NOTICE], "Windows 서비스 작업을 요청했습니다.")
@@ -1167,8 +1203,9 @@ class DesktopWindow:
                 webbrowser.open("https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest")
             elif control == self.REFRESH:
                 self.refresh()
-            elif control in (self.START, self.STOP, self.INSTALL):
-                self.manage({self.START: "start", self.STOP: "stop", self.INSTALL: "install"}[control])
+            elif control in (self.START, self.STOP, self.INSTALL, self.SERVICE_RESET):
+                self.manage({self.START: "start", self.STOP: "stop", self.INSTALL: "install",
+                             self.SERVICE_RESET: "data-reset"}[control])
             elif control == self.CLOSE:
                 self.begin_shutdown()
             elif control == c.IDCANCEL:
@@ -1217,6 +1254,9 @@ class DesktopWindow:
             return 1
         if msg == c.WM_ENDSESSION:
             if wparam:
+                abandon = getattr(self.dashboard, "abandon_pending_reset", None)
+                if abandon:
+                    abandon()
                 self._shutting_down = True
                 confirmed = self._shutdown.complete_end_session(timeout=SHUTDOWN_JOIN_TIMEOUT)
                 if not confirmed and self._shutdown.timed_out:
@@ -1279,6 +1319,34 @@ class DesktopWindow:
             self._shutdown.wait(timeout=SHUTDOWN_JOIN_TIMEOUT)
 
 
+RESET_RECONFIRM_TITLE = "AWQM 초기화 범위 재확인"
+
+
+def confirm_drained_reset_plan(previous,current):
+    """Native one-time review only after the Desktop's explicit drained exit."""
+    from .data_reset import Mode, ResetPlan
+    if (type(previous) is not ResetPlan or type(current) is not ResetPlan
+            or current.scope!="desktop" or previous.scope!=current.scope
+            or current.root!=previous.root or current.mode is not previous.mode
+            or previous==current):
+        return False
+    import win32gui as g
+    import win32con as c
+    old,new=previous.public(),current.public()
+    label="전체 초기화" if current.mode is Mode.FULL else "수집 이력 초기화"
+    # Counts only; path remains bound to the same current Windows user and
+    # verified root. Never use a prior approval for a newly observed plan.
+    message=("수집 종료 후 초기화 대상이 변경되었습니다. 아직 삭제하지 않았습니다.\n"
+             f"현재 Windows 사용자 · {label} · 백업 없이\n"
+             f"대상 파일: {old['file_count']}개 → {new['file_count']}개\n"
+             f"예정 용량: {old['reclaim_bytes']:,} → {new['reclaim_bytes']:,}바이트\n"
+             f"공유 DB: {old['mixed_database_count']}개 → {new['mixed_database_count']}개\n"
+             f"미분류 보존: {new['unclassified_count']}개\n\n"
+             "변경된 범위로 초기화를 진행할까요?")
+    return g.MessageBox(0,message,RESET_RECONFIRM_TITLE,
+                        c.MB_YESNO|c.MB_DEFBUTTON2|c.MB_ICONWARNING)==c.IDYES
+
+
 def run_desktop(portable, *, start_in_tray=False, show_log=False):
     import ctypes
     import time
@@ -1288,7 +1356,11 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
     import win32gui as g
     import win32process
     from .windows_security import current_sid
-    mutex = win32event.CreateMutex(None, False, "Local\\AWQM.Desktop." + current_sid())
+    from .desktop_reset_restart import DesktopResetRestart, capture_desktop_executable
+    owner = current_sid()
+    mutex = win32event.CreateMutex(None, False, "Local\\AWQM.Desktop." + owner)
+    restart = None
+    restart_status = None
     duplicate = win32api.GetLastError() == 183
     try:
         hide_own_console()
@@ -1307,23 +1379,49 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             return
         from .device_profiles import Profiles
         try:
-            # The single-instance mutex is held and no DeviceWeb/storage
-            # writer has been constructed. A pending protected history
-            # intent can only be reconciled through new native consent.
-            from .raw_recovery_startup import native_startup_raw_recovery
-            profiles = Profiles()
-            if not native_startup_raw_recovery(profiles.root):
+            root = Profiles().root
+            restart = DesktopResetRestart(root, owner, capture_desktop_executable())
+            try:
+                require_startup_clear(root)
+            except RecoveryRequired:
+                from .desktop_reset_recovery import offer_native_reset_recovery
+                # Keep the current-SID Desktop singleton and never create a
+                # Dashboard in the process that handles recovery consent.
+                if offer_native_reset_recovery(background=start_in_tray):
+                    restart_status = "completed"
                 return
-            with install_runtime_crash_guards(profiles.root / "logs"), Dashboard() as dashboard:
+            from .raw_recovery_startup import native_startup_raw_recovery
+            if not native_startup_raw_recovery(root):
+                return
+            with install_runtime_crash_guards(root / "logs"), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=installed_program(portable))
                 try:
                     window.run(start_in_tray=start_in_tray, show_log=show_log)
                 finally:
                     window.close()
+            # Native user exit and all application-owned resources are closed.
+            # Keep the Desktop singleton through the reset and final notice.
+            status = dashboard.finish_pending_reset(reconfirm=confirm_drained_reset_plan)
+            if status == "completed":
+                restart_status = status
+            elif status in ("not_started", "unconfirmed", "control_pending"):
+                notice={"not_started":"초기화를 시작하지 않았습니다. AWQM에서 다시 미리보기를 확인하세요.",
+                        "unconfirmed":"초기화 결과를 확인하지 못했습니다.",
+                        "control_pending":"초기화를 시작하지 않았습니다. 제어 기록의 진행 중이거나 복구가 필요한 작업을 확인한 뒤 AWQM을 정상 종료하고 다시 미리보기를 확인하세요."}
+                g.MessageBox(0, notice[status], TITLE,c.MB_OK | c.MB_ICONWARNING)
+        except RecoveryRequired as exc:
+            g.MessageBox(0, str(exc), reset_failure_dialog_title(exc), c.MB_OK | c.MB_ICONWARNING)
+            raise SystemExit(1) from None
         except Exception:
             raise SystemExit("AWQM desktop stopped. See its local diagnostic log.") from None
     finally:
         mutex.Close()
+        # Child launcher uses normal startup and independently checks the
+        # same-SID singleton and reset fence; don't race our own handle.
+        if restart_status == "completed" and not restart.launch_completed(restart_status):
+            g.MessageBox(0, "초기화 처리는 완료됐지만 AWQM을 자동으로 다시 열지 못했습니다. "
+                         "초기화를 반복하지 말고 AWQM만 다시 실행하세요.",
+                         TITLE, c.MB_OK | c.MB_ICONWARNING)
 
 
 def desktop_smoke():

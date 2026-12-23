@@ -416,3 +416,23 @@ class ServiceResetStorageInterlockTests(TestCase):
                         marker.rmdir()
                         with authority(state,lambda:True) as proof:
                             self.assertTrue(proof[4]())
+
+    def test_integrated_desktop_reset_storage_marker_interlock(self):
+        from awqm.data_reset import require_default_desktop_storage,StalePlan
+        from awqm.desktop_backup_location import _raw_recovery_clear
+        from awqm.windows_manual_history_lease import _reset_recovery_clear
+        with TemporaryDirectory() as td:
+            root=Path(td).resolve()
+            config=root/"config";config.mkdir()
+            require_default_desktop_storage(root)
+            for name in ("storage-locations.json","observation-restore-pointer.json"):
+                p=config/name;p.write_bytes(b"synthetic")
+                with self.assertRaises(StalePlan):require_default_desktop_storage(root)
+                self.assertEqual(p.read_bytes(),b"synthetic");p.unlink()
+            raw=root/".awqm-raw-retirement-closeout";raw.mkdir()
+            with self.assertRaises(StalePlan):require_default_desktop_storage(root)
+            raw.rmdir()
+            reset=root/".awqm-reset-pending.json";reset.write_bytes(b"synthetic")
+            self.assertFalse(_raw_recovery_clear(root))
+            self.assertFalse(_reset_recovery_clear(root))
+            self.assertEqual(reset.read_bytes(),b"synthetic")

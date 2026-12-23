@@ -956,6 +956,9 @@ class Incidents:
             # Scope idempotency to the authenticated reviewer, not a global
             # user-supplied ID that could collide with another user.
             key=user+":"+request_id
+            from .data_reset_history import action_is_retained
+            if action_is_retained(c,"rf",key):
+                raise ReviewConflict("evidence revision unavailable")
             existing=c.execute("""SELECT incident_id,evidence_rev,username,verdict,reason,candidate
                 FROM rf_incident_reviews WHERE request_id=?""",(key,)).fetchone()
             if existing:

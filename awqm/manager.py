@@ -307,6 +307,7 @@ def main():
     q.add_argument("--id",required=True)
     q.add_argument("--acknowledge-data-displacement",action="store_true",required=True)
     q.add_argument("--include-association-history",action="store_true")
+    sub.add_parser("data-reset",help="interactive elevated Service data reset review (no mode or approval arguments)")
     q=sub.add_parser("storage-review",help="review selected Service storage or restore with explicit local approval")
     q.add_argument("--kind",choices=("collection","backup","restore","restore-rollback"),required=True)
     q.add_argument("--target",type=Path,help="existing empty target; omitted only for restore-rollback")
@@ -320,6 +321,12 @@ def main():
         if a.action=="smoke-test":
             import win32service,win32security,servicemanager
             print("AWQM manager imports passed (no SCM operation)")
+        elif a.action=="data-reset":
+            from .windows_service_reset_dialog import run_manager_data_reset
+            from .windows_uninstall_prompt import Outcome
+            result=run_manager_data_reset()
+            if result not in (Outcome.VERIFIED_COMPLETE,Outcome.CANCELLED):
+                p.exit(2,"AWQM Service data reset not executed or completion not verified.\n")
         elif a.action=="provision":provision(load_config(default_root()),a.controller,a.replace)
         elif a.action=="provision-history-key":provision_history_key(load_config(default_root()))
         elif a.action in ("prepare-update","verify-update","restore-update-copy","switch-program","switch-status","reverse-program","rollback-data"):

@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from awqm.desktop_web import desktop_server
 sys.path.append(str(Path(__file__).resolve().parents[1]/"tests"))
 from test_desktop_ap_focus import DesktopFixture
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
 
 
@@ -88,6 +89,7 @@ def main():
             page.goto(f"http://127.0.0.1:{srv.server_port}/#settings={token}")
             page.locator("#nav [data-view=observations]").click()
             open_ap_mode(page, "ap")
+            open_all_ap(page)
             entry = page.locator(f'[data-focus-key="obs-ap-{lab.token}"]')
             entry.click()
             expect(page.get_by_text("같은 WLC의 인벤토리", exact=False)).to_contain_text(

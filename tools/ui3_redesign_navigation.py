@@ -14,6 +14,7 @@ from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode, open_display_options, expand_ap_secondary
 
 
@@ -24,6 +25,7 @@ def verify(page, service):
     page.set_default_timeout(7000)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     checks = page.locator("[data-ap-statistics-checkbox]")
     toolbar = page.locator("[data-ap-selection]")
     pin = toolbar.get_by_role("button", name="선택 AP 일괄 고정")

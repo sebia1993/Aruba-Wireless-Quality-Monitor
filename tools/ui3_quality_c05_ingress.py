@@ -185,6 +185,12 @@ def check_reads(get, ap, expected, confirmed, mode, *, retained_unidentified=Fal
 
 def check_ui(page, expected, mode, *, retained_unidentified=False):
     page.locator("#nav [data-view=observations]").click()
+    # v1.0.64+ intentionally defaults to APs requiring attention.  A
+    # healthy direct-count fixture is visible in the explicit full list.
+    controls=page.get_by_role("group",name="AP 상태별 조회")
+    all_ap=controls.get_by_role("button",name="전체 AP",exact=True)
+    all_ap.click()
+    expect(all_ap).to_have_attribute("aria-pressed","true")
     page.get_by_role("button",name=NAME,exact=True).click()
     total = page.locator(".ap-summary-total")
     if retained_unidentified:

@@ -17,6 +17,15 @@ from .manual_history_plan import PlanRejected, _canonical_root, _date, _stamp
 from .storage_locations import resolve_runtime_storage_locations
 from .windows_security import current_sid
 
+def _reset_recovery_clear(state):
+    from .data_reset_fence import require_startup_clear,RecoveryRequired
+    try:
+        require_startup_clear(state)
+        return True
+    except (RecoveryRequired,OSError):
+        return False
+
+
 _MONTH = re.compile(r"radio_(?:1h|5m)_([0-9]{4})([0-9]{2})\.db\Z")
 
 
@@ -228,8 +237,10 @@ def windows_desktop_aggregate_lease(state, collection, expected_sid, *, file_nam
         # Use the same strict non-mutating global exclusion as raw dates.
         with local_collection_lease(),settings_restore_guard(state,strict_global=True):
             def allowed():
+                from .reset_storage_scope import reset_storage_recovery_clear
+                if not reset_storage_recovery_clear(state):return False
                 if (authorized() is not True or quiescent() is not True
-                        or current_sid()!=expected_sid):
+                        or current_sid()!=expected_sid or not _reset_recovery_clear(state)):
                     return False
                 from .desktop_app import service_state
                 current=resolve_runtime_storage_locations(state,owner="desktop")
@@ -260,7 +271,7 @@ def windows_desktop_raw_lease(state,collection,expected_sid,*,days,authorized,qu
         with local_collection_lease(),settings_restore_guard(state,strict_global=True):
             def allowed():
                 if (authorized() is not True or quiescent() is not True
-                        or current_sid()!=expected_sid):
+                        or current_sid()!=expected_sid or not _reset_recovery_clear(state)):
                     return False
                 from .desktop_app import service_state
                 current=resolve_runtime_storage_locations(state,owner="desktop")
@@ -307,7 +318,10 @@ def _desktop_modern_mixed_lease(state,collection,expected_sid,*,legacy_names,aut
             raise PlanRejected("not the current native Desktop state root")
         with local_collection_lease(),settings_restore_guard(state,strict_global=True):
             def allowed():
-                if authorized() is not True or quiescent() is not True or current_sid()!=expected_sid:
+                from .reset_storage_scope import reset_storage_recovery_clear
+                if not reset_storage_recovery_clear(state):return False
+                if (authorized() is not True or quiescent() is not True or current_sid()!=expected_sid
+                        or not _reset_recovery_clear(state)):
                     return False
                 from .desktop_app import service_state
                 current=resolve_runtime_storage_locations(state,owner="desktop")

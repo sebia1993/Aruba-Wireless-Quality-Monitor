@@ -11,6 +11,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import ssl
 import tempfile
 import threading
@@ -551,7 +552,7 @@ def browser_test(output, display_channels=()):
         thread.start()
         try:
             with sync_playwright() as p:
-                browser=p.chromium.launch(headless=True,args=[
+                browser=p.chromium.launch(headless=True,executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=[
                     "--ignore-certificate-errors-spki-list="+fixture_spki(cert)])
                 try:
                     result["browser_version"]=browser.version
@@ -785,6 +786,10 @@ def browser_test(output, display_channels=()):
                                     "operator admin endpoint not denied")
                             page.locator('#nav [data-view="observations"]').click()
                             expect(page.locator("#obs-hub-query")).to_be_enabled()
+                            # The revised AP entry opens the default review set.
+                            # Explicitly reopen the existing Radio comparison
+                            # instead of expecting the old implicit Radio mode.
+                            open_ap_mode(page,"radios")
                             expect(table).to_have_count(1)
                             # The table has its own intentional horizontal scroll;
                             # the page itself must fit the selected viewport.

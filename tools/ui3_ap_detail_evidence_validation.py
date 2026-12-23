@@ -1,4 +1,5 @@
 """Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import open_secondary, expand_incident_tools
 from contextlib import ExitStack
@@ -35,6 +36,7 @@ def verify(base, token, devices, browser):
     page.goto(base+"/#settings="+token)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     button=page.locator('[data-focus-key^="obs-ap-"]').first
     button.wait_for(timeout=15000)
     ap_token=button.get_attribute("data-focus-key").removeprefix("obs-ap-")
@@ -202,6 +204,7 @@ def verify_desktop_slot(browser):
         page.goto(f"http://127.0.0.1:{server.server_port}/#settings="+token)
         page.locator("#nav [data-view=observations]").click()
         open_ap_mode(page, "ap")
+        open_all_ap(page)
         page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
         page.get_by_role("button", name="단말·사용량",exact=True).click()
         panel=page.locator("#ap-traffic-evidence")

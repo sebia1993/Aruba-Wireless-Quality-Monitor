@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [switch]$FieldRC,
       [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
+      [ValidateSet('A','B','C','HISTORY','BACKED_HISTORY','BACKED_FULL','RECOVERY_HISTORY','RECOVERY_FULL')][string]$DataUninstallChoice,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -12,6 +13,9 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
 }
 if ($UnresponsiveDesktop -and (!$FieldRC -or $PreviousVersion -ne '1.0.50' -or $OperationsManifest)) {
     throw 'Unresponsive GUI validation requires the pinned idle desktop.'
+}
+if ($DataUninstallChoice -and ($FieldRC -or $UnresponsiveDesktop -or $OperationsManifest)) {
+    throw 'Positive data removal requires a separate disposable account and fixture.'
 }
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $previousPath = (Resolve-Path -LiteralPath $Previous).Path
@@ -107,8 +111,20 @@ try {
     New-Item -ItemType Directory -Path $root,$receiptDir -Force | Out-Null
     Copy-Item -LiteralPath $installerPath -Destination (Join-Path $root 'AWQM.exe')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installed_app_validation.py') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall_singleton_observation.py') -Destination $root
     Copy-Item -LiteralPath $previousPath -Destination (Join-Path $root 'AWQM-Setup.exe')
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm\dpapi.py') -Destination (Join-Path $root 'fixture_dpapi.py')
+    if ($DataUninstallChoice) {
+        # Build the dataset from this exact checkout outside the installed
+        # user's profile; transfer only sealed synthetic DB/backup files.
+        $richSource = Join-Path $root 'rich-fixture'
+        & $python -m tools.hosted_reset_rich_fixture $richSource
+        if ($LASTEXITCODE -ne 0) { throw 'Exact-source rich fixture generation failed' }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'hosted_reset_rich_observation.py') -Destination $root
+        if ($DataUninstallChoice -in @('RECOVERY_HISTORY','RECOVERY_FULL')) {
+            Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm') -Destination (Join-Path $root 'awqm') -Recurse
+        }
+    }
     & icacls.exe $root /grant ("*" + $sid + ':(OI)(CI)RX') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture read ACL failed' }
     & icacls.exe $receiptDir /grant ("*" + $sid + ':(OI)(CI)M') | Out-Null
@@ -117,9 +133,11 @@ try {
     Copy-Item -LiteralPath $sourceIcon -Destination (Join-Path $root 'expected-app.ico')
     $mode = if ($FieldRC) { '--hosted-rc-upgrade' } else { '--hosted-standard-user' }
     if ($UnresponsiveDesktop) { $mode = '--hosted-unresponsive-upgrade' }
+    if ($DataUninstallChoice) { $mode = '--hosted-data-uninstall' }
     $args = '"{0}" {1} "{2}" "{3}" "{4}" "{5}"' -f (Join-Path $root 'installed_app_validation.py'),$mode,(Join-Path $root 'AWQM.exe'),$receipt,$name,(Join-Path $root 'AWQM-Setup.exe')
     $version = (Get-Content (Join-Path $PSScriptRoot '../VERSION.txt') -Raw).Trim()
     if ($FieldRC) { $args += " $version" }
+    if ($DataUninstallChoice) { $args += " $DataUninstallChoice" }
     if ($OperationsManifest) {
         $policyFixture = Join-Path $root 'synthetic-radio-validation.json'
         Copy-Item -LiteralPath $OperationsManifest -Destination $policyFixture
@@ -130,7 +148,47 @@ try {
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($FieldRC) {
+    if ($DataUninstallChoice -in @('RECOVERY_HISTORY','RECOVERY_FULL')) {
+        $proof=$result.packaged_partial_recovery
+        $qualified=$result.first_install -and $proof.background_fenced -and $proof.decline_unchanged -and $proof.actual_prompt -and $proof.marker_retired -and $proof.fresh_exact_relaunch -and $proof.external_preserved
+        if ($DataUninstallChoice -eq 'RECOVERY_HISTORY') { $qualified=$qualified -and $proof.exact_disposition -eq 'rollback' -and $proof.phase -eq 'sealed' -and $proof.rich_fixture.automatic_events_preserved -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved }
+        else { $qualified=$qualified -and $proof.exact_disposition -eq 'commit' -and $proof.phase -eq 'closeout' -and $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed }
+    } elseif ($DataUninstallChoice -eq 'BACKED_FULL') {
+        $proof = $result.packaged_full_reset_restart
+        $qualified = $result.first_install -and $proof.first_run -and $proof.marker_retired -and $proof.collection_idle -and $proof.exe_unchanged -and $proof.backed_partial_verified -and $proof.backed_cancellation_unchanged -and $proof.external_backups_preserved -eq 2 -and $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed
+    } elseif ($DataUninstallChoice -in @('HISTORY','BACKED_HISTORY')) {
+        $proof = $result.packaged_history_reset_restart
+        $qualified = $result.first_install -and $proof.history_removed -and $proof.registered_devices_preserved -and
+            $proof.settings_preserved -and $proof.collection_idle -and $proof.marker_retired -and $proof.exe_unchanged -and
+            $proof.old_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.old_pid -ne $proof.new_pid -and
+            $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved
+        if ($DataUninstallChoice -eq 'BACKED_HISTORY') { $qualified = $qualified -and $proof.backed_partial_verified -and $proof.backed_cancellation_unchanged -and $proof.external_backups_preserved -eq 2 }
+    } elseif ($DataUninstallChoice) {
+        $proof = $result.native_data_uninstall
+        $qualified = $result.first_install -and $proof.choice -eq $DataUninstallChoice -and
+            $proof.unknown_preserved -and $proof.outside_preserved -and
+            $proof.program_removed -and $proof.registration_removed
+        if ($DataUninstallChoice -eq 'A') {
+            $qualified = $qualified -and $proof.history_preserved -and !$proof.history_removed -and $proof.settings_preserved -and !$proof.settings_removed -and
+                $result.native_reinstall.same_candidate -and $result.native_reinstall.registered_device_preserved -and $result.native_reinstall.history_preserved
+        } elseif ($DataUninstallChoice -eq 'B') {
+            $qualified = $qualified -and $proof.history_removed -and $proof.settings_preserved -and !$proof.settings_removed
+        } else {
+            $qualified = $qualified -and $proof.history_removed -and $proof.settings_removed -and !$proof.settings_preserved
+        }
+        $rich = $proof.rich_fixture
+        $reinstalledRich = $result.native_reinstall.rich_fixture
+        if ($DataUninstallChoice -eq 'A') {
+            $qualified = $qualified -and $rich.automatic_events_preserved -and $rich.manual_records_preserved -and $rich.internal_backup_preserved -and
+                $reinstalledRich.automatic_events_preserved -and $reinstalledRich.manual_records_preserved -and $reinstalledRich.internal_backup_preserved
+        } elseif ($DataUninstallChoice -eq 'B') {
+            $qualified = $qualified -and $rich.automatic_events_removed -and $rich.manual_records_preserved -and $rich.internal_backup_preserved -and
+                $reinstalledRich.automatic_events_removed -and $reinstalledRich.manual_records_preserved -and $reinstalledRich.internal_backup_preserved
+        } else {
+            $qualified = $qualified -and $rich.automatic_events_removed -and $rich.manual_records_removed -and $rich.internal_backup_removed -and
+                $reinstalledRich.automatic_events_removed -and $reinstalledRich.manual_records_removed -and $reinstalledRich.internal_backup_removed
+        }
+    } elseif ($FieldRC) {
         $proof = $result.previous_rc_upgrade
         $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
@@ -146,9 +204,18 @@ try {
         }
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and
-            $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings
+            $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings -and
+            $result.uninstall_empty_history.actual_clone_lifetime.empty_history_blocked -and
+            $result.uninstall_data_preview_cancel.B.actual_clone_lifetime.profile_byte_exact -and
+            $result.uninstall_data_preview_cancel.C.actual_clone_lifetime.profile_byte_exact
     }
     $icon = $result.desktop_shortcut_icon
+    # Recovery-only trials have their own exact native semantic evidence.
+    # All normal uninstall/reset choices still require their prior FULL trial.
+    if ($DataUninstallChoice -and $DataUninstallChoice -notin @('RECOVERY_HISTORY','RECOVERY_FULL')) {
+        $fullRich = $result.packaged_full_reset_restart.rich_fixture
+        $qualified = $qualified -and $fullRich.automatic_events_removed -and $fullRich.manual_records_removed -and $fullRich.internal_backup_removed
+    }
     $qualified = $qualified -and $icon.single_link -and $icon.target_and_working_dir_match -and $icon.source_icon_verified -and
         $icon.icon_index -eq 0 -and $icon.icon_sha256 -eq (Get-FileHash -LiteralPath $sourceIcon).Hash.ToLowerInvariant()
     if ($OperationsManifest) {

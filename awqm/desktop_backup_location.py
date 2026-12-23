@@ -62,10 +62,12 @@ def _raw_recovery_clear(state):
     """A pending raw closeout owns its backup and location until recovery."""
     from .manual_history_raw_candidate import require_raw_candidate_startup_clear
     from .manual_history_plan import PlanRejected
+    from .data_reset_fence import require_startup_clear,RecoveryRequired
     try:
+        require_startup_clear(state)
         require_raw_candidate_startup_clear(state)
         return True
-    except (PlanRejected,OSError):
+    except (PlanRejected,RecoveryRequired,OSError):
         return False
 
 

@@ -1,4 +1,5 @@
 """Synthetic, HTTPS browser exercise of operator AP compare and area shortcuts."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
 import time
 from pathlib import Path
@@ -47,6 +48,7 @@ def exercise(pw, output):
                     expect(page.locator("html")).to_have_attribute("data-theme",scheme)
                     page.locator("#nav [data-view=observations]").click()
                     open_ap_mode(page, "ap")
+                    open_all_ap(page)
                     out=page.locator("#detailBody")
                     chip=out.locator(".operator-area-neighbors")
                     btn=out.get_by_role("button",name="비교 담기",exact=True)
@@ -99,6 +101,7 @@ def exercise(pw, output):
                     expect(panel).to_have_count(0)
                     page.locator("#nav [data-view=observations]").click()
                     open_ap_mode(page, "ap")
+                    open_all_ap(page)
                     stats=page.locator('[data-ap-selection="true"]')
                     compare=stats.get_by_role("button",name="선택한 AP 2대 비교",exact=True)
                     expect(stats).to_be_hidden()

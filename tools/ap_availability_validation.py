@@ -140,6 +140,10 @@ def exercise(page, role):
         page.locator("#noc-mode").click()
         expect(page.locator(".operator-noc-signal")).to_be_visible()
         expect(panel).to_have_count(0)
+        # The new default is the incident-review cohort. The original
+        # availability candidate is still available through explicit evidence.
+        page.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).click()
+        expect(page.locator(".operator-noc")).to_have_attribute("data-evidence-mode","true")
         expect(page.get_by_text("B07-test",exact=True)).to_be_visible()
         # The compact NOC has one combined list. The full availability
         # panel is still available on the explicitly chosen detailed board.
