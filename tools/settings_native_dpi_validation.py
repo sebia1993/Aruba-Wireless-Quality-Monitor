@@ -19,9 +19,26 @@ class NativeMeasurementUnavailable(RuntimeError):
     """The current hosted desktop cannot supply a visible native DPI proof."""
 
 
-def measure_window(title):
+def select_window(candidates):
+    """Only the launched browser process, exact app marker preferred.
+
+    A unique visible Chrome_WidgetWin_1 owned by that exact browser PID is
+    sufficient when the browser suppresses the page title. Never select by
+    title alone, or by window class across unrelated processes.
+    """
+    marked=[hwnd for hwnd,visible,marker in candidates if visible and marker]
+    visible=[hwnd for hwnd,showing,_ in candidates if showing]
+    if len(marked)==1:return marked[0],"pid_and_marker"
+    if not marked and len(visible)==1:return visible[0],"pid_unique_visible_browser"
+    raise NativeMeasurementUnavailable("browser window evidence unavailable "
+        f"(owned={len(candidates)},visible={len(visible)},marker={len(marked)})")
+
+
+def measure_window(title,browser_pid):
     user = ctypes.WinDLL("user32", use_last_error=True)
     visitor = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.GetWindowThreadProcessId.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.DWORD))
+    user.GetClassNameW.argtypes=(wintypes.HWND,wintypes.LPWSTR,ctypes.c_int)
     user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     user.IsWindowVisible.argtypes = (wintypes.HWND,)
     user.EnumWindows.argtypes = (visitor, wintypes.LPARAM)
@@ -35,27 +52,45 @@ def measure_window(title):
 
     @visitor
     def visit(hwnd, _):
-        buf = ctypes.create_unicode_buffer(1024)
-        user.GetWindowTextW(hwnd, buf, len(buf))
-        if user.IsWindowVisible(hwnd) and title in buf.value:
-            found.append(hwnd)
+        pid=wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+        if pid.value!=browser_pid:return True
+        classname=ctypes.create_unicode_buffer(128)
+        user.GetClassNameW(hwnd,classname,len(classname))
+        if classname.value!="Chrome_WidgetWin_1":return True
+        buf=ctypes.create_unicode_buffer(1024)
+        user.GetWindowTextW(hwnd,buf,len(buf))
+        found.append((hwnd,bool(user.IsWindowVisible(hwnd)),title in buf.value))
         return True
 
     for _ in range(40):
         found.clear()
         user.EnumWindows(visit, 0)
-        if found:
+        try:
+            hwnd,proof=select_window(found)
             break
-        time.sleep(.1)
-    if len(found) != 1:
-        raise NativeMeasurementUnavailable("exact visible synthetic browser HWND not found")
-    hwnd = found[0]
+        except NativeMeasurementUnavailable:
+            time.sleep(.1)
+    else:
+        hwnd,proof=select_window(found)
     dpi = user.GetDpiForWindow(hwnd)
     awareness = user.GetAwarenessFromDpiAwarenessContext(
         user.GetWindowDpiAwarenessContext(hwnd))
     if dpi <= 0 or awareness != 2:
         raise NativeMeasurementUnavailable("browser HWND lacks measured per-monitor DPI awareness")
-    return dpi
+    return dpi,proof
+
+
+def browser_process_id(browser):
+    session=browser.new_browser_cdp_session()
+    try:
+        found=[row["id"] for row in session.send("SystemInfo.getProcessInfo")["processInfo"]
+               if row["type"]=="browser"]
+        if len(found)!=1 or type(found[0]) is not int or found[0]<=0:
+            raise NativeMeasurementUnavailable("unique launched browser PID unavailable")
+        return found[0]
+    finally:
+        session.detach()
 
 
 def check_scale(dpi, dpr, expected):
@@ -85,6 +120,7 @@ def run(output, channels, expected=None, *, emulate_only=False, executable=None)
                             raise RuntimeError("native Windows evidence requires Windows")
                         try:
                             with pw.chromium.launch(headless=False, **options) as browser:
+                                browser_pid=browser_process_id(browser)
                                 context = browser.new_context(no_viewport=True)
                                 try:
                                     page = context.new_page()
@@ -92,16 +128,17 @@ def run(output, channels, expected=None, *, emulate_only=False, executable=None)
                                     title = "AWQM-S15-"+secrets.token_hex(8)
                                     page.evaluate("(t)=>document.title=t", title)
                                     page.bring_to_front()
-                                    dpi = measure_window(title)
+                                    dpi,window_proof = measure_window(title,browser_pid)
                                     metrics = page.evaluate("""()=>({width:innerWidth,height:innerHeight,
                                         dpr:devicePixelRatio,screenWidth:screen.width,screenHeight:screen.height})""")
                                     check_scale(dpi, metrics["dpr"], expected)
                                     exercise(page,touch=False)
                                     page.screenshot(path=str(output/f"{channel}-native-{dpi}.png"))
                                     # Recheck that the test did not simulate or silently change native DPI.
-                                    check_scale(measure_window(title),page.evaluate("devicePixelRatio"),dpi)
+                                    page.evaluate("(t)=>document.title=t",title)
+                                    check_scale(measure_window(title,browser_pid)[0],page.evaluate("devicePixelRatio"),dpi)
                                     receipt["native"].append({"channel":channel,"dpi":dpi,**metrics,
-                                                              "keyboard":"passed","native_touch":"not_tested"})
+                                                              "keyboard":"passed","native_touch":"not_tested","window_proof":window_proof})
                                 finally:
                                     context.close()
                         except NativeMeasurementUnavailable as exc:
