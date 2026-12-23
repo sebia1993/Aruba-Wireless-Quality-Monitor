@@ -76,8 +76,13 @@ class ManualHistoryReview:
                     result = self._planner.inventory(value["first"],value["last"])
                     if current()!=owner:
                         return 403, {"state":"access_denied"}
+                    from .manual_history_coverage import parallel_history_coverage
+                    parallel=parallel_history_coverage(self._planner._root,
+                        tuple(row.day for row in result.days),authorized=lambda:current()==owner)
+                    if current()!=owner:
+                        return 403, {"state":"access_denied"}
                     return 200, {**asdict(result),"selected_days":[],"execution_available":False,
-                                 "execution_hold":_BLOCKER}
+                                 "execution_hold":_BLOCKER,"parallel_history":parallel}
                 if action=="preview":
                     self._clear(owner)
                     review = self._planner.preview(tuple(value["days"]),tuple(value["kinds"]),

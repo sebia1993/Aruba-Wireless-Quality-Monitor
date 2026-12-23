@@ -10917,6 +10917,7 @@ function localManualHistoryPanel(){
   function render(data){
     const list=el("div");
     const rows=Array.isArray(data.days)?data.days:[];
+    const modern=new Map((data.parallel_history?.days||[]).map(row=>[row.day,row]));
     for(const row of rows){
       const box=el("input");box.type="checkbox";box.checked=false;
       box.disabled=![row.raw_rows,row.five_minute_rows,row.hourly_rows].some(value=>Number.isSafeInteger(value)&&value>0);
@@ -10929,9 +10930,19 @@ function localManualHistoryPanel(){
       });
       list.append(el("div"));list.lastElementChild.append(label(title,box),
         el("span",` · 일별 원시 파일 ${integer(row.raw_bytes)}바이트`));
+      const extra=modern.get(row.day);
+      if(extra&&[extra.modern_hourly,extra.modern_five_minute,extra.association_segments]
+          .some(value=>Number.isSafeInteger(value)&&value>0)){
+        box.disabled=true;
+        list.lastElementChild.append(el("p",`별도 이력 보유 · 품질 1시간 ${integer(extra.modern_hourly)}건 / 5분 ${integer(extra.modern_five_minute)}건 / 연결 구간 ${integer(extra.association_segments)}건 · 이 날짜의 통합 삭제는 확인 필요`,"obs-note"));
+      }
     }
-    days.replaceChildren(el("p",`보유 ${integer(data.retained_days)}일 · 일별 원시 파일 합계 ${integer(data.retained_raw_bytes)}바이트 · 공유 월별 집계 파일 ${integer(data.monthly_shared_bytes)}바이트 (선택 자료의 반환량 아님)`),list);
-    kinds.disabled=Number(data.retained_days)===0;
+    const parallelDays=[...modern.values()].filter(row=>[row.modern_hourly,row.modern_five_minute,row.association_segments]
+      .some(value=>Number.isSafeInteger(value)&&value>0)).length;
+    days.replaceChildren(el("p",`기존 Radio 이력 보유 ${integer(data.retained_days)}일 · 별도 품질·연결 이력이 확인된 날짜 ${parallelDays}일 · 일별 원시 파일 합계 ${integer(data.retained_raw_bytes)}바이트 · 공유 월별 집계 파일 ${integer(data.monthly_shared_bytes)}바이트 (선택 자료의 반환량 아님)`),list);
+    if(Object.values(data.parallel_history?.states||{}).includes("unavailable"))
+      days.prepend(el("p","별도 품질·연결 이력 일부를 확인할 수 없습니다. 미확인을 0건으로 계산하지 않습니다.","obs-note"));
+    kinds.disabled=Number(data.retained_days)===0||!Array.from(list.querySelectorAll("input")).some(box=>!box.disabled);
     update();
   }
   for(const input of types)input.addEventListener("change",()=>{
@@ -10947,7 +10958,14 @@ function localManualHistoryPanel(){
     output.textContent="읽기 전용으로 집계 중입니다.";
     try{
       const data=await send({action:"inventory",first:first.value.replaceAll("-",""),last:last.value.replaceAll("-","")});
-      if(active()&&revision===started){render(data);output.textContent=data.retained_days?"집계가 끝났습니다. 검토할 날짜를 직접 선택하세요.":"이 기간에 확인된 이력이 없습니다.";}
+      if(active()&&revision===started){
+        render(data);
+        const hasParallel=(data.parallel_history?.days||[]).some(row=>
+          [row.modern_hourly,row.modern_five_minute,row.association_segments].some(n=>Number.isSafeInteger(n)&&n>0));
+        output.textContent=data.retained_days?"집계가 끝났습니다. 검토할 수 있는 날짜를 직접 선택하세요.":
+          hasParallel?"별도 품질·연결 이력이 확인됐습니다. 이 범위의 통합 삭제는 아직 확인이 필요합니다.":
+          Object.values(data.parallel_history?.states||{}).includes("unavailable")?"일부 이력은 확인하지 못했습니다.":"이 기간에 확인된 이력이 없습니다.";
+      }
     }catch{if(active()&&revision===started)output.textContent="기간 또는 저장소를 확인해 주세요. 현재 쓰는 파일은 읽기 전용으로도 확인되지 않을 수 있습니다.";}
     finally{busy=false;load.disabled=false;update();}
   });

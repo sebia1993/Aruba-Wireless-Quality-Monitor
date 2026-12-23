@@ -38,10 +38,18 @@ def main():
                                    [("20261111",),("20261114",)])
                 verified_backup(store,state/"backup"/("manual-"+"a"*32),include_aggregates=True,
                     usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+            from awqm.hourly_rf_store import HourlyRFStore
+            now=day_start("20261113")
+            modern=HourlyRFStore(path,clock=lambda:now)
+            modern.ingest_samples([dict(site="fixture",physical_ap_id="fixture:02:00:00:00:00:01",
+                radio_id="fixture-radio",band="5GHz",observed_at=now-3600,ap_name="fixture",
+                owner_wlc_id="WLC-1",utilization=20,interference=2,noise=-96,clients=3)])
+            modern.close()
             for file in path.glob("*.db"):
                 with closing(sqlite3.connect(file)) as db:
                     db.execute("PRAGMA journal_mode=DELETE").fetchone()
             before=monthly.read_bytes()
+            modern_before=(path/"hourly-rf-v2.db").read_bytes()
             planner=ManualHistoryPlanner(path,wall_clock=lambda:day_start("20261222"))
             with patch.object(ops,"_manual_history",ManualHistoryReview(planner,state_root=state)), pw.chromium.launch(
                 executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
@@ -55,10 +63,12 @@ def main():
                 panel.get_by_role("button",name="기간 집계").click()
                 expect(panel.get_by_text("선택 날짜 0개",exact=True)).to_be_visible()
                 expect(panel.get_by_role("button",name="선택 내용 확인")).to_be_disabled()
-                expect(panel.get_by_role("status",name="이력 검토 상태")).to_have_text("집계가 끝났습니다. 검토할 날짜를 직접 선택하세요.")
+                expect(panel.get_by_role("status",name="이력 검토 상태")).to_have_text("집계가 끝났습니다. 검토할 수 있는 날짜를 직접 선택하세요.")
                 panel.get_by_role("checkbox",name="2026-11-11",exact=False).check()
                 panel.get_by_role("checkbox",name="2026-11-14",exact=False).check()
                 expect(panel.get_by_role("checkbox",name="2026-11-12",exact=False)).not_to_be_checked()
+                expect(panel.get_by_role("checkbox",name="2026-11-12",exact=False)).to_be_disabled()
+                expect(panel.get_by_text("별도 이력 보유",exact=False)).to_contain_text("통합 삭제는 확인 필요")
                 expect(panel.get_by_role("checkbox",name="2026-11-13",exact=False)).to_be_disabled()
                 panel.get_by_role("checkbox",name="1시간 집계",exact=True).check()
                 panel.get_by_role("button",name="선택 내용 확인").click()
@@ -78,6 +88,7 @@ def main():
                 panel.get_by_role("button",name="선택·검토 취소").click()
                 expect(panel.get_by_text("선택 날짜 0개",exact=True)).to_be_visible()
                 assert monthly.read_bytes()==before
+                assert (path/"hourly-rf-v2.db").read_bytes()==modern_before
                 assert not devices.monitor.requests
     print("manual_history_review: actual Desktop browser passed; no storage mutation")
 

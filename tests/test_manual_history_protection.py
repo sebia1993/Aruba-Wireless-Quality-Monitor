@@ -248,3 +248,18 @@ class BoundProtectionTest(TestCase):
                        ("fixture-selected",day_start(self.days[1])+60))
         with self.assertRaises(PlanRejected):
             self.prove()
+
+    def test_parallel_inventory_counts_are_separate_from_legacy_deletion_and_busy_is_unknown(self):
+        from awqm.manual_history_coverage import parallel_history_coverage
+        seed_disjoint_history(self.live,self.now)
+        days=("20261111","20261221")
+        result=parallel_history_coverage(self.live,days,authorized=lambda:True)
+        self.assertEqual(result["deletion_scope"],"legacy_radio_only")
+        self.assertEqual(result["days"][0]["modern_hourly"],0)
+        self.assertEqual(result["days"][1]["modern_hourly"],1)
+        self.assertEqual(result["days"][1]["association_segments"],1)
+        (self.live/"hourly-rf-v2.db-wal").write_bytes(b"fixture busy")
+        result=parallel_history_coverage(self.live,days,authorized=lambda:True)
+        self.assertEqual(result["states"]["modern_rf"],"unavailable")
+        self.assertIsNone(result["days"][1]["modern_hourly"])
+        self.assertEqual(result["days"][1]["association_segments"],1)
