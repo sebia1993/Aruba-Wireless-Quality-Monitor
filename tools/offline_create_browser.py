@@ -207,8 +207,23 @@ def main():
                 assert decode_package(retried.value.path().read_bytes(),password="재시도 합성 암호")["sections"]["radio"]
                 assert file.read_bytes()==original_bytes
                 dialog.get_by_role("button",name="닫기").click()
-                page.goto(url+"#settings="+key+"&view=overview")
+                pending_script=[]
+                page.route("**/diagnostic.js",lambda route:pending_script.append(route),times=1)
+                with page.expect_request("**/diagnostic.js"):
+                    page.goto(url+"#settings="+key+"&view=overview",wait_until="commit")
+                page.wait_for_function("""()=>!document.body.classList.contains('detail-page') &&
+                    !document.body.dataset.screen && !!document.querySelector('#nav [data-view=settings]')""")
+                assert len(pending_script)==1
+                # A fragment-only goto can complete before the detail-return
+                # reload has executed its deferred application script. The
+                # new document must not advertise an actionable bare nav.
+                try:
+                    expect(page.locator('#nav [data-view=settings]')).to_be_disabled(timeout=1000)
+                    expect(page.locator('#nav')).to_have_attribute("aria-busy","true",timeout=1000)
+                finally:
+                    pending_script.pop().continue_()
                 open_data_management(page).click()
+                expect(page.locator('#nav')).not_to_have_attribute("aria-busy","true")
                 opened=page.get_by_role("dialog",name="오프라인 분석 모드")
                 opened.locator("input[type=file]").set_input_files(file)
                 opened.get_by_label("파일 암호").fill("합성 분석 암호")
