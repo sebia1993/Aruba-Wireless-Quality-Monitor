@@ -773,8 +773,37 @@ jobs:
             default { throw 'Unknown verifier variant' }
           }
           [IO.File]::WriteAllText((Resolve-Path $path),$src,[Text.UTF8Encoding]::new($false))
+          # Verification-only instrumentation of the actual frozen Manager.
+          # Never print exception text, source paths, frame locals or arguments.
+          # The exact uninstrumented packaged product is separately qualified.
+          $manager = 'awqm/manager.py'
+          $managerSource = [IO.File]::ReadAllText((Resolve-Path $manager))
+          $signature = '    except Exception as exc:'
+          $diagnostic = @'
+              except Exception as exc:
+                  import traceback
+                  allowed_modules = {"manager.py", "service_storage_topology.py", "observation_restore_pointer.py",
+                                     "storage_locations.py", "service_storage_security.py", "windows_manual_history_lease.py",
+                                     "control_ledger.py", "desktop_restore_review.py", "maintenance.py",
+                                     "service_storage_binding.py", "service_config.py", "windows_security.py", "fs_safe.py"}
+                  frames = []
+                  for frame in traceback.extract_tb(exc.__traceback__):
+                      module = frame.filename.replace(chr(92), "/").rsplit("/", 1)[-1]
+                      if module in allowed_modules and frame.name.isidentifier() and len(frame.name) <= 80:
+                          frames.append(f"{module}:{frame.name}:{frame.lineno}")
+                  for marker in frames[-6:]:
+                      print("AWQM_NATIVE_FRAME=" + marker + ";", file=sys.stderr, flush=True)
+          '@
+          # Match only the final exception handler for the Manager CLI.
+          $needle = $signature + [Environment]::NewLine + '        code = getattr(exc, "winerror", None)'
+          if (-not $managerSource.Contains($needle)) {
+            $needle = $signature + "`n" + '        code = getattr(exc, "winerror", None)'
+          }
+          if (-not $managerSource.Contains($needle)) { throw 'Manager diagnostic insertion point changed' }
+          $managerSource = $managerSource.Replace($needle, $diagnostic + "`n" + '        code = getattr(exc, "winerror", None)')
+          [IO.File]::WriteAllText((Resolve-Path $manager),$managerSource,[Text.UTF8Encoding]::new($false))
           $modified = @(git diff --name-only HEAD)
-          if ($modified.Count -ne 1 -or $modified[0] -ne $path) { throw 'Unexpected qualification-only source mutation' }
+          if ($modified.Count -ne 2 -or @($modified | Where-Object { $_ -notin @($path,$manager) }).Count -ne 0) { throw 'Unexpected qualification-only source mutation' }
           git diff --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-python@v5

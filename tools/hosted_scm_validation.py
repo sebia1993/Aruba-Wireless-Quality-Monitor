@@ -325,7 +325,10 @@ def _console_storage_outcome(output):
     clean=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]","",output)
     clean=clean.replace("\r","").replace("\n","")
     match=re.search(r"AWQM manager operation failed: (Windows error [0-9]{1,9}|[A-Za-z][A-Za-z0-9_]{0,48})",clean)
+    frames=re.findall(r"AWQM_NATIVE_FRAME=([a-zA-Z0-9_.:]+);",clean)
+    frames=[frame for frame in frames if re.fullmatch(r"[a-z_]+\.py:[a-zA-Z_][a-zA-Z0-9_]{0,79}:[0-9]{1,5}",frame)]
     return {"manager_error":match.group(1) if match else None,
+            "native_source_frames":frames[-6:],
             "verified_selected_marker":bool(re.search(r'"status"\s*:\s*"verified_selected"',clean)),
             "cancelled_marker":"취소됨. 원본과 저장 위치를 변경하지 않았습니다." in clean}
 
