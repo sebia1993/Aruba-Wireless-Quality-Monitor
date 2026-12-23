@@ -4235,8 +4235,9 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
         " "+reason.value+(reason.metric==="noise"?" dBm":"%")+" · "+(reason.band||"대역 미확인")+" CH "+(reason.channel??"미확인");
       if(reason.kind==="impact")text+=" · 영향 확인 "+(Number.isSafeInteger(reason.impact_at)?kst(reason.impact_at)+" KST":"시각 미확인");
       if(Number.isSafeInteger(reason.first_at))text+=" · 최초 "+kst(reason.first_at)+" KST";
+      else if(reason.onset_unconfirmed===true)text+=" · 최초 관측 미확인";
       if(Number.isSafeInteger(reason.last_at))text+=" · 최근 "+kst(reason.last_at)+" KST";
-      if(Number.isSafeInteger(reason.observed_seconds)&&reason.observed_seconds>=0)text+=" · 유효 관측 "+downElapsed(reason.observed_seconds);
+      if(Number.isSafeInteger(reason.observed_seconds)&&reason.observed_seconds>=0)text+=(reason.onset_unconfirmed===true?" · 최소 유효 관측 ":" · 유효 관측 ")+downElapsed(reason.observed_seconds);
       if(Number.isSafeInteger(reason.occurrences))text+=" · 최근 24시간 "+reason.occurrences+"회";
       const item=el("li",text);
       if(typeof actions[reason.kind]==="function"){
@@ -7332,7 +7333,8 @@ async function renderObservationsHub(parent){
               if(r.metric)proof+=" · "+({utilization:"사용률",interference:"간섭률",noise:"NF"}[r.metric]||r.metric)+" "+r.value+(r.metric==="noise"?" dBm":"%")+" · "+r.band+" CH "+r.channel;
               if(Number.isInteger(r.occurrences))proof+=" · 24시간 "+r.occurrences+"회";
               if(Number.isInteger(r.first_at))proof+=" · 최초 "+new Date(r.first_at*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
-              if(Number.isInteger(r.observed_seconds))proof+=" · 유효 관측 "+Math.floor(r.observed_seconds/60)+"분";
+              else if(r.onset_unconfirmed===true)proof+=" · 최초 관측 미확인";
+              if(Number.isInteger(r.observed_seconds))proof+=(r.onset_unconfirmed===true?" · 최소 유효 관측 ":" · 유효 관측 ")+Math.floor(r.observed_seconds/60)+"분";
               return proof;
             });
             state.prepend(el("div",lines.join(" / "),"obs-note"));

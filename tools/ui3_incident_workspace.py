@@ -32,6 +32,43 @@ def seed_rf(view, now):
                 ledger.review(case, 1, "fixture", "operator", "supported", "radio_evidence", "RF04")
 
 
+def verify_background_index_interaction(page, panel, current):
+    """A real pending response cannot displace an actively inspected case."""
+    expect(panel.locator('[aria-busy="true"]')).to_have_count(0)
+    current.focus()  # initiate background read with focus outside the index
+    held=[]
+    def delay_case(route):
+        request=route.request
+        source=(request.post_data_json or {}).get("source","") if request.method=="POST" else request.url
+        if "/api/incidents/cases?" in source and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    paths=("**/api/desktop/analysis","**/api/incidents/cases?*")
+    for path in paths:page.route(path,delay_case)
+    try:
+        page.evaluate("void document.querySelector('#incident-index').reload({background:true})")
+        expect(panel.locator('[aria-busy="true"]')).to_have_count(1)
+        assert held,"actual incident request was not delayed"
+        summary=panel.locator("tbody details > summary").first
+        summary.click()
+        compare=panel.get_by_role("button",name="전후 비교",exact=True)
+        expect(compare).to_be_visible()
+        compare.focus()
+        expect(compare).to_be_focused()
+        page.evaluate("window.__fixtureIncidentRow=document.querySelector('#incident-index tbody tr')")
+        with page.expect_response(lambda res:"/api/incidents/cases?" in (
+            (res.request.post_data_json or {}).get("source","") if res.request.method=="POST" else res.url)):
+            held[0].continue_()
+        expect(panel.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(compare).to_be_focused()
+        assert page.evaluate("window.__fixtureIncidentRow===document.querySelector('#incident-index tbody tr')")
+        expect(panel.locator("tbody details")).to_have_js_property("open",True)
+        page.evaluate("delete window.__fixtureIncidentRow")
+    finally:
+        for path in paths:page.unroute(path,delay_case)
+
+
 def exercise(page, now):
     errors = []
     page.on("pageerror",lambda exc:errors.append(type(exc).__name__))
@@ -68,7 +105,7 @@ def exercise(page, now):
     expect(panel.locator("tbody tr")).to_have_count(1)
     stages.get_by_role("button",name="현재 사건 1건").click()
     expect(panel.locator("tbody tr")).to_have_count(1)
-    panel.locator("tbody details > summary").first.click()
+    verify_background_index_interaction(page,panel,current)
     panel.get_by_role("button", name="전후 비교", exact=True).click()
     comparison = page.locator("#v15-comparison-panel")
     expect(comparison).to_contain_text("기준 시각 T 근접 관측")

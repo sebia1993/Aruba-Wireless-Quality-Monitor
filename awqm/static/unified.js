@@ -3274,6 +3274,7 @@ window.AwqmUnified = (() => {
         ["조치 필요",display(caseValues.action_needed,"건",caseValues.complete===true),"action_needed",actions.openNocWorkflow],
         ["조치 중",display(caseValues.working,"건",caseValues.complete===true),"working",actions.openNocWorkflow],
         ["복구 확인 대기",display(caseValues.recovery_pending,"건",caseValues.complete===true),"recovery_pending",actions.openNocWorkflow],
+        ["보류·예외",display(caseValues.held,"건",caseValues.complete===true),"held",actions.openNocWorkflow],
         ["수집 미확인",display(apValues.unknown,"대",apValues.complete===true),"unknown",actions.openNocReview]]){
         const item=node("div");item.append(node("dt",name),node("dd",value));
         if(open)item.append(button(name+" 보기",ev=>open(key,ev.currentTarget),"noc-view:"+key));
@@ -3319,7 +3320,7 @@ window.AwqmUnified = (() => {
               observed.append(node("small",name+" · 영향 확인 "+time(reason.impact_at)));
             }else if(Number.isSafeInteger(reason.first_at)||Number.isSafeInteger(reason.last_at)){
               const elapsed=Number.isSafeInteger(reason.observed_seconds)&&reason.observed_seconds>=0?
-                " · 관측 경과 "+measure(Math.floor(reason.observed_seconds/60),"분")+" "+measure(reason.observed_seconds%60,"초"):
+                (reason.onset_unconfirmed===true?" · 최소 관측 경과 ":" · 관측 경과 ")+measure(Math.floor(reason.observed_seconds/60),"분")+" "+measure(reason.observed_seconds%60,"초"):
                 " · 관측 기간 미확인";
               observed.append(node("small",name+" · 최초 "+time(reason.first_at)+" · 최근 "+time(reason.last_at)+elapsed));
             }

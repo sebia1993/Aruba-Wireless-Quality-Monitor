@@ -3,13 +3,14 @@ from .radio_attention import evaluate_radio_observation_attention
 
 
 class RadioReviewFrames:
-    """Two committed frames per authorized controller, never advance on a UI read.
+    """Bounded contiguous committed Radio evidence, never advance on UI reads.
 
-    The publisher supplies prior_at only for its already verified contiguous
-    worker/generation/commit sequence. Radio identity includes physical AP,
-    channel, band and epoch. Values are kept so the active policy (not the
-    default threshold or a previously cached verdict) determines both samples.
+    A policy/scope change reclassifies only its authorized observations.
+    Retention truncation is explicit: the oldest retained observation is a
+    lower bound, never silently relabeled as the first observed episode.
     """
+    _MAX_FRAMES=8
+    _MAX_ROWS=80000
 
     def __init__(self):
         self._frames = {}
@@ -24,43 +25,63 @@ class RadioReviewFrames:
             return
         if slot not in self._frames and len(self._frames) >= 64:
             return
-        last, current, prior = self._frames.get(slot, (None, {}, {}))
+        last, current, history, truncated = self._frames.get(slot, (None, {}, (), False))
         if last is not None and at <= last:
             return
-        prior = current if last is not None and last == prior_at else {}
+        if last is not None and last == prior_at:
+            history=(*history,(last,current))
+        else:
+            history=();truncated=False
         current = {token: (ident, {field: values.get(field) for field in
                     ("observed_at", "utilization", "interference", "noise")})
                    for token, (ident, values) in rows.items()
                    if values.get("observed_at") == at}
-        self._frames[slot] = (at, current, prior)
+        while history and (len(history)+1>self._MAX_FRAMES or
+                           len(current)+sum(len(frame) for _,frame in history)>self._MAX_ROWS):
+            history=history[1:];truncated=True
+        self._frames[slot] = (at, current, history, truncated)
 
     def reasons(self, slot, token, identity, row, *, policy, prior_allowed=lambda at: True):
         at = row.get("observed_at")
-        stamp, current, prior = self._frames.get(slot, (None, {}, {}))
+        stamp, current, history, truncated = self._frames.get(slot, (None, {}, (), False))
         if (policy is None or stamp is None or at != stamp or token not in current
                 or current[token][0] != identity):
             return []
         latest = current[token][1]
-        # A late projection must not borrow the previous frame of another
-        # receipt, even if it used a coincidentally identical display label.
         if any(row.get(k) != v for k, v in latest.items()):
             return []
-        previous = prior.get(token)
-        prior_values = previous[1] if previous and previous[0] == identity else None
-        if (prior_values and (not prior_allowed(prior_values["observed_at"]) or
-                policy.updated_at is not None and prior_values["observed_at"] < policy.updated_at)):
-            prior_values = None
-        return radio_reasons(latest, policy=policy, prior=prior_values)
+        prior=[]
+        for old_at,frame in reversed(history):
+            item=frame.get(token)
+            if (item is None or item[0]!=identity or not prior_allowed(old_at)
+                    or policy.updated_at is not None and old_at<policy.updated_at):
+                break
+            prior.append(item[1])
+        found=radio_reasons(latest,policy=policy,prior=prior[0] if prior else None)
+        if not found or not prior:return found
+        valid={(r["metric"],r["kind"]):r for r in found}
+        for values in prior:
+            old=evaluate_radio_observation_attention(values,eligible=True,policy=policy)
+            active={(t["metric"],"rf_"+t["level"]) for t in old["triggers"]}
+            for key in tuple(valid):
+                if key not in active:
+                    del valid[key];continue
+                reason=valid[key]
+                reason["first_at"]=values["observed_at"]
+                reason["observed_seconds"]=at-values["observed_at"]
+            if not valid:break
+        if truncated and len(prior)==len(history):
+            for reason in valid.values():
+                reason["first_at"]=None
+                reason["onset_unconfirmed"]=True
+        return found
 
     def current_reasons(self, slot, token, physical, row, *, policy, prior_allowed=lambda at: True):
-        """Read only the current exact Radio/owner binding."""
-        _, current, _ = self._frames.get(slot, (None, {}, {}))
+        _, current, _, _ = self._frames.get(slot, (None, {}, (), False))
         item = current.get(token)
         if item and item[0][:3] == (physical, row.get("band"), row.get("channel")):
             return self.reasons(slot, token, item[0], row, policy=policy, prior_allowed=prior_allowed)
-        # A single current valid danger remains a reference candidate.
         return [r for r in radio_reasons(row, policy=policy) if r["kind"] == "rf_danger"]
-
 
 
 def radio_reasons(row, *, policy, prior=None):

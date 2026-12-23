@@ -2,6 +2,7 @@
 from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
@@ -36,6 +37,10 @@ def check(page):
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
     open_all_ap(page)
+    # The All control changes before the asynchronous inventory response.
+    # Wait for the actual complete inventory, then switch to area grouping.
+    expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(5)
+    expect(page.locator("#obs-hub .obs-hub-body")).to_have_attribute("aria-busy","false")
     page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
     groups = page.locator(".operator-area-group")
     expect(groups).to_have_count(2)
@@ -62,7 +67,7 @@ if __name__=="__main__":
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root=Path(tmp)
         view=sample_view(root/"records")
-        with server(root/"desktop") as (base,token,devices), pw.chromium.launch() as br:
+        with server(root/"desktop") as (base,token,devices), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as br:
             devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
                 page=br.new_page(viewport={"width":390,"height":760})
@@ -71,7 +76,7 @@ if __name__=="__main__":
             assert not devices.monitor.requests
             version=br.version
         with service_fixture(root/"service",view) as (url,cert):
-            with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as br:
+            with pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as br:
                 page=br.new_page()
                 login(page,url,"operator")
                 check(page)

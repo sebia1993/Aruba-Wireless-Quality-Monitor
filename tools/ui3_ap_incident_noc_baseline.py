@@ -143,6 +143,15 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     expect(listing.get_by_role("button",name="AP-3F-03",exact=True)).to_have_count(0)
     page.go_back()
     expect(noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")).to_have_count(1)
+    stages=noc.locator(".operator-noc-counts")
+    held=stages.locator("div").filter(has_text="보류·예외")
+    expect(held.locator("dd")).to_contain_text("1건")
+    held.get_by_role("button",name="보류·예외 보기",exact=True).click()
+    expect(page.get_by_role("group",name="현재 사건 처리 단계").get_by_role("button",name="보류·예외",exact=False)).to_have_attribute("aria-pressed","true")
+    expect(page.locator("#incident-index tbody tr")).to_have_count(1)
+    expect(page.locator("#incident-index tbody tr")).to_contain_text("AP-3F-02")
+    page.go_back()
+    expect(noc).to_be_visible()
     noc.get_by_role("button",name="조치 필요 보기",exact=True).click()
     expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
     expect(page.get_by_role("group",name="현재 사건 처리 단계").get_by_role("button",name="조치 필요",exact=False)).to_have_attribute("aria-pressed","true")
@@ -191,6 +200,9 @@ def main():
                 event="fixture-open-check"
                 tx.put("incidents",event,dict(uid=matched,site="fixture",scope="east",controller="WLC-1",
                     name="AP-3F-01",kind="STATE_DOWN",state="open",at=now-5,started_at=now-30))
+                held="fixture:02:00:00:00:00:02"
+                tx.put("incidents","fixture-held-check",dict(uid=held,site="fixture",scope="east",controller="WLC-1",
+                    name="AP-3F-02",kind="STATE_DOWN",state="HELD",at=now-6,started_at=now-60))
             from awqm.hang_store import HangStore
             hang=HangStore(view.store,clock=lambda:now)
             confirmed=hang.record_observation(dict(ap_key=matched,owner_wlc_ip="192.0.2.1",cluster_group="fixture",

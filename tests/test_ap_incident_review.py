@@ -38,6 +38,40 @@ class ReviewRFTests(TestCase):
         frames.retain(())
         self.assertEqual(reasons(second),[])
 
+    def test_contiguous_watch_duration_retains_observed_onset_until_real_break(self):
+        from awqm.ap_incident_review import RadioReviewFrames
+        frames=RadioReviewFrames()
+        ident=("site:fixture","5GHz",44,"epoch")
+        def step(at,prior,util=60):
+            row=dict(observed_at=at,utilization=util,interference=2,noise=-95)
+            frames.advance("w",at,{"r":(ident,row)},prior)
+            return frames.reasons("w","r",ident,row,policy=DEFAULT_RF_POLICY)
+        self.assertEqual(step(100,None),[])
+        self.assertEqual(step(160,100)[0]["first_at"],100)
+        self.assertEqual(step(220,160)[0]["observed_seconds"],120)
+        self.assertEqual(step(280,220)[0]["observed_seconds"],180)
+        self.assertEqual(step(340,280,util=5),[])
+        self.assertEqual(step(400,340),[])
+        self.assertEqual(step(460,400)[0]["first_at"],400)
+        self.assertEqual(step(520,None),[])
+        self.assertEqual(step(580,520)[0]["first_at"],520)
+
+    def test_bounded_history_reports_unknown_onset_and_scope_does_not_leak(self):
+        from awqm.ap_incident_review import RadioReviewFrames
+        frames=RadioReviewFrames();ident=("site:fixture","5GHz",44,"epoch")
+        for n in range(20):
+            at=100+n*60
+            row=dict(observed_at=at,utilization=60,interference=2,noise=-95)
+            frames.advance("w",at,{"r":(ident,row)},None if n==0 else at-60)
+        result=frames.reasons("w","r",ident,row,policy=DEFAULT_RF_POLICY)[0]
+        self.assertIsNone(result["first_at"])
+        self.assertTrue(result["onset_unconfirmed"])
+        self.assertGreaterEqual(result["observed_seconds"],180)
+        scoped=frames.reasons("w","r",ident,row,policy=DEFAULT_RF_POLICY,prior_allowed=lambda t:t>=at-120)[0]
+        self.assertEqual(scoped["first_at"],at-120)
+        self.assertEqual(scoped["observed_seconds"],120)
+        self.assertNotIn("onset_unconfirmed",scoped)
+
     def test_danger_immediate_and_active_custom_policy_is_used_for_both_samples(self):
         from awqm.ap_incident_review import RadioReviewFrames
         frames=RadioReviewFrames()
