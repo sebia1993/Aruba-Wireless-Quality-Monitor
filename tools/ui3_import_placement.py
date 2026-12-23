@@ -139,9 +139,9 @@ def main():
                         wait_view(page,"overview")
                         page.locator("#nav [data-view=settings]").click()
                         count(page,f"HTTPS Service {role} settings home",0)
-                        for category in ("장비 관리","모니터링","데이터 관리"):
+                        for category, label in (("장비 관리","devices"),("모니터링","collection"),("데이터 관리","data")):
                             open_settings_category(page,category)
-                            count(page,f"HTTPS Service {role} {category}",0)
+                            count(page,f"HTTPS Service {role} {label}",0)
                         page.goto(url.rstrip("/")+"/?kiosk=1")
                         wait_view(page,"noc")
                         expect(page.locator("body")).to_have_attribute("data-kiosk","true")
