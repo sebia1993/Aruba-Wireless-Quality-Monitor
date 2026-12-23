@@ -325,7 +325,8 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             # authorization still derives solely from exact native admission.
             import re
             selected_fixture_shape=bool(re.fullmatch(r"AWQM-BC-External-[0-9a-f]{24}",destination.name)
-                                        and destination.parent==Path(destination.anchor))
+                                        and re.fullmatch(r"AWQM-BC-ExternalParent-[0-9a-f]{24}",destination.parent.name)
+                                        and destination.parent.parent==Path(destination.anchor))
             verification_stage="review"
             reviewed=review_service_external_backup(proof,destination,authorized=authorized,partial_acknowledged=True)
             disclosure=(f"검증된 외부 백업 위치: {reviewed.destination}\n외부 백업 가능 {len(coverage.selected)}개 / 계정·자격 증명 제외 {len(coverage.credentials)}개 / "
