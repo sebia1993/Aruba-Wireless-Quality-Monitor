@@ -287,6 +287,29 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 return current if current and current[0]==backup[0] and current[1][target][1]==1 and current[1][other][1]==0 else None
             b=wait_for("Exact Service backup decision not settled",backup_selected,timeout=5)
             destination=fixture.create_destination() if backed else None
+            if backed and not cancel_picker:
+                from awqm.service_reset_admission import Operation
+                from awqm.data_reset import Mode
+                from awqm.service_reset_host_backend import review_host_admin_service_transaction
+                from awqm import service_reset_backup_native as native
+                try:
+                    # Independent read-only review does not reuse the actual
+                    # UI proof, grant consent, or copy a payload. Distinguish
+                    # invalid intended filesystem target from picker error.
+                    base=review_host_admin_service_transaction(Operation.UNINSTALL,
+                        Mode.HISTORY if data_choice=="B" else Mode.FULL,authorized=lambda:True)
+                    reviewed=native.review_service_external_backup(base,destination,
+                        authorized=lambda:True,partial_acknowledged=True)
+                    require(Path(reviewed.destination)==destination and not list(destination.iterdir()),
+                            "Independent destination review changed scope")
+                except Exception as exc:
+                    kind=type(exc).__name__
+                    if kind not in ("RecoveryRequired","StalePlan","OSError","PermissionError","ValueError","RuntimeError","TypeError"):
+                        kind="other"
+                    print(json.dumps({"independent_destination_review":False,
+                        "native_stage":native.VERIFICATION_BACKUP_STAGE,"error":kind}),flush=True)
+                    raise RuntimeError("Read-only exact intended native destination admission failed") from None
+                print(json.dumps({"independent_destination_review":True,"destination_empty":True}),flush=True)
             require(backup_selected()==b and user.PostMessageW(b[1]["continue"][0],0x00F5,0,0),"Could not enter final approval")
             if backed:
                 # Only the exact helper's native folder chooser may receive a
