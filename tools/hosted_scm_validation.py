@@ -1791,6 +1791,13 @@ def verify_native_runtime_control(root,account,password,service_sid,evidence):
     probe_root=Path(os.environ["ProgramFiles"])/"AWQM-Native-Control-Probe"
     require(not probe_root.exists(),"Existing runtime probe installation")
     probe_root.mkdir()
+    # Create the disposable executable boundary before populating it. The
+    # elevated runner is a trusted *probe code* owner; do not rewrite copied
+    # interpreter ownership recursively. Service must have read/execute only.
+    subprocess.run(["icacls",str(probe_root),"/inheritance:r","/grant:r","*S-1-5-18:(OI)(CI)F",
+                    "*S-1-5-32-544:(OI)(CI)F","*"+service_sid+":(OI)(CI)RX"],check=True,capture_output=True)
+    from awqm.windows_security import check_program_acl
+    check_program_acl(probe_root)
     shutil.copytree(Path(sys.executable).parent,probe_root/"python")
     source=probe_root/"source";source.mkdir()
     here=Path(__file__).resolve().parent.parent
@@ -1798,9 +1805,10 @@ def verify_native_runtime_control(root,account,password,service_sid,evidence):
     (source/"tools").mkdir();shutil.copy2(Path(__file__),source/"tools/hosted_scm_validation.py")
     if (here/"tools/__init__.py").is_file():
         shutil.copy2(here/"tools/__init__.py",source/"tools/__init__.py")
-    subprocess.run(["icacls",str(probe_root),"/inheritance:r","/grant:r","*S-1-5-18:(OI)(CI)F",
-                    "*S-1-5-32-544:(OI)(CI)F","*"+service_sid+":(OI)(CI)RX","/T"],check=True,capture_output=True)
-    subprocess.run(["icacls",str(probe_root),"/setowner","*S-1-5-32-544","/T"],check=True,capture_output=True)
+    from awqm.update_snapshot import _walk
+    _,files,dirs=_walk(probe_root,check_program_acl)
+    evidence["probe_program_private_acl_verified"]=True
+    evidence["probe_program_entry_count"]=len(files)+len(dirs)+1
     def invoke(mode):
         require(not old.exists(),"Stale native child proof result")
         rc=_native_runtime_control_child_process(root,probe_root,account,password,mode)
