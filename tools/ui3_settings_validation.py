@@ -103,7 +103,15 @@ def run():
                 expect(page.locator("#data-settings")).to_contain_text("복구")
                 expect(page.locator("#storage-policy")).to_contain_text("유지보수 상태")
                 show("collection")
+                # The existing service transition remains available under the
+                # intentional advanced disclosure, not as a primary setting.
+                service = page.locator("#settings-service-advanced")
+                expect(service.locator(":scope > summary")).to_be_visible()
+                expect(page.locator("#prepare-handoff")).to_be_hidden()
+                service.locator(":scope > summary").press("Enter")
                 expect(page.locator("#prepare-handoff")).to_be_visible()
+                service.locator(":scope > summary").press("Enter")
+                expect(page.locator("#prepare-handoff")).to_be_hidden()
                 expect(page.locator("#interval")).to_be_editable()
                 show("groups")
                 expect(page.locator("#group-name")).to_have_value("본관 HA")

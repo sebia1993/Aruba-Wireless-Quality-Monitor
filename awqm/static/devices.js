@@ -930,7 +930,10 @@ function renderTestResults() {
     row.dataset.attention=attention?"true":"false";
     if(registration!=null) row.dataset.registrationReview=slot.collection_paused?"paused":attention?"needs-confirmation":"verified";
     const reviewLabel=slot.collection_paused?"사용자 일시정지":attention?attentionLabel(attention):null;
-    const observation=slot.collection_paused?"사용자 일시정지 · 미수집":attention?"확인 필요":observationText(slot);
+    const verifiedNotStarted=unifiedShell&&["verified_mm","verified_wlc"].includes(registration)&&
+      !slot.running&&slot.status==="수집 대기"&&!slot.observed_at&&slot.test_status==="untested";
+    const observation=slot.collection_paused?"사용자 일시정지 · 미수집":attention?"확인 필요":
+      verifiedNotStarted?"수집 시작 전":observationText(slot);
     for (const value of [deviceName(slot), identityStatus(slot), (reviewLabel??connection)+occupancy+lastClose, observation])
       row.append(el("td",value));
     if(unifiedShell){
