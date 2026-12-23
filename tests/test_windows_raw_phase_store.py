@@ -44,6 +44,16 @@ class NativePhaseCodec(TestCase):
             with self.assertRaises(PlanRejected):
                 _checked_terminal_outcome(chain,intent)
 
+    def test_archived_receipt_must_bind_exact_intent_and_terminal_direction(self):
+        from awqm.windows_raw_phase_store import _checked_archived_receipt
+        intent=_intent()
+        chain=[encode_raw_phase(intent,p) for p in ("prepared","delete_mode_verified","committed","modes_restored")]
+        self.assertEqual(_checked_archived_receipt(chain,encode_raw_phase(intent,"committed"),intent),"committed")
+        for receipt in (encode_raw_phase(intent,"rolled_back"),encode_raw_phase(intent,"modes_restored"),
+                        encode_raw_phase(replace(intent,operation="d"*32),"committed"),b"garbage"):
+            with self.assertRaises(PlanRejected):
+                _checked_archived_receipt(chain,receipt,intent)
+
     def test_archive_packet_only_exact_intent_leaf_and_never_replaces(self):
         import struct
         intent=_intent()

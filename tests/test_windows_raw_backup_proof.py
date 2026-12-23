@@ -107,3 +107,36 @@ class RawBackupPinCandidate(TestCase):
                 active[0]=False
                 self.assertFalse(held())
             self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+            # Actual protected archive with live synthetic SQLite members
+            # and the verified saved point, no raw deletion or startup clear.
+            from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore
+            from awqm.manual_history_raw_candidate import require_raw_candidate_startup_clear
+            import sqlite3
+            from contextlib import closing
+            active[0]=True
+            phase=WindowsRawPhaseCandidateStore(root,expected_sid=current_sid(),
+                                                owner_tag=intent.owner_tag,active=lambda:active[0])
+            with self.assertRaises(PlanRejected):
+                phase.verify_archived_terminal(intent,backup)
+            phase.begin(intent)
+            phase.advance(intent,"rolled_back")
+            phase.advance(intent,"modes_restored")
+            phase.prepare_closeout(intent)
+            phase.archive_terminal(intent)
+            self.assertEqual(phase.verify_archived_terminal(intent,backup),"rolled_back")
+            # A new instance must re-attest the actual DB, not just adopt
+            # the archive because the old fence name is gone.
+            restarted=WindowsRawPhaseCandidateStore(root,expected_sid=current_sid(),
+                                                    owner_tag=intent.owner_tag,active=lambda:active[0])
+            self.assertEqual(restarted.verify_archived_terminal(intent,backup),"rolled_back")
+            active[0]=False
+            with self.assertRaises(PlanRejected):
+                restarted.verify_archived_terminal(intent,backup)
+            active[0]=True
+            with closing(sqlite3.connect(live/"core.db")) as db,db:
+                db.execute("UPDATE aggregate_manifest SET retired=1 WHERE day=?",(days[0],))
+            with self.assertRaises(PlanRejected):
+                restarted.verify_archived_terminal(intent,backup)
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+            self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)

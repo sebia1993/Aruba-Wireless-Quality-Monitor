@@ -47,6 +47,13 @@ def _checked_terminal_outcome(payloads, expected):
     return terminal
 
 
+def _checked_archived_receipt(payloads, receipt, expected):
+    outcome=_checked_terminal_outcome(payloads,expected)
+    if decode_raw_phase(receipt)!=(expected,outcome):
+        raise PlanRejected("native raw archived outcome disagrees with closeout")
+    return outcome
+
+
 def _raw_archive_packet(parent, intent):
     import struct
     encode_raw_phase(intent,"prepared")
@@ -160,7 +167,7 @@ class WindowsRawPhaseCandidateStore:
             verify()
             yield verify
 
-    def _read(self, volume, verify, *, terminal_for=None, folder=None, fingerprint=False):
+    def _read(self, volume, verify, *, terminal_for=None, folder=None, fingerprint=False, receipt=None):
         import win32file
         folder=self.folder if folder is None else folder
         verify()
@@ -193,7 +200,8 @@ class WindowsRawPhaseCandidateStore:
             result = _checked_chain(payloads)
             self._check(result[0])
             if terminal_for is not None:
-                result=_checked_terminal_outcome(payloads,terminal_for),len(names)
+                result=(_checked_terminal_outcome(payloads,terminal_for) if receipt is None else
+                        _checked_archived_receipt(payloads,receipt,terminal_for)),len(names)
                 if fingerprint:
                     return result,tuple((identity,data) for (_,_,identity,_),data in zip(records,payloads,strict=True))
                 return result
@@ -382,6 +390,86 @@ class WindowsRawPhaseCandidateStore:
                 return outcome
             finally:
                 source.Close()
+
+    def verify_archived_terminal(self, intent, backup):
+        """Re-attest archived terminal evidence against actual live DBs and saved point.
+
+        Native read-only candidate, also usable after a process restart. It
+        deliberately keeps the independent closeout startup fence. All selected
+        database and saved-point members are pinned against writes/deletes.
+        A separate exact native coordinator and closeout release are required.
+        """
+        import win32file as f
+        from .manual_history_raw_candidate import _member_paths, _verify_restored_terminal
+        from .windows_manual_history_proof import _pin_existing_proof, pin_reviewed_windows_raw_backup
+        self._check(intent)
+        active=lambda: self.active() is True and current_sid()==self.sid
+        archive=self.root/(".awqm-raw-retirement-receipt-"+intent.operation)
+        with pin_reviewed_windows_raw_backup(self.root,backup,intent,self.sid,allowed=active) as saved:
+            members=_member_paths(self.collection,intent)
+            with self._owner_root() as (volume,still),ExitStack() as held:
+                if self.folder.exists() or self.folder.is_symlink():
+                    raise PlanRejected("native raw phase archive incomplete")
+                guard_stamp=_stamp(self.closeout,directory=True)
+                archive_stamp=_stamp(archive,directory=True)
+                if guard_stamp is None or archive_stamp is None:
+                    raise PlanRejected("native raw archived evidence absent")
+                guard,guard_id=held.enter_context(_pin(self.closeout,directory=True,volume=volume,
+                        owner=self.sid,share_write=False))
+                arc,arc_id=held.enter_context(_pin(archive,directory=True,volume=volume,
+                        owner=self.sid,share_write=False))
+                _private_acl(guard,self.sid);_private_acl(arc,self.sid)
+                if (guard_id[1]!=guard_stamp[1] or arc_id[1]!=archive_stamp[1]
+                        or guard_id==arc_id or
+                        (self.folder_identity is not None and arc_id!=self.folder_identity)):
+                    raise PlanRejected("native raw archived evidence changed")
+                receipt=self.closeout/"00.json"
+                stamp=_stamp(receipt)
+                if stamp is None or not 0<stamp[2]<=_LIMIT:
+                    raise PlanRejected("native raw closeout receipt absent")
+                rh,rid=held.enter_context(_pin(receipt,directory=False,volume=volume,owner=self.sid,
+                                               share_write=False))
+                _private_acl(rh,self.sid)
+                code,payload=f.ReadFile(rh,stamp[2])
+                if code or len(payload)!=stamp[2] or rid[1]!=stamp[1]:
+                    raise PlanRejected("native raw closeout receipt unreadable")
+                def verify():
+                    still()
+                    for h in (guard,arc,rh):
+                        _private_acl(h,self.sid)
+                    if (saved() is not True or self.folder.exists() or self.folder.is_symlink()
+                            or _handle_id(guard,directory=True,volume=volume)!=guard_id
+                            or _handle_id(arc,directory=True,volume=volume)!=arc_id
+                            or _handle_id(rh,directory=False,volume=volume)!=rid
+                            or _stamp(self.closeout,directory=True)!=guard_stamp
+                            or _stamp(archive,directory=True)!=archive_stamp
+                            or _stamp(receipt)!=stamp
+                            or tuple(p.name for p in self.closeout.iterdir())!=("00.json",)):
+                        raise PlanRejected("native raw archived evidence changed")
+                verify()
+                names=tuple(sorted(p.name for p in archive.iterdir()))
+                if names not in (("00.json","01.json","02.json"),("00.json","01.json","02.json","03.json")):
+                    raise PlanRejected("native raw archived phase membership changed")
+                # Retain read-only native pins on every phase and live DB
+                # across the complete before/after data re-attestation.
+                pinned=held.enter_context(_pin_existing_proof((self.collection,archive),
+                        (*members,*(archive/n for n in names)),allowed=saved,sid=self.sid))
+                def allowed():
+                    if not pinned():
+                        return False
+                    try:
+                        verify()
+                        return True
+                    except (PlanRejected,OSError,ValueError):
+                        return False
+                result=self._read(volume,verify,terminal_for=intent,folder=archive,
+                                  fingerprint=True,receipt=payload)
+                outcome=result[0][0]
+                _verify_restored_terminal(self.collection,backup,intent,outcome,allowed)
+                if (not allowed() or self._read(volume,verify,terminal_for=intent,folder=archive,
+                                               fingerprint=True,receipt=payload)!=result):
+                    raise PlanRejected("native raw archived terminal changed")
+                return outcome
 
     def finish(self, intent):
         # A separately-qualified protected terminal rename and re-attestation
