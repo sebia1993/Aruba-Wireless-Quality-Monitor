@@ -46,6 +46,8 @@ def inspect_wal_collection(root, *, allowed):
         if (base is None or base not in names or not base.endswith((".db",".sqlite3"))
                 or not _collection_leaf(base)):
             raise ValueError("unknown collection member or rollback journal")
+        if base=="investigation-history-v1.db":
+            raise ValueError("read-only historical archive has unexpected sidecar")
         checkpoints.add(base)
     files=tuple(_collection_file_proof(root/name,quiescent=allowed) for name in sorted(names))
     if {x.name for x in root.iterdir()}!=names or _directory(root)[1]!=identity or allowed() is not True:

@@ -236,7 +236,7 @@ def _collection_leaf(name):
     # other roots cannot be carried along, including accidental files.
     return name in ("core.db","association.db","hourly-rf-v2.db","interests.db",
                     "jobs.db","maintenance.json","ap-focus.db","user-interventions.db",
-                    "hang-investigations.sqlite3") or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
+                    "hang-investigations.sqlite3","investigation-history-v1.db") or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
 
 
 def _data_stat(st):
@@ -333,6 +333,9 @@ def capture_closed_collection(location, *, quiescent, service_source_inventory=N
     for name in names:
         if not name.endswith((".db",".sqlite3")):continue
         check()
+        if name=="investigation-history-v1.db":
+            from .investigation_history_archive import verify_investigation_projection
+            verify_investigation_projection(location.source/name,allowed=quiescent)
         db=sqlite3.connect((location.source/name).as_uri()+"?mode=ro&immutable=1",uri=True)
         try:
             if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
@@ -478,6 +481,9 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
         if (result.name,result.size,result.sha256)!=(proof.name,proof.size,proof.sha256):
             raise ValueError("staging checksum mismatch")
         copied.append(result);remaining-=proof.size
+        if proof.name=="investigation-history-v1.db":
+            from .investigation_history_archive import verify_investigation_projection
+            verify_investigation_projection(dest,allowed=allowed)
         if proof.name.endswith((".db",".sqlite3")):
             db=sqlite3.connect(dest.as_uri()+"?mode=ro&immutable=1",uri=True)
             try:
@@ -831,7 +837,7 @@ def _backup_inventory(root,allowed,*,selected_name=None,service_source_inventory
     def files(directory):
         result=[]
         for child in directory.iterdir():
-            if len(result)>=10001 or not (child.name in ("manifest.json","core.db","web-audit.db","interests.db","hourly-rf-v2.db")
+            if len(result)>=10001 or not (child.name in ("manifest.json","core.db","web-audit.db","interests.db","hourly-rf-v2.db","investigation-history-v1.db")
                     or DAY.fullmatch(child.name) or MONTH.fullmatch(child.name)):
                 raise ValueError("unrecognized backup file")
             result.append(child.name)

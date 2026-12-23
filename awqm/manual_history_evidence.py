@@ -62,7 +62,7 @@ def _bundle(root, required, authorized):
         raise PlanRejected("aggregate backup unavailable")
     names=document.get("files")
     if (type(names) is not list or not 1<=len(names)<=_BACKUP_MAX_FILES
-            or any(type(n) is not str or not (n in ("core.db","interests.db","web-audit.db","hourly-rf-v2.db")
+            or any(type(n) is not str or not (n in ("core.db","interests.db","web-audit.db","hourly-rf-v2.db","investigation-history-v1.db")
                     or DAY.fullmatch(n) or MONTH.fullmatch(n)) for n in names)
             or len(set(names))!=len(names) or not {"core.db",required}<=set(names)):
         raise PlanRejected("unreviewed aggregate backup members")

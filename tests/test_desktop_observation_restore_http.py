@@ -140,10 +140,23 @@ class DesktopObservationRestoreHTTP(TestCase):
         self.assertEqual(review["activation_reason"],"legacy_owner_unverified")
         self.assertNotIn("receipt",review)
         self.assertEqual(list(self.target.iterdir()),[])
+        from awqm.hang_investigation import HangInvestigationManager
+        manager=HangInvestigationManager(self.state,data_root=self.data)
+        historical=manager.register_manual_report(physical_ap_id="historical-ap",ap_name="historical-ap",
+            owner_wlc_id="fixture-wlc",symptom_type="ap_drop",channel="operator",note="historical private note")
+        job=manager.approve_and_queue(historical["incident_id"],physical_ap_id="historical-ap",
+            ap_name="historical-ap",owner_wlc_id="fixture-wlc",actor="private-actor")
+        manager.complete_investigation(job["job_id"],state="PARTIAL",result={"raw":"private-result"})
         self.make_owned_point()
+        manager.register_manual_report(physical_ap_id="fixture-ap",ap_name="fixture-ap",
+            owner_wlc_id="fixture-wlc",symptom_type="ap_drop",channel="operator",note="newer operator evidence")
+        self.assertFalse((self.bound/manager.db_path.name).exists())
         status,plan=self.preview()
         self.assertEqual(status,200,plan)
         self.assertEqual(plan["state"],"confirm_required")
+        self.assertEqual(plan["investigation_history"],"projection_v1")
+        self.assertEqual(plan["historical_projection"]["incidents"],1)
+        self.assertEqual(plan["historical_projection"]["terminal_jobs"],1)
         self.assertEqual(self.call("apply",receipt=plan["receipt"],approved=1)[0],409)
         self.assertEqual(self.call("cancel",receipt=plan["receipt"])[1]["state"],"cancelled")
         self.assertEqual(self.call("apply",receipt=plan["receipt"],approved=True)[0],409)
@@ -177,6 +190,16 @@ class DesktopObservationRestoreHTTP(TestCase):
         target=self.target/"AWQM-data"
         self.assertEqual((target/"core.db").read_bytes(),saved)
         self.assertEqual((self.bound/"core.db").read_bytes(),saved)
+        self.assertEqual((target/manager.db_path.name).read_bytes(),manager.db_path.read_bytes())
+        with closing(sqlite3.connect(target/manager.db_path.name)) as check:
+            self.assertEqual(check.execute("SELECT note FROM hang_incidents_v15 ORDER BY note").fetchall(),
+                             [("historical private note",),("newer operator evidence",)])
+        archive=target/"investigation-history-v1.db"
+        self.assertEqual(archive.read_bytes(),(self.bound/archive.name).read_bytes())
+        from awqm.investigation_history_archive import verify_investigation_projection
+        summary=verify_investigation_projection(archive,allowed=lambda:True,binding=desktop_backup_binding(self.state))
+        self.assertEqual((summary["incidents"],summary["terminal_jobs"]),(1,1))
+        self.assertNotIn(b"historical-ap",archive.read_bytes())
         self.assertEqual((target/"ap-focus.db").read_bytes(),(self.data/"ap-focus.db").read_bytes())
         self.assertEqual((target/"maintenance.json").read_bytes(),(self.data/"maintenance.json").read_bytes())
         self.assertEqual(self.call("preview",source="/api/stale-request")[1]["state"],"restart_required")

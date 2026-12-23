@@ -67,7 +67,7 @@ def _metadata(folder):
 def _inventory(folder):
     entries={}
     for child in folder.iterdir():
-        if len(entries)>=_MAX_FILES or not (child.name in ("manifest.json","web-audit.db","interests.db")
+        if len(entries)>=_MAX_FILES or not (child.name in ("manifest.json","web-audit.db","interests.db","investigation-history-v1.db")
                                             or _observation(child.name)):
             raise ValueError("unsupported backup inventory")
         entries[child.name]=_data_stat(child.lstat())
@@ -158,8 +158,15 @@ def review_restore_point(selection, requested, *, authorized, owner_state=None, 
                             else "legacy_owner_unverified")
                     if reason=="verified_owner" and (start.collection/"hourly-rf-v2.db").exists() and data["format"]!=2:
                         reason="modern_backup_unavailable"
+                    projection=None
+                    if data.get("investigation_history")=="projection_v1":
+                        from .investigation_history_archive import verify_investigation_projection
+                        projection=verify_investigation_projection(folder/"investigation-history-v1.db",
+                            allowed=authorized,created_at=data["created_at"],binding=marker,include_rows=True)
                     verified={"created_at":meta[3],
                               "scope":"observation",
+                              "investigation_history":data.get("investigation_history","legacy_excluded"),
+                              "historical_projection":projection,
                               "raw_partitions":sum(f.name.startswith("radio_") and len(f.name)==17
                                                    for f in observation),
                               "file_count":len(observation),
@@ -171,7 +178,20 @@ def review_restore_point(selection, requested, *, authorized, owner_state=None, 
         if (selection()!=start or authorized() is not True or identity is not None and _directory(root)[1]!=identity
                 or identity is None and root.exists()):
             raise RestoreReviewUnavailable()
-        result={"requested_at":requested,"candidate":verified,"verification_failed":failed,
+        historical=None
+        archive=start.collection/"investigation-history-v1.db"
+        if current_binding is not None and (archive.exists() or archive.is_symlink()):
+            try:
+                from .investigation_history_archive import verify_investigation_projection
+                first=_collection_file_proof(archive,quiescent=authorized)
+                historical=verify_investigation_projection(archive,allowed=authorized,binding=current_binding,include_rows=True)
+                if _collection_file_proof(archive,quiescent=authorized)!=first:
+                    raise ValueError("current history archive changed")
+            except (OSError,ValueError,sqlite3.Error,RuntimeError):
+                historical={"unavailable":True}
+        if selection()!=start or authorized() is not True:
+            raise RestoreReviewUnavailable()
+        result={"requested_at":requested,"current_historical_archive":historical,"candidate":verified,"verification_failed":failed,
                 "protected_only":protected,"activation_available":reason=="verified_owner",
                 "activation_reason":reason,
                 "difference_seconds":requested-verified["created_at"] if verified else None}

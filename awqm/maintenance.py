@@ -6,6 +6,7 @@ Run from the single collection coordinator, not from an HTTP request.
 """
 import hashlib,json,logging,os,shutil,sqlite3,time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, RLock
 from uuid import uuid4
@@ -125,59 +126,75 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
     stage.mkdir()
     audit_source=None
     try:
-        snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates,usage=usage)
-        manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
-        manifest["format"]=1
-        manifest["scope"]="radio-core-only"
-        if audit_path is not None and Path(audit_path).is_file():
-            require_backup_space(store.root, dst, usage=usage)
-            source=Path(audit_path).resolve()
-            a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
-            b=sqlite3.connect(snap/"web-audit.db")
-            try:
-                a.backup(b, pages=100, sleep=0.05)
-                if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("audit backup integrity failure")
-                b.execute("SELECT id,at,event FROM audit LIMIT 0")
-            finally:a.close();b.close()
-            manifest["files"].append("web-audit.db")
-            manifest["scope"]="radio-core-audit"
-            if not Path(audit_path).is_symlink():audit_source=source
-        interests_path=store.root/"interests.db"
-        if service_binding is None and interests_path.is_file() and not interests_path.is_symlink():
-            require_backup_space(store.root, dst, usage=usage)
-            source=interests_path.resolve()
-            a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
-            b=sqlite3.connect(snap/"interests.db")
-            try:
-                a.backup(b, pages=100, sleep=0.05)
-                if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
-                verify_interest_schema(b)
-            finally:a.close();b.close()
-            manifest["files"].append("interests.db")
-        if (desktop_binding is not None and include_raw is True and include_aggregates is True
-                and _backup_modern_owner_rf(store,snap,authorized=authorized,usage=usage)):
-            manifest["format"]=2
-            manifest["include_modern_rf"]=True
-            manifest["files"].append("hourly-rf-v2.db")
-        manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
-        if scheduled_slot is not None:
-            manifest["scheduled_slot"]=scheduled_slot
-        if desktop_binding is not None:
-            manifest["desktop_binding"]=desktop_binding
-        if service_binding is not None:
-            manifest["service_binding"]=service_binding
-        write_json(snap/"manifest.json",manifest)
-        if (desktop_binding is not None and include_raw is True and include_aggregates is True
-                and manifest["format"]==1 and (store.root/"hourly-rf-v2.db").exists()):
-            raise ValueError("modern RF initialized during the backup; create a new point")
-        if authorized is not None:
-            # A user-authorized point is published only after validating
-            # staged bytes and rechecking current owner approval.
-            verify(snap)
-            _validate_restored_incident_links(snap/"core.db")
-            if authorized() is not True:
-                raise ValueError("backup approval changed")
-            require_backup_space(store.root,dst,usage=usage)
+        with ExitStack() as point_scope:
+            from .investigation_history_archive import ARCHIVE_NAME,capture_investigation_projection
+            portable=(desktop_binding is not None or service_binding is not None) and include_raw is True and include_aggregates is True
+            projection=point_scope.enter_context(capture_investigation_projection(
+                store.root/"hang-investigations.sqlite3",allowed=authorized)) if portable else None
+            snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates,usage=usage)
+            manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
+            manifest["format"]=1
+            manifest["scope"]="radio-core-only"
+            if desktop_binding is not None or service_binding is not None:
+                # The independent study/job database mixes live authorization and
+                # operator-owned records with observations. Never imply historical
+                # coverage or publish its raw bytes as a portable point.
+                manifest["investigation_history"]="excluded_preserve_current"
+            if audit_path is not None and Path(audit_path).is_file():
+                require_backup_space(store.root, dst, usage=usage)
+                source=Path(audit_path).resolve()
+                a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+                b=sqlite3.connect(snap/"web-audit.db")
+                try:
+                    a.backup(b, pages=100, sleep=0.05)
+                    if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("audit backup integrity failure")
+                    b.execute("SELECT id,at,event FROM audit LIMIT 0")
+                finally:a.close();b.close()
+                manifest["files"].append("web-audit.db")
+                manifest["scope"]="radio-core-audit"
+                if not Path(audit_path).is_symlink():audit_source=source
+            interests_path=store.root/"interests.db"
+            if service_binding is None and interests_path.is_file() and not interests_path.is_symlink():
+                require_backup_space(store.root, dst, usage=usage)
+                source=interests_path.resolve()
+                a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+                b=sqlite3.connect(snap/"interests.db")
+                try:
+                    a.backup(b, pages=100, sleep=0.05)
+                    if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
+                    verify_interest_schema(b)
+                finally:a.close();b.close()
+                manifest["files"].append("interests.db")
+            if (desktop_binding is not None and include_raw is True and include_aggregates is True
+                    and _backup_modern_owner_rf(store,snap,authorized=authorized,usage=usage)):
+                manifest["format"]=2
+                manifest["include_modern_rf"]=True
+                manifest["files"].append("hourly-rf-v2.db")
+            if projection is not None:
+                if projection.write(snap/ARCHIVE_NAME,created_at=manifest["created_at"],binding=desktop_binding or service_binding):
+                    manifest["investigation_history"]="projection_v1"
+                    manifest["files"].append(ARCHIVE_NAME)
+                else:
+                    manifest["investigation_history"]="not_present"
+            manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
+            if scheduled_slot is not None:
+                manifest["scheduled_slot"]=scheduled_slot
+            if desktop_binding is not None:
+                manifest["desktop_binding"]=desktop_binding
+            if service_binding is not None:
+                manifest["service_binding"]=service_binding
+            write_json(snap/"manifest.json",manifest)
+            if (desktop_binding is not None and include_raw is True and include_aggregates is True
+                    and manifest["format"]==1 and (store.root/"hourly-rf-v2.db").exists()):
+                raise ValueError("modern RF initialized during the backup; create a new point")
+            if authorized is not None:
+                # A user-authorized point is published only after validating
+                # staged bytes and rechecking current owner approval.
+                verify(snap)
+                _validate_restored_incident_links(snap/"core.db")
+                if authorized() is not True:
+                    raise ValueError("backup approval changed")
+                require_backup_space(store.root,dst,usage=usage)
         from .fs_safe import publish_new_directory
         publish_new_directory(snap,dst)
     finally:
@@ -204,7 +221,18 @@ def verify(source,*,authorized=None,file_proofs=None):
         from .storage_locations import valid_desktop_backup_binding
         if not valid_desktop_backup_binding(m["desktop_binding"]):
             raise ValueError("invalid Desktop backup owner metadata")
+    from .investigation_history_archive import ARCHIVE_NAME,verify_investigation_projection
+    history=m.get("investigation_history")
     names=m.get("files")
+    if ("investigation_history" in m and
+            (history not in ("excluded_preserve_current","projection_v1","not_present")
+             or not ("desktop_binding" in m or "service_binding" in m))):
+        raise ValueError("unsupported investigation history scope")
+    if type(names) is list and ((ARCHIVE_NAME in names)!=(history=="projection_v1")
+            or history in ("projection_v1","not_present") and
+            (m.get("include_raw") is not True or m.get("include_aggregates") is not True
+             or type(m.get("created_at")) is not str)):
+        raise ValueError("inconsistent investigation point scope")
     if "service_binding" in m:
         from .service_storage_topology import valid_service_backup_binding
         if ("desktop_binding" in m or m["scope"]!="radio-core-only"
@@ -224,7 +252,7 @@ def verify(source,*,authorized=None,file_proofs=None):
             or not modern and "include_modern_rf" in m):
         raise ValueError("modern RF owner or backup scope mismatch")
     for name in names:
-        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db","hourly-rf-v2.db") or DAY.fullmatch(name) or MONTH.fullmatch(name)):
+        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db","hourly-rf-v2.db",ARCHIVE_NAME) or DAY.fullmatch(name) or MONTH.fullmatch(name)):
             raise ValueError("unsafe backup path")
         path=root/name
         if authorized is not None and authorized() is not True:
@@ -258,6 +286,9 @@ def verify(source,*,authorized=None,file_proofs=None):
                 from .manual_history_evidence import _closed_file
                 if _closed_file(path) is None:raise ValueError("modern RF backup is not closed")
                 _schema(c)
+            if name==ARCHIVE_NAME:
+                verify_investigation_projection(path,allowed=authorized or (lambda:True),
+                    created_at=m.get("created_at"),binding=m.get("desktop_binding") or m.get("service_binding"))
             if name=="core.db":
                 if c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=(m["mode"],):
                     raise ValueError("backup mode mismatch")

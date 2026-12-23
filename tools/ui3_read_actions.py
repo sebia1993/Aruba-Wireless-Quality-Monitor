@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 

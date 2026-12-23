@@ -326,7 +326,7 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,
             with os.scandir(source) as files:
                 for entry in files:
                     base=entry.name.removesuffix("-wal")
-                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or (scope is not None and base=="hourly-rf-v2.db"):
+                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or (scope is not None and base=="hourly-rf-v2.db") or ((scope is not None or service_marker is not None) and base=="hang-investigations.sqlite3"):
                         if not entry.is_file(follow_symlinks=False):
                             return BackupRun("location_unavailable")
                         estimate+=entry.stat(follow_symlinks=False).st_size
@@ -400,7 +400,7 @@ def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,deskto
             with os.scandir(source) as files:
                 for entry in files:
                     base=entry.name.removesuffix("-wal")
-                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or (scope is not None and base=="hourly-rf-v2.db") or base=="interests.db":
+                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or (scope is not None and base=="hourly-rf-v2.db") or ((scope is not None or service_marker is not None) and base=="hang-investigations.sqlite3") or base=="interests.db":
                         if not entry.is_file(follow_symlinks=False):
                             return BackupRun("location_unavailable")
                         estimate+=entry.stat(follow_symlinks=False).st_size

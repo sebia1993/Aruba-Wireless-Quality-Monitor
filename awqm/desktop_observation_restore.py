@@ -78,7 +78,9 @@ class DesktopObservationRestore:
                     self._offer=_Offer(owner,token,monotonic()+120,stamp,chosen,current,wal,location)
                     return {"state":"confirm_required","receipt":token,"restore_at":scope["candidate"]["created_at"],
                             "destination":str(location.target/"AWQM-data"),"copy_bytes":total,
-                            "source_retained":True}
+                            "source_retained":True,
+                            "investigation_history":scope["candidate"]["investigation_history"],
+                            "historical_projection":scope["candidate"]["historical_projection"]}
 
     def preview_rollback(self,*,owner,authorized,quiescent):
         if not owner or authorized() is not True or quiescent() is not True:
@@ -187,7 +189,8 @@ class DesktopObservationRestore:
                             active=actual()
                             if active.collection!=updated.collection or active.backup!=offer.current.backup:
                                 raise LocationRejected()
-                            result={"state":"verified","source_retained":True,"restart_required":True}
+                            result={"state":"verified","source_retained":True,"restart_required":True,
+                                    "historical_projection":scope["candidate"]["historical_projection"]}
                             try:events.publish(kind,"verified",at=int(time()),authorized=allowed)
                             except (OSError,ValueError,RuntimeError):pass
                             if self._confirmed is not None:

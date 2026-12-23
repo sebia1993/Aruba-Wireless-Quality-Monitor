@@ -33,7 +33,7 @@ _OPTIONAL_DATA={
 # These are independent, retained operator/presentation metadata. They are
 # never deletion targets, and existing files become deny-write/delete pins.
 # The three temporal operator ledgers remain mandatory native proof members.
-_PINNABLE_METADATA=frozenset(("interests.db","maintenance.json","hourly-rf-v2.db","association.db"))
+_PINNABLE_METADATA=frozenset(("interests.db","maintenance.json","hourly-rf-v2.db","association.db","investigation-history-v1.db"))
 _CONTROL_LEDGER="control/control-ledger.db"
 _CONTROL_TABLES=frozenset(("control_meta","control_journal","control_actions",
                           "control_locks","control_audit_mirror"))
@@ -127,6 +127,20 @@ def _independent_metadata(path, before, *, deadline, authorized, days):
     elif path.name in ("association.db","hourly-rf-v2.db"):
         with _read(path,deadline,authorized) as db:
             _disjoint_modern_history(db,path.name,days)
+    elif path.name=="investigation-history-v1.db":
+        from .investigation_history_archive import verify_investigation_projection
+        verify_investigation_projection(path,allowed=authorized)
+        # The read-only selected-point archive is never an implicit deletion
+        # target. Hold dates intersecting its evidence; leave source intact.
+        with _read(path,deadline,authorized) as db:
+            for day in days:
+                start=day_start(day);end=start+86400
+                for table,fields in (("historical_incidents",("first_auto_utc","recorded_at","updated_at",
+                        "observed_recovered_at","service_recovered_at")),("historical_jobs",("started_at","finished_at"))):
+                    for field in fields:
+                        if db.execute(f"SELECT 1 FROM {table} WHERE {field}>=? AND {field}<? LIMIT 1",
+                                      (start,end)).fetchone():
+                            raise PlanRejected("selected dates intersect restored investigation archive")
     elif path.name=="maintenance.json":
         if not 0<before[2]<=256*1024 or authorized() is not True:
             raise PlanRejected("maintenance metadata unverified")

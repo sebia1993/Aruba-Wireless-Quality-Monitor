@@ -10969,12 +10969,12 @@ function desktopRestoreReviewPanel(){
   const review=el("button","검증된 백업 시점 확인"), preview=el("button","복원 범위 미리보기"),
     apply=el("button","이번만 복원 승인"),cancel=el("button","복원 취소"),out=el("p"),
     rollback=el("button","이전 수집 원본 되돌리기 검토"),
-    capture=el("button","복원 전 정상 수집 장비 기록"),resume=el("div");
+    capture=el("button","복원 전 정상 수집 장비 기록"),resume=el("div"),historyDetails=el("div");
   const route="/api/operations/observation-restore";
   out.setAttribute("role","status");out.setAttribute("aria-label","시점 복원 상태");
   for(const control of [review,preview,apply,cancel,rollback,capture])control.type="button";
   resume.setAttribute("role","status");resume.setAttribute("aria-label","복원 후 수집 재개 대상");
-  panel.append(el("h3","시점 복원"),label,review,destination,capture,resume,preview,rollback,apply,cancel,out,
+  panel.append(el("h3","시점 복원"),label,review,destination,capture,resume,preview,rollback,apply,cancel,out,historyDetails,
     el("p","수집을 중지한 후 사용자 전용 빈 폴더에 관측 이력을 복원합니다. 기존 수집 원본과 백업, 현재 장비 설정은 그대로 둡니다. 완료 후 AWQM을 직접 다시 시작합니다.","obs-note"));
   let generation=0,ready=false,offer=null,busy=false;
   const active=()=>!expired&&panel.isConnected&&sessionGeneration===epoch&&view==="settings"&&settingsTab==="data";
@@ -11028,7 +11028,7 @@ function desktopRestoreReviewPanel(){
     const old=offer;offer=null;controls();
     if(old&&active())try{await send({action:"cancel",receipt:old.receipt});}catch{}
   }
-  input.addEventListener("input",()=>{++generation;ready=false;void revoke();out.textContent="";});
+  input.addEventListener("input",()=>{++generation;ready=false;void revoke();out.textContent="";historyDetails.replaceChildren();});
   target.addEventListener("input",()=>{++generation;void revoke();out.textContent="복원 위치가 변경됐습니다.";});
   review.addEventListener("click",async()=>{
     const requested=stamp();
@@ -11036,7 +11036,7 @@ function desktopRestoreReviewPanel(){
     const current=++generation, alive=()=>active()&&generation===current;
     await revoke();
     if(!alive())return;
-    ready=false;busy=true;controls();out.textContent="백업 무결성과 포함 범위를 확인 중입니다.";
+    ready=false;busy=true;controls();historyDetails.replaceChildren();out.textContent="백업 무결성과 포함 범위를 확인 중입니다.";
     try{
       const response=await hostFetch("/api/operations/observation-restore-review",{method:"POST",
         body:new URLSearchParams({requested_at:String(requested)})});
@@ -11048,10 +11048,42 @@ function desktopRestoreReviewPanel(){
         backup_owner_mismatch:"현재 설치본이 만든 백업인지 확인되지 않아 복원할 수 없습니다.",
         modern_backup_unavailable:"현재 RF 시간대 이력이 포함되지 않은 이전 백업입니다. 이력 범위가 확인된 새 백업을 선택하세요."};
       ready=result.activation_available===true;
+      const historical=value=>value?.historical_projection;
+      const scopeText=projection=>projection
+        ?" · 이 시점 읽기 전용 AP Hang 이력: 사건 "+projection.incidents+"건, 종료 조사 "+projection.terminal_jobs+"건. 현재 승인·제어 기록과 분리됩니다."
+        :" · 이 시점의 별도 AP Hang 조사 이력은 포함되지 않습니다. 현재 승인·제어 기록은 유지됩니다.";
+      const currentArchive=result.current_historical_archive;
+      const enumText={auto:"자동",manual:"수동",ap_drop:"AP 관측 소실",comm_stall:"통신 정체",
+        join_fail:"신규 접속 실패",radio_bss_loss:"Radio/BSSID 소실",client_drop:"단말 활동 급감",other:"기타",
+        OPEN:"진행 중",OPEN_MANUAL:"수동 접수",RECOVERED_CONFIRMED:"복구 확인",
+        UNKNOWN:"미확인",OBSERVED:"이상 미관측",SUSPECTED:"의심",STRONG_SUSPECTED:"강한 의심",UNOBSERVABLE:"관측 불가",
+        COMPLETED:"완료",PARTIAL:"일부 완료",DEFERRED:"보류",CANCELLED:"취소",EXPIRED:"만료",
+        FAILED:"실패",UNSUPPORTED:"미지원",PERMISSION_DENIED:"권한 거부",HOLD_OWNER_CHANGED:"소유자 변경 보류"};
+      const labelEnum=value=>enumText[value]||"미확인";
+      function showHistory(title,projection){
+        if(!projection||!Array.isArray(projection.recent_incidents)||!Array.isArray(projection.recent_jobs))return;
+        const details=el("details"),summary=el("summary",title+" (최근 사건·종료 조사 각 최대 20개)");
+        details.append(summary,el("p","익명 역사 자료입니다. 현재 장애·조사 대기열과 연결되지 않으며 장비 조작에 사용할 수 없습니다.","obs-note"));
+        const incidents=el("ul"),jobs=el("ul");
+        for(const row of projection.recent_incidents)incidents.append(el("li",
+          "사건 "+row.number+" · "+kst(row.updated_at)+" · "+labelEnum(row.symptom_type)+
+          " · "+labelEnum(row.state)+" · "+labelEnum(row.passive_quality)+
+          " · 서비스 영향 "+(row.service_impact_confirmed===1?"확인":"미확인")+" · 종료 조사 "+row.terminal_jobs+"건"));
+        for(const row of projection.recent_jobs)jobs.append(el("li",
+          "조사 "+row.number+" / 사건 "+row.incident_number+" · "+labelEnum(row.state)+
+          " · 종료 "+(row.finished_at==null?"미확인":kst(row.finished_at))));
+        details.append(el("h4","역사 사건"),incidents,el("h4","종료 조사"),jobs);historyDetails.append(details);
+      }
+      showHistory("선택한 백업의 읽기 전용 AP Hang 이력",historical(point));
+      showHistory("현재 복원된 읽기 전용 AP Hang 이력",currentArchive);
+
+      const archiveText=currentArchive?.unavailable?" · 기존 복원 이력 확인 불가":
+        currentArchive?" · 현재 보유한 복원 이력(읽기 전용): "+currentArchive.created_at+
+          " 사건 "+currentArchive.incidents+"건, 종료 조사 "+currentArchive.terminal_jobs+"건":"";
       const totals=" · 제한 보호본 "+result.protected_only+"개 · 확인 실패 "+result.verification_failed+"개";
       out.textContent=point
         ? "검증된 관측 백업: "+kst(point.created_at)+" · 요청보다 "+Math.floor(result.difference_seconds/60)+
-          "분 이전"+totals+" · "+(ready?"복원 위치를 선택하고 범위를 미리보세요.":reasons[result.activation_reason]||"복원할 수 없는 백업입니다.")
+          "분 이전"+totals+scopeText(historical(point))+archiveText+" · "+(ready?"복원 위치를 선택하고 범위를 미리보세요.":reasons[result.activation_reason]||"복원할 수 없는 백업입니다.")
         : "요청 시각 이전에 확인된 전체 관측 이력 백업이 없습니다."+totals;
     }catch{if(alive())out.textContent="백업을 확인할 수 없습니다. 현재 선택한 백업 위치를 확인하세요.";}
     finally{if(alive()){busy=false;controls();}}
@@ -11070,7 +11102,10 @@ function desktopRestoreReviewPanel(){
         return;
       }
       offer=plan;
-      out.textContent="복원 시점: "+kst(plan.restore_at)+" · 새 수집 위치: "+plan.destination+" · 기존 원본은 보존됩니다.";
+      out.textContent="복원 시점: "+kst(plan.restore_at)+" · 새 수집 위치: "+plan.destination+
+        " · 기존 원본은 보존됩니다. 현재 조사·승인 기록은 유지됩니다."+
+        (plan.historical_projection?" · 선택한 시점 읽기 전용 AP Hang 사건 "+plan.historical_projection.incidents+
+          "건, 종료 조사 "+plan.historical_projection.terminal_jobs+"건을 별도 복원합니다.":" · 과거 AP Hang 조사 이력은 미포함입니다.");
     }catch{if(active())out.textContent="복원할 빈 전용 폴더와 저장 공간을 확인하고 수집과 서비스가 중지됐는지 확인하세요.";}
     finally{if(active()){busy=false;controls();}}
   });
@@ -11105,6 +11140,7 @@ function desktopRestoreReviewPanel(){
         "검증된 이전 수집 원본을 다시 선택했습니다. 현재 자료도 그대로 남습니다. AWQM을 닫고 다시 시작하세요.":
         value.state==="verified"?
         "검증된 관측 이력을 선택했습니다. 기존 원본을 보존했습니다. AWQM을 닫고 다시 시작하세요."+
+        (value.historical_projection?" 과거 AP Hang 조사 요약은 별도 읽기 전용으로 복원했습니다.":"")+
         (value.resume_offer_saved===true?" 재시작 후 복원 전 정상 수집 장비를 확인할 수 있습니다.":""):
         value.state==="recovery_required"?
           "복원 결과에 별도 확인이 필요합니다. 이전 원본을 보존했으며 자동으로 재시도하지 않습니다.":
@@ -11117,7 +11153,8 @@ function desktopRestoreReviewPanel(){
     if(!active()||!offer||busy)return;
     const message=offer.state==="rollback_confirmation_required"?
       "검증된 이전 수집 원본을 다시 선택할까요? 두 저장 위치는 지우거나 덮어쓰지 않습니다.":
-      kst(offer.restore_at)+"의 검증된 관측 이력으로 복원할까요? 새 위치를 쓰고 기존 원본은 보존합니다.";
+      kst(offer.restore_at)+"의 검증된 관측 이력으로 복원할까요? 현재 AP Hang 조사와 승인 기록, 기존 원본은 그대로 유지합니다. "+
+        (offer.historical_projection?"과거 조사 요약은 별도 읽기 전용으로 복원합니다.":"과거 조사 요약은 포함되지 않습니다.");
     if(!window.confirm(message))return;
     const prior=offer;offer=null;busy=true;controls();
     try{

@@ -38,7 +38,7 @@ class ObservationRestorePreview:
 
 
 def _observation(name):
-    return name in ("core.db","hourly-rf-v2.db") or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
+    return name in ("core.db","hourly-rf-v2.db","investigation-history-v1.db") or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
 
 
 _PRESERVE=frozenset(("interests.db","ap-focus.db","user-interventions.db",
@@ -171,6 +171,10 @@ def _verify_restorable(directory,files,*,allowed=None):
     names={f.name for f in files}
     if allowed is not None and allowed() is not True:
         raise PermissionError("restore verification deadline or owner changed")
+    if "investigation-history-v1.db" in names:
+        from .investigation_history_archive import verify_investigation_projection
+        if allowed is None:raise ValueError("historical investigation archive requires owner gate")
+        verify_investigation_projection(directory/"investigation-history-v1.db",allowed=allowed)
     if "hourly-rf-v2.db" in names:
         if allowed is None:raise ValueError("modern RF restore owner gate required")
         from .manual_history_modern_evidence import _schema
