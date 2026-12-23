@@ -51,7 +51,7 @@ def exercise(page,store,old,desktop=False):
         expect(panel.get_by_role("button",name="AP 보관 정책 저장")).to_have_count(0)
         expect(panel.get_by_role("button",name="정리 미리보기")).to_have_count(0)
         if desktop:
-            primary=page.locator("#settings-backup-primary")
+            primary=page.locator("#settings-storage-details")
             if primary.is_visible() and not primary.evaluate("node=>node.open"):
                 primary.locator(":scope > summary").click()
             expect(page.locator("#raw-history-policy-reference")).to_contain_text("14일")

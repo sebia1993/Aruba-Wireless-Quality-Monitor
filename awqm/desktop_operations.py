@@ -1030,7 +1030,7 @@ class DesktopOperations:
                 plan=self._reset_confirmations.inspect(owner,fields["receipt"],mode=mode,scope="desktop",backup=True)
                 if plan.root!=root or preview(root,"desktop",mode)!=plan:return 409,{"error":"reset_preview_changed"}
                 coverage=review_reset_backup_coverage(plan)
-                if not coverage.selected or len(coverage.credentials)+len(coverage.unsupported)!=fields["omitted_count"]:
+                if not coverage.selected or coverage.omissions!=fields["omitted_count"]:
                     return 409,{"error":"reset_preview_changed"}
                 validate_reset_plan_support(plan,backup=True,partial=True)
                 if self._reset_confirmations.consume(owner,fields["receipt"],mode=mode,scope="desktop",backup=True)!=plan:
@@ -1118,7 +1118,7 @@ class DesktopOperations:
                 coverage=review_reset_backup_coverage(plan)
                 public["backup_coverage"]=coverage.public()
                 if (_is_windows() and getattr(self.reset_handoff,"partial_enabled",False) is True
-                        and self._reset_runtime_idle() and coverage.selected and (coverage.credentials or coverage.unsupported)):
+                        and self._reset_runtime_idle() and coverage.selected and (coverage.omissions)):
                     try:
                         validate_reset_plan_support(plan,backup=True,partial=True)
                         public["can_queue_verified_partial_backup"]=True

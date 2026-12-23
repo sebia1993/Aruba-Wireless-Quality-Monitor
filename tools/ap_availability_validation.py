@@ -277,6 +277,9 @@ def exercise_storage_path_wrapping(page):
     try:
         page.reload()
         open_settings_category(page, "데이터 관리")
+        storage = page.locator("#settings-storage-details")
+        if storage.is_visible() and not storage.evaluate("node => node.open"):
+            storage.locator(":scope > summary").click()
         backup_panel = page.locator("#desktop-backup-location")
         collection_panel = page.locator("#desktop-collection-location")
         collection_panel.locator("summary").click()

@@ -72,7 +72,7 @@ def _approved_sources(plan, *, allow_registry_projection=False, partial_coverage
     if partial_coverage is not None:
         coverage = review_reset_backup_coverage(plan)
         if (type(partial_coverage) is not ResetBackupCoverage or partial_coverage != coverage
-                or not coverage.selected or not (coverage.credentials or coverage.unsupported)):
+                or not coverage.selected or not (coverage.omissions)):
             raise RecoveryRequired()
         # This does not alter the ResetPlan or authorize partial custody.
         paths = coverage.selected
@@ -269,8 +269,22 @@ def _check_closed_aggregate(path):
             db.execute("PRAGMA trusted_schema=OFF")
             schema = db.execute(
                 "SELECT type, name, tbl_name FROM sqlite_schema ORDER BY type,name").fetchall()
-            if schema != [("index", "sqlite_autoindex_radio_aggregate_1", "radio_aggregate"),
-                          ("table", "radio_aggregate", "radio_aggregate")]:
+            base = [("index", "sqlite_autoindex_radio_aggregate_1", "radio_aggregate"),
+                    ("table", "radio_aggregate", "radio_aggregate")]
+            # Store._aggregate_resolution creates this exact read index on
+            # actual monthly partitions. Permit it only with the ordinary,
+            # non-unique/non-partial, ascending BINARY radio_id,bucket keys.
+            known_index = ("index", "idx_aggregate_radio_time", "radio_aggregate")
+            if schema == [known_index, *base]:
+                indexes = db.execute("PRAGMA index_list(radio_aggregate)").fetchall()
+                if (len(indexes)!=2 or {tuple(row[1:]) for row in indexes} != {
+                        ("idx_aggregate_radio_time",0,"c",0),
+                        ("sqlite_autoindex_radio_aggregate_1",1,"pk",0)}
+                        or db.execute("PRAGMA index_xinfo(idx_aggregate_radio_time)").fetchall() != [
+                            (0,1,"radio_id",0,"BINARY",1),(1,0,"bucket",0,"BINARY",1),
+                            (2,-1,None,0,"BINARY",0)]):
+                    raise RecoveryRequired()
+            elif schema != base:
                 raise RecoveryRequired()
             if tuple(row[1] for row in db.execute("PRAGMA table_info(radio_aggregate)")) != AGG_COLUMNS:
                 raise RecoveryRequired()
@@ -475,7 +489,7 @@ def create_consented_windows_desktop_reset_backup(plan, review, coverage, consen
     selected = _admit(plan, review, authorized)
     if (type(consents) is not ResetBackupConsents
             or type(coverage) is not ResetBackupCoverage
-            or coverage.credentials or coverage.unsupported
+            or coverage.omissions
             or coverage.selected != tuple(name for name, _ in selected)):
         raise RecoveryRequired()
     consents.consume(owner_session, token, plan, coverage, review.destination_identity)

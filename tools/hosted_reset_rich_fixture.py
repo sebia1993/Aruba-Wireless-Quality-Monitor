@@ -17,6 +17,7 @@ from awqm.ap_stability_detector import evaluate
 from awqm.maintenance import verified_backup, verify
 
 FILES = ("data/radio_20000102.db","data/core.db", "data/ap-focus.db", "data/hang-investigations.sqlite3",
+         "data/radio_5m_200001.db","data/radio_1h_200001.db",
          "backup/core-1000-deadbeef/core.db", "backup/core-1000-deadbeef/manifest.json")
 
 
@@ -32,6 +33,8 @@ def build(root):
         if not store.save(Radio("fixture-rich-radio",ap,"fixture-rich","WLC-1","5GHz",44,
                                946771200,20.,2.,-95.,2,"aos8-cli-unvalidated")):
             raise RuntimeError("Synthetic radio not stored")
+        if store.aggregate_day("20000102",now)!={"5m":1,"1h":1}:
+            raise RuntimeError("Actual monthly aggregate fixture missing")
         hang = HangStore(store,clock=lambda:now+1)
         hang.record_observation(dict(ap_key=ap,owner_wlc_ip="192.0.2.11",cluster_group="fixture",
             session_gen="1",run_id="rich-run",source_cmd="association",radio_id="fixture-rich-radio",

@@ -26,7 +26,65 @@ class PartialNativeLifecycle(unittest.TestCase):
     def test_mixed_history_rollback_with_detached_copy(self):self.lifecycle(Mode.HISTORY,"rollback")
     def test_mixed_history_commit_after_durable_terminal(self):self.lifecycle(Mode.HISTORY,"commit")
 
-    def lifecycle(self,mode,disposition):
+    def test_native_recovery_prompt_full_pre_custody(self):self.lifecycle(Mode.FULL,"disarm",prompt=True)
+    def test_native_recovery_prompt_history_pre_custody(self):self.lifecycle(Mode.HISTORY,"disarm",prompt=True)
+    def test_native_recovery_prompt_full_sealed_rollback(self):self.lifecycle(Mode.FULL,"rollback",prompt=True)
+    def test_native_recovery_prompt_history_sealed_rollback(self):self.lifecycle(Mode.HISTORY,"rollback",prompt=True)
+    def test_native_recovery_prompt_full_terminal_commit(self):self.lifecycle(Mode.FULL,"commit",prompt=True)
+    def test_native_recovery_prompt_history_terminal_commit(self):self.lifecycle(Mode.HISTORY,"commit",prompt=True)
+    def test_native_recovery_prompt_full_closeout_commit(self):self.lifecycle(Mode.FULL,"commit",prompt=True,closeout=True)
+    def test_native_recovery_prompt_history_closeout_commit(self):self.lifecycle(Mode.HISTORY,"commit",prompt=True,closeout=True)
+
+    def _native_prompt(self,root,intent,phase,disposition):
+        """Actual Win32 UI and native data, no mocked modal or action callback."""
+        import os,time,threading
+        import win32gui as g,win32con as c,win32process
+        from awqm.desktop_reset_recovery import offer_native_reset_recovery,inspect_finalizing_reset
+        outcome={"commit":"기존 초기화 완료 처리","rollback":"기존 원복 완료 처리","disarm":"초기화 예약 해제 · 원본 유지"}[disposition]
+        stage={"pre_custody":"원본 이동 전 예약 해제","sealed":"보관된 원본 원복","terminal":"검증된 정리","closeout":"최종 정리"}[phase]
+        mode="수집 이력 초기화" if intent.mode is Mode.HISTORY else "전체 초기화"
+        expected=(intent.id,mode,stage,outcome)
+        candidate=inspect_finalizing_reset(allow_partial=True)
+        self.assertEqual((candidate.operation_id,candidate.phase,candidate.disposition,candidate.partial),(intent.id,phase,disposition,True))
+        marker=root/".awqm-reset-pending.json"; original=marker.read_bytes()
+        def invoke(approve):
+            observed=[]
+            def driver():
+                end=time.monotonic()+20
+                while time.monotonic()<end:
+                    hwnd=g.FindWindow("#32770","AWQM 초기화 복구")
+                    if hwnd and g.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1]==os.getpid():
+                        texts=[]
+                        g.EnumChildWindows(hwnd,lambda h,_: texts.append(g.GetWindowText(h)) or True,None)
+                        matching=sum(all(token in text for token in expected) for text in texts)==1
+                        # On a malformed/warning dialog never affirm. Dismiss
+                        # exact own-process No/OK only, reporting a failed test.
+                        ids=(c.IDYES,) if approve and matching else (c.IDNO,c.IDOK)
+                        button=0
+                        for button_id in ids:
+                            try:button=g.GetDlgItem(hwnd,button_id)
+                            except Exception:button=0
+                            if button:break
+                        if button and win32process.GetWindowThreadProcessId(button)[1]==os.getpid():
+                            observed.append(matching)
+                            g.PostMessage(button,0x00F5,0,0) # BM_CLICK
+                            return
+                    time.sleep(.05)
+                observed.append(False)
+            t=threading.Thread(target=driver,daemon=True);t.start()
+            result=offer_native_reset_recovery();t.join(2)
+            self.assertEqual(observed,[True],"exact modal evidence missing")
+            return result
+        from awqm.desktop_reset_handoff import PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED
+        self.assertTrue(PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED)
+        self.assertFalse(offer_native_reset_recovery(background=True))
+        self.assertEqual(marker.read_bytes(),original)
+        self.assertFalse(invoke(False))
+        self.assertEqual(marker.read_bytes(),original)
+        self.assertTrue(invoke(True))
+        self.assertFalse(marker.exists())
+
+    def lifecycle(self,mode,disposition,*,prompt=False,closeout=False):
         import win32api,win32con,win32file
         from awqm.windows_full_reset import advance_windows_desktop_full_custody,inspect_windows_desktop_full_custody
         base=Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -78,6 +136,13 @@ class PartialNativeLifecycle(unittest.TestCase):
                 partial_acknowledged=True,final_confirmed=True)
             armed=arm_partial_reset_candidate(plan,PartialResetPreparation(receipt,approval),authorized=allow)
             intent=armed.intent
+            if disposition=="disarm":
+                self.assertTrue(prompt)
+                self._native_prompt(root,intent,"pre_custody","disarm")
+                require_startup_clear(root)
+                self.assertEqual({name:(root/name).read_bytes() for name in paths},originals)
+                self.assertTrue((dest/f"AWQM-reset-{reviewed.snapshot_id}").is_dir())
+                return
             prepare_partial_reset_custody_candidate(plan,intent,authorized=allow)
             if mode is Mode.FULL:
                 state=inspect_windows_desktop_full_custody(plan,intent,authorized=allow)
@@ -91,19 +156,27 @@ class PartialNativeLifecycle(unittest.TestCase):
                     native.advance_windows_desktop_mixed_recovery(plan,intent,rollback=False,authorized=allow)
             if disposition=="commit":
                 native.persist_windows_desktop_terminal(plan,intent,disposition="commit",authorized=allow)
+            if closeout:
+                # Both production coordinators call the same verified cleanup
+                # primitive; FULL imports it locally from HISTORY.
+                from awqm.windows_history_reset import _cleanup
+                _cleanup(plan,intent,disposition,allow,len(plan.purge_files),len(plan.mixed_databases))
             # Fault: disconnect the external copy after a real original move.
             renamed=dest.with_name("detached")
             dest.rename(renamed)
-            phase="sealed" if disposition=="rollback" else "terminal"
+            phase="sealed" if disposition=="rollback" else "closeout" if closeout else "terminal"
             if disposition=="commit":
                 with self.assertRaises(RecoveryRequired):
                     resume_partial_reset_candidate(operation_id=intent.id,phase=phase,disposition=disposition,authorize=lambda *_:True)
                 self.assertTrue((root/".awqm-reset-pending.json").exists())
                 renamed.rename(dest)
                 renamed=dest
-            result=resume_partial_reset_candidate(operation_id=intent.id,phase=phase,disposition=disposition,
-                authorize=lambda *args:args==(intent.id,phase,disposition))
-            self.assertEqual(result.status,"completed")
+            if prompt:
+                self._native_prompt(root,intent,phase,disposition)
+            else:
+                result=resume_partial_reset_candidate(operation_id=intent.id,phase=phase,disposition=disposition,
+                    authorize=lambda *args:args==(intent.id,phase,disposition))
+                self.assertEqual(result.status,"completed")
             require_startup_clear(root)
             if disposition=="rollback":
                 self.assertEqual({name:(root/name).read_bytes() for name in paths},originals)

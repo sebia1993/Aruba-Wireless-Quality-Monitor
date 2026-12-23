@@ -11140,7 +11140,7 @@ function desktopResetReviewPanel(){
       const exit=el("button","취소");exit.type="button";exit.autofocus=true;
       let queued=false,submitting=false,failed=false,verifiedBackupJob=null;
       const partialResetAvailable=review.can_queue_verified_partial_backup===true;
-      const omittedCount=partialResetAvailable?(review.backup_coverage.excluded_credentials+review.backup_coverage.excluded_unsupported):0;
+      const omittedCount=partialResetAvailable?(review.backup_coverage.excluded_credentials+review.backup_coverage.excluded_unsupported+(review.backup_coverage.review_only_projections||0)):0;
       let updateResetQueue=()=>{};
       dialog.append(title,scope,counts,capacity,keep,consent);
       if(review.backup){
@@ -11155,14 +11155,15 @@ function desktopResetReviewPanel(){
         const coreTimingCapsule=coverage.included_core_radio_timing_review_only===1;
         const hangTimingCapsule=coverage.included_hang_timing_relations_review_only===1;
         const knownExclusions=["excluded_credentials","excluded_unsupported"].every(k=>Number.isSafeInteger(coverage[k])&&coverage[k]>=0);
-        const partial=knownExclusions&&(coverage.excluded_unsupported>0||coverage.excluded_credentials>0);
-        const unsupported=!knownExclusions
+        const reviewOnly=coverage.review_only_projections??0;
+        const partial=knownExclusions&&(coverage.excluded_unsupported>0||coverage.excluded_credentials>0||reviewOnly>0);
+        const unsupported=!knownExclusions||!Number.isSafeInteger(reviewOnly)||reviewOnly<0
           ||!(coverage.included_radio>0||coverage.included_collection_policy>0||managementCapsule||focusCapsule||coreTimingCapsule||hangTimingCapsule);
         if(partial)dialog.append(el("p","일부 항목만 별도로 백업할 수 있습니다. 이 백업은 전체 복구 수단이 아니며 초기화를 예약하거나 실행하지 않습니다.","obs-note"));
         dialog.append(el("p",
           "백업 범위: 월별 Radio 집계 "+labelCount("included_radio")+"개 · 가져올 수 있는 수집 정책 "+labelCount("included_collection_policy")+
           "개 · 자격 증명 포함 가능으로 제외 "+labelCount("excluded_credentials")+"개 · 복구 미지원 "+labelCount("excluded_unsupported")+
-          "개 · 초기화에서 보존 "+labelCount("kept_by_reset")+"개. 수집 정책 백업만으로 수집 이력은 복구되지 않습니다.","obs-note"));
+          "개 · 원본 복원 불가 검토용 요약 "+reviewOnly+"개 · 초기화에서 보존 "+labelCount("kept_by_reset")+"개. 수집 정책 백업만으로 수집 이력은 복구되지 않습니다.","obs-note"));
         if(managementCapsule){
           dialog.append(el("p","관리 영역 관측 구간은 익명 검토용입니다. 장비 주소·등록 정보·계정·SSH 신뢰 정보는 내보내지 않으며, 이 파일을 AWQM에 다시 불러올 수 없습니다.","obs-note"));
         }
@@ -11193,7 +11194,9 @@ function desktopResetReviewPanel(){
           };
           dialog.append(label("사용자가 선택한 백업 폴더",destination),verify,
             label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox));
-          if(partial)dialog.append(label("제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다",partialConsent));
+          if(partial)dialog.append(label(reviewOnly>0?
+            "제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다":
+            "제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다",partialConsent));
           dialog.append(acknowledge,result);
           destination.addEventListener("input",()=>{
             pathVersion++;backupReceipt=null;consentBox.checked=false;partialConsent.checked=false;
@@ -11222,7 +11225,9 @@ function desktopResetReviewPanel(){
               const state=await post({action:"backup_only_status",job});
               if(!active())return;
               const text=state.state==="verified_partial"?
-                "일부 백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 제외 항목은 복구되지 않으며 초기화하지 않았습니다.":
+                "일부 백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · "+(reviewOnly>0?
+                  "제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 복구되지 않으며 초기화하지 않았습니다.":
+                  "제외 항목은 복구되지 않으며 초기화하지 않았습니다."):
                 state.state==="verified"?
                 "백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 초기화하거나 삭제하지 않았습니다.":
                 state.state==="running"?"백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.":
@@ -11262,8 +11267,10 @@ function desktopResetReviewPanel(){
         const queue=el("button","종료 시 초기화 예약");queue.type="button";queue.disabled=true;
         const feedback=el("p");feedback.setAttribute("role","status");
         const finalOmissions=el("input");finalOmissions.type="checkbox";finalOmissions.disabled=true;
-        if(partialResetAvailable)dialog.append(el("p","최종 확인: 제외된 "+omittedCount+"개 항목은 외부 백업에 없지만 표시된 초기화 대상에는 포함됩니다. 백업 파일만 생성한 승인과 별개로 확인해야 합니다.","obs-note"),
-          label("별도 최종 승인: 제외된 "+omittedCount+"개 항목은 이 백업에서 복원할 수 없음을 확인합니다",finalOmissions));
+        if(partialResetAvailable)dialog.append(el("p","최종 확인: 제외되거나 검토용 요약만 제공되는 "+omittedCount+"개 항목의 삭제되는 원본은 이 외부 백업에서 복원할 수 없습니다. 백업 파일만 생성한 승인과 별개로 확인해야 합니다.","obs-note"),
+          label("별도 최종 승인: "+((review.backup_coverage?.review_only_projections||0)>0?
+            "제외 또는 요약된 "+omittedCount+"개 항목의 삭제되는 원본은 이 백업에서 복원할 수 없음을 확인합니다":
+            "제외된 "+omittedCount+"개 항목은 이 백업에서 복원할 수 없음을 확인합니다"),finalOmissions));
         dialog.append(el("p","예약 후 3분 안에 트레이에서 AWQM 종료를 선택하면 앱이 모든 수집·저장 작업을 닫은 뒤 초기화합니다. 브라우저를 닫거나 Windows를 종료하는 경우에는 실행하지 않습니다.","obs-note"),
           label("확인 문구 입력: "+phrase,input),queue,feedback);
         updateResetQueue=()=>{
@@ -12105,6 +12112,9 @@ function localBackupSchedulePanel(){
 
 
 function showSettings(c){
+  // Native storage workspace is outside #content in Desktop. Remove the
+  // prior generated controls before every settings rebuild.
+  $("settings-storage-actions")?.remove();
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
   settingsTab=tab;
@@ -12281,7 +12291,13 @@ function showSettings(c){
         request("/api/operations/overview").then(d=>{if(revision===capacityRequest)showStorage(d.storage);})
           .catch(()=>{if(revision===capacityRequest)showStorage(null);});
       };
-      obsHost.append(desktopStorageThresholdPanel(refreshCapacity),desktopStorageResumePanel(),desktopBackupLocationPanel(refreshCapacity),desktopBackupLocationPanel(null,true),localManualHistoryPanel(),localManualBackupPanel(),localBackupSchedulePanel(),desktopRestoreReviewPanel(),desktopBackupDeletePanel());
+      // Usage, collection protection, selected storage locations and date
+      // cleanup belong to the existing advanced storage disclosure. Keep
+      // observation backup/restore alongside the settings backup categories.
+      const storageActions=el("div");storageActions.id="settings-storage-actions";
+      storageActions.append(desktopStorageThresholdPanel(refreshCapacity),desktopStorageResumePanel(),desktopBackupLocationPanel(refreshCapacity),desktopBackupLocationPanel(null,true),localManualHistoryPanel());
+      ($("data-settings")||obsHost).append(storageActions);
+      obsHost.append(localManualBackupPanel(),localBackupSchedulePanel(),desktopRestoreReviewPanel(),desktopBackupDeletePanel());
       showStorage(null);
       refreshCapacity();
     }else{
@@ -13127,6 +13143,7 @@ function render(){
 }
 function renderContent(){
   if(expired||awaitBookmarkScope())return;
+  if(view!=="settings")$("settings-storage-actions")?.remove();
   const c=$("content");
   c.removeAttribute("data-operator-refreshing");delete c.dataset.kioskSlide;$("heading").textContent=names[view];
   if(unified && boardView(view)){
