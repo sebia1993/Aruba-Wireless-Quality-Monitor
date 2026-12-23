@@ -1806,7 +1806,30 @@ def _installed_reset_identity(app,local):
             "start_shortcut":_fixture_digest(programs/"Aruba Wireless Quality Monitor.lnk")}
 
 
-def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None):
+def _import_hosted_rich_fixture(local,username):
+    """No operational contact or credentials; exact disposable idle Windows account only."""
+    from hosted_reset_rich_observation import import_fixture,observe
+    origin=Path(__file__).resolve().parent
+    root=local/"AWQM"/"desktop"
+    buf=ctypes.create_unicode_buffer(257);size=wintypes.DWORD(len(buf))
+    if (os.name!="nt" or not re.fullmatch(r"AWQM-CI-[0-9a-f]{32}",origin.name,re.I)
+            or not origin.parent.samefile(os.environ["ProgramData"])
+            or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}",username,re.I)
+            or not ctypes.windll.advapi32.GetUserNameW(buf,ctypes.byref(size))
+            or buf.value.casefold()!=username.casefold()
+            or username.casefold()!=os.environ.get("USERNAME","").casefold()
+            or ctypes.windll.shell32.IsUserAnAdmin()
+            or not local.samefile(os.environ["LOCALAPPDATA"])
+            or root.resolve(strict=True)!=root
+            or os.path.lexists(root/".awqm-reset-pending.json")
+            or ctypes.windll.user32.FindWindowW("AWQM.Desktop",None)):
+        raise RuntimeError("Rich fixture requires verified idle disposable hosted profile")
+    manifest=import_fixture(origin/"rich-fixture",root)
+    observe(root,"A",manifest)
+    return manifest
+
+
+def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None, rich_manifest=None):
     """Exercise the requested reset only in a disposable hosted user's profile."""
     mode="history" if history_fixture is not None else "full"
     label="수집 이력 초기화" if mode=="history" else "전체 초기화"
@@ -1940,6 +1963,10 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
                         or _fixture_digest(root/"fixture-unclassified-preserve.txt")!=history_fixture.unknown
                         or _fixture_digest(history_fixture.external)!=history_fixture.outside):
                     raise RuntimeError("HISTORY did not preserve settings and unrelated fixtures")
+            rich_evidence={}
+            if rich_manifest is not None:
+                from hosted_reset_rich_observation import observe
+                rich_evidence=observe(root,mode.upper(),rich_manifest,restarted=True)
             closeouts = tuple(set(root.glob(".awqm-reset-closeout-*"))-prior_closeouts)
             if marker.exists() or len(closeouts) != 1 or json.loads(closeouts[0].read_bytes())["disposition"] != "commit":
                 raise RuntimeError("Reset did not retire the marker after a committed closeout")
@@ -1954,7 +1981,8 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
                     "registered_devices_preserved":mode=="history","settings_preserved":mode=="history",
                     "collection_idle": True, "marker_retired": True, "exe_unchanged": True,
                     "post_drain_reconfirmed":reconfirmed,"installed_identity_unchanged":unchanged,
-                    "remembered_account_preserved":mode=="history","remembered_account_cleared":mode=="full"}
+                    "remembered_account_preserved":mode=="history","remembered_account_cleared":mode=="full",
+                    "rich_fixture":rich_evidence}
         finally:
             if new_handle:
                 if get_window() == (new_hwnd,new_pid):
@@ -2102,12 +2130,14 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             record["desktop_shortcut_icon"]=verify_desktop_shortcut(desktop,app,source_icon)
             # The real prior FULL trial supplies a clean disposable app data
             # root and closes all resources before seeding a known raw shard.
-            record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress)
+            rich=_import_hosted_rich_fixture(local,username)
+            record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,rich_manifest=rich)
             progress("seeding exact disposable positive history and preservation fixtures")
             expected=seed_disposable_uninstall_preview(local,username,positive=True)
+            rich=_import_hosted_rich_fixture(local,username)
             if positive_choice=="HISTORY":
                 progress("qualifying actual packaged HISTORY reset and preserved registration")
-                record["packaged_history_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,history_fixture=expected)
+                record["packaged_history_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,history_fixture=expected,rich_manifest=rich)
                 uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
             else:
                 progress("registering one exact synthetic unstarted device before uninstall")
@@ -2117,6 +2147,8 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                 progress("qualifying actual native data uninstall "+positive_choice)
                 record["native_data_uninstall"]=probe_registered_uninstaller_cancel(app,local,
                     programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=positive_choice,positive_fixture=expected)
+                from hosted_reset_rich_observation import observe
+                record["native_data_uninstall"]["rich_fixture"]=observe(expected.root,positive_choice,rich)
                 if positive_choice=="C":
                     if os.path.lexists(expected.root/"devices.sqlite3"):
                         raise RuntimeError("Full uninstall left the synthetic account database")
@@ -2138,7 +2170,8 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                     "history_preserved":positive_choice=="A",
                     "registered_device_absent":positive_choice=="C",
                     "no_observations":True,"retained_account_and_trust_verified":bool(retained),
-                    "full_account_removed":positive_choice=="C"}
+                    "full_account_removed":positive_choice=="C",
+                    "rich_fixture":observe(expected.root,positive_choice,rich,restarted=True)}
                 uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
             record.update(passed=True,installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest())
             return

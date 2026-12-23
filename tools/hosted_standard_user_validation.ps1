@@ -114,6 +114,14 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall_singleton_observation.py') -Destination $root
     Copy-Item -LiteralPath $previousPath -Destination (Join-Path $root 'AWQM-Setup.exe')
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm\dpapi.py') -Destination (Join-Path $root 'fixture_dpapi.py')
+    if ($DataUninstallChoice) {
+        # Build the dataset from this exact checkout outside the installed
+        # user's profile; transfer only sealed synthetic DB/backup files.
+        $richSource = Join-Path $root 'rich-fixture'
+        & $python -m tools.hosted_reset_rich_fixture $richSource
+        if ($LASTEXITCODE -ne 0) { throw 'Exact-source rich fixture generation failed' }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'hosted_reset_rich_observation.py') -Destination $root
+    }
     & icacls.exe $root /grant ("*" + $sid + ':(OI)(CI)RX') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture read ACL failed' }
     & icacls.exe $receiptDir /grant ("*" + $sid + ':(OI)(CI)M') | Out-Null
@@ -141,7 +149,8 @@ try {
         $proof = $result.packaged_history_reset_restart
         $qualified = $result.first_install -and $proof.history_removed -and $proof.registered_devices_preserved -and
             $proof.settings_preserved -and $proof.collection_idle -and $proof.marker_retired -and $proof.exe_unchanged -and
-            $proof.old_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.old_pid -ne $proof.new_pid
+            $proof.old_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.old_pid -ne $proof.new_pid -and
+            $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved
     } elseif ($DataUninstallChoice) {
         $proof = $result.native_data_uninstall
         $qualified = $result.first_install -and $proof.choice -eq $DataUninstallChoice -and
@@ -154,6 +163,18 @@ try {
             $qualified = $qualified -and $proof.history_removed -and $proof.settings_preserved -and !$proof.settings_removed
         } else {
             $qualified = $qualified -and $proof.history_removed -and $proof.settings_removed -and !$proof.settings_preserved
+        }
+        $rich = $proof.rich_fixture
+        $reinstalledRich = $result.native_reinstall.rich_fixture
+        if ($DataUninstallChoice -eq 'A') {
+            $qualified = $qualified -and $rich.automatic_events_preserved -and $rich.manual_records_preserved -and $rich.internal_backup_preserved -and
+                $reinstalledRich.automatic_events_preserved -and $reinstalledRich.manual_records_preserved -and $reinstalledRich.internal_backup_preserved
+        } elseif ($DataUninstallChoice -eq 'B') {
+            $qualified = $qualified -and $rich.automatic_events_removed -and $rich.manual_records_preserved -and $rich.internal_backup_preserved -and
+                $reinstalledRich.automatic_events_removed -and $reinstalledRich.manual_records_preserved -and $reinstalledRich.internal_backup_preserved
+        } else {
+            $qualified = $qualified -and $rich.automatic_events_removed -and $rich.manual_records_removed -and $rich.internal_backup_removed -and
+                $reinstalledRich.automatic_events_removed -and $reinstalledRich.manual_records_removed -and $reinstalledRich.internal_backup_removed
         }
     } elseif ($FieldRC) {
         $proof = $result.previous_rc_upgrade
@@ -177,6 +198,10 @@ try {
             $result.uninstall_data_preview_cancel.C.actual_clone_lifetime.profile_byte_exact
     }
     $icon = $result.desktop_shortcut_icon
+    if ($DataUninstallChoice) {
+        $fullRich = $result.packaged_full_reset_restart.rich_fixture
+        $qualified = $qualified -and $fullRich.automatic_events_removed -and $fullRich.manual_records_removed -and $fullRich.internal_backup_removed
+    }
     $qualified = $qualified -and $icon.single_link -and $icon.target_and_working_dir_match -and $icon.source_icon_verified -and
         $icon.icon_index -eq 0 -and $icon.icon_sha256 -eq (Get-FileHash -LiteralPath $sourceIcon).Hash.ToLowerInvariant()
     if ($OperationsManifest) {
