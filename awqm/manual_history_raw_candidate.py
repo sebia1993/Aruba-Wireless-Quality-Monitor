@@ -320,11 +320,11 @@ class DisposableRawPhaseStore:
         self._flushdir(self.root)
         self._write(intent,"prepared")
 
-    def read(self):
+    def _read_states(self):
         paths=sorted(self.folder.iterdir())
         if not 1<=len(paths)<=4 or [x.name for x in paths]!=[f"{i:02d}.json" for i in range(len(paths))]:
             raise PlanRejected("protected raw phase incomplete")
-        intent=previous=None
+        intent=previous=terminal=None
         for path in paths:
             fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
             with os.fdopen(fd,"rb") as file:
@@ -336,7 +336,19 @@ class DisposableRawPhaseStore:
             elif current!=intent or phase not in _CHAIN.get(previous,()):
                 raise PlanRejected("invalid protected raw phase chain")
             previous=phase
-        return intent,previous
+            if phase in ("committed","rolled_back"):
+                terminal=phase
+        return intent,previous,terminal
+
+    def read(self):
+        intent,phase,_=self._read_states()
+        return intent,phase
+
+    def terminal_outcome(self,intent):
+        known,phase,terminal=self._read_states()
+        if known!=intent or phase!="modes_restored" or terminal not in ("committed","rolled_back"):
+            raise PlanRejected("raw terminal chain incomplete")
+        return terminal
 
     def advance(self,intent,phase):
         known,before=self.read()
@@ -444,6 +456,23 @@ def _read_terminal_without_writing(root,intent,active):
     return statuses[0]
 
 
+def _verify_restored_terminal(root,backup,intent,expected,active):
+    """Re-attest exact data, modes and saved point before candidate fence release."""
+    if expected not in ("committed","rolled_back") or active() is not True:
+        raise PlanRejected("raw terminal approval absent")
+    before=_member_paths(root,intent)
+    if tuple(_storage_mode(path) for path in before)!=intent.original_modes:
+        raise PlanRejected("raw original modes not proved")
+    _verify_saved_point(backup,intent,active)
+    if _read_terminal_without_writing(root,intent,active)!=expected:
+        raise PlanRejected("raw durable terminal outcome changed")
+    after=_member_paths(root,intent)
+    _verify_saved_point(backup,intent,active)
+    if (before!=after or tuple(_storage_mode(path) for path in after)!=intent.original_modes
+            or active() is not True):
+        raise PlanRejected("raw terminal scope changed")
+
+
 def _check_before_mode_or_delete(root,backup,intent,active,*,wall_clock):
     from .manual_history_plan import HistoryPreview
     from .manual_history_raw_review import review_raw_date_backup
@@ -481,8 +510,10 @@ def run_disposable_raw_candidate(root,backup,intent,phase_store,*,held,wall_cloc
     if (not active() or tuple(_storage_mode(path) for path in _member_paths(root,intent))!=intent.original_modes):
         raise PlanRejected("raw original modes not proved")
     phase_store.advance(intent,"modes_restored")
-    if not active():
-        raise PlanRejected("raw operator approval revoked")
+    expected=phase_store.terminal_outcome(intent)
+    _verify_restored_terminal(root,backup,intent,expected,active)
+    if phase_store.terminal_outcome(intent)!=expected or not active():
+        raise PlanRejected("raw terminal approval changed")
     phase_store.finish(intent)
     return {"state":"completed","deleted_rows":sum(t.manifest[2] for t in intent.targets),
             "actual_reclaimed_bytes":None}
@@ -518,8 +549,8 @@ def recover_disposable_raw_candidate(root,backup,intent,phase_store,*,held):
         _native_modes_only(root,intent,phase=phase,held=permit)
         _verify_saved_point(backup,intent,active)
         phase_store.advance(intent,"modes_restored")
-    if not active():
-        raise PlanRejected("raw recovery consent revoked")
-    if tuple(_storage_mode(path) for path in _member_paths(root,intent))!=intent.original_modes:
-        raise PlanRejected("raw original modes not proved")
+    expected=phase_store.terminal_outcome(intent)
+    _verify_restored_terminal(root,backup,intent,expected,active)
+    if phase_store.terminal_outcome(intent)!=expected or not active():
+        raise PlanRejected("raw recovery consent changed")
     phase_store.finish(intent)

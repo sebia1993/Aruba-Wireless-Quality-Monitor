@@ -8,7 +8,7 @@ from unittest import TestCase, skipUnless
 
 from awqm.manual_history_plan import PlanRejected, _canonical_root, _stamp
 from awqm.manual_history_raw_candidate import RawIntent, RawTarget, encode_raw_phase, require_raw_candidate_startup_clear
-from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore, _checked_chain
+from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore, _checked_chain, _checked_terminal_outcome
 
 
 def _intent(root=(1,10),core=(1,11),shard=(1,12),backup=(1,13)):
@@ -30,6 +30,19 @@ class NativePhaseCodec(TestCase):
                       [payload("prepared"),payload("prepared")]):
             with self.subTest(chain=len(chain)), self.assertRaises(PlanRejected):
                 _checked_chain(chain)
+
+    def test_terminal_chain_preserves_durable_outcome_after_mode_restore(self):
+        intent=_intent()
+        phase=lambda name:encode_raw_phase(intent,name)
+        for outcome in ("committed","rolled_back"):
+            chain=[phase("prepared"),phase("delete_mode_verified"),phase(outcome),phase("modes_restored")]
+            self.assertEqual(_checked_terminal_outcome(chain,intent),outcome)
+        self.assertEqual(_checked_terminal_outcome(
+            [phase("prepared"),phase("rolled_back"),phase("modes_restored")],intent),"rolled_back")
+        for chain in ([phase("prepared")],[phase("prepared"),phase("rolled_back")],
+                      [phase("prepared"),phase("modes_restored")]):
+            with self.assertRaises(PlanRejected):
+                _checked_terminal_outcome(chain,intent)
 
     @skipUnless(sys.platform!="win32","portable denial")
     def test_non_windows_never_creates_native_fence(self):
@@ -67,6 +80,7 @@ class NativePhaseCodec(TestCase):
             p.advance(intent,"rolled_back")
             p.advance(intent,"modes_restored")
             self.assertEqual(p.read(),(intent,"modes_restored"))
+            self.assertEqual(p.terminal_outcome(intent),"rolled_back")
             with self.assertRaises(PlanRejected):
                 p.finish(intent)
             with self.assertRaises(PlanRejected):

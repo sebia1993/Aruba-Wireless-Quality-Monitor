@@ -16,10 +16,10 @@ from .windows_manual_history_lease import _handle_acl, _handle_id, _pin
 from .windows_security import current_sid
 
 
-def _checked_chain(payloads):
+def _checked_chain_states(payloads):
     if not 1 <= len(payloads) <= 4:
         raise PlanRejected("native raw phase chain incomplete")
-    intent = previous = None
+    intent = previous = terminal = None
     for payload in payloads:
         current, phase = decode_raw_phase(payload)
         if previous is None:
@@ -29,7 +29,21 @@ def _checked_chain(payloads):
         elif current != intent or phase not in _CHAIN.get(previous, ()):
             raise PlanRejected("native raw phase chain changed")
         previous = phase
-    return intent, previous
+        if phase in ("committed","rolled_back"):
+            terminal = phase
+    return intent, previous, terminal
+
+
+def _checked_chain(payloads):
+    intent, phase, _ = _checked_chain_states(payloads)
+    return intent, phase
+
+
+def _checked_terminal_outcome(payloads, expected):
+    intent, phase, terminal = _checked_chain_states(payloads)
+    if intent != expected or phase != "modes_restored" or terminal not in ("committed","rolled_back"):
+        raise PlanRejected("native raw terminal chain incomplete")
+    return terminal
 
 
 def _private_acl(handle, sid):
@@ -130,7 +144,7 @@ class WindowsRawPhaseCandidateStore:
             verify()
             yield verify
 
-    def _read(self, volume, verify):
+    def _read(self, volume, verify, *, terminal_for=None):
         import win32file
         verify()
         names = tuple(sorted(p.name for p in self.folder.iterdir()))
@@ -161,6 +175,8 @@ class WindowsRawPhaseCandidateStore:
                 raise PlanRejected("native raw phase membership changed")
             result = _checked_chain(payloads)
             self._check(result[0])
+            if terminal_for is not None:
+                return _checked_terminal_outcome(payloads, terminal_for), len(names)
             return result, len(names)
 
     def _append(self, intent, phase, index, volume, verify):
@@ -213,6 +229,11 @@ class WindowsRawPhaseCandidateStore:
             self._append(intent, phase, index, volume, verify)
             if self._read(volume, verify) != ((intent, phase), index + 1):
                 raise PlanRejected("native raw phase transition unverified")
+
+    def terminal_outcome(self, intent):
+        self._check(intent)
+        with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
+            return self._read(volume, verify, terminal_for=intent)[0]
 
     def finish(self, intent):
         # A separately-qualified protected terminal rename and re-attestation

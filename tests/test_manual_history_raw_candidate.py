@@ -97,6 +97,45 @@ class RawCandidate(TestCase):
         self.assertEqual(tuple(raw._storage_mode(p) for p in raw._member_paths(self.root,intent)),intent.original_modes)
         raw.require_raw_candidate_startup_clear(self.state)
 
+    def test_restored_modes_are_not_terminal_data_proof_after_interruption(self):
+        intent=self.intent()
+        with patch.object(self.phase,"finish",side_effect=PlanRejected("synthetic interruption")):
+            with self.assertRaises(PlanRejected):
+                self.run_candidate(intent)
+        self.assertEqual(self.phase.read(),(intent,"modes_restored"))
+        self.assertEqual(self.state_rows(),[(0,1),(0,1)])
+        # Change one manifest after the durable mode-restored record.
+        # The exact DB identity and original WAL mode still match.
+        with closing(sqlite3.connect(self.root/"core.db")) as db, db:
+            db.execute("UPDATE aggregate_manifest SET retired=0 WHERE day=?",(self.day[0],))
+        with self.assertRaises(PlanRejected):
+            raw.recover_disposable_raw_candidate(self.root,self.backup,intent,self.phase,held=self.held)
+        with self.assertRaises(PlanRejected):
+            raw.require_raw_candidate_startup_clear(self.state)
+        self.assertEqual({p.name:p.read_bytes() for p in self.backup.iterdir()},self.before)
+
+    def test_recovered_all_before_cannot_replace_durable_committed_outcome(self):
+        intent=self.intent()
+        with patch.object(self.phase,"finish",side_effect=PlanRejected("synthetic interruption")):
+            with self.assertRaises(PlanRejected):
+                self.run_candidate(intent)
+        # Both shards become valid all-before again, but that contradicts
+        # the protected committed record. No archive/clear may occur.
+        for day in self.day:
+            leaf=f"radio_{day}.db"
+            with closing(sqlite3.connect(self.backup/leaf)) as db:
+                rows=db.execute("SELECT radio_id,observed_at,payload FROM radio_raw").fetchall()
+            with closing(sqlite3.connect(self.root/leaf)) as db, db:
+                db.executemany("INSERT INTO radio_raw(radio_id,observed_at,payload) VALUES(?,?,?)",rows)
+        with closing(sqlite3.connect(self.root/"core.db")) as db, db:
+            db.executemany("UPDATE aggregate_manifest SET retired=0 WHERE day=?",[(day,) for day in self.day])
+        self.assertEqual(raw._read_terminal_without_writing(self.root,intent,lambda:True),"rolled_back")
+        self.assertEqual(self.phase.terminal_outcome(intent),"committed")
+        with self.assertRaises(PlanRejected):
+            raw.recover_disposable_raw_candidate(self.root,self.backup,intent,self.phase,held=self.held)
+        with self.assertRaises(PlanRejected):
+            raw.require_raw_candidate_startup_clear(self.state)
+
     def test_actual_process_loss_during_delete_leaves_fence_and_backup(self):
         if not hasattr(os,"fork"):
             self.skipTest("requires a disposable real process exit")
