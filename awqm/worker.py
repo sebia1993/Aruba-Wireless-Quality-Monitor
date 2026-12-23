@@ -232,6 +232,7 @@ class ControllerWorker:
         self._command_time_errors = set()
         self.radio_sample_interval=None
         self.radio_previous_success_at=None
+        self._radio_repeated_wall_second=False
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
     def _close(self):
@@ -466,6 +467,7 @@ class ControllerWorker:
             "commands":commands,
             "radio_worker_instance":self.instance_id,
             "raw_radio_at":raw_radio_at,
+            "_raw_radio_repeated_wall_second":self._radio_repeated_wall_second,
             "raw_radios":raw_radios,
         }
     def _build_association_snapshot_locked(self):
@@ -567,6 +569,11 @@ class ControllerWorker:
         if name == RADIO_COMMAND:
             prior = self.outcomes.get(name)
             skipped = self.protection_skips.get(name)
+            # UTC timestamps are only whole seconds. A new response in the
+            # same second is a distinct capture, not proof of the old DB row.
+            self._radio_repeated_wall_second = bool(
+                status == "success" and prior is not None and prior.status == "success"
+                and prior.generation == r.generation and prior.observed_at == r.observed_at)
             self.radio_previous_success_at = (
                 prior.observed_at if status == "success" and prior is not None
                 and prior.status == "success" and prior.generation == r.generation

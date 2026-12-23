@@ -64,7 +64,7 @@ class SyntheticSession:
 
 
 @contextmanager
-def published(root, mode, direct, *, prior_physical=False):
+def published(root, mode, direct, *, prior_physical=False, prior_offset=0):
     profile = DeviceProfile(SLOT, HOST, "synthetic")
     diag = LocalDiagnostics(root/"data", profiles=lambda: (profile,), core_only=True)
     capture_clock = [time.time]
@@ -98,11 +98,12 @@ def published(root, mode, direct, *, prior_physical=False):
                         routine_receipt=(HOST,run,installed))
             return tuple(session.calls[before:])
 
-        deliver(*collect({INVENTORY}))
+        fixed_wall = int(time.time())
+        deliver(*collect({INVENTORY}, wall=lambda: fixed_wall - prior_offset))
         assert SLOT in diag._desktop_inventory
         if prior_physical:
             assert mode=="active_older_wall_skew"
-            deliver(*collect({ACTIVE,RADIO,ASSOCIATION}))
+            deliver(*collect({ACTIVE,RADIO,ASSOCIATION}, wall=lambda: fixed_wall - prior_offset))
             [prior_ap]=summarize_aps(diag.view(),source="desktop")["rows"]
             assert prior_ap["operator_reading"]["total_clients"]==8
         # This is a real receipt from an earlier parser/capture operation,
@@ -114,7 +115,8 @@ def published(root, mode, direct, *, prior_physical=False):
                                       wall=wall,producer=peer if mode=="owner" else session)
         current_commands = {ACTIVE,RADIO} if mode=="missing" else {ACTIVE,RADIO,ASSOCIATION}
         jumped={"same_run_wall_skew":ASSOCIATION,"active_older_wall_skew":ACTIVE}.get(mode)
-        result,run,installed=collect(current_commands,clock_jump=jumped)
+        result,run,installed=collect(current_commands,clock_jump=jumped,
+            **({"wall": lambda: fixed_wall} if prior_physical else {}))
         if jumped:
             assert 227<=abs(result[1][ACTIVE]-result[1][ASSOCIATION])<=230
             assert installed[ACTIVE].run_id==installed[ASSOCIATION].run_id
@@ -148,7 +150,7 @@ def published(root, mode, direct, *, prior_physical=False):
         diag.close_writer()
 
 
-def check_reads(get, ap, expected, confirmed, mode):
+def check_reads(get, ap, expected, confirmed, mode, *, retained_unidentified=False):
     for uri in (
         "/api/observations/aps",
         "/api/observations/ap?"+urlencode({"id":ap,"controller":SLOT}),
@@ -161,21 +163,34 @@ def check_reads(get, ap, expected, confirmed, mode):
         assert row["id"]==ap and row["controller"]==SLOT, row
         reading = row["operator_reading"]
         assert reading["total_clients"]==expected, reading
-        assert reading["client_total"]["reason"] == ("association_cross_check" if confirmed else
+        assert reading["client_total"]["reason"] == ("no_current_count" if retained_unidentified else
+                                                      "association_cross_check" if confirmed else
                                                       "same_round_observed_radios" if expected is not None
                                                       else {"owner":"association_different_owner",
                                                             "expired_budget":"radio_count_unaligned",
                                                             "active_older_wall_skew":"radio_count_unaligned",
                                                             "same_run_wall_skew":"association_time_mismatch"}.get(
                                                                 mode,"association_unverified")), reading
+        if retained_unidentified:
+            assert reading["client_total"]["state"] == "delayed", reading
+            assert not reading.get("clients_by_band") and reading.get("partial_clients") is None
+            assert reading["client_total"]["valid_radios"] == 0
+            if "rows" in data:
+                raw = data["unidentified"]["raw_radio_reference"]
+                assert raw["count"] == 2 and all(x["identification_reason"] == "active_ap_stale"
+                                                  and x["reference_only"] for x in raw["rows"]), raw
         if expected is not None:assert "association_different_owner" not in repr(reading)
         assert "02:00:00:01:00:01" not in repr(data)
 
 
-def check_ui(page, expected, mode):
+def check_ui(page, expected, mode, *, retained_unidentified=False):
     page.locator("#nav [data-view=observations]").click()
     page.get_by_role("button",name=NAME,exact=True).click()
     total = page.locator(".ap-summary-total")
+    if retained_unidentified:
+        expect(total).not_to_contain_text("8대")
+        expect(total).to_contain_text(re.compile("현재 미확인|갱신 지연"))
+        return
     expect(total).to_contain_text("8대" if expected is not None else
                                   "담당 불일치" if mode=="owner" else
                                   "기록 시각 불일치" if mode=="same_run_wall_skew" else
@@ -236,15 +251,15 @@ def check_unidentified_ui(page):
 
 
 def matrix(root, browser=None, *, selected=None):
-    modes=[(mode,False) for mode in ("missing","owner","round","stale","expired_budget",
+    modes=[(mode,False,0) for mode in ("missing","owner","round","stale","expired_budget",
                                     "same_run_wall_skew","active_older_wall_skew","current")]
-    modes.append(("active_older_wall_skew",True))
-    for mode,prior_physical in modes:
+    modes.extend(("active_older_wall_skew",True,offset) for offset in (0,2))
+    for mode,prior_physical,prior_offset in modes:
         if selected and mode!=selected:continue
         comparison=None
         for direct in (False, True):
-            case=root/f"{mode}-{direct}-{prior_physical}"
-            with published(case/"writer",mode,direct,prior_physical=prior_physical) as (view, ap, calls, peer_calls):
+            case=root/f"{mode}-{direct}-{prior_physical}-{prior_offset}"
+            with published(case/"writer",mode,direct,prior_physical=prior_physical,prior_offset=prior_offset) as (view, ap, calls, peer_calls):
                 snapshot=tuple(calls),tuple(peer_calls)
                 if comparison is None:
                     comparison=snapshot
@@ -270,25 +285,25 @@ def matrix(root, browser=None, *, selected=None):
                             page.close()
                     print(f"C05 {mode}, direct={direct}: stale Active reason in separate raw references; no physical AP or inferred count")
                     continue
-                expected=8 if direct or mode=="current" else None
+                expected=8 if not prior_physical and (direct or mode=="current") else None
                 with server(case/"desktop") as (url,key,devices), patch.object(
                         devices.operations.diagnostics,"view",return_value=view):
-                    check_reads(desktop_reader(url,key),ap,expected,mode=="current",mode)
+                    check_reads(desktop_reader(url,key),ap,expected,mode=="current",mode,retained_unidentified=prior_physical)
                     if browser:
                         page=browser.new_page()
                         page.goto(url+"#settings="+key)
-                        check_ui(page,expected,mode)
+                        check_ui(page,expected,mode,retained_unidentified=prior_physical)
                         page.close()
                     assert not devices.monitor.requests
                 with service_fixture(case/"service",view,service_targets=[SimpleNamespace(id=SLOT,ip=HOST)]) as (url,cert):
-                    check_reads(service_reader(url,cert),ap,expected,mode=="current",mode)
+                    check_reads(service_reader(url,cert),ap,expected,mode=="current",mode,retained_unidentified=prior_physical)
                     if browser:
                         page=browser.new_page(ignore_https_errors=True)
                         login(page,url,"operator")
-                        check_ui(page,expected,mode)
+                        check_ui(page,expected,mode,retained_unidentified=prior_physical)
                         page.close()
                 assert (tuple(calls),tuple(peer_calls))==snapshot, "read paths issued CLI"
-            print(f"C05 {mode}, {'direct' if direct else 'fallback'}: Desktop and HTTPS expected={expected}, prior_physical={prior_physical}")
+            print(f"C05 {mode}, {'direct' if direct else 'fallback'}: Desktop and HTTPS expected={expected}, prior_physical={prior_physical}, prior_offset={prior_offset}")
 
 
 def main():

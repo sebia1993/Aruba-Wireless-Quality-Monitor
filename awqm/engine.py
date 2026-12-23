@@ -872,6 +872,7 @@ class Engine:
             raw_radios=tuple(row for row in pipeline.pop("raw_radios",())
                              if row.get("ap_name") not in excluded_names)
             raw_radio_at=pipeline.pop("raw_radio_at",None)
+            raw_repeat=pipeline.pop("_raw_radio_repeated_wall_second",False) is True
             cmds=dict(pipeline.get("commands") or {})
             radio_cmd=dict(cmds.get(RADIO_COMMAND) or {})
             if radio_cmd.get("last_success_at") is not None:
@@ -902,7 +903,11 @@ class Engine:
                     mode=pipeline.get("mode","safe"),
                     next_due_at=radio_cmd.get("next_due_at"),
                 )
-                if disp_fresh and last_commit!=raw_radio_at:
+                # A fresh unmerged capture can share the previous committed
+                # row's integer timestamp. Never treat that collision as
+                # proof of current physical identity. The ordinary scheduled
+                # display-fresh case (no new same-second capture) is unchanged.
+                if disp_fresh and (last_commit!=raw_radio_at or raw_repeat):
                     gap=diagnose_strict_gap(pipeline,now=wall)
                     id_reason=gap
                     for raw_item in raw_radios:
