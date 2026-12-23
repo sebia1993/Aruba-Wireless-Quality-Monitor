@@ -1694,7 +1694,7 @@ def _matches_reset_reconfirmation(caption,body,*,mode="full"):
     return (caption=="AWQM 초기화 범위 재확인" and isinstance(body,str) and
             re.fullmatch(
                 r"수집 종료 후 초기화 대상이 변경되었습니다\. 아직 삭제하지 않았습니다\.\n"
-                r"현재 Windows 사용자 · 전체 초기화 · 백업 없이\n"
+                rf"현재 Windows 사용자 · {re.escape(label)} · 백업 없이\n"
                 r"대상 파일: [0-9]+개 → [0-9]+개\n"
                 r"예정 용량: [0-9,]+ → [0-9,]+바이트\n"
                 r"공유 DB: [0-9]+개 → [0-9]+개\n"
@@ -1750,6 +1750,20 @@ def _approve_disposable_reset_reconfirmation(owner,root,username,*,mode="full"):
     if not user.PostMessageW(yes,0x00F5,0,0): # BM_CLICK exact Yes button
         raise RuntimeError("Could not explicitly approve exact disposable reset review")
     return True
+
+
+def _validated_reset_entry(address, mode):
+    """Exact fresh setup for FULL; normal dashboard for retained HISTORY registration."""
+    expected = {"full": "/devices", "history": "/"}.get(mode)
+    url = urlsplit(address)
+    if (expected is None or url.scheme != "http" or url.hostname != "127.0.0.1"
+            or url.username is not None or url.password is not None or not url.port
+            or url.path != expected or url.query):
+        raise RuntimeError("Reset did not reopen the expected local setup/dashboard")
+    tokens = parse_qs(url.fragment)
+    if set(tokens) != {"settings"} or len(tokens["settings"]) != 1 or not tokens["settings"][0]:
+        raise RuntimeError("Reset dashboard did not provide an exact local settings token")
+    return f"http://127.0.0.1:{url.port}", url.path, tokens["settings"][0]
 
 
 def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None):
@@ -1861,10 +1875,11 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
                 raise RuntimeError("Reset relaunched an unexpected executable")
             address = wait_for("Relaunched Desktop never requested its first screen",
                                lambda: captured.read_text(encoding="utf-8").strip() if captured.exists() else None)
-            url = urlsplit(address)
-            if url.scheme != "http" or url.hostname != "127.0.0.1" or url.path != "/devices":
-                raise RuntimeError("Reset did not reopen the expected local setup/dashboard")
-            restored_base=f"http://127.0.0.1:{url.port}";restored_token=parse_qs(url.fragment)["settings"][0]
+            restored_base, restored_path, restored_token = _validated_reset_entry(address, mode)
+            with opener.open(restored_base + restored_path, timeout=5) as page:
+                if page.status != 200 or "AWQM" not in page.read().decode("utf-8"):
+                    raise RuntimeError("Relaunched dashboard page not available")
+            progress("packaged "+mode+" exact local entry verified")
             if mode=="full":
                 check_live_dashboard(opener,restored_base,restored_token,None)
             else:

@@ -340,6 +340,30 @@ class ResetReconfirmationFixtureTests(unittest.TestCase):
                     (title,body+"\n추가 요청"),(title,"다른 확인")):
             self.assertFalse(_matches_reset_reconfirmation(t,b))
 
+    def test_history_scope_reconfirmation_never_accepts_full(self):
+        from tools.installed_app_validation import _matches_reset_reconfirmation
+        title = "AWQM 초기화 범위 재확인"
+        history = ("수집 종료 후 초기화 대상이 변경되었습니다. 아직 삭제하지 않았습니다.\n"
+                   "현재 Windows 사용자 · 수집 이력 초기화 · 백업 없이\n"
+                   "대상 파일: 3개 → 2개\n예정 용량: 1,024 → 512바이트\n"
+                   "공유 DB: 0개 → 0개\n미분류 보존: 1개\n\n변경된 범위로 초기화를 진행할까요?")
+        self.assertTrue(_matches_reset_reconfirmation(title, history, mode="history"))
+        self.assertFalse(_matches_reset_reconfirmation(title, history, mode="full"))
+        self.assertFalse(_matches_reset_reconfirmation(title, history.replace("수집 이력 초기화", "전체 초기화"), mode="history"))
+
+    def test_expected_reset_route_matches_preserved_registration(self):
+        from tools.installed_app_validation import _validated_reset_entry
+        base = "http://127.0.0.1:9876"
+        self.assertEqual(_validated_reset_entry(base + "/#settings=token", "history"), (base, "/", "token"))
+        self.assertEqual(_validated_reset_entry(base + "/devices#settings=token", "full"), (base, "/devices", "token"))
+        for address, mode in ((base + "/devices#settings=token", "history"),
+                              (base + "/#settings=token", "full"),
+                              ("http://example.test:9876/#settings=token", "history"),
+                              (base + "/#settings=token&settings=duplicate", "history"),
+                              (base + "/#settings=token&other=1", "history")):
+            with self.subTest(address=address, mode=mode), self.assertRaises(RuntimeError):
+                _validated_reset_entry(address, mode)
+
 class DisposablePositiveUninstallProofTests(unittest.TestCase):
     def test_positive_proof_separates_B_and_C_and_rejects_external_or_unconfirmed(self):
         from tools.installed_app_validation import DisposableUninstallProof,verify_positive_uninstall_fixture
