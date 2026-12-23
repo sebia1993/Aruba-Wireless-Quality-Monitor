@@ -98,7 +98,20 @@ class ServiceClosedScopeTests(TestCase):
             original_binding=LocationSelectionStore._binding
             def runtime_sid(st):
                 return original_binding(st) if st._stopped_service_owner is not None else binding
+            import os
+            from awqm.fs_safe import atomic_write_bytes
+            def synthetic_open(path,sid):
+                return path.open("xb")
+            def synthetic_mkdir(path,sid):
+                path.mkdir(mode=0o700)
+            def synthetic_publish(path,payload,sid,*,authorized,current_expected):
+                if authorized() is not True or current_expected() is not True:raise PermissionError
+                atomic_write_bytes(path,payload)
             with patch("awqm.service_storage_topology.SERVICE_STORAGE_SELECTION_ENABLED",True), \
+                    patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",True), \
+                    patch("awqm.service_storage_security.open_service_stage_file",side_effect=synthetic_open), \
+                    patch("awqm.service_storage_security.mkdir_service_stage",side_effect=synthetic_mkdir), \
+                    patch("awqm.service_storage_security.publish_service_selection",side_effect=synthetic_publish), \
                     patch.object(LocationSelectionStore,"_binding",runtime_sid), \
                     patch("awqm.service_storage_topology._protected_user_profiles",return_value=()):
                 with self.assertRaises(PermissionError):

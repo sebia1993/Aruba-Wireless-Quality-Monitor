@@ -201,7 +201,7 @@ def service_storage_review(cfg,args):
     command-line switches alone cannot approve a copy or restore.
     """
     from .service_storage_topology import (StoppedServiceStorage,StoppedServicePointRestore,
-                                           SERVICE_STORAGE_SELECTION_ENABLED)
+                                           SERVICE_STORAGE_SELECTION_ENABLED,SERVICE_STORAGE_RESTORE_ENABLED)
     from .windows_update import require_admin
     from .windows_security import current_sid
 
@@ -211,7 +211,8 @@ def service_storage_review(cfg,args):
         raise ValueError("exact operator and restore point required")
     if args.kind=="restore" and (type(args.at) is not int or not 0<args.at<253402214399):
         raise ValueError("invalid restore point")
-    if args.confirm and (not SERVICE_STORAGE_SELECTION_ENABLED
+    enabled=SERVICE_STORAGE_SELECTION_ENABLED and (args.kind!="restore" or SERVICE_STORAGE_RESTORE_ENABLED)
+    if args.confirm and (not enabled
                          or not sys.stdin or not sys.stdin.isatty()):
         raise PermissionError("Service storage apply unavailable or noninteractive")
 
@@ -231,7 +232,7 @@ def service_storage_review(cfg,args):
     print(json.dumps({"status":"review_only","kind":args.kind,"source":str(location.source),
                       "destination_parent":str(location.target),"bytes_to_copy":location.copy_bytes,
                       "target_free_bytes":location.target_free,"after_copy_free_bytes":location.after_copy_free,
-                      "original_retained":True,"can_apply":SERVICE_STORAGE_SELECTION_ENABLED},ensure_ascii=False))
+                      "original_retained":True,"can_apply":enabled},ensure_ascii=False))
     if args.confirm:
         phrase="서비스 관측 복원" if args.kind=="restore" else "서비스 저장 위치 전환"
         if input(f"위 범위를 확인했습니다. 승인하려면 '{phrase}' 입력: ")!=phrase:

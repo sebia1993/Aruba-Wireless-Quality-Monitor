@@ -107,9 +107,10 @@ def hold_service_target(target, service_sid, allowed):
         yield active
 
 
-# Publication and runtime activation remain disabled until the staged
-# dedicated-account/SCM fixture and the Service restore path are qualified.
+# Independently qualify relocation and point restoration. Neither is
+# shipped enabled before actual dedicated-account/SCM native evidence.
 SERVICE_STORAGE_SELECTION_ENABLED = False
+SERVICE_STORAGE_RESTORE_ENABLED = False
 
 
 def _protected_user_profiles():
@@ -158,7 +159,7 @@ def _stopped_storage_authority(state, authorized, *, owns_control_fence=False):
     if not callable(authorized) or authorized() is not True:
         raise PermissionError("Service storage owner authorization required")
     root,_=_owner_state_directory(state)
-    control=nullcontext() if owns_control_fence else settings_restore_guard(root)
+    control=nullcontext() if owns_control_fence else settings_restore_guard(root,strict_global=True)
     with (exclusive(root),collection_lease(),control,
           stopped_service_storage_owner(root) as owner):
         exact=owner.binding()
@@ -264,7 +265,7 @@ class StoppedServiceStorage:
                     collection=loc.kind=="collection"
                     stage=(stage_closed_collection if collection else stage_closed_backup)(manifest,
                         state_root=state,authorized=held,quiescent=held,usage=self._usage,
-                        protected_roots=profiles,service_source_inventory=inventory)
+                        protected_roots=profiles,service_source_inventory=inventory,service_sid=binding[1])
                     select=registry.select_collection if collection else registry.select_backup
                     updated=select(offer.previous,stage,authorized=held,quiescent=held,
                                    usage=self._usage,service_source_inventory=inventory,
@@ -369,7 +370,7 @@ class StoppedServicePointRestore:
     def apply(self,review,*,operator,approved,authorized):
         from .observation_restore_pointer import apply_observation_restore
         from .storage_locations import LocationSelectionStore
-        if not SERVICE_STORAGE_SELECTION_ENABLED:
+        if not SERVICE_STORAGE_SELECTION_ENABLED or not SERVICE_STORAGE_RESTORE_ENABLED:
             raise PermissionError("selected Service restoration remains unqualified")
         with self._lock:
             if self._offer is None:

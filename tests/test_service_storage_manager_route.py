@@ -99,3 +99,12 @@ class ServiceStorageManagerRoute(TestCase):
             with self.assertRaises(PermissionError):
                 service_storage_review(cfg,args)
         backend.apply.assert_not_called()
+
+    def test_relocation_qualification_does_not_enable_point_restore(self):
+        cfg=SimpleNamespace(root=Path("fixture-root"))
+        backend=Mock()
+        with self.assertRaises(SystemExit) as refused:
+            self.call_main(["storage-review","--kind","restore","--target","new","--at","1780000000","--confirm"],
+                           cfg=cfg,backend=backend,qualified=True)
+        self.assertEqual(refused.exception.code,2)
+        backend.apply.assert_not_called()

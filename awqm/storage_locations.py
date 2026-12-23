@@ -360,7 +360,7 @@ class VerifiedCollectionStage:
     copied: tuple
 
 
-def _mkdir_storage_stage(path, *, desktop_private=False):
+def _mkdir_storage_stage(path, *, desktop_private=False,service_sid=None):
     """Create an exclusive stage with verified, inheritable Desktop ACL.
 
     Windows Python mkdir's default/mode ACL is not a proof of private
@@ -368,8 +368,12 @@ def _mkdir_storage_stage(path, *, desktop_private=False):
     consent. A new explicit owner-only tree avoids inheriting any unexpected
     grants; no existing folder's ACL is modified. Service remains separate.
     """
-    if type(desktop_private) is not bool:
+    if type(desktop_private) is not bool or desktop_private and service_sid is not None:
         raise ValueError("invalid storage stage owner")
+    if service_sid is not None and sys.platform=="win32":
+        from .service_storage_security import mkdir_service_stage
+        mkdir_service_stage(path,service_sid)
+        return
     if sys.platform!="win32" or not desktop_private:
         path.mkdir(mode=0o700)
         return
@@ -394,9 +398,17 @@ def _mkdir_storage_stage(path, *, desktop_private=False):
             raise PermissionError("Desktop stage owner changed")
 
 
+def _open_storage_stage_file(path,flags,service_sid=None):
+    if service_sid is not None and sys.platform=="win32":
+        from .service_storage_security import open_service_stage_file
+        return open_service_stage_file(path,service_sid)
+    import os
+    return os.fdopen(os.open(path,flags,0o600),"wb")
+
+
 def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
                             usage=shutil.disk_usage, protected_roots=(), service_source_inventory=None,
-                            desktop_private=False):
+                            desktop_private=False,service_sid=None):
     """Copy approved closed evidence into an exclusive *unselected* stage.
 
     Never publish the path or remove original files. A power loss, revocation,
@@ -421,7 +433,7 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
         raise ValueError("source changed after approved inventory")
     if not allowed():raise PermissionError("storage approval changed")
     stage=location.target/(".awqm-relocation-"+uuid4().hex+".partial")
-    _mkdir_storage_stage(stage,desktop_private=desktop_private)
+    _mkdir_storage_stage(stage,desktop_private=desktop_private,service_sid=service_sid)
     stage_id=_directory(stage)[1]
     def check():
         if not allowed():raise PermissionError("storage approval or quiescence changed")
@@ -449,7 +461,7 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
             if _data_stat(os.fstat(src.fileno()))!=want:raise ValueError("source file changed")
             dest=stage/proof.name
             flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
-            with os.fdopen(os.open(dest,flags,0o600),'wb') as out:
+            with _open_storage_stage_file(dest,flags,service_sid) as out:
                 count=0
                 for block in iter(lambda:src.read(1024*1024),b""):
                     if not allowed():raise PermissionError("storage approval changed")
@@ -671,7 +683,12 @@ class LocationSelectionStore:
             updated=self.bound_selection(destination,expected.backup,(stage.identity,expected.identities[1]),expected.revision+1)
             p=self._path();p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             if not allowed() or self.read()!=expected:raise PermissionError("storage approval changed")
-            atomic_write_bytes(self._path(),updated.encode())
+            if self.owner=="service" and sys.platform=="win32":
+                from .service_storage_security import publish_service_selection
+                if self._stopped_service_owner is None:raise PermissionError("stopped SCM owner required")
+                publish_service_selection(self._path(),updated.encode(),self._binding()[1],authorized=allowed,
+                                          current_expected=lambda:self.read()==expected)
+            else:atomic_write_bytes(self._path(),updated.encode())
             if self.read()!=updated:raise ValueError("location selection publication not verified")
             return updated
 
@@ -885,7 +902,7 @@ def capture_closed_backup(location,*,quiescent,service_source_inventory=None):
 
 def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
                         usage=shutil.disk_usage,protected_roots=(),service_source_inventory=None,
-                        desktop_private=False):
+                        desktop_private=False,service_sid=None):
     """Exclusively copy verified snapshots. Partial stages never become selected."""
     import os
     from uuid import uuid4
@@ -902,7 +919,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
     _check_backup_paths(loc,allowed,state_root=state_root)
     _backup_space(loc,usage,manifest.total_bytes)
     stage=loc.target/(".awqm-backup-relocation-"+uuid4().hex+".partial")
-    _mkdir_storage_stage(stage,desktop_private=desktop_private)
+    _mkdir_storage_stage(stage,desktop_private=desktop_private,service_sid=service_sid)
     stage_id=_directory(stage)[1]
     remaining=manifest.total_bytes
     def check():
@@ -912,7 +929,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
         original=loc.source/snapshot.name
         copied=stage/snapshot.name
         if _directory(original)[1]!=snapshot.identity:raise ValueError("backup snapshot changed")
-        _mkdir_storage_stage(copied,desktop_private=desktop_private)
+        _mkdir_storage_stage(copied,desktop_private=desktop_private,service_sid=service_sid)
         copied_id=_directory(copied)[1]
         for expected in snapshot.files:
             check();_backup_space(loc,usage,remaining)
@@ -925,7 +942,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
             with os.fdopen(os.open(source,flags),"rb") as incoming:
                 if _data_stat(os.fstat(incoming.fileno()))!=wanted:raise ValueError("backup source changed")
                 flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
-                with os.fdopen(os.open(copied/expected.name,flags,0o600),"wb") as outgoing:
+                with _open_storage_stage_file(copied/expected.name,flags,service_sid) as outgoing:
                     count=0
                     for chunk in iter(lambda:incoming.read(1024*1024),b""):
                         check();_backup_space(loc,usage,remaining-count)
