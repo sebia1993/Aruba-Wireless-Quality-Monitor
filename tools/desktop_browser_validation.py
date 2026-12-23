@@ -1,9 +1,10 @@
 """Exercise native Windows tab selection in an isolated headed Chromium session."""
 import argparse
+import base64
+import re
 import json
 import os
 import platform
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 import time
@@ -25,65 +26,58 @@ def wait_for_selected_title(read_title, pump, marker, *, timeout=5):
 
 
 
-# Instrument only the isolated validation browser. Do not change the
-# product chooser, thresholds, fallback, or acceptance assertions.
-_UIA_STAGES = ("script_enter", "assembly_ready", "from_handle_before", "from_handle_after",
-               "tree_first_property", "tree_progress", "match_found", "pattern_ready",
-               "select_before", "select_after", "scan_end")
-_UIA_TRACE_LIMIT = 2048
+# Test-only stage markers. No window identifiers, tab labels/titles, URLs,
+# credentials or raw provider error text may be included in diagnostics.
+_UIA_TRACE_STAGES = (
+    "start", "assembly_begin", "assembly_ready", "window_begin", "window_ready",
+    "type_begin", "type_ready", "name_begin", "name_ready", "pattern_begin",
+    "pattern_ready", "select_begin", "select_ready", "first_child_begin",
+    "first_child_ready", "sibling_begin", "sibling_ready", "exhausted",
+)
 
 
-def diagnostic_chooser_script(script):
-    """Annotate fixed execution boundaries without inspecting UI data."""
-    insertions = {
-        "$ErrorActionPreference = 'Stop'": """
+def traced_selection_script(script):
+    marker = """
 $awqmTraceClock = [System.Diagnostics.Stopwatch]::StartNew()
-$script:awqmTraceCount = 0
-function Write-AwqmStage([string] $stage) {
-    if ($script:awqmTraceCount -ge 32) { return }
-    $script:awqmTraceCount++
-    [Console]::Error.WriteLine("AWQM_UIA_STAGE:" + $stage + ":" + $awqmTraceClock.ElapsedMilliseconds)
-    [Console]::Error.Flush()
+function Write-AwqmStage([string]$stage) {
+    [Console]::Error.WriteLine("AWQM_STAGE|{0}|{1}", $stage, $awqmTraceClock.ElapsedMilliseconds)
 }
-Write-AwqmStage script_enter""",
-        "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes": "\nWrite-AwqmStage assembly_ready",
-        "        $win = $ui::FromHandle([intptr][int64]$handle)": "\n        Write-AwqmStage from_handle_after",
-        "            $seen++": """
-            if ($seen -eq 1) { Write-AwqmStage tree_first_property }
-            elseif (($seen % 32) -eq 0) { Write-AwqmStage tree_progress }""",
-        "                    if ($name -and $name.Contains($env:AWQM_TAB_LABEL)) {": "\n                        Write-AwqmStage match_found",
-        "                        $selection = $element.GetCurrentPattern($selectionPattern)": "\n                        Write-AwqmStage pattern_ready",
-        "                        $selection.Select()": "\n                        Write-AwqmStage select_after",
-    }
-    for anchor, tail in insertions.items():
-        if script.count(anchor) != 1:
-            raise AssertionError("UIA diagnostic boundary changed")
-        script = script.replace(anchor, anchor + tail, 1)
-    for anchor, head in (
-        ("        $win = $ui::FromHandle", "        Write-AwqmStage from_handle_before\n"),
-        ("                        $selection.Select()", "                        Write-AwqmStage select_before\n"),
-        ("exit 1", "Write-AwqmStage scan_end\n"),
-    ):
-        if script.count(anchor) != 1:
-            raise AssertionError("UIA diagnostic boundary changed")
-        script = script.replace(anchor, head + anchor, 1)
-    return script
+Write-AwqmStage 'start'
+"""
+    pairs = [
+        ("Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes", "assembly", ""),
+        ("$win = $ui::FromHandle([intptr][int64]$handle)", "window", "        "),
+        ("$type = $element.Current.ControlType", "type", "                "),
+        ("$name = $element.Current.Name", "name", "                    "),
+        ("$selection = $element.GetCurrentPattern($selectionPattern)", "pattern", "                        "),
+        ("$selection.Select()", "select", "                        "),
+        ("$child = $walker.GetFirstChild($element)", "first_child", "                "),
+        ("$child = $walker.GetNextSibling($child)", "sibling", "                    "),
+    ]
+    for call, stage, indent in pairs:
+        original = indent + call
+        assert script.count(original) == 1, stage
+        script = script.replace(original, indent + "Write-AwqmStage '" + stage +
+                                "_begin'\n" + original + "\n" + indent +
+                                "Write-AwqmStage '" + stage + "_ready'", 1)
+    assert script.count("$ErrorActionPreference = 'Stop'") == 1
+    script = script.replace("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\n" + marker, 1)
+    assert script.count("\nexit 1") == 1
+    return script.replace("\nexit 1", "\nWrite-AwqmStage 'exhausted'\nexit 1", 1)
 
 
-def uia_stage_trace(stderr):
-    """Project bounded fixed labels and elapsed milliseconds; never log raw streams."""
-    if type(stderr) is not bytes:
-        return []
-    trace = []
-    for line in stderr[:_UIA_TRACE_LIMIT].split(b"\n")[:-1]:
-        match = re.fullmatch(rb"AWQM_UIA_STAGE:([a-z_]+):([0-9]{1,6})\r?", line)
-        if match:
-            label = match[1].decode("ascii")
-            if label in _UIA_STAGES:
-                trace.append([label, int(match[2])])
-                if len(trace) == 32:
-                    break
-    return trace
+def parse_uia_trace(raw):
+    stages = []
+    allowed = set(_UIA_TRACE_STAGES)
+    for line in (raw or b"").decode("ascii", errors="ignore").splitlines():
+        match = re.fullmatch(r"AWQM_STAGE\|([a-z_]+)\|([0-9]{1,8})", line)
+        if match and match[1] in allowed:
+            stages.append((match[1], int(match[2])))
+    # Retain first and last stages and slow completed calls, never raw stderr.
+    slow = sorted(((a, btime - atime) for (a, atime), (b, btime) in zip(stages, stages[1:])
+                   if a.endswith("_begin") and b == a[:-6] + "_ready" and btime >= atime),
+                  key=lambda pair: pair[1], reverse=True)[:8]
+    return {"stage_count": len(stages), "first": stages[:5], "last": stages[-12:], "slow_calls_ms": slow}
 
 
 def observe_native_activation(browser, url):
@@ -106,8 +100,16 @@ def observe_native_activation(browser, url):
         result["reason"] = "uia_started"
         start = time.monotonic()
         try:
-            reply = original_run(*args, **{**kwargs, "stderr": subprocess.PIPE})
-            result["uia_stages"] = uia_stage_trace(reply.stderr)
+            # Instrument only this disposable fixture invocation, preserving
+            # the same timeout, stdout/HWND contract and selection operations.
+            argv = list(args[0])
+            index = argv.index("-EncodedCommand") + 1
+            original_script = base64.b64decode(argv[index]).decode("utf-16le")
+            assert original_script == selector._SELECT_TAB
+            argv[index] = base64.b64encode(traced_selection_script(original_script).encode("utf-16le")).decode("ascii")
+            kwargs["stderr"] = subprocess.PIPE
+            reply = original_run(argv, *args[1:], **kwargs)
+            result["uia_stage_trace"] = parse_uia_trace(reply.stderr)
             result["uia_exit_code"] = reply.returncode
             result["uia_output_numeric"] = bool(reply.stdout and reply.stdout.strip().isdigit())
             result["reason"] = ("uia_nonzero_exit" if reply.returncode else
@@ -115,8 +117,7 @@ def observe_native_activation(browser, url):
             return reply
         except subprocess.TimeoutExpired as exc:
             result["reason"] = "uia_subprocess_timeout"
-            result["uia_stages"] = uia_stage_trace(exc.stderr)
-            result["uia_partial_stdout_present"] = bool(exc.stdout)
+            result["uia_stage_trace"] = parse_uia_trace(exc.stderr)
             raise
         except OSError:
             result["reason"] = "uia_subprocess_oserror"
@@ -144,8 +145,7 @@ def observe_native_activation(browser, url):
         finally:
             result["activation_elapsed_ms"] = round((time.monotonic() - start) * 1000)
 
-    with patch.object(selector, "_SELECT_TAB", diagnostic_chooser_script(selector._SELECT_TAB)), \
-            patch.object(selector, "_browser_windows", side_effect=windows), \
+    with patch.object(selector, "_browser_windows", side_effect=windows), \
             patch.object(selector, "activate_tab", side_effect=activate), \
             patch.object(subprocess, "run", side_effect=run):
         opened = browser.open(url)
