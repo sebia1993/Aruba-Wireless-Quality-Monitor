@@ -3247,11 +3247,14 @@ window.AwqmUnified = (() => {
       if(!caseComplete)confirmed.append(node("p","최근 확인 결과 · 일부 범위 또는 근거 미확인"));
       const allConfirmed=Array.isArray(review.confirmed_cases)?review.confirmed_cases:[];
       const stageName={action_needed:"조치 필요",working:"조치 중",recovery_pending:"복구 확인 대기",held:"보류·예외"};
+      const caseElapsed=event=>Number.isFinite(event.started)&&Number.isSafeInteger(review.generated_at)&&
+        0<=event.started&&event.started<=review.generated_at?
+          " · 사건 경과 "+measure(Math.floor((review.generated_at-event.started)/60),"분")+" (조회 시점 기준)":" · 사건 경과 미확인";
       for(const event of allConfirmed.slice(0,5)){
         const line=node("div",null,"operator-noc-confirmed-case");
         line.append(node("strong",(event.name||"AP 식별 미확인")+" · "+(event.controller||"소속 미확인")),
           node("span",(event.id||"사건 번호 미확인")+" · "+(event.reason||"증상 미확인")),
-          node("small","시작 "+time(event.started)+" · 영향 확인 "+time(event.impact_at)+" · 최근 확인 "+time(event.updated)),
+          node("small","시작 "+time(event.started)+" · 영향 확인 "+time(event.impact_at)+" · 최근 확인 "+time(event.updated)+caseElapsed(event)),
           node("small",(stageName[event.workflow?.stage]||"상태 미확인")+" · "+
             (event.assignee||(event.workflow?.assignee_state==="unassigned"?"미배정":"담당 미확인"))));
         if(actions.openNocCase)line.append(button("사건 원본 보기",ev=>actions.openNocCase(event,ev.currentTarget),"noc-case:"+event.source+":"+event.id));
@@ -3309,8 +3312,15 @@ window.AwqmUnified = (() => {
           if(["impact","down","rf_danger"].includes(kind))card.dataset.tone="bad";
           observed.append(node("span",(row.controller||"WLC 미확인")+" · "+row.review.reasons.map(reason=>labels[reason.kind]).filter(Boolean).join(" · ")));
           for(const reason of row.review.reasons){
-            if(Number.isSafeInteger(reason.first_at))observed.append(node("small",(labels[reason.kind]||"근거")+" · 시작 "+time(reason.first_at)+
-              (Number.isSafeInteger(reason.observed_seconds)?" · 관측 "+measure(reason.observed_seconds)+"초":"")));
+            const name=labels[reason.kind]||"근거";
+            if(reason.kind==="impact"){
+              observed.append(node("small",name+" · 영향 확인 "+time(reason.impact_at)));
+            }else if(Number.isSafeInteger(reason.first_at)||Number.isSafeInteger(reason.last_at)){
+              const elapsed=Number.isSafeInteger(reason.observed_seconds)&&reason.observed_seconds>=0?
+                " · 관측 경과 "+measure(Math.floor(reason.observed_seconds/60),"분")+" "+measure(reason.observed_seconds%60,"초"):
+                " · 관측 기간 미확인";
+              observed.append(node("small",name+" · 최초 "+time(reason.first_at)+" · 최근 "+time(reason.last_at)+elapsed));
+            }
           }
           const client=row.operator_reading;
           observed.append(node("span","연결 단말 수 "+(Number.isSafeInteger(client?.total_clients)?client.total_clients+"대":"미측정")));

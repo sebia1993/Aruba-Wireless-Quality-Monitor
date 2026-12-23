@@ -659,6 +659,8 @@ jobs:
         env:
           AWQM_AP_INCIDENT_EVIDENCE: browser-unified/ap-incident-noc
         run: python -m tools.ui3_ap_incident_noc_baseline
+      - name: AP incident large cohort and paged NOC priority
+        run: python -m tools.ui3_ap_incident_large
       - name: Verify opt-in kiosk rotation and navigation on Desktop and HTTPS Service
         run: python -m tools.ui3_kiosk_rotation
       - name: Actual local device settings browser validation
