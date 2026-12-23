@@ -40,7 +40,20 @@ def require_absent_service():
     require(result.returncode==1060,"Hosted administrator fixture requires absent SCM registration")
 
 
-def probe_selector(uninstaller,app,*,affirm_a):
+def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False,fixture=None,recovery=None,backed=False):
+    # Positive Service B/C is compiled and exercised only in the separate
+    # hosted verification reference, never the normal product qualification.
+    positive=data_choice is not None
+    if positive:
+        from tools.hosted_service_inno_bc import QualificationFixture,require_qualification_host
+        require_qualification_host()
+        require(type(fixture) is QualificationFixture and data_choice in ("B","C")
+                and not affirm_a and type(affirm_data) is bool,"Unavailable positive verification fixture")
+        require(recovery in (None,"commit","rollback") and type(backed) is bool and not (recovery and backed),
+                "Independent verification cases required")
+        fixture.assert_before(pending=bool(recovery))
+    elif fixture is not None or affirm_data:
+        raise RuntimeError("Unexpected Service data qualification arguments")
     kernel,user,parents,token,inspect=_probe_uninstall_native()
     own=token(kernel.GetCurrentProcess())
     require(own["elevated"]==1 and own["session"]>0,"Hosted administrator fixture lacks interactive elevated token")
@@ -122,7 +135,7 @@ def probe_selector(uninstaller,app,*,affirm_a):
         ordinary=wait_for("Exact elevated Inno ordinary confirmation unavailable",startup,timeout=25)
         require(startup()==ordinary and user.PostMessageW(ordinary[2],0x00F5,0,0),"Could not confirm exact disposable startup")
         def modal():
-            hwnd=user.FindWindowW(None,_TITLE)
+            hwnd=user.FindWindowW(None,"AWQM 서비스 데이터 관리" if recovery else _TITLE)
             if not hwnd or not user.IsWindowVisible(hwnd):return None
             helper=pid(hwnd)
             try:
@@ -154,17 +167,219 @@ def probe_selector(uninstaller,app,*,affirm_a):
                     radios.append((role,read,int(value.value)))
                 if style==1:default.append(role)
             if (set(handles)!={1101,1102,1103,1001,2} or not _selector_radio_evidence(radios)
-                    or default!=[2] or enabled!={1101:True,1102:False,1103:False,1001:True,2:True}):
+                    or default!=[2] or enabled!={1101:True,1102:positive,1103:positive,1001:True,2:True}):
                 return None
             return handles
-        controls=wait_for("Exact A default / disabled B,C / default Cancel unavailable",selector_controls,timeout=10)
-        require(selector_controls()==controls,"Elevated selector changed")
-        require(user.PostMessageW(controls[1001 if affirm_a else 2],0x00F5,0,0),"Could not choose only A or Cancel")
-        if not affirm_a:
-            tree.wait(timeout=25)
-            require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),
-                    "Cancel changed the installed program")
-            return {"default":"A","disabled":["B","C"],"default_action":"Cancel","cancel_preserved":True}
+        if recovery:
+            # Pending exact transaction bypasses the fresh A/B/C selector.
+            # Inspect and select only the two native recovery radio labels
+            # under the same verified helper/clone process identity.
+            def recovery_controls():
+                current=modal()
+                if current is None or current[1:]!=selector_identity[1:]:return None
+                h=current[0];roles={}
+                for c,ident,kind,label,style in children(h):
+                    if kind=="button" and style in (4,9) and label in (
+                        "기존 승인 작업 완료 방향으로 복구","기존 승인 작업의 원상복구"):
+                        result=ctypes.c_size_t()
+                        if not user.SendMessageTimeoutW(c,0x00F0,0,0,2,80,ctypes.byref(result)):return None
+                        roles[label]=(c,result.value)
+                    if kind=="button" and style in (0,1) and label=="선택한 작업 검토":roles["continue"]=(c,style)
+                    if kind=="button" and style==1 and label in ("Cancel","취소"):roles["cancel"]=(c,style)
+                expected={"기존 승인 작업 완료 방향으로 복구","기존 승인 작업의 원상복구","continue","cancel"}
+                return (h,roles) if set(roles)==expected else None
+            selection=wait_for("Existing protected recovery selector unavailable",recovery_controls,timeout=30)
+            target="기존 승인 작업 완료 방향으로 복구" if recovery=="commit" else "기존 승인 작업의 원상복구"
+            other="기존 승인 작업의 원상복구" if recovery=="commit" else "기존 승인 작업 완료 방향으로 복구"
+            require(selection[1][target][1]==selection[1][other][1]==0,"Recovery unexpectedly preselected")
+            require(user.PostMessageW(selection[1][target][0],0x00F5,0,0),"Cannot select exact recovery disposition")
+            def selected_recovery():
+                current=recovery_controls()
+                return current if current and current[0]==selection[0] and current[1][target][1]==1 and current[1][other][1]==0 else None
+            chosen=wait_for("Exact recovery disposition not selected",selected_recovery,timeout=5)
+            require(selected_recovery()==chosen and user.PostMessageW(chosen[1]["continue"][0],0x00F5,0,0),"Cannot review recovery")
+            def recovery_confirmation():
+                current=modal()
+                if current is None or current[1:]!=selector_identity[1:]:return None
+                h=current[0];rows=children(h);labels=" ".join(r[3] for r in rows)
+                expected="서비스 수집 이력 초기화" if data_choice=="B" else "서비스 전체 초기화"
+                disposition_label="완료 방향으로 복구" if recovery=="commit" else "원상복구"
+                if (expected not in labels or "%ProgramData%" not in labels or disposition_label not in labels
+                    or f"삭제 파일: {fixture.target_counts[data_choice][0]}개" not in labels
+                    or f"혼합 DB 일부 기록: {fixture.target_counts[data_choice][1]}개" not in labels):return None
+                buttons={i:[(c,style) for c,ident,kind,label,style in rows if kind=="button" and ident==i] for i in (2,6,7)}
+                if any(len(v)!=1 for v in buttons.values()) or buttons[2][0][1]!=1:return None
+                return h,buttons[6 if affirm_data else 2][0][0]
+            final=wait_for("Exact separate recovery confirmation unavailable",recovery_confirmation,timeout=30)
+            fixture.assert_before(pending=True)
+            require(recovery_confirmation()==final and user.PostMessageW(final[1],0x00F5,0,0),"Cannot confirm exact recovery")
+            if not affirm_data:
+                tree.wait(timeout=40)
+                fixture.assert_before(pending=True)
+                require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),"Recovery Cancel altered program")
+                return {"recovery":recovery,"final_confirmation_cancelled":True,"marker_and_data_preserved":True}
+            def recovery_success():
+                current=modal()
+                if current is None or current[1:]!=selector_identity[1:]:return None
+                h=current[0];rows=children(h);labels=" ".join(r[3] for r in rows)
+                expected="복구가 완료되었습니다. 프로그램 제거는 진행하지 않습니다." if recovery=="rollback" else "선택한 서비스 데이터 처리가 완료되었습니다."
+                if expected not in labels:return None
+                buttons=[c for c,_,kind,label,_ in rows if kind=="button" and label.replace("&","").strip().casefold() in ("ok","확인")]
+                return (h,buttons[0]) if len(buttons)==1 else None
+            done=wait_for("Verified protected recovery outcome unavailable",recovery_success,timeout=100)
+            fixture.assert_after(data_choice,disposition=recovery)
+            require(recovery_success()==done and user.PostMessageW(done[1],0x00F5,0,0),"Cannot dismiss verified recovery")
+            if recovery=="rollback":
+                tree.wait(timeout=40)
+                require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),"Rollback removed program")
+                return {"recovery":recovery,"exact_terminal":True,"data_byte_exact":True,"program_preserved":True}
+        else:
+            controls=wait_for("Exact A default / expected B,C availability / default Cancel unavailable",selector_controls,timeout=15)
+            require(selector_controls()==controls,"Elevated selector changed")
+        if positive and not recovery:
+            chosen={"B":1102,"C":1103}[data_choice]
+            require(user.PostMessageW(controls[chosen],0x00F5,0,0),"Could not select exact synthetic data option")
+            def selected():
+                if modal()!=selector_identity:return False
+                result={}
+                for role in (1101,1102,1103):
+                    value=ctypes.c_size_t()
+                    if not user.SendMessageTimeoutW(controls[role],0x00F0,0,0,2,80,ctypes.byref(value)):
+                        return False
+                    result[role]=value.value
+                return result=={role:int(role==chosen) for role in (1101,1102,1103)}
+            wait_for("Exact Service data choice not settled",selected,timeout=5)
+            require(selected() and user.PostMessageW(controls[1001],0x00F5,0,0),"Cannot enter separate Service review")
+            title_service="AWQM 서비스 데이터 관리"
+            def service_dialog():
+                h=user.FindWindowW(None,title_service)
+                if not h or pid(h)!=helper_pid or not user.IsWindowVisible(h):return None
+                try:
+                    member,ht=inspect(helper_pid)
+                    if ht!=own or not member.samefile(app) or not clone(clone_pid):return None
+                    ancestry=parents();p=ancestry.get(helper_pid)
+                    if p!=clone_pid:
+                        bootstrap,bt=inspect(p)
+                        if bt!=own or not bootstrap.samefile(app) or ancestry.get(p)!=clone_pid:return None
+                    return h
+                except (OSError,ValueError,RuntimeError,TypeError):return None
+            def backup_selector():
+                h=service_dialog()
+                if not h:return None
+                roles={}
+                for control,_,kind,text,style in children(h):
+                    if kind=="button" and style in (4,9) and text in (
+                        "백업 없이 진행","검증 가능한 부분 백업을 외부 폴더에 저장"):
+                        value=ctypes.c_size_t()
+                        if not user.SendMessageTimeoutW(control,0x00F0,0,0,2,80,ctypes.byref(value)):return None
+                        roles[text]=(control,value.value)
+                    if kind=="button" and style in (0,1) and text=="선택한 작업 검토":roles["continue"]=(control,style)
+                    if kind=="button" and style==1 and text in ("Cancel","취소"):roles["cancel"]=(control,style)
+                return (h,roles) if set(roles)=={"백업 없이 진행","검증 가능한 부분 백업을 외부 폴더에 저장","continue","cancel"} else None
+            backup=wait_for("Explicit Service backup choice unavailable",backup_selector,timeout=45)
+            require(backup[1]["백업 없이 진행"][1]==0 and backup[1]["검증 가능한 부분 백업을 외부 폴더에 저장"][1]==0,
+                    "Service backup selection unexpectedly has default")
+            target="검증 가능한 부분 백업을 외부 폴더에 저장" if backed else "백업 없이 진행"
+            other="백업 없이 진행" if backed else "검증 가능한 부분 백업을 외부 폴더에 저장"
+            require(user.PostMessageW(backup[1][target][0],0x00F5,0,0),"Cannot select exact synthetic backup option")
+            def backup_selected():
+                current=backup_selector()
+                return current if current and current[0]==backup[0] and current[1][target][1]==1 and current[1][other][1]==0 else None
+            b=wait_for("Exact Service backup decision not settled",backup_selected,timeout=5)
+            destination=fixture.create_destination() if backed else None
+            require(backup_selected()==b and user.PostMessageW(b[1]["continue"][0],0x00F5,0,0),"Could not enter final approval")
+            if backed:
+                # Only the exact helper's native folder chooser may receive a
+                # synthetic existing protected directory. No caller path is
+                # passed to the product or selection helper.
+                def folder_dialog():
+                    found=[]
+                    @visitor
+                    def visit(h,_):
+                        if pid(h)!=helper_pid or not user.IsWindowVisible(h):return True
+                        rows=children(h)
+                        if "기존의 별도 보호된 백업 폴더 선택" not in " ".join(r[3] for r in rows):return True
+                        edits=[]
+                        for c,_,kind,label,style in rows:
+                            cls=ctypes.create_unicode_buffer(64)
+                            user.GetClassNameW(c,cls,len(cls))
+                            if cls.value.casefold()=="edit":edits.append(c)
+                        ok=[c for c,ident,kind,label,style in rows if kind=="button" and ident==1]
+                        if len(edits)==len(ok)==1:found.append((h,edits[0],ok[0]))
+                        return True
+                    user.EnumWindows(visit,0)
+                    try:
+                        member,ht=inspect(helper_pid)
+                        if ht!=own or not member.samefile(app) or not clone(clone_pid):return None
+                    except (OSError,ValueError,RuntimeError,TypeError):return None
+                    return found[0] if len(found)==1 else None
+                folder=wait_for("Native protected external folder chooser unavailable",folder_dialog,timeout=30)
+                typed=ctypes.create_unicode_buffer(str(destination));result=ctypes.c_size_t()
+                require(folder_dialog()==folder and user.SendMessageTimeoutW(folder[1],0x000C,0,ctypes.addressof(typed),2,500,ctypes.byref(result)),
+                        "Could not enter synthetic protected directory")
+                def typed_folder():
+                    if folder_dialog()!=folder:return None
+                    text=ctypes.create_unicode_buffer(1024);received=ctypes.c_size_t()
+                    if not user.SendMessageTimeoutW(folder[1],0x000D,len(text),ctypes.addressof(text),2,100,ctypes.byref(received)):return None
+                    return folder if text.value==str(destination) and user.IsWindowEnabled(folder[2]) else None
+                entered=wait_for("Exact typed protected destination not ready",typed_folder,timeout=10)
+                require(typed_folder()==entered and user.PostMessageW(entered[2],0x00F5,0,0),"Could not accept exact protected directory")
+                def backup_confirmation():
+                    h=service_dialog()
+                    if not h:return None
+                    rows=children(h);labels=" ".join(r[3] for r in rows)
+                    if ("외부 백업 가능" not in labels or "계정·자격 증명 제외" not in labels
+                        or "선택한 외부 보호 폴더에 백업을 생성하시나요?" not in labels):return None
+                    ok=[c for c,ident,kind,label,style in rows if kind=="button" and ident==6]
+                    cancel=[c for c,ident,kind,label,style in rows if kind=="button" and ident==2 and style==1]
+                    return (h,ok[0]) if len(ok)==len(cancel)==1 else None
+                separate=wait_for("Explicit separate backup creation approval unavailable",backup_confirmation,timeout=30)
+                require(not list(destination.iterdir()) and backup_confirmation()==separate
+                        and user.PostMessageW(separate[1],0x00F5,0,0),"Cannot separately approve synthetic backup")
+            def final_confirmation():
+                h=service_dialog()
+                if not h:return None
+                rows=children(h);labels=" ".join(text for _,_,_,text,_ in rows)
+                expected="서비스 수집 이력 초기화" if data_choice=="B" else "서비스 전체 초기화"
+                if (expected not in labels or "%ProgramData%" not in labels or ("검증된 외부 부분 백업을 사용합니다." if backed else "백업 없이 진행합니다.") not in labels
+                        or "삭제 파일:" not in labels or "선택한 백업 방식" not in labels
+                        or f"삭제 파일: {fixture.target_counts[data_choice][0]}개" not in labels
+                        or f"혼합 DB 일부 기록: {fixture.target_counts[data_choice][1]}개" not in labels):
+                    return None
+                buttons={ident:[(control,style) for control,i,kind,_,style in rows if kind=="button" and i==ident] for ident in (2,6,7)}
+                if any(len(v)!=1 for v in buttons.values()) or buttons[2][0][1]!=1:return None
+                return h,buttons[6 if affirm_data else 2][0][0]
+            final=wait_for("Exact Service mode/counts separate confirmation unavailable",final_confirmation,timeout=55)
+            fixture.assert_before()
+            if backed:fixture.verify_snapshot(destination)
+            require(final_confirmation()==final and user.PostMessageW(final[1],0x00F5,0,0),"Could not confirm/cancel exact fixture")
+            if affirm_data:
+                def data_success():
+                    h=service_dialog()
+                    if not h:return None
+                    rows=children(h);labels=" ".join(text for _,_,_,text,_ in rows)
+                    if ("선택한 서비스 데이터 처리가 완료되었습니다." not in labels
+                            or "서비스는 자동 시작하지 않았습니다." not in labels):return None
+                    buttons=[c for c,_,kind,text,_ in rows if kind=="button" and text.replace("&","").strip().casefold() in ("ok","확인")]
+                    return (h,buttons[0]) if len(buttons)==1 else None
+                done=wait_for("Exact verified Service data completion unavailable",data_success,timeout=100)
+                fixture.assert_after(data_choice,backup=backed,destination=destination)
+                require(data_success()==done and user.PostMessageW(done[1],0x00F5,0,0),"Could not dismiss exact data completion")
+            else:
+                tree.wait(timeout=30)
+                fixture.assert_before()
+                if backed:fixture.verify_snapshot(destination)
+                require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),
+                    "Service final Cancel modified installed program")
+                return {"mode":data_choice,"b_c_enabled":[True,True],"default_action":"Cancel",
+                        "final_confirmation_cancelled":True,"data_byte_exact":True,"backed":backed,"separate_backup_confirmation":backed}
+        elif not recovery:
+            require(user.PostMessageW(controls[1001 if affirm_a else 2],0x00F5,0,0),"Could not choose only A or Cancel")
+            if not affirm_a:
+                tree.wait(timeout=25)
+                require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),
+                        "Cancel changed the installed program")
+                return {"default":"A","disabled":["B","C"],"default_action":"Cancel","cancel_preserved":True}
         dismissed=set()
         def finished():
             if tree.poll() is not None:return True
@@ -184,6 +399,11 @@ def probe_selector(uninstaller,app,*,affirm_a):
             return False
         wait_for("Program-only machine uninstall did not complete",finished,timeout=100)
         require(tree.returncode==0 and not app.exists() and not registration_exists(),"A failed to remove only the program")
+        if positive:
+            fixture.assert_after(data_choice,backup=backed,disposition=recovery or "commit")
+            return {"mode":data_choice,"program_removed":True,"registration_removed":True,
+                    "verified_data_outcome":True,"separate_final_confirmation":True,
+                    "no_backup_selected_explicitly":not backed and not recovery,"recovery":recovery,"backed":backed}
         return {"a_program_removed":True,"a_registration_removed":True}
     finally:
         # Never click an unknown modal or terminate an unrelated process.
