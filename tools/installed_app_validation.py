@@ -731,23 +731,67 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
         except (OSError,TypeError,ValueError):
             return None
 
+    second_observed={"state":"not_seen"}
     def second_confirmation(helper):
         if data_choice is None:
             return None
         title={"B":"수집 이력 삭제 후 제거","C":"모든 데이터 삭제 후 제거"}[data_choice]
         h=user.FindWindowW(None,title)
-        if not h or owner_pid(h)!=helper or not user.IsWindowVisible(h):
+        if not h:
+            return None
+        if owner_pid(h)!=helper or not user.IsWindowVisible(h):
+            second_observed.update(state="unverified_window")
             return None
         rows=children(h,helper)
         contents=" ".join(item[2] for item in rows)
         expected=str(local/"AWQM"/"desktop")
-        if ("현재 사용자 데이터 폴더:" not in contents or expected.casefold() not in contents.casefold()
-                or "삭제 대상 파일:" not in contents or "분류하지 못한 항목" not in contents):
-            return None
+        fields={"scope_label":"현재 사용자 데이터 폴더:" in contents,
+                "exact_scope":expected.casefold() in contents.casefold(),
+                "target_count":"삭제 대상 파일:" in contents,
+                "unclassified_count":"분류하지 못한 항목" in contents}
         buttons={ident:[item[0] for item in rows if item[1]==ident] for ident in (2,6,7)}
-        if any(len(v)!=1 for v in buttons.values()):
+        second_observed.update(state="window_seen",fields=fields,buttons={ident:len(values) for ident,values in buttons.items()})
+        if not all(fields.values()) or any(len(v)!=1 for v in buttons.values()):
             return None
         return h,buttons[2][0]
+
+    def bounded_review_failure(clone,helper):
+        # No arbitrary window interaction. Read only fixed known support
+        # outcomes within the verified original/clone/helper process chain.
+        found=[]; categories=[]
+        @visitor
+        def visit(hwnd,_):
+            pid=owner_pid(hwnd)
+            if pid not in (clone,helper) or not user.IsWindowVisible(hwnd):
+                return True
+            try:
+                if pid==clone:
+                    verified,_=clone_evidence(pid)
+                    if not all(verified):return True
+                else:
+                    image,tok=inspect(pid)
+                    if tok!=own or not image.samefile(app):return True
+                caption=ctypes.create_unicode_buffer(512)
+                user.GetWindowTextW(hwnd,caption,len(caption))
+                label={"AWQM 제거 범위 선택":"selector","수집 이력 삭제 후 제거":"history",
+                       "모든 데이터 삭제 후 제거":"full"}.get(caption.value,"other")
+                rows=children(hwnd,pid)
+                code=None
+                for _,_,value in rows:
+                    match=re.search(r"\[AWQM review: (12|13|14)\]$",value)
+                    if match:
+                        code=int(match[1])
+                        break
+                categories.append({"owner":"clone" if pid==clone else "helper","window":label,
+                                   "support":code})
+                if pid==clone and code in (12,13,14):
+                    ok=[r[0] for r in rows if r[1]==1]
+                    if len(ok)==1:found.append((hwnd,ok[0],code))
+            except (OSError,ValueError,TypeError):
+                pass
+            return len(categories)<8
+        user.EnumWindows(visit,0)
+        return categories,found[0] if len(found)==1 else None
 
     def disposable_data_snapshot():
         import stat
@@ -869,8 +913,22 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
             wait_for("Selected data review did not settle",selected_choice,timeout=5)
             if not selected_choice() or not user.PostMessageW(selectors[1001],0x00F5,0,0):
                 raise RuntimeError("Could not enter only the exact second review")
-            confirm=wait_for("Exact disposable second confirmation was not observed",
-                             lambda:second_confirmation(helper_pid),timeout=20)
+            try:
+                confirm=wait_for("Exact disposable second confirmation was not observed",
+                                 lambda:second_confirmation(helper_pid),timeout=20)
+            except TimeoutError:
+                categories,block=bounded_review_failure(clone_pid,helper_pid)
+                evidence={"choice":data_choice,"second":second_observed,"windows":categories,
+                          "fence_live":fence_visible(),"profile_files":len(before_data or {}),
+                          "raw_history_present":bool(before_data and any(re.fullmatch(
+                              r"data[\\/]radio_(?:[0-9]{8}|(?:5m|1h)_[0-9]{6})\.db",name) for name in before_data)),
+                          "mixed_database_present":bool(before_data and any(name.replace("\\","/") in
+                              ("devices.sqlite3","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3")
+                              for name in before_data))}
+                if block and bounded_review_failure(clone_pid,helper_pid)[1]==block:
+                    user.PostMessageW(block[1],0x00F5,0,0) # dismiss only known fail-closed result
+                    tree.wait(timeout=20)
+                raise RuntimeError("Exact disposable second confirmation not observed: "+json.dumps(evidence,sort_keys=True)) from None
             if second_confirmation(helper_pid)!=confirm or fence_visible() is not True:
                 raise RuntimeError("Second confirmation no longer belongs to the held helper")
             if not user.PostMessageW(confirm[1],0x00F5,0,0):

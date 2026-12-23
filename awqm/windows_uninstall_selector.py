@@ -76,4 +76,5 @@ def run_native_uninstall_selection():
     if type(result) is not Outcome:
         return 12
     return {Outcome.PROGRAM_ONLY:0,Outcome.VERIFIED_COMPLETE:10,
-            Outcome.CANCELLED:11,Outcome.BLOCKED:12,Outcome.NOT_AVAILABLE:13}[result]
+            Outcome.CANCELLED:11,Outcome.BLOCKED:12,Outcome.NOT_AVAILABLE:13,
+            Outcome.REVIEW_REJECTED:14}[result]

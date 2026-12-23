@@ -17,7 +17,8 @@ class NativeSelectorTests(TestCase):
         from awqm.windows_uninstall_selector import run_native_uninstall_selection
         from awqm import windows_uninstall_prompt as prompt
         for result,code in ((Outcome.PROGRAM_ONLY,0),(Outcome.VERIFIED_COMPLETE,10),
-                            (Outcome.CANCELLED,11),(Outcome.BLOCKED,12),(Outcome.NOT_AVAILABLE,13)):
+                            (Outcome.CANCELLED,11),(Outcome.BLOCKED,12),(Outcome.NOT_AVAILABLE,13),
+                            (Outcome.REVIEW_REJECTED,14)):
             with patch.object(prompt,"run_held_uninstall_review",return_value=result) as run:
                 self.assertEqual(run_native_uninstall_selection(),code)
                 selector=run.call_args.args[0]

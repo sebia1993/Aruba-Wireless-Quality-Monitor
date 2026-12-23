@@ -13,6 +13,7 @@ class Outcome(Enum):
     CANCELLED = "cancelled"
     BLOCKED = "blocked"
     NOT_AVAILABLE = "not_available"
+    REVIEW_REJECTED = "review_rejected"
 
 
 def _interactive_standard_token():
@@ -95,7 +96,12 @@ def confirm_and_run(choice, *, transport=None):
         return Outcome.NOT_AVAILABLE
     session = WindowsUninstallReset(authority=authority)
     try:
-        review = session.preview(choice)
+        try:
+            review = session.preview(choice)
+        except (StalePlan, ScopeUnsafe, CollectionBusy, OSError):
+            # A distinct bounded status lets the installer tell the user
+            # review failed BEFORE the final confirmation or any mutation.
+            return Outcome.REVIEW_REJECTED
         if _ask(*_confirmation(choice, review)) is not True:
             return Outcome.CANCELLED
         if not authority():

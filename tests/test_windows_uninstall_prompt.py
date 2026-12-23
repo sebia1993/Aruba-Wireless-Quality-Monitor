@@ -97,3 +97,10 @@ class UninstallPromptTests(TestCase):
             self.assertIs(run_held_uninstall_review(lambda:Choice.A),Outcome.PROGRAM_ONLY)
         self.runner.assert_not_called()
         self.modal.assert_not_called()
+
+    def test_preview_rejection_is_a_distinct_fail_closed_support_result(self):
+        self.session.preview.side_effect=RecoveryRequired()
+        self.assertIs(confirm_and_run(Choice.B,transport=lambda:self.live),Outcome.REVIEW_REJECTED)
+        self.modal.assert_not_called()
+        self.session.execute.assert_not_called()
+        self.session.cancel.assert_called_once()

@@ -226,8 +226,12 @@ begin
         ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode) then
       ReviewCode := 12;
     if (ReviewCode <> 0) and (ReviewCode <> 10) then begin
-      if ReviewCode <> 11 then
-        MsgBox('제거 범위 또는 안전 조건을 확인하지 못했습니다. 프로그램 제거를 중단합니다.', mbError, MB_OK);
+      if ReviewCode = 14 then
+        MsgBox('데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]', mbError, MB_OK)
+      else if ReviewCode = 13 then
+        MsgBox('현재 사용자 확인 또는 제거 권한을 검증하지 못했습니다. 프로그램 제거를 중단합니다. [AWQM review: 13]', mbError, MB_OK)
+      else if ReviewCode <> 11 then
+        MsgBox('제거 범위 또는 안전 조건을 확인하지 못했습니다. 프로그램 제거를 중단합니다. [AWQM review: 12]', mbError, MB_OK);
       Abort;
     end;
   end;
