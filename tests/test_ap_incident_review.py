@@ -150,6 +150,22 @@ class UnifiedReviewTests(TestCase):
                                      hangs=[],incidents=[],mode="review")
         self.assertEqual([r["id"] for r in selected],["b"])
 
+    def test_missing_exact_connection_is_unknown_in_list_and_detail(self):
+        from awqm.ap_incident_review import project_ap_review,project_ap_detail
+        rows=[dict(id=token,controller="w",ap_name=token,published_at=100,
+            operator_reading=dict(fresh_rows=1,scope_rows=1,review_rf_reasons=[]))
+            for token in ("missing","positive")]
+        coverage=dict(connection="partial",hang="ready",incidents="ready")
+        connections=[dict(ap_token="positive",controller="w",state="connected",last_valid=100)]
+        counts,all_rows=project_ap_review(rows,connections=connections,hangs=[],incidents=[],
+            mode="all",coverage=coverage)
+        self.assertEqual(counts["unknown"],1)
+        self.assertEqual(counts["review"],0)
+        actual=[project_ap_detail(r,dict(publication=100,coverage=coverage,connections=connections),
+                                  maintained=False)["review"]["unknown"] for r in rows]
+        self.assertEqual(actual,[True,False])
+        self.assertEqual(actual,[r["review"]["unknown"] for r in all_rows])
+
     def test_projection_before_paging_and_actual_radio_scope(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -228,7 +244,7 @@ class UnifiedReviewTests(TestCase):
                 self.assertEqual((result["total"],len(result["rows"])),(39,9))
                 self.assertTrue(all(row["ledger_only"] for row in result["rows"]))
                 self.assertEqual(result["review_summary"]["all"],43)
-                self.assertEqual(result["review_summary"]["unknown"],2) # one retained stale Radio + one ledger UNKNOWN
+                self.assertEqual(result["review_summary"]["unknown"],4) # three RF APs lack exact connection evidence + one ledger UNKNOWN
                 self.assertNotIn("site:02:",str(result))
                 from awqm.ap_incident_review import noc_review_frame
                 noc=noc_review_frame(view,ctx,{},source="service",rf_list_reference=(DEFAULT_RF_POLICY,"standard"))

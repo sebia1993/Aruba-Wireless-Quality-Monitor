@@ -3235,25 +3235,36 @@ window.AwqmUnified = (() => {
       const review=f.review, confirmed=node("section",null,"operator-noc-signal");
       confirmed.setAttribute("aria-label","서비스 영향 확인 장애");
       const known=review.cases?.impact_confirmed;
-      confirmed.append(node("h3","서비스 영향 확인 장애 · "+(Number.isSafeInteger(known)?known+"건":"미확인")));
-      if(!f.current||!review.cases?.complete)confirmed.append(node("p","최근 확인 결과 · 일부 범위 또는 근거 미확인"));
-      for(const event of review.confirmed_cases||[]){
-        const line=node("div",(event.name||"AP 식별 미확인")+" · "+(event.controller||"담당 미확인")+
-          " · "+(event.id||"사건 번호 미확인")+" · "+(event.reason||"증상 미확인"));
+      const caseComplete=f.current&&review.cases?.complete===true;
+      const knownText=(Number.isSafeInteger(known)&&caseComplete)?known+"건":
+        Number.isSafeInteger(known)&&known>0?"확인 "+known+"건 · 전체 미확인":"미확인";
+      confirmed.append(node("h3","서비스 영향 확인 장애 · "+knownText));
+      if(!caseComplete)confirmed.append(node("p","최근 확인 결과 · 일부 범위 또는 근거 미확인"));
+      const allConfirmed=Array.isArray(review.confirmed_cases)?review.confirmed_cases:[];
+      const stageName={action_needed:"조치 필요",working:"조치 중",recovery_pending:"복구 확인 대기",held:"보류·예외"};
+      for(const event of allConfirmed.slice(0,5)){
+        const line=node("div",null,"operator-noc-confirmed-case");
+        line.append(node("strong",(event.name||"AP 식별 미확인")+" · "+(event.controller||"소속 미확인")),
+          node("span",(event.id||"사건 번호 미확인")+" · "+(event.reason||"증상 미확인")),
+          node("small","시작 "+time(event.started)+" · 영향 확인 "+time(event.impact_at)+" · 최근 확인 "+time(event.updated)),
+          node("small",(stageName[event.workflow?.stage]||"상태 미확인")+" · "+
+            (event.assignee||(event.workflow?.assignee_state==="unassigned"?"미배정":"담당 미확인"))));
         if(actions.openNocCase)line.append(button("사건 원본 보기",ev=>actions.openNocCase(event,ev.currentTarget),"noc-case:"+event.source+":"+event.id));
         confirmed.append(line);
       }
+      if(allConfirmed.length>5)confirmed.append(node("p","추가 영향 확인 사건 "+(allConfirmed.length-5)+"건"));
       if(actions.openNocWorkflow)confirmed.append(button("영향 확인 사건 전체",ev=>actions.openNocWorkflow("impact",ev.currentTarget),"noc-cases-impact"));
       root.prepend(confirmed);
       const stages=node("dl",null,"operator-noc-counts");
       const caseValues=review.cases||{}, apValues=review.summary||{};
-      const display=(n,unit)=>Number.isSafeInteger(n)?(f.current?"":"최근 확인 ")+n+unit:"미확인";
-      for(const [name,value,key,open] of [["확인 필요 AP",display(apValues.review,"대"),"review",actions.openNocReview],
-        ["현재 사건",display(caseValues.total,"건"),"all",actions.openNocWorkflow],
-        ["조치 필요",display(caseValues.action_needed,"건"),"action_needed",actions.openNocWorkflow],
-        ["조치 중",display(caseValues.working,"건"),"working",actions.openNocWorkflow],
-        ["복구 확인 대기",display(caseValues.recovery_pending,"건"),"recovery_pending",actions.openNocWorkflow],
-        ["수집 미확인",display(apValues.unknown,"대"),"unknown",actions.openNocReview]]){
+      const display=(n,unit,complete)=>Number.isSafeInteger(n)&&f.current&&complete?n+unit:
+        Number.isSafeInteger(n)&&n>0?"확인 "+n+unit+" · 전체 미확인":"미확인";
+      for(const [name,value,key,open] of [["확인 필요 AP",display(apValues.review,"대",apValues.complete===true),"review",actions.openNocReview],
+        ["현재 사건",display(caseValues.total,"건",caseValues.complete===true),"all",actions.openNocWorkflow],
+        ["조치 필요",display(caseValues.action_needed,"건",caseValues.complete===true),"action_needed",actions.openNocWorkflow],
+        ["조치 중",display(caseValues.working,"건",caseValues.complete===true),"working",actions.openNocWorkflow],
+        ["복구 확인 대기",display(caseValues.recovery_pending,"건",caseValues.complete===true),"recovery_pending",actions.openNocWorkflow],
+        ["수집 미확인",display(apValues.unknown,"대",apValues.complete===true),"unknown",actions.openNocReview]]){
         const item=node("div");item.append(node("dt",name),node("dd",value));
         if(open)item.append(button(name+" 보기",ev=>open(key,ev.currentTarget),"noc-view:"+key));
         stages.append(item);
@@ -3291,7 +3302,7 @@ window.AwqmUnified = (() => {
           nextSteps.append(node("span","다음 점검: "+(next[kind]||"근거 확인")));
           for(const event of row.cases||[])nextSteps.append(node("small",(event.id||"사건 번호 미확인")+" · "+
             ({action_needed:"조치 필요",working:"조치 중",recovery_pending:"복구 확인 대기",held:"보류"}[event.workflow?.stage]||"상태 미확인")+
-            " · "+(event.assignee||"담당 미확인")));
+            " · "+(event.assignee||(event.workflow?.assignee_state==="unassigned"?"미배정":"담당 미확인"))));
           if(actions.openNocCase)for(const event of row.cases||[])
             nextSteps.append(button("사건 원본 보기",ev=>actions.openNocCase(event,ev.currentTarget),"noc-row-case:"+event.source+":"+event.id));
           if(!row.cases?.length)nextSteps.append(node("small","사건 미등록"));

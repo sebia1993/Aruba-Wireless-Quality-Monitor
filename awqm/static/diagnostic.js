@@ -4218,7 +4218,7 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
       "현재 저장 관측에서 "+(labels[kind]||labels.unknown)+" 상태가 확인되었습니다. 원인은 별도 확인이 필요합니다."));
   const stamp=review.last_valid||detail.operator_reading?.oldest_observed_at;
   section.append(el("p","최근 유효 시각: "+(Number.isSafeInteger(stamp)?kst(stamp)+" KST":"미확인")+
-    (review.unknown?" · 일부 출처 미확인 / 해당 구간의 지속 시간 미확정":""),"obs-note"));
+    (review.unknown||review.coverage_incomplete?" · 일부 출처 미확인 / 해당 구간의 지속 시간 미확정":""),"obs-note"));
   const reasons=Array.isArray(review.reasons)?review.reasons:[];
   if(reasons.length){
     const list=el("ul",null,"ap-incident-reasons");
@@ -4226,6 +4226,7 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
       let text=labels[reason.kind]||"근거 미확인";
       if(reason.metric)text+=" · "+({utilization:"사용률",interference:"간섭률",noise:"NF"}[reason.metric]||"측정값")+
         " "+reason.value+(reason.metric==="noise"?" dBm":"%")+" · "+(reason.band||"대역 미확인")+" CH "+(reason.channel??"미확인");
+      if(reason.kind==="impact")text+=" · 영향 확인 "+(Number.isSafeInteger(reason.impact_at)?kst(reason.impact_at)+" KST":"시각 미확인");
       if(Number.isSafeInteger(reason.first_at))text+=" · 최초 "+kst(reason.first_at)+" KST";
       if(Number.isSafeInteger(reason.last_at))text+=" · 최근 "+kst(reason.last_at)+" KST";
       if(Number.isSafeInteger(reason.observed_seconds))text+=" · 유효 관측 "+reason.observed_seconds+"초";
@@ -8529,6 +8530,7 @@ function incidentIndex(section,openPanel){
           const details=el("details");
           details.append(el("summary","출처·근거"));
           for(const src of r.sources)details.append(el("p",sources[src.source]+" · "+src.id+" · "+(src.state||r.state)));
+          if(r.impact)details.append(el("p","영향 확인 "+(Number.isSafeInteger(r.impact_at)?kst(r.impact_at)+" KST":"시각 미확인")));
           if(r.ended)details.append(el("p","종료 "+kst(r.ended)));
           if(r.observed_recovery)details.append(el("p","관측상 회복 "+kst(r.observed_recovery)+
             (r.service_recovery||r.ended?"":" · 서비스 복구 확인 대기")));

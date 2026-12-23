@@ -135,19 +135,22 @@ def _hang(view, context, start, end):
                    (SELECT action_type FROM hang_operator_actions a WHERE a.incident_id=i.incident_id
                     ORDER BY a.created_utc DESC, a.action_id DESC LIMIT 1),
                    EXISTS(SELECT 1 FROM hang_operator_actions a WHERE a.incident_id=i.incident_id
-                          AND a.action_type='MITIGATION')
+                          AND a.action_type='MITIGATION'),
+                   (SELECT MIN(COALESCE(a.action_utc,a.created_utc)) FROM hang_operator_actions a
+                    WHERE a.incident_id=i.incident_id AND (a.action_type='CONFIRM_IMPACT' OR
+                          (a.action_type='RETEST' AND a.original_ap=1 AND a.retest_result='FAILURE')))
               FROM hang_incidents i WHERE i.updated_utc >= ? AND i.updated_utc < ?
             """, (start, end)).fetchmany(_MAX_CASES+1)
     if len(rows) > _MAX_CASES:
         raise RuntimeError("source capacity")
     for (ident, ap, owner, stage, impact, reason, close, first, auto, report, registered,
-         updated, ended, observed_recovery, service_recovery, note, confirmed, action, actual_work) in rows:
+         updated, ended, observed_recovery, service_recovery, note, confirmed, action, actual_work, impact_at) in rows:
         if ap.startswith("service-group:"):
             continue
         yield {"id": ident, "physical": ap, "controller": context.get("owners", {}).get(owner),
                "unassigned_report": not owner and reason == "OPERATOR_REPORT",
                "state": stage, "impact": bool(confirmed or impact == "IMPACT_CONFIRMED"),
-               "service_state": impact, "observed_recovery": observed_recovery,
+               "service_state": impact, "observed_recovery": observed_recovery, "impact_at":impact_at,
                "service_recovery": service_recovery, "working": action == "MITIGATION" and not ended,
                "actual_work":bool(actual_work),
                "reason": reason, "close": close,
@@ -370,6 +373,8 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
                 original["sources"].append({"source":source, "id":row["id"], "state":row["state"],
                                             "updated":row["updated"], "ended":row.get("ended")})
                 original["impact"] |= row["impact"]
+                original["impact_at"]=min((t for t in (original.get("impact_at"),row.get("impact_at"))
+                                            if type(t) is int),default=None)
                 for key in ("suspected", "noted", "working", "actual_work", "assignee_known"):
                     original[key] = bool(original.get(key) or row.get(key))
                 for key in ("assignee", "action", "close", "observed_recovery", "ended"):

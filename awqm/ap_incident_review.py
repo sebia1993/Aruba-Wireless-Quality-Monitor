@@ -151,7 +151,7 @@ REVIEW_ORDER = {kind: rank for rank, kind in enumerate(
     ("impact", "down", "hang", "repeat", "rf_danger", "rf_watch"))}
 
 
-def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_order=False):
+def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_order=False, coverage=None):
     """Project the already authorized and filtered physical AP cohort.
 
     Join only opaque identity + exact owner. No current Radio is inferred from
@@ -179,7 +179,9 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                      if item.get("impact") and item.get("id") and
                      not item.get("observed_recovery")}
         if confirmed:
-            reasons.append(dict(kind="impact",cases=sorted(confirmed)))
+            timing=[item["impact_at"] for item in incident_index.get(identity,())
+                    if item.get("id") in confirmed and type(item.get("impact_at")) is int]
+            reasons.append(dict(kind="impact",cases=sorted(confirmed),impact_at=min(timing,default=None)))
         connection = connection_index.get(identity,())
         connection = connection[0] if len(connection)==1 else {}
         maintained = row.get("maintenance_active")
@@ -199,6 +201,7 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
             reasons.extend(op.get("review_rf_reasons",()))
         reasons.sort(key=lambda reason: REVIEW_ORDER[reason["kind"]])
         unknown = (not maintained and (connection.get("state") in ("unavailable","checking")
+                    or coverage is not None and connection.get("state") not in ("connected","disconnected")
                     or len(connection_index.get(identity,()))>1
                     or not row.get("ledger_only") and (op.get("fresh_rows",0)<op.get("scope_rows",1)
                     or not op.get("fresh_rows"))))
@@ -232,7 +235,9 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                 unknown=bool(unknown),representative=reasons[0]["kind"] if reasons else
                 "maintained" if maintained else "unknown" if unknown else "no_current_reason",
                 last_valid=connection.get("last_valid"),
-                connection_reason=connection.get("reason"))))
+                connection_reason=connection.get("reason"),
+                coverage=dict(coverage or {}),coverage_incomplete=coverage is not None and
+                    coverage!={"connection":"observed","hang":"ready","incidents":"ready"})))
     if not preserve_order and mode!="all":
         selected.sort(key=lambda row:(REVIEW_ORDER.get(row["review"]["representative"],len(REVIEW_ORDER)),
                                       row["ap_name"].casefold(),row["controller"],row["id"]))
@@ -258,18 +263,12 @@ def project_ap_detail(detail, context, *, maintained):
         reading.pop("client_peak_radio", None)
         row["operator_reading"] = reading
     _, rows = project_ap_review([row], connections=ctx.get("connections", ()) if valid else (),
-        hangs=ctx.get("hangs", ()) if valid else (), incidents=ctx.get("incidents", ()) if valid else (), mode="all")
+        hangs=ctx.get("hangs", ()) if valid else (), incidents=ctx.get("incidents", ()) if valid else (), mode="all", coverage=coverage)
     projected = rows[0]
     review = projected["review"]
     # Lack of incident evidence must not be described as no service impact.
     review["service_impact"] = ("confirmed" if review["confirmed"] else
         "not_confirmed" if coverage.get("incidents") == "ready" else "unconfirmed")
-    if not maintained and (not valid or coverage.get("connection") != "observed" or
-            coverage.get("hang") != "ready" or coverage.get("incidents") != "ready"):
-        review["unknown"] = True
-        if not review["reasons"]:
-            review["representative"] = "unknown"
-    review["coverage"] = dict(coverage)
     review["cases"] = [{k: item.get(k) for k in ("id","source","controller","started","updated")}
         for item in ctx.get("incidents", ()) if valid and item.get("target") == detail["id"]
         and item.get("controller") == detail["controller"] and item.get("impact")
@@ -411,7 +410,7 @@ def compact_noc_review(rows, summary, cases, *, narrow, at):
         # unproved. Never make that case an extra identified AP.
         public={key:case.get(key) for key in (
             "id","source","kind","name","controller","target","impact","reason",
-            "started","updated","observed_recovery","assignee","workflow","ref","can_open")}
+            "started","updated","impact_at","observed_recovery","assignee","workflow","ref","can_open")}
         if not linked:
             public.update(target=None,can_open=False)
         public_cases.append(public)

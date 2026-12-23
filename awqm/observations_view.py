@@ -1633,7 +1633,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         review_summary, matched = project_ap_review(
             matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
             incidents=context.get("incidents",()), mode=review_mode,
-            preserve_order=bool(sort and sort!="severity"))
+            preserve_order=bool(sort and sort!="severity"),coverage=context.get("coverage"))
         review_summary["complete"] = bool(context.get("complete") and available and not meta.get("paused"))
         review_summary["coverage"] = context.get("coverage",{})
         review_summary["unlinked_connection"] = context.get("unlinked_connection",0)

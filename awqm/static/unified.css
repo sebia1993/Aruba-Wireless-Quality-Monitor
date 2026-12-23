@@ -1308,3 +1308,8 @@ div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:
 .incident-stage-badge[data-stage="recovery_pending"] { color:var(--warning, #b05e00); }
 .incident-stage-badge[data-stage="held"] { color:var(--muted, #637282); }
 .incident-stage-badge[data-impact="true"] { color:var(--danger, #b43132); font-weight:700; }
+
+.operator-noc-confirmed-case { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .75rem; padding:.45rem 0; border-block-start:1px solid var(--line); overflow-wrap:anywhere; }
+.operator-noc-confirmed-case strong { flex:0 1 auto; }
+.operator-noc-confirmed-case small { color:var(--muted); }
+@media(max-width:600px){ .operator-noc-confirmed-case { align-items:flex-start; flex-direction:column; } }

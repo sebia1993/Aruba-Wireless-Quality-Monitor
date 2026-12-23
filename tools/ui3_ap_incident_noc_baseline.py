@@ -15,7 +15,7 @@ from tools.ui3_ap_area_health_cards import sample_view
 from tools.ui3_routes import open_secondary
 
 
-def exercise(page, evidence=None):
+def exercise(page, evidence=None, confirmed_case=None):
     page.set_default_timeout(12000)
     page.locator("#nav [data-view=observations]").click()
     cards = page.get_by_role("group", name="AP 상태별 조회")
@@ -78,13 +78,31 @@ def exercise(page, evidence=None):
     page.locator("#noc-mode").click()
     noc=page.locator(".operator-noc")
     expect(noc).to_be_visible()
-    expect(noc.get_by_role("region",name="서비스 영향 확인 장애")).to_be_visible()
+    impact=noc.get_by_role("region",name="서비스 영향 확인 장애")
+    expect(impact).to_be_visible()
+    if confirmed_case:
+        expect(impact).to_contain_text(confirmed_case)
+        expect(impact).to_contain_text("AP-3F-01")
+        expect(impact).to_contain_text("최근 확인")
+        expect(impact).to_contain_text("영향 확인")
+        expect(impact).not_to_contain_text("영향 확인 미확인")
+        expect(impact).to_contain_text("조치 중")
+        expect(impact.get_by_role("button",name="사건 원본 보기")).to_have_count(1)
     card=noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")
     expect(card).to_have_count(1)
     expect(card).to_contain_text("AP 끊김")
     expect(card).to_contain_text("미측정")
     expect(noc.locator(".operator-noc-card").filter(has_text="AP-3F-03")).to_have_count(0)
     capture("app-04")
+    if confirmed_case:
+        impact.get_by_role("button",name="사건 원본 보기").click()
+        index=page.locator("#incident-index")
+        expect(index).to_contain_text("선택한 정확한 사건")
+        expect(index).to_contain_text(confirmed_case)
+        expect(index.get_by_role("row").filter(has_text="AP-3F-01")).to_have_count(1)
+        capture("app-04-case")
+        page.go_back()
+        expect(impact).to_contain_text(confirmed_case)
     noc.get_by_role("button",name="확인 필요 AP 보기",exact=True).click()
     expect(cards.get_by_role("button",name="확인 필요",exact=False)).to_have_attribute("aria-pressed","true")
     expect(listing.get_by_role("row").filter(has_text="Ledger fixture Down")).to_have_count(1)
@@ -125,6 +143,10 @@ def main():
                 tx.put("watermarks",matched,dict(uid=matched,site="fixture",scope="east",controller="WLC-1",
                     service="service",name="AP-3F-01",at=now,deadline=now+600,state="DOWN",
                     severity="warning",risk="R0",last_valid=now,down_since=now-30,metrics={}))
+                normal="fixture:02:00:00:00:00:03"
+                tx.put("watermarks",normal,dict(uid=normal,site="fixture",scope="east",controller="WLC-1",
+                    service="service",name="AP-3F-03",at=now,deadline=now+600,state="UP",
+                    severity="normal",risk="R0",last_valid=now,metrics={}))
                 tx.put("peers","east",dict(at=now,state="success",scope="east"))
                 event="fixture-closed-check"
                 tx.put("incidents",event,dict(uid=uid,site="fixture",scope="east",controller="WLC-1",
@@ -135,6 +157,17 @@ def main():
                 event="fixture-open-check"
                 tx.put("incidents",event,dict(uid=matched,site="fixture",scope="east",controller="WLC-1",
                     name="AP-3F-01",kind="STATE_DOWN",state="open",at=now-5,started_at=now-30))
+            from awqm.hang_store import HangStore
+            hang=HangStore(view.store,clock=lambda:now)
+            confirmed=hang.record_observation(dict(ap_key=matched,owner_wlc_ip="192.0.2.1",cluster_group="fixture",
+                session_gen="1",run_id="hfixture",source_cmd="association",radio_id="radio-fixture",
+                observed_utc=now-30,observation_quality="OBSERVED",entry_reason="H03_CLIENT_ANOMALY",
+                stage="WATCH",evidence={"before":25,"after":3}))
+            revision=hang.detail(confirmed)["current_revision"]
+            case=hang.operator_action(dict(request_id="impact-fixture",action_type="CONFIRM_IMPACT",symptom_type="CONNECTION_FAILURE",
+                incident_id=confirmed,base_revision=revision,action_utc=now-10),actor="fixture")
+            case=hang.operator_action(dict(request_id="mitigation-fixture",action_type="MITIGATION",
+                incident_id=confirmed,base_revision=case["current_revision"],action_utc=now-5),actor="fixture")
             with server(root/"desktop") as (url,token,devices), pw.chromium.launch(
                     executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
                 devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
@@ -142,7 +175,7 @@ def main():
                     page=browser.new_page(viewport={"width":1366,"height":768})
                     page.goto(url+"#settings="+token)
                     try:
-                        exercise(page,target)
+                        exercise(page,target,confirmed)
                     finally:
                         assert not devices.monitor.requests
         finally:
