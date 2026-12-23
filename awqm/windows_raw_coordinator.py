@@ -73,7 +73,7 @@ def _dependency_paths(state,intent,allowed):
     control,_=_canonical_root(state/"control")
     if lid!=intent.root_id:
         raise PlanRejected("raw dependency root changed")
-    children,observed=_ledger_evidence(state,live,allowed)
+    children,observed=_ledger_evidence(state,live,allowed,days=tuple(target.day for target in intent.targets))
     facts=dict(observed)
     required={"core.db",*_OPTIONAL_DATA}
     if (not required<=set(facts)<=required|_PINNABLE_METADATA|{_CONTROL_LEDGER}

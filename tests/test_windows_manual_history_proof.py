@@ -129,6 +129,8 @@ class WindowsHistoryProofTest(TestCase):
             (data/"maintenance.json").write_text('{"status":"idle","last_attempt":123}',encoding="utf-8")
             from awqm.control_ledger import ControlLedger
             ControlLedger(state)
+            from test_manual_history_protection import seed_disjoint_history
+            seed_disjoint_history(data,now)
             HangInvestigationManager(state,clock=lambda:now)
             UserInterventionStore(data/"user-interventions.db")
             for path in data.iterdir():

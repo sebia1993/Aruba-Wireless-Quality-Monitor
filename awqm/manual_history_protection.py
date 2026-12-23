@@ -33,7 +33,7 @@ _OPTIONAL_DATA={
 # These are independent, retained operator/presentation metadata. They are
 # never deletion targets, and existing files become deny-write/delete pins.
 # The three temporal operator ledgers remain mandatory native proof members.
-_PINNABLE_METADATA=frozenset(("interests.db","maintenance.json"))
+_PINNABLE_METADATA=frozenset(("interests.db","maintenance.json","hourly-rf-v2.db","association.db"))
 _CONTROL_LEDGER="control/control-ledger.db"
 _CONTROL_TABLES=frozenset(("control_meta","control_journal","control_actions",
                           "control_locks","control_audit_mirror"))
@@ -66,7 +66,53 @@ def _empty(db,tables):
             raise PlanRejected("protected incident or operator records present")
 
 
-def _independent_metadata(path, before, *, deadline, authorized):
+def _disjoint_modern_history(db,name,days):
+    """A parallel store may be pinned unchanged only if none of the selected
+    dates intersects its actual evidence. Do not claim deletion of its rows.
+    """
+    if type(days) is not tuple or not 1<=len(days)<=31:
+        raise PlanRejected("modern history selection unavailable")
+    windows=tuple((day_start(day),day_start(day)+86400) for day in days)
+    if name=="association.db":
+        if _tables(db)!={"association_segments"}:
+            raise PlanRejected("unknown association history schema")
+        bad=db.execute("SELECT 1 FROM association_segments WHERE typeof(first_at)!='integer' OR "
+                       "typeof(last_at)!='integer' OR first_at<0 OR last_at<first_at LIMIT 1").fetchone()
+        if bad or any(db.execute("SELECT 1 FROM association_segments WHERE first_at<? AND last_at>=? LIMIT 1",
+                                  (end,start)).fetchone() for start,end in windows):
+            raise PlanRejected("selected dates intersect association history")
+        return
+    tables={"rf_hourly_meta","rf_hourly_v2","rf_5m_v2","rf_seen_samples_v2","rf_frame_stats_v2"}
+    if (_tables(db)!=tables or db.execute("SELECT value FROM rf_hourly_meta WHERE key='schema_version'").fetchone()!=("2",)):
+        raise PlanRejected("unknown hourly RF history schema")
+    fields={
+        "rf_hourly_v2":(("hour_start","day_start"),("first_valid_at","last_valid_at","cur_streak_start","cur_streak_last")),
+        "rf_5m_v2":(("bucket_start",),()),
+        "rf_seen_samples_v2":(("observed_at",),()),
+        "rf_frame_stats_v2":(("hour_start","frame_ts"),()),
+    }
+    for table,(required,optional) in fields.items():
+        # Fixed schema identifiers, never selected from caller, and SQLite
+        # progress handler bounds malformed/large scans.
+        for field in required+optional:
+            malformed=f"typeof({field})!='integer' OR {field}<0"
+            if field in optional:
+                malformed=f"{field} IS NOT NULL AND ({malformed})"
+            if db.execute(f"SELECT 1 FROM {table} WHERE {malformed} LIMIT 1").fetchone():
+                raise PlanRejected("unverified modern history timestamp")
+            if any(db.execute(f"SELECT 1 FROM {table} WHERE {field}>=? AND {field}<? LIMIT 1",
+                              bounds).fetchone() for bounds in windows):
+                raise PlanRejected("selected dates intersect modern RF history")
+        if table=="rf_hourly_v2":
+            for first,last in (("first_valid_at","last_valid_at"),("cur_streak_start","cur_streak_last")):
+                if db.execute(f"SELECT 1 FROM {table} WHERE ({first} IS NULL)!=({last} IS NULL) OR {last}<{first} LIMIT 1").fetchone():
+                    raise PlanRejected("unverified modern history interval")
+                if any(db.execute(f"SELECT 1 FROM {table} WHERE {first}<? AND {last}>=? LIMIT 1",
+                                  (end,start)).fetchone() for start,end in windows):
+                    raise PlanRejected("selected dates intersect modern RF interval")
+
+
+def _independent_metadata(path, before, *, deadline, authorized, days):
     if path.name=="interests.db":
         from .user_interests import verify_schema
         with _read(path,deadline,authorized) as db:
@@ -78,6 +124,9 @@ def _independent_metadata(path, before, *, deadline, authorized):
             verify_schema(db)
             if "dashboard_versions" in tables:
                 db.execute("SELECT scope,version FROM dashboard_versions LIMIT 0")
+    elif path.name in ("association.db","hourly-rf-v2.db"):
+        with _read(path,deadline,authorized) as db:
+            _disjoint_modern_history(db,path.name,days)
     elif path.name=="maintenance.json":
         if not 0<before[2]<=256*1024 or authorized() is not True:
             raise PlanRejected("maintenance metadata unverified")
@@ -110,7 +159,7 @@ def _operator_dependencies(db,name,tables):
     _empty(db,tables)
 
 
-def _ledger_evidence(state,live,authorized):
+def _ledger_evidence(state,live,authorized,*,days=()):
     deadline=monotonic()+3
     children=tuple(sorted(p.name for p in live.iterdir()))
     if len(children)>10000:
@@ -176,7 +225,7 @@ def _ledger_evidence(state,live,authorized):
         before=_closed_file(path)
         if before is None:
             raise PlanRejected("independent metadata missing")
-        _independent_metadata(path,before,deadline=deadline,authorized=authorized)
+        _independent_metadata(path,before,deadline=deadline,authorized=authorized,days=days)
         observations.append((name,before))
     if control_fact:
         observations.append(control_fact)
@@ -234,7 +283,7 @@ class _HistoryProtection:
                 return None
             if (tuple(_canonical_root(path)[1] for path in (self.state,self.live,self.backup))!=self.root_ids
                     or _backup_binding(self.backup,self.file_name,self._authorized)!=self.binding[0]
-                    or _ledger_evidence(self.state,self.live,self._authorized)!=self.binding[1]):
+                    or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days)!=self.binding[1]):
                 return None
             evidence=inspect_aggregate_deletion_evidence(self.live,self.backup,day,kind,
                 expected_rows=rows,authorized=self._authorized)
@@ -281,7 +330,7 @@ def build_history_protection(state,backup,plan,*,owner,quiescent,wall_clock=time
         if before is None:
             raise PlanRejected("selected aggregate missing")
         proof_bundle=_backup_binding(backup,name,allowed)
-        ledger=_ledger_evidence(state,live,allowed)
+        ledger=_ledger_evidence(state,live,allowed,days=plan.days)
         deadline=monotonic()+4
         with _read(file,deadline,allowed) as db:
             rows=tuple((day,db.execute(

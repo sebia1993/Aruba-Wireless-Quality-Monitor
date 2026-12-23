@@ -130,7 +130,7 @@ def review_raw_date_backup(state,backup,plan,*,owner,quiescent,wall_clock=time):
         if (len(marker)>_MANIFEST_MAX or sha256(marker).hexdigest()!=bundle[1]
                 or json.loads(marker,object_pairs_hook=_unique).get("include_raw") is not True):
             raise PlanRejected("selected backup is not raw-inclusive")
-        ledger=_ledger_evidence(state,live,active)
+        ledger=_ledger_evidence(state,live,active,days=plan.days)
         files=tuple(live/name for name in (*raw_names,*agg_names,"core.db"))
         stamps=tuple(_closed_file(path) for path in files)
         if any(stamp is None for stamp in stamps):
@@ -173,7 +173,7 @@ def review_raw_date_backup(state,backup,plan,*,owner,quiescent,wall_clock=time):
                 rows.append((day,count))
         if (sum(count for _,count in rows)>_MAX_TOTAL
                 or plan.selected_rows_by_kind!=(("raw",sum(count for _,count in rows)),)
-                or _backup_binding(backup,raw_names[0],active)!=bundle or _ledger_evidence(state,live,active)!=ledger
+                or _backup_binding(backup,raw_names[0],active)!=bundle or _ledger_evidence(state,live,active,days=plan.days)!=ledger
                 or tuple(_closed_file(path) for path in files)!=stamps
                 or tuple(_canonical_root(path)[1] for path in (state,live,backup))!=(sid,lid,bid) or not active()):
             raise PlanRejected("raw proof changed")

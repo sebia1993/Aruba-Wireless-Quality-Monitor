@@ -223,7 +223,10 @@ def windows_desktop_aggregate_lease(state, collection, expected_sid, *, file_nam
         collection,collection_id=_canonical_root(Path(collection))
         if _canonical_root(_native_desktop_state())!=(state,identity):
             raise PlanRejected("not the current native Desktop state root")
-        with local_collection_lease(),settings_restore_guard(state):
+        # The initialized WAL control ledger is now a pinned proof member.
+        # Ordinary mode=ro can create WAL/SHM on a clean closed database.
+        # Use the same strict non-mutating global exclusion as raw dates.
+        with local_collection_lease(),settings_restore_guard(state,strict_global=True):
             def allowed():
                 if (authorized() is not True or quiescent() is not True
                         or current_sid()!=expected_sid):

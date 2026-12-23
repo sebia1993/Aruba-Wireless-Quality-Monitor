@@ -113,6 +113,8 @@ class RawCoordinatorTests(TestCase):
         (data/"maintenance.json").write_text('{"status":"idle","last_attempt":123}',encoding="utf-8")
         from awqm.control_ledger import ControlLedger
         ControlLedger(root)
+        from test_manual_history_protection import seed_disjoint_history
+        seed_disjoint_history(data,now)
         control_bytes=(root/"control"/"control-ledger.db").read_bytes()
         original={p.name:p.read_bytes() for p in backup.iterdir()}
         preserved={p.name:p.read_bytes() for p in data.iterdir() if p.name not in {"core.db",*(f"radio_{d}.db" for d in days)}}

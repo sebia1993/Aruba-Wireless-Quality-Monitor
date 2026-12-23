@@ -260,3 +260,39 @@ class WindowsRawHistoryLeaseTest(TestCase):
                 deletion_handle(p).Close()
                 with closing(sqlite3.connect(p)) as db:
                     self.assertEqual(db.execute("SELECT value FROM fixture").fetchone(),(2,))
+
+
+class AggregateControlEvidenceTests(TestCase):
+    def test_aggregate_admission_keeps_initialized_control_wal_byte_exact(self):
+        from hashlib import sha256
+        from contextlib import nullcontext,contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.control_ledger import ControlLedger
+        from awqm.windows_manual_history_lease import windows_desktop_aggregate_lease
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            state=root/"AWQM"/"desktop"
+            data=state/"data";data.mkdir(parents=True)
+            ControlLedger(state)
+            control=state/"control"
+            (control/".control.lock").unlink(missing_ok=True)
+            before={p.name:sha256(p.read_bytes()).hexdigest() for p in control.iterdir()}
+            @contextmanager
+            def native(collection,names,allowed,*,acl_owner):
+                self.assertTrue(allowed())
+                self.assertEqual({p.name:sha256(p.read_bytes()).hexdigest() for p in control.iterdir()},before)
+                yield SimpleNamespace(active=allowed)
+            module="awqm.windows_manual_history_lease."
+            with (patch(module+"sys.platform","win32"),patch(module+"current_sid",return_value="fixture-sid"),
+                  patch(module+"_native_desktop_state",return_value=state),
+                  patch(module+"local_collection_lease",return_value=nullcontext()),
+                  patch("awqm.control_ledger.cross_session_mutex",return_value=nullcontext()) as mutex,
+                  patch(module+"_native_session",side_effect=native),
+                  patch(module+"resolve_runtime_storage_locations",return_value=SimpleNamespace(revision=0,collection=data)),
+                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                with windows_desktop_aggregate_lease(state,data,"fixture-sid",file_names=("radio_1h_202611.db",),
+                        authorized=lambda:True,quiescent=lambda:True) as held:
+                    self.assertTrue(held.active())
+                mutex.assert_called_once_with(state,strict_global=True)
+            self.assertEqual({p.name:sha256(p.read_bytes()).hexdigest() for p in control.iterdir()},before)

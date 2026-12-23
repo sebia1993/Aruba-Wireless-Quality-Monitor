@@ -14,6 +14,26 @@ from awqm.quality_ledger import QualityLedger
 from awqm.storage import AGG_SCHEMA,Store,day_start
 
 
+def seed_disjoint_history(data,now):
+    """Actual newer/parallel stores in a disposable profile, outside selection."""
+    from awqm.hourly_rf_store import HourlyRFStore
+    from awqm.association_history import AssociationHistory
+    hourly=HourlyRFStore(data,clock=lambda:now)
+    hourly.ingest_samples([dict(site="fixture",physical_ap_id="fixture:02:00:00:00:00:01",
+        radio_id="r0",band="5GHz",observed_at=now-3600,ap_name="fixture",
+        owner_wlc_id="WLC-1",utilization=20,interference=2,noise=-96,clients=3)])
+    hourly.close()
+    with Store(data,mode="diagnostic") as store:
+        AssociationHistory(store,"fixture",b"x"*32,{})
+    with closing(sqlite3.connect(data/"association.db")) as db,db:
+        db.execute("INSERT INTO association_segments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("fixture",now-3600,now-3500,"opaque","fixture","opaque","5GHz",
+                    "opaque","opaque","opaque","opaque",None,None,"unknown","observed"))
+    for name in ("hourly-rf-v2.db","association.db"):
+        with closing(sqlite3.connect(data/name)) as db:
+            db.execute("PRAGMA journal_mode=DELETE").fetchone()
+
+
 class BoundProtectionTest(TestCase):
     def setUp(self):
         self.state=Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -204,5 +224,27 @@ class BoundProtectionTest(TestCase):
         with closing(sqlite3.connect(path)) as db,db:
             db.execute("UPDATE control_meta SET value='1' WHERE key='restore_pending'")
         self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with self.assertRaises(PlanRejected):
+            self.prove()
+
+    def test_modern_hourly_and_association_files_only_admitted_when_selected_dates_disjoint(self):
+        seed_disjoint_history(self.live,self.now)
+        paths=[self.live/"hourly-rf-v2.db",self.live/"association.db"]
+        before={p:p.read_bytes() for p in paths}
+        proof=self.prove()
+        self.assertIsNotNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        self.assertEqual({p:p.read_bytes() for p in paths},before)
+        with closing(sqlite3.connect(self.live/"association.db")) as db,db:
+            db.execute("UPDATE association_segments SET first_at=?,last_at=?",
+                       (day_start(self.days[0])-10,day_start(self.days[0])+10))
+        self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with self.assertRaises(PlanRejected):
+            self.prove()
+        with closing(sqlite3.connect(self.live/"association.db")) as db,db:
+            db.execute("UPDATE association_segments SET first_at=?,last_at=?",
+                       (self.now-3600,self.now-3500))
+        with closing(sqlite3.connect(self.live/"hourly-rf-v2.db")) as db,db:
+            db.execute("INSERT INTO rf_seen_samples_v2 VALUES (?,?)",
+                       ("fixture-selected",day_start(self.days[1])+60))
         with self.assertRaises(PlanRejected):
             self.prove()
