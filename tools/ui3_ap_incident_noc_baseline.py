@@ -88,6 +88,11 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
         metadata.locator("summary").click()
     area.click()
     expect(area).to_have_attribute("aria-pressed","true")
+    model=page.locator('[data-focus-key^="operator-ap-model-"]').filter(has_text="AP-535")
+    expect(model).to_be_visible()
+    model.click()
+    expect(model).to_have_attribute("aria-pressed","true")
+    expect(page.locator('[data-focus-key="operator-ap-model-all"]')).to_have_attribute("aria-pressed","false")
     expect(listing.get_by_role("row").filter(has_text="Ledger fixture Down")).to_have_count(0)
     page.locator("#nav [data-view=overview]").click()
     page.locator("#noc-mode").click()
@@ -151,6 +156,7 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     noc.get_by_role("button",name="확인 필요 AP 보기",exact=True).click()
     expect(cards.get_by_role("button",name="확인 필요",exact=False)).to_have_attribute("aria-pressed","true")
     expect(page.locator('[data-focus-key="operator-ap-area-chip-all"]')).to_have_attribute("aria-pressed","true",timeout=15000)
+    expect(page.locator('[data-focus-key="operator-ap-model-all"]')).to_have_attribute("aria-pressed","true",timeout=15000)
     expect(listing.get_by_role("row").filter(has_text="Ledger fixture Down")).to_have_count(1)
     expect(listing.get_by_role("button",name="AP-3F-03",exact=True)).to_have_count(0)
     page.go_back()
@@ -238,6 +244,10 @@ def main():
             with server(root/"desktop") as (url,token,devices), pw.chromium.launch(
                     executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
                 devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
+                # Synthetic cached model identity, read-only; no fake API response.
+                devices.monitor.states["WLC-1"]={"running":False,"_ap_model_identity":{
+                    "02:00:00:00:00:01":"AP-535","02:00:00:00:00:02":"AP-535",
+                    "02:00:00:00:00:03":"AP-515"}}
                 with patch.object(devices.operations.diagnostics,"view",return_value=view):
                     page=browser.new_page(viewport={"width":1366,"height":768})
                     page.goto(url+"#settings="+token)
