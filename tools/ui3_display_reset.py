@@ -87,6 +87,22 @@ def exercise(page):
     }""")
     expect(help_dialog).to_have_count(0)
     expect(font.locator('[data-scale="sm"]')).to_be_focused()
+    # Native close events are queued. Reopen in the same JS turn before
+    # delivery, reproducing a fast operator action without waiting for a race.
+    page.keyboard.press("?")
+    expect(help_dialog).to_be_visible()
+    exact=page.evaluate("""() => {
+      const first=document.querySelector('#operator-shortcut-help[open]');
+      first.close();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+        {key:'?',bubbles:true,cancelable:true}));
+      const dialogs=[...document.querySelectorAll('#operator-shortcut-help')];
+      return {count:dialogs.length,open:dialogs.filter(d=>d.open).length,
+        selectedOpen:document.querySelector('#operator-shortcut-help')?.open===true};
+    }""")
+    assert exact=={"count":1,"open":1,"selectedOpen":True},exact
+    page.keyboard.press("Escape")
+    expect(help_dialog).to_have_count(0)
     for size in ("sm","lg","md","lg"):
         top=font.locator(f'[data-scale="{size}"]')
         top.focus()

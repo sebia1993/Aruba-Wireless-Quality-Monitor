@@ -11897,6 +11897,9 @@ window.addEventListener("beforeprint",()=>{
 window.addEventListener("afterprint",()=>{delete document.body.dataset.dailyReportPrint;});
 function openOperatorShortcutHelp(){
   if(expired||detailRoute||document.body.dataset.sessionPending||document.querySelector("dialog[open]"))return;
+  // Native close() clears open synchronously but delivers close later.
+  // A rapid reopen must not leave a stale hidden node with the same ID.
+  document.querySelectorAll("dialog#operator-shortcut-help:not([open])").forEach(node=>node.remove());
   const returnFocus=document.activeElement, dialog=el("dialog",null,"operator-shortcut-help");
   const title=el("h2","키보드 단축키"), keys=el("dl");
   dialog.id="operator-shortcut-help";title.id="operator-shortcut-title";
