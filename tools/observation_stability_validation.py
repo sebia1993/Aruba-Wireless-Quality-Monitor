@@ -272,8 +272,22 @@ def exercise(pw, root, desktop):
         page.get_by_role("button",name="전체 AP",exact=True).click()
         page.set_viewport_size({"width": 390, "height": 540})
         expect(names).to_have_count(25)
-        assert page.locator('table[data-column-schema=obs-ap] tbody').evaluate(
-            "body=>getComputedStyle(body).display")== "grid"
+        # The row count can already match before Chromium finishes applying
+        # the viewport media query. Assert the exact same grid layout as a
+        # browser condition rather than a single immediate style snapshot.
+        body=page.locator('table[data-column-schema=obs-ap] tbody')
+        try:
+            expect(body).to_have_css("display","grid")
+        except AssertionError:
+            # Bounded structural timing evidence; no AP names or values.
+            print("OBS_NARROW_LAYOUT",page.evaluate("""() => {
+                const b=document.querySelector('table[data-column-schema=obs-ap] tbody');
+                return {width:innerWidth,media:matchMedia('(max-width:820px)').matches,
+                    display:b?getComputedStyle(b).display:null,
+                    adaptive:!!b?.closest('.obs-adaptive-table'),
+                    rowCount:b?.rows.length??null,screen:document.body.dataset.screen};
+            }"""),flush=True)
+            raise
         # Mobile cards wrap instead of requiring horizontal scrolling. Check
         # stable scroll coordinates on the desktop table immediately above
         # the responsive breakpoint.
