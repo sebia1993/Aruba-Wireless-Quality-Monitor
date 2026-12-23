@@ -62,3 +62,60 @@ class ExplicitPartialBackup(TestCase):
         native=WindowsResetBackupReview(self.plan.signature,'S-1-5-21-1',(1,2),self.dest,(3,4),'f'*32,self.coverage)
         receipt=WindowsResetBackupReceipt(native,(3,5),(3,6),(('fixture',),))
         with self.assertRaises(RecoveryRequired):encode_windows_reset_backup_seal(self.plan,intent,receipt)
+
+    def test_authenticated_loopback_extra_ack_and_final_execute_denial(self):
+        import http.client
+        import json
+        from threading import Thread
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.desktop_operations import DesktopOperations
+        from awqm.desktop_web import desktop_server
+
+        devices=SimpleNamespace(closed=False,handoff_pending=False,service_status=lambda:"stopped",
+            profiles=SimpleNamespace(root=self.root),batch=None,_exception_probe=None,_ownership=lambda:"idle")
+        ops=devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
+        def probe(plan,destination,*,authorized,partial_coverage=None):
+            self.assertTrue(authorized())
+            return WindowsResetBackupReview(plan.signature,'S-1-5-21-1',(1,2),destination,(3,4),'f'*32,partial_coverage)
+        writer=Mock(side_effect=lambda plan,review,*,authorized:
+            WindowsResetBackupReceipt(review,(3,5),(3,6),(('fixture',),)) if authorized() else None)
+        ops._reset_backup_review=DesktopResetBackupReview(probe=probe,writer=writer)
+        self.enterContext(patch("awqm.data_reset_quiescence._is_windows",return_value=True))
+        self.enterContext(patch("awqm.data_reset_quiescence._native_scope_root",return_value=self.root.resolve()))
+        srv=self.enterContext(desktop_server(0,settings_token="fixture",devices=devices))
+        thread=Thread(target=srv.serve_forever,daemon=True);thread.start()
+        self.addCleanup(thread.join,5);self.addCleanup(srv.shutdown)
+        port=srv.server_port
+        def call(fields,token="fixture"):
+            conn=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            try:
+                conn.request("POST","/api/desktop/analysis",body=json.dumps({
+                    "source":"/api/operations/data-reset-review","fields":{"payload":json.dumps(fields)}}),
+                    headers={"Content-Type":"application/json","X-AWQM-Settings":token,
+                             "Origin":f"http://127.0.0.1:{port}"})
+                rep=conn.getresponse()
+                return rep.status,json.loads(rep.read())
+            finally:conn.close()
+        code,previewed=call({"action":"preview","mode":"full","backup":True})
+        self.assertEqual(code,200)
+        self.assertFalse(previewed.get("can_queue_verified_backup",False))
+        base={"mode":"full","receipt":previewed["receipt"]}
+        review={**base,"action":"backup_destination_review","destination":r"D:\backup\outside"}
+        self.assertFalse(call(review)[1]["destination_verified"])
+        self.assertEqual(call({**review,"partial":True},token="bad")[0],403)
+        code,value=call({**review,"partial":True})
+        self.assertEqual(code,200,value)
+        self.assertTrue(value["destination_verified"])
+        create={**base,"action":"backup_create_only","backup_receipt":value["backup_receipt"],"acknowledged":True}
+        self.assertEqual(call(create)[0],409);writer.assert_not_called()
+        code,started=call({**create,"partial_acknowledged":True})
+        self.assertEqual((code,started["reset_queued"]),(202,False))
+        ops._reset_backup_review._job_thread.join(2)
+        _,status=call({"action":"backup_only_status","job":started["job"]})
+        self.assertEqual(status["state"],"verified_partial")
+        self.assertEqual(call({**base,"action":"execute","backup":True,"backup_job":started["job"],
+                               "confirmation":"전체 초기화"})[0],409)
+        self.assertEqual(call({**create,"partial_acknowledged":True})[0],409)
+        writer.assert_called_once()
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())

@@ -479,6 +479,8 @@ jobs:
           python -m pip freeze | Set-Content -Encoding utf8 dist/AWQM/BUILD-DEPENDENCIES.txt
       - name: Install offline fixture and console test dependencies
         run: python -m pip install -r requirements.txt pywinpty==3.1.2
+      - name: Qualify isolated Service reset registration seal and native custody
+        run: python -m tools.hosted_service_reset_seal
       - name: Qualify real SCM registration, restart, upgrade and rollback
         env:
           AWQM_BUILD_SHA: ${{ steps.candidate.outputs.source || github.sha }}
