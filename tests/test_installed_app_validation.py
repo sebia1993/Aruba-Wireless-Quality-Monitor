@@ -356,13 +356,30 @@ class ResetReconfirmationFixtureTests(unittest.TestCase):
         base = "http://127.0.0.1:9876"
         self.assertEqual(_validated_reset_entry(base + "/#settings=token", "history"), (base, "/", "token"))
         self.assertEqual(_validated_reset_entry(base + "/devices#settings=token", "full"), (base, "/devices", "token"))
+        self.assertEqual(_validated_reset_entry(base + "/devices#settings=token&awqm_window=abcdef012345", "full"), (base, "/devices", "token"))
+        self.assertEqual(_validated_reset_entry(base + "/#settings=token&awqm_window=abcdef012345", "history"), (base, "/", "token"))
         for address, mode in ((base + "/devices#settings=token", "history"),
                               (base + "/#settings=token", "full"),
                               ("http://example.test:9876/#settings=token", "history"),
                               (base + "/#settings=token&settings=duplicate", "history"),
-                              (base + "/#settings=token&other=1", "history")):
+                              (base + "/#settings=token&other=1", "history"),
+                              (base + "/#settings=token&awqm_window=bad", "history"),
+                              (base + "/#settings=token&awqm_window=abcdef012345&awqm_window=abcdef012346", "history")):
             with self.subTest(address=address, mode=mode), self.assertRaises(RuntimeError):
                 _validated_reset_entry(address, mode)
+
+    def test_real_desktop_browser_marks_both_reset_entries(self):
+        from unittest.mock import patch
+        from awqm.desktop_browser import DesktopBrowser
+        from tools.installed_app_validation import _validated_reset_entry
+        base = "http://127.0.0.1:9876"
+        for mode,path in (("history","/"),("full","/devices")):
+            browser=DesktopBrowser()
+            with patch("awqm.desktop_browser.webbrowser.open",return_value=True) as open_url, patch("awqm.desktop_browser.sys.platform","linux"):
+                self.assertTrue(browser.open(base+path+"#settings=token"))
+            captured=open_url.call_args.args[0]
+            self.assertTrue(captured.endswith("&awqm_window="+browser.marker))
+            self.assertEqual(_validated_reset_entry(captured,mode),(base,path,"token"))
 
 class DisposablePositiveUninstallProofTests(unittest.TestCase):
     def test_positive_proof_separates_B_and_C_and_rejects_external_or_unconfirmed(self):

@@ -1760,8 +1760,14 @@ def _validated_reset_entry(address, mode):
             or url.username is not None or url.password is not None or not url.port
             or url.path != expected or url.query):
         raise RuntimeError("Reset did not reopen the expected local setup/dashboard")
-    tokens = parse_qs(url.fragment)
-    if set(tokens) != {"settings"} or len(tokens["settings"]) != 1 or not tokens["settings"][0]:
+    # DesktopBrowser appends its per-window 12-character random marker to
+    # every normal browser launch. The setup URL is otherwise identical;
+    # do not confuse this known marker with an extra settings capability.
+    tokens = parse_qs(url.fragment, keep_blank_values=True)
+    marker = tokens.get("awqm_window")
+    if (set(tokens) not in ({"settings"}, {"settings", "awqm_window"})
+            or len(tokens.get("settings", ())) != 1 or not tokens["settings"][0]
+            or (marker is not None and (len(marker)!=1 or not re.fullmatch(r"[a-f0-9]{12}",marker[0])))):
         raise RuntimeError("Reset dashboard did not provide an exact local settings token")
     return f"http://127.0.0.1:{url.port}", url.path, tokens["settings"][0]
 
