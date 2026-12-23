@@ -21,6 +21,15 @@ def main():
             directory.mkdir(parents=True,exist_ok=True)
             raw=directory/"radio_5m_202612.db"
             raw.write_bytes(b"fixture only")
+            from awqm.uninstall_scope import plan_owned_files
+            original_inventory=plan_owned_files(root,"desktop")
+            assert original_inventory.owned==(raw.relative_to(root).as_posix(),)
+            # Keep unrelated settings audit/control reads in the live fixture;
+            # only reset review uses this frozen synthetic snapshot.
+            from awqm.data_reset_journal import _root as checked_root
+            live_root=ops.root
+            def fixture_reset_root(candidate,scope):
+                return checked_root(root if candidate==live_root and scope=="desktop" else candidate,scope)
             calls=[]; backup_calls=[]
             def mock_probe(plan,destination,*,authorized):
                 assert authorized() is True
@@ -30,7 +39,7 @@ def main():
                 assert authorized() is True
                 backup_calls.append(review)
                 return WindowsResetBackupReceipt(review,(3,5),(3,6),(("fixture",),))
-            with (patch.object(ops,"root",root),
+            with (patch("awqm.data_reset_journal._root",side_effect=fixture_reset_root),
                   patch.object(ops,"_reset_backup_review",DesktopResetBackupReview(probe=mock_probe,writer=mock_writer)),
                   patch.object(ops,"_reset_runtime_idle",return_value=True),
                   patch("awqm.data_reset_quiescence._is_windows",return_value=True),
@@ -43,6 +52,7 @@ def main():
                 panel.get_by_label("백업 여부").select_option("yes")
                 panel.get_by_role("button",name="초기화 미리보기").click()
                 dialog=page.get_by_role("dialog",name="초기화 범위 확인")
+                assert plan_owned_files(root,"desktop")==original_inventory, "Reset snapshot was changed by unrelated fixture requests"
                 expect(dialog).to_contain_text("월별 Radio 집계 1개")
                 expect(dialog.get_by_role("button",name="백업 파일만 만들기")).to_be_disabled()
                 dialog.get_by_label("사용자가 선택한 백업 폴더").fill(r"D:\fixture\approved")
@@ -54,6 +64,7 @@ def main():
                 expect(dialog.get_by_role("button",name="종료 시 초기화 예약")).to_have_count(0)
                 dialog.get_by_role("button",name="취소").click()
                 assert len(calls)==2 and len(backup_calls)==1 and raw.read_bytes()==b"fixture only"
+                assert plan_owned_files(root,"desktop")==original_inventory, "Reset snapshot inventory changed during UI-only review"
                 assert not (root/".awqm-reset-pending.json").exists()
     print("desktop-reset-backup-review: Chromium+loopback passed, mock backup-only job, no reset or deletion")
 
