@@ -156,12 +156,10 @@ class PartialNativeLifecycle(unittest.TestCase):
             if disposition=="commit":
                 native.persist_windows_desktop_terminal(plan,intent,disposition="commit",authorized=allow)
             if closeout:
-                if mode is Mode.FULL:
-                    from awqm.windows_full_reset import _cleanup
-                    _cleanup(plan,intent,disposition,allow,len(paths),0)
-                else:
-                    from awqm.windows_history_reset import _cleanup
-                    _cleanup(plan,intent,disposition,allow,len(plan.purge_files),len(plan.mixed_databases))
+                # Both production coordinators call the same verified cleanup
+                # primitive; FULL imports it locally from HISTORY.
+                from awqm.windows_history_reset import _cleanup
+                _cleanup(plan,intent,disposition,allow,len(plan.purge_files),len(plan.mixed_databases))
             # Fault: disconnect the external copy after a real original move.
             renamed=dest.with_name("detached")
             dest.rename(renamed)
