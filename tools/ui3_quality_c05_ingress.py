@@ -250,6 +250,26 @@ def check_unidentified_ui(page):
     expect(page.get_by_role("button", name=NAME, exact=True)).to_have_count(0)
 
 
+def login_cold_service(page, url):
+    """An enabled menu must not swallow input while deferred JS is loading."""
+    pending=[]
+    pattern="**/diagnostic.js"
+    page.route(pattern,lambda route:pending.append(route))
+    try:
+        login(page,url,"operator")
+        assert len(pending)==1, "expected one deferred application script"
+        expect(page.locator("#nav")).to_have_attribute("aria-busy","true")
+        for button in page.locator("#nav button").all():
+            expect(button).to_be_disabled()
+    finally:
+        for route in pending:
+            route.continue_()
+        page.unroute(pattern)
+    expect(page.locator("#nav")).not_to_have_attribute("aria-busy","true")
+    expect(page.locator("body")).to_have_attribute("data-screen","overview")
+    expect(page.locator("#nav [data-view=observations]")).to_be_enabled()
+
+
 def matrix(root, browser=None, *, selected=None):
     modes=[(mode,False,0) for mode in ("missing","owner","round","stale","expired_budget",
                                     "same_run_wall_skew","active_older_wall_skew","current")]
@@ -280,7 +300,10 @@ def matrix(root, browser=None, *, selected=None):
                         check_unidentified(service_reader(url,cert))
                         if browser:
                             page=browser.new_page(ignore_https_errors=True)
-                            login(page,url,"operator")
+                            if direct:
+                                login_cold_service(page,url)
+                            else:
+                                login(page,url,"operator")
                             check_unidentified_ui(page)
                             page.close()
                     print(f"C05 {mode}, direct={direct}: stale Active reason in separate raw references; no physical AP or inferred count")
