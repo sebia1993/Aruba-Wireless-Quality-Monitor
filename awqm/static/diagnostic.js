@@ -5845,6 +5845,14 @@ async function renderObservationsHub(parent){
       card.onclick=()=>{
         if(expired||!card.isConnected)return;
         clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;
+        if(obsHubState.reviewMode!==mode||obsHubState.pinsOnly||obsHubState.quickRadio){
+          // A different review cohort is an explicit scope change, not a
+          // background refresh of the same list. Never leave the previous
+          // cohort's rows actionable under the new selected card.
+          body.replaceChildren(el("p","선택한 상태의 AP를 불러오는 중…","operator-initial-wait"));
+          statusLine.textContent="선택한 상태의 AP 조회 중";
+          previousRows=null;retainedObservationFrame=null;
+        }
         obsHubState.reviewMode=mode;obsHubState.pinsOnly=false;obsHubState.quickRadio="";
         for(const choice of statusCards.querySelectorAll("[data-ap-review-mode]"))
           choice.setAttribute("aria-pressed",String(choice.dataset.apReviewMode===mode));
