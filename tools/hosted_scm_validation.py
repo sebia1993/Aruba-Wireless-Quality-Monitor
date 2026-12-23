@@ -324,7 +324,7 @@ def _console_storage_outcome(output):
     # ConPTY may report ANSI control sequences and wrap at console width.
     clean=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]","",output)
     clean=clean.replace("\r","").replace("\n","")
-    match=re.search(r"AWQM manager operation failed: ([A-Za-z][A-Za-z0-9_]{0,48}|Windows error [0-9]{1,9})",clean)
+    match=re.search(r"AWQM manager operation failed: (Windows error [0-9]{1,9}|[A-Za-z][A-Za-z0-9_]{0,48})",clean)
     return {"manager_error":match.group(1) if match else None,
             "verified_selected_marker":bool(re.search(r'"status"\s*:\s*"verified_selected"',clean)),
             "cancelled_marker":"취소됨. 원본과 저장 위치를 변경하지 않았습니다." in clean}
@@ -359,7 +359,12 @@ def interactive_storage_selection(argv, *, approve, phrase="서비스 저장 위
             remaining=deadline-time.monotonic()
             proc.fileobj.settimeout(min(remaining,2.0))
             try:
-                output=(output+proc.read())[-8192:]
+                chunk=proc.read()
+                output=(output+chunk)[-8192:]
+                if not chunk and not proc.isalive():
+                    status["console_terminal"]="exited_empty_read"
+                    break
+                if not chunk:time.sleep(0.05)
             except EOFError:
                 status["console_terminal"]="eof"
                 break
@@ -468,7 +473,7 @@ def _frozen_preview_result(result):
     stderr=result.stderr
     if isinstance(stderr,bytes):
         stderr=stderr.decode("utf-8","replace")
-    match=re.search(r"AWQM manager operation failed: ([A-Za-z][A-Za-z0-9_]{0,48}|Windows error [0-9]{1,9})(?:\s|$)",stderr or "")
+    match=re.search(r"AWQM manager operation failed: (Windows error [0-9]{1,9}|[A-Za-z][A-Za-z0-9_]{0,48})(?:\s|$)",stderr or "")
     return {"exit_code":result.returncode,"manager_error":match.group(1) if match else None,
             "stdout_present":bool(result.stdout),"stderr_present":bool(stderr)}
 
