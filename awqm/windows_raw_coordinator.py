@@ -1,0 +1,122 @@
+"""Candidate-only native raw retirement coordinator.
+
+No route invokes this module. A one-use verified dated approval, actual
+stopped native owner lease, read-only held dependency and saved-point proof,
+and protected durable phase chain must all agree. Any ambiguity leaves the
+startup fence; no automatic recovery or deletion retry is attempted.
+"""
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+from time import monotonic,time
+import sys
+
+from .manual_history_plan import PlanRejected,_canonical_root
+from .manual_history_evidence import _closed_file
+from .manual_history_protection import _ledger_evidence,_OPTIONAL_DATA
+from .manual_history_raw_candidate import (
+    _check_before_mode_or_delete,_native_modes_only,_member_paths,_storage_mode,
+    _verify_saved_point,execute_raw_delete_candidate,inspect_raw_terminal_candidate,
+    make_raw_candidate_intent,require_raw_candidate_startup_clear,
+)
+from .windows_manual_history_lease import windows_desktop_raw_lease
+from .windows_manual_history_proof import _pin_existing_proof,pin_reviewed_windows_raw_backup
+from .windows_raw_phase_store import WindowsRawPhaseCandidateStore
+from .windows_security import current_sid
+
+
+def _dependency_paths(state,intent,allowed):
+    state,_=_canonical_root(Path(state))
+    live,lid=_canonical_root(state/"data")
+    control,_=_canonical_root(state/"control")
+    if lid!=intent.root_id:
+        raise PlanRejected("raw dependency root changed")
+    children,observed=_ledger_evidence(state,live,allowed)
+    facts=dict(observed)
+    if set(facts)!={"core.db",*_OPTIONAL_DATA} or any(facts.get(name) is None for name in _OPTIONAL_DATA):
+        raise PlanRejected("all raw operator dependency slots must be pinnable")
+    aggregate={f"radio_{tag}_{t.day[:6]}.db" for t in intent.targets for tag in ("5m","1h")}
+    names=tuple(sorted({*_OPTIONAL_DATA,*aggregate}))
+    files=tuple(live/name for name in names)
+    if any(_closed_file(path) is None for path in files):
+        raise PlanRejected("raw retained aggregate dependency missing")
+    return (state,live,control),files,children
+
+
+@contextmanager
+def _pin_raw_dependencies(state,intent,sid,allowed):
+    folders,files,children=_dependency_paths(state,intent,allowed)
+    live,control=folders[1:]
+    expected=set(children)
+    writer_names={"core.db",*(f"radio_{t.day}.db" for t in intent.targets)}
+    transient={name+suffix for name in writer_names for suffix in ("-wal","-shm","-journal")}
+    with _pin_existing_proof(folders,files,allowed=allowed,sid=sid,phase_parent=folders[0]) as pinned:
+        def held():
+            if not pinned() or current_sid()!=sid:
+                return False
+            try:
+                visible={path.name for path in live.iterdir()}
+                return expected<=visible<=expected|transient and not any(control.iterdir())
+            except (OSError,ValueError):
+                return False
+        if not held() or _dependency_paths(state,intent,held)!=(folders,files,children):
+            raise PlanRejected("raw pinned dependency scope changed")
+        yield held
+
+
+def run_protected_windows_raw_candidate(planner,receipt,days,*,state,backup,expected_sid,
+                                        owner,quiescent,approved,operation):
+    """Qualify one exact, explicitly approved native transaction, no HTTP entry."""
+    if (sys.platform!="win32" or approved is not True or not callable(owner) or not callable(quiescent)
+            or type(expected_sid) is not str or current_sid()!=expected_sid):
+        raise PlanRejected("native raw approval unavailable")
+    identity=owner()
+    if type(identity) is not str or not identity or quiescent() is not True:
+        raise PlanRejected("native raw owner unavailable")
+    deadline=monotonic()+90
+    def allowed():
+        return (monotonic()<deadline and owner()==identity and quiescent() is True
+                and current_sid()==expected_sid)
+    state,_=_canonical_root(Path(state)); live,_=_canonical_root(state/"data")
+    require_raw_candidate_startup_clear(state)
+    with windows_desktop_raw_lease(state,live,expected_sid,days=days,authorized=allowed,
+                                   quiescent=quiescent) as lease:
+        def native():
+            return allowed() is True and lease() is True
+        if not native():
+            raise PlanRejected("native raw owner no longer pinned")
+        intent=make_raw_candidate_intent(planner,receipt,days,state=state,backup=backup,
+                    owner=lambda:identity if native() else None,quiescent=native,approved=True,operation=operation)
+        with pin_reviewed_windows_raw_backup(state,backup,intent,expected_sid,allowed=native) as saved:
+            with _pin_raw_dependencies(state,intent,expected_sid,saved) as dependencies:
+                def active():
+                    return dependencies() is True and saved() is True and native() is True
+                wall_clock=planner._wall_clock
+                _check_before_mode_or_delete(live,backup,intent,active,wall_clock=wall_clock)
+                phase=WindowsRawPhaseCandidateStore(state,expected_sid=expected_sid,
+                    owner_tag=sha256(identity.encode()).hexdigest(),active=active)
+                phase.begin(intent)
+                def permit(value,required):
+                    return value==intent and active() and phase.read()==(intent,required)
+                _native_modes_only(live,intent,phase="prepared",held=permit)
+                _check_before_mode_or_delete(live,backup,intent,active,wall_clock=wall_clock)
+                phase.advance(intent,"delete_mode_verified")
+                outcome=execute_raw_delete_candidate(live,intent,held=permit)
+                _verify_saved_point(backup,intent,active)
+                if inspect_raw_terminal_candidate(live,intent,held=permit)!=outcome:
+                    raise PlanRejected("native raw terminal proof changed")
+                phase.advance(intent,outcome)
+                _native_modes_only(live,intent,phase=outcome,held=permit)
+                if tuple(_storage_mode(path) for path in _member_paths(live,intent))!=intent.original_modes:
+                    raise PlanRejected("native raw original modes not proved")
+                phase.advance(intent,"modes_restored")
+                if (not active() or phase.terminal_outcome(intent)!=outcome
+                        or phase.prepare_closeout(intent)!=outcome or phase.archive_terminal(intent)!=outcome):
+                    raise PlanRejected("native raw terminal archive not proved")
+                if phase.closeout_terminal_candidate(intent,backup)!=outcome:
+                    raise PlanRejected("native raw closeout not proved")
+                require_raw_candidate_startup_clear(state)
+                if outcome!="committed":
+                    raise PlanRejected("native raw transaction did not commit")
+                return {"state":"completed","deleted_rows":sum(t.manifest[2] for t in intent.targets),
+                        "actual_reclaimed_bytes":None}

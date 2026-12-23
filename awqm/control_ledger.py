@@ -74,14 +74,16 @@ def _mutex_name(root: Path) -> str:
 
 
 @contextmanager
-def cross_session_mutex(root: Path, *, timeout: float = 5.0):
+def cross_session_mutex(root: Path, *, timeout: float = 5.0, strict_global: bool = False):
     """Acquire cross-session mutual exclusion between Desktop user session and Service Session 0."""
     root = Path(root).resolve()
     control_dir = safe_path(root, CONTROL_DIR)
-    control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not (strict_global and sys.platform == "win32"):
+        control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _PROCESS_LOCK:
         if sys.platform == "win32":
-            handle = _acquire_win32_global_mutex(_mutex_name(root), timeout=timeout)
+            options = {"strict_global": True} if strict_global else {}
+            handle = _acquire_win32_global_mutex(_mutex_name(root), timeout=timeout, **options)
             try:
                 yield
             finally:
@@ -112,28 +114,77 @@ def cross_session_mutex(root: Path, *, timeout: float = 5.0):
                 os.close(fd)
 
 
+def _reset_ledger_inventory(path: Path, sidecars):
+    """Non-mutating identity check for a completely checkpointed ledger.
+
+    Only under the existing global control mutex. Immutable SQLite reads
+    intentionally cannot recover a pending WAL or rollback journal, so never
+    use this connection when either contains bytes. No source sidecar is
+    created/updated by this admission check.
+    """
+    import stat
+
+    def identity(item):
+        try:
+            row = item.lstat()
+        except FileNotFoundError:
+            return None
+        if (not stat.S_ISREG(row.st_mode) or row.st_nlink != 1
+                or getattr(row, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+        return (row.st_dev, row.st_ino, row.st_size, row.st_mtime_ns, row.st_mode)
+
+    snapshot = tuple(identity(item) for item in (path, *sidecars))
+    if (snapshot[0] is None or any(snapshot[i] is not None and snapshot[i][2]
+                                  for i in (1, 3))):
+        raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+    return snapshot
+
+
 @contextmanager
-def settings_restore_guard(root: Path):
+def settings_restore_guard(root: Path, *, strict_global: bool = False):
     """Hold the existing control mutex without changing ledger state or approvals."""
-    with cross_session_mutex(root):
+    options = {"strict_global": True} if strict_global else {}
+    with cross_session_mutex(root, **options):
         path = safe_path(root, LEDGER_DB)
-        if path.exists():
+        if strict_global and not path.exists():
+            # A missing ledger with surviving recovery sidecars cannot be
+            # treated as an empty/never-initialized control ledger.
             for suffix in ("-wal", "-shm", "-journal"):
-                safe_path(root, LEDGER_DB + suffix)
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-                if (db.execute("SELECT 1 FROM control_locks LIMIT 1").fetchone()
-                        or db.execute(
-                            "SELECT 1 FROM control_actions WHERE state IN "
-                            "('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') LIMIT 1"
-                        ).fetchone()
-                        or db.execute(
-                            "SELECT 1 FROM control_meta WHERE key='restore_pending' AND value='1'"
-                        ).fetchone()):
-                    raise ControlRestoreBlocked("settings_restore_control_busy")
+                if os.path.lexists(safe_path(root, LEDGER_DB + suffix)):
+                    raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+        if path.exists():
+            sidecars = tuple(safe_path(root, LEDGER_DB + suffix)
+                             for suffix in ("-wal", "-shm", "-journal"))
+            # A mode=ro SQLite open can create WAL/SHM even after the last
+            # writer closes. That changes the exact native reset inventory
+            # during admission, invalidating a user's newly reviewed plan.
+            # Strict native maintenance only reads an already checkpointed
+            # ledger. A nonempty recovery log must be resolved normally;
+            # immutable mode must never silently hide its pending actions.
+            snapshot = _reset_ledger_inventory(path, sidecars) if strict_global else None
+            uri = path.as_uri() + ("?mode=ro&immutable=1" if strict_global else "?mode=ro")
+            try:
+                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                    if (db.execute("SELECT 1 FROM control_locks LIMIT 1").fetchone()
+                            or db.execute(
+                                "SELECT 1 FROM control_actions WHERE state IN "
+                                "('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') LIMIT 1"
+                            ).fetchone()
+                            or db.execute(
+                                "SELECT 1 FROM control_meta WHERE key='restore_pending' AND value='1'"
+                            ).fetchone()):
+                        raise ControlRestoreBlocked("settings_restore_control_busy")
+            except (OSError, sqlite3.Error):
+                if strict_global:
+                    raise ControlRestoreBlocked("settings_restore_control_recovery_required") from None
+                raise
+            if strict_global and _reset_ledger_inventory(path, sidecars) != snapshot:
+                raise ControlRestoreBlocked("settings_restore_control_recovery_required")
         yield
 
 
-def _acquire_win32_global_mutex(name: str, *, timeout: float):
+def _acquire_win32_global_mutex(name: str, *, timeout: float, strict_global: bool = False):
     import ctypes
     from ctypes import wintypes
 
@@ -157,15 +208,25 @@ def _acquire_win32_global_mutex(name: str, *, timeout: float):
     if convert(sddl, 1, ctypes.byref(sd), None):
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
         sa_ptr = ctypes.byref(sa)
+    elif strict_global:
+        raise ControlLedgerError("unable to establish global control mutex permissions")
 
     create_mutex = kernel32.CreateMutexW
     create_mutex.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
     create_mutex.restype = wintypes.HANDLE
     try:
         handle = create_mutex(sa_ptr, False, name)
-        if not handle and ctypes.get_last_error() == 5:  # ERROR_ACCESS_DENIED on Global\ for non-admin
-            local_name = name.replace("Global\\", "Local\\", 1)
-            handle = create_mutex(None, False, local_name)
+        if not handle and ctypes.get_last_error() == 5:
+            if strict_global:
+                # CreateMutexW requests full access to an existing object.
+                # Ask only for wait/release rights on the SAME mutex instead.
+                open_mutex = kernel32.OpenMutexW
+                open_mutex.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+                open_mutex.restype = wintypes.HANDLE
+                handle = open_mutex(0x00100001, False, name)
+            else:
+                local_name = name.replace("Global\\", "Local\\", 1)
+                handle = create_mutex(None, False, local_name)
         if not handle:
             raise ControlLedgerError("unable to create control mutex")
     finally:
@@ -176,6 +237,9 @@ def _acquire_win32_global_mutex(name: str, *, timeout: float):
     wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
     wait.restype = wintypes.DWORD
     rc = wait(handle, int(max(100, timeout * 1000)))
+    if strict_global and rc == 0x00000080:  # An interrupted owner requires explicit recovery.
+        _release_win32_mutex(handle)
+        raise ControlLockBusy("global control mutex was abandoned")
     if rc not in (0x00000000, 0x00000080):  # WAIT_OBJECT_0 or WAIT_ABANDONED
         kernel32.CloseHandle(handle)
         raise ControlLockBusy("control mutex busy")

@@ -1,0 +1,131 @@
+"""Raw history coordinator qualification on disposable exact native SQLite data."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from contextlib import closing
+from unittest import TestCase,skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+import sqlite3,sys
+
+from awqm.manual_history_plan import PlanRejected,ManualHistoryPlanner
+from awqm.manual_history_raw_candidate import make_raw_candidate_intent,require_raw_candidate_startup_clear
+from awqm.maintenance import verified_backup
+from awqm.storage import Store,day_start
+from awqm.quality_ledger import QualityLedger
+from test_retention import sample
+
+
+class RawCoordinatorTests(TestCase):
+    def fixture(self,root,*,native=False):
+        root=Path(root).resolve()/"AWQM"/"desktop"
+        data=root/"data"; parent=root/"backup"; control=root/"control"
+        if native:
+            from awqm.storage_locations import _mkdir_storage_stage
+            (root.parent).mkdir()
+            for item in (root,data,parent,control):
+                _mkdir_storage_stage(item,desktop_private=True)
+        else:
+            for item in (data,parent,control):
+                item.mkdir(parents=True)
+        backup=parent/("manual-"+"a"*32)
+        days=("20261130","20261201"); kept="20261202"; now=day_start("20270201")
+        with Store(data,mode="diagnostic") as store:
+            QualityLedger(store)
+            for day in (*days,kept):
+                store.save(sample(day_start(day)+3600))
+            for day in days:
+                store.aggregate_day(day,day_start("20261203"))
+            verified_backup(store,backup,include_aggregates=True,include_raw=True,
+                            usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+        return root,data,backup,days,kept,now
+
+    def dependencies(self,root,data,now):
+        from awqm.ap_focus_history import APFocusHistory
+        from awqm.hang_investigation import HangInvestigationManager
+        from awqm.user_interventions import UserInterventionStore
+        APFocusHistory(data/"ap-focus.db",lambda:now)
+        HangInvestigationManager(root,clock=lambda:now)
+        UserInterventionStore(data/"user-interventions.db")
+        for name in ("ap-focus.db","hang-investigations.sqlite3","user-interventions.db"):
+            with closing(sqlite3.connect(data/name)) as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(),("delete",))
+
+    def test_dependency_members_never_pin_a_writer_read_only_or_accept_absence(self):
+        from awqm.windows_raw_coordinator import _dependency_paths
+        root,data,backup,days,kept,now=self.fixture(self.enterContext(TemporaryDirectory()))
+        owner=lambda:"fixture"
+        planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+        rec=planner.preview(days,("raw",),owner=owner,quiescent=lambda:True)
+        intent=make_raw_candidate_intent(planner,rec.receipt,days,state=root,backup=backup,
+                    owner=owner,quiescent=lambda:True,approved=True,operation="a"*32)
+        with self.assertRaises(PlanRejected):
+            _dependency_paths(root,intent,lambda:True)
+        self.dependencies(root,data,now)
+        folders,files,names=_dependency_paths(root,intent,lambda:True)
+        self.assertEqual(set(p.name for p in files),{"ap-focus.db","hang-investigations.sqlite3","user-interventions.db",
+            "radio_5m_202611.db","radio_1h_202611.db","radio_5m_202612.db","radio_1h_202612.db"})
+        self.assertNotIn(data/"core.db",files)
+        self.assertNotIn(data/"radio_20261130.db",files)
+        self.assertIn(root/"control",folders)
+        self.assertIn("radio_"+kept+".db",names)
+
+    def test_strict_control_guard_never_ignores_an_interrupted_ledger(self):
+        from contextlib import nullcontext
+        from awqm.control_ledger import settings_restore_guard,ControlRestoreBlocked
+        root=Path(self.enterContext(TemporaryDirectory())).resolve()
+        control=root/"control"; control.mkdir()
+        ledger=control/"control-ledger.db"
+        with patch("awqm.control_ledger.cross_session_mutex",return_value=nullcontext()) as guard:
+            with settings_restore_guard(root,strict_global=True):
+                self.assertEqual(list(control.iterdir()),[])
+            guard.assert_called_once_with(root,strict_global=True)
+            sidecar=control/"control-ledger.db-wal"
+            sidecar.write_bytes(b"unresolved synthetic journal")
+            with self.assertRaises(ControlRestoreBlocked):
+                with settings_restore_guard(root,strict_global=True):
+                    self.fail("unresolved write admitted")
+            self.assertEqual(sidecar.read_bytes(),b"unresolved synthetic journal")
+            self.assertFalse(ledger.exists())
+
+    def test_final_explicit_approval_is_required_before_any_native_scope_access(self):
+        from awqm.windows_raw_coordinator import run_protected_windows_raw_candidate
+        with patch("awqm.windows_raw_coordinator._canonical_root") as lookup:
+            with self.assertRaises(PlanRejected):
+                run_protected_windows_raw_candidate(None,"unapproved",(),state=Path("unused"),backup=Path("unused"),
+                    expected_sid="fixture",owner=lambda:"fixture",quiescent=lambda:True,approved=False,operation="a"*32)
+            lookup.assert_not_called()
+
+    @skipUnless(sys.platform=="win32","requires real native NTFS and SQLite")
+    def test_native_approved_two_dates_atomic_retirement_and_preserved_backup(self):
+        from awqm.windows_raw_coordinator import run_protected_windows_raw_candidate
+        from awqm.windows_security import current_sid
+        from awqm.manual_history_raw_candidate import _storage_mode
+        root,data,backup,days,kept,now=self.fixture(self.enterContext(TemporaryDirectory()),native=True)
+        self.dependencies(root,data,now)
+        original={p.name:p.read_bytes() for p in backup.iterdir()}
+        preserved={p.name:p.read_bytes() for p in data.iterdir() if p.name not in {"core.db",*(f"radio_{d}.db" for d in days)}}
+        modes=tuple(_storage_mode(data/name) for name in ("core.db",*(f"radio_{d}.db" for d in days)))
+        planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+        owner=lambda:"native disposable review"
+        before=planner.preview(days,("raw",),owner=owner,quiescent=lambda:True)
+        # Only known-folder discovery and the test machine lock name are
+        # redirected. Actual Windows handles, owner/ACL, SQLite and journal
+        # conversion, control lock and phase transitions remain real.
+        with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+              patch("awqm.collection_owner.NAME","Global\\AWQM-raw-coordinator-"+uuid4().hex),
+              patch("awqm.desktop_app.service_state",return_value="stopped")):
+            result=run_protected_windows_raw_candidate(planner,before.receipt,days,state=root,backup=backup,
+                expected_sid=current_sid(),owner=owner,quiescent=lambda:True,approved=True,operation="b"*32)
+        self.assertEqual(result,{"state":"completed","deleted_rows":2,"actual_reclaimed_bytes":None})
+        require_raw_candidate_startup_clear(root)
+        self.assertEqual(tuple(_storage_mode(data/name) for name in ("core.db",*(f"radio_{d}.db" for d in days))),modes)
+        with closing(sqlite3.connect(data/"core.db")) as db:
+            for day in days:
+                self.assertEqual(db.execute("SELECT retired FROM aggregate_manifest WHERE day=?",(day,)).fetchone(),(1,))
+        for day in (*days,kept):
+            with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
+        self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+        self.assertEqual({name:(data/name).read_bytes() for name in preserved},preserved)
+        self.assertTrue((root/(".awqm-raw-retirement-closed-"+"b"*32)).is_file())
