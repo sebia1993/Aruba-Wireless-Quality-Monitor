@@ -24,3 +24,13 @@ class NativeSelectorTests(TestCase):
                 self.assertTrue(callable(selector))
         with patch.object(prompt,"run_held_uninstall_review",return_value="completed"):
             self.assertEqual(run_native_uninstall_selection(),12)
+
+class NativeSelectorObservationTests(TestCase):
+    def test_partial_or_unreadable_native_children_never_qualify(self):
+        from tools.installed_app_validation import _selector_radio_evidence
+        self.assertIsNone(_selector_radio_evidence([(1101,True,1),(1102,True,0)]))
+        self.assertIsNone(_selector_radio_evidence([(1101,True,1),(1102,False,0),(1103,True,0)]))
+        self.assertIsNone(_selector_radio_evidence([(1101,True,0),(1102,True,1),(1103,True,0)]))
+        self.assertIsNone(_selector_radio_evidence([(1101,True,1),(1101,True,1),(1102,True,0),(1103,True,0)]))
+        self.assertEqual(_selector_radio_evidence([(1101,True,1),(1102,True,0),(1103,True,0)]),
+                         {"default":"A","checked":[1101],"radio_ids":[1101,1102,1103]})

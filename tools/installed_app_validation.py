@@ -560,8 +560,22 @@ def _owned_uninstall_attestation_code(hwnd,owner):
     return matches[0] if len(matches)==1 else None
 
 
-def probe_registered_uninstaller_cancel(app, local, shortcut, username):
-    """Observe the installed original→clone chain; cancel, never select removal."""
+def _selector_radio_evidence(rows):
+    """Interpret only three exact, visible native state readbacks."""
+    if (len(rows)!=3 or {ident for ident,_,_ in rows}!={1101,1102,1103}
+            or any(ok is not True or type(value) is not int or value not in (0,1)
+                   for _,ok,value in rows)):
+        return None
+    selected=[ident for ident,_,value in rows if value==1]
+    if selected!=[1101]:
+        return None
+    return {"default":"A","checked":selected,"radio_ids":[1101,1102,1103]}
+
+
+def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_choice=None):
+    """Observe exact installed chain; optional B/C preview is always cancelled."""
+    if data_choice not in (None,"B","C"):
+        raise ValueError("unsupported disposable preview choice")
     import winreg
 
     if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.IGNORECASE):
@@ -594,6 +608,9 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
     user.GetDlgCtrlID.restype=ctypes.c_int
     user.IsWindowVisible.argtypes=(wintypes.HWND,)
     user.GetWindowTextW.argtypes=(wintypes.HWND,wintypes.LPWSTR,ctypes.c_int)
+    user.GetClassNameW.argtypes=(wintypes.HWND,wintypes.LPWSTR,ctypes.c_int)
+    user.GetWindowLongW.argtypes=(wintypes.HWND,ctypes.c_int)
+    user.GetWindowLongW.restype=ctypes.c_long
     user.SendMessageTimeoutW.argtypes=(wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM,
                                       wintypes.UINT,wintypes.UINT,ctypes.POINTER(ctypes.c_size_t))
     user.SendMessageTimeoutW.restype=wintypes.LPARAM
@@ -690,6 +707,45 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
         except (OSError,TypeError,ValueError):
             return None
 
+    def second_confirmation(helper):
+        if data_choice is None:
+            return None
+        title={"B":"수집 이력 삭제 후 제거","C":"모든 데이터 삭제 후 제거"}[data_choice]
+        h=user.FindWindowW(None,title)
+        if not h or owner_pid(h)!=helper or not user.IsWindowVisible(h):
+            return None
+        rows=children(h,helper)
+        contents=" ".join(item[2] for item in rows)
+        expected=str(local/"AWQM"/"desktop")
+        if ("현재 사용자 데이터 폴더:" not in contents or expected.casefold() not in contents.casefold()
+                or "삭제 대상 파일:" not in contents or "분류하지 못한 항목" not in contents):
+            return None
+        buttons={ident:[item[0] for item in rows if item[1]==ident] for ident in (2,6,7)}
+        if any(len(v)!=1 for v in buttons.values()):
+            return None
+        return h,buttons[2][0]
+
+    def disposable_data_snapshot():
+        import stat
+        root=local/"AWQM"/"desktop"
+        if (username.casefold()!=os.environ.get("USERNAME","").casefold()
+                or local.resolve(strict=True)!=Path(os.environ.get("LOCALAPPDATA","")).resolve(strict=True)
+                or not root.is_dir() or root.resolve(strict=True)!=root):
+            raise RuntimeError("Disposable profile scope unavailable")
+        paths={}
+        for folder,dirs,files in os.walk(root,followlinks=False):
+            for name in (*dirs,*files):
+                path=Path(folder)/name
+                st=path.lstat()
+                if (stat.S_ISLNK(st.st_mode) or getattr(st,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise RuntimeError("Disposable profile contains an unreviewed path")
+                if name in files:
+                    if not stat.S_ISREG(st.st_mode) or st.st_size>32*1024*1024 or len(paths)>=512:
+                        raise RuntimeError("Disposable profile snapshot exceeds fixture bounds")
+                    paths[str(path.relative_to(root))]=hashlib.sha256(path.read_bytes()).digest()
+        return paths
+
+    before_data=disposable_data_snapshot() if data_choice else None
     before=fence_visible()
     before_hash=hashlib.sha256(app.read_bytes()).digest()
     tree=subprocess.Popen([str(uninstaller)])
@@ -705,16 +761,59 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
                                             modal,timeout=25)
         verified,clone_facts=clone_evidence(clone_pid)
         observed=(*verified,fence_visible())
-        controls=children(hwnd,helper_pid)
-        radio={ident:control for control,ident,text in controls if ident in (1101,1102,1103)}
-        selected=[]
-        for ident,control in radio.items():
-            result=ctypes.c_size_t()
-            if (user.SendMessageTimeoutW(control,0x00F0,0,0,2,80,ctypes.byref(result))
-                    and result.value==1):
-                selected.append(ident)
-        if set(radio)!={1101,1102,1103} or selected!=[1101]:
-            raise RuntimeError("Native selector did not expose all options with default A")
+        # A title HWND may be published before TaskDialog has created
+        # children or applied the default selection. Observe its exact live
+        # tree until the three native check results are readable. Do not
+        # programmatically choose A to manufacture a default.
+        last={"controls":[],"radio_count":0,"state":"not_ready"}
+        selectors={}
+        def selector_ready():
+            nonlocal last
+            if modal()!=(hwnd,clone_pid,helper_pid):
+                last={"controls":[],"radio_count":0,"state":"modal_changed"}
+                return None
+            states=[]; details=[]; handles={}
+            @visitor
+            def visit(control,_):
+                if len(details)>=64:return False
+                if owner_pid(control)!=helper_pid or not user.IsWindowVisible(control):
+                    return True
+                ident=user.GetDlgCtrlID(control)
+                cls=ctypes.create_unicode_buffer(64)
+                user.GetClassNameW(control,cls,len(cls))
+                kind={"button":"button","static":"static","#32770":"dialog"}.get(cls.value.casefold(),"custom")
+                style=int(user.GetWindowLongW(control,-16))&0xF
+                text=ctypes.create_unicode_buffer(1024);n=ctypes.c_size_t()
+                readable=bool(user.SendMessageTimeoutW(control,0x000D,len(text),
+                    ctypes.addressof(text),2,80,ctypes.byref(n)))
+                option=next((letter for letter in ("A","B","C") if readable and text.value.startswith(letter+".")),None)
+                item={"id":ident if ident in (2,1001,1101,1102,1103) else "other",
+                      "class":kind,"button_style":style,"option":option}
+                if ident in (2,1001,1101,1102,1103):
+                    handles.setdefault(ident,[]).append(control)
+                if ident in (1101,1102,1103):
+                    value=ctypes.c_size_t()
+                    got=bool(user.SendMessageTimeoutW(control,0x00F0,0,0,2,80,ctypes.byref(value)))
+                    expected={1101:"A",1102:"B",1103:"C"}[ident]
+                    item["check"]=int(value.value) if got and value.value<=2 else None
+                    # The recognized label must belong to the same control,
+                    # not a differently named or invisible sibling.
+                    states.append((ident,got and option==expected,int(value.value)))
+                details.append(item)
+                return True
+            user.EnumChildWindows(hwnd,visit,0)
+            proof=_selector_radio_evidence(states)
+            last={"controls":details,"radio_count":len(states),
+                  "state":"ready" if proof else "not_ready"}
+            if proof and all(len(handles.get(key,()))==1 for key in (2,1001,1101,1102,1103)) and modal()==(hwnd,clone_pid,helper_pid):
+                selectors.update({key:values[0] for key,values in handles.items()})
+                return proof
+            return None
+        try:
+            default_proof=wait_for("Native selector default has not settled",selector_ready,timeout=7)
+        except TimeoutError:
+            raise RuntimeError("Native selector did not expose all options with default A: "
+                               +json.dumps(last,sort_keys=True)) from None
         if all(observed[:4]) and before is False and observed[4] is True:
             entrant=subprocess.Popen([str(app),"--start-in-tray"],cwd=app.parent,
                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -726,6 +825,31 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
                     and modal()==(hwnd,clone_pid,helper_pid) and fence_visible() is True):
                 actual={"status":"relaunch_blocked_during_verified_helper","code":0,
                         "selector_default":"A","all_three_choices":True}
+        if data_choice and actual["status"]=="relaunch_blocked_during_verified_helper":
+            chosen={"B":1102,"C":1103}[data_choice]
+            if modal()!=(hwnd,clone_pid,helper_pid) or not user.PostMessageW(selectors[chosen],0x00F5,0,0):
+                raise RuntimeError("Could not choose the disposable data review")
+            def selected_choice():
+                if modal()!=(hwnd,clone_pid,helper_pid):
+                    return False
+                values={}
+                for ident in (1101,1102,1103):
+                    got=ctypes.c_size_t()
+                    if not user.SendMessageTimeoutW(selectors[ident],0x00F0,0,0,2,80,ctypes.byref(got)):
+                        return False
+                    values[ident]=got.value
+                return values=={ident:int(ident==chosen) for ident in (1101,1102,1103)}
+            wait_for("Selected data review did not settle",selected_choice,timeout=5)
+            if not selected_choice() or not user.PostMessageW(selectors[1001],0x00F5,0,0):
+                raise RuntimeError("Could not enter only the exact second review")
+            confirm=wait_for("Exact disposable second confirmation was not observed",
+                             lambda:second_confirmation(helper_pid),timeout=20)
+            if second_confirmation(helper_pid)!=confirm or fence_visible() is not True:
+                raise RuntimeError("Second confirmation no longer belongs to the held helper")
+            if not user.PostMessageW(confirm[1],0x00F5,0,0):
+                raise RuntimeError("Could not cancel the exact second confirmation")
+            tree.wait(timeout=20)
+            actual["data_preview_cancelled"]=data_choice
     finally:
         pair=modal()
         if pair:
@@ -733,6 +857,10 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
                 raise RuntimeError("Could not safely cancel the exact native selector")
             tree.wait(timeout=20)
         else:
+            secondary=second_confirmation(locals().get("helper_pid")) if tree.poll() is None and data_choice else None
+            if secondary:
+                user.PostMessageW(secondary[0],0x0010,0,0)
+                tree.wait(timeout=20)
             confirmation=startup_confirmation() if tree.poll() is None else None
             if confirmation:
                 user.PostMessageW(confirmation[0],0x0010,0,0)
@@ -744,6 +872,10 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
                            and hashlib.sha256(app.read_bytes()).digest() == before_hash)
     if not still_installed:
         raise RuntimeError("Cancelling the disposable uninstaller changed the installation")
+    if data_choice:
+        if disposable_data_snapshot()!=before_data:
+            raise RuntimeError("Cancelling the disposable data review changed the synthetic profile")
+        actual["profile_byte_exact"]=True
     exact, clone_safe, contents, matches_token, during = observed
     evidence = uninstall_transport_evidence(
         original_registered=exact, clone_parent=True, same_token=matches_token, clone_temporary=clone_safe,
@@ -752,7 +884,8 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
     evidence["simulated_singleton_relaunch"] = relaunch
     evidence["actual_clone_lifetime"] = actual
     evidence["b_c_activation"]="native_selector_cancel_verified"
-    if actual["status"]!="relaunch_blocked_during_verified_helper" or fence_visible() is not False:
+    if (actual["status"]!="relaunch_blocked_during_verified_helper" or fence_visible() is not False
+            or (data_choice and actual.get("data_preview_cancelled")!=data_choice)):
         # Cancellation already verified; no destructive operation executed.
         raise RuntimeError("Native uninstall lifetime not qualified: "
                            f"stage={actual['code']}, result={actual['status']}, "
@@ -1398,6 +1531,11 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             record["uninstall_transport_observation"] = probe_registered_uninstaller_cancel(
                 app, local, programs / "Aruba Wireless Quality Monitor.lnk", username)
             record["packaged_full_reset_restart"] = verify_packaged_reset_restart(app, local, username, progress)
+            progress("verifying both disposable native data-removal previews cancel without removal")
+            record["uninstall_data_preview_cancel"]={
+                mode:probe_registered_uninstaller_cancel(app,local,
+                    programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=mode)
+                for mode in ("B","C")}
             # Exercise the exact public EXE twice after the initial install,
             # including the duplicate-process/window restoration assertion.
             validate(installer.resolve(strict=True), app, installer=True, repeat=True, progress=progress)
