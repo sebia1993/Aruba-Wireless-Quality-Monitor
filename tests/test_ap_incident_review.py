@@ -394,6 +394,18 @@ class SharedNocReviewTests(TestCase):
         self.assertNotIn("case-unknown",[row["id"] for row in narrow["confirmed_cases"]])
 
 class ApDetailReviewTests(TestCase):
+    def test_sqlite_real_impact_times_are_finite_epoch_seconds_not_unknown(self):
+        import sqlite3
+        from awqm.ap_incident_review import normalize_impact_at
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE observations (impact_at REAL)")
+            db.execute("INSERT INTO observations VALUES (120.75)")
+            value=db.execute("SELECT impact_at FROM observations").fetchone()[0]
+        self.assertIs(type(value),float)
+        self.assertEqual(normalize_impact_at(value),120)
+        for bad in (None,True,False,float("nan"),float("inf"),-1,2**54,"120"):
+            self.assertIsNone(normalize_impact_at(bad))
+
     def test_current_detail_composes_reasons_with_exact_case_and_withholds_down_count(self):
         from awqm.ap_incident_review import project_ap_detail
         detail=dict(id="a",ap_name="AP-F",controller="w",published_at=100,

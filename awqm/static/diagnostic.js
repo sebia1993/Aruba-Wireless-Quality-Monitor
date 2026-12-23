@@ -11771,7 +11771,8 @@ function renderBoard(c,patching=false,stateRoot=c) {
         Object.assign(obsHubState,{reviewMode:mode,tab:"ap",apSubView:"physical",page:1,
           q:boardFilters.q||"",controller:boardFilters.controller||"",band:boardFilters.band||
             (boardRfBand!=="5GHz"?boardRfBand:""),freshness:boardFilters.freshness||"",
-          risk_status:boardFilters.risk_status||"",quickRadio:"",pinsOnly:false,areaId:"",areaChannel:null});
+          risk_status:boardFilters.risk_status||"",quickRadio:"",pinsOnly:false,areaId:"",areaPicked:false,
+          areaChipId:"",apModelId:"",areaChannel:null,areaCollapsed:false,areaGrouped:false});
         navigate("observations");
       },
       nocHistoryScope:scope,

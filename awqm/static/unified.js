@@ -3156,7 +3156,7 @@ window.AwqmUnified = (() => {
       const items=current?review.rows:[];
       const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
       page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
-      return {state:items.length?"candidates":current&&review.summary.complete&&review.summary.review===0?"clear":"partial",
+      return {state:items.length?"candidates":current&&review.summary.complete&&review.summary.review===0&&review.summary.unknown===0?"clear":"partial",
         page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),listed:items.length,
         at:review.at,total:review.summary.review,summary:legacy.summary,review,current,evidenceMode:false,
         danger:0,watch:0,coverage:review.summary.complete?"full":"partial"};

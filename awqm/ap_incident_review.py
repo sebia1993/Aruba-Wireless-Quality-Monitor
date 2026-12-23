@@ -1,5 +1,13 @@
 """Shared read-only incident review evidence; no device commands or state writes."""
+from math import isfinite
 from .radio_attention import evaluate_radio_observation_attention
+
+
+def normalize_impact_at(value):
+    """Normalize finite SQLite REAL UTC epoch seconds to integer display precision."""
+    if type(value) in (int, float) and 0 <= value <= 2**53-1 and isfinite(value):
+        return int(value)
+    return None
 
 
 class RadioReviewFrames:
@@ -200,8 +208,9 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                      if item.get("impact") and item.get("id") and
                      not item.get("observed_recovery")}
         if confirmed:
-            timing=[item["impact_at"] for item in incident_index.get(identity,())
-                    if item.get("id") in confirmed and type(item.get("impact_at")) is int]
+            timing=[stamp for item in incident_index.get(identity,())
+                    if item.get("id") in confirmed
+                    and (stamp:=normalize_impact_at(item.get("impact_at"))) is not None]
             reasons.append(dict(kind="impact",cases=sorted(confirmed),impact_at=min(timing,default=None)))
         connection = connection_index.get(identity,())
         connection = connection[0] if len(connection)==1 else {}

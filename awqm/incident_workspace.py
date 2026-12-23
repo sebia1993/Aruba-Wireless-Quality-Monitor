@@ -3,7 +3,7 @@ from collections import Counter
 import sqlite3
 
 from .diagnostic_view import _physical_ap
-from .ap_incident_review import WORKFLOW_STAGES,case_workflow,case_priority
+from .ap_incident_review import WORKFLOW_STAGES,case_workflow,case_priority,normalize_impact_at
 from .search_filters import validate_filters
 from .service_config import safe_path
 
@@ -352,6 +352,7 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
                 continue
             if has_note:
                 row["noted"] = True
+            row["impact_at"]=normalize_impact_at(row.get("impact_at"))
             row.update(name=row.get("name") or name or "이전 AP", controller=slot, kind=family,
                        source=source, impact=bool(row.get("impact")), suspected=bool(row.get("suspected")))
             if query.casefold() not in " ".join(str(row.get(k) or "") for k in ("name", "controller", "id")).casefold():

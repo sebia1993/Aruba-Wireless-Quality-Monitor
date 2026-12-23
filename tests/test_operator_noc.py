@@ -81,6 +81,9 @@ const clear={...data,rf_candidates:{...data.rf_candidates,candidate_total:0},ope
     counts:{connected:126,disconnected:0,checking:0,unavailable:0}}},
   hang_groups:[{observed:126,suspected:0,last_valid_utc:2000}]};
 assert.equal(f(clear,false,0,2010).state,"clear");
+const incidentReview={schema:1,generated_at:2000,at:2000,rows:[],summary:{complete:true,review:0,unknown:1}};
+assert.equal(f({...clear,incident_review:incidentReview},false,0,2010).state,"partial");
+assert.equal(f({...clear,incident_review:{...incidentReview,summary:{...incidentReview.summary,unknown:0}}},false,0,2010).state,"clear");
 const noConnection=f({...clear,ap_availability:undefined},false,0,2010);
 assert.equal(noConnection.state,"partial");
 assert.equal(noConnection.summary.rf,0);
