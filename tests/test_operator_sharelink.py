@@ -40,6 +40,15 @@ const total="share=1&view=observations&tab=ap&sort=total_clients_asc";
 assert.equal(s({view:"observations",tab:"ap",sort:"total_clients_asc"}),total);
 assert.equal(r(total).sort,"total_clients_asc");
 assert.equal(r(total.replace("tab=ap","tab=radios")),null);
+for(const review of ["all","confirmed","unknown"]){
+ const h=s({...payload, review});
+ assert.equal(r(h).review,review);
+ assert.equal(r(h+"&review=all"),null);
+ assert.equal(r(h.replace("tab=ap","tab=radios")),null);
+}
+assert.equal(r(total+"&review=private-value"),null);
+assert.equal(s({...payload,review:"review"}),hash);
+
 
 assert.equal(r("share=1&view=incidents&tab=hourly"),null);
 assert.equal(s({view:"incidents",tab:"current",band:"2.4GHz",quick:"clients"}),"share=1&view=incidents&tab=current&band=2.4GHz&quick=clients");
@@ -80,7 +89,7 @@ for(const [hash,want] of [[ok,ok],["#share=1&view=overview","#share=1&view=overv
   ["#share=1&view=observations&tab=radios&sort=total_clients",""],
   ["#share=1&view=observations&tab=radios&sort=interference_asc","#share=1&view=observations&tab=radios&sort=interference_asc"],
   ["#share=1&view=overview&settings=secret",""],["#radio/"+"a".repeat(32),"#radio/"+"a".repeat(32)],
-  [ok+"&settings=secret",""],[ok+"&q=private",""],["#share=1&view=https://elsewhere.invalid&tab=ap",""],
+  [ok+"&settings=secret",""],[ok+"&q=private",""],[ok+"&review=all",ok+"&review=all"],[ok+"&review=secret",""],[ok+"&review=all&review=unknown",""],["#share=1&view=https://elsewhere.invalid&tab=ap",""],
   [ok+"&quick=clients",""]]){
   ctx.location.hash=hash;ctx.syncDetailDestination();
   assert.equal(form.action,"/auth/login"+want);

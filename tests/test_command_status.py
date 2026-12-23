@@ -45,6 +45,35 @@ class DisplayStatusTests(unittest.TestCase):
         self.assertEqual(command_summary([row], 1000)[1]["clock"], 1)
         self.assertEqual(command_summary([{**row, "clock_regressed": True}], 1005)[1]["clock"], 1)
 
+    def test_bounded_progress_does_not_relabel_an_unrelated_or_old_result(self):
+        from awqm.command_status import CommandProgress
+
+        radio = {"command": dm.RADIO, "status": "parsed", "success_in_run": True,
+                 "last_success_at": 940, "last_attempt_at": 939,
+                 "scheduled_at": 1000, "period_seconds": 60}
+        cpu = {**radio, "command": dm.CPU}
+        # Frozen round/command deadlines based on the schedule, not display reads.
+        executing = CommandProgress(1000, 500, 500, 510, True)
+        waiting = CommandProgress(1000, 500, 500, 510, False)
+        def view(row, *, sample=502, now=1002, stopped=False, proof=executing):
+            return command_summary(
+                [row], now, progress={dm.RADIO: proof}, sampled_mono=sample, stopped=stopped
+            )[0][0]["display_state"]
+
+        self.assertEqual(view(radio), "collecting")
+        self.assertEqual(view(radio, proof=waiting), "waiting_in_round")
+        self.assertEqual(view(radio, sample=510.25, now=1010.25), "delayed")
+        self.assertEqual(view(radio, proof=CommandProgress(999, 500, 500, 510, True)), "delayed")
+        self.assertEqual(view(radio, proof=CommandProgress(1000, 501, 500, 510, True)), "delayed")
+        self.assertEqual(view(radio, sample=499), "delayed")
+        self.assertEqual(view(cpu), "delayed")
+        self.assertEqual(view(radio, stopped=True), "delayed")
+        self.assertEqual(view({**radio, "stale": True}), "delayed")
+        self.assertEqual(view({**radio, "clock_regressed": True}), "clock")
+        self.assertEqual(view({**radio, "status": "timeout"}), "failed")
+        self.assertEqual(view({**radio, "status": "parse_error"}), "failed")
+        self.assertEqual(view({**radio, "status": "cpu_protection"}), "held")
+
     def test_memory_ttl_independent_of_cpu_and_current_period(self):
         with tempfile.TemporaryDirectory() as root, Store(Path(root), mode="diagnostic") as store:
             view = DiagnosticView(store, lambda: 1000, key=b"command-summary")

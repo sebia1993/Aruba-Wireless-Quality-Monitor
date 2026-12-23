@@ -24,4 +24,3 @@ def assert_overview_anchors(before, after):
     # stays the same. Changes below the anchor also cannot excuse movement.
     if unchanged:
         assert after["scroll"] == before["scroll"], (before, after)
-

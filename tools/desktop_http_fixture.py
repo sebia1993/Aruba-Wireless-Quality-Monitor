@@ -51,6 +51,12 @@ class Monitor:
         meta = self.captures.publish_recent(run)[command]
         return run.run_id, meta, diag
 
+    def provision_existing_trust(self, hosts):
+        """Model an existing verified fixture trust inventory before a timed UI journey."""
+        with self.profiles._database() as db:
+            db.executemany("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                           [(host, "SHA256:" + "A" * 43) for host in hosts])
+
     def start(self, profile, password, *, probe=False, preflight=False):
         self.requests.append((profile.id, probe))
         authenticated = profile.username == "fixture" and password == "fixture-only-password"

@@ -1,6 +1,7 @@
 """Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 from contextlib import ExitStack
 import json
 import secrets
@@ -35,6 +36,7 @@ def verify(base, token, devices, browser):
     page.goto(base+"/#settings="+token)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     button=page.locator('[data-focus-key^="obs-ap-"]').first
     button.wait_for(timeout=15000)
     ap_token=button.get_attribute("data-focus-key").removeprefix("obs-ap-")
@@ -67,7 +69,7 @@ def verify(base, token, devices, browser):
 
     # The explicit local opt-out disables the AP detail action.
     button.click()
-    page.get_by_role("tab", name="이력·조치").click()
+    page.get_by_role("button", name="단말·사용량",exact=True).click()
     panel=page.locator("#ap-traffic-evidence")
     expect(panel).to_contain_text("상세 수집 비활성 · 로컬 수집 상태와 설정을 확인하세요.")
     expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).not_to_be_visible()
@@ -75,9 +77,9 @@ def verify(base, token, devices, browser):
                       permitted=lambda a,w:a==ap and w==scope.controller)
     devices.ap_detail=LocalAPDetailHost(lambda t:Target(ap,scope.controller,frozenset({radio}))
                                         if t==ap_token else None,cycle)
-    page.get_by_role("tab", name="현재 상태").click()
+    page.get_by_role("button", name="AP 요약으로 돌아가기",exact=True).click()
     page.get_by_role("button",name="상세 다시 조회",exact=True).click()
-    page.get_by_role("tab", name="이력·조치").click()
+    page.get_by_role("button", name="단말·사용량",exact=True).click()
     expect(panel).to_contain_text("상세 수집 전")
     assert calls==[]
     panel.get_by_role("button",name="이 AP 상세 수집 지정").click()
@@ -144,6 +146,7 @@ def verify(base, token, devices, browser):
     expect(star).to_have_attribute("aria-pressed","true")
     assert calls==[100,160]
     open_secondary(page, "incidents")
+    expand_incident_tools(page)
     page.locator('[data-inc-panel=focus]').click()
     expect(page.locator('[data-inc-panel=focus]')).to_have_attribute("aria-pressed","true")
     page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
@@ -163,6 +166,7 @@ def verify(base, token, devices, browser):
     page.get_by_role("button",name="집중 관측 종료",exact=True).click()
     expect(page.locator("#incidents-hub")).to_contain_text("종료 이력에 남겼습니다.")
     page.locator('[data-inc-tab=history]').click()
+    expand_incident_tools(page)
     page.locator('[data-inc-panel=ended]').click()
     page.get_by_label("AP명 · 설치 위치 · 메모").fill("fixture symptom")
     page.locator("#incidents-hub").get_by_role("button",name="검색",exact=True).click()
@@ -200,13 +204,14 @@ def verify_desktop_slot(browser):
         page.goto(f"http://127.0.0.1:{server.server_port}/#settings="+token)
         page.locator("#nav [data-view=observations]").click()
         open_ap_mode(page, "ap")
+        open_all_ap(page)
         page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
-        page.get_by_role("tab", name="이력·조치").click()
+        page.get_by_role("button", name="단말·사용량",exact=True).click()
         panel=page.locator("#ap-traffic-evidence")
         expect(panel).to_contain_text("상세 수집 전")
         expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).to_be_enabled()
         # Exercise designation from the physical AP, independent of interest pins.
-        page.get_by_role("tab", name="현재 상태").click()
+        page.get_by_role("button", name="AP 요약으로 돌아가기",exact=True).click()
         star=page.locator(f'[data-focus-key="focus-detail-{lab.anchor}"]')
         expect(star).to_have_text("집중 관측 시작")
         assert lab.details()==[]
@@ -217,6 +222,7 @@ def verify_desktop_slot(browser):
         expect(star).to_have_text("집중 관측 종료")
         page.locator("#close").click()
         open_secondary(page, "incidents")
+        expand_incident_tools(page)
         page.locator('[data-inc-panel=focus]').click()
         page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
         expect(panel).to_contain_text("지정됨 · 수집 대기")

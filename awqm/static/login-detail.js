@@ -3,9 +3,10 @@
 // Pre-authentication can carry only the bounded display-route syntax through
 // the native same-origin 303. The authenticated page resolves scope separately.
 function safeLoginShare(hash){
-  if(/&sort=total_clients(?:_asc)?$/.test(hash)&&!hash.startsWith("#share=1&view=observations&tab=ap&"))return false;
+  if(/&sort=total_clients(?:_asc)?(?:&review=(?:all|confirmed|unknown))?$/.test(hash)&&!hash.startsWith("#share=1&view=observations&tab=ap&"))return false;
+  if(/&review=/.test(hash)&&!hash.startsWith("#share=1&view=observations&tab=ap&"))return false;
   return hash==="#share=1&view=overview" ||
-    /^#share=1&view=(observations|incidents)&tab=(wlc|ap|radios|rf-cluster|ssids|client|current|history)(?:&band=(2\.4GHz|5GHz|6GHz|unknown))?(?:&quick=(attention|high_utilization|clients|factory_name))?(?:&area=1)?(?:&sort=(utilization(?:_asc)?|interference(?:_asc)?|clients(?:_asc)?|name|severity|recent_change|total_clients(?:_asc)?))?$/.test(hash);
+    /^#share=1&view=(observations|incidents)&tab=(wlc|ap|radios|rf-cluster|ssids|client|current|history)(?:&band=(2\.4GHz|5GHz|6GHz|unknown))?(?:&quick=(attention|high_utilization|clients|factory_name))?(?:&area=1)?(?:&sort=(utilization(?:_asc)?|interference(?:_asc)?|clients(?:_asc)?|name|severity|recent_change|total_clients(?:_asc)?))?(?:&review=(all|confirmed|unknown))?$/.test(hash);
 }
 function safeLoginBookmark(hash){
   if(!hash.startsWith("#bookmark=1&")||hash.length>321)return false;

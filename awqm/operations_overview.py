@@ -237,11 +237,13 @@ def operator_notification_snapshot(view, records, slots, states, *, now, availab
                         for slot, at in samples.items()], "danger": sorted(danger)}
 
 
-def operator_noc_candidates(records, *, available, now):
+def operator_noc_candidates(records, *, available, now, proven_token=None, proven_ap_ref=None):
     """The worst current observation per already scoped physical AP; never expose its key."""
     if not available:
         return {"candidate_total": None, "danger_count": None, "watch_count": None, "items": []}
     best = {}
+    radio_by_ap = {}
+    best_owner = {}
     oldest = None
     covered = True
 
@@ -276,12 +278,28 @@ def operator_noc_candidates(records, *, available, now):
                 "band": row.get("band") or "", "channel": row.get("channel"),
                 "observed_at": row["observed_at"], "status": status, **values}
         score = rank(card)
+        # Join only within the already-scoped physical identifier, never by AP name.
+        radio_key = row.get("id") or (card["band"], card["channel"])
+        radios = radio_by_ap.setdefault(physical, {})
+        former = radios.get(radio_key)
+        if former is None or score < former[0]:
+            radios[radio_key] = (score, {key: value for key, value in card.items() if key != "ap_name"})
         if physical not in best or score < best[physical][0]:
             best[physical] = (score, card)
+            best_owner[physical] = row.get("controller")
     danger = sum(card["status"] == "danger" for _, card in best.values())
+    items = []
+    for physical, (_, card) in sorted(best.items(), key=lambda item: item[1][0]):
+        radios = sorted(radio_by_ap[physical].values(), key=lambda entry: entry[0])
+        public = dict(card, radio_evidence=[record for _, record in radios[:16]],
+                      radio_evidence_omitted=max(0, len(radios) - 16))
+        if proven_token is not None and (token := proven_token(physical, best_owner[physical])):
+            public["noc_match"] = token
+        if proven_ap_ref is not None and (ref := proven_ap_ref(physical, best_owner[physical])):
+            public["ap_summary_ref"] = ref
+        items.append(public)
     return {"candidate_total": len(best), "danger_count": danger, "watch_count": len(best) - danger,
-            "clear_observed_at": oldest if covered else None,
-            "items": [card for _, card in sorted(best.values(), key=lambda value: value[0])]}
+            "clear_observed_at": oldest if covered else None, "items": items}
 
 
 def _wlc_site_summaries(roster, registered, scope, *, inventory, now, eligible,
@@ -388,7 +406,7 @@ def cluster_resource_summary(nodes, members, now):
 
 
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
-              registered_controllers=None, capture_lookup=None, ap_note_ref=None):
+              registered_controllers=None, capture_lookup=None, ap_note_ref=None, noc_link_allowed=False):
     scope = getattr(view, "observation_scope", None)
     if scope is not None:
         registered_controllers = view.registered_controllers
@@ -847,6 +865,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "sources": sources,
             "collection_role": raw_timing.get("collection_role"),
             **({"mm_details": raw_timing["mm_details"]} if raw_timing.get("mm_details") and not stopped else {}),
+            **({"mm_live_area_at":raw_timing["mm_live_area_at"] if available and not stopped else None}
+               if source == "desktop" and "mm_live_area_at" in raw_timing else {}),
             "command_summary": counts,
             "current_command": raw_timing.get("current_command"),
             "planned_maintenance_seconds": raw_timing.get("planned_maintenance_seconds"),
@@ -1042,7 +1062,27 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 note_ids[row["id"]] = maintenance_id(view, physical)
                 if callable(ap_note_ref) and (token := ap_note_ref(physical)):
                     stable_note_ids[row["id"]] = token
-    noc = operator_noc_candidates(noc_records, available=available and not meta.get("paused"), now=now)
+    with view.lock:
+        def current_noc_owner(physical, owner):
+            return (preview_ready and source_revision == view.publication_revision
+                    and owner and current_ap_owners.get(physical) == owner)
+
+        def proven_noc_token(physical, owner):
+            # Both projections bind the same physical AP and current owner.
+            # A different owner cannot be joined even across cached responses.
+            if current_noc_owner(physical, owner):
+                return view.token("noc-ap-owner\0" + physical + "\0" + owner)
+            return None
+
+        def proven_ap_ref(physical, owner):
+            if (current_noc_owner(physical, owner) and
+                    physical not in getattr(view, "outside_owner_conflicts", ())):
+                return {"id": view.token("obs-ap\0" + physical), "controller": owner}
+            return None
+
+        noc = operator_noc_candidates(noc_records, available=available and not meta.get("paused"),
+                                      now=now, proven_token=proven_noc_token,
+                                      proven_ap_ref=proven_ap_ref if noc_link_allowed and filters.get("noc_current") == "1" else None)
     if not noc_coverage:
         noc["clear_observed_at"] = None
     rf_clusters = None
@@ -1114,6 +1154,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "association_coverage": association_coverage, "expected_controllers": expected,
             "coherent_controllers": meta.get("coherent_controllers"),
             "controllers": nodes, "controller_count": len(ids), "controllers_truncated": len(ids)>len(nodes),
+            **({"registered_wlc_count": len(wlc_ids)} if source == "desktop" else {}),
             "topology": {
                 "nodes": nodes,
                 "links": confirmed_links,

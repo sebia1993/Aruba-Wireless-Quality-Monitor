@@ -148,6 +148,63 @@ class LedgerScope:
                 and all((item.get(field) or 0) <= self.now
                         for field in ("started_at", "attempted_at", "ended_at")))
 
+    def repeat_history(self, row):
+        """Read a bounded, exact-owner 24h view of observed Down episodes.
+
+        Use the existing detector's segments and corrections, not transitions
+        inferred from missing rows. Preserve risk classification separately.
+        """
+        since = self.now - DAY + 1
+        limit = 512
+        owner = row["controller"]
+
+        def accepts(start, end):
+            return (type(start) is int and type(end) is int
+                    and (row.get("owner_since") or 0) <= start <= end <= row["at"] <= self.now
+                    and self.allows(owner, start) and self.allows(owner, end)
+                    and (self.windows is None or any(
+                        slot == owner and low <= start <= end < high
+                        for slot, low, high in self.windows)))
+
+        # Separate indexed, bounded streams; unrelated LEVEL and GAP records
+        # cannot crowd out a start. Require an explicit same-owner/scope record.
+        def fetch(kind):
+            return self.tx.rows("events", uid=row["uid"], controller=owner,
+                                scope=row["scope"], since=since,
+                                until=self.now if kind == "CORRECTION" else row["at"],
+                                kind=kind, limit=limit+1, reverse=True)
+
+        starts, ends, changes = (fetch(k) for k in ("STATE_DOWN", "RANGE_END", "CORRECTION"))
+        partial = any(len(records) > limit for records in (starts, ends, changes))
+        corrected = {e.get("target") for e in changes if self.allows(owner, e["at"])}
+        earliest_correction = changes[-1]["at"] if len(changes) > limit else since
+        observed = {}
+        for e in ends:
+            a, b = e.get("start"), e.get("end")
+            if (e.get("segment") and accepts(a, b) and b <= e["at"]
+                    and self.allows(owner, e["at"])):
+                observed.setdefault(e["segment"], []).append((a, b))
+        if row["state"] == "DOWN" and accepts(row.get("first_down"), row.get("last_down")):
+            observed.setdefault(row.get("segment"), []).append((row["first_down"], row["last_down"]))
+
+        segments, seen = [], set()
+        for e in reversed(starts[:limit]):
+            segment, onset = e.get("segment"), e["at"]
+            if (not segment or segment in seen or segment in corrected or e.get("exclusion")
+                    or type(e.get("weight")) is not int or e["weight"] != 1
+                    or onset < earliest_correction or not accepts(e.get("previous_at"), onset)):
+                continue
+            seen.add(segment)
+            bounds = {b for a, b in observed.get(segment, ()) if a == onset}
+            through = bounds.pop() if len(bounds) == 1 else None
+            segments.append({"from": onset, "through": through,
+                             "seconds": None if through is None else through - onset})
+        times = [s["from"] for s in segments]
+        return {"valid_down_starts": len(times),
+                "observed_seconds": sum(s["seconds"] or 0 for s in segments),
+                "intervals_seconds": [b - a for a, b in zip(times, times[1:])],
+                "segments": segments, "partial": partial}
+
     def recent(self, table, row, since, limit):
         uid, owner = row["uid"], row["controller"]
 

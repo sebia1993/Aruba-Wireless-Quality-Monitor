@@ -42,8 +42,6 @@ def verify_name_search(query, names):
         assert sorted(names.all_text_contents()) == expected
 
 
-
-
 def exercise(pw, root, desktop):
     store = Store(root / "records", mode="diagnostic")
     # A Service event can arrive before fast_forward(). Keep the next 10 s
@@ -130,6 +128,7 @@ def exercise(pw, root, desktop):
                   && title.backgroundColor!==card.backgroundColor && title.borderBottomStyle==='solid';
             }""")
         page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
+        page.get_by_role("button",name="전체 AP",exact=True).click()
         size = page.locator("#obs-ap-page-size")
         names = page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")
         expect(size).to_have_value("25")
@@ -221,7 +220,20 @@ def exercise(pw, root, desktop):
                     page.clock.fast_forward(10500 - stepped)
             page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
         for tick in range(1, 6):
+            if tick == 3:
+                # As in detailed NOC, a status reflow after the synchronous
+                # board patch must not compete with explicit scroll restoration.
+                page.evaluate("""() => {
+                    const stamp=document.getElementById('last-published');
+                    const observer=new MutationObserver(() => {
+                        observer.disconnect();
+                        document.getElementById('notice').style.marginBottom='52px';
+                    });
+                    observer.observe(stamp,{childList:true,subtree:true});
+                }""")
             board_publication(tick)
+            if tick == 3:
+                expect(page.locator("#notice")).to_have_css("margin-bottom", "52px")
             page.clock.run_for(100)
             actual=page.evaluate("""() => [fixtureBoard.map(n=>n.isConnected),
               fixtureBoard[1].open,document.activeElement===fixtureBoard[2],
@@ -235,10 +247,22 @@ def exercise(pw, root, desktop):
               return [fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];
             }"""))
-            assert_overview_anchors(initial_geometry,after_geometry)
-            assert_overview_anchors(previous_geometry,after_geometry)
+            if tick==3:
+                # Retain H's original absolute-scroll acceptance for its
+                # deliberately injected notice margin mutation, not a real
+                # async chart publication. Prove this exact synthetic layout
+                # shift actually occurred and did not move physical scroll.
+                synthetic_delta=after_geometry["documentHeight"]-previous_geometry["documentHeight"]
+                assert synthetic_delta>0 and after_geometry["scroll"]==previous_geometry["scroll"], (
+                    previous_geometry,after_geometry)
+                for (top0,h0),(top1,h1) in zip(previous_geometry["anchors"],after_geometry["anchors"],strict=True):
+                    assert abs(h1-h0)<=1 and abs((top1-top0)-synthetic_delta)<=1, (
+                        previous_geometry,after_geometry)
+            else:
+                assert_overview_anchors(previous_geometry,after_geometry)
             previous_geometry=after_geometry
         assert len(hourly_reads)==1, hourly_reads
+        page.locator("#notice").evaluate("node=>node.style.removeProperty('margin-bottom')")
         # Also preserve focus inside the async-owned disclosure itself.
         mini.locator("summary").focus()
         board_publication(6)
@@ -246,6 +270,10 @@ def exercise(pw, root, desktop):
         page.locator("#noc-mode").click()
         root_noc = board.locator(".operator-noc")
         expect(root_noc).to_be_visible()
+        # The minimal Service fixture has no shared incident projection;
+        # the legacy evidence list is already the active list in that case.
+        if root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).count():
+            root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).click()
         cycle = root_noc.locator("[data-focus-key=noc-auto-turn]")
         expect(cycle).to_have_attribute("aria-pressed", "false")
         expect(root_noc.locator(".operator-noc-card")).to_have_count(12)
@@ -292,10 +320,25 @@ def exercise(pw, root, desktop):
         page.locator("#noc-mode").click()
         publish({f"LAB-AP-{n:03d}": 40 for n in range(1, 17)})
         page.locator("#nav [data-view=observations]").click()
+        page.get_by_role("button",name="전체 AP",exact=True).click()
         page.set_viewport_size({"width": 390, "height": 540})
         expect(names).to_have_count(25)
-        assert page.locator('table[data-column-schema=obs-ap] tbody').evaluate(
-            "body=>getComputedStyle(body).display")== "grid"
+        # The row count can already match before Chromium finishes applying
+        # the viewport media query. Assert the exact same grid layout as a
+        # browser condition rather than a single immediate style snapshot.
+        body=page.locator('table[data-column-schema=obs-ap] tbody')
+        try:
+            expect(body).to_have_css("display","grid")
+        except AssertionError:
+            # Bounded structural timing evidence; no AP names or values.
+            print("OBS_NARROW_LAYOUT",page.evaluate("""() => {
+                const b=document.querySelector('table[data-column-schema=obs-ap] tbody');
+                return {width:innerWidth,media:matchMedia('(max-width:820px)').matches,
+                    display:b?getComputedStyle(b).display:null,
+                    adaptive:!!b?.closest('.obs-adaptive-table'),
+                    rowCount:b?.rows.length??null,screen:document.body.dataset.screen};
+            }"""),flush=True)
+            raise
         # Mobile cards wrap instead of requiring horizontal scrolling. Check
         # stable scroll coordinates on the desktop table immediately above
         # the responsive breakpoint.
@@ -416,6 +459,7 @@ def exercise(pw, root, desktop):
         expect(names).to_have_count(100)
         page.reload()
         page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
+        page.get_by_role("button",name="전체 AP",exact=True).click()
         expect(size).to_have_value("100")
         expect(names).to_have_count(100)
         # An AP-only quick filter must not leak into the Radio query.

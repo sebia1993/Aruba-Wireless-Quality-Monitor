@@ -409,7 +409,7 @@ def _run(stability, job, now, gateway):
         tx.put("jobs", job["key"], dict(job, state=status, reason=reason, ended_at=now))
 
 
-def dispatch(stability, now, *, publish=None, gateway=None, port_lookup=None):
+def dispatch(stability, now, *, publish=None, gateway=None, port_lookup=None, publish_connection=None):
     """Post-commit pulse. Never block a second worker or open a connection."""
     if not _DISPATCH.acquire(blocking=False):
         return
@@ -429,7 +429,7 @@ def dispatch(stability, now, *, publish=None, gateway=None, port_lookup=None):
                 for job in interrupted:
                     if job.get("process") != _PROCESS:
                         tx.put("jobs", job["key"], dict(job, state="failed", reason="interrupted"))
-        alerts.deliver(stability, now, publish or (lambda text: False))
+        alerts.deliver(stability, now, publish or (lambda text: False), publish_connection=publish_connection)
         for key in due[:64]:
             try:
                 job = _begin(stability, key, now, gateway, port_lookup)

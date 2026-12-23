@@ -320,7 +320,7 @@ window.AwqmDiagnosticCharts = (() => {
       return box;
     }
 
-    function operatorMiniTrend(target,{row=false, valid=()=>true, controller, initialHours=0}={}) {
+    function operatorMiniTrend(target,{row=false, valid=()=>true, controller, initialHours=0, preserveOverviewFocus=false}={}) {
       if(controller)target={...target,controller};
       const box=el("details",null,"operator-mini-trend");
       const summary=el("summary",row?"미니 추세 보기":"미니 RF 추세"+(target?.band?" · "+target.band:""));
@@ -335,6 +335,28 @@ window.AwqmDiagnosticCharts = (() => {
         if(!box.open)target=nextTarget;
       };
       const scoped=(active)=>!isExpired()&&box.isConnected&&box.open&&valid()&&active===generation;
+      // Overview deliberately disables native scroll anchoring so its live
+      // board restoration is authoritative. An independently delayed history
+      // result above the viewport can still reflow that board. Preserve only
+      // the *current*, visible, focused Overview control (not a stale scroll
+      // position from when the request was issued). Leave visible chart
+      // changes, other views and unrelated focus/scroll positions alone.
+      const replaceOutput=node=>{
+        const focused=document.activeElement;
+        const content=box.closest("#content");
+        const rect=focused?.getBoundingClientRect();
+        const hold=preserveOverviewFocus&&document.body.dataset.screen==="overview"&&
+          window.scrollY>0&&content&&focused!==document.body&&content.contains(focused)&&
+          !box.contains(focused)&&Boolean(output.compareDocumentPosition(focused)&Node.DOCUMENT_POSITION_FOLLOWING)&&
+          output.getBoundingClientRect().bottom<=0&&rect&&rect.height>0&&rect.width>0&&
+          rect.top>=0&&rect.bottom<=window.innerHeight;
+        output.replaceChildren(node);
+        if(hold&&focused.isConnected&&document.activeElement===focused&&
+            document.body.dataset.screen==="overview"){
+          const delta=focused.getBoundingClientRect().top-rect.top;
+          if(Math.abs(delta)>1)window.scrollBy({left:0,top:delta,behavior:"instant"});
+        }
+      };
       async function load() {
         if (!box.open || !valid() || isExpired())return;
         const attempt=++generation;
@@ -353,9 +375,9 @@ window.AwqmDiagnosticCharts = (() => {
           const cadence=target.controller_radio_status?.sample_radio_interval;
           const gap=Number.isFinite(cadence)&&cadence>0?Math.min(360,cadence+Math.min(10,cadence/4)):0;
           loaded={query:String(q),report,gap};
-          output.replaceChildren(compactRfChart(report,gap));
+          replaceOutput(compactRfChart(report,gap));
         } catch {
-          if (scoped(attempt))output.replaceChildren(el("p","저장 RF 지표를 불러오지 못했습니다. 다시 선택해 주세요."));
+          if (scoped(attempt))replaceOutput(el("p","저장 RF 지표를 불러오지 못했습니다. 다시 선택해 주세요."));
         } finally {
           pending=false;
           if(retry){retry=false;if(box.open&&box.isConnected)void load();}

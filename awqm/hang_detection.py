@@ -479,17 +479,137 @@ class PassiveMonitor:
         from .hang_store import HangStore
         self.ledger = HangStore.resume_if_installed(self.store)
 
+    def _connection_links(self, rows, worker, proof, now):
+        """Use only existing, exact same-session, confirmed physical AP Down evidence."""
+        from .ap_stability_store import digest
+        from .hang_roles import confirmed_md_strict
+
+        ledger = getattr(self.store, "stability", None)
+        if not ledger or not ledger.enabled or not proof or confirmed_md_strict(worker.session) != proof:
+            return {}
+        generation = f"{worker.instance_id}:{worker.generation}"
+        epoch = digest(list(proof))
+        controller = worker.controller
+        links = {}
+        try:
+            with ledger.read() as tx:
+                policy = tx.settings()
+                if not policy["enabled"]:
+                    return {}
+                for index, row in enumerate(rows):
+                    if (row.get("observation_quality") != "OBSERVED"
+                            or row.get("stage") not in ("SUSPECTED", "SUSTAINED")
+                            or not row.get("entry_reason") or row.get("owner_wlc_ip") != proof[0]
+                            or row.get("session_gen") != generation):
+                        continue
+                    ap = row.get("ap_key")
+                    when = row.get("observed_utc")
+                    if not isinstance(ap, str) or type(when) is not int:
+                        continue
+                    mark = tx.get("watermarks", ap, {})
+                    since, deadline = mark.get("first_down"), mark.get("deadline")
+                    if (mark.get("state") != "DOWN" or mark.get("trusted") is not True
+                            or mark.get("service") != "service" or mark.get("controller") != controller
+                            or mark.get("epoch") != epoch or mark.get("generation") != generation
+                            or not mark.get("incident") or mark.get("kind") != "STATE_DOWN"
+                            or type(since) is not int or type(deadline) is not int
+                            or not policy.get("analysis_since",0) <= min(since,when)
+                            or not max(since,when) <= now <= deadline
+                            or not any(k["site"] == mark.get("site") and k["scope"] == mark.get("scope")
+                                       and controller in k["controllers"] for k in policy["scopes"])):
+                        continue
+                    starts = tx.rows("events", uid=ap, incident=mark["incident"], controller=controller,
+                                     since=since, until=since, kind="STATE_DOWN", limit=2)
+                    if (len(starts) != 1 or starts[0].get("segment") != mark.get("segment")
+                            or type(starts[0].get("weight")) is not int or starts[0]["weight"] != 1):
+                        continue
+                    if when < since:
+                        # Delayed radio evidence before Down is related only
+                        # if the confirmed episode already owns the same
+                        # previously committed Active-list disappearance.
+                        edge = mark.get("connection_episode")
+                        if (row["entry_reason"] != "H02_RADIO_BSSID_MISSING"
+                                or type(edge) is not str or len(edge) != 64
+                                or starts[0].get("connection_episode") != edge
+                                or not 0 <= now - when <= 150):
+                            continue
+                        missing = tx.get("events", digest([edge,"ACTIVE_MISSING"]), {})
+                        at = missing.get("at")
+                        if (missing.get("kind") != "ACTIVE_MISSING" or missing.get("uid") != ap
+                                or missing.get("incident") != edge or missing.get("controller") != controller
+                                or missing.get("site") != mark["site"] or missing.get("scope") != mark["scope"]
+                                or not missing.get("coverage_id") or type(at) is not int
+                                or not policy.get("analysis_since",0) <= at <= when < since):
+                            continue
+                    links[index] = mark["incident"]
+        except (OSError, sqlite3.Error):
+            # Unavailable companion evidence cannot link unrelated alerts.
+            return {}
+        return links
+
+    def _remember_hang_edges(self, rows, ids, worker, proof, now):
+        """Save exact work already evidenced by Hang; never change alert admission."""
+        from .ap_stability_detector import _matching_open_edge
+        from .ap_stability_store import digest
+        from .hang_roles import confirmed_md_strict
+
+        ledger = getattr(self.store, "stability", None)
+        generation = f"{worker.instance_id}:{worker.generation}"
+        candidates = [(row, incident) for row, incident in zip(rows, ids)
+                      if incident and row.get("entry_reason") == "H02_RADIO_BSSID_MISSING"
+                      and row.get("observation_quality") == "OBSERVED"
+                      and row.get("stage") in ("SUSPECTED", "SUSTAINED")
+                      and row.get("session_gen") == generation
+                      and type(row.get("observed_utc")) is int
+                      and 0 <= now - row["observed_utc"] <= 150]
+        if (not ledger or not ledger.enabled or not candidates or not proof
+                or confirmed_md_strict(worker.session) != proof):
+            return
+        expected = [worker.controller, generation, digest(list(proof))]
+        try:
+            with ledger.write() as tx:
+                settings = tx.settings()
+                if not settings["enabled"]:
+                    return
+                for row, incident in candidates:
+                    if row.get("owner_wlc_ip") != proof[0]:
+                        continue
+                    uid, when = row["ap_key"], row["observed_utc"]
+                    mark = tx.get("watermarks", uid, {})
+                    edge = _matching_open_edge(tx, mark, when)
+                    if (not edge or expected != edge["binding"]
+                            or not settings.get("analysis_since",0) <= edge["at"] <= when <= now <= edge["expires"]
+                            or not any(scope["site"] == mark["site"] and scope["scope"] == mark["scope"]
+                                       and worker.controller in scope["controllers"] for scope in settings["scopes"])):
+                        continue
+                    tx.add("receipts", digest(["hang-active-edge", edge["incident"], incident]),
+                           dict(kind="HANG_EDGE_CANDIDATE", at=when, uid=uid, incident=edge["incident"],
+                                hang_incident=incident, site=mark["site"], scope=mark["scope"], binding=expected))
+        except (OSError, sqlite3.Error):
+            # A failed secondary association must not replace a real Hang alert.
+            return
+
     def _commit(self, rows, worker, proof, mono):
-        ids = self.store.hang.record_observations(rows)
+        now = int(worker.wall())
+        links = self._connection_links(rows, worker, proof, now)
+        linked = [
+            dict(row, evidence={**(row.get("evidence") or {}), "connection_incident": links[i]})
+            if i in links else row for i, row in enumerate(rows)
+        ]
+        ids = self.store.hang.record_observations(linked)
+        self._remember_hang_edges(rows, ids, worker, proof, now)
         if self.optional:
-            for row, incident in zip(rows,ids):
-                self.optional.observe_candidate(row,incident,mono,worker=worker,proof=proof)
+            for index, (row, incident) in enumerate(zip(rows, ids)):
+                if index not in links:
+                    self.optional.observe_candidate(row,incident,mono,worker=worker,proof=proof)
         policy = self.policy()
         if not self.alert_publish or not policy.enabled or policy.mode != "alert":
             return
         cooldown = max(60, 60 * policy.alert_suppression_minutes)
-        owner, session, now = proof[0], f"{worker.instance_id}:{worker.generation}", int(worker.wall())
-        for row, incident in zip(rows, ids):
+        owner, session = proof[0], f"{worker.instance_id}:{worker.generation}"
+        for index, (row, incident) in enumerate(zip(rows, ids)):
+            if index in links:
+                continue
             if (not incident or not row.get("entry_reason") or row.get("observation_quality") != "OBSERVED"
                     or row.get("stage") not in {"SUSPECTED", "SUSTAINED"}
                     or row.get("owner_wlc_ip") != owner or row.get("session_gen") != session
@@ -501,9 +621,18 @@ class PassiveMonitor:
             except (OSError, sqlite3.Error):
                 # A failed durable admission is not permission to emit again.
                 continue
+            evidence = row.get("evidence") or {}
+            stalled = row["entry_reason"] == CLIENT_DROP and evidence.get("reason") == "RECENT_ACTIVE_BIDIRECTIONAL_STALL"
+            symptom = ("comm_stall" if stalled else {
+                MISSING: "ap_drop", RADIO_MISSING: "radio_bss_loss", CLIENT_DROP: "client_drop",
+                "H04_RADIO_ERROR": "radio_error",
+            }.get(row["entry_reason"], "other"))
+            count = evidence.get("distinct_clients") if stalled else None
             delivered = self.alert_publish(dict(kind="hang_suspect", incident_id=incident,
                                                 stage="AP 이상 의심", expires_at=now + 60,
-                                                evidence_summary="저장된 관측 근거를 확인하세요."))
+                                                observed_at=row["observed_utc"], symptom_type=symptom,
+                                                observed_clients=count if type(count) is int and 0 < count <= 10000 else None,
+                                                masked_tray=True))
             if not delivered:
                 try:
                     self.store.hang.release_alert(incident, now)
@@ -582,7 +711,11 @@ class PassiveMonitor:
             try:
                 observations = self.rules.evaluate(frame, policy)
                 for item in observations:
-                    item["snapshot"]["investigation_wait_reason"] = wait_reasons.get(item["ap_key"])
+                    reason=wait_reasons.get(item["ap_key"])
+                    if (reason is None and self.optional
+                            and callable(getattr(type(self.optional),"passive_hold_reason",None))):
+                        reason=self.optional.passive_hold_reason(worker,proof,item["ap_key"])
+                    item["snapshot"]["investigation_wait_reason"] = reason
                 if self.optional:
                     observations.extend(self.optional.confirm_timeouts(frame))
                 if observations:

@@ -535,6 +535,39 @@ class HangStore:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
+    def packet_incident_transition(self, owner, ap, session, previous, current, *, require_operator_close=True):
+        """Authorize resetting local packet evidence only after a durable close.
+
+        An absent target, owner transfer or stale session is not a close.
+        Natural recovery may start a new episode only when the caller has
+        no unresolved local packet history. A remap veto needs operator CLOSE.
+        """
+        with self._read() as db:
+            if db is None or not current or type(require_operator_close) is not bool:
+                return False
+            row = _one(db, """SELECT i.incident_id FROM hang_ap_state s
+                JOIN hang_incidents i ON i.incident_id=s.active_incident_id
+                WHERE s.ap_key=? AND s.owner_wlc_ip=? AND s.session_gen=?
+                  AND s.observation_quality='OBSERVED' AND i.closed_utc IS NULL
+                  AND i.incident_id=? AND i.ap_key=? AND i.owner_wlc_ip=?""",
+                (ap,owner,session,current,ap,owner))
+            if row is None:
+                return False
+            if previous is None or previous == current:
+                return True
+            if not require_operator_close and db.execute("""SELECT 1 FROM hang_incidents
+                WHERE incident_id=? AND ap_key=? AND owner_wlc_ip=? AND closed_utc IS NOT NULL
+                  AND close_reason='RECOVERED_OBSERVED' AND stage='RECOVERED'
+                  AND recovered_utc IS NOT NULL
+                  AND (symptom_flags='[]' OR service_impact='RECOVERY_CONFIRMED') LIMIT 1""",
+                    (previous,ap,owner)).fetchone() is not None:
+                return True
+            return db.execute("""SELECT 1 FROM hang_incidents i
+                JOIN hang_operator_actions a ON a.incident_id=i.incident_id
+                WHERE i.incident_id=? AND i.ap_key=? AND i.owner_wlc_ip=?
+                  AND i.closed_utc IS NOT NULL AND i.close_reason='OPERATOR_CLOSED'
+                  AND a.action_type='CLOSE' LIMIT 1""",(previous,ap,owner)).fetchone() is not None
+
     def record_observation(self, payload):
         return self.record_observations((payload,))[0]
 
@@ -876,6 +909,58 @@ class HangStore:
                     if row["quality"] == "OBSERVED" and (at is None or not 0 <= now - at <= _BADGE_MAX_AGE):
                         row["coverage"] = "stale"
             return {r.pop("ap_key"): r for r in rows}
+
+
+    def noc_current_rows(self, *, now, owner_windows, review=False):
+        """Read a bounded list of current badges for already-proven owner intervals.
+
+        None means the scope, ledger or full result was not available; it must
+        not support an all-clear conclusion. Rows are server-internal join keys.
+        """
+        if (type(now) is not int or not 0 <= now < 2**63
+                or type(owner_windows) not in (tuple,list) or not 1 <= len(owner_windows) <= 128):
+            return None
+        owners = set()
+        owner_starts = {}
+        for window in owner_windows:
+            if type(window) not in (tuple,list) or len(window) != 3:
+                return None
+            owner, start, end = window
+            if (type(owner) is not str or not owner or len(owner) > 128 or "\0" in owner
+                    or owner in owners or type(start) is not int or type(end) is not int
+                    or not 0 <= start <= now < end < 2**63):
+                return None
+            owners.add(owner)
+            owner_starts[owner] = start
+        predicate = " OR ".join(
+            ["(s.owner_wlc_ip=? AND s.last_valid_utc>=? AND s.last_valid_utc<?)"] * len(owners))
+        owner_params = tuple(value for window in owner_windows for value in window)
+        eligible, badge_params = _badge_eligibility(now)
+        with self._read() as db:
+            if db is None:
+                return None
+            # Review-only interval joins the exact, still-open incident
+            # to its matching physical AP/current owner. Its earliest
+            # automatic observation may predate the authorized owner window;
+            # that timestamp is then withheld, not clamped or guessed.
+            first = (""", (SELECT i.first_observed_utc FROM hang_incidents i
+              WHERE i.incident_id=s.active_incident_id AND i.ap_key=s.ap_key
+                AND i.owner_wlc_ip=s.owner_wlc_ip AND i.closed_utc IS NULL
+                AND i.first_observed_utc>COALESCE(json_extract(s.snapshot_json,'$.policy_excluded_utc'),-1))
+                AS first_observed_utc""" if review else "")
+            rows = _rows(db, f"""SELECT s.ap_key, s.owner_wlc_ip, s.stage, s.last_valid_utc, s.active_incident_id {first}
+                FROM hang_ap_state s WHERE ({predicate}) AND s.ap_key NOT LIKE 'service-group:%' AND {eligible}
+                ORDER BY s.last_valid_utc DESC, s.ap_key LIMIT 129""", (*owner_params,*badge_params))
+        if review:
+            for row in rows:
+                lo,last=row.get("first_observed_utc"),row.get("last_valid_utc")
+                if (type(lo) not in (int,float) or type(last) not in (int,float)
+                        or not math.isfinite(lo) or not math.isfinite(last)
+                        or not owner_starts[row["owner_wlc_ip"]] <= lo <= last
+                        or lo!=int(lo) or last!=int(last)):
+                    row["first_observed_utc"]=None
+                else:row["first_observed_utc"]=int(lo)
+        return rows if len(rows) <= 128 else None
 
 
     def reserve_alert(self, ap, incident, owner, session, now, cooldown):

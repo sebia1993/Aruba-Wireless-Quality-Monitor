@@ -325,6 +325,15 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(set(self.runtime.desktop_inventory_requests), {"a","b"})
             self.now = T + 230
             w1, w2 = self.workers["a"], self.workers["b"]
+            self.assertEqual(self.runtime.desktop_inventory_status(w1, self.now),
+                             {"state":"queued", "reason":"active_gap", "scheduled_at":T+600})
+            w1.schedule.protection.cpu(82, 230)
+            self.assertEqual(self.runtime.desktop_inventory_status(w1, self.now),
+                             {"state":"held", "reason":"protected", "scheduled_at":T+600})
+            w1.schedule.protection.cpu(24, 231)
+            self.now = T + 231
+            self.assertIsNone(self.runtime.desktop_inventory_status(w1, self.now+400))
+            self.assertEqual(set(self.runtime.desktop_inventory_requests), {"a","b"})
             self.assertTrue(self.runtime.take_desktop_inventory_advance(
                 w1, w1.session.source, self.now, T+600, T, 600))
             self.assertFalse(self.runtime.take_desktop_inventory_advance(
@@ -333,6 +342,54 @@ class RuntimeTests(unittest.TestCase):
                 w2, object(), self.now, T+600, T, 600))
             self.assertEqual(self.runtime.inventory_rechecks["desktop_admitted"], 1)
             self.assertEqual(self.runtime.inventory_rechecks["desktop_unavailable"], 1)
+
+    def test_desktop_initial_cpu_hold_is_visible_but_never_dispatches_later(self):
+        from types import SimpleNamespace
+
+        self.enable(self.store)
+        with patch("awqm.ap_stability_runtime.confirmed_md_strict",
+                   side_effect=lambda s: (s.label, "verified") if s else None):
+            for name in "ab":
+                worker = self.workers[name]
+                worker.session = SimpleNamespace(label=name, source=object())
+                worker.clock = lambda: self.now - T
+                worker.schedule.protection.cpu(24 if name == "a" else 85, 165)
+            self.tick(0, count=20)
+            self.active_only(180)
+            self.assertEqual(self.runtime.inventory_rechecks["protected"], 1)
+            self.assertFalse(self.runtime.desktop_inventory_requests)
+            for name in "ab":
+                worker = self.workers[name]
+                self.assertEqual(self.runtime.desktop_inventory_status(worker, self.now),
+                    {"state": "held", "reason": "protected", "scheduled_at": T + 600})
+                self.assertIsNone(self.runtime.desktop_inventory_status(worker, T + 240))
+                worker.schedule.protection.cpu(24, 181)
+                self.assertFalse(self.runtime.take_desktop_inventory_advance(
+                    worker, worker.session.source, T + 181, T + 600, T, 600))
+            self.active_only(182, visible=True)
+            self.assertIsNone(self.runtime.desktop_inventory_status(self.workers["a"], self.now))
+        with self.store.stability.read() as tx:
+            self.assertFalse(tx.rows("events", kind="STATE_DOWN"))
+
+    def test_desktop_initial_hold_is_removed_after_peer_failure_or_scope_suspension(self):
+        from types import SimpleNamespace
+
+        self.enable(self.store)
+        with patch("awqm.ap_stability_runtime.confirmed_md_strict",
+                   side_effect=lambda s: (s.label, "verified") if s else None):
+            for name in "ab":
+                worker = self.workers[name]
+                worker.session = SimpleNamespace(label=name, source=object())
+                worker.clock = lambda: self.now - T
+                worker.schedule.protection.cpu(85, 165)
+            self.tick(0)
+            self.active_only(180)
+            self.assertIsNotNone(self.runtime.desktop_inventory_status(self.workers["a"], self.now))
+            self.active_only(181, unparsable=True)
+            self.assertIsNone(self.runtime.desktop_inventory_status(self.workers["a"], self.now))
+            self.assertFalse(self.runtime.desktop_inventory_holds)
+            self.runtime.suspend_inventory_rechecks()
+            self.assertFalse(self.runtime.desktop_inventory_holds)
 
     def test_a06_continuous_verified_down_outlasts_radio_cache(self):
         # The seven-day continuity replay models healthy storage. Host temp
@@ -494,6 +551,40 @@ class RuntimeTests(unittest.TestCase):
                 [r["kind"] for r in tx.rows("notifications", uid=UID, state="sent")],
                 ["alert", "recovery"],
             )
+
+    def test_t12_same_confirmed_down_does_not_popup_again_when_severity_escalates(self):
+        delivered = []
+        def publish(text):
+            delivered.append(text)
+            return True
+
+        self.store.stability.configure(
+            dict(enabled=True, scopes=self.scopes, shadow=False, tray=True),
+            version=0, now=T-1, actor="fixture", reason="T12 synthetic")
+        self.runtime.publish = publish
+        self.tick(0)
+        self.active_only(120)
+        self.assertEqual(delivered, [])
+        self.tick(600, state="DOWN")
+        self.tick(1200, state="DOWN")
+        self.tick(1380, state="DOWN")
+        self.assertEqual(len(delivered), 1)
+        self.assertIn("DOWN 경고", delivered[0])
+        incident = self.tick(1500, state="DOWN")
+        self.assertEqual(incident["severity"], "urgent")
+        self.assertEqual(len(delivered), 1, "same Down already sent a warning")
+        self.runtime = StabilityRuntime(self.store)
+        self.runtime.publish = publish
+        self.assertEqual(self.tick(1800)["state"], "UP")
+        self.assertEqual(len(delivered), 1, "one Up reading is not stable recovery")
+        for t in (2100,2400,2700,3000):
+            self.tick(t)
+        self.assertEqual(len(delivered), 2)
+        self.assertIn("복구 확정", delivered[-1])
+        with self.store.stability.read() as tx:
+            notices = tx.rows("notifications", uid=UID, state="sent")
+            self.assertCountEqual([r["kind"] for r in notices], ["alert","recovery"])
+            self.assertEqual({r["incident"] for r in notices},{incident["incident"]})
 
     def test_b08_six_controllers_restart_and_incomplete_group(self):
         self.scopes = [scope("first", "abcd"), scope("second", "ef")]

@@ -13,7 +13,7 @@ import re
 import secrets
 import sqlite3
 
-from .ap_stability_scope import LedgerScope
+from .ap_stability_scope import LedgerScope, incident_owner
 from .operations_queries import query_fields
 from .reporting import cell, timestamp
 
@@ -208,6 +208,70 @@ def _configured_target(settings, row):
     )
 
 
+def _timeline_event(event, admin):
+    item = _pick(event, "at kind state severity risk exclusion controller weight "
+                 "previous_at first_down last_down first_up recovered_at"
+                 + (" reason" if admin or event["kind"] == "GAP" else ""))
+    if event["kind"] in ("UPTIME_RESET", "RESET_CLUE"):
+        before, after = event.get("before"), event.get("after")
+        source = event.get("source")
+        observed = (source in ("database_status", "active_uptime")
+                    and all(type(n) is int and 0 <= n <= 2**32-1 for n in (before, after)))
+        evidence = {"verified": bool(observed and event["kind"] == "UPTIME_RESET"
+                                     and before > after and type(event.get("weight")) is int
+                                     and event["weight"] == 1)}
+        if observed:
+            evidence.update(before_seconds=before, after_seconds=after, source=source)
+        item["restart"] = evidence
+    return item
+
+
+_PORT_LABEL = re.compile(r"(?:[A-Za-z]{1,12}[- ]?)?[0-9]{1,4}(?:[/][0-9]{1,4}){0,4}", re.ASCII)
+
+
+def _common_topology(access, group):
+    """Project event-time link evidence, without treating correlation as a cause."""
+    maps = {}
+    members = group.get("members", ())
+    anchor = group.get("anchor")
+    for uid in members[:200]:
+        source = group["sources"][uid]
+        record = access.tx.get("events", source.get("key"), {})
+        case = access.tx.get("incidents", source.get("incident"), {})
+        at, mapped = record.get("at"), record.get("lldp_at")
+        owner, chassis, port = (record.get(k) for k in ("controller", "chassis", "port"))
+        if (record.get("kind") != "STATE_DOWN" or record.get("uid") != uid
+                or record.get("incident") != source.get("incident")
+                or record.get("segment") != source.get("segment")
+                or record.get("site") != group.get("site") or record.get("scope") != group.get("scope")
+                or type(at) is not int or type(mapped) is not int or not 0 <= at - mapped <= 900
+                or type(anchor) is not int or abs(at-anchor) > 180
+                or case.get("uid") != uid or not owner or incident_owner(access.tx, case) != owner
+                or not access.allows(owner, mapped) or not access.allows(owner, at)
+                or (access.windows is not None and not any(slot == owner and low <= mapped <= at < high
+                                                           for slot, low, high in access.windows))
+                or type(chassis) is not str or not 1 <= len(chassis) <= 160
+                or type(port) is not str or not _PORT_LABEL.fullmatch(port)):
+            continue
+        maps.setdefault(chassis, []).append({"ref": _ref(uid), "controller": owner, "port": port})
+    switches = []
+    for chassis, rows in maps.items():
+        # One direct LLDP port cannot prove two physical APs at once. An
+        # ambiguous port is omitted, not assigned to the first report.
+        counts = {}
+        for member in rows:
+            key = member["port"].casefold()
+            counts[key] = counts.get(key, 0) + 1
+        verified = [member for member in rows if counts[member["port"].casefold()] == 1]
+        if verified:
+            switches.append({"ref": _ref("availability-switch:" + chassis), "ap_count": len(verified),
+                             "members": verified, "shared": len(verified) > 1})
+    known = sum(item["ap_count"] for item in switches)
+    return {"switches": switches, "mapped_aps": known, "total_aps": len(members),
+            "partial": known < len(members), "cause_confirmed": False}
+
+
+
 def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     from .ap_stability_cli import causes
 
@@ -233,18 +297,20 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     hints = causes(row, matching[0] if matching else None)
     if latest and (latest.get("evidence_expired") or not matching):
         hints = _job(latest)["summary"]
+    timeline = [_timeline_event(event, admin) for event in events[:200]]
+    connection_evidence = {
+        "observed_down": sum(e["kind"] == "STATE_DOWN" and type(e.get("weight")) is int
+                             and e["weight"] == 1 for e in timeline),
+        "restart_evidence": sum(e.get("restart", {}).get("verified") is True for e in timeline),
+        "restart_clue": sum(e.get("restart", {}).get("verified") is False for e in timeline),
+        "partial": len(events) > 200,
+    }
     result = {
         "item": _project(row, task, version, admin, token, rf_pairs),
         "configured": _configured_target(tx.settings(), row),
-        "timeline": [
-            _pick(
-                event,
-                "at kind state severity risk exclusion controller weight "
-                "previous_at first_down last_down first_up recovered_at"
-                + (" reason" if admin or event["kind"] == "GAP" else ""),
-            )
-            for event in events[:200]
-        ],
+        "timeline": timeline,
+        "connection_evidence": connection_evidence,
+        "repeat_history": access.repeat_history(row),
         "truncated": len(events) > 200,
         "jobs": [_job(job) for job in jobs],
         "evidence": [
@@ -273,6 +339,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
             "state": group.get("state"),
             "causes": group.get("causes", []) if admin else [],
             "members": [_ref(i) for i in group.get("members", [])[:200]],
+            "topology": _common_topology(access, group),
         }
     return result
 
@@ -339,7 +406,7 @@ def _export(rows, window, at, fmt):
 
 
 
-def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None):
+def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None, all_attention=False, review_inventory=False):
     scopes = {item["scope"]: item for item in settings["scopes"]
               if access.slots is None or access.slots.intersection(item["controllers"])}
     base = dict(coverage="unconfigured", counts=None, attention_total=0,
@@ -376,7 +443,7 @@ def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None
         else:
             valid_at = None
         repeat = "repeat" in _groups(row, task)
-        if state == "connected" and not repeat:
+        if state == "connected" and not repeat and not review_inventory:
             continue
         ref = _ref(row["uid"])
         down_since = row.get("first_down")
@@ -385,18 +452,31 @@ def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None
                 or not 0 < started <= down_since or not access.allows(row["controller"], down_since)
                 or down_since != (raw_starts or {}).get(row["uid"])):
             down_since = None
+        # A private inventory proof is available only from the same
+        # configured service-AP watermark. No raw identity leaves the API
+        # adapter unless an explicit internal caller requests it.
+        uid=row["uid"]
+        configured=scopes.get(row.get("scope"),{})
+        identity=(review_inventory and row.get("service")=="service"
+            and row.get("site")==configured.get("site")
+            and row["controller"] in configured.get("controllers",())
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",uid)
+            and uid.partition(":")[2]!="00:00:00:00:00:00"
+            and not int(uid.partition(":")[2][:2],16)&1
+            and row.get("reason") not in ("IDENTITY_UNRESOLVED","OWNER_CONFLICT","OWNER_UNCONFIRMED","SCOPE_CONFLICT","ACTIVE_CONFLICT"))
         attention.append(dict(ref=ref, name=(row.get("name") if admin else None) or "AP-" + ref[:8],
                               state=state, controller=row["controller"], scope=_scope(row["scope"], admin),
                               last_valid=valid_at, down_since=down_since,
                               occurrences=row.get("metrics", {}).get("24h", {}).get("occurrences") if repeat else None,
-                              reason="ACTIVE_CONFIRMATION_EXPIRED" if edge.get("expired") else row.get("reason")))
+                              reason="ACTIVE_CONFIRMATION_EXPIRED" if edge.get("expired") else row.get("reason"),
+                              **({"_review_uid":uid} if identity else {})))
     missing_scopes = set(scopes) - {row["scope"] for row, _ in allowed}
     bad_peers = any(tx.get("peers", name, {}).get("state") != "success" for name in scopes)
     attention.sort(key=lambda r: (rank[r["state"]], r["scope"], r["name"], r["ref"]))
     return dict(base, coverage="partial" if missing_scopes or bad_peers or counts["unavailable"] else "observed",
-                counts=counts, attention_total=len(attention), rows=attention[:25], last_valid=last_valid)
+                counts=counts, attention_total=(sum(r["state"]!="connected" or r["occurrences"] is not None for r in attention) if review_inventory else len(attention)), rows=attention if all_attention or review_inventory else attention[:25], last_valid=last_valid)
 
-def _listing(tx, params, settings, admin, token, now, access):
+def _listing(tx, params, settings, admin, token, now, access, *, all_attention=False, review_inventory=False):
     selected = params.get("filter", "all")
     if selected not in (*FILTERS, "all"):
         raise ValueError("invalid filter")
@@ -427,7 +507,7 @@ def _listing(tx, params, settings, admin, token, now, access):
         raise RuntimeError("snapshot changed")
     result = dict(counts=counts, top=top, snapshot=snapshot, at=at, total=len(selected_rows))
     if params.get("view") == "overview":
-        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts)
+        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts, all_attention=all_attention, review_inventory=review_inventory)
         alerts = tx.rows(
             "notifications",
             until=now,
@@ -475,7 +555,7 @@ def _quick_controls(settings, *, problem, admin, controllers, writable, tray_con
 
 
 def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None,
-          history_windows=None, quick_context=None):
+          history_windows=None, quick_context=None, all_attention=False, review_inventory=False):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
@@ -541,12 +621,60 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
             if view == "overview" and (not settings["enabled"] or stability.problem):
                 return {**base, "connection": _connection_overview(
                     tx, settings, (), access, admin=admin, now=now, problem=stability.problem)}
-            return {**base, **_listing(tx, params, settings, admin, token, now, access)}
+            return {**base, **_listing(tx, params, settings, admin, token, now, access, all_attention=all_attention, review_inventory=review_inventory)}
         else:
             raise ValueError("invalid view")
     if admin:
         base["preview"] = stability.preview(now)
     return base
+
+
+def link_current_connection_rows(view, rows):
+    """Attach an existing opaque AP token only when one fresh owner matches.
+
+    Connection rows are already projected under the caller's ledger scope.
+    Do not link by display name or expose the ledger/RF internal identity.
+    """
+    if not rows:
+        return rows
+    refs = {row["ref"] for row in rows}
+    with view.lock:
+        now = int(view.clock())
+        stamp = view.meta.get("published_at")
+        if (view.meta.get("available") is not True or view.meta.get("paused")
+                or type(stamp) not in (int, float) or not 0 <= now - stamp <= 20):
+            return rows
+        refs_by_physical = {}
+        bindings = {}
+        for observed in view.rows:
+            physical = view.ap_index.get(observed.get("id"))
+            if not physical or observed.get("freshness") != "observed":
+                continue
+            if physical not in refs_by_physical:
+                refs_by_physical[physical] = _ref(physical)
+            ref = refs_by_physical[physical]
+            if ref not in refs:
+                continue
+            binding = bindings.setdefault(ref, {"identities": set(), "owners": set(), "fresh": set()})
+            binding["identities"].add(physical)
+            owner = observed.get("controller")
+            binding["owners"].add(owner)
+            at = observed.get("observed_at")
+            if type(at) in (int, float) and 0 <= now - at < 180:
+                binding["fresh"].add(owner)
+        output = []
+        for row in rows:
+            binding = bindings.get(row["ref"])
+            owner = row.get("controller")
+            if (binding is not None and owner and binding["owners"] == binding["fresh"] == {owner}
+                    and len(binding["identities"]) == 1):
+                physical = next(iter(binding["identities"]))
+                token = view.token("obs-ap\0" + physical)
+                match = view.token("noc-ap-owner\0" + physical + "\0" + owner)
+                output.append(dict(row, ap_token=token, noc_match=match))
+            else:
+                output.append(row)
+        return output
 
 
 def overview(view, filters, *, admin, controllers=(), writable=False, tray_consent=None):
@@ -562,6 +690,9 @@ def overview(view, filters, *, admin, controllers=(), writable=False, tray_conse
             quick_context=dict(controllers=controllers, writable=writable, tray_consent=tray_consent),
         )
         if info["enabled"] or info["problem"] or "connection" in info:
+            connection = info.get("connection")
+            if connection and connection.get("rows"):
+                connection["rows"] = link_current_connection_rows(view, connection["rows"])
             return {"ap_availability": info}
     except (OSError, sqlite3.Error, ValueError, RuntimeError, AttributeError):
         return {"ap_availability": {"problem": "storage_unavailable"}}

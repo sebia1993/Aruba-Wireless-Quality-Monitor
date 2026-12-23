@@ -1,10 +1,12 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 from base64 import urlsafe_b64encode
 import csv
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from dataclasses import replace
@@ -307,7 +309,7 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
             "radio_lines":3, "anchor_delta_px":round(after["relative"]-before["relative"],1),
             "dropped_focus":dropped["fallback"]}
 
-def check_ap_detail_tabs(page):
+def check_ap_detail_summary(page):
     page.set_default_timeout(6000)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
@@ -317,30 +319,27 @@ def check_ap_detail_tabs(page):
     opened_id=target.get_attribute("data-physical-ap")
     target.click()
     drawer=page.locator("#detailBody")
-    tabs=drawer.get_by_role("tablist",name="AP 상세")
-    items=tabs.get_by_role("tab")
-    expect(items).to_have_text(["현재 상태","단말·SSID","이력·조치"])
-    current, clients, history=[items.nth(i) for i in range(3)]
-    expect(current).to_have_attribute("aria-selected","true")
-    current.focus()
-    current.press("ArrowRight")
-    expect(clients).to_be_focused()
-    expect(current).to_have_attribute("aria-selected","true")
-    expect(clients).to_have_attribute("aria-selected","false")
+    summary=drawer.get_by_role("region",name="AP 요약",exact=True)
+    expect(summary).to_be_visible()
+    expect(drawer.get_by_role("tablist",name="AP 상세")).to_have_count(0)
+    expect(summary.get_by_text("AP 전체 연결 단말:",exact=False)).to_be_visible()
+    clients=summary.get_by_role("button",name="단말·사용량",exact=True)
+    clients.focus()
     clients.press("Enter")
-    expect(clients).to_have_attribute("aria-selected","true")
-    expect(drawer.get_by_role("tabpanel",name="단말·SSID")).to_be_visible()
-    clients.press("End")
-    expect(history).to_be_focused()
-    expect(clients).to_have_attribute("aria-selected","true")
-    history.press("Space")
-    expect(history).to_have_attribute("aria-selected","true")
-    expect(drawer.get_by_role("tabpanel",name="이력·조치")).to_be_visible()
+    expect(drawer.get_by_role("heading",name="단말·사용량",exact=True)).to_be_focused()
+    expect(summary).to_be_hidden()
+    drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+    expect(clients).to_be_focused()
+    history=summary.get_by_role("button",name="이력·조치",exact=True)
+    history.click()
+    expect(drawer.get_by_role("heading",name="이력·조치",exact=True)).to_be_focused()
     drawer.locator("#v15-manual-ap-reboot-panel > summary").click()
     expect(drawer.get_by_role("button",name="단일 AP 수동 재부팅 요청 (최종 확인 필요)")).to_be_disabled()
-    page.locator("#close").click()
+    page.keyboard.press("Escape")
     expect(page.locator(f'[data-physical-ap="{opened_id}"]')).to_be_focused()
-    return {"AP_detail_tabs":3,"activation":"manual","reboot_enabled":False,"focus_restored":True}
+    return {"AP_detail_tabs":0,"activation":"summary and two optional subpages",
+            "reboot_enabled":False,"focus_restored":True}
+
 
 def check_ap_detail_scope(page):
     page.set_default_timeout(6500)
@@ -379,28 +378,28 @@ def check_ap_detail_scope(page):
         if "closed" not in str(exc).lower() and "invalid" not in str(exc).lower() and "not found" not in str(exc).lower():
             raise
     expect(drawer.locator(".ap-detail-heading")).not_to_contain_text("WLC-A")
-    current=drawer.get_by_role("tab",name="현재 상태")
-    current.focus()
-    current.press("ArrowRight")
-    expect(current).to_have_attribute("aria-selected","true")
-    clients=drawer.get_by_role("tab",name="단말·SSID")
-    clients.press("Enter")
-    client_panel=drawer.get_by_role("tabpanel",name="단말·SSID")
-    expect(client_panel).to_contain_text("AP 전체 연결 단말: 101대")
+    expect(drawer.get_by_role("region",name="AP 요약",exact=True)).to_contain_text("AP 전체 연결 단말: 101대")
+    drawer.get_by_role("button",name="단말·사용량",exact=True).click()
+    client_panel=drawer.get_by_role("region",name="단말·사용량",exact=True)
     expect(client_panel).to_contain_text("표시 100건 · AP 전체 단말 수 아님")
+    drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+    open_ap_equipment(page)
     note=drawer.get_by_role("textbox",name="현장 메모")
     note.fill(canary)
     note.press("Enter")
     expect(drawer.locator(".operator-ap-note-editor [role=status]")).to_have_text("이 브라우저에 저장했어요.")
     page.locator("#close").click()
     page.evaluate("key=>void openApDetail(key)",b)
+    open_ap_equipment(page)
     expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(canary)
     draft_text=canary+" 미저장"
     drawer.get_by_role("textbox",name="현장 메모").fill(draft_text)
     page.locator("#close").click()
     page.evaluate("key=>void openApDetail(key)",a)
+    open_ap_equipment(page)
     expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value("")
     page.evaluate("key=>void openApDetail(key)",b)
+    open_ap_equipment(page)
     expect(drawer.get_by_role("textbox",name="현장 메모")).to_have_value(draft_text)
     assert not page.evaluate("text=>Object.values(localStorage).some(v=>v.includes(text))",draft_text)
     drawer.locator(".operator-ap-note-editor").get_by_role("button",name="미저장 입력 취소").click()
@@ -419,9 +418,8 @@ def check_ap_detail_scope(page):
                          "state":"OPEN_MANUAL","recorded_at":now}]})
     page.route(re.compile(r"/api/v15/hang/incidents\?"),incident_page)
     page.route(re.compile(r"/api/hang/ap\?"),lambda r:r.fulfill(json={"rows":[],"observation_quality":"OBSERVED","offset":0,"has_next":False}))
-    history=drawer.get_by_role("tab",name="이력·조치")
-    current.focus()
-    current.press("End")
+    history=drawer.get_by_role("button",name="이력·조치",exact=True)
+    history.focus()
     expect(history).to_be_focused()
     assert not formal
     history.press("Enter")
@@ -459,26 +457,30 @@ def check_real_history(page,view,manager,*,desktop=False):
     page.on("request",inspect)
     target.click()
     drawer=page.locator("#detailBody")
-    current=drawer.get_by_role("tab",name="현재 상태")
-    expect(current).to_have_attribute("aria-selected","true")
+    expect(drawer.get_by_role("region",name="AP 요약",exact=True)).to_be_visible()
+    assert not reads, reads
     if desktop:
+        open_ap_equipment(page)
         loc=drawer.get_by_label("설치 위치",exact=True)
         expect(loc).to_be_enabled()
         loc.fill("합성 미저장 설치 위치")
         page.locator("#close").click()
         target.click()
+        open_ap_equipment(page)
         expect(drawer.get_by_label("설치 위치",exact=True)).to_have_value("합성 미저장 설치 위치")
         loc.locator("xpath=ancestor::form").get_by_role("button",name="미저장 입력 취소").click()
         expect(loc).to_have_value("")
         expect(drawer.locator("#ap-traffic-evidence")).not_to_be_attached()
-    current.focus()
-    current.press("End")
-    history=drawer.get_by_role("tab",name="이력·조치")
+    if desktop:
+        drawer.get_by_role("button",name="단말·사용량",exact=True).click()
+        expect(drawer.locator("#ap-traffic-evidence")).to_be_visible()
+        drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+        reads.clear()  # Optional client reads are independently verified.
+    history=drawer.get_by_role("button",name="이력·조치",exact=True)
+    history.focus()
     expect(history).to_be_focused()
     assert not reads
     history.press("Enter")
-    if desktop:
-        expect(drawer.locator("#ap-traffic-evidence")).to_be_visible()
     summary=drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)
     expect(summary).to_be_visible()
     assert not any("/api/v15/hang/incidents" in path for path in reads)
@@ -491,7 +493,7 @@ def check_real_history(page,view,manager,*,desktop=False):
     return {"actual_scoped_history":True,"private_metadata_omitted":True,"desktop":desktop}
 
 
-def main():
+def main(*, detail_only=False):
     executable = os.environ.get("AWQM_TEST_CHROMIUM")
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
@@ -529,7 +531,10 @@ def main():
             with pw.chromium.launch(executable_path=executable) as browser:
                 page=browser.new_page(viewport={"width":390,"height":840})
                 page.goto(url+"#settings="+token)
-                print(json.dumps(dict(check(page),surface="Desktop 390px",chromium=browser.version)),flush=True)
+                if detail_only:
+                    print(json.dumps(dict(check_ap_detail_summary(page),surface="Desktop 390px")),flush=True)
+                else:
+                    print(json.dumps(dict(check(page),surface="Desktop 390px",chromium=browser.version)),flush=True)
                 desk=browser.new_page(viewport={"width":1200,"height":850})
                 desk.goto(url+"#settings="+token)
                 print(json.dumps(check_real_history(desk,view,devices.operations.v15.hang_investigations,desktop=True)),flush=True)
@@ -539,22 +544,23 @@ def main():
             page=browser.new_page(viewport={"width":1200,"height":850})
             page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
             login(page,url,"operator")
-            print(json.dumps(dict(check(page, service=True),surface="Authenticated Service",chromium=browser.version)),flush=True)
-            anchor_page=browser.new_page(viewport={"width":1200,"height":850},ignore_https_errors=True)
-            anchor_page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
-            login(anchor_page,url,"operator")
-            for size in (25, 50, 100, 200):
-                if size != 25:
-                    anchor_page.reload()
-                print(json.dumps(check_passive_anchor(anchor_page, size=size, grow_selected=size != 25,
-                                                      edit_columns=size == 25)),flush=True)
+            if not detail_only:
+                print(json.dumps(dict(check(page, service=True),surface="Authenticated Service",chromium=browser.version)),flush=True)
+                anchor_page=browser.new_page(viewport={"width":1200,"height":850},ignore_https_errors=True)
+                anchor_page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
+                login(anchor_page,url,"operator")
+                for size in (25, 50, 100, 200):
+                    if size != 25:
+                        anchor_page.reload()
+                    print(json.dumps(check_passive_anchor(anchor_page, size=size, grow_selected=size != 25,
+                                                          edit_columns=size == 25)),flush=True)
             detail_page=browser.new_page(viewport={"width":1200,"height":850},ignore_https_errors=True)
             detail_page.route(re.compile(r"/api/events/updates$"),lambda route:route.abort())
             login(detail_page,url,"operator")
-            print(json.dumps(check_ap_detail_tabs(detail_page)),flush=True)
+            print(json.dumps(check_ap_detail_summary(detail_page)),flush=True)
             print(json.dumps(check_ap_detail_scope(detail_page)),flush=True)
             print(json.dumps(check_real_history(page,view,HangInvestigationManager(root))),flush=True)
 
 
 if __name__=="__main__":
-    main()
+    main(detail_only="--detail-only" in sys.argv[1:])

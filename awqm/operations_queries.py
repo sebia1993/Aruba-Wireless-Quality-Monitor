@@ -263,9 +263,11 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             return 404, {"error": "periods_unavailable"}
         return 200, command_periods()
     if route == "/api/operations/overview":
-        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page", "candidate_mode", "maintenance", "operator_notify", "rf_summary"))
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page", "candidate_mode", "maintenance", "operator_notify", "rf_summary", "noc_current"))
         if query.get("operator_notify", "1") != "1":
             raise ValueError("invalid operator notification setting")
+        if query.get("noc_current", "1") != "1":
+            raise ValueError("invalid NOC current mode")
         if query.get("rf_summary", "omit") != "omit":
             raise ValueError("invalid RF summary mode")
         return 200, overview(view, query)
@@ -299,7 +301,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, data
     if route == "/api/observations/aps":
         q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "down", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis"))
+                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis", "review"))
         if "down" in q:
             if set(q) - {"q", "controller", "page", "size", "down"}:
                 raise ValueError("invalid Down inventory filter")
@@ -330,6 +332,19 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         if rf_basis and ("observed_order" not in q or not re.fullmatch(r"rfp-v1-[0-9a-f]{12}|unverified", rf_basis)):
             raise ValueError("invalid AP RF basis")
         evidence = {"rf_list_reference": ap_rf_list_reference()} if callable(ap_rf_list_reference) else {}
+        if "review" in q:
+            from .ap_incident_review import REVIEW_MODES, load_review_context
+            if role not in ("admin","operator"):
+                return 403, {"error":"access_denied"}
+            if q["review"] not in REVIEW_MODES:
+                raise ValueError("invalid AP review mode")
+            if q.get("quick")=="long_down":
+                raise ValueError("review cannot modify explicit inventory scope")
+            evidence.update(review_mode=q["review"],review_context=load_review_context(
+                view,incident_context,controller=q.get("controller",""),
+                narrow=any(q.get(k) for k in ("q","band","freshness","risk_status","area","chip",
+                                              "model","channel","pins_only","quick"))))
+
         return 200, summarize_aps(
             view, source=source,
             query=q.get("q", ""), controller=q.get("controller", ""),
@@ -361,10 +376,17 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         ident = target_id(q["id"])
         record("ap_radio_view", ident)
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        evidence = {"review_rf_reference": ap_rf_list_reference()[0]} if callable(ap_rf_list_reference) else {}
         detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests,
                            controller=q.get("controller", ""), area_reference="area_reference" in q,
                            maintenance=q.get("maintenance",""), ap_client_surge=ap_client_surge, ap_loss=ap_loss,
-                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q)
+                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q, **evidence)
+        if detail is not None and role in ("admin","operator") and incident_context is not None:
+            from .ap_incident_review import load_review_context, project_ap_detail
+            ctx = load_review_context(view, incident_context, controller=detail["controller"])
+            maintained = (detail.get("maintained") is True or
+                          detail.get("maintenance_id") in maintenance_ids(q.get("maintenance","")))
+            detail = project_ap_detail(detail, ctx, maintained=maintained)
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
@@ -485,15 +507,32 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
                                     controller=q.get("controller",""), aliases=context.get("aliases"),
                                     registered=context.get("registered", ()))
         q = query_fields(path, {"section", "start", "end", "page"},
-                         ("size", "kind", "q", "controller", "notes", "focus", "impact"))
+                         ("size", "kind", "q", "controller", "notes", "focus", "impact", "workflow",
+                          "noc_cohort", "noc_q", "noc_band", "noc_freshness", "noc_risk_status", "noc_maintenance"))
         if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
             raise ValueError("invalid incident filters")
         if "impact" in q and (q["impact"] != "confirmed" or q["section"] != "current"):
             raise ValueError("invalid incident impact scope")
+        cohort={}
+        noc_keys=("q","band","freshness","risk_status","maintenance")
+        if "noc_cohort" in q or any("noc_"+key in q for key in noc_keys):
+            if q.get("noc_cohort")!="1" or q["section"]!="current":
+                raise ValueError("invalid NOC case cohort")
+            from .ap_incident_review import noc_review_frame
+            from .observations_view import DEFAULT_RF_POLICY
+            filters={key:q["noc_"+key] for key in noc_keys if q.get("noc_"+key)}
+            filters["controller"]=q.get("controller","")
+            # Recompute against the same authenticated scoped view and
+            # cached Desktop metadata as the counted NOC frame; never
+            # trust a client-provided list of AP/incident identities.
+            ref=ap_rf_list_reference() if callable(ap_rf_list_reference) else (DEFAULT_RF_POLICY,"standard")
+            frame=noc_review_frame(view,context,filters,source=source,rf_list_reference=ref,
+                desktop_cache=desktop_cache() if callable(desktop_cache) else desktop_cache,_include_case_keys=True)
+            cohort={"_cohort_keys":frame["_case_keys"],"_cohort_complete":frame["cases"]["complete"]}
         return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
                           kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
                           page=int(q["page"]), size=int(q.get("size", 25)),
-                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q)
+                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q, workflow=q.get("workflow",""), **cohort)
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":

@@ -13,7 +13,7 @@ from awqm.storage import Store
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, open_all_ap
 
 
 def synthetic_view(root):
@@ -54,6 +54,7 @@ def check(page):
     expect(second).to_be_focused()
     with page.expect_request(lambda r: scoped(r, "/api/observations/aps", "WLC-2")):
         page.locator("#nav [data-view=observations]").click()
+    open_all_ap(page)
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text("TEST-SECOND-AP")
@@ -68,10 +69,10 @@ def check(page):
     open_secondary(page, "incidents")
     current = page.locator('[data-inc-tab="current"]')
     if current.get_attribute("aria-selected") != "true":
-        with page.expect_request(lambda r: scoped(r, "/api/incidents", "WLC-2")):
+        with page.expect_request(lambda r: scoped(r, "/api/incidents/cases", "WLC-2")):
             current.click()
     expect(second).to_have_attribute("aria-pressed", "true")
-    with page.expect_request(lambda r: scoped(r, "/api/incidents", "")):
+    with page.expect_request(lambda r: scoped(r, "/api/incidents/cases", "")):
         all_wlcs.click()
     expect(current).to_have_attribute("aria-selected", "true")
     expect(all_wlcs).to_have_attribute("aria-pressed", "true")

@@ -25,6 +25,7 @@ from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
+from .management_areas import project_overview_groups
 from .operations_queries import (
     AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, local_path, note_identity_payload, previous_rf_query, query_fields, read_query,
     target_id, ap_capacity_response, ap_stability_response, floor_client_response, ap_asof_response, ap_weekday_response, operator_timeline_response, weekly_rf_response, wlc_daily_collection_scope, wlc_pin_identity_payload,
@@ -358,6 +359,12 @@ class DesktopOperations:
                     management = self.devices.profiles.management_areas()
                 except (OSError, RuntimeError, SqliteError, ValueError):
                     management = {}  # Optional projection cannot interrupt monitoring.
+            management_overview = ()
+            if management and hasattr(self.devices.profiles, "management_overview_groups"):
+                try:
+                    management_overview = self.devices.profiles.management_overview_groups()
+                except (OSError, RuntimeError, SqliteError, ValueError):
+                    pass  # Optional evidence must not interrupt the ordinary overview.
             scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
         if profiles_list:
             ordered_ids = tuple(p.id for p in profiles_list)
@@ -433,6 +440,8 @@ class DesktopOperations:
                 "id": slot,
                 "device_role": device_role,
                 "mm_details": item.get("mm_details", {}) if device_role == "mm" else {},
+                **({"mm_live_area_at":item["mm_live_area_at"]}
+                   if device_role == "mm" and "mm_live_area_at" in item else {}),
                 "collection_role": "unknown" if device_role == "unknown" else item.get("collection_role"),
                 "status": item.get("status"),
                 "connection": item.get("connection"),
@@ -486,14 +495,32 @@ class DesktopOperations:
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
-            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref,
+            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref, noc_link_allowed=True,
         )
         if management_scope is not None and management_scope.management_area and filters.get("controller"):
             result.pop("management_area_summaries", None)  # A member is not an area total.
+        if management_overview:
+            allowed = result.get("controllers", ())
+            if result.get("topology", {}).get("filter_active"):
+                allowed = [row for row in allowed if row.get("matches_filter") is True]
+            groups = project_overview_groups(management_overview, allowed)
+            if groups:
+                result["management_area_groups"] = groups
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
         state = self._service_state()
+        if (filters.get("noc_current") == "1" and state in ("stopped", "missing")
+                and not getattr(self.devices, "handoff_pending", False)):
+            result.update(hang_web.noc_current(view,self.root,filters,admin=True,
+                owners={p.id:p.host for p in self.devices.profiles.list()}))
+            from .ap_incident_review import noc_review_frame
+            try:
+                result["incident_review"]=noc_review_frame(view,self._incident_context(),filters,
+                    source="desktop",rf_list_reference=self.v15.ap_rf_list_reference(),
+                    desktop_cache=self.desktop_observation_cache())
+            except (OSError, ValueError, RuntimeError, SqliteError, AttributeError):
+                result["incident_review"]={"schema":1,"state":"unavailable"}
         if getattr(view, "observation_scope", None) is not None:
             # Do not substitute the unscoped delegated ledger in Service mode.
             if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
@@ -651,6 +678,10 @@ class DesktopOperations:
         lookup = getattr(monitor, "ap_stability_evidence", None)
         if include_tables and callable(lookup):
             result["ap_stability_evidence"] = lookup
+        if include_tables and callable(impact_lookup := getattr(self.diagnostics,"current_hang_packet_impact",None)):
+            result["hang_packet_impact"]=impact_lookup
+        if include_tables and callable(inventory_status := getattr(self.diagnostics, "desktop_inventory_status", None)):
+            result["desktop_inventory_status"] = inventory_status
         if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
             result["ap_down_reports"] = lookup_down
         if include_ap_down and callable(lookup_identified := getattr(monitor, "down_inventory", None)):
@@ -1341,16 +1372,16 @@ class DesktopOperations:
                     include_ap_down=True, include_ap_idle=True, include_ap_area_loss=True,
                     include_ap_models="model_chips=1" in path.query.split("&"),
                 )
-            elif path.path == "/api/observations/ap" and "summary=1" in path.query.split("&"):
+            elif path.path == "/api/observations/ap":
                 cache=lambda: self.desktop_observation_cache(include_ap_summary=True)
-            elif path.path.startswith("/api/observations/"):
+            elif path.path.startswith("/api/observations/") or (path.path=="/api/incidents/cases" and "noc_cohort=1" in path.query.split("&")):
                 cache = self.desktop_observation_cache
             surge_lookup = (getattr(self.devices.monitor, "ap_client_surge_reference", None)
                             if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 incident_context=self._incident_context() if path.path in
-                ("/api/incidents/targets", "/api/incidents/cases") else None,
+                ("/api/incidents/targets", "/api/incidents/cases", "/api/observations/aps", "/api/observations/ap") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
@@ -1371,7 +1402,7 @@ class DesktopOperations:
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
-                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path=="/api/observations/aps" else None,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap","/api/incidents/cases") else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):
