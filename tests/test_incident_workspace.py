@@ -132,6 +132,26 @@ class WorkspaceTests(unittest.TestCase):
         with patch("awqm.incident_workspace._v15",return_value=[dict(row, started=self.now-66)]):
             self.assertEqual(self.read()["total"],3)
 
+    def test_noc_case_cohort_reprojects_before_paging_and_never_widens(self):
+        from urllib.parse import urlsplit
+        row={"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
+             "updated":self.now-5,"state":"INVESTIGATING","impact":True}
+        self.enterContext(patch("awqm.incident_workspace._hang",return_value=[row]))
+        self.enterContext(patch("awqm.incident_workspace._v15",return_value=[]))
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[]))
+        base=f"/api/incidents/cases?section=current&start={self.now-3600}&end={self.now+1}&page=1&workflow=all"
+        def get(extra,role="operator"):
+            return read_query(urlsplit(base+extra),self.view,None,role=role,incident_context=self.context)
+        status,result=get("&noc_cohort=1&noc_band=5GHz")
+        self.assertEqual((status,result["total"],result["workflow_summary"]["impact_confirmed"]),(200,1,1))
+        self.assertFalse(result["complete"]) # narrowed NOC scope, not a whole-network claim
+        self.assertNotIn("_case_keys",result)
+        status,result=get("&noc_cohort=1&noc_band=2.4GHz")
+        self.assertEqual((status,result["total"],result["workflow_summary"]["total"]),(200,0,0))
+        self.assertEqual(get("&noc_cohort=1&noc_band=5GHz",role="guest")[0],403)
+        for invalid in ("&noc_band=5GHz","&noc_cohort=0","&noc_cohort=1&noc_band=invalid"):
+            with self.assertRaises(ValueError):get(invalid)
+
     def test_workflow_summary_priority_and_filter_precede_pagination(self):
         base={"physical":self.pid,"controller":"WLC-1","started":self.now-80,
               "updated":self.now-5,"state":"OPEN"}

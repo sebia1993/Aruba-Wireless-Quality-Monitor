@@ -1529,7 +1529,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     if metric:
         direction = 1 if sort.endswith("_asc") else -1
         def rank(ap):
-            value = ap["operator_reading"][metric]
+            value = ap["operator_reading"].get(metric)
             reading = ap["operator_reading"]
             incomplete = {"partial": 0, "unmeasured": 1, "delayed": 2, "withheld": 3}
             group = incomplete.get(reading["client_total"]["state"], 4) if metric == "total_clients" and value is None else 0
@@ -1634,6 +1634,27 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
             incidents=context.get("incidents",()), mode=review_mode,
             preserve_order=bool(sort and sort!="severity"),coverage=context.get("coverage"))
+        # Ledger-only rows enter after the physical Radio filters. Reapply
+        # the explicit ordering to the complete cohort before pagination;
+        # absent measurements sort last, never as zero. Review severity
+        # retains the reason-priority ordering from project_ap_review.
+        if any(row.get("ledger_only") for row in matched):
+            if sort == "name":
+                matched.sort(key=lambda ap:(ap["ap_name"].casefold(), ap["controller"].casefold(), ap["id"]))
+            elif metric:
+                matched.sort(key=rank)
+            elif sort == "recent_change" or sort == "severity" and review_mode == "all":
+                matched.sort(key=lambda ap: (
+                    -(ap["operator_reading"].get("recent_change_at") or 0) if sort == "recent_change" else 0,
+                    reference_severity_rank(ap["operator_reading"]["level"]),
+                    ap["ap_name"].casefold(), ap["controller"], ap["id"],
+                ))
+            if sort and (sort!="severity" or review_mode=="all"):
+                if hidden_ids:
+                    matched.sort(key=lambda ap: bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids))
+                if can_pin and pin_rank:
+                    matched.sort(key=lambda ap: (bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids),
+                        pin_rank.get(interest_token(ap), len(pin_rank))))
         review_summary["complete"] = bool(context.get("complete") and available and not meta.get("paused"))
         review_summary["coverage"] = context.get("coverage",{})
         review_summary["unlinked_connection"] = context.get("unlinked_connection",0)

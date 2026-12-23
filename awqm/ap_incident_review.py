@@ -444,7 +444,7 @@ def load_review_context(view, context, *, controller="", narrow=False):
     return result
 
 
-def compact_noc_review(rows, summary, cases, *, narrow, at):
+def compact_noc_review(rows, summary, cases, *, narrow, at, _include_case_keys=False):
     """The NOC shares the AP cohort and case index, not independent RF totals."""
     from collections import Counter, defaultdict
     targets={(row["id"],row["controller"]) for row in rows}
@@ -481,11 +481,15 @@ def compact_noc_review(rows, summary, cases, *, narrow, at):
             "cases":joined[row["id"],row["controller"]]})
     items.sort(key=lambda row:(REVIEW_ORDER.get(row["review"]["representative"],len(REVIEW_ORDER)),
                                row["ap_name"].casefold(),row["controller"],row["id"]))
-    return {"schema":1,"at":at,"rows":items,"summary":summary,"cases":case_summary,
+    result={"schema":1,"at":at,"rows":items,"summary":summary,"cases":case_summary,
             "confirmed_cases":[row for row in public_cases if row["impact"]]}
+    if _include_case_keys:
+        # Internal current-cohort constraint, never included in NOC JSON.
+        result["_case_keys"]={(row["source"],row["id"],row["controller"]) for row in public_cases}
+    return result
 
 
-def noc_review_frame(view, context, filters, *, source, rf_list_reference, desktop_cache=None):
+def noc_review_frame(view, context, filters, *, source, rf_list_reference, desktop_cache=None, _include_case_keys=False):
     """Single local projection for compact NOC; no I/O to network/collector."""
     from .observations_view import summarize_aps
     controller=filters.get("controller","")
@@ -497,6 +501,6 @@ def noc_review_frame(view, context, filters, *, source, rf_list_reference, deskt
         rf_list_reference=rf_list_reference,desktop_cache=desktop_cache,
         review_mode="all",review_context=context,_all_review_rows=True)
     result=compact_noc_review(data["rows"],data["review_summary"],context.get("case_rows",()),
-                              narrow=narrow,at=data["published_at"])
+                              narrow=narrow,at=data["published_at"],_include_case_keys=_include_case_keys)
     result["generated_at"]=int(view.clock())
     return result

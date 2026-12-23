@@ -507,15 +507,32 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
                                     controller=q.get("controller",""), aliases=context.get("aliases"),
                                     registered=context.get("registered", ()))
         q = query_fields(path, {"section", "start", "end", "page"},
-                         ("size", "kind", "q", "controller", "notes", "focus", "impact", "workflow"))
+                         ("size", "kind", "q", "controller", "notes", "focus", "impact", "workflow",
+                          "noc_cohort", "noc_q", "noc_band", "noc_freshness", "noc_risk_status", "noc_maintenance"))
         if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
             raise ValueError("invalid incident filters")
         if "impact" in q and (q["impact"] != "confirmed" or q["section"] != "current"):
             raise ValueError("invalid incident impact scope")
+        cohort={}
+        noc_keys=("q","band","freshness","risk_status","maintenance")
+        if "noc_cohort" in q or any("noc_"+key in q for key in noc_keys):
+            if q.get("noc_cohort")!="1" or q["section"]!="current":
+                raise ValueError("invalid NOC case cohort")
+            from .ap_incident_review import noc_review_frame
+            from .observations_view import DEFAULT_RF_POLICY
+            filters={key:q["noc_"+key] for key in noc_keys if q.get("noc_"+key)}
+            filters["controller"]=q.get("controller","")
+            # Recompute against the same authenticated scoped view and
+            # cached Desktop metadata as the counted NOC frame; never
+            # trust a client-provided list of AP/incident identities.
+            ref=ap_rf_list_reference() if callable(ap_rf_list_reference) else (DEFAULT_RF_POLICY,"standard")
+            frame=noc_review_frame(view,context,filters,source=source,rf_list_reference=ref,
+                desktop_cache=desktop_cache() if callable(desktop_cache) else desktop_cache,_include_case_keys=True)
+            cohort={"_cohort_keys":frame["_case_keys"],"_cohort_complete":frame["cases"]["complete"]}
         return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
                           kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
                           page=int(q["page"]), size=int(q.get("size", 25)),
-                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q, workflow=q.get("workflow",""))
+                          notes="notes" in q, focus="focus" in q, confirmed_only="impact" in q, workflow=q.get("workflow",""), **cohort)
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":

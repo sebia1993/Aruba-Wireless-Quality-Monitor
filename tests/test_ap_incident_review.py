@@ -320,6 +320,33 @@ class UnifiedReviewTests(TestCase):
             finally:
                 view.store.close()
 
+    def test_explicit_sort_spans_radio_and_ledger_only_ap_before_pagination(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from test_incident_workspace import synthetic_inventory
+        from awqm.observations_view import summarize_aps
+        with TemporaryDirectory() as tmp:
+            view=synthetic_inventory(Path(tmp),1735788840,3)
+            try:
+                # Real physical AP names TEST-AP-... sort after this ledger-only AP.
+                connection=dict(ap_token="a"*32,controller="WLC-1",name="A-Ledger",
+                    ref="b"*32,state="disconnected",last_valid=1735788840)
+                context=dict(connections=[connection],ledger_only=[connection],hangs=[],incidents=[],complete=True)
+                def fetch(mode,sort):
+                    result=summarize_aps(view,source="service",size=1,page=1,sort=sort,
+                        review_mode=mode,review_context=context)
+                    return result["rows"][0]["ap_name"]
+                self.assertEqual(fetch("all","name"),"A-Ledger")
+                self.assertEqual(fetch("all","utilization"),"TEST-AP-0001")
+                self.assertEqual(fetch("all","utilization_asc"),"TEST-AP-0001")
+                # Both AP types have review evidence; explicitly choose name order.
+                radio=view.token("obs-ap\0"+view.ap_index[view.rows[0]["id"]])
+                context["incidents"]=[dict(id="fixture",target=radio,controller="WLC-1",impact=True)]
+                self.assertEqual(fetch("review","name"),"A-Ledger")
+                self.assertNotEqual(fetch("review","utilization"),"A-Ledger")
+            finally:
+                view.store.close()
+
     def test_real_scoped_committed_service_inventory_joins_before_page_with_no_radio(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

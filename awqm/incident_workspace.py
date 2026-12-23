@@ -260,7 +260,7 @@ def _actions(view, context, start, end):
 
 
 def cases(view, context, *, section, start, end, page, size=25, kind="all", controller="",
-          query="", notes=False, focus=False, confirmed_only=False, _all_rows=False, workflow=""):
+          query="", notes=False, focus=False, confirmed_only=False, _all_rows=False, workflow="", _cohort_keys=None, _cohort_complete=True):
     """Resolve identities once, then count, sort and page across the selected sources."""
     _page(query, page, size)
     validate_filters(controller, "")
@@ -385,6 +385,13 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
                 continue
             matches[signature] = row
             records.append(row)
+    if _cohort_keys is not None:
+        # Already re-projected by the server from authorized NOC filters.
+        # Filter before workflow summaries, sorting, and pagination.
+        records=[row for row in records if (row["source"],row["id"],row["controller"]) in _cohort_keys]
+        counts=Counter({source:0 for source in counts})
+        for row in records:
+            counts.update(src["source"] for src in row["sources"])
     if confirmed_only:
         # Filter after joining corroborating sources, and before pagination.
         records = [r for r in records if r["impact"] and r["source"] != "reboot"]
@@ -431,7 +438,7 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
             "rf_confirmed": sum(r["impact"] and r["source"] == "rf" for r in incidents),
             "suspected": sum(r["suspected"] and not r["impact"] for r in incidents),
             "reported": sum(bool(r.get("reported")) and not r["impact"] for r in incidents),
-            "counts": dict(counts), "failed": failed, "complete": not failed,
+            "counts": dict(counts), "failed": failed, "complete": not failed and _cohort_complete,
             "rows": records if _all_rows else records[(page-1)*size:page*size]}
 
 

@@ -182,14 +182,51 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     assert any("장애 확정" in label for label in labels), labels
 
 
-def main():
+def check_noc_case_band_scope(page):
+    page.locator("#nav [data-view=overview]").click()
+    page.locator("#noc-mode").click()
+    page.locator("#noc-detail-mode").click()
+    band=page.get_by_label("클러스터 RF 요약 대역",exact=True)
+    expect(band).to_be_visible()
+    band.select_option("2.4GHz")
+    expect(band).to_have_value("2.4GHz")
+    with page.expect_response(lambda r:r.request.method=="POST" and "rf_band=2.4GHz" in str(r.request.post_data_json)
+            and "noc_current=1" in str(r.request.post_data_json)) as received:
+        page.locator("#noc-detail-mode").click()
+    assert received.value.status==200
+    noc=page.locator(".operator-noc")
+    expect(noc.locator(".operator-noc-card").filter(has_text="AP-3F-02")).to_have_count(1)
+    expect(noc.locator(".operator-noc-card").filter(has_text="AP-3F-01")).to_have_count(0)
+    total=noc.locator('[aria-label="장애 처리 현황 집계"]')
+    entry=total.locator("div").filter(has_text="현재 사건")
+    import re
+    match=re.search(r"(\d+)건",entry.locator("dd").inner_text())
+    assert match,entry.inner_text()
+    counted=int(match.group(1))
+    assert counted>0
+    with page.expect_response(lambda r:r.request.method=="POST" and "noc_cohort=1" in str(r.request.post_data_json)) as case_response:
+        entry.get_by_role("button",name="현재 사건 보기",exact=True).click()
+    from urllib.parse import urlsplit,parse_qs
+    query=parse_qs(urlsplit(case_response.value.request.post_data_json["source"]).query)
+    assert int(query["end"][0])-int(query["start"][0])==366*86400
+    assert query["noc_band"]==["2.4GHz"]
+    rows=page.locator("#incident-index tbody tr")
+    expect(rows).to_have_count(counted)
+    expect(rows.filter(has_text="AP-3F-01")).to_have_count(0)
+    assert all("AP-3F-02" in row for row in rows.all_text_contents())
+    expect(page.get_by_text("NOC 선택 범위 · 2.4GHz",exact=True)).to_be_visible()
+    page.get_by_role("button",name="NOC 범위 해제",exact=True).click()
+    expect(rows).to_have_count(4)
+    print("NOC_SCOPE_FIXTURE",f"counted={counted}, destination={counted}, explicit clear=4",flush=True)
+
+def run(scope_only=False):
     evidence = os.environ.get("AWQM_AP_INCIDENT_EVIDENCE")
     target = Path(evidence) if evidence else None
     if target:
         target.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp)
-        view = sample_view(root/"records")
+        view = sample_view(root/"records",bands={2:"2.4GHz"} if scope_only else None)
         try:
             now=int(view.clock())
             view.store.stability.configure({"enabled":True,"scopes":[dict(site="fixture",scope="east",
@@ -248,11 +285,20 @@ def main():
                 devices.monitor.states["WLC-1"]={"running":False,"_ap_model_identity":{
                     "02:00:00:00:00:01":"AP-535","02:00:00:00:00:02":"AP-535",
                     "02:00:00:00:00:03":"AP-515"}}
-                with patch.object(devices.operations.diagnostics,"view",return_value=view):
+                real_overview=devices.operations.overview
+                def overview(view_arg, filters):
+                    data=real_overview(view_arg,filters)
+                    # Fixture supplies RF cluster display controls, without
+                    # replacing or fabricating the actual case projection.
+                    if scope_only:
+                        data["rf_clusters"]={"published_at":now,"groups":[dict(group="fixture-rf",label="SYNTHETIC",confirmed_members=1,observed_members=1,registered_controllers=1)]}
+                    return data
+                with patch.object(devices.operations.diagnostics,"view",return_value=view), patch.object(devices.operations,"overview",side_effect=overview):
                     page=browser.new_page(viewport={"width":1366,"height":768})
                     page.goto(url+"#settings="+token)
                     try:
-                        exercise(page,target,confirmed,view)
+                        if scope_only:check_noc_case_band_scope(page)
+                        else:exercise(page,target,confirmed,view)
                     finally:
                         assert not devices.monitor.requests
         finally:
@@ -260,4 +306,9 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    import sys
+    if "--noc-scope-only" in sys.argv:
+        run(scope_only=True)
+    else:
+        run()
+        run(scope_only=True)

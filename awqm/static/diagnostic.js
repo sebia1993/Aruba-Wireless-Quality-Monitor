@@ -384,7 +384,7 @@ const availability = window.AwqmAvailability?.({
   retentionReceipt:desktopHost?window.awqmRetentionReceipt:null,
   show:()=>{
     incidentsHubState.tab="availability";
-    Object.assign(incidentIndexState.current,{kind:"availability",page:1,notes:false,focus:false,q:"",workflow:"all"});
+    Object.assign(incidentIndexState.current,{kind:"availability",page:1,notes:false,focus:false,q:"",workflow:"all",nocCohort:null});
     clearDetail();
     if(view==="incidents")renderIncidentsHub($("content"));
     else navigate("incidents");
@@ -2587,6 +2587,7 @@ function syncControllerScope(controller, updateRecent=true, keepPrimary=true) {
     incidentsHubState.targetId="";
     incidentsHubState.targetLabel="";
     incidentsHubState.autoRun=false;
+    if(view==="incidents")incidentIndexState.current.nocCohort=null;
   }
   const filters=controller?{controller}:{};
   if(keepPrimary&&boardFilters.cluster_group)filters.cluster_group=boardFilters.cluster_group;
@@ -4807,7 +4808,7 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       saveV15ReturnState({selected:{kind:"ap",id:apToken,physical:true}});
       const kind={hang:"hang",hang_v15:"hang",availability:"availability",rf:"rf"}[event.source];
       Object.assign(incidentIndexState.current,{kind,page:1,q:event.id,notes:false,focus:false,confirmedOnly:false,
-        workflow:"all",exactCase:{id:event.id,source:event.source,controller:event.controller}});
+        workflow:"all",nocCohort:null,exactCase:{id:event.id,source:event.source,controller:event.controller}});
       Object.assign(incidentsHubState,{tab:"current",toolsOpen:false,hangGroup:null,autoRun:false});
       navigate("incidents");
     };
@@ -8344,7 +8345,7 @@ function rfAcknowledgment(item,published,tone,panel){
 }
 
 const incidentIndexState={
-  current:{kind:"all",page:1,q:"",notes:false,focus:false,confirmedOnly:false,workflow:"all",exactCase:null},
+  current:{kind:"all",page:1,q:"",notes:false,focus:false,confirmedOnly:false,workflow:"all",exactCase:null,nocCohort:null},
   history:{kind:"all",page:1,q:"",notes:false,days:30,end:"",workflow:""}
 };
 function incidentScopeParams(params){
@@ -8355,7 +8356,9 @@ function incidentScopeParams(params){
 function incidentDateRange(section){
   const filters=incidentIndexState[section];
   const end=filters.end?Date.parse(filters.end+"+09:00")/1000:Math.floor(Date.now()/1000)+1;
-  return {start:Math.max(0,end-(filters.days||365)*86400),end};
+  // NOC counts current cases over its 366-day lookup window.
+  const days=section==="current"&&filters.nocCohort?366:(filters.days||365);
+  return {start:Math.max(0,end-days*86400),end};
 }
 function incidentIndex(section,openPanel){
   const state=incidentIndexState[section], history=section==="history";
@@ -8394,7 +8397,7 @@ function incidentIndex(section,openPanel){
     stageLabel.textContent=totals?
       "서비스 영향 확인 "+totals.impact_confirmed+"건 · 식별 AP "+totals.confirmed_aps+"대"+
       (totals.unidentified_impact?" · AP 연결 미확인 "+totals.unidentified_impact+"건":"")+
-      (data.complete?"":" · 일부 출처만 집계"):"처리 단계 전체 건수 미확인";
+      (data.complete?"":state.nocCohort&&!data.failed?.length?" · NOC 선택 범위 집계":" · 일부 출처만 집계"):"처리 단계 전체 건수 미확인";
   }
   status.setAttribute("role","status");
   const button=(label,fn)=>{
@@ -8415,6 +8418,12 @@ function incidentIndex(section,openPanel){
     types.append(b);
   }
   form.append(types);
+  if(!history&&state.nocCohort){
+    const scopeNote=el("div",null,"panel-tools");
+    scopeNote.append(el("strong","NOC 선택 범위 · "+(state.nocCohort.band||"현재 관제 범위")),
+      button("NOC 범위 해제",()=>{state.nocCohort=null;state.page=1;openPanel("current");}));
+    form.append(scopeNote);
+  }
   if(history){
     const follow=button(state.workflow==="follow_up"?"전체 이력 보기":"종료된 사건에 남은 점검",()=>{
       state.workflow=state.workflow==="follow_up"?"":"follow_up";state.page=1;
@@ -8496,6 +8505,14 @@ function incidentIndex(section,openPanel){
     if(state.notes)p.set("notes","1");
     if(state.focus)p.set("focus","1");
     if(!history){
+      if(state.nocCohort){
+        p.set("noc_cohort","1");
+        // Explicit empty controller prevents a prior AP-list filter from
+        // narrowing a broad NOC cohort through applyObservationScope.
+        p.set("controller",state.nocCohort.controller||"");
+        for(const key of ["q","band","freshness","risk_status","maintenance"])
+          if(state.nocCohort[key])p.set("noc_"+key,state.nocCohort[key]);
+      }
       if(state.confirmedOnly)p.set("impact","confirmed");
       p.set("workflow",state.workflow||"all");
     }else if(state.workflow==="follow_up")p.set("workflow","follow_up");
@@ -8546,7 +8563,10 @@ function incidentIndex(section,openPanel){
       status.replaceChildren(el("strong",(data.complete?"":"일부 자료만 집계 · ")+(history&&state.workflow==="follow_up"?"종료된 사건에 남은 점검 · ":"")+summary),
         el("span"," · 조회 기준 "+kst(data.as_of)+" KST"));
       if(!data.complete){
-        status.append(el("p",data.failed.map(id=>sources[id]||id).join(", ")+" 조회 불가 · 전체 건수 미확인","notice"),retry);
+        const note=state.nocCohort&&!data.failed.length?
+          "NOC 선택 범위로 집계했습니다. 전체 건수는 미확인입니다.":
+          data.failed.map(id=>sources[id]||id).join(", ")+" 조회 불가 · 전체 건수 미확인";
+        status.append(el("p",note,"notice"),retry);
       }
       const counts=Object.entries(data.counts).map(([key,count])=>sources[key]+" "+count+"건");
       if(data.counts.rf!=null)counts.push("RF 서비스 영향 확인 "+data.rf_confirmed+"건");
@@ -8557,7 +8577,7 @@ function incidentIndex(section,openPanel){
         nodes.push(el("p","선택한 정확한 사건 · "+exact.id),
           button("전체 현재 사건",()=>{state.exactCase=null;state.q="";query.value="";state.page=1;void load();}));
       }
-      if(!shown.length)nodes.push(el("p",exact?"선택한 원본 사건을 현재 범위에서 다시 확인할 수 없습니다.":data.complete?"조건에 맞는 사건 기록이 없습니다. 보존 범위와 수집 공백을 확인하세요.":"확인된 기록이 없습니다. 미조회 출처가 있습니다."));
+      if(!shown.length)nodes.push(el("p",exact?"선택한 원본 사건을 현재 범위에서 다시 확인할 수 없습니다.":data.complete?"조건에 맞는 사건 기록이 없습니다. 보존 범위와 수집 공백을 확인하세요.":state.nocCohort&&!data.failed.length?"NOC 선택 범위에서 확인된 사건이 없습니다. 전체 정상 여부는 미확인입니다.":"확인된 기록이 없습니다. 미조회 출처가 있습니다."));
       else nodes.push(table(history?["발생 KST","대상 · WLC","유형 · 근거","확인 상태","담당 · 조치","마지막 확인 KST","원본 기록"]:
         ["AP · WLC","증상 · 시작 및 경과","처리 단계 · 담당","다음 조치 · 당시 근거"],
         shown.map(r=>{
@@ -8676,7 +8696,7 @@ async function renderIncidentsHub(parent){
   const openPanel=(next,reset=false)=>{
     if(expired||!hub.isConnected)return;
     if(next!=="history"||reset)incidentCutoff=null;
-    if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1,workflow:next==="history"?"":"all",exactCase:null});
+    if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1,workflow:next==="history"?"":"all",exactCase:null,nocCohort:null});
     incidentsHubState.hangGroup=null;
     incidentsHubState.tab=next;
     incidentsHubState.toolsOpen=reset;
@@ -8784,7 +8804,7 @@ async function renderIncidentsHub(parent){
           onOpenComparison:openV15Comparison,
           onOpenIncident:id=>{
             if(expired||!hub.isConnected||typeof id!=="string")return;
-            Object.assign(incidentIndexState.current,{kind:"all",q:id,page:1,notes:false,focus:false,workflow:"all",exactCase:null});
+            Object.assign(incidentIndexState.current,{kind:"all",q:id,page:1,notes:false,focus:false,workflow:"all",exactCase:null,nocCohort:null});
             openPanel("current");
           },
         }));
@@ -11451,7 +11471,7 @@ function openBoardKpi(kind,confirmedOnly=false){
     });
     incidentsHubState.tab="current";
     incidentsHubState.toolsOpen=kind==="suspected-ap";
-    Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly,workflow:"all",exactCase:null});
+    Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly,workflow:"all",exactCase:null,nocCohort:null});
     incidentsHubState.candidatePage=1;
     incidentsHubState.formalPage=1;
     incidentsHubState.autoRun=false;
@@ -11753,15 +11773,29 @@ function renderBoard(c,patching=false,stateRoot=c) {
            !["hang","hang_v15","availability","rf"].includes(event.source))return;
         const kind={hang:"hang",hang_v15:"hang",availability:"availability",rf:"rf"}[event.source];
         Object.assign(incidentIndexState.current,{kind,page:1,q:event.id,notes:false,focus:false,
-          confirmedOnly:false,workflow:"all",exactCase:{id:event.id,source:event.source,controller:event.controller}});
+          confirmedOnly:false,workflow:"all",nocCohort:null,exactCase:{id:event.id,source:event.source,controller:event.controller}});
         Object.assign(incidentsHubState,{tab:"current",toolsOpen:false,hangGroup:null,autoRun:false});
         navigate("incidents");
       },
       openNocWorkflow:kioskActive?null:(stage,opener)=>{
         if(expired||view!=="noc"||kioskActive||!opener?.isConnected||scope!==JSON.stringify([sessionGeneration,boardFilters])||
            !["all","action_needed","working","recovery_pending","held","impact"].includes(stage))return;
+        if(!overviewSource || (boardOverviewRequest&&boardOverviewRequest.source!==overviewSource))return;
+        const counted=new URLSearchParams(overviewSource.split("?",2)[1]||"");
+        if(counted.get("noc_current")!=="1")return;
+        const currentScope=scopeParams(boardFilters);
+        for(const key of ["controller","service_scope","management_area","cluster_group","rf_group","q","band","freshness","risk_status"])
+          if((counted.get(key)||"")!==(currentScope.get(key)||""))return;
+        const band=counted.get("band")||counted.get("rf_band")||"";
+        if((counted.get("rf_band")||"")!==(boardRfBand!=="5GHz"?boardRfBand:""))return;
+        const cohort={controller:counted.get("controller")||"",band};
+        for(const key of ["q","freshness","risk_status","maintenance"])
+          if(counted.has(key))cohort[key]=counted.get(key);
+        // Even broad NOC links keep their own controller scope rather
+        // than inheriting a stale filter from a previously viewed AP list.
         Object.assign(incidentIndexState.current,{kind:"all",page:1,q:"",notes:false,focus:false,
-          workflow:stage==="impact"?"all":stage,confirmedOnly:stage==="impact",exactCase:null});
+          workflow:stage==="impact"?"all":stage,confirmedOnly:stage==="impact",exactCase:null,
+          nocCohort:cohort});
         Object.assign(incidentsHubState,{tab:"current",toolsOpen:false,hangGroup:null,autoRun:false});
         navigate("incidents");
       },
@@ -12208,6 +12242,7 @@ function navigate(v,push=true,internal=false){
   if(expired||!Object.hasOwn(names,v))return;
   if(!internal&&isSettings(v))return selectSettings(({settings:"home",operations:"collection",admin:"data"})[v],push);
   if(view===v)return;
+  if(v==="incidents"&&view!=="noc")incidentIndexState.current.nocCohort=null;
   if(view==="overview"){overviewHistoryEpoch++;overviewRfDetail=null;}
   if(desktopHost&&isSettings(view)&&!isSettings(v)&&window.awqmConfirmDiscardDeviceEdits&&!window.awqmConfirmDiscardDeviceEdits())return;
   if(kioskActive&&v!=="noc"){kioskActive=false;setKioskURL(false);}

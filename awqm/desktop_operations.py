@@ -1114,7 +1114,7 @@ class DesktopOperations:
                 )
             elif path.path == "/api/observations/ap":
                 cache=lambda: self.desktop_observation_cache(include_ap_summary=True)
-            elif path.path.startswith("/api/observations/"):
+            elif path.path.startswith("/api/observations/") or (path.path=="/api/incidents/cases" and "noc_cohort=1" in path.query.split("&")):
                 cache = self.desktop_observation_cache
             surge_lookup = (getattr(self.devices.monitor, "ap_client_surge_reference", None)
                             if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
@@ -1142,7 +1142,7 @@ class DesktopOperations:
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
-                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap") else None,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap","/api/incidents/cases") else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):

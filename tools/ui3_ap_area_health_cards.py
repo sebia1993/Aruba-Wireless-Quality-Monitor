@@ -17,7 +17,7 @@ from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 
 
-def sample_view(root):
+def sample_view(root, *, bands=None):
     now = int(time())
     store = Store(root, mode="diagnostic")
     view = DiagnosticView(store, lambda: now, key=b"synthetic-area-card")
@@ -26,7 +26,8 @@ def sample_view(root):
             ("AP-3F-01", 82), ("AP-3F-02", 63), ("AP-3F-03", 12),
             ("AP-3F-04", None), ("AP-4F-01", 15)], 1):
         ap = f"fixture:02:00:00:00:00:{i:02x}"
-        rows.append(Radio(ap + ":0", ap, name, "WLC-1", "5GHz", 44,
+        band=(bands or {}).get(i,"5GHz")
+        rows.append(Radio(ap + ":0", ap, name, "WLC-1", band, 1 if band=="2.4GHz" else 44,
                           now, util, 2, -97, (3,7,12,None,0)[i-1], source="aos8-cli-unvalidated"))
     store.save_batch(rows)
     view.publish({}, [(r.radio_id, now) for r in rows])
