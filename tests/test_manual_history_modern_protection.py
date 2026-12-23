@@ -237,7 +237,10 @@ class ModernProtectionTests(TestCase):
             invoked.append((owner,days))
             return _execute(proof,approval,owner=owner,days=days,lease=lease,pin=pin)
         with (patch.object(gate,"available",return_value=True),
-              patch("awqm.windows_security.current_sid",return_value="fixture"),
+              # The real Windows backup binding needs the actual user SID;
+              # only the platform-neutral fixture uses a synthetic identity.
+              (nullcontext() if sys.platform=="win32" else
+               patch("awqm.windows_security.current_sid",return_value="fixture")),
               patch("awqm.windows_manual_history_modern.execute_windows_modern_history",side_effect=execute)):
             receipt=approve_point()
             self.assertEqual(request("approve",receipt=receipt,days=["20261112"],kinds=["modern_rf"],approved=True)[0],409)

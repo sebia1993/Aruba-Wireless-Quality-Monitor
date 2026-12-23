@@ -36,7 +36,6 @@ class NativeHistoryCandidate:
         from .manual_history_raw_review import RawSelectionProtection
         from .manual_history_execution import AggregateDayResult
         from .manual_history_modern_protection import ModernHistorySelectionProof
-        from .windows_manual_history_modern import ModernHistoryApproval,execute_windows_modern_history
 
         if not self.available(proof.plan) or approved is not True:
             raise PlanRejected("native history action is not qualified")
@@ -44,6 +43,7 @@ class NativeHistoryCandidate:
             if owner() is None or quiescent() is not True:
                 raise PlanRejected("native history owner no longer quiescent")
             if type(proof) is ModernHistorySelectionProof:
+                from .windows_manual_history_modern import ModernHistoryApproval,execute_windows_modern_history
                 plan,current,identity=planner._consume_for_execution(receipt,days,kinds,
                     owner=owner,quiescent=quiescent,approved=True)
                 protected=proof.protection

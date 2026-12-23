@@ -10,7 +10,6 @@ from .manual_history_modern_protection import ModernHistoryProtection
 from .manual_history_evidence import _closed_file
 from .manual_history_plan import PlanRejected
 from .manual_history_protection import _dependency_path
-from .windows_security import current_sid
 
 class ModernHistoryApproval:
     """One exact local review, consumed once. The caller binds actual UI consent."""
@@ -107,6 +106,9 @@ def _execute(proof,approval,*,owner,days,lease,pin):
 
 
 def execute_windows_modern_history(proof,approval,*,owner,days,expected_sid):
+    # Resolve the process identity on each native entry, never capture an
+    # imported identity provider while an unrelated fixture substitutes it.
+    from .windows_security import current_sid
     from .windows_manual_history_lease import windows_desktop_modern_rf_lease
     from .windows_manual_history_proof import _pin_existing_proof
     if (sys.platform!="win32" or type(proof) is not ModernHistoryProtection
