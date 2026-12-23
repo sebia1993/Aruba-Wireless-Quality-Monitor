@@ -336,21 +336,35 @@ def _resume_native_service_transaction(*,operation_id,disposition,authorize):
         with _hold_approved_reset_root(root,inserting_child=True) as (_,held):
             root_id=held.identity
             closeout=root/(".awqm-reset-service-closeout-"+operation_id)
-            if not exists(closeout):
-                p=_read_native_preparation(root,installed,operation_id=operation_id,root_identity=root_id,
-                    owner=owner,registration_name="AWQM",authorized=authorized)
-                if not exists(root/_terminal_leaf(p)):
-                    if not exists(root/_transfer_leaf(p)):
-                        _prepare_native_transfer_locked(p,installed,authorized=authorized)
-                    limit=len(p.proof.plan.purge_files)+2*len(p.proof.plan.mixed_databases)
-                    final=(("held",)*len(p.proof.plan.purge_files)+("replacement_present",)*len(p.proof.plan.mixed_databases)
-                           if disposition=="commit" else ("untouched",)*(len(p.proof.plan.purge_files)+len(p.proof.plan.mixed_databases)))
-                    for _ in range(limit+1):
-                        phases=_advance_native_transfer_locked(p,installed,rollback=disposition=="rollback",
-                                                               authorized=authorized)
-                        if phases==final:break
-                    else:raise RecoveryRequired()
-                    _persist_native_terminal_locked(p,installed,disposition=disposition,authorized=authorized)
-                _persist_closeout_locked(p,installed,disposition=disposition,authorized=authorized)
-            return _finish_closeout_locked(root,installed,operation_id=operation_id,root_id=root_id,owner=owner,
-                 registration_name="AWQM",disposition=disposition,authorized=authorized)
+            from .service_reset_backup_native import hold_sealed_service_backup_destination
+            from .windows_security import _hold_windows_reset_evidence
+            with ExitStack() as backup_guard:
+                if exists(closeout):
+                    with _hold_windows_reset_evidence(root,closeout.name,root_id,owner) as raw:
+                        decoded=_decode_closeout(raw,root,root_id,owner,operation_id,"AWQM",disposition)
+                    proof=decoded.terminal.manifest.prepared.proof
+                else:
+                    p=_read_native_preparation(root,installed,operation_id=operation_id,root_identity=root_id,
+                        owner=owner,registration_name="AWQM",authorized=authorized)
+                    proof=p.proof
+                backup_held=(backup_guard.enter_context(hold_sealed_service_backup_destination(proof,authorized=authorized))
+                            if proof.intent.backup and disposition=="commit" else None)
+                def gate():
+                    return authorized() is True and (backup_held is None or backup_held() is True)
+                if not gate():raise RecoveryRequired()
+                if not exists(closeout):
+                    if not exists(root/_terminal_leaf(p)):
+                        if not exists(root/_transfer_leaf(p)):
+                            _prepare_native_transfer_locked(p,installed,authorized=gate)
+                        limit=len(p.proof.plan.purge_files)+2*len(p.proof.plan.mixed_databases)
+                        final=(("held",)*len(p.proof.plan.purge_files)+("replacement_present",)*len(p.proof.plan.mixed_databases)
+                               if disposition=="commit" else ("untouched",)*(len(p.proof.plan.purge_files)+len(p.proof.plan.mixed_databases)))
+                        for _ in range(limit+1):
+                            phases=_advance_native_transfer_locked(p,installed,rollback=disposition=="rollback",
+                                                                   authorized=gate)
+                            if phases==final:break
+                        else:raise RecoveryRequired()
+                        _persist_native_terminal_locked(p,installed,disposition=disposition,authorized=gate)
+                    _persist_closeout_locked(p,installed,disposition=disposition,authorized=gate)
+                return _finish_closeout_locked(root,installed,operation_id=operation_id,root_id=root_id,owner=owner,
+                     registration_name="AWQM",disposition=disposition,authorized=gate)

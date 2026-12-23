@@ -39,6 +39,7 @@ class ServiceDialogTests(unittest.TestCase):
              patch.object(ui,'_discover_recovery',return_value=None), \
              patch.object(ui,'_scm_state',return_value=state or ("stopped" if operation is admission.Operation.RESET else "missing")), \
              patch.object(ui,'_select_mode',return_value=mode if choice else None), \
+             patch.object(ui,'_select_backup',return_value="none"), \
              patch.object(ui,'_ask',return_value=confirm) as ask, \
              patch.object(ui,'_notice',side_effect=lambda title,message:notices.append(message)), \
              patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',qualified), \
@@ -118,6 +119,43 @@ class ServiceDialogTests(unittest.TestCase):
                     self.assertTrue(auth(proof.intent.id,'rollback'))
                     self.assertFalse(auth(proof.intent.id,'commit'))
                 else:resume.assert_not_called()
+
+    def test_portable_backup_confirmation_is_separate_from_reset(self):
+        from awqm import service_reset_backup_scope as scope
+        from awqm import service_reset_backup_native as native
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        from pathlib import Path
+        (self.root/'data/radio_5m_202612.db').write_bytes(b'synthetic')
+        proof=self.proof(Mode.HISTORY)
+        reviewed=scope.bind_service_backup_review(proof,destination=r'E:\external',destination_identity=(20,21),
+            snapshot_id='a'*32,partial_acknowledged=True)
+        name=reviewed.partial_coverage.selected[0]
+        original=next(row[2] for row in proof.custody.file_proofs if row[0]==name)
+        receipt=WindowsResetBackupReceipt(reviewed,(20,22),(20,23),
+            ((name,'0001.db',original[0],original[1],original[3],original[3],(20,24)),))
+        for choices,expected,copy_count,execute_count in (
+            ([False],Outcome.CANCELLED,0,0),
+            ([True,False],Outcome.CANCELLED,1,0),
+            ([True,True],Outcome.VERIFIED_COMPLETE,1,1)):
+            with patch.object(ui,'_admin_anchor',return_value=SimpleNamespace(sid=self.owner)), \
+                 patch.object(ui,'_discover_recovery',return_value=None), \
+                 patch.object(ui,'_scm_state',return_value="stopped"), \
+                 patch.object(ui,'_select_mode',return_value=Mode.HISTORY), \
+                 patch.object(ui,'_select_backup',return_value="portable"), \
+                 patch.object(ui,'_pick_backup_destination',return_value=Path('/fixture')), \
+                 patch.object(ui,'_ask',side_effect=choices),patch.object(ui,'_notice'), \
+                 patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',True), \
+                 patch.object(backend,'review_host_admin_service_transaction',return_value=proof), \
+                 patch.object(native,'review_service_external_backup',return_value=reviewed), \
+                 patch.object(native,'create_service_external_backup',return_value=receipt) as copy, \
+                 patch.object(backend,'execute_approved_service_transaction',return_value=backend.HostServiceOutcome(
+                    'completed',proof.intent.id,False)) as execute:
+                self.assertEqual(ui.run_manager_data_reset(),expected)
+                self.assertEqual(copy.call_count,copy_count)
+                self.assertEqual(execute.call_count,execute_count)
+                if execute_count:
+                    self.assertTrue(execute.call_args.args[0].intent.backup)
+                    self.assertEqual(execute.call_args.args[0].backup_receipt,receipt)
 
     def test_hard_qualification_gate_never_asks_for_destructive_approval(self):
         result,preview,ask,execute,notices=self.exercise(qualified=False)

@@ -115,6 +115,9 @@ def main():
                 scm.CloseServiceHandle(handle)
                 removed=True
         stack.callback(remove_created)
+        from tools.hosted_service_inherited_acl import qualify_inherited_fixture
+        qualify_inherited_fixture(sid,protect_fixture_root=set_fixture_acl,
+            set_fixture_owner=lambda folder:checked_acl([str(folder),"/setowner","*S-1-5-32-544","/T"]))
         registered=seal.read_registration(name,installed,sid,expected_state="stopped")
         require(registered.state=="stopped","fixture Service was not stopped")
         cfg=load_config(root)
@@ -163,6 +166,116 @@ def main():
         def protect_files(folder,names):
             for relative in names:
                 set_fixture_acl(folder/relative,sid,container=False)
+        # Native external Service backup (separate synthetic fixture), never
+        # arms a reset. Production root/SCM names cannot be used by this harness.
+        from contextlib import contextmanager,closing
+        from unittest.mock import patch
+        from awqm import service_reset_backup_native as external
+        from awqm.storage import AGG_SCHEMA
+        from awqm.windows_reset_prepare import _private_security
+        from awqm.collection_policy import CollectionPolicy
+        import win32file
+        backup_base=Path(stack.enter_context(TemporaryDirectory(prefix="AWQMResetProof-"+suffix+"-"))).resolve()
+        backup_root=backup_base/"AWQM"; backup_root.mkdir()
+        set_fixture_acl(backup_root,sid,container=True)
+        for part in ("config","secrets","data","backup","logs"):
+            (backup_root/part).mkdir()
+        (backup_root/"config/service.json").write_text(json.dumps(config),encoding="utf-8")
+        (backup_root/"config/collection-policy.json").write_text(json.dumps(CollectionPolicy().to_dict()),encoding="utf-8")
+        (backup_root/"secrets/known_hosts").write_bytes(b"SYNTHETIC-KNOWN-HOSTS-NOT-FOR-EXPORT")
+        (backup_root/"secrets/fixture.dpapi").write_bytes(b"SYNTHETIC-DPAPI-NOT-FOR-EXPORT")
+        aggregate=backup_root/"data/radio_5m_202612.db"
+        with closing(sqlite3.connect(aggregate)) as db:
+            db.execute(AGG_SCHEMA); db.commit()
+        checked_acl([str(backup_root),"/setowner","*S-1-5-32-544","/T"])
+        protect_files(backup_root,("config/service.json","config/collection-policy.json","secrets/known_hosts",
+                                   "secrets/fixture.dpapi","data/radio_5m_202612.db"))
+        backup_cfg=load_config(backup_root)
+        with _hold_approved_reset_root(backup_root) as (_,held):
+            backup_id=held.identity
+        backup_review=admission.ServiceScopeReview(admission.Operation.RESET,
+            _preview_inventory(backup_root,"service",Mode.FULL,admission._service_inventory(backup_cfg)),
+            current_sid(),sid,backup_id,admission._config_binding(backup_root))
+        backup_intent=secrets.token_hex(16)
+        def fixture_backup_proof(*args,**kwargs):
+            return transaction.build_transaction_proof(custody._capture_native(backup_review,authorized=lambda:True),
+                seal.read_registration(name,installed,sid,expected_state="stopped"),
+                stat_root=_identity(backup_root)[:2],service_refs=transaction._configured_refs(backup_cfg),
+                intent_id=backup_intent)
+        exact_backup=fixture_backup_proof()
+        destination=backup_base/"ExternalPrivate"
+        win32file.CreateDirectory(str(destination),_private_security(current_sid(),descendants=True))
+        @contextmanager
+        def fixture_backup_guard(scope,operation,cfg):
+            require(scope==backup_root and operation is admission.Operation.RESET and cfg==backup_cfg,
+                    "external backup fixture scope changed")
+            with exclusive(scope),collection_lease(),settings_restore_guard(scope,strict_global=True):
+                with _hold_approved_reset_root(scope) as (_,held):
+                    def checked():
+                        require(seal.read_registration(name,installed,sid,expected_state="stopped")==registered,
+                                "external backup fixture registration changed")
+                        return held.identity
+                    checked();yield checked;checked()
+        # Only replace the production fixed-scope selection and profile
+        # exclusion with this unique synthetic directory and SCM registration.
+        with patch.object(admission,"_held_service",fixture_backup_guard), \
+             patch.object(external,"_snapshot_under_guard",fixture_backup_proof), \
+             patch.object(external,"_native_installed",return_value=installed), \
+             patch.object(external,"_excluded_machine_roots",return_value=(str(backup_root),)):
+            reviewed=external.review_service_external_backup(exact_backup,destination,
+                authorized=lambda:True,partial_acknowledged=True)
+            copied=external.create_service_external_backup(exact_backup,reviewed,authorized=lambda:True)
+            require(external.verify_service_external_backup(exact_backup,reviewed,copied,authorized=lambda:True)==copied,
+                    "external Service backup readback differed")
+            snapshot=destination/("AWQM-reset-"+reviewed.snapshot_id)
+            require({item.name for item in snapshot.iterdir()}=={"0001.policy.json","0002.db","snapshot.json"}
+                   and (snapshot/"0002.db").read_bytes()==aggregate.read_bytes(),"Service backup payload mismatch")
+            for item in snapshot.iterdir():
+                require(b"SYNTHETIC-DPAPI-NOT-FOR-EXPORT" not in item.read_bytes()
+                   and b"SYNTHETIC-KNOWN-HOSTS-NOT-FOR-EXPORT" not in item.read_bytes(),"Service credential exported")
+            with external.hold_verified_service_external_backup(exact_backup,reviewed,copied,authorized=lambda:True):
+                try:(snapshot/"0002.db").write_bytes(b"forbidden concurrent write")
+                except OSError:pass
+                else:raise RuntimeError("held Service backup writable")
+            (snapshot/"foreign").write_bytes(b"unexpected")
+            try:external.verify_service_external_backup(exact_backup,reviewed,copied,authorized=lambda:True)
+            except RecoveryRequired:pass
+            else:raise RuntimeError("foreign Service backup member admitted")
+            (snapshot/"foreign").unlink()
+            from awqm.service_reset_transaction import bind_backed_service_transaction
+            backed=bind_backed_service_transaction(exact_backup,copied)
+            approval=transaction.ServiceTransactionConsent()
+            token=approval.issue(backed,admin=backup_review.administrator_sid,
+                operation=admission.Operation.RESET,mode=Mode.FULL,confirmed=True,backup=True)
+            def backed_live():
+                return bind_backed_service_transaction(fixture_backup_proof(),copied)
+            # Same exact synthetic Service guard plus root insertion access;
+            # external originals/copies stay held over marker publication.
+            with exclusive(backup_root),collection_lease(),settings_restore_guard(backup_root,strict_global=True):
+                with _hold_approved_reset_root(backup_root,inserting_child=True) as (_,held_root):
+                    require(held_root.identity==backup_id,"backed marker scope changed")
+                    try:
+                        transaction._persist_native_preparation(backed,installed=installed,consent=approval,
+                            token=token,authorized=lambda:True,live_proof=backed_live)
+                    except StalePlan:pass
+                    else:raise RuntimeError("backed marker written without held external receipt")
+                    require_startup_clear(backup_root)
+                    with external.hold_prearm_service_backup_locked(backed,authorized=lambda:True) as held_backup:
+                        prepared=transaction._persist_native_preparation(backed,installed=installed,consent=approval,
+                            token=token,authorized=lambda:True,live_proof=backed_live,backup_held=held_backup)
+                    require(prepared.proof==backed,"backed marker readback mismatch")
+                    # A recovery must be able to verify the exact external
+                    # snapshot without removable service config.
+                    former=backup_root/"config/former-service-fixture"
+                    (backup_root/"config/service.json").rename(former)
+                    try:
+                        with external.hold_sealed_service_backup_destination(backed,authorized=lambda:True) as held_copy:
+                            require(held_copy(),"backed recovery destination proof failed")
+                    finally:
+                        former.rename(backup_root/"config/service.json")
+                    require((backup_root/"secrets/fixture.dpapi").is_file(),"backed preparation changed original")
+        require((backup_root/"secrets/fixture.dpapi").is_file(),"Service backup changed original")
+        print("Service external snapshot native sealed source and exact readback passed",flush=True)
         # Independent HISTORY fixture with a genuine mixed SQLite schema.
         # It uses the exact uniquely registered stopped SCM fixture, never a real installation.
         mixed_base=Path(stack.enter_context(TemporaryDirectory(prefix="AWQMResetProof-"+suffix+"-"))).resolve()

@@ -103,6 +103,7 @@ config/hang-role-scope.json config/manual-detail.json config/mm-collection.json 
 config/neighbor-validation.json config/planned-maintenance.json config/radio-history-days.json
 config/radio-stats-validation.json config/radio-validation.json config/resource-validation.json config/retention.json
 config/rf-quality-policy.json config/rf-summary-validation.json config/runtime-scope.json config/selected-history.json
+config/manual-backup-outcome.json config/observation-restore-outcome.json
 config/service.json config/station-validation.json config/web.json config/wlc-site-display.json
 data/hang-failure-demotions.json data/observed-history.dpapi data/maintenance.json
 logs/awqm-self-diag.json logs/service-status.json logs/runtime-crash.jsonl

@@ -5,7 +5,7 @@ This module preserves the exact Service SCM/config/custody receipt after
 configuration disappears. Native transfer and final ACL handoff remain
 separate qualification gates; no live file may be moved by these objects.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -38,6 +38,7 @@ class ServiceTransactionProof:
     custody: ServiceScopeCustody = field(repr=False)
     original_plan: bytes = field(repr=False)
     service_refs: tuple = field(repr=False)
+    backup_receipt: object = field(default=None,repr=False)
 
     @property
     def plan(self):
@@ -48,9 +49,16 @@ class ServiceTransactionProof:
                 "native_proof_prepared":True,"can_execute":False}
 
     def bytes(self):
-        raw=_canonical({"format":"awqm-service-transaction-1","intent":self.intent.bytes().decode("ascii"),
-                        "seal":self.seal.bytes().decode("ascii"),"original_plan":self.original_plan.decode("ascii"),
-                        "service_refs":self.service_refs,"custody":_custody_payload(self.custody)})
+        fields={"format":"awqm-service-transaction-1","intent":self.intent.bytes().decode("ascii"),
+                "seal":self.seal.bytes().decode("ascii"),"original_plan":self.original_plan.decode("ascii"),
+                "service_refs":self.service_refs,"custody":_custody_payload(self.custody)}
+        if self.intent.backup:
+            from .service_reset_backup_scope import encode_service_backup_receipt
+            fields["format"]="awqm-service-transaction-2"
+            fields["backup"]=encode_service_backup_receipt(self.backup_receipt)
+        elif self.backup_receipt is not None:
+            raise StalePlan("unexpected Service backup proof")
+        raw=_canonical(fields)
         if len(raw)>MAX_SERVICE_TRANSACTION_BYTES:
             raise StalePlan("Service transaction proof exceeds bound")
         return raw
@@ -104,15 +112,15 @@ def decode_transaction_proof(raw,root,intent,seal):
     try:
         if (type(raw) is not bytes or not 0<len(raw)<=MAX_SERVICE_TRANSACTION_BYTES
                 or type(intent) is not PendingReset or intent.scope!="service" or intent.native is not True
-                or intent.backup is not False or type(seal) is not ServiceRegistrationSeal
+                or type(intent.backup) is not bool or type(seal) is not ServiceRegistrationSeal
                 or intent.id!=seal.intent_id or intent.root_identity!=seal.root_identity
                 or intent.mode.value!=seal.mode or intent.plan_signature!=seal.plan_signature):
             raise ValueError()
         decode_service_seal(seal.bytes(),expected_id=intent.id,expected_root=intent.root_identity,
                             expected_admin=seal.administrator_sid)
         row=json.loads(raw.decode("ascii"),object_pairs_hook=_unique_fields)
-        if (type(row) is not dict or row.keys()!={"format","intent","seal","original_plan","service_refs","custody"}
-                or row["format"]!="awqm-service-transaction-1"
+        if (type(row) is not dict or row.keys()!=({"format","intent","seal","original_plan","service_refs","custody"}|({"backup"} if intent.backup else set()))
+                or row["format"]!=("awqm-service-transaction-2" if intent.backup else "awqm-service-transaction-1")
                 or row["intent"]!=intent.bytes().decode("ascii")
                 or row["seal"]!=seal.bytes().decode("ascii") or type(row["service_refs"]) is not list):
             raise ValueError()
@@ -125,11 +133,35 @@ def decode_transaction_proof(raw,root,intent,seal):
                                   seal.root_identity,bytes.fromhex(seal.config_digest))
         custody=_decode_custody(row["custody"],review)
         proof=ServiceTransactionProof(intent,seal,custody,original,refs)
+        if intent.backup:
+            from .service_reset_backup_scope import decode_service_backup_receipt
+            base=_without_service_backup(proof)
+            proof=replace(proof,backup_receipt=decode_service_backup_receipt(base,row["backup"]))
         if proof.bytes()!=raw:
             raise ValueError()
         return proof
     except Exception:
         raise StalePlan("Service transaction proof invalid or foreign") from None
+
+
+def _without_service_backup(proof):
+    intent=replace(proof.intent,backup=False)
+    original=encode_service_reset_plan(proof.plan,intent,proof.seal.administrator_sid,
+        stat_root=tuple(json.loads(proof.original_plan)["stat_root"]),service_refs=proof.service_refs)
+    return replace(proof,intent=intent,original_plan=original,backup_receipt=None)
+
+
+def bind_backed_service_transaction(proof,receipt):
+    """Bind a verified snapshot to the same original proof; no native authority."""
+    from .service_reset_backup_scope import validate_service_backup_receipt
+    if type(proof) is not ServiceTransactionProof or proof.intent.backup:
+        raise StalePlan("invalid Service backup binding")
+    validate_service_backup_receipt(proof,receipt.review,receipt)
+    intent=replace(proof.intent,backup=True)
+    original=encode_service_reset_plan(proof.plan,intent,proof.seal.administrator_sid,
+        stat_root=tuple(json.loads(proof.original_plan)["stat_root"]),service_refs=proof.service_refs)
+    backed=replace(proof,intent=intent,original_plan=original,backup_receipt=receipt)
+    return decode_transaction_proof(backed.bytes(),proof.plan.root,intent,proof.seal)
 
 
 def build_transaction_proof(custody, registration, *, stat_root, service_refs, intent_id):
@@ -162,7 +194,8 @@ class ServiceTransactionConsent:
 
     def issue(self,proof,*,admin,operation,mode,confirmed,backup):
         if (type(proof) is not ServiceTransactionProof or type(operation) is not Operation
-                or type(mode) is not Mode or confirmed is not True or backup is not False
+                or type(mode) is not Mode or confirmed is not True or type(backup) is not bool
+                or backup!=proof.intent.backup
                 or proof.seal.administrator_sid!=admin or proof.seal.operation!=operation.value
                 or proof.intent.mode is not mode):
             raise StalePlan("explicit Service transaction approval required")
@@ -250,7 +283,7 @@ class ServicePreparedReceipt:
         return {"scope":"service","prepared":True,"startup_fenced":True,"can_execute":False}
 
 
-def _persist_native_preparation(proof, *, installed, consent, token, authorized, live_proof):
+def _persist_native_preparation(proof, *, installed, consent, token, authorized, live_proof, backup_held=None):
     """Private marker + protected evidence write under caller-held native locks.
 
     Used only after a fresh complete proof and explicit one-use approval.
@@ -266,7 +299,9 @@ def _persist_native_preparation(proof, *, installed, consent, token, authorized,
     _require_native_seal_root(root,proof.seal.registration.name)
     if (type(consent) is not ServiceTransactionConsent or not callable(live_proof)
             or not callable(authorized) or authorized() is not True or current_sid()!=owner
-            or live_proof()!=proof):
+            or live_proof()!=proof or (proof.intent.backup and
+                    (not callable(backup_held) or backup_held() is not True))
+            or not proof.intent.backup and backup_held is not None):
         raise StalePlan("Service preparation not admitted")
     consent.consume(token,proof,admin=owner,authorized=authorized)
     require_startup_clear(root)
@@ -278,6 +313,7 @@ def _persist_native_preparation(proof, *, installed, consent, token, authorized,
         from .service_reset_admission import _config_binding
         from .uninstall_scope import owned_file
         if (authorized() is not True or current_sid()!=owner
+                or proof.intent.backup and backup_held() is not True
                 or _config_binding(root).hex()!=proof.seal.config_digest):
             return False
         for name,expected in proof.plan.identities:
@@ -391,6 +427,13 @@ def _arm_reviewed_service_preparation(proof, consent, token, *, authorized):
         from .service_reset_transfer import _protected_acl
         for name in (*proof.plan.purge_files,*proof.plan.mixed_databases):
             _protected_acl(proof.plan.root/name)
+        def live():
+            fresh=_snapshot_under_guard(review,cfg,intent_id=proof.intent.id,installed=installed,authorized=admitted)
+            return bind_backed_service_transaction(fresh,proof.backup_receipt) if proof.intent.backup else fresh
+        if proof.intent.backup:
+            from .service_reset_backup_native import hold_prearm_service_backup_locked
+            with hold_prearm_service_backup_locked(proof,authorized=admitted) as held:
+                return _persist_native_preparation(proof,installed=installed,consent=consent,token=token,
+                    authorized=admitted,live_proof=live,backup_held=held)
         return _persist_native_preparation(proof,installed=installed,consent=consent,token=token,
-            authorized=admitted,live_proof=lambda:_snapshot_under_guard(review,cfg,intent_id=proof.intent.id,
-                                                                        installed=installed,authorized=admitted))
+            authorized=admitted,live_proof=live)

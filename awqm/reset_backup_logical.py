@@ -54,6 +54,12 @@ def review_reset_backup_coverage(plan):
             or type(plan.purge_files) is not tuple or type(plan.mixed_databases) is not tuple
             or type(plan.retained_count) is not int or plan.retained_count < 0):
         raise RecoveryRequired()
+    return _review_reset_backup_targets(plan)
+
+
+def _review_reset_backup_targets(plan, *, additional_credentials=()):
+    # This private classifier is shared with the separately authenticated
+    # Service scope. It never grants export or deletion permission.
     # The same reset inventory supplies the deletion/retention boundary but
     # cannot by itself authorize exporting a file or its raw contents.
     targets = plan.purge_files + plan.mixed_databases
@@ -62,7 +68,7 @@ def review_reset_backup_coverage(plan):
         raise RecoveryRequired()
     selected, credentials, unsupported = [], [], []
     for name in sorted(targets):
-        if (name in plan.purge_files and (name.startswith("secrets/")
+        if (name in plan.purge_files and (name in additional_credentials or name.startswith("secrets/")
                 or name in ("devices.sqlite3", "config/service.json") or name.endswith(".dpapi"))):
             credentials.append(name)
         elif (name == POLICY_FILE or radio_aggregate(name)

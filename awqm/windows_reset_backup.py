@@ -361,43 +361,47 @@ def _source_projection(name,path,source,volume):
 
 def create_windows_desktop_reset_backup(plan, review, *, authorized):
     """Create safely on an approved native destination; never overwrite/delete."""
-    import win32file as files
-
     with _held_review(plan, review, authorized) as (path, sources):
-        if authorized() is not True:
-            raise RecoveryRequired()
-        files.CreateDirectory(str(path), _private_security(review.owner, descendants=True))
-        volume = review.destination_identity[0]
-        with _hold_reset_handle(path, directory=True, volume=volume, acl_owner=review.owner,
-                               move="destination") as directory:
-            if directory.identity in (review.destination_identity, review.root):
-                raise RecoveryRequired()
-            rows = []
-            for i, (name, original, source) in enumerate(sources, 1):
-                leaf = _leaf(name, i)
-                if name==POLICY_FILE or name in _OBSERVATION_EXPORTS:
-                    original_digest, projection = _source_projection(name,original,source,review.root[0])
-                    stream = io.BytesIO(projection)
-                    identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
-                        size=len(projection), read=lambda count: (0, stream.read(count)), authorized=authorized)
-                    if digest != sha256(projection).hexdigest():
-                        raise RecoveryRequired()
-                else:
-                    identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
-                        size=source.size, read=lambda count: files.ReadFile(source.handle, count),
-                        authorized=authorized)
-                    original_digest = digest
-                    _check_closed_aggregate(path / leaf)
-                rows.append((name, leaf, source.identity, source.size, original_digest, digest, identity))
-            payload = _payload(review, directory.identity, rows)
-            manifest, digest = _copy_new(path / _MANIFEST, owner=review.owner, dest_volume=volume,
-                size=len(payload), read=lambda count: (0, payload[:count]), authorized=authorized)
-            if digest != sha256(payload).hexdigest():
-                raise RecoveryRequired()
-            receipt = WindowsResetBackupReceipt(review, directory.identity, manifest, tuple(rows))
-    # A report only succeeds after opening the completed snapshot again and
-    # validating it against current held originals under the same native gates.
+        receipt = _create_held_snapshot(path, sources, review, authorized)
+    # Reopen completed snapshot under the same admission, not a cached proof.
     return verify_windows_desktop_reset_backup(plan, review, receipt, authorized=authorized)
+
+
+def _create_held_snapshot(path,sources,review,authorized):
+    """Shared native copy primitive, after separate scope-specific custody."""
+    import win32file as files
+    if authorized() is not True:
+        raise RecoveryRequired()
+    files.CreateDirectory(str(path), _private_security(review.owner, descendants=True))
+    volume = review.destination_identity[0]
+    with _hold_reset_handle(path, directory=True, volume=volume, acl_owner=review.owner,
+                           move="destination") as directory:
+        if directory.identity in (review.destination_identity, review.root):
+            raise RecoveryRequired()
+        rows = []
+        for i, (name, original, source) in enumerate(sources, 1):
+            leaf = _leaf(name, i)
+            if name==POLICY_FILE or name in _OBSERVATION_EXPORTS:
+                original_digest, projection = _source_projection(name,original,source,review.root[0])
+                stream = io.BytesIO(projection)
+                identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
+                    size=len(projection), read=lambda count: (0, stream.read(count)), authorized=authorized)
+                if digest != sha256(projection).hexdigest():
+                    raise RecoveryRequired()
+            else:
+                identity, digest = _copy_new(path / leaf, owner=review.owner, dest_volume=volume,
+                    size=source.size, read=lambda count: files.ReadFile(source.handle, count),
+                    authorized=authorized)
+                original_digest = digest
+                _check_closed_aggregate(path / leaf)
+            rows.append((name, leaf, source.identity, source.size, original_digest, digest, identity))
+        payload = _payload(review, directory.identity, rows)
+        manifest, digest = _copy_new(path / _MANIFEST, owner=review.owner, dest_volume=volume,
+            size=len(payload), read=lambda count: (0, payload[:count]), authorized=authorized)
+        if digest != sha256(payload).hexdigest():
+            raise RecoveryRequired()
+        receipt = WindowsResetBackupReceipt(review, directory.identity, manifest, tuple(rows))
+    return receipt
 
 
 @contextmanager
@@ -407,7 +411,15 @@ def _hold_verified_windows_reset_backup(plan, review, receipt, *, authorized, fe
     if type(receipt) is not WindowsResetBackupReceipt or receipt.review != review:
         raise RecoveryRequired()
     kwargs = {} if fenced_postcondition is None else {"fenced_postcondition":fenced_postcondition}
-    with _held_review(plan, review, authorized, **kwargs) as (path, sources), ExitStack() as stack:
+    with _held_review(plan, review, authorized, **kwargs) as (path, sources):
+        with _hold_verified_snapshot(path,sources,review,receipt,authorized) as verified:
+            yield verified
+
+
+@contextmanager
+def _hold_verified_snapshot(path,sources,review,receipt,authorized):
+    """Shared exact destination proof, with scope-specific originals held."""
+    with ExitStack() as stack:
         volume = review.destination_identity[0]
         owner = review.owner
         directory = stack.enter_context(_hold_reset_handle(path, directory=True, volume=volume,

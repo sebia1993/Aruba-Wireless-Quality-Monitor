@@ -116,6 +116,25 @@ def _select_disposition(allowed):
         tuple((value,labels[value]) for value in allowed))
 
 
+def _select_backup():
+    return _native_select("외부 백업 여부를 선택하세요",
+        "계정·자격 증명과 일부 이력은 외부 백업에서 제외될 수 있습니다. 선택하지 않으면 아무 작업도 시작하지 않습니다.",
+        (("none","백업 없이 진행"),("portable","검증 가능한 부분 백업을 외부 폴더에 저장")))
+
+
+def _pick_backup_destination():
+    import pythoncom
+    from win32com.shell import shell
+    pythoncom.CoInitialize()
+    try:
+        result=shell.SHBrowseForFolder(0,None,"기존의 별도 보호된 백업 폴더 선택",0x1|0x40|0x200)
+        if not result or not result[0]:return None
+        value=shell.SHGetPathFromIDList(result[0])
+        return Path(value) if value else None
+    finally:
+        pythoncom.CoUninitialize()
+
+
 def _ask(title,message):
     from .windows_uninstall_prompt import _ask as native_ask
     return native_ask(title,message)
@@ -134,6 +153,7 @@ class RecoveryReview:
     allowed: tuple
     plan: object=field(repr=False)
     binding: str=field(repr=False)
+    backup: bool=False
 
 
 def _discover_recovery(*,authorized):
@@ -198,10 +218,10 @@ def _discover_recovery(*,authorized):
                         decode_transfer_manifest(raw,prepared);parts.append(raw)
                 binding=sha256(b"".join(parts)).hexdigest()
             if authorized() is not True:raise StalePlan("Service recovery authorization changed")
-            return RecoveryReview(intent.id,Operation(proof.seal.operation),intent.mode,allowed,proof.plan,binding)
+            return RecoveryReview(intent.id,Operation(proof.seal.operation),intent.mode,allowed,proof.plan,binding,intent.backup)
 
 
-def _preview_message(plan,operation,mode):
+def _preview_message(plan,operation,mode,*,backup=False):
     p=plan.public()
     label="서비스 수집 이력 초기화" if mode is Mode.HISTORY else "서비스 전체 초기화"
     consequence=("수집 이력과 자동 장애 기록을 삭제합니다. 등록 장비·계정·설정·메모 및 내부 백업은 유지합니다."
@@ -218,7 +238,9 @@ def _preview_message(plan,operation,mode):
             + (" (혼합 DB 확보 용량 산정 불가)" if p["mixed_reclaim_unknown"] else "")+
             f"\n분류되지 않은 항목 {p['unclassified_count']}개는 삭제하지 않습니다.\n"
             f"보존: {', '.join(p['retain'])}\n\n{consequence}\n{note}\n"
-            "백업 없이 진행합니다. Desktop 및 다른 Windows 계정의 데이터는 변경하지 않습니다.")
+            +("검증된 외부 부분 백업을 사용합니다. 모든 삭제 대상을 복원할 수 있는 것은 아닙니다."
+                if backup else "백업 없이 진행합니다.")
+            +" Desktop 및 다른 Windows 계정의 데이터는 변경하지 않습니다.")
 
 
 def _success(mode,operation,*,rollback=False):
@@ -253,7 +275,7 @@ def _run_dialog(operation,*,mode=None,transport=None):
                 return Outcome.BLOCKED
             disposition=_select_disposition(recovery.allowed)
             if disposition not in recovery.allowed:return Outcome.CANCELLED
-            message=_preview_message(recovery.plan,operation,recovery.mode)
+            message=_preview_message(recovery.plan,operation,recovery.mode,backup=recovery.backup)
             if _ask(_TITLE,message+"\n\n이전 작업을 "+("완료 방향으로 복구" if disposition=="commit" else "원상복구")
                     +"할까요?") is not True:return Outcome.CANCELLED
             if not authorized(deep=True) or _discover_recovery(authorized=authorized)!=recovery:
@@ -279,11 +301,32 @@ def _run_dialog(operation,*,mode=None,transport=None):
         if not backend.SERVICE_EXECUTION_QUALIFIED:
             _notice(_TITLE,message+"\n\nWindows 네이티브 검증이 아직 완료되지 않아 미리보기만 가능합니다.")
             return Outcome.BLOCKED
-        if _ask(_TITLE,message+"\n\n위 범위와 백업 없이 진행하는 것에 동의하시나요?") is not True:
+        backup=_select_backup()
+        if backup not in ("none","portable"):return Outcome.CANCELLED
+        if backup=="portable":
+            from .service_reset_backup_scope import review_service_backup_coverage
+            from .service_reset_backup_native import review_service_external_backup,create_service_external_backup
+            from .service_reset_transaction import bind_backed_service_transaction
+            coverage=review_service_backup_coverage(proof)
+            if not coverage.selected:
+                _notice(_TITLE,"안전하게 외부 백업할 수 있는 항목이 없습니다. 삭제를 시작하지 않았습니다.")
+                return Outcome.BLOCKED
+            destination=_pick_backup_destination()
+            if destination is None:return Outcome.CANCELLED
+            reviewed=review_service_external_backup(proof,destination,authorized=authorized,partial_acknowledged=True)
+            disclosure=(f"외부 백업 가능 {len(coverage.selected)}개 / 계정·자격 증명 제외 {len(coverage.credentials)}개 / "
+                f"기타 미지원 {len(coverage.unsupported)}개. 모든 삭제 항목을 복원할 수 있는 백업은 아닙니다.")
+            if _ask(_TITLE,disclosure+"\n\n선택한 외부 보호 폴더에 백업을 생성하시나요?") is not True:
+                return Outcome.CANCELLED
+            if not authorized(deep=True):return Outcome.BLOCKED
+            receipt=create_service_external_backup(proof,reviewed,authorized=authorized)
+            proof=bind_backed_service_transaction(proof,receipt)
+            message=_preview_message(proof.plan,operation,mode,backup=True)+"\n"+disclosure
+        if _ask(_TITLE,message+"\n\n위 범위와 선택한 백업 방식으로 초기화를 진행하시나요?") is not True:
             return Outcome.CANCELLED
         if not authorized(deep=True):return Outcome.BLOCKED
         consent=backend.ServiceTransactionConsent()
-        token=consent.issue(proof,admin=anchor.sid,operation=operation,mode=mode,confirmed=True,backup=False)
+        token=consent.issue(proof,admin=anchor.sid,operation=operation,mode=mode,confirmed=True,backup=proof.intent.backup)
         result=backend.execute_approved_service_transaction(proof,consent,token,authorized=authorized)
         if (result.status not in ("completed","already_completed") or result.operation_id!=proof.intent.id
                 or result.service_collection_started or not authorized()):
