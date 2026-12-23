@@ -10,6 +10,8 @@ _NATIVE_ROUTE_QUALIFIED=False
 # exact authenticated HTTP approval and native writer ran successfully;
 # all six jobs passed. Only independently reviewed modern-only dates.
 _MODERN_ROUTE_QUALIFIED=True
+# Hosted Windows #781 native joint transaction passed on exact c83a889.
+_MIXED_ROUTE_QUALIFIED=True
 
 
 class NativeHistoryCandidate:
@@ -22,6 +24,9 @@ class NativeHistoryCandidate:
             return False
         if review.kinds==("modern_rf",):
             return _MODERN_ROUTE_QUALIFIED is True and 1<=len(review.days)<=31
+        if "modern_rf" in review.kinds:
+            return (_MIXED_ROUTE_QUALIFIED is True and 1<=len(review.days)<=31
+                    and bool(set(review.kinds)&{"five_minute","hourly"}) and "raw" not in review.kinds)
         if review.kinds==("raw",):
             from .manual_history_raw_candidate import RAW_NATIVE_ROUTE_QUALIFIED
             return RAW_NATIVE_ROUTE_QUALIFIED is True and 1<=len(review.days)<=9
@@ -39,6 +44,7 @@ class NativeHistoryCandidate:
         from .manual_history_raw_review import RawSelectionProtection
         from .manual_history_execution import AggregateDayResult
         from .manual_history_modern_protection import ModernHistorySelectionProof
+        from .manual_history_mixed_protection import MixedHistorySelectionProof
 
         if not self.available(proof.plan) or approved is not True:
             raise PlanRejected("native history action is not qualified")
@@ -62,6 +68,27 @@ class NativeHistoryCandidate:
                 return tuple(AggregateDayResult(day,"modern_rf",outcome,
                     sum(count for _,count in rows) if outcome=="completed" else None)
                     for day,rows in protected.bound.selection.counts)
+            if type(proof) is MixedHistorySelectionProof:
+                from .windows_manual_history_mixed import MixedHistoryApproval,execute_windows_mixed_history
+                plan,current,identity=planner._consume_for_execution(receipt,days,kinds,
+                    owner=owner,quiescent=quiescent,approved=True)
+                protected=proof.protection
+                modern=current[1]
+                if (plan!=proof.plan or protected.bound.owner_identity!=identity
+                        or protected.bound.selection.days!=days
+                        or protected.bound.selection.live_stamp!=modern[1]
+                        or protected.bound.selection.counts!=modern[2]
+                        or not protected.current()):
+                    raise PlanRejected("mixed protected proof differs from the reviewed plan")
+                grant=MixedHistoryApproval(protected,owner=identity,days=days,approved=True)
+                outcome=execute_windows_mixed_history(protected,grant,owner=identity,days=days,
+                                                     expected_sid=current_sid())
+                actual={(row.day,row.kind):row.rows for row in protected.legacy_rows}
+                actual.update({(day,"modern_rf"):sum(count for _,count in rows)
+                               for day,rows in protected.bound.selection.counts})
+                return tuple(AggregateDayResult(day,kind,outcome,
+                    actual.get((day,kind),0) if outcome=="completed" else None)
+                    for day in days for kind in kinds)
             if type(proof) is RawSelectionProtection:
                 from secrets import token_hex
                 from .windows_raw_coordinator import run_protected_windows_raw_candidate

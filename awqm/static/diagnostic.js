@@ -10879,7 +10879,7 @@ function localManualHistoryPanel(){
   output.setAttribute("role","status");output.setAttribute("aria-label","이력 검토 상태");selection.setAttribute("aria-live","polite");
   load.type="submit";review.type=reset.type="button";review.disabled=reset.disabled=true;kinds.disabled=true;
   const label=(name,input)=>{const item=el("label",name+" ");item.append(input);return item;};
-  const names={raw:"Radio 원시",five_minute:"5분 집계",hourly:"1시간 집계",modern_rf:"품질 이력 전체 (별도 RF 날짜)"};
+  const names={raw:"Radio 원시",five_minute:"5분 집계",hourly:"1시간 집계",modern_rf:"별도 품질 RF 이력"};
   kinds.append(el("legend","검토 자료 종류 (직접 선택)"));
   const types=Object.entries(names).map(([name,title])=>{
     const input=el("input");input.type="checkbox";input.value=name;kinds.append(label(title,input));return input;
@@ -10889,7 +10889,7 @@ function localManualHistoryPanel(){
     "기간 집계는 읽기 전용이고, 날짜나 자료를 자동 선택하지 않습니다. 보호 범위, 백업, 사용 중인 저장소 확인이 끝나기 전에는 삭제할 수 없습니다.","obs-note"),
     form,kinds,days,selection,review,reset,output,backupPanel);
   const active=()=>section.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
-  let revision=0,busy=false,receipt=null;const chosen=new Set(),dateKinds=new Map();
+  let revision=0,busy=false,receipt=null;const chosen=new Set(),dateKinds=new Map(),mixedKinds=new Map();
   const selectedTypes=()=>types.filter(input=>input.checked).map(input=>input.value);
   const dateText=value=>String(value).replace(/^(\d{4})(\d{2})(\d{2})$/,"$1-$2-$3");
   const integer=value=>Number.isSafeInteger(value)&&value>=0?value.toLocaleString("ko-KR"):"미확인";
@@ -10897,7 +10897,10 @@ function localManualHistoryPanel(){
     selection.textContent=`선택 날짜 ${chosen.size}개`;
     const selected=selectedTypes();
     const families=new Set([...chosen].map(day=>dateKinds.get(day)));
-    const compatible=families.size===1&&families.has("modern_rf")?selected.length===1&&selected[0]==="modern_rf":
+    const requiredMixed=new Set([...chosen].flatMap(day=>mixedKinds.get(day)||[]));
+    const compatible=families.size===1&&families.has("mixed")?
+      requiredMixed.size===selected.length&&selected.every(kind=>requiredMixed.has(kind)):
+      families.size===1&&families.has("modern_rf")?selected.length===1&&selected[0]==="modern_rf":
       families.size===1&&families.has("legacy")&&selected.length>0&&!selected.includes("modern_rf");
     review.disabled=busy||!chosen.size||!compatible||Boolean(receipt);
     reset.disabled=!chosen.size&&!selectedTypes().length&&!receipt;
@@ -10916,7 +10919,7 @@ function localManualHistoryPanel(){
   const clear=(clearDates=false)=>{
     invalidateReceipt();chosen.clear();types.forEach(input=>{input.checked=false;});
     days.querySelectorAll("input").forEach(box=>{box.checked=false;});
-    if(clearDates){days.replaceChildren();dateKinds.clear();kinds.disabled=true;}
+    if(clearDates){days.replaceChildren();dateKinds.clear();mixedKinds.clear();kinds.disabled=true;}
     update();
   };
   function render(data){
@@ -10933,9 +10936,14 @@ function localManualHistoryPanel(){
         states.association==="observed"&&extra?.association_segments===0;
       const modernClear=states.modern_rf==="absent"||
         states.modern_rf==="observed"&&extra?.modern_hourly===0&&extra?.modern_five_minute===0;
+      const mixedLegacy=[["five_minute",row.five_minute_rows],["hourly",row.hourly_rows]]
+        .filter(([,count])=>Number.isSafeInteger(count)&&count>0).map(([kind])=>kind);
+      const rawClear=row.raw_rows===0||row.raw_rows===null&&row.raw_bytes===null;
       const family=legacy&&modernClear&&associationClear?"legacy":
-        !legacy&&modernPresent&&states.modern_rf==="observed"&&associationClear?"modern_rf":null;
+        !legacy&&modernPresent&&states.modern_rf==="observed"&&associationClear?"modern_rf":
+        mixedLegacy.length&&rawClear&&modernPresent&&states.modern_rf==="observed"&&associationClear?"mixed":null;
       if(family)dateKinds.set(row.day,family);
+      if(family==="mixed")mixedKinds.set(row.day,[...mixedLegacy,"modern_rf"]);
       box.disabled=!family;
       const title=`${dateText(row.day)} · 원시 ${integer(row.raw_rows)}건 · 5분 ${integer(row.five_minute_rows)}건 · 1시간 ${integer(row.hourly_rows)}건`;
       box.addEventListener("change",()=>{
@@ -10950,7 +10958,7 @@ function localManualHistoryPanel(){
         el("span",` · 일별 원시 파일 ${integer(row.raw_bytes)}바이트`));
       if(extra&&[extra.modern_hourly,extra.modern_five_minute,extra.association_segments]
           .some(value=>Number.isSafeInteger(value)&&value>0)){
-        const mode=family==="modern_rf"?"별도 품질 날짜 검토 가능 (보호 범위와 백업 확인 필요)":"이 날짜의 통합 삭제는 확인 필요";
+        const mode=family==="mixed"?"기존 집계·별도 품질 함께 검토 가능 (보호 범위와 백업 확인 필요)":family==="modern_rf"?"별도 품질 날짜 검토 가능 (보호 범위와 백업 확인 필요)":"이 날짜의 통합 삭제는 확인 필요";
         list.lastElementChild.append(el("p",`별도 이력 보유 · 품질 1시간 ${integer(extra.modern_hourly)}건 / 5분 ${integer(extra.modern_five_minute)}건 / 연결 구간 ${integer(extra.association_segments)}건 · ${mode}`,"obs-note"));
       }
     }

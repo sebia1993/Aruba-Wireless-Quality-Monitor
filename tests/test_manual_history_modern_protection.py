@@ -388,3 +388,100 @@ class ModernProtectionTests(TestCase):
             self.assertEqual(code,200,result);self.assertEqual(result["state"],"completed")
             self.assertEqual(post("approve",receipt=receipt,days=["20261111"],kinds=["modern_rf"],approved=True)[0],409)
             self._assert_selected_only(before,retained)
+
+    def _mixed_http(self, *, native):
+        from unittest.mock import patch
+        from threading import RLock,Thread
+        from http.client import HTTPConnection
+        from uuid import uuid4
+        import json
+        from awqm.desktop_operations import DesktopOperations
+        from awqm.desktop_web import desktop_server
+        from awqm.manual_history_web import ROUTE
+        from awqm.windows_manual_history_mixed import _execute
+        legacy,snapshot,_=self._mixed_fixture()
+        snapshot.rename(snapshot.parent/("manual-"+"b"*32))
+        self.point.rename(self.point.parent/("manual-"+"a"*32))
+        self._native_fixture_acl() if native else None
+        devices=SimpleNamespace(closed=False,handoff_pending=False,lock=RLock(),
+            service_status=lambda:"stopped",profiles=SimpleNamespace(root=self.state),
+            batch=None,_exception_probe=None,_ownership=lambda:"idle")
+        devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
+        server=self.enterContext(desktop_server(0,settings_token="fixture-token",devices=devices))
+        thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.02},daemon=True)
+        thread.start();self.addCleanup(thread.join,3);self.addCleanup(server.shutdown)
+        modern=self.data/"hourly-rf-v2.db"
+        days=["20261111"];kinds=["hourly","modern_rf"]
+        retained=self._retained_modern()
+        def post(action,*,token="fixture-token",**fields):
+            c=HTTPConnection("127.0.0.1",server.server_port,timeout=45)
+            try:
+                c.request("POST","/api/desktop/analysis",body=json.dumps(dict(source=ROUTE,
+                    fields={"payload":json.dumps(dict(action=action,**fields))})),headers={
+                    "Content-Type":"application/json","Origin":f"http://127.0.0.1:{server.server_port}",
+                    "X-AWQM-Settings":token})
+                reply=c.getresponse()
+                return reply.status,json.loads(reply.read())
+            finally:c.close()
+        def ready():
+            code,preview=post("preview",days=days,kinds=kinds)
+            self.assertEqual(code,200,preview)
+            self.assertGreater(dict(preview["selected_rows_by_kind"])["modern_rf"],0)
+            self.assertEqual(dict(preview["selected_rows_by_kind"])["hourly"],1)
+            receipt=preview["receipt"]
+            code,choices=post("backup_choices",receipt=receipt)
+            self.assertEqual(code,200,choices);self.assertEqual(len(choices["backup_choices"]),2)
+            for item in choices["backup_choices"]:
+                code,verified=post("backup_select",receipt=receipt,backup_id=item["id"])
+                if code==200:break
+            self.assertEqual(code,200,verified);self.assertTrue(verified["mixed_rf"])
+            code,ack=post("backup_acknowledge",receipt=receipt,backup_receipt=verified["backup_receipt"],acknowledged=True)
+            self.assertEqual(code,200,ack);self.assertTrue(ack["execution_available"])
+            return receipt
+        @contextmanager
+        def connect(name):
+            with closing(sqlite3.connect((self.data/name).as_uri()+"?mode=rw",uri=True)) as db:yield db
+        @contextmanager
+        def lease():yield SimpleNamespace(active=lambda:True,connect=connect)
+        @contextmanager
+        def pin():yield lambda:True
+        def execute(proof,approval,*,owner,days,expected_sid):
+            return _execute(proof,approval,owner=owner,days=days,lease=lease,pin=pin)
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state))
+            stack.enter_context(patch("awqm.collection_owner.NAME","Global\\AWQM-mixed-http-test-"+uuid4().hex))
+            stack.enter_context(patch("awqm.desktop_app.service_state",return_value="stopped"))
+            if not native:
+                stack.enter_context(patch("awqm.manual_history_candidate.NativeHistoryCandidate.available",return_value=True))
+                if sys.platform!="win32":
+                    stack.enter_context(patch("awqm.windows_security.current_sid",return_value="fixture"))
+                stack.enter_context(patch("awqm.windows_manual_history_mixed.execute_windows_mixed_history",side_effect=execute))
+            before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*")
+                    if p.is_file() and p not in (legacy,modern)}
+            receipt=ready()
+            self.assertEqual(post("approve",token="wrong",receipt=receipt,days=days,kinds=kinds,approved=True)[0],403)
+            self.assertEqual(post("approve",receipt=receipt,days=days,kinds=["modern_rf"],approved=True)[0],409)
+            receipt=ready()
+            code,result=post("approve",receipt=receipt,days=days,kinds=kinds,approved=True)
+            self.assertEqual(code,200,result);self.assertEqual(result["state"],"completed")
+            self.assertEqual([(r["day"],r["kind"]) for r in result["results"]],[(days[0],k) for k in kinds])
+            self.assertEqual(result["results"][0]["deleted_rows"],1)
+            self.assertEqual(post("approve",receipt=receipt,days=days,kinds=kinds,approved=True)[0],409)
+            self.assertEqual(self._retained_modern(),retained)
+            from awqm.manual_history_modern_evidence import _PARTITIONS
+            with closing(sqlite3.connect(modern)) as db:
+                for table,column in _PARTITIONS:
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {column}<?",
+                        (day_start("20261112"),)).fetchone(),(0,))
+            with closing(sqlite3.connect(legacy)) as db:
+                self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),[(day_start("20261112"),)])
+            self.assertEqual(before,{p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*")
+                    if p.is_file() and p not in (legacy,modern)})
+
+    def test_mixed_http_exact_selection_and_consumption(self):
+        self._mixed_http(native=False)
+
+    @skipUnless(sys.platform=="win32","requires exact native NTFS and local HTTP owner")
+    def test_hosted_mixed_http_exact_selection_and_consumption(self):
+        self._mixed_http(native=True)

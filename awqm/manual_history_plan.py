@@ -178,11 +178,18 @@ class ManualHistoryPlanner:
         for value in days:_date(value)
         if len(set(days))!=len(days) or len(set(kinds))!=len(kinds):
             raise PlanRejected("duplicate history selection")
-        if "modern_rf" in kinds and kinds!=("modern_rf",):
-            raise PlanRejected("modern RF requires its own exact date proof")
+        if "modern_rf" in kinds and "raw" in kinds:
+            raise PlanRejected("raw plus modern RF requires a unified protected proof")
         return tuple(sorted(days)),tuple(k for k in _SELECTION_KINDS if k in kinds)
 
     def _selection_snapshot(self,days,kinds):
+        if "modern_rf" in kinds and kinds!=("modern_rf",):
+            legacy=tuple(k for k in kinds if k!="modern_rf")
+            legacy_counts,legacy_manifest=self._selection_snapshot(days,legacy)
+            modern_counts,modern_manifest=self._selection_snapshot(days,("modern_rf",))
+            if not all(count>0 for _,count in legacy_counts):
+                raise PlanRejected("mixed legacy selection must have matching rows")
+            return (*legacy_counts,*modern_counts),(legacy_manifest,modern_manifest)
         if kinds==("modern_rf",):
             from .manual_history_modern_evidence import _FILE,_PARTITIONS,_schema,_validate_boundaries,_windows
             from .manual_history_evidence import _closed_file,_read
