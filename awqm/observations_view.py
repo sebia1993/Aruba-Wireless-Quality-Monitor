@@ -1284,7 +1284,8 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                   area_chips=False, chip="", model_chips=False, model="", ap_locations=None, ap_location_search=None,
                   service_ap_alias_search=None,
                   ap_note_ref=None, observed_order="",
-                  rf_list_reference=(DEFAULT_RF_POLICY, "standard"), observed_rf_basis=""):
+                  rf_list_reference=(DEFAULT_RF_POLICY, "standard"), observed_rf_basis="",
+                  review_mode="", review_context=None):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
     rf_policy, rf_state = rf_list_reference
     rf_basis = rf_policy.policy_version if rf_policy is not None else "unverified"
@@ -1603,6 +1604,20 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     if can_pin and pin_rank:
         matched.sort(key=lambda row: (row["maintenance_id"] in hidden_ids,
                                       pin_rank.get(interest_token(row), len(pin_rank))))
+    review_summary = None
+    if review_mode:
+        from .ap_incident_review import project_ap_review
+        context = review_context or {}
+        review_summary, matched = project_ap_review(
+            matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
+            incidents=context.get("incidents",()), mode=review_mode,
+            preserve_order=bool(sort and sort!="severity"))
+        review_summary["complete"] = bool(context.get("complete") and available and not meta.get("paused"))
+        review_summary["coverage"] = context.get("coverage",{})
+        review_summary["unlinked_connection"] = context.get("unlinked_connection",0)
+        review_summary["unlinked_cases"] = context.get("unlinked_cases",0)
+        if summary is not None:
+            summary["matched"] = len(matched)
     total = len(matched)
     statistics = _filtered_ap_statistics(matched) if operator_summary else None
     indices, changed = observed_page(matched, (row["id"] for row in matched), page, size, observed_order)
@@ -1662,6 +1677,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         **({"filtered_statistics": statistics} if statistics is not None else {}),
         "order_changed": changed,
         **({"operator_summary":summary} if summary is not None else {}),
+        **({"review_summary":review_summary} if review_summary is not None else {}),
         **({"down_inventory": down_panel} if down_panel is not None else {}),
         **({"idle_inventory": idle_panel} if idle_panel is not None else {}),
         **({"ap_area_loss": area_loss_panel} if area_loss_panel else {}),

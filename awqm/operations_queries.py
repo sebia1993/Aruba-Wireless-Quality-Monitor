@@ -301,7 +301,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, data
     if route == "/api/observations/aps":
         q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "down", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis"))
+                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis", "review"))
         if "down" in q:
             if set(q) - {"q", "controller", "page", "size", "down"}:
                 raise ValueError("invalid Down inventory filter")
@@ -332,6 +332,17 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         if rf_basis and ("observed_order" not in q or not re.fullmatch(r"rfp-v1-[0-9a-f]{12}|unverified", rf_basis)):
             raise ValueError("invalid AP RF basis")
         evidence = {"rf_list_reference": ap_rf_list_reference()} if callable(ap_rf_list_reference) else {}
+        if "review" in q:
+            from .ap_incident_review import REVIEW_MODES, load_review_context
+            if q["review"] not in REVIEW_MODES:
+                raise ValueError("invalid AP review mode")
+            if q.get("quick")=="long_down":
+                raise ValueError("review cannot modify explicit inventory scope")
+            evidence.update(review_mode=q["review"],review_context=load_review_context(
+                view,incident_context,controller=q.get("controller",""),
+                narrow=any(q.get(k) for k in ("q","band","freshness","risk_status","area","chip",
+                                              "model","channel","pins_only","quick"))))
+
         return 200, summarize_aps(
             view, source=source,
             query=q.get("q", ""), controller=q.get("controller", ""),

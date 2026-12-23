@@ -2626,7 +2626,7 @@ function applyScope(fields) {
   }
   else navigate("overview");
 }
-const obsHubState={pinsOnly:false,tab:"ap",apSubView:"physical",page:1,q:"",tabQueries:{wlc:"",ap:"",client:""},controller:"",band:"",freshness:"",risk_status:"",ssidKind:"all",ssidValue:"",ssidOptions:[],wlcOptions:[],quickRadio:"",radioFilterDetails:false,radioBands:[],serial:0,debounceTimer:null,lastWlcRows:[],reload:null,returnToAp:null};
+const obsHubState={reviewMode:"review",pinsOnly:false,tab:"ap",apSubView:"physical",page:1,q:"",tabQueries:{wlc:"",ap:"",client:""},controller:"",band:"",freshness:"",risk_status:"",ssidKind:"all",ssidValue:"",ssidOptions:[],wlcOptions:[],quickRadio:"",radioFilterDetails:false,radioBands:[],serial:0,debounceTimer:null,lastWlcRows:[],reload:null,returnToAp:null};
 
 function collectionFailureSummary(value){
   const labels={timeout:"응답 시간 초과",parse:"출력 해석 실패·부분 수집",transport:"통신 오류",permission:"권한 부족",unsupported:"지원하지 않음"};
@@ -5740,46 +5740,10 @@ async function renderObservationsHub(parent){
   const countBar=details?el("div",null,"obs-radio-count"):null;
   let areaTools=null, inventoryDownAvailable=false;
   let statusCards=null, allCard=null, allCount=null;
-  let suspectCount=null,incidentCount=null,headlineRequest=0,headlineKey="",headlineAt=-Infinity;
-  function headlinePath(){
-    const params=applyObservationScope(new URLSearchParams());
-    applyMaintenanceScope(params);
-    return params;
-  }
-  async function loadQualityCounts(force=false){
-    if(!suspectCount||expired||view!=="observations"||!hub.isConnected)return;
-    const scope=headlinePath(), key=sessionGeneration+"|"+scope;
-    const now=performance.now();
-    if(!force&&key===headlineKey&&now-headlineAt<30000)return;
-    headlineKey=key;headlineAt=now;
-    const attempt=++headlineRequest;
-    suspectCount.textContent=incidentCount.textContent="확인 중";
-    const alive=()=>!expired&&view==="observations"&&hub.isConnected&&attempt===headlineRequest&&
-      key===sessionGeneration+"|"+headlinePath();
-    const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
-    const incident=incidentScopeParams(new URLSearchParams({section:"current",kind:"all",impact:"confirmed",
-      page:"1",size:"1",...incidentDateRange("current")}));
-    const update=async (path,node,project)=>{
-      try{
-        const data=await request(path);
-        if(alive())node.textContent=project(data);
-      }catch{
-        if(alive())node.textContent="대수 미확인";
-      }
-    };
-    await Promise.all([
-      update("/api/operations/overview?"+scope,suspectCount,data=>{
-        const rf=data?.rf_candidates, group=rf?.suspected_aps;
-        if(data?.available!==true||data.paused||data.observation_scope?.problem||
-           !rf?.status||rf.status==="unavailable"||!nonnegative(group?.total))return "대수 미확인";
-        const partial=(rf.coverage_status!=="full"||group.unidentified_radios>0||rf.status==="measurement_check_needed");
-        return partial?(group.total?group.total+"대 · 일부 범위":"대수 미확인"):group.total+"대";
-      }),
-      update("/api/incidents/cases?"+incident,incidentCount,data=>
-        data?.complete===true&&data.unidentified===0&&!data.observation_scope?.problem&&nonnegative(data.targets)
-          ?data.targets+"대":"대수 미확인"),
-    ]);
-  }
+  let suspectCount=null,incidentCount=null,unknownCount=null;
+  // All four counts are from the same scoped AP list projection, not
+  // separately timed RF or incident queries.
+  async function loadQualityCounts(){}
   function qualityCount(card,id,label){
     card.setAttribute("aria-label",label);
     const count=el("span","대수 미확인","obs-note");
@@ -5792,36 +5756,33 @@ async function renderObservationsHub(parent){
     statusCards=el("div",null,"ap-status-actions");
     statusCards.setAttribute("role","group");
     statusCards.setAttribute("aria-label","AP 상태별 조회");
-    allCard=el("button","전체 AP");allCard.type="button";
-    allCount=el("span","대수 미확인","obs-note");
-    allCard.append(allCount);
-    allCard.onclick=()=>{
-      if(expired||!allCard.isConnected)return;
-      clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;
-      obsHubState.pinsOnly=false;obsHubState.quickRadio="";
-      freshSel.value="";riskSel.value="";
-      readHubControls();loadObsTab();
-    };
-    const suspectCard=el("button","이상 의심 AP");
-    suspectCard.type="button";
-    suspectCount=qualityCount(suspectCard,"quality-suspect-count","이상 의심 AP");
-    suspectCard.title="무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.";
-    suspectCard.onclick=()=>{
-      if(expired||!suspectCard.isConnected)return;
-      openBoardKpi("suspected-ap");
-      // Use the existing canonical candidate list. Do not substitute Radio counters.
-      $("incident-tab-current")?.focus({preventScroll:true});
-    };
-    const incidentsCard=el("button","장애 AP");
-    incidentsCard.type="button";
-    incidentCount=qualityCount(incidentsCard,"quality-confirmed-count","장애 AP");
-    incidentsCard.title="현재 서비스 영향이 확인된 AP 사건 기록을 봅니다. Down 보고만으로는 포함하지 않습니다.";
-    incidentsCard.onclick=()=>openCurrentIncidentIndex(true);
+    function reviewCard(label,mode,id){
+      const card=el("button",label);card.type="button";
+      card.dataset.apReviewMode=mode;
+      const count=qualityCount(card,id,label);
+      card.setAttribute("aria-pressed",String(obsHubState.reviewMode===mode));
+      card.onclick=()=>{
+        if(expired||!card.isConnected)return;
+        clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;
+        obsHubState.reviewMode=mode;obsHubState.pinsOnly=false;obsHubState.quickRadio="";
+        obsHubState.page=1;freshSel.value="";riskSel.value="";
+        readHubControls();loadObsTab();
+      };
+      return [card,count];
+    }
+    const [suspectCard,sCount]=reviewCard("확인 필요 AP","review","quality-suspect-count");
+    suspectCount=sCount;
+    const [incidentsCard,iCount]=reviewCard("장애 확정 AP","confirmed","quality-confirmed-count");
+    incidentCount=iCount;
+    const [fullCard,aCount]=reviewCard("전체 AP","all","quality-all-count");
+    allCard=fullCard;allCount=aCount;
+    const [unknownCard,uCount]=reviewCard("수집 미확인","unknown","quality-unknown-count");
+    unknownCount=uCount;
     const legacy=el("button","현재 장애 기록");
     legacy.type="button";
     legacy.onclick=()=>openCurrentIncidentIndex();
     moreBody.append(legacy);
-    statusCards.append(allCard,suspectCard,incidentsCard);
+    statusCards.append(suspectCard,incidentsCard,allCard,unknownCard);
   }
   if(details){
     detailedControls.prepend(wlcWrap);
@@ -5881,8 +5842,16 @@ async function renderObservationsHub(parent){
   }
   function showRadioCount(data){
     const summary=data.operator_summary;
-    if(allCount)allCount.textContent=data.available===true&&!data.paused&&
-      Number.isInteger(summary?.inventory)?summary.inventory+"대":"대수 미확인";
+    if(allCount){
+      const rs=data.review_summary;
+      for(const [node,k] of [[allCount,"all"],[suspectCount,"review"],
+                             [incidentCount,"confirmed"],[unknownCount,"unknown"]]){
+        const n=rs?.[k];
+        node.textContent=Number.isInteger(n)?rs.complete?n+"대":n+"대 · 일부 범위":"대수 미확인";
+      }
+      for(const card of statusCards.querySelectorAll("[data-ap-review-mode]"))
+        card.setAttribute("aria-pressed",String(card.dataset.apReviewMode===obsHubState.reviewMode));
+    }
     if(!countBar)return;
     if(!summary){countBar.replaceChildren();delete countBar.dataset.updating;return;}
     const labels=[obsHubState.q?"검색어 적용":"",obsHubState.controller?"WLC 선택":"",obsHubState.band,
@@ -6424,6 +6393,9 @@ async function renderObservationsHub(parent){
       if(endpoint==="/api/radios"){
         if(!params.has("q"))params.set("q","");
         if(obsHubState.rfGroup)params.set("rf_group",obsHubState.rfGroup);
+      }
+      if(endpoint==="/api/observations/aps"&&obsHubState.quickRadio!=="long_down"){
+        params.set("review",obsHubState.quickRadio||obsHubState.pinsOnly?"all":obsHubState.reviewMode);
       }
       if(details){
         params.set("sort",radioSort.value||"severity");
@@ -7255,6 +7227,21 @@ async function renderObservationsHub(parent){
           const metaTxt=(ap.model||"—")+" / "+(ap.ap_group||"—");
           const op=ap.operator_reading||{}, partial=op.fresh_rows>0 && op.fresh_rows!==op.scope_rows;
           const state=el("div",partial?"부분 관측":op.fresh_rows>0?obsLbl:"최근 관측 미확인");
+          const review=ap.review;
+          if(review?.reasons?.length){
+            const reasonLabels={impact:"서비스 영향 확인",down:"AP Down",hang:"Hang 의심",
+              repeat:"Up/Down 반복",rf_danger:"RF 위험",rf_watch:"RF 주의 연속"};
+            const lines=review.reasons.map(r=>{
+              let proof=reasonLabels[r.kind]||r.kind;
+              if(r.metric)proof+=" · "+({utilization:"사용률",interference:"간섭률",noise:"NF"}[r.metric]||r.metric)+" "+r.value+(r.metric==="noise"?" dBm":"%")+" · "+r.band+" CH "+r.channel;
+              if(Number.isInteger(r.occurrences))proof+=" · 24시간 "+r.occurrences+"회";
+              if(Number.isInteger(r.first_at))proof+=" · 최초 "+new Date(r.first_at*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
+              if(Number.isInteger(r.observed_seconds))proof+=" · 유효 관측 "+Math.floor(r.observed_seconds/60)+"분";
+              return proof;
+            });
+            state.prepend(el("div",lines.join(" / "),"obs-note"));
+          }
+          if(review?.unknown)state.append(el("div","수집 미확인"+(review.last_valid?" · 마지막 유효 "+new Date(review.last_valid*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"}):""),"obs-note"));
           const maintained=maintenanceActive(ap.maintenance_id), delta=maintained?null:op.delta;
           const trend=maintained?null:op.trend;
           const priorNormal=maintained?null:op.prior_normal;

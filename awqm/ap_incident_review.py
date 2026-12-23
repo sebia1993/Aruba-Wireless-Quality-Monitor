@@ -144,3 +144,138 @@ def case_priority(row):
     return (rank, started if type(started) is int else 2**62,
             str(row.get("source") or ""), str(row.get("id") or ""),
             str(row.get("controller") or ""))
+
+
+REVIEW_MODES = frozenset(("all", "review", "confirmed", "unknown"))
+REVIEW_ORDER = {kind: rank for rank, kind in enumerate(
+    ("impact", "down", "hang", "repeat", "rf_danger", "rf_watch"))}
+
+
+def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_order=False):
+    """Project the already authorized and filtered physical AP cohort.
+
+    Join only opaque identity + exact owner. No current Radio is inferred from
+    a case or from a name. All reasons survive one physical row; source gaps
+    are independent of the existence of a valid reason. Caller pages afterward.
+    """
+    if mode not in REVIEW_MODES:
+        raise ValueError("invalid AP review mode")
+    def index(items, key):
+        result = {}
+        for item in items:
+            if item.get(key) and item.get("controller"):
+                result.setdefault((item[key],item["controller"]), []).append(item)
+        return result
+    connection_index = index(connections,"ap_token")
+    hang_index = index(hangs,"ap_token")
+    incident_index = index(incidents,"target")
+    counts = dict(all=len(rows),review=0,confirmed=0,unknown=0)
+    selected = []
+    for row in rows:
+        identity = (row["id"],row["controller"])
+        op = row.get("operator_reading") or {}
+        reasons = []
+        confirmed = {item["id"] for item in incident_index.get(identity,())
+                     if item.get("impact") and item.get("id") and
+                     not item.get("observed_recovery")}
+        if confirmed:
+            reasons.append(dict(kind="impact",cases=sorted(confirmed)))
+        connection = connection_index.get(identity,())
+        connection = connection[0] if len(connection)==1 else {}
+        maintained = row.get("maintenance_active")
+        if not maintained:
+            if connection.get("state")=="disconnected":
+                first,last=connection.get("down_since"),connection.get("last_valid")
+                valid=type(first) is int and type(last) is int and first<=last
+                reasons.append(dict(kind="down",first_at=first if valid else None,
+                                    last_at=last,observed_seconds=last-first if valid else None))
+            for event in hang_index.get(identity,()):
+                reasons.append(dict(kind="hang",last_at=event.get("observed_at"),
+                                    incident_id=event.get("incident_id")))
+            if (connection.get("state") in ("connected","disconnected") and
+                    type(connection.get("occurrences")) is int and connection["occurrences"]>0):
+                reasons.append(dict(kind="repeat",occurrences=connection["occurrences"],
+                                    window_seconds=86400,last_at=connection.get("last_valid")))
+            reasons.extend(op.get("review_rf_reasons",()))
+        reasons.sort(key=lambda reason: REVIEW_ORDER[reason["kind"]])
+        unknown = (not maintained and (connection.get("state") in ("unavailable","checking")
+                    or len(connection_index.get(identity,()))>1
+                    or op.get("fresh_rows",0)<op.get("scope_rows",1)
+                    or not op.get("fresh_rows")))
+        review = bool(reasons)
+        counts["review"] += review
+        counts["confirmed"] += bool(confirmed)
+        counts["unknown"] += bool(unknown)
+        if mode=="all" or mode=="review" and review or mode=="confirmed" and confirmed or mode=="unknown" and unknown:
+            selected.append(dict(row,review=dict(reasons=reasons,confirmed=bool(confirmed),
+                unknown=bool(unknown),representative=reasons[0]["kind"] if reasons else
+                "maintained" if maintained else "unknown" if unknown else "no_current_reason",
+                last_valid=connection.get("last_valid"),
+                connection_reason=connection.get("reason"))))
+    if not preserve_order and mode!="all":
+        selected.sort(key=lambda row:(REVIEW_ORDER.get(row["review"]["representative"],len(REVIEW_ORDER)),
+                                      row["ap_name"].casefold(),row["controller"],row["id"]))
+    return counts,selected
+
+
+def load_review_context(view, context, *, controller="", narrow=False):
+    """Load existing ledgers once per scoped list read; no transport calls.
+
+    For band/channel/area restrictions only exact AP joins survive the caller's
+    existing filter, and the summary is explicitly partial. A ledger fault or
+    publication change cannot silently turn missing evidence into an all-clear.
+    """
+    import sqlite3
+    from . import ap_stability_api, hang_web
+    from .incident_workspace import cases
+    context = context or {}
+    now = int(view.clock())
+    with view.lock:
+        stamp = view.meta.get("published_at")
+    result = dict(connections=[],hangs=[],incidents=[],complete=False,
+                  coverage={"connection":"unavailable","hang":"unavailable","incidents":"unavailable"},
+                  unlinked_connection=0,unlinked_cases=0)
+    if not context.get("owner"):
+        return result
+    scope = getattr(view,"observation_scope",None)
+    try:
+        led = ap_stability_api.query(view.store.stability,
+            {"view":"overview","controller":controller},admin=context.get("admin",False),
+            now=now,allowed_slots=getattr(scope,"slots",None),
+            history_windows=getattr(view,"history_windows",None),all_attention=True)
+        connection=led.get("connection") or {}
+        rows=ap_stability_api.link_current_connection_rows(view,connection.get("rows",[]))
+        result["connections"]=rows
+        result["unlinked_connection"]=sum(not row.get("ap_token") for row in rows)
+        result["coverage"]["connection"]=connection.get("coverage","unavailable")
+        result["connection_counts"]=connection.get("counts")
+    except (OSError,sqlite3.Error,ValueError,RuntimeError,AttributeError):
+        pass
+    try:
+        owners={slot:ip for ip,slot in context.get("owners",{}).items()}
+        info=hang_web.noc_current(view,context["root"],{"noc_current":"1","controller":controller},
+                                 owners=owners,admin=context.get("admin",False),review=True).get("hang_noc",{})
+        result["hangs"]=info.get("rows",[])
+        result["coverage"]["hang"]=info.get("state","unavailable")
+    except (KeyError,ValueError,RuntimeError,AttributeError):
+        pass
+    try:
+        # Same source limits and permission projection as the current case index.
+        info=cases(view,context,section="current",start=max(0,now+1-366*86400),
+                   end=now+1,page=1,size=1,controller=controller,workflow="all",_all_rows=True)
+        result["incidents"]=info["rows"]
+        result["unlinked_cases"]=sum(row.get("impact") and not row.get("target") for row in info["rows"])
+        result["coverage"]["incidents"]="ready" if info["complete"] else "partial"
+    except (OSError,sqlite3.Error,ValueError,RuntimeError,AttributeError):
+        pass
+    with view.lock:
+        if stamp!=view.meta.get("published_at") or view.meta.get("paused"):
+            return dict(connections=[],hangs=[],incidents=[],complete=False,
+                        coverage={"connection":"changed","hang":"changed","incidents":"changed"},
+                        unlinked_connection=0,unlinked_cases=0)
+    if narrow:
+        result["unlinked_connection"]=None
+        result["unlinked_cases"]=None
+    result["complete"]=(not narrow and not result["unlinked_connection"] and not result["unlinked_cases"]
+        and result["coverage"]=={"connection":"observed","hang":"ready","incidents":"ready"})
+    return result

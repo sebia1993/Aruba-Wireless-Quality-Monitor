@@ -115,3 +115,60 @@ class CaseReviewTests(TestCase):
         self.assertTrue(stages[-1]["follow_up"])
         self.assertEqual([row["id"] for row in sorted(samples[:5],key=case_priority)],
                          ["confirmed","down","hang","rf","recovered"])
+
+class UnifiedReviewTests(TestCase):
+    def test_dedup_priority_recovery_unknown_and_owner_scope(self):
+        from awqm.ap_incident_review import project_ap_review
+        def ap(token,owner="w",rf=(),fresh=1,maintenance=False):
+            return dict(id=token,ap_name="same name",controller=owner,
+                        maintenance_active=maintenance,
+                        operator_reading=dict(review_rf_reasons=list(rf),
+                                              fresh_rows=fresh,scope_rows=1))
+        rows=[ap("a"),ap("b",rf=[dict(kind="rf_watch",metric="interference")]),
+              ap("c",fresh=0),ap("d"),ap("e",maintenance=True),ap("f")]
+        connections=[
+            dict(ap_token="a",controller="w",state="disconnected",down_since=10,
+                 last_valid=20,occurrences=4),
+            dict(ap_token="b",controller="other",state="disconnected"),
+            dict(ap_token="c",controller="w",state="unavailable",last_valid=5),
+            dict(ap_token="e",controller="w",state="disconnected"),
+            dict(ap_token="f",controller="w",state="connected")]
+        incidents=[dict(target="a",controller="w",impact=True,id="case1"),
+                   dict(target="a",controller="w",impact=True,id="case2"),
+                   dict(target="d",controller="w",impact=False,id="old"),
+                   dict(target="b",controller="other",impact=True,id="foreign")]
+        counts,selected=project_ap_review(rows,connections=connections,hangs=[],
+                                         incidents=incidents,mode="review")
+        self.assertEqual([r["id"] for r in selected],["a","b"])
+        self.assertEqual([r["kind"] for r in selected[0]["review"]["reasons"]],
+                         ["impact","down","repeat"])
+        self.assertEqual(counts["confirmed"],1)
+        self.assertEqual(counts["review"],2)
+        self.assertEqual(counts["unknown"],1)
+        self.assertEqual(counts["all"],6)
+        _,selected=project_ap_review(rows,connections=[dict(ap_token="a",controller="w",state="connected")],
+                                     hangs=[],incidents=[],mode="review")
+        self.assertEqual([r["id"] for r in selected],["b"])
+
+    def test_projection_before_paging_and_actual_radio_scope(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from test_incident_workspace import synthetic_inventory
+        from awqm.observations_view import summarize_aps
+        with TemporaryDirectory() as tmp:
+            view=synthetic_inventory(Path(tmp),1735788840,2000)
+            try:
+                all_rows=summarize_aps(view,source="service",size=200,page=10)["rows"]
+                last=all_rows[-1]["id"]
+                context=dict(connections=[],hangs=[],incidents=[
+                    dict(target=last,controller="WLC-1",impact=True,id="fixture")],complete=True)
+                result=summarize_aps(view,source="service",size=1,review_mode="review",
+                                     review_context=context)
+                self.assertEqual(result["total"],1)
+                self.assertEqual(result["rows"][0]["id"],last)
+                self.assertEqual(result["review_summary"]["all"],2000)
+                outside=summarize_aps(view,source="service",controller="WLC-2",
+                                       review_mode="review",review_context=context)
+                self.assertEqual(outside["total"],0)
+            finally:
+                view.store.close()

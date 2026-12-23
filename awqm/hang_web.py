@@ -63,7 +63,7 @@ def _header(row, view):
     return result
 
 
-def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
+def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin, review=False):
     """Join already-eligible current Hang ledger rows to the live scoped AP view.
 
     The caller must gate the ledger by authorized owner/time windows. This
@@ -117,6 +117,8 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
             name = next(iter(names)) if admin and len(names)==1 else "AP-" + token[:8]
             public = {"noc_match":token,"state":"hang_suspected","controller":slot,
                       "name":name,"observed_at":int(at)}
+            if review:
+                public["ap_token"] = view.token("obs-ap\0" + ap)
             incident = evidence.get("active_incident_id")
             if type(incident) is str and re.fullmatch(r"[a-f0-9]{32}", incident):
                 public["incident_id"] = incident
@@ -124,7 +126,7 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
         return output
 
 
-def noc_current(view, root, filters, *, owners, admin, base=None):
+def noc_current(view, root, filters, *, owners, admin, base=None, review=False):
     """Optional read for the detailed NOC on an already authorized host."""
     from .observation_scope import _history_windows
     from .service_config import load_hang_policy
@@ -163,7 +165,7 @@ def noc_current(view, root, filters, *, owners, admin, base=None):
             eligible = HangStore(view.store,readonly=True).noc_current_rows(now=now,owner_windows=windows)
             if eligible is None:
                 return unknown
-            rows = noc_hang_projection(view,eligible,owner_addresses=selected,admin=admin)
+            rows = noc_hang_projection(view,eligible,owner_addresses=selected,admin=admin,review=review)
         # Absence is not complete monitoring. Legacy aggregate coverage still
         # independently determines all-clear, not this list of proven APs.
         return {"hang_noc":{"state":"ready","rows":rows}}

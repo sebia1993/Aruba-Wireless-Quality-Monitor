@@ -1114,7 +1114,7 @@ class DesktopOperations:
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 incident_context=self._incident_context() if path.path in
-                ("/api/incidents/targets", "/api/incidents/cases") else None,
+                ("/api/incidents/targets", "/api/incidents/cases", "/api/observations/aps") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",

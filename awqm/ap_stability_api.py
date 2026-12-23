@@ -406,7 +406,7 @@ def _export(rows, window, at, fmt):
 
 
 
-def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None):
+def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None, all_attention=False):
     scopes = {item["scope"]: item for item in settings["scopes"]
               if access.slots is None or access.slots.intersection(item["controllers"])}
     base = dict(coverage="unconfigured", counts=None, attention_total=0,
@@ -461,9 +461,9 @@ def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None
     bad_peers = any(tx.get("peers", name, {}).get("state") != "success" for name in scopes)
     attention.sort(key=lambda r: (rank[r["state"]], r["scope"], r["name"], r["ref"]))
     return dict(base, coverage="partial" if missing_scopes or bad_peers or counts["unavailable"] else "observed",
-                counts=counts, attention_total=len(attention), rows=attention[:25], last_valid=last_valid)
+                counts=counts, attention_total=len(attention), rows=attention if all_attention else attention[:25], last_valid=last_valid)
 
-def _listing(tx, params, settings, admin, token, now, access):
+def _listing(tx, params, settings, admin, token, now, access, *, all_attention=False):
     selected = params.get("filter", "all")
     if selected not in (*FILTERS, "all"):
         raise ValueError("invalid filter")
@@ -494,7 +494,7 @@ def _listing(tx, params, settings, admin, token, now, access):
         raise RuntimeError("snapshot changed")
     result = dict(counts=counts, top=top, snapshot=snapshot, at=at, total=len(selected_rows))
     if params.get("view") == "overview":
-        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts)
+        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts, all_attention=all_attention)
         alerts = tx.rows(
             "notifications",
             until=now,
@@ -542,7 +542,7 @@ def _quick_controls(settings, *, problem, admin, controllers, writable, tray_con
 
 
 def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None,
-          history_windows=None, quick_context=None):
+          history_windows=None, quick_context=None, all_attention=False):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
@@ -608,7 +608,7 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
             if view == "overview" and (not settings["enabled"] or stability.problem):
                 return {**base, "connection": _connection_overview(
                     tx, settings, (), access, admin=admin, now=now, problem=stability.problem)}
-            return {**base, **_listing(tx, params, settings, admin, token, now, access)}
+            return {**base, **_listing(tx, params, settings, admin, token, now, access, all_attention=all_attention)}
         else:
             raise ValueError("invalid view")
     if admin:
