@@ -13720,6 +13720,13 @@ async function showReleaseNotice(){
 }
 showReleaseNotice();
 connectUpdates();
+// The server shell is visible before this deferred script runs. Only expose
+// navigation as interactive once the route state and click handlers exist.
+const bootNav=$("nav");
+if(bootNav&&!expired){
+  bootNav.querySelectorAll("button[data-view]").forEach(button=>{button.disabled=false;});
+  bootNav.removeAttribute("aria-busy");
+}
 // Independent fallback also enforces expiry/staleness during a stalled event stream.
 setInterval(async()=>{
   if(expired||document.hidden)return;

@@ -242,6 +242,61 @@ class RadioObservationStatusTests(unittest.TestCase):
         self.assertEqual(delayed_page["radio_observation"]["controllers"]["items"][0]["observation_status"], "delayed")
         self.assertEqual(delayed_page["radio_observation"]["controllers"]["items"][0]["reason"], "refresh_delayed")
 
+    def test_repeated_same_second_physical_merge_remains_display_fresh(self):
+        clock = Clock(1000)
+        session = FakeSession(_base_responses())
+        worker = ControllerWorker("WLC-1", lambda: session, clock.now, clock.now, mode="safe")
+        engine = Engine([worker], self.store, clock=clock.now, wall=clock.now, quality_ledger=self.ledger)
+        self.addCleanup(engine.close)
+        view = DiagnosticView(self.store, clock.now, key=b"fixture-merged-repeat", incidents=self.ledger.incidents)
+        worker.sync_desktop_observation(schedule={
+            "show ap radio-summary": {"interval": 600, "next_due_at": 1600},
+            "show ap active details": {"interval": 1200, "next_due_at": 2200},
+            "show ap database long": {"interval": 6000, "next_due_at": 7000},
+        })
+        _drive_cycle(worker, engine, view, clock)
+        response = radio_summary(session.responses["show ap radio-summary"])
+        reading = worker._record("show ap radio-summary", "success", response, observed_at=1000)
+        self.assertIsNotNone(worker.snapshot())
+        result = engine.pulse(external_frames={worker.controller: engine.observation_frame(worker, reading)})
+        self.assertEqual(result["mapped_radios"], 2)
+        calls = tuple(session.calls)
+        clock.t = 1200
+        result = engine.pulse(external_frames={})
+        view.publish(result, engine.published_radios, available=True, quality=engine.field_quality)
+        self.assertEqual(result["coherent_controllers"], 0)
+        for row in view.page()["rows"]:
+            self.assertEqual(row["observation_status"], "observed")
+            self.assertEqual(row["observation_reason"], "within_scheduled_interval")
+            self.assertTrue(row["display_fresh"])
+            self.assertFalse(row["strict_fresh"])
+        self.assertEqual(view.page()["radio_observation"]["radios"]["unidentified_reference"]["count"], 0)
+        self.assertEqual(tuple(session.calls), calls)
+
+    def test_new_unmerged_capture_cannot_reuse_preceding_same_second_merge(self):
+        clock=Clock(1000)
+        session=FakeSession(_base_responses())
+        worker=ControllerWorker("WLC-1",lambda:session,clock.now,clock.now,mode="safe")
+        engine=Engine([worker],self.store,clock=clock.now,wall=clock.now,quality_ledger=self.ledger)
+        self.addCleanup(engine.close)
+        view=DiagnosticView(self.store,clock.now,key=b"fixture-unmerged-repeat",incidents=self.ledger.incidents)
+        _drive_cycle(worker,engine,view,clock)
+        radio=radio_summary(session.responses["show ap radio-summary"])
+        second=worker._record("show ap radio-summary","success",radio,observed_at=1000)
+        result=engine.pulse(external_frames={worker.controller:engine.observation_frame(worker,second)})
+        self.assertEqual(result["mapped_radios"],2)
+        worker._record("show ap active details","success",
+                       active_details(session.responses["show ap active details"]),observed_at=772)
+        third=worker._record("show ap radio-summary","success",radio,observed_at=1000)
+        self.assertIsNone(worker.snapshot())
+        result=engine.pulse(external_frames={worker.controller:engine.observation_frame(worker,third)})
+        view.publish(result,engine.published_radios,available=True,quality=engine.field_quality)
+        rows=view.page()["radio_observation"]["radios"]["unidentified_reference"]
+        self.assertEqual(rows["count"],2)
+        self.assertTrue(all(r["reference_only"] for r in rows["rows"]))
+        self.assertNotIn("_raw_radio_capture_key",json.dumps(result))
+        self.assertNotIn(third._radio_capture_key,json.dumps(result))
+
     def test_reconnect_marks_delayed_and_preserves_last_success(self):
         clock = Clock(1000)
         session = FakeSession(_base_responses())

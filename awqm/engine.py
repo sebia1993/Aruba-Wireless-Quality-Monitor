@@ -71,6 +71,9 @@ class Engine:
         self._observation_disk_paused=False
         self._selected_disk_level="unknown"
         self.last_db_commit_at={};self.last_radio_success_at={}
+        # One bounded, internal capture identity per controller after physical
+        # merger and accepted persistence. Whole-second times alone collide.
+        self._merged_radio_capture_keys={}
         self.last_association_success_at={};self.last_full_client_aggregation=None
         self.paused=False;self.closed=False;self.lock=Lock();self._wake=Event()
         self.operation_requested={};self.operation_applied={};self.operation_error=None;self.operation_revision=None
@@ -606,6 +609,29 @@ class Engine:
                         prev=self.last_db_commit_at.get(r.controller)
                         if prev is None or r.observed_at>prev:
                             self.last_db_commit_at[r.controller]=r.observed_at
+            if not self.error:
+                # Bind the provenance to the exact archive snapshot which
+                # actually passed identity merging, not the worker's possibly
+                # newer raw publication. A partial/unresolved merge cannot
+                # qualify the entire capture. This does not rewrite duplicate
+                # database timestamp rows.
+                unresolved_controllers={item.get("controller") for item in unresolved}
+                by_controller={}
+                for r in archive_radios:
+                    by_controller.setdefault(r.controller,[]).append(r)
+                for source in archive_sources:
+                    key=getattr(source,"_radio_capture_key",None)
+                    rows=by_controller.get(source.controller,())
+                    if (key is not None and rows and source.controller not in unresolved_controllers
+                            and self.last_db_commit_at.get(source.controller)==source.observed_at
+                            and all(r.observed_at==source.observed_at and
+                                    self.accepted.get(r.radio_id)==r.observed_at for r in rows)):
+                        self._merged_radio_capture_keys[source.controller]=key
+                    elif key is not None and self._merged_radio_capture_keys.get(source.controller)==key:
+                        # A current physical conflict invalidates earlier
+                        # qualification of this very capture; do not resurrect
+                        # it as schedule-fresh after the strict window expires.
+                        self._merged_radio_capture_keys.pop(source.controller,None)
             self.field_quality={}
             if self.quality_ledger and not self.error:
                 try:self.field_quality=self.quality_ledger.evaluate(radios,active,int(self.wall()),self.accepted)
@@ -872,6 +898,9 @@ class Engine:
             raw_radios=tuple(row for row in pipeline.pop("raw_radios",())
                              if row.get("ap_name") not in excluded_names)
             raw_radio_at=pipeline.pop("raw_radio_at",None)
+            raw_key=pipeline.pop("_raw_radio_capture_key",None)
+            unmerged_capture=(raw_key is not None and
+                              raw_key!=self._merged_radio_capture_keys.get(name))
             cmds=dict(pipeline.get("commands") or {})
             radio_cmd=dict(cmds.get(RADIO_COMMAND) or {})
             if radio_cmd.get("last_success_at") is not None:
@@ -902,7 +931,11 @@ class Engine:
                     mode=pipeline.get("mode","safe"),
                     next_due_at=radio_cmd.get("next_due_at"),
                 )
-                if disp_fresh and last_commit!=raw_radio_at:
+                # A fresh unmerged capture can share the previous committed
+                # row's integer timestamp. Never treat that collision as
+                # proof of current physical identity. The ordinary scheduled
+                # display-fresh case (no new same-second capture) is unchanged.
+                if disp_fresh and (last_commit!=raw_radio_at or unmerged_capture):
                     gap=diagnose_strict_gap(pipeline,now=wall)
                     id_reason=gap
                     for raw_item in raw_radios:
