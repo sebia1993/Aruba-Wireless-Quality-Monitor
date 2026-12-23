@@ -8506,8 +8506,13 @@ function incidentIndex(section,openPanel){
       const node=box.parentElement?.querySelector("#incident-investigation-tools > summary");
       if(!active()||!node?.isConnected||window.scrollY<=0)return null;
       const rect=node.getBoundingClientRect();
-      return rect.width>0&&rect.top>=0&&rect.bottom<=innerHeight
-        ? {node,top:rect.top}:null;
+      // A partially clipped disclosure is still usable. Fractional CSS
+      // pixels at Windows scaling/forced colors must not drop its anchor.
+      const top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+      const left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right);
+      if(bottom-top<4||right-left<4)return null;
+      const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
+      return node.contains(hit)?{node,top:rect.top}:null;
     };
     let toolAnchor=null;
     try{

@@ -183,7 +183,7 @@ def main():
                     try:
                         assert page.evaluate("matchMedia('(forced-colors: active)').matches") == forced
                         exercise(page, url, key, stamp, touch=touch,
-                                 delay_cases=(width,height,dpr)==(1366,768,1.5) and not forced)
+                                 delay_cases=((width,height,dpr)==(1366,768,1.5) and not forced) or ((width,height,dpr)==(1366,768,1) and forced))
                     except Exception:
                         if args.evidence:
                             filename = f"x02-{width}x{height}-{dpr}-touch{touch}-forced{forced}.png"
