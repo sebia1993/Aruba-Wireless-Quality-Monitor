@@ -172,3 +172,65 @@ class UnifiedReviewTests(TestCase):
                 self.assertEqual(outside["total"],0)
             finally:
                 view.store.close()
+
+    def test_exact_ledger_only_inventory_and_conflicting_same_mac_never_merge_by_name(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from test_incident_workspace import synthetic_inventory
+        from awqm.ap_incident_review import link_review_inventory
+        with TemporaryDirectory() as tmp:
+            view=synthetic_inventory(Path(tmp),1735788840,3)
+            try:
+                pid=view.ap_index[view.rows[0]["id"]]
+                ledger=[dict(_review_uid=pid,ref="a",controller="WLC-1",state="disconnected",name="same"),
+                        dict(_review_uid="site:02:00:00:00:ff:01",ref="b",controller="WLC-1",state="disconnected",name="same"),
+                        dict(_review_uid="other:"+pid.partition(":")[2],ref="c",controller="WLC-2",state="unavailable",name="same"),
+                        dict(ref="d",controller="WLC-1",state="unavailable",name="same")]
+                rows,only,unlinked=link_review_inventory(view,ledger)
+                self.assertEqual(rows[0]["ap_token"],view.token("obs-ap\0"+pid))
+                self.assertEqual([r["ref"] for r in only],["b"])
+                self.assertEqual(unlinked,2)
+                self.assertNotIn("_review_uid",str((rows,only)))
+                self.assertNotIn(pid,str((rows,only)))
+            finally:
+                view.store.close()
+
+    def test_real_scoped_committed_service_inventory_joins_before_page_with_no_radio(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from test_incident_workspace import synthetic_inventory
+        from awqm.ap_incident_review import load_review_context
+        from awqm.observations_view import summarize_aps
+        from awqm.operations_queries import read_query
+        from urllib.parse import urlsplit
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1735788840
+            view=synthetic_inventory(root,now,3)
+            try:
+                stability=view.store.stability
+                stability.configure({"enabled":True,"scopes":[dict(site="site",scope="east",
+                    controllers=["WLC-1"],skew=30,uptime_verified=False)]},
+                    actor="fixture",version=0,now=now-30,reason="synthetic")
+                with stability.write() as tx:
+                    for i in range(40):
+                        uid=f"site:02:00:00:00:ff:{i:02x}"
+                        tx.put("watermarks",uid,dict(uid=uid,site="site",scope="east",controller="WLC-1",
+                            service="service",name=f"Ledger-{i:02x}",at=now,deadline=now+600,
+                            state="UNKNOWN" if i==39 else "DOWN",severity="warning",risk="R0",
+                            last_valid=now,metrics={}))
+                    tx.put("peers","east",dict(at=now,state="success",scope="east"))
+                ctx={"root":root,"owner":True,"admin":True,"registered":("WLC-1",)}
+                context=load_review_context(view,ctx)
+                self.assertEqual(len(context["ledger_only"]),40)
+                self.assertEqual(context["unlinked_connection"],0)
+                result=summarize_aps(view,source="service",size=10,page=4,
+                    review_mode="review",review_context=context)
+                self.assertEqual((result["total"],len(result["rows"])),(39,9))
+                self.assertTrue(all(row["ledger_only"] for row in result["rows"]))
+                self.assertEqual(result["review_summary"]["all"],43)
+                self.assertEqual(result["review_summary"]["unknown"],2) # one retained stale Radio + one ledger UNKNOWN
+                self.assertNotIn("site:02:",str(result))
+                status,_=read_query(urlsplit("/api/observations/aps?review=all"),view,None,role="guest",incident_context=ctx)
+                self.assertEqual(status,403)
+            finally:
+                view.store.close()

@@ -26,6 +26,16 @@ def exercise(page, evidence=None):
     # future default result. Explicit full-list retrieval must retain them.
     labels = cards.get_by_role("button").all_text_contents()
     initial = listing.inner_text()
+    ledger=listing.get_by_role("row").filter(has_text="Ledger fixture Down")
+    expect(ledger).to_have_count(1)
+    expect(ledger).to_contain_text("AP Down")
+    expect(ledger).to_contain_text("미측정")
+    link=ledger.get_by_role("button",name="연결 이력 보기")
+    expect(link).to_be_visible()
+    link.click()
+    expect(ledger.locator("#availability-detail")).to_contain_text("Ledger fixture Down")
+    expect(ledger.locator("#availability-detail")).to_contain_text("현재 RF 관측")
+    ledger.locator("#availability-detail").get_by_role("button",name="닫기",exact=True).click()
     def capture(name):
         if evidence:
             page.screenshot(path=str(evidence / (name+".png")),full_page=True)
@@ -65,6 +75,16 @@ def main():
         root = Path(tmp)
         view = sample_view(root/"records")
         try:
+            now=int(view.clock())
+            view.store.stability.configure({"enabled":True,"scopes":[dict(site="fixture",scope="east",
+                controllers=["WLC-1"],skew=30,uptime_verified=False)]},
+                actor="fixture",version=0,now=now-30,reason="synthetic")
+            with view.store.stability.write() as tx:
+                uid="fixture:02:00:00:00:ff:01"
+                tx.put("watermarks",uid,dict(uid=uid,site="fixture",scope="east",controller="WLC-1",
+                    service="service",name="Ledger fixture Down",at=now,deadline=now+600,
+                    state="DOWN",severity="warning",risk="R0",last_valid=now,metrics={}))
+                tx.put("peers","east",dict(at=now,state="success",scope="east"))
             with server(root/"desktop") as (url,token,devices), pw.chromium.launch(
                     executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
                 devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])

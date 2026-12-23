@@ -334,6 +334,8 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         evidence = {"rf_list_reference": ap_rf_list_reference()} if callable(ap_rf_list_reference) else {}
         if "review" in q:
             from .ap_incident_review import REVIEW_MODES, load_review_context
+            if role not in ("admin","operator"):
+                return 403, {"error":"access_denied"}
             if q["review"] not in REVIEW_MODES:
                 raise ValueError("invalid AP review mode")
             if q.get("quick")=="long_down":

@@ -7213,6 +7213,20 @@ async function renderObservationsHub(parent){
         ["AP명","WLC","대역 / 채널","채널 사용률 (%)","간섭률 (%)","AP 연결 단말 수","관측 상태",
          "Radio","기준선 참고 / 품질 검증","모델 / 그룹","관측 시각 KST"],
         rows.map(ap=>{
+          if(ap.ledger_only){
+            const review=ap.review||{}, labels={impact:"서비스 영향 확인",down:"AP Down",repeat:"Up/Down 반복"};
+            const state=el("div",(review.reasons||[]).map(r=>labels[r.kind]||r.kind).join(" / ")||
+              (review.unknown?"수집 미확인":"연결 관측 확인"),"obs-note");
+            for(const r of review.reasons||[]){
+              if(Number.isInteger(r.observed_seconds))state.append(el("div","유효 관측 "+Math.floor(r.observed_seconds/60)+"분"));
+              if(Number.isInteger(r.occurrences))state.append(el("div","24시간 "+r.occurrences+"회"));
+            }
+            const name=el("div",ap.ap_name), detail=el("div",null,"obs-note");
+            const b=unified.button("연결 이력 보기",()=>availability.showDetail(detail,ap.ledger_ref,()=>loadObsTab(),"24h",ap.controller));
+            name.append(b,detail);
+            return [name,ap.controller,"미측정","미측정","미측정","미측정",state,"미측정",
+                    "Radio 근거 없음","미확인",review.last_valid?kst(review.last_valid):"미확인"];
+          }
           const b=el("button",ap.ap_name);
           b.dataset.focusKey="obs-ap-"+ap.id;
           markOperatorMatch(b,ap.ap_name,obsHubState.q,false,true);
@@ -7310,6 +7324,11 @@ async function renderObservationsHub(parent){
           let clientDisplay=dom.apClientTotal(op,{
             current:data.available===true&&data.paused===false,maintained
           });
+          if(ap.prior_client_total&&Number.isInteger(ap.prior_client_total.count)){
+            const wrap=el("div",null,"ap-client-cell");
+            wrap.append(clientDisplay,el("small","직전 관측 "+ap.prior_client_total.count+"대 · "+kst(ap.prior_client_total.observed_at),"obs-note"));
+            clientDisplay=wrap;
+          }
           const selectedBand=obsHubState.band;
           const bandClients=op.clients_by_band?.[selectedBand];
           if(data.available===true&&data.paused===false&&!maintained&&

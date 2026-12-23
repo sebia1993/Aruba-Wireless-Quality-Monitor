@@ -1608,6 +1608,27 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     if review_mode:
         from .ap_incident_review import project_ap_review
         context = review_context or {}
+        # Ledger-only service APs cannot be admitted by a Radio, model, area
+        # or interest predicate. For broad WLC/text scope, include the exact
+        # separately verified inventory identity before totals and pagination.
+        if not (band or channel is not None or area or areas or chip or model or pins_only
+                or freshness or risk_status or quick or channel_query is not None):
+            for connection in context.get("ledger_only",()):
+                if controller and connection["controller"]!=controller:
+                    continue
+                if folded and (macs or terms.bulk or not any(folded in str(connection[k]).casefold()
+                                for k in ("name","controller"))):
+                    continue
+                token=connection["ap_token"]
+                maintained=connection.get("maintenance_id") in paused_aps
+                matched.append(dict(id=token,ap_name=connection["name"],controller=connection["controller"],
+                    controllers=[connection["controller"]],ledger_only=True,ledger_ref=connection["ref"],
+                    maintenance_id=connection.get("maintenance_id"),maintenance_active=maintained,
+                    operator_reading={"level":None,"fresh_rows":0,"scope_rows":0,"review_rf_reasons":[],
+                                      "client_total":{"state":"unmeasured"}},
+                    display_fresh_radio_count=0,fresh_radio_count=0,radio_count=0,
+                    observed_at=connection.get("last_valid"),observation_status="unavailable"))
+                display_radios[token]=[]
         review_summary, matched = project_ap_review(
             matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
             incidents=context.get("incidents",()), mode=review_mode,
@@ -1623,9 +1644,9 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     indices, changed = observed_page(matched, (row["id"] for row in matched), page, size, observed_order)
     displayed = [matched[i] for i in indices]
     if label_scope and displayed:
-        labels = ap_locations(tuple(physical_by_token[row["id"]] for row in displayed))
+        labels = ap_locations(tuple(physical_by_token[row["id"]] for row in displayed if row["id"] in physical_by_token))
         for row in displayed:
-            if name := labels.get(physical_by_token[row["id"]]):
+            if name := labels.get(physical_by_token.get(row["id"])):
                 row["location"] = name
     if (surge_enabled or loss_enabled or intermittent_enabled) and displayed:
         by_id = {r["id"]: r for r in records if r["_client_surge_owner"] or r["_loss_owner"]}
@@ -1645,7 +1666,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                     row["intermittent_reference"] = reference
     if callable(ap_note_ref):
         for row in displayed:
-            if token := ap_note_ref(physical_by_token[row["id"]]):
+            if row["id"] in physical_by_token and (token := ap_note_ref(physical_by_token[row["id"]])):
                 row["operator_note_id"] = token
     if can_pin:
         # No additional row or raw identity is serialized.

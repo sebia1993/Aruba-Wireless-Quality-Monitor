@@ -200,14 +200,33 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
         reasons.sort(key=lambda reason: REVIEW_ORDER[reason["kind"]])
         unknown = (not maintained and (connection.get("state") in ("unavailable","checking")
                     or len(connection_index.get(identity,()))>1
-                    or op.get("fresh_rows",0)<op.get("scope_rows",1)
-                    or not op.get("fresh_rows")))
+                    or not row.get("ledger_only") and (op.get("fresh_rows",0)<op.get("scope_rows",1)
+                    or not op.get("fresh_rows"))))
         review = bool(reasons)
         counts["review"] += review
         counts["confirmed"] += bool(confirmed)
         counts["unknown"] += bool(unknown)
         if mode=="all" or mode=="review" and review or mode=="confirmed" and confirmed or mode=="unknown" and unknown:
-            selected.append(dict(row,review=dict(reasons=reasons,confirmed=bool(confirmed),
+            # A valid current Down is stronger than an earlier Radio count.
+            # Retain the dated prior total only if its own verified receipt
+            # predates the confirmed Down onset; never imply zero clients.
+            display=dict(row)
+            if connection.get("state")=="disconnected" and not row.get("ledger_only"):
+                from .observations_view import _withhold_current_ap_counts
+                current=dict(op)
+                meta=op.get("client_total") or {}
+                at=meta.get("observed_at")
+                onset=connection.get("down_since")
+                total=op.get("total_clients")
+                if (meta.get("state") in ("confirmed","radio_sum") and type(total) is int
+                        and type(at) is int and type(onset) is int and at<onset):
+                    display["prior_client_total"]={"count":total,"observed_at":at,"basis":meta["state"]}
+                _withhold_current_ap_counts(current)
+                current.pop("client_reference",None)
+                current.pop("client_peak_radio",None)
+                display["operator_reading"]=current
+                display.pop("statistics_sample",None)
+            selected.append(dict(display,review=dict(reasons=reasons,confirmed=bool(confirmed),
                 unknown=bool(unknown),representative=reasons[0]["kind"] if reasons else
                 "maintained" if maintained else "unknown" if unknown else "no_current_reason",
                 last_valid=connection.get("last_valid"),
@@ -216,6 +235,48 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
         selected.sort(key=lambda row:(REVIEW_ORDER.get(row["review"]["representative"],len(REVIEW_ORDER)),
                                       row["ap_name"].casefold(),row["controller"],row["id"]))
     return counts,selected
+
+
+def link_review_inventory(view, ledger):
+    """Keep a service ledger identity independent when Radio has never arrived.
+    Resolve cross-namespace wired MAC only with a unique retained owner; a
+    conflict is not a second AP. The raw UID is removed before return.
+    """
+    from collections import defaultdict
+    known=defaultdict(set)
+    owners=defaultdict(set)
+    with view.lock:
+        conflicts=set(getattr(view,"outside_owner_conflicts",()))
+        for item in view.rows:
+            pid=view.ap_index.get(item.get("id"))
+            if pid:
+                known[pid.partition(":")[2]].add(pid)
+                owners[pid].add(item["controller"])
+        output=[]; only=[]; unresolved=0
+        for item in ledger:
+            row=dict(item)
+            uid=row.pop("_review_uid",None)
+            owner=row.get("controller")
+            if not uid or not owner:
+                unresolved+=1
+                continue
+            candidates=known.get(uid.partition(":")[2],set())
+            if candidates:
+                if len(candidates)!=1:
+                    unresolved+=1
+                    continue
+                pid=next(iter(candidates))
+                if owners[pid]!={owner} or pid in conflicts:
+                    unresolved+=1
+                    continue
+                output.append(dict(row,ap_token=view.token("obs-ap\0"+pid)))
+            else:
+                token=view.token("availability-review\0"+uid)
+                from .search_filters import maintenance_id
+                linked=dict(row,ap_token=token,maintenance_id=maintenance_id(view,uid))
+                output.append(linked)
+                only.append(linked)
+        return output,only,unresolved
 
 
 def load_review_context(view, context, *, controller="", narrow=False):
@@ -242,11 +303,12 @@ def load_review_context(view, context, *, controller="", narrow=False):
         led = ap_stability_api.query(view.store.stability,
             {"view":"overview","controller":controller},admin=context.get("admin",False),
             now=now,allowed_slots=getattr(scope,"slots",None),
-            history_windows=getattr(view,"history_windows",None),all_attention=True)
+            history_windows=getattr(view,"history_windows",None),review_inventory=True)
         connection=led.get("connection") or {}
-        rows=ap_stability_api.link_current_connection_rows(view,connection.get("rows",[]))
+        rows,only,unresolved=link_review_inventory(view,connection.get("rows",[]))
         result["connections"]=rows
-        result["unlinked_connection"]=sum(not row.get("ap_token") for row in rows)
+        result["ledger_only"]=only
+        result["unlinked_connection"]=unresolved
         result["coverage"]["connection"]=connection.get("coverage","unavailable")
         result["connection_counts"]=connection.get("counts")
     except (OSError,sqlite3.Error,ValueError,RuntimeError,AttributeError):
@@ -263,7 +325,11 @@ def load_review_context(view, context, *, controller="", narrow=False):
         # Same source limits and permission projection as the current case index.
         info=cases(view,context,section="current",start=max(0,now+1-366*86400),
                    end=now+1,page=1,size=1,controller=controller,workflow="all",_all_rows=True)
-        result["incidents"]=info["rows"]
+        matched_refs={(row["ref"],row["controller"]):row["ap_token"]
+                      for row in result.get("ledger_only",())}
+        conflict_tokens={view.token("obs-ap\0"+pid) for pid in getattr(view,"outside_owner_conflicts",())}
+        result["incidents"]=[dict(row,target=matched_refs.get((row.get("ref"),row["controller"]),row["target"]))
+            if row["source"]=="availability" else row for row in info["rows"] if row.get("target") not in conflict_tokens]
         result["unlinked_cases"]=sum(row.get("impact") and not row.get("target") for row in info["rows"])
         result["coverage"]["incidents"]="ready" if info["complete"] else "partial"
     except (OSError,sqlite3.Error,ValueError,RuntimeError,AttributeError):
