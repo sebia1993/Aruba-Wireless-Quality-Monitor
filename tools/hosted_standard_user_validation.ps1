@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [switch]$FieldRC,
       [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
+      [ValidateSet('B','C')][string]$DataUninstallChoice,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -12,6 +13,9 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
 }
 if ($UnresponsiveDesktop -and (!$FieldRC -or $PreviousVersion -ne '1.0.50' -or $OperationsManifest)) {
     throw 'Unresponsive GUI validation requires the pinned idle desktop.'
+}
+if ($DataUninstallChoice -and ($FieldRC -or $UnresponsiveDesktop -or $OperationsManifest)) {
+    throw 'Positive data removal requires a separate disposable account and fixture.'
 }
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $previousPath = (Resolve-Path -LiteralPath $Previous).Path
@@ -118,9 +122,11 @@ try {
     Copy-Item -LiteralPath $sourceIcon -Destination (Join-Path $root 'expected-app.ico')
     $mode = if ($FieldRC) { '--hosted-rc-upgrade' } else { '--hosted-standard-user' }
     if ($UnresponsiveDesktop) { $mode = '--hosted-unresponsive-upgrade' }
+    if ($DataUninstallChoice) { $mode = '--hosted-data-uninstall' }
     $args = '"{0}" {1} "{2}" "{3}" "{4}" "{5}"' -f (Join-Path $root 'installed_app_validation.py'),$mode,(Join-Path $root 'AWQM.exe'),$receipt,$name,(Join-Path $root 'AWQM-Setup.exe')
     $version = (Get-Content (Join-Path $PSScriptRoot '../VERSION.txt') -Raw).Trim()
     if ($FieldRC) { $args += " $version" }
+    if ($DataUninstallChoice) { $args += " $DataUninstallChoice" }
     if ($OperationsManifest) {
         $policyFixture = Join-Path $root 'synthetic-radio-validation.json'
         Copy-Item -LiteralPath $OperationsManifest -Destination $policyFixture
@@ -131,7 +137,17 @@ try {
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($FieldRC) {
+    if ($DataUninstallChoice) {
+        $proof = $result.native_data_uninstall
+        $qualified = $result.first_install -and $proof.choice -eq $DataUninstallChoice -and
+            $proof.history_removed -and $proof.unknown_preserved -and $proof.outside_preserved -and
+            $proof.program_removed -and $proof.registration_removed
+        if ($DataUninstallChoice -eq 'B') {
+            $qualified = $qualified -and $proof.settings_preserved -and !$proof.settings_removed
+        } else {
+            $qualified = $qualified -and $proof.settings_removed -and !$proof.settings_preserved
+        }
+    } elseif ($FieldRC) {
         $proof = $result.previous_rc_upgrade
         $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
@@ -147,7 +163,10 @@ try {
         }
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and
-            $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings
+            $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings -and
+            $result.uninstall_empty_history.actual_clone_lifetime.empty_history_blocked -and
+            $result.uninstall_data_preview_cancel.B.actual_clone_lifetime.profile_byte_exact -and
+            $result.uninstall_data_preview_cancel.C.actual_clone_lifetime.profile_byte_exact
     }
     $icon = $result.desktop_shortcut_icon
     $qualified = $qualified -and $icon.single_link -and $icon.target_and_working_dir_match -and $icon.source_icon_verified -and

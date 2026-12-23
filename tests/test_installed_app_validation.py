@@ -325,3 +325,24 @@ class ResetReconfirmationFixtureTests(unittest.TestCase):
                     (title,body.replace("아직 삭제하지 않았습니다.","이미 삭제했습니다.")),
                     (title,body+"\n추가 요청"),(title,"다른 확인")):
             self.assertFalse(_matches_reset_reconfirmation(t,b))
+
+class DisposablePositiveUninstallProofTests(unittest.TestCase):
+    def test_positive_proof_separates_B_and_C_and_rejects_external_or_unconfirmed(self):
+        from tools.installed_app_validation import DisposableUninstallProof,verify_positive_uninstall_fixture
+        for mode in ("B","C"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                local=Path(tmp);root=local/"AWQM"/"desktop";(root/"config").mkdir(parents=True)
+                external=local/"awqm-fixture-external-preserve.txt"
+                unknown=root/"fixture-unclassified-preserve.txt";settings=root/"config/collection.json"
+                for f in (external,unknown):f.write_bytes(b"keep")
+                if mode=="B":settings.write_bytes(b"{}")
+                keep=hashlib.sha256(b"keep").hexdigest()
+                proof=DisposableUninstallProof(root,external,"unused",hashlib.sha256(b"{}").hexdigest(),keep,keep)
+                result=verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
+                self.assertEqual(result["settings_removed"],mode=="C")
+                self.assertTrue(result["unknown_preserved"] and result["outside_preserved"])
+                with self.assertRaises(RuntimeError):
+                    verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=False)
+                external.write_bytes(b"changed")
+                with self.assertRaises(RuntimeError):
+                    verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)

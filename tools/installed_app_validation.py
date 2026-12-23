@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, closing
+from dataclasses import dataclass
 import ctypes
 import hashlib
 import json
@@ -596,7 +597,61 @@ def _selector_radio_evidence(rows):
     return {"default":"A","checked":selected,"radio_ids":[1101,1102,1103]}
 
 
-def seed_disposable_uninstall_preview(local, username):
+@dataclass(frozen=True)
+class DisposableUninstallProof:
+    root: Path
+    external: Path
+    history: str
+    settings: str
+    unknown: str
+    outside: str
+
+
+def _fixture_digest(path):
+    import stat
+    info=path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+            or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RuntimeError("Disposable fixture member is not direct and regular")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _check_disposable_fixture(proof,local):
+    if (type(proof) is not DisposableUninstallProof or proof.root!=local/"AWQM"/"desktop"
+            or proof.external!=local/"awqm-fixture-external-preserve.txt"
+            or proof.root.resolve(strict=True)!=proof.root
+            or os.path.lexists(proof.root/".awqm-reset-pending.json")):
+        raise RuntimeError("Exact disposable fixture scope unavailable")
+    for path,stamp in ((proof.root/"data/radio_20000101.db",proof.history),
+                       (proof.root/"config/collection.json",proof.settings),
+                       (proof.root/"fixture-unclassified-preserve.txt",proof.unknown),
+                       (proof.external,proof.outside)):
+        if _fixture_digest(path)!=stamp:raise RuntimeError("Disposable before-state changed")
+
+
+def verify_positive_uninstall_fixture(proof,choice,*,program_removed,registration_removed):
+    """Observe the actual result; never delete or change any fixture member."""
+    if (type(proof) is not DisposableUninstallProof or choice not in ("B","C")
+            or program_removed is not True or registration_removed is not True):
+        raise RuntimeError("Program and registration removal not verified")
+    root=proof.root
+    if os.path.lexists(root/".awqm-reset-pending.json") or os.path.lexists(root/"data/radio_20000101.db"):
+        raise RuntimeError("History removal or terminal closeout not verified")
+    settings=root/"config/collection.json"
+    if choice=="B":
+        if _fixture_digest(settings)!=proof.settings:
+            raise RuntimeError("History-only removal changed settings")
+    elif os.path.lexists(settings):
+        raise RuntimeError("Full removal did not remove settings")
+    if (_fixture_digest(root/"fixture-unclassified-preserve.txt")!=proof.unknown
+            or _fixture_digest(proof.external)!=proof.outside):
+        raise RuntimeError("Unclassified or outside fixture changed")
+    return dict(choice=choice,history_removed=True,settings_preserved=choice=="B",
+                settings_removed=choice=="C",unknown_preserved=True,outside_preserved=True,
+                program_removed=True,registration_removed=True)
+
+
+def seed_disposable_uninstall_preview(local, username, *, positive=False):
     """Create only new, valid synthetic history and configuration in the hosted user."""
     import stat
     if os.name != "nt" or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.I):
@@ -630,12 +685,21 @@ def seed_disposable_uninstall_preview(local, username):
         db.execute("INSERT INTO radio_raw VALUES(?,?,?)",("fixture-radio",946684800,"{}"))
     for path,content in zip(targets[1:],(b'{}\n',b'synthetic unclassified\n')):
         with path.open("xb") as out: out.write(content)
+    if positive:
+        external=local/"awqm-fixture-external-preserve.txt"
+        with external.open("xb") as out:out.write(b"synthetic outside root\n")
+        proof=DisposableUninstallProof(root,external,*(_fixture_digest(p) for p in (*targets,external)))
+        _check_disposable_fixture(proof,local)
+        return proof
     return {"history_present":True,"settings_present":True,"unclassified_present":True}
 
 
-def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_choice=None):
-    """Observe exact installed chain; optional B/C preview is always cancelled."""
-    if data_choice not in (None,"B","C"):
+def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_choice=None,
+                                        positive_fixture=None, empty_history=False):
+    """Observe installed chain; affirmative B/C is restricted to seeded hosted data."""
+    positive=positive_fixture is not None
+    if (data_choice not in (None,"B","C") or positive and data_choice not in ("B","C")
+            or type(empty_history) is not bool or empty_history and (positive or data_choice!="B")):
         raise ValueError("unsupported disposable preview choice")
     import winreg
 
@@ -650,6 +714,14 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
         raise RuntimeError("Uninstaller identity probe expected the exact current-user member")
     kernel, user, parents, token, inspect = _probe_uninstall_native()
     own = token(kernel.GetCurrentProcess())
+    if positive:
+        origin=Path(__file__).resolve().parent
+        if (os.name!="nt" or not re.fullmatch(r"AWQM-CI-[0-9a-f]{32}",origin.name,re.I) or
+                not origin.parent.samefile(os.environ["ProgramData"]) or
+                username.casefold()!=os.environ.get("USERNAME","").casefold() or
+                not local.samefile(os.environ["LOCALAPPDATA"])):
+            raise RuntimeError("Affirmation requires the exact hosted disposable standard-user fixture")
+        _check_disposable_fixture(positive_fixture,local)
     if own["session"] <= 0 or own["elevated"] != 0:
         raise RuntimeError("Uninstaller identity probe needs non-elevated Windows session")
     fence = "Local\\AWQM.Desktop." + own["user"]
@@ -790,7 +862,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
         second_observed.update(state="window_seen",fields=fields,buttons={ident:len(values) for ident,values in buttons.items()})
         if not all(fields.values()) or any(len(v)!=1 for v in buttons.values()):
             return None
-        return h,buttons[2][0]
+        return h,buttons[6 if positive else 2][0]
 
     def bounded_review_failure(clone,helper):
         # No arbitrary window interaction. Read only fixed known support
@@ -950,28 +1022,84 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
             wait_for("Selected data review did not settle",selected_choice,timeout=5)
             if not selected_choice() or not user.PostMessageW(selectors[1001],0x00F5,0,0):
                 raise RuntimeError("Could not enter only the exact second review")
-            try:
-                confirm=wait_for("Exact disposable second confirmation was not observed",
-                                 lambda:second_confirmation(helper_pid),timeout=20)
-            except TimeoutError:
-                categories,block=bounded_review_failure(clone_pid,helper_pid)
-                evidence={"choice":data_choice,"second":second_observed,"windows":categories,
-                          "fence_live":fence_visible(),"profile_files":len(before_data or {}),
-                          "raw_history_present":bool(before_data and any(re.fullmatch(
-                              r"data[\\/]radio_(?:[0-9]{8}|(?:5m|1h)_[0-9]{6})\.db",name) for name in before_data)),
-                          "mixed_database_present":bool(before_data and any(name.replace("\\","/") in
-                              ("devices.sqlite3","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3")
-                              for name in before_data))}
-                if block and bounded_review_failure(clone_pid,helper_pid)[1]==block:
-                    user.PostMessageW(block[1],0x00F5,0,0) # dismiss only known fail-closed result
+            if empty_history:
+                if (any(re.fullmatch(r"data[\\/]radio_(?:[0-9]{8}|(?:5m|1h)_[0-9]{6})\.db",name)
+                        for name in before_data) or any(name.replace("\\","/") in
+                        ("devices.sqlite3","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3") for name in before_data)):
+                    raise RuntimeError("No-history negative case is not empty")
+                block=wait_for("Empty B was not blocked before affirmative confirmation",
+                    lambda:bounded_review_failure(clone_pid,helper_pid)[1],timeout=20)
+                if block[2]!=14 or second_confirmation(helper_pid) is not None or fence_visible() is not True:
+                    raise RuntimeError("Empty B did not fail closed")
+                if not user.PostMessageW(block[1],0x00F5,0,0):
+                    raise RuntimeError("Could not dismiss exact review rejection")
+                tree.wait(timeout=20)
+                actual["data_preview_cancelled"]=data_choice
+                actual["empty_history_blocked"]=True
+            else:
+                try:
+                    confirm=wait_for("Exact disposable second confirmation was not observed",
+                                     lambda:second_confirmation(helper_pid),timeout=20)
+                except TimeoutError:
+                    categories,block=bounded_review_failure(clone_pid,helper_pid)
+                    evidence={"choice":data_choice,"second":second_observed,"windows":categories,
+                              "fence_live":fence_visible(),"profile_files":len(before_data or {}),
+                              "raw_history_present":bool(before_data and any(re.fullmatch(
+                                  r"data[\\/]radio_(?:[0-9]{8}|(?:5m|1h)_[0-9]{6})\.db",name) for name in before_data)),
+                              "mixed_database_present":bool(before_data and any(name.replace("\\","/") in
+                                  ("devices.sqlite3","data/core.db","data/ap-focus.db","data/hang-investigations.sqlite3")
+                                  for name in before_data))}
+                    if block and bounded_review_failure(clone_pid,helper_pid)[1]==block:
+                        user.PostMessageW(block[1],0x00F5,0,0) # dismiss only known fail-closed result
+                        tree.wait(timeout=20)
+                    raise RuntimeError("Exact disposable second confirmation not observed: "+json.dumps(evidence,sort_keys=True)) from None
+                if second_confirmation(helper_pid)!=confirm or fence_visible() is not True:
+                    raise RuntimeError("Second confirmation no longer belongs to the held helper")
+                if positive:
+                    _check_disposable_fixture(positive_fixture,local)
+                    clone_path,clone_token=inspect(clone_pid)
+                    clone_path=clone_path.resolve(strict=True)
+                    st=clone_path.stat()
+                    clone_identity=(st.st_dev,st.st_ino,st.st_size,_fixture_digest(clone_path))
+                    if clone_token!=own or not all(clone_evidence(clone_pid)[0]):
+                        raise RuntimeError("Positive native clone identity changed")
+                if not user.PostMessageW(confirm[1],0x00F5,0,0):
+                    raise RuntimeError("Could not choose the exact second confirmation")
+                if not positive:
                     tree.wait(timeout=20)
-                raise RuntimeError("Exact disposable second confirmation not observed: "+json.dumps(evidence,sort_keys=True)) from None
-            if second_confirmation(helper_pid)!=confirm or fence_visible() is not True:
-                raise RuntimeError("Second confirmation no longer belongs to the held helper")
-            if not user.PostMessageW(confirm[1],0x00F5,0,0):
-                raise RuntimeError("Could not cancel the exact second confirmation")
-            tree.wait(timeout=20)
-            actual["data_preview_cancelled"]=data_choice
+                    actual["data_preview_cancelled"]=data_choice
+                else:
+                    # Inno interactive success may require closing one final
+                    # information dialog. Only its already verified clone,
+                    # exact current token, program-absent state and successful
+                    # localized text permit clicking the single OK control.
+                    def complete():
+                        if tree.poll() is not None:return True
+                        if app.exists() or shortcut.exists():return False
+                        found=[]
+                        @visitor
+                        def visit(hwnd,_):
+                            if owner_pid(hwnd)!=clone_pid or not user.IsWindowVisible(hwnd):return True
+                            try:
+                                image,tok=inspect(clone_pid);info=image.stat()
+                                if (tok!=own or not image.samefile(clone_path) or
+                                        (info.st_dev,info.st_ino,info.st_size,_fixture_digest(image))!=clone_identity):
+                                    return True
+                                rows=children(hwnd,clone_pid);label=" ".join(r[2] for r in rows)
+                                title=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,title,len(title))
+                                ok=[r[0] for r in rows if r[1]==1]
+                                if (len(ok)==1 and "Aruba Wireless Quality Monitor" in title.value+" "+label
+                                        and ("successfully removed" in label.lower() or "성공적으로 제거" in label)):
+                                    found.append(ok[0])
+                            except (OSError,ValueError,RuntimeError):pass
+                            return True
+                        user.EnumWindows(visit,0)
+                        if len(found)==1:user.PostMessageW(found[0],0x00F5,0,0)
+                        return False
+                    wait_for("Native B/C uninstaller did not complete after affirmative fixture review",complete,timeout=120)
+                    if tree.returncode!=0:
+                        raise RuntimeError("Native data uninstall returned failure")
+                    actual["data_preview_confirmed"]=data_choice
     finally:
         pair=modal()
         if pair:
@@ -989,6 +1117,20 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                 tree.wait(timeout=20)
     if observed is None:
         raise RuntimeError("Disposable uninstaller identity was not observed")
+    if positive:
+        wait_for("Actual program and shortcut were not removed",
+                 lambda:not app.exists() and not shortcut.exists(),timeout=20)
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,registration):
+                raise RuntimeError("Uninstall registration remains")
+        except FileNotFoundError:pass
+        wait_for("Uninstaller self-removal not verified",
+                 lambda:not uninstaller.exists() and not uninstaller.with_suffix(".dat").exists(),timeout=30)
+        if (not all(observed[:4]) or before is not False or observed[4] is not True
+                or fence_visible() is not False or actual.get("data_preview_confirmed")!=data_choice):
+            raise RuntimeError("Native positive current-user lifecycle unavailable")
+        return verify_positive_uninstall_fixture(positive_fixture,data_choice,
+                   program_removed=True,registration_removed=True)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registration):
         still_installed = (app.is_file() and shortcut.is_file() and uninstaller.is_file()
                            and hashlib.sha256(app.read_bytes()).digest() == before_hash)
@@ -1587,7 +1729,7 @@ def verify_packaged_reset_restart(app, local, username, progress):
 
 
 def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,
-                        operations_manifest=None, unresponsive=False):
+                        operations_manifest=None, unresponsive=False, positive_choice=None):
     record = {"passed": False}
     def progress(phase):
         temporary = receipt.with_suffix(".phase.tmp")
@@ -1626,7 +1768,7 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         if app.exists():
             raise RuntimeError("Existing current-user application detected")
         progress("standard-user identity and fresh application directory verified")
-        if prior_rc is not None or full:
+        if prior_rc is not None or full or positive_choice is not None:
             desktop = known_folder(0x10, "B4BFCC3A-DB2C-424C-B029-7FE99A87C641")
             source_icon = Path(__file__).with_name("expected-app.ico")
         if prior_rc is not None:
@@ -1648,11 +1790,28 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         validate(installer.resolve(strict=True), app, installer=True, legacy_baseline=legacy_baseline, progress=progress)
         progress("application exited cleanly")
         record["first_install"] = True
+        if positive_choice is not None:
+            if positive_choice not in ("B","C") or full or prior_rc is not None:
+                raise RuntimeError("Invalid positive hosted uninstall trial")
+            record["desktop_shortcut_icon"]=verify_desktop_shortcut(desktop,app,source_icon)
+            # The real prior FULL trial supplies a clean disposable app data
+            # root and closes all resources before seeding a known raw shard.
+            record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress)
+            progress("seeding exact disposable positive history and preservation fixtures")
+            expected=seed_disposable_uninstall_preview(local,username,positive=True)
+            progress("qualifying actual native data uninstall "+positive_choice)
+            record["native_data_uninstall"]=probe_registered_uninstaller_cancel(app,local,
+                programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice=positive_choice,positive_fixture=expected)
+            record.update(passed=True,installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest())
+            return
         if full:
             progress("observing candidate uninstaller clone and cancelling without removal")
             record["uninstall_transport_observation"] = probe_registered_uninstaller_cancel(
                 app, local, programs / "Aruba Wireless Quality Monitor.lnk", username)
             record["packaged_full_reset_restart"] = verify_packaged_reset_restart(app, local, username, progress)
+            progress("verifying empty history B is blocked before data confirmation")
+            record["uninstall_empty_history"]=probe_registered_uninstaller_cancel(app,local,
+                programs/"Aruba Wireless Quality Monitor.lnk",username,data_choice="B",empty_history=True)
             progress("seeding fresh synthetic collected history after packaged FULL")
             record["uninstall_preview_fixture"]=seed_disposable_uninstall_preview(local,username)
             progress("verifying both disposable native data-removal previews cancel without removal")
@@ -1721,6 +1880,8 @@ if __name__ == "__main__":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], legacy_baseline=True)
     elif len(sys.argv) == 6 and sys.argv[1] == "--hosted-standard-user":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]))
+    elif len(sys.argv) == 7 and sys.argv[1] == "--hosted-data-uninstall":
+        standard_user_trial(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4],positive_choice=sys.argv[6])
     elif len(sys.argv) == 7 and sys.argv[1] == "--hosted-unresponsive-upgrade":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4],
                             prior_rc=Path(sys.argv[5]), candidate_version=sys.argv[6], unresponsive=True)
