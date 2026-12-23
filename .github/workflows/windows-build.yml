@@ -1,17 +1,17 @@
-name: Service Inno recovery and backup verification only - NOT RELEASE
+name: Service Inno backed recovery verification only - NOT RELEASE
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   service-bc-verify:
-    if: github.ref == 'refs/heads/verify/awqm-service-recovery-backup'
+    if: github.ref == 'refs/heads/verify/awqm-service-backed-uninstall-recovery'
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        case: [recovery-commit-B, recovery-rollback-C, backed-B, backed-C]
+        case: [recovery-commit-B, recovery-rollback-C]
     steps:
       - uses: actions/checkout@v4
         with:

@@ -40,7 +40,7 @@ def require_absent_service():
     require(result.returncode==1060,"Hosted administrator fixture requires absent SCM registration")
 
 
-def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False,fixture=None,recovery=None,backed=False,cancel_picker=False):
+def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False,fixture=None,recovery=None,backed=False,cancel_picker=False,recovery_destination=None):
     # Positive Service B/C is compiled and exercised only in the separate
     # hosted verification reference, never the normal product qualification.
     positive=data_choice is not None
@@ -49,9 +49,10 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
         require_qualification_host()
         require(type(fixture) is QualificationFixture and data_choice in ("B","C")
                 and not affirm_a and type(affirm_data) is bool,"Unavailable positive verification fixture")
-        require(recovery in (None,"commit","rollback") and type(backed) is bool and not (recovery and backed) and (not cancel_picker or backed and not affirm_data),
+        require(recovery in (None,"commit","rollback") and type(backed) is bool and ((recovery_destination is not None)==bool(recovery and backed)) and (not cancel_picker or backed and not affirm_data),
                 "Independent verification cases required")
         fixture.assert_before(pending=bool(recovery))
+        if recovery_destination:fixture.verify_snapshot(recovery_destination,data_choice)
     elif fixture is not None or affirm_data:
         raise RuntimeError("Unexpected Service data qualification arguments")
     kernel,user,parents,token,inspect=_probe_uninstall_native()
@@ -205,6 +206,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 expected="서비스 수집 이력 초기화" if data_choice=="B" else "서비스 전체 초기화"
                 disposition_label="완료 방향으로 복구" if recovery=="commit" else "원상복구"
                 if (expected not in labels or "%ProgramData%" not in labels or disposition_label not in labels
+                    or backed and "검증된 외부 부분 백업을 사용합니다." not in labels
                     or f"삭제 파일: {fixture.target_counts[data_choice][0]}개" not in labels
                     or f"혼합 DB 일부 기록: {fixture.target_counts[data_choice][1]}개" not in labels):return None
                 buttons={i:[(c,style) for c,ident,kind,label,style in rows if kind=="button" and ident==i] for i in (2,6,7)}
@@ -216,6 +218,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
             if not affirm_data:
                 tree.wait(timeout=40)
                 fixture.assert_before(pending=True)
+                if recovery_destination:fixture.verify_snapshot(recovery_destination,data_choice)
                 require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),"Recovery Cancel altered program")
                 return {"recovery":recovery,"final_confirmation_cancelled":True,"marker_and_data_preserved":True}
             def recovery_success():
@@ -227,7 +230,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 buttons=[c for c,_,kind,label,_ in rows if kind=="button" and label.replace("&","").strip().casefold() in ("ok","확인")]
                 return (h,buttons[0]) if len(buttons)==1 else None
             done=wait_for("Verified protected recovery outcome unavailable",recovery_success,timeout=100)
-            fixture.assert_after(data_choice,disposition=recovery)
+            fixture.assert_after(data_choice,backup=backed,disposition=recovery,destination=recovery_destination)
             require(recovery_success()==done and user.PostMessageW(done[1],0x00F5,0,0),"Cannot dismiss verified recovery")
             if recovery=="rollback":
                 tree.wait(timeout=40)

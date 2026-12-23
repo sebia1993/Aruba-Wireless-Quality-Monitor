@@ -21,7 +21,7 @@ from .service_reset_cleanup import _resume_native_service_transaction
 import os
 SERVICE_EXECUTION_QUALIFIED=(os.environ.get("GITHUB_ACTIONS")=="true"
     and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-    and os.environ.get("GITHUB_REF")=="refs/heads/verify/awqm-service-recovery-backup"
+    and os.environ.get("GITHUB_REF")=="refs/heads/verify/awqm-service-backed-uninstall-recovery"
     and os.environ.get("GITHUB_JOB")=="service-bc-verify")
 
 
@@ -54,26 +54,7 @@ class HostServiceOutcome:
 
 
 def execute_approved_service_transaction(proof,consent,token,*,authorized):
-    """Fail closed before opening native reset gates until qualified.
-
-    Future host admin UI must provide a local, exact consent predicate;
-    already-stopped Service and original plan are reverified inside arming.
-    No automatic Service restart is performed.
-    """
-    if not SERVICE_EXECUTION_QUALIFIED:
-        raise StalePlan("Service reset native execution not qualified")
-    if (type(proof) is not ServiceTransactionProof or type(consent) is not ServiceTransactionConsent
-            or proof.seal.registration.name!="AWQM" or not callable(authorized) or authorized() is not True):
-        raise StalePlan("Service reset approval unavailable")
-    _require_verification_fixture(proof)
-    prepared=_arm_reviewed_service_preparation(proof,consent,token,authorized=authorized)
-    if prepared.proof!=proof:
-        raise StalePlan("Service reset preparation mismatch")
-    status=_resume_native_service_transaction(operation_id=proof.intent.id,disposition="commit",
-        authorize=lambda operation,disposition: operation==proof.intent.id and disposition=="commit"
-                                                  and authorized() is True)
-    return HostServiceOutcome(status,proof.intent.id,
-        proof.seal.operation==Operation.RESET.value and proof.intent.mode.value=="full")
+    raise StalePlan("verification-only backed recovery requires existing protected transaction")
 
 
 def recover_approved_service_transaction(operation_id,disposition,*,authorize):
@@ -86,4 +67,5 @@ def recover_approved_service_transaction(operation_id,disposition,*,authorize):
     from .service_reset_transaction import load_native_service_preparation
     prepared=load_native_service_preparation(operation_id=operation_id,disposition=disposition,authorize=authorize)
     _require_verification_fixture(prepared.proof)
+    if not prepared.proof.intent.backup:raise StalePlan("verification-only backed marker required")
     return _resume_native_service_transaction(operation_id=operation_id,disposition=disposition,authorize=authorize)

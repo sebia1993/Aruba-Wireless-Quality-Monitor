@@ -34,7 +34,7 @@ _AGGREGATE="data/radio_5m_202612.db"
 _MIXED="devices.sqlite3"
 _UNKNOWN="fixture-unclassified-preserve.txt"
 _SITE="hosted-bc-verification"
-_REF="refs/heads/verify/awqm-service-recovery-backup"
+_REF="refs/heads/verify/awqm-service-backed-uninstall-recovery"
 _JOB="service-bc-verify"
 
 
@@ -224,26 +224,32 @@ def seed_fixture(root,account,sid):
 
 
 def arm_pending(fixture,choice):
-    from awqm.service_reset_transaction import ServiceTransactionConsent,_arm_reviewed_service_preparation
+    from awqm.service_reset_transaction import ServiceTransactionConsent,_arm_reviewed_service_preparation,bind_backed_service_transaction
+    from awqm.service_reset_backup_native import review_service_external_backup,create_service_external_backup
     mode=Mode.HISTORY if choice=="B" else Mode.FULL
     fixture.assert_before()
     proof=review_host_admin_service_transaction(Operation.UNINSTALL,mode,authorized=lambda:True)
+    destination=fixture.create_destination()
+    reviewed=review_service_external_backup(proof,destination,authorized=lambda:True,partial_acknowledged=True)
+    copy=create_service_external_backup(proof,reviewed,authorized=lambda:True)
+    fixture.verify_snapshot(destination,choice)
+    proof=bind_backed_service_transaction(proof,copy)
     consent=ServiceTransactionConsent()
     token=consent.issue(proof,admin=fixture.administrator_sid,operation=Operation.UNINSTALL,
-                        mode=mode,confirmed=True,backup=False)
+                        mode=mode,confirmed=True,backup=True)
     prepared=_arm_reviewed_service_preparation(proof,consent,token,authorized=lambda:True)
     require(prepared.proof==proof,"Synthetic native marker proof changed")
     fixture.assert_before(pending=True)
-    return proof
+    return proof,destination
 
 
 def main():
     require_qualification_host()
-    if len(sys.argv)!=4 or sys.argv[3] not in ("recovery-commit-B","recovery-rollback-C","backed-B","backed-C"):
+    if len(sys.argv)!=4 or sys.argv[3] not in ("recovery-commit-B","recovery-rollback-C"):
         raise RuntimeError("Expected verification installer, evidence path and exact fixture case")
     installer=Path(sys.argv[1]).resolve(strict=True);output=Path(sys.argv[2]);case=sys.argv[3]
     choice=case[-1];recovery=case.split("-")[1] if case.startswith("recovery-") else None
-    backed=case.startswith("backed-")
+    backed=True
     require(installer.name=="AWQM.exe","Exact verification-only candidate EXE required")
     from win32com.shell import shell,shellcon
     import win32net
@@ -267,24 +273,24 @@ def main():
         require(direct.returncode==13,"Direct verification helper outside live Inno chain admitted")
         fixture.assert_before()
         if recovery:
-            arm_pending(fixture,choice)
+            _,recovery_destination=arm_pending(fixture,choice)
             evidence={"marker":_fixture_digest(root/".awqm-reset-pending.json")}
             evidence.update({p.name:_fixture_digest(p) for p in root.glob(".awqm-reset-service-*")})
             require(len(evidence)==3,"Exact native pending marker/seal/transaction missing")
         picker_cancelled=None
-        if backed:
+        if backed and not recovery:
             picker_cancelled=probe_selector(uninstaller,app,affirm_a=False,data_choice=choice,affirm_data=False,
                                             fixture=fixture,backed=True,cancel_picker=True)
             fixture.assert_before()
         cancelled=probe_selector(uninstaller,app,affirm_a=False,data_choice=choice,affirm_data=False,fixture=fixture,
-                                 recovery=recovery,backed=backed)
+                                 recovery=recovery,backed=backed,recovery_destination=recovery_destination)
         fixture.assert_before(pending=bool(recovery))
         if recovery:
             pending={"marker":_fixture_digest(root/".awqm-reset-pending.json")}
             pending.update({p.name:_fixture_digest(p) for p in root.glob(".awqm-reset-service-*")})
             require(pending==evidence,"Recovery cancellation changed protected evidence bytes")
         accepted=probe_selector(uninstaller,app,affirm_a=False,data_choice=choice,affirm_data=True,fixture=fixture,
-                                recovery=recovery,backed=backed)
+                                recovery=recovery,backed=backed,recovery_destination=recovery_destination)
         fixture.assert_after(choice,backup=backed,disposition=recovery or "commit")
         if recovery=="rollback":
             require(registration_exists() and app.exists(),"Rollback must preserve program/HKLM")
