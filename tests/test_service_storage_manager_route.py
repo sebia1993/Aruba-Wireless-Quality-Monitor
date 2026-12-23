@@ -105,7 +105,8 @@ class ServiceStorageManagerRoute(TestCase):
     def test_relocation_qualification_does_not_enable_point_restore(self):
         cfg=SimpleNamespace(root=Path("fixture-root"))
         backend=Mock()
-        with self.assertRaises(SystemExit) as refused:
+        with patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",False), \
+                self.assertRaises(SystemExit) as refused:
             self.call_main(["storage-review","--kind","restore","--target","new","--at","1780000000","--confirm"],
                            cfg=cfg,backend=backend,qualified=True)
         self.assertEqual(refused.exception.code,2)
@@ -161,3 +162,25 @@ class ServiceStorageManagerRoute(TestCase):
                 answer.return_value="서비스 이전 원본 복귀"
                 service_storage_review(cfg,args)
                 backend.apply.assert_called_once()
+
+
+    def test_qualified_product_defaults_still_refuse_noninteractive_restore_and_rollback(self):
+        from awqm import service_storage_topology as topology
+        from awqm.manager import service_storage_review
+        self.assertEqual((topology.SERVICE_STORAGE_SELECTION_ENABLED,
+                          topology.SERVICE_STORAGE_RESTORE_ENABLED,
+                          topology.SERVICE_STORAGE_ROLLBACK_ENABLED,
+                          topology.SERVICE_STORAGE_FIXED_RESTORE_ENABLED),(True,True,True,True))
+        cfg=SimpleNamespace(root=Path("fixture-root"))
+        with (patch("awqm.windows_update.require_admin"),
+              patch("awqm.windows_security.current_sid",return_value="S-1-5-21-100"),
+              patch("awqm.service_storage_topology.StoppedServicePointRestore") as point,
+              patch("awqm.service_storage_topology.StoppedServiceOriginalRestore") as original,
+              patch("awqm.manager.sys.stdin") as tty):
+            tty.isatty.return_value=False
+            for kind,target,at in (("restore",Path("new"),1780000000),
+                                   ("restore-rollback",None,None)):
+                with self.subTest(kind=kind),self.assertRaises(PermissionError):
+                    service_storage_review(cfg,SimpleNamespace(kind=kind,target=target,at=at,confirm=True))
+            point.assert_not_called()
+            original.assert_not_called()

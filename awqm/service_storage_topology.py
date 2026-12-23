@@ -121,12 +121,16 @@ def hold_service_target(target, service_sid, allowed):
         yield active
 
 
-# Independently qualify relocation and point restoration. Neither is
-# shipped enabled before actual dedicated-account/SCM native evidence.
+# Dedicated-account Windows SCM qualification: run 51435577552 passed
+# selected collection + backup restore, retained-original reactivation,
+# fixed collection + selected backup restore, and native HTTPS control
+# ledger initialization/reopen. These gates enable only the separately
+# guarded stopped Manager operations below; no unattended restore or legacy
+# selected-layout program rollback is enabled.
 SERVICE_STORAGE_SELECTION_ENABLED = True
-SERVICE_STORAGE_RESTORE_ENABLED = False
-SERVICE_STORAGE_ROLLBACK_ENABLED = False
-SERVICE_STORAGE_FIXED_RESTORE_ENABLED = False
+SERVICE_STORAGE_RESTORE_ENABLED = True
+SERVICE_STORAGE_ROLLBACK_ENABLED = True
+SERVICE_STORAGE_FIXED_RESTORE_ENABLED = True
 
 
 def _protected_user_profiles():
@@ -162,6 +166,19 @@ def _protected_user_profiles():
     return (*_system_protected_roots(),*profiles)
 
 
+def _service_reset_recovery_clear(root):
+    # Shared reset marker contract; do not parse, adopt or remove it here.
+    # Any present object (including an invalid journal/link) or an ambiguous
+    # stat fails closed until the separate reset owner completes recovery.
+    try:
+        (root/".awqm-reset-pending.json").lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 @contextmanager
 def _stopped_storage_authority(state, authorized, *, owns_control_fence=False):
     from contextlib import nullcontext
@@ -178,10 +195,13 @@ def _stopped_storage_authority(state, authorized, *, owns_control_fence=False):
     control=nullcontext() if owns_control_fence else settings_restore_guard(root,strict_global=True)
     with (exclusive(root),collection_lease(),control,
           stopped_service_storage_owner(root) as owner):
+        if not _service_reset_recovery_clear(root):
+            raise PermissionError("Service reset recovery pending; resolve it before storage changes")
         exact=owner.binding()
         profiles=_protected_user_profiles()
         def allowed():
-            return authorized() is True and owner.binding()==exact
+            return (_service_reset_recovery_clear(root)
+                    and authorized() is True and owner.binding()==exact)
         def acl(path):
             if allowed() is not True:
                 raise PermissionError("Service storage owner authorization changed")
@@ -340,6 +360,8 @@ def _stopped_restore_authority(state, authorized):
     # mutex. A local-session fallback cannot substitute for this guard.
     with _stopped_storage_authority(state,authorized,owns_control_fence=True) as proof:
         with cross_session_mutex(proof[0],strict_global=True):
+            if proof[4]() is not True:
+                raise PermissionError("Service storage owner authorization changed or reset recovery pending")
             yield proof
 
 

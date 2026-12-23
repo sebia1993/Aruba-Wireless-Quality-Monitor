@@ -376,3 +376,43 @@ class ServiceClosedScopeTests(TestCase):
                     rollback=StoppedServiceOriginalRestore(state,authority=authority,usage=usage)
                     with self.assertRaises(ValueError):
                         rollback.preview(operator="admin",authorized=allow)
+
+
+class ServiceResetStorageInterlockTests(TestCase):
+    """Actual stopped authority and callback, with only native handles mocked."""
+    def test_pending_reset_fences_every_stopped_storage_authority(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.service_storage_topology import _stopped_storage_authority, _stopped_restore_authority
+        with TemporaryDirectory() as td:
+            state=Path(td).resolve()/'AWQM'
+            state.mkdir()
+            marker=state/".awqm-reset-pending.json"
+            binding=('service','fixture',(1,2))
+            with (patch('awqm.service_runtime.exclusive',side_effect=lambda *a:nullcontext()),
+                  patch('awqm.collection_owner.collection_lease',side_effect=lambda:nullcontext()),
+                  patch('awqm.control_ledger.settings_restore_guard',side_effect=lambda *a,**kw:nullcontext()),
+                  patch('awqm.control_ledger.cross_session_mutex',side_effect=lambda *a,**kw:nullcontext()),
+                  patch('awqm.service_storage_binding.stopped_service_storage_owner',
+                        side_effect=lambda *a:nullcontext(SimpleNamespace(binding=lambda:binding))),
+                  patch('awqm.service_storage_topology._protected_user_profiles',return_value=())):
+                for authority in (_stopped_storage_authority,_stopped_restore_authority):
+                    with self.subTest(authority=authority.__name__):
+                        with authority(state,lambda:True) as proof:
+                            self.assertTrue(proof[4]())
+                            marker.write_bytes(b'pending synthetic')
+                            self.assertFalse(proof[4]())
+                        before=marker.read_bytes()
+                        with self.assertRaises(PermissionError):
+                            with authority(state,lambda:True):
+                                self.fail('pending reset must not admit storage')
+                        self.assertEqual(marker.read_bytes(),before)
+                        marker.unlink()
+                        marker.mkdir()
+                        with self.assertRaises(PermissionError):
+                            with authority(state,lambda:True):
+                                self.fail('malformed marker must not admit storage')
+                        marker.rmdir()
+                        with authority(state,lambda:True) as proof:
+                            self.assertTrue(proof[4]())
