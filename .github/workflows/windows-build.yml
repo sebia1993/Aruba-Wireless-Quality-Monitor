@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') }}
+    if: ${{ !startsWith(github.ref_name, 'verify/awqm-service-native-') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]')) }}
     runs-on: windows-latest
     # Leave room for the complete SQLite suite, timed collection and installer build on slower hosts.
     timeout-minutes: 30
@@ -553,7 +553,7 @@ jobs:
           retention-days: 3
 
   browser-ui:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') }}
+    if: ${{ !startsWith(github.ref_name, 'verify/awqm-service-native-') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]')) }}
     runs-on: windows-latest
     # Allow the full native setup, scheduled soak and ten-browser load in one job.
     # Their individual performance thresholds and qualification checks are unchanged.
@@ -724,5 +724,132 @@ jobs:
             browser-load-validation/browser-load-result.json
             browser-device-result.json
             browser-unified/
+          if-no-files-found: warn
+          retention-days: 3
+
+  service-native-proof:
+    # Existing dispatch entry point is intentionally reused: a new workflow
+    # only on a non-default verifier branch may not be dispatchable. Normal
+    # main/candidate jobs are untouched; this path never creates a release.
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'verify/awqm-service-native-') }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [selected-both, original-rollback, fixed-collection]
+    permissions:
+      contents: read
+    env:
+      AWQM_NATIVE_PROOF_VARIANT: ${{ matrix.variant }}
+      AWQM_VERIFIER_PRODUCT_TREE: fe5f55a8ed07a1ae0f891a7eaed61f9502666fc2
+      AWQM_BUILD_SHA: e916ae270c785718082cc80ee955a395822b4396
+      AWQM_BUILD_RUN: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact product tree and prepare only local proof flags
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tree = $env:AWQM_VERIFIER_PRODUCT_TREE
+          $kind = (git cat-file -t $tree).Trim()
+          if ($LASTEXITCODE -ne 0 -or $kind -ne 'tree') { throw 'Missing exact product tree' }
+          $changed = @(git diff --name-only $tree HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 2 -or @($changed | Where-Object { $_ -notin @('tools/hosted_scm_validation.py','.github/workflows/windows-build.yml') }).Count -ne 0) { throw 'Verifier changes packaged product inputs' }
+          if (@(git status --porcelain).Count -ne 0) { throw 'Dirty verifier checkout' }
+          $path = 'awqm/service_storage_topology.py'
+          $src = [IO.File]::ReadAllText((Resolve-Path $path))
+          foreach ($line in @('SERVICE_STORAGE_SELECTION_ENABLED = True','SERVICE_STORAGE_RESTORE_ENABLED = False','SERVICE_STORAGE_ROLLBACK_ENABLED = False','SERVICE_STORAGE_FIXED_RESTORE_ENABLED = False')) {
+            if (@(Get-Content $path | Where-Object { $_ -ceq $line }).Count -ne 1) { throw 'Unexpected product gate baseline' }
+          }
+          $src = $src.Replace('SERVICE_STORAGE_RESTORE_ENABLED = False','SERVICE_STORAGE_RESTORE_ENABLED = True')
+          switch ($env:AWQM_NATIVE_PROOF_VARIANT) {
+            'selected-both' { }
+            'original-rollback' { $src = $src.Replace('SERVICE_STORAGE_ROLLBACK_ENABLED = False','SERVICE_STORAGE_ROLLBACK_ENABLED = True') }
+            'fixed-collection' { $src = $src.Replace('SERVICE_STORAGE_FIXED_RESTORE_ENABLED = False','SERVICE_STORAGE_FIXED_RESTORE_ENABLED = True') }
+            default { throw 'Unknown verifier variant' }
+          }
+          [IO.File]::WriteAllText((Resolve-Path $path),$src,[Text.UTF8Encoding]::new($false))
+          # Verification-only instrumentation of the actual frozen Manager.
+          # Never print exception text, source paths, frame locals or arguments.
+          # The exact uninstrumented packaged product is separately qualified.
+          $manager = 'awqm/manager.py'
+          $managerSource = [IO.File]::ReadAllText((Resolve-Path $manager))
+          $signature = '    except Exception as exc:'
+          $diagnostic = @'
+              except Exception as exc:
+                  import traceback
+                  allowed_modules = {"manager.py", "service_storage_topology.py", "observation_restore_pointer.py",
+                                     "storage_locations.py", "service_storage_security.py", "windows_manual_history_lease.py",
+                                     "control_ledger.py", "desktop_restore_review.py", "maintenance.py",
+                                     "service_storage_binding.py", "service_config.py", "windows_security.py", "fs_safe.py"}
+                  frames = []
+                  for frame in traceback.extract_tb(exc.__traceback__):
+                      module = frame.filename.replace(chr(92), "/").rsplit("/", 1)[-1]
+                      if module in allowed_modules and frame.name.isidentifier() and len(frame.name) <= 80:
+                          frames.append(f"{module}:{frame.name}:{frame.lineno}")
+                  for marker in frames[-6:]:
+                      print("AWQM_NATIVE_FRAME=" + marker + ";", file=sys.stderr, flush=True)
+          '@
+          # Match only the final exception handler for the Manager CLI.
+          $needle = $signature + [Environment]::NewLine + '        code = getattr(exc, "winerror", None)'
+          if (-not $managerSource.Contains($needle)) {
+            $needle = $signature + "`n" + '        code = getattr(exc, "winerror", None)'
+          }
+          if (-not $managerSource.Contains($needle)) { throw 'Manager diagnostic insertion point changed' }
+          $managerSource = $managerSource.Replace($needle, $diagnostic + "`n" + '        code = getattr(exc, "winerror", None)')
+          [IO.File]::WriteAllText((Resolve-Path $manager),$managerSource,[Text.UTF8Encoding]::new($false))
+          $modified = @(git diff --name-only HEAD)
+          if ($modified.Count -ne 2 -or @($modified | Where-Object { $_ -notin @($path,$manager) }).Count -ne 0) { throw 'Unexpected qualification-only source mutation' }
+          git diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.10'
+          architecture: 'x64'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Prepare private Windows runtime with verified SQLite
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'awqm-native-proof-python'
+          python tools/windows_runtime.py prepare $runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $runtime >> $env:GITHUB_PATH
+          "PYTHONNOUSERSITE=1" >> $env:GITHUB_ENV
+      - name: Install frozen build and actual console test dependencies
+        run: python -m pip install -r requirements-build.txt pywinpty==3.1.2
+      - name: Build private proof-only frozen executable
+        run: python -m PyInstaller --noconfirm --clean --hide-console hide-early --hidden-import win32timezone --onedir --name AWQM --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" --add-data "awqm/assets/app.ico;awqm/assets" --icon "awqm/assets/app.ico" launcher.py
+      - name: Validate runtime and package locally (never upload executable)
+        shell: pwsh
+        run: |
+          python tools/windows_runtime.py verify dist/AWQM/AWQM.exe native-runtime-proof.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item README.md,VERSION.txt -Destination dist/AWQM
+          Copy-Item native-runtime-proof.json -Destination dist/AWQM/native-runtime.json
+          python -m pip freeze | Set-Content -Encoding utf8 dist/AWQM/BUILD-DEPENDENCIES.txt
+          python tools/windows_runtime.py stage-docs dist/AWQM
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = Join-Path $env:RUNNER_TEMP "AWQM-proof-only-$env:AWQM_NATIVE_PROOF_VARIANT.zip"
+          Compress-Archive -Path dist/AWQM -DestinationPath $package
+          $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLower()
+          "AWQM_NATIVE_PROOF_ZIP=$package" >> $env:GITHUB_ENV
+          "AWQM_NATIVE_PROOF_SHA256=$hash" >> $env:GITHUB_ENV
+      - name: Actual dedicated-account frozen Service topology qualification
+        shell: pwsh
+        run: |
+          python -m tools.hosted_scm_validation --native-only --archive $env:AWQM_NATIVE_PROOF_ZIP --sha256 $env:AWQM_NATIVE_PROOF_SHA256 --output service-native-proof.json
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AWQM-native-proof-${{ matrix.variant }}
+          path: |
+            service-native-proof.json
+            native-runtime-proof.json
           if-no-files-found: warn
           retention-days: 3
