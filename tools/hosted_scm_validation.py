@@ -306,12 +306,11 @@ def verify_native_storage_review(root, installed, service_sid, *, qualified=Fals
     return result
 
 
-def interactive_storage_selection(argv, *, approve, timeout=180):
+def interactive_storage_selection(argv, *, approve, phrase="서비스 저장 위치 전환", timeout=180):
     """Real console approval of the frozen manager, not a command-line bypass."""
     from winpty import PtyProcess
     proc=PtyProcess.spawn(argv)
     deadline=time.monotonic()+timeout
-    phrase="서비스 저장 위치 전환"
     try:
         output=""
         while phrase not in output:
@@ -339,7 +338,8 @@ def _fixture_due_policy(now):
     return policy
 
 
-def verify_native_storage_selection(root,installed,candidate,service_sid,args,start,stop,manager_run,evidence):
+def verify_native_storage_selection(root,installed,candidate,service_sid,args,start,stop,manager_run,evidence,
+                                    *, restore_qualified=False, restore_evidence=None):
     """Actual dedicated SCM service, frozen Manager, protected NTFS destinations.
 
     Run only on a newly staged qualification candidate with selection enabled,
@@ -446,6 +446,19 @@ def verify_native_storage_selection(root,installed,candidate,service_sid,args,st
     # real scheduler must back up this later timestamp, never the original.
     with Store(selected_data,mode="diagnostic") as store:
         store.save(radio(stamp+60))
+    if restore_qualified:
+        from awqm.hang_investigation import HangInvestigationManager
+        historical=HangInvestigationManager(root,data_root=selected_data)
+        incident=historical.register_manual_report(physical_ap_id="historical-fixture-ap",
+            ap_name="historical-fixture-ap",owner_wlc_id="fixture",symptom_type="ap_drop",
+            channel="operator",note="synthetic-private-note")
+        job=historical.approve_and_queue(incident["incident_id"],physical_ap_id="historical-fixture-ap",
+            ap_name="historical-fixture-ap",owner_wlc_id="fixture",actor="synthetic-private-actor")
+        historical.complete_investigation(job["job_id"],state="PARTIAL",result={"raw":"synthetic-private-result"})
+        # Only the newly created *fixture* database may be normalized before
+        # scheduled backup. Never repair the product's staged restore ACL.
+        subprocess.run(["icacls",str(historical.db_path),"/setowner","*S-1-5-32-544"],
+                       check=True,capture_output=True)
     for path in (selected_data,*selected_data.rglob("*")):
         check_acl(path,service_sid)
     require(selected_files(original_data)==data_before,"Retained collection changed before runtime start")
@@ -504,6 +517,177 @@ def verify_native_storage_selection(root,installed,candidate,service_sid,args,st
             selected_files(original_data)==data_before and snapshot_bytes(old_point)==point_before,
             "Selected Service restart duplicated the scheduled point or modified retained data")
     evidence.update(restart_selected_no_duplicate=True,originals_retained=True,operating_network=False,state="verified")
+    if restore_qualified:
+        require(restore_evidence is not None,"Explicit restore evidence sink required")
+        verify_native_service_restore(root,installed,candidate,service_sid,args,start,stop,
+            manager_run,restore_evidence,selection=second,selected_data=selected_data,
+            selected_backup=selected_backup,point=scheduled,point_manifest=manifest,
+            stamp=stamp,radio=radio,manager=historical,new_target=new_target,
+            fixed_data=original_data,fixed_data_receipt=data_before,fixed_point=old_point,
+            fixed_point_receipt=point_before,selected_files=selected_files,snapshot_bytes=snapshot_bytes)
+
+
+
+def verify_native_service_restore(root,installed,candidate,service_sid,args,start,stop,manager_run,evidence,
+                                  *,selection,selected_data,selected_backup,point,point_manifest,
+                                  stamp,radio,manager,new_target,fixed_data,fixed_data_receipt,fixed_point,
+                                  fixed_point_receipt,selected_files,snapshot_bytes):
+    """Actual stopped dedicated Service point selection, never production data.
+
+    The older point was created by the *running native Service* in the
+    independently selected backup location. A fresh interactive Manager
+    review/apply consumes it while preserving current authority and both
+    original roots. A later scheduled backup proves the restarted service
+    opens the restored collection, not either retained original.
+    """
+    require_hosted()
+    import sqlite3
+    from datetime import datetime
+    from contextlib import closing
+    from awqm.investigation_history_archive import ARCHIVE_NAME,verify_investigation_projection
+    from awqm.backup_schedule import BackupSchedule,BackupScheduleStore,schedule_window
+    from awqm.maintenance import verify
+    from awqm.storage import Store
+    from awqm.windows_security import check_acl
+    from awqm.storage_locations import read_restore_pointer_receipt
+    from awqm.control_ledger import ControlLedger
+    record=root/"config/storage-locations.json"
+    receipt=root/"config/observation-restore-pointer.json"
+    require(scm_info()[1]==1 and not receipt.exists(),"Stopped fresh restore scope required")
+    require(point_manifest["investigation_history"]=="projection_v1","Service point omitted historical projection")
+    point_before=snapshot_bytes(point)
+    point_at=int(datetime.fromisoformat(point_manifest["created_at"]).timestamp())+1
+    old_summary=verify_investigation_projection(point/ARCHIVE_NAME,allowed=lambda:True,
+        created_at=point_manifest["created_at"],binding=point_manifest["service_binding"])
+    require((old_summary["incidents"],old_summary["terminal_jobs"])==(1,1),
+            "Older Service point did not preserve the exact historical evidence")
+    require(not (point/manager.db_path.name).exists(),"Service backup copied live investigation authority")
+    evidence["native_same_owner_historical_point"]=True
+
+    # A second current-only observation and active investigation prove that
+    # restore cannot silently cancel or displace a live authority queue.
+    with Store(selected_data,mode="diagnostic") as store:
+        store.save(radio(stamp+120))
+    now_incident=manager.register_manual_report(physical_ap_id="current-fixture-ap",
+        ap_name="current-fixture-ap",owner_wlc_id="fixture",symptom_type="ap_drop",
+        channel="operator",note="newer synthetic operator note")
+    active=manager.approve_and_queue(now_incident["incident_id"],physical_ap_id="current-fixture-ap",
+        ap_name="current-fixture-ap",owner_wlc_id="fixture")
+    target=new_target("restore")
+    base=[str(installed/"AWQM.exe"),"--manager","storage-review","--kind","restore","--target",str(target),
+          "--at",str(point_at)]
+    pointer_before=digest(record)
+    denied=subprocess.run(base,capture_output=True,stdin=subprocess.DEVNULL,timeout=150)
+    require(denied.returncode!=0 and not list(target.iterdir()) and digest(record)==pointer_before
+            and not receipt.exists(),"Active Service investigation was not held")
+    evidence["active_investigation_restore_refused"]=True
+    manager.complete_investigation(active["job_id"],state="CANCELLED")
+    kept=snapshot_bytes(selected_data)
+    live_authority=digest(manager.db_path)
+    require(selected_files(fixed_data)==fixed_data_receipt and snapshot_bytes(fixed_point)==fixed_point_receipt,
+            "Fixture changed the retained original before restore")
+
+    preview=subprocess.run(base,capture_output=True,stdin=subprocess.DEVNULL,timeout=150,text=True,
+                           encoding="utf-8",errors="replace")
+    require(preview.returncode==0,"Frozen Service restore point review unavailable")
+    summary=json.loads(preview.stdout.strip())
+    require(summary["status"]=="review_only" and summary["kind"]=="restore"
+            and summary["can_apply"] is True and summary["original_retained"] is True
+            and Path(summary["source"])==selected_data and Path(summary["destination_parent"])==target,
+            "Unexpected Service restore review or independent gate")
+    require(not list(target.iterdir()) and digest(record)==pointer_before and not receipt.exists(),
+            "Service point review changed active storage")
+    noninteractive=subprocess.run([*base,"--confirm"],capture_output=True,stdin=subprocess.DEVNULL,timeout=150)
+    require(noninteractive.returncode!=0 and not list(target.iterdir()) and digest(record)==pointer_before,
+            "Noninteractive Service point restore was not refused")
+    interactive_storage_selection([*base,"--confirm"],approve=False,phrase="서비스 관측 복원")
+    require(not list(target.iterdir()) and digest(record)==pointer_before and not receipt.exists(),
+            "Cancelled Service point restore changed storage")
+    evidence["review_and_cancel_no_mutation"]=True
+
+    interactive_storage_selection([*base,"--confirm"],approve=True,phrase="서비스 관측 복원",timeout=240)
+    restored=target/"AWQM-data"
+    current=json.loads(record.read_text("utf-8"))
+    require(current["revision"]==selection["revision"]+1 and current["binding"]==selection["binding"]
+            and Path(current["collection"])==restored and Path(current["backup"])==selected_backup,
+            "Service restored point was not atomically selected under exact owner")
+    journal=read_restore_pointer_receipt(root)
+    require(journal is not None and journal["phase"]=="closed" and journal["binding"]==selection["binding"]
+            and Path(journal["retained_root"][0])==selected_data,
+            "Native Service restore receipt not durably closed")
+    require(ControlLedger(root).verify_continuity()["restore_pending"] is False,
+            "Service restore control fence remained active")
+    for path in (record,receipt,restored,*restored.rglob("*")):
+        check_acl(path,service_sid)
+    require(digest(restored/manager.db_path.name)==live_authority,
+            "Current Service investigation authority changed at restore")
+    with closing(sqlite3.connect((restored/manager.db_path.name).as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        require(db.execute("SELECT COUNT(*) FROM hang_incidents_v15").fetchone()==(2,)
+                and db.execute("SELECT COUNT(*) FROM hang_investigations WHERE state IN ('QUEUED','RUNNING')").fetchone()==(0,),
+                "Service restored historical approval/job state into the live queue")
+    require(digest(restored/ARCHIVE_NAME)==digest(point/ARCHIVE_NAME)
+            and digest(restored/"core.db")==digest(point/"core.db")
+            and verify_investigation_projection(restored/ARCHIVE_NAME,allowed=lambda:True,
+                binding=point_manifest["service_binding"])==old_summary,
+            "Service restore did not copy the exact verified history and core")
+    require(snapshot_bytes(selected_data)==kept and snapshot_bytes(point)==point_before
+            and selected_files(fixed_data)==fixed_data_receipt and snapshot_bytes(fixed_point)==fixed_point_receipt,
+            "Service restore modified a retained original or backup point")
+    evidence.update(owner_acl=True,exact_core_and_historical_projection=True,current_authority_preserved=True,
+                    durable_pointer_and_control_fence_closed=True,all_originals_retained=True)
+
+    # A second explicit fixture schedule creates a fresh due slot after its
+    # approval. Its actual Service-produced backup must contain the older
+    # restored observation (stamp+60), not the retained later source (+120).
+    schedule=BackupScheduleStore(root)
+    schedule.configure(schedule.read(),BackupSchedule(),authorized=lambda:scm_info()[1]==1)
+    now=int(time.time())
+    floor=schedule.read().approval_floor
+    if floor is not None and now<=floor:
+        wait_for("fresh fixture schedule approval time",lambda:int(time.time())>floor,10)
+        now=int(time.time())
+    minute=((now+9*3600)//60+1)%1440
+    policy=BackupSchedule(enabled=True,hours=1,anchor_minutes=minute,enabled_at=now)
+    _,next_slot=schedule_window(policy,now)
+    require(next_slot is not None and now<next_slot<=now+60,"Fresh post-restore due point unavailable")
+    schedule.configure(schedule.read(),policy,authorized=lambda:scm_info()[1]==1)
+    # Test-created policy only; do not repair any restored directory/receipt.
+    subprocess.run(["icacls",str(root/"config/backup-schedule.json"),"/setowner","*S-1-5-32-544"],
+                   check=True,capture_output=True)
+    # Maintenance ticks at five-minute cadence; make the newly approved
+    # slot due before starting the restarted service, not after its first tick.
+    wait_for("fresh post-restore Service slot due",lambda:int(time.time())>=next_slot,65)
+    manager_run("enable-manual")
+    start("restored Service running with collection paused")
+    wait_for("post-restore actual Service scheduled backup",
+             lambda:len(tuple(selected_backup.glob("scheduled-*")))==2,180)
+    stop()
+    manager_run("disable-startup")
+    newer=[p for p in selected_backup.glob("scheduled-*") if p!=point]
+    require(len(newer)==1,"Unexpected new Service backup count")
+    post=verify(newer[0])
+    require(post["service_binding"]==point_manifest["service_binding"],"Restored Service owner changed")
+    with closing(sqlite3.connect((newer[0]/"core.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        require(db.execute("SELECT max(observed_at) FROM latest WHERE radio_id='fixture-selection:0'").fetchone()==(stamp+60,),
+                "Restarted Service used a retained data root instead of restored point")
+    require(snapshot_bytes(selected_data)==kept and snapshot_bytes(point)==point_before
+            and selected_files(fixed_data)==fixed_data_receipt and snapshot_bytes(fixed_point)==fixed_point_receipt,
+            "Restored Service runtime modified retained original or source backup")
+    evidence["actual_scm_restart_used_restored_collection_and_selected_backup"]=True
+
+    # Legacy rollback cannot silently use the obsolete default now that a
+    # closed owner-bound restoration exists. There is not yet a native
+    # Service restore-original action; report that explicitly, not as pass.
+    before=digest(record),digest(receipt),snapshot_bytes(restored),snapshot_bytes(selected_data)
+    command=[str(candidate/"AWQM.exe"),"--manager","rollback-data","--id","fixture-upgrade",
+             "--acknowledge-data-displacement","--include-association-history"]
+    refused=subprocess.run(command,capture_output=True,stdin=subprocess.DEVNULL,timeout=150)
+    require(refused.returncode==2 and b"AWQM manager operation failed: ValueError" in refused.stderr,
+            "Legacy Service rollback bypassed selected restore guard")
+    require(before==(digest(record),digest(receipt),snapshot_bytes(restored),snapshot_bytes(selected_data)),
+            "Refused legacy rollback modified restored or retained source")
+    evidence.update(legacy_rollback_fail_closed=True,service_restore_original_rollback_supported=False,
+                    state="verified_bounded_restore",operating_network=False)
 
 
 def run(args, report):
@@ -646,8 +830,11 @@ def run(args, report):
         phases.append("automatic_failure_recovery")
         manager_run("disable-startup")
         report["phase"] = "native Service storage review"
-        from awqm.service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED
+        from awqm.service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED,SERVICE_STORAGE_RESTORE_ENABLED
         qualified=SERVICE_STORAGE_SELECTION_ENABLED is True
+        restore_qualified=SERVICE_STORAGE_RESTORE_ENABLED is True
+        require(not restore_qualified or qualified,"Restore cannot qualify without selection gate")
+        report["service_storage_restore_gate"]=restore_qualified
         report["native_storage_review"] = verify_native_storage_review(root,installed,sid,qualified=qualified)
         report["service_storage_selection_gate"]=qualified
         phases.append("native_service_storage_read_only_review")
@@ -689,14 +876,19 @@ def run(args, report):
             stop()
             manager_run("disable-startup")
             report["native_storage_selection"]={"state":"incomplete"}
+            report["native_storage_restore"]={"state":"incomplete" if restore_qualified else "not_qualified_gate_false"}
             verify_native_storage_selection(root,installed,candidate,sid,args,start,stop,manager_run,
-                                            report["native_storage_selection"])
+                report["native_storage_selection"],restore_qualified=restore_qualified,
+                restore_evidence=report["native_storage_restore"])
+            if restore_qualified:
+                phases.append("native_service_point_restored_current_authority_originals_preserved")
             manager_run("remove")
             wait_for("final selected Service removal",lambda:scm_info() is None)
             require(baseline_held.is_dir(),"Baseline executable custody lost")
             phases.append("native_service_storage_selected_restarted_and_originals_preserved")
         else:
             report["native_storage_selection"]={"state":"not_qualified_gate_false","production_selection_enabled":False}
+            report["native_storage_restore"]={"state":"not_qualified_gate_false","production_restore_enabled":False}
     finally:
         # Fixture paths and partial services belong to the short-lived hosted VM.
         # Never remove or stop a service that wasn't successfully identified above.

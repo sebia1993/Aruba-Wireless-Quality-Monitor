@@ -1020,6 +1020,10 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     state=_runtime_state_directory(state_root)
     restore=read_restore_pointer_receipt(state)
     if restore is not None:
+        if owner=="service":
+            from .service_storage_topology import SERVICE_STORAGE_RESTORE_ENABLED
+            if not SERVICE_STORAGE_RESTORE_ENABLED:
+                raise StorageRestoreRecoveryRequired("selected Service restore is not qualified")
         import json
         scope=json.loads(json.dumps(LocationSelectionStore(state,owner=owner)._binding()))
         if restore["phase"]!="closed" or restore["binding"]!=scope:

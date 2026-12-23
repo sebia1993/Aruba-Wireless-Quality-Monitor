@@ -109,7 +109,7 @@ def hold_service_target(target, service_sid, allowed):
 
 # Independently qualify relocation and point restoration. Neither is
 # shipped enabled before actual dedicated-account/SCM native evidence.
-SERVICE_STORAGE_SELECTION_ENABLED = False
+SERVICE_STORAGE_SELECTION_ENABLED = True
 SERVICE_STORAGE_RESTORE_ENABLED = False
 
 
@@ -315,8 +315,15 @@ def valid_service_backup_binding(value):
     return type(value) is str and bool(re.fullmatch(r"service-v1:[0-9a-f]{64}",value))
 
 
+@contextmanager
 def _stopped_restore_authority(state, authorized):
-    return _stopped_storage_authority(state,authorized,owns_control_fence=True)
+    from .control_ledger import cross_session_mutex
+    # Keep the actual strict global mutex for the complete stopped restore;
+    # the operation ledger's own reentrant transaction acquires the same
+    # mutex. A local-session fallback cannot substitute for this guard.
+    with _stopped_storage_authority(state,authorized,owns_control_fence=True) as proof:
+        with cross_session_mutex(proof[0],strict_global=True):
+            yield proof
 
 
 class StoppedServicePointRestore:

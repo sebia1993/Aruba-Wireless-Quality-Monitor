@@ -48,7 +48,7 @@ class ServiceClosedScopeTests(TestCase):
 
     def test_exact_inactive_coordinator_copy_and_synthetic_restart_never_selects_old_root(self):
         from collections import namedtuple
-        from contextlib import closing,contextmanager
+        from contextlib import closing,contextmanager,nullcontext
         import sqlite3
         from unittest.mock import patch
         from awqm.service_storage_binding import _StoppedServiceOwner
@@ -113,6 +113,8 @@ class ServiceClosedScopeTests(TestCase):
                     patch("awqm.service_storage_security.open_service_stage_file",side_effect=synthetic_open), \
                     patch("awqm.service_storage_security.mkdir_service_stage",side_effect=synthetic_mkdir), \
                     patch("awqm.service_storage_security.publish_service_selection",side_effect=synthetic_publish), \
+                    patch("awqm.observation_restore_pointer._prepare_service_control_ledger"), \
+                    patch("awqm.observation_restore_pointer._hold_service_restore_inputs",side_effect=lambda *a:nullcontext()), \
                     patch.object(LocationSelectionStore,"_binding",runtime_sid), \
                     patch("awqm.service_storage_topology._protected_user_profiles",return_value=()):
                 with self.assertRaises(PermissionError):
@@ -143,6 +145,17 @@ class ServiceClosedScopeTests(TestCase):
                 (runtime.collection/"maintenance.json").write_text('{"fixture":true}',encoding="utf-8")
                 point_restore=StoppedServicePointRestore(state,authority=authority,target_hold=target_hold,usage=usage)
                 review=point_restore.preview(restore,int(time())+1,operator="admin-session",authorized=auth)
+                # A direct shared backend cannot bypass the independently
+                # gated Service restore operation, even with an exact owner.
+                from awqm.observation_restore_pointer import apply_observation_restore
+                with authority(state,auth) as (_,proof,_,_,allowed,_):
+                    service_registry=LocationSelectionStore(state,owner="service",stopped_service_owner=proof)
+                    with patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",False), \
+                            self.assertRaises(PermissionError):
+                        apply_observation_restore(service_registry,review.manifest,
+                            authorized=lambda exact:True,quiescent=allowed,usage=usage)
+                    self.assertEqual(service_registry.read(),backup_selection)
+
                 with self.assertRaises(PermissionError):
                     point_restore.apply(review,operator="admin-session",approved=False,authorized=auth)
                 restored=point_restore.apply(review,operator="admin-session",approved=True,authorized=auth)
@@ -158,6 +171,11 @@ class ServiceClosedScopeTests(TestCase):
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM latest").fetchone(),(3,))
                 self.assertEqual(resolve_runtime_storage_locations(state,owner="service",
                     check_service_acl=lambda _:None).collection,restored.collection)
+                from awqm.storage_locations import StorageRestoreRecoveryRequired
+                with patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",False), \
+                        self.assertRaises(StorageRestoreRecoveryRequired):
+                    resolve_runtime_storage_locations(state,owner="service",check_service_acl=lambda _:None)
+
                 # Missing/replaced selected folder must never return defaults.
                 restored.collection.rename(restore/"replacement-simulation")
                 with self.assertRaises(ValueError):

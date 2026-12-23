@@ -20,7 +20,7 @@ from .maintenance import _validate_restored_incident_links
 from .storage import DAY,MONTH
 from .storage_locations import (LocationPreview,LocationSelection,LocationSelectionStore,
     _SELECTION_LOCK,_backup_inventory,_backup_space,_collection_file_proof,_data_stat,
-    _directory,_mkdir_storage_stage,capture_closed_collection,prove_location_writable,read_restore_pointer_receipt,
+    _directory,_mkdir_storage_stage,_open_storage_stage_file,capture_closed_collection,prove_location_writable,read_restore_pointer_receipt,
     _overlaps,_synced,_system_protected_roots,
     StorageRestoreRecoveryRequired,desktop_backup_binding,_verify_collection_operator_tables)
 
@@ -244,14 +244,87 @@ def inspect_observation_restore_recovery(store):
     raise StorageRestoreRecoveryRequired("restore pointer outcome is ambiguous")
 
 
-def _persist_pointer_receipt(store,journal):
+def _persist_pointer_receipt(store,journal,*,allowed=None):
     from .fs_safe import atomic_write_bytes
     from .service_config import safe_path
     path=safe_path(store.root,"config/observation-restore-pointer.json")
     path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    atomic_write_bytes(path,json.dumps(journal,sort_keys=True,separators=(",",":")).encode("utf-8"))
+    payload=json.dumps(journal,sort_keys=True,separators=(",",":")).encode("utf-8")
+    if store.owner=="service" and sys.platform=="win32":
+        from .service_storage_security import publish_service_selection
+        if store._stopped_service_owner is None or not callable(allowed) or allowed() is not True:
+            raise PermissionError("stopped Service receipt publication requires current approval")
+        scope=store._binding()
+        previous=read_restore_pointer_receipt(store.root)
+        publish_service_selection(path,payload,scope[1],authorized=allowed,current_expected=lambda:
+            store._binding()==scope and read_restore_pointer_receipt(store.root)==previous)
+    else:
+        atomic_write_bytes(path,payload)
     if read_restore_pointer_receipt(store.root)!=json.loads(json.dumps(journal)):
         raise StorageRestoreRecoveryRequired("restore receipt could not be verified")
+
+
+def _prepare_service_control_ledger(store,scope,allowed):
+    """Create only new trusted ledger members, never fix an existing ACL."""
+    if sys.platform!="win32":return
+    from .service_storage_security import mkdir_service_stage,open_service_stage_file
+    from .windows_security import check_acl
+    from .control_ledger import _reset_ledger_inventory
+    from .service_config import safe_path
+    if allowed() is not True or store._binding()!=scope:
+        raise PermissionError("Service control scope changed")
+    folder=safe_path(store.root,"control")
+    path=safe_path(store.root,"control/control-ledger.db")
+    sid=scope[1]
+    if not os.path.lexists(folder):
+        mkdir_service_stage(folder,sid)
+    _directory(folder);check_acl(folder,sid)
+    names={p.name for p in folder.iterdir()}
+    members={"control-ledger.db","control-ledger.db-wal","control-ledger.db-shm","control-ledger.db-journal"}
+    if not names<=members:
+        raise PermissionError("unrecognized Service control-state members")
+    if path.name not in names:
+        if names or allowed() is not True:raise PermissionError("orphaned Service control recovery data")
+        with open_service_stage_file(path,sid) as output:
+            output.flush();os.fsync(output.fileno())
+    else:
+        sidecars=tuple(Path(str(path)+suffix) for suffix in ("-wal","-shm","-journal"))
+        _reset_ledger_inventory(path,sidecars)
+    for item in folder.iterdir():
+        _data_stat(item.lstat());check_acl(item,sid)
+    if allowed() is not True or store._binding()!=scope:
+        raise PermissionError("Service control scope changed")
+
+
+@contextmanager
+def _hold_service_restore_inputs(approved,scope,allowed):
+    """Native deny-write/delete sharing for exact closed live and backup input."""
+    if sys.platform!="win32":
+        yield
+        return
+    import win32api
+    from .windows_manual_history_lease import _pin
+    sid=scope[1]
+    loc=approved.location
+    backup=loc.other/approved.snapshot.name
+    if allowed() is not True:raise PermissionError("Service restore approval changed")
+    with ExitStack() as stack:
+        for root,members in ((loc.source,approved.current),(backup,approved.snapshot.files)):
+            volume=win32api.GetVolumeInformation(root.anchor)[1]&0xffffffff
+            for path in (*reversed(root.parents),root):
+                # Pin ancestors/point directories against replacement. The
+                # trusted dedicated owner ACL is required at the data root
+                # and every input file, not at arbitrary system ancestors.
+                stack.enter_context(_pin(path,directory=True,volume=volume,owner=sid if path==root else None))
+            for file in members:
+                path=root/file.name
+                stack.enter_context(_pin(path,directory=False,volume=volume,owner=sid,share_write=False))
+                if _data_stat(path.lstat())!=(file.identity,file.size,file.modified_ns):
+                    raise ValueError("Service restore input changed before pin")
+            if tuple(sorted(p.name for p in root.iterdir()))!=tuple(sorted(f.name for f in members)):
+                raise ValueError("Service restore inventory differs")
+        if allowed() is not True:raise PermissionError("Service restore approval changed")
+        yield
 
 
 def _checked_meta(db,verified):
@@ -342,6 +415,11 @@ def reconcile_observation_restore(store,*,authorized,quiescent):
     """Explicitly release only this operation's verified stale fence, deleting nothing."""
     if type(store) is not LocationSelectionStore or store.owner is None:
         raise StorageRestoreRecoveryRequired("exact owner scope required")
+    if store.owner=="service":
+        from .service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED,SERVICE_STORAGE_RESTORE_ENABLED
+        if not (SERVICE_STORAGE_SELECTION_ENABLED and SERVICE_STORAGE_RESTORE_ENABLED
+                and store._stopped_service_owner is not None):
+            raise PermissionError("qualified stopped Service recovery authority required")
     with _SELECTION_LOCK:
         actual=inspect_observation_restore_recovery(store)
         if actual not in ("original_selected","verified_copy_selected"):
@@ -355,11 +433,20 @@ def reconcile_observation_restore(store,*,authorized,quiescent):
                     and inspect_observation_restore_recovery(store)==actual)
         if not allowed():raise PermissionError("restore recovery approval or quiescence changed")
         _inspect_recovery_data(store.read().collection,receipt,actual,quiescent)
+        if store.owner=="service":
+            _prepare_service_control_ledger(store,store._binding(),allowed)
         ledger=ControlLedger(store.root)
         _resolve_operation_fence(ledger,receipt,actual,allowed)
         if not allowed():raise StorageRestoreRecoveryRequired("restore outcome changed before receipt close")
         finished={**receipt,"phase":"closed"}
-        _persist_pointer_receipt(store,finished)
+        if store.owner=="service" and sys.platform=="win32":
+            # The old receipt is the required prepublication state. After
+            # our atomic close, authorization/SCM quiescence still hold;
+            # do not incorrectly require the old receipt after replacement.
+            _persist_pointer_receipt(store,finished,allowed=lambda:(
+                authorized(operation,actual) is True and quiescent() is True))
+        else:
+            _persist_pointer_receipt(store,finished)
         return actual
 
 def apply_observation_restore(store,approved,*,authorized,quiescent,
@@ -374,8 +461,9 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
     owner_state=store.root if approved.owner_bound and store.owner=="desktop" else None
     service_owner=None
     if store.owner=="service":
-        from .service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED
-        if not SERVICE_STORAGE_SELECTION_ENABLED or not approved.owner_bound or store._stopped_service_owner is None:
+        from .service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED,SERVICE_STORAGE_RESTORE_ENABLED
+        if (not SERVICE_STORAGE_SELECTION_ENABLED or not SERVICE_STORAGE_RESTORE_ENABLED
+                or not approved.owner_bound or store._stopped_service_owner is None):
             raise PermissionError("qualified stopped Service restore authority required")
         service_owner=store._binding()
 
@@ -386,7 +474,14 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
         if not allowed():raise PermissionError("restore approval or quiescence changed")
 
     require()
-    with _SELECTION_LOCK:
+    from contextlib import nullcontext
+    held=_hold_service_restore_inputs(approved,service_owner,allowed) if service_owner is not None else nullcontext()
+    def persist(journal):
+        if service_owner is not None and sys.platform=="win32":
+            _persist_pointer_receipt(store,journal,allowed=allowed)
+        else:
+            _persist_pointer_receipt(store,journal)
+    with _SELECTION_LOCK,held:
         if store.read()!=approved.selection:
             raise ValueError("current selection changed")
         refreshed=preview_observation_restore(loc,approved.snapshot.name,approved.selection,quiescent=allowed,owner_state=owner_state,service_owner=service_owner)
@@ -395,6 +490,8 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
         require()
         if inspect_observation_restore_recovery(store) not in ("none","closed"):
             raise StorageRestoreRecoveryRequired("an earlier restore is unresolved")
+        if service_owner is not None:
+            _prepare_service_control_ledger(store,service_owner,allowed)
         ledger=ControlLedger(store.root)
         baseline=ledger.verify_continuity()
         if baseline["restore_pending"]:
@@ -407,7 +504,7 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
         if approved.owner_bound:
             journal.update(version=3,retained_root=[str(loc.source),loc.identities[0]])
         require()
-        _persist_pointer_receipt(store,journal)
+        persist(journal)
         armed=False
         outcome="failed"
         try:
@@ -423,7 +520,8 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             source=loc.other/approved.snapshot.name
             stage=loc.target/(".awqm-observation-restore-"+uuid4().hex+".partial")
             require()
-            _mkdir_storage_stage(stage,desktop_private=store.owner=="desktop")
+            _mkdir_storage_stage(stage,desktop_private=store.owner=="desktop",
+                                 service_sid=service_owner[1] if service_owner is not None else None)
             stage_id=_directory(stage)[1]
 
             def anchor(path):
@@ -446,7 +544,8 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
                     if _data_stat(os.fstat(inp.fileno()))!=before:
                         raise ValueError("backup input changed")
                     dest_flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
-                    with os.fdopen(os.open(stage/expected.name,dest_flags,0o600),"wb") as out:
+                    with _open_storage_stage_file(stage/expected.name,dest_flags,
+                            service_owner[1] if service_owner is not None else None) as out:
                         count=0
                         for block in iter(lambda:inp.read(1024*1024),b""):
                             anchor(stage)
@@ -493,9 +592,16 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
             config.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             journal.update(phase="ready",new=_selection_receipt(updated),
                            new_inventory=_inventory_digest(approved.files))
-            _persist_pointer_receipt(store,journal)
+            persist(journal)
             anchor(destination)
-            atomic_write_bytes(store._path(),updated.encode())
+            if service_owner is not None and sys.platform=="win32":
+                from .service_storage_security import publish_service_selection
+                frozen_journal=json.loads(json.dumps(journal))
+                publish_service_selection(store._path(),updated.encode(),service_owner[1],
+                    authorized=allowed,current_expected=lambda:store.read()==approved.selection
+                    and read_restore_pointer_receipt(store.root)==frozen_journal)
+            else:
+                atomic_write_bytes(store._path(),updated.encode())
             if store.read()!=updated:
                 raise ValueError("restore selection publication could not be verified")
             outcome="completed"
@@ -508,12 +614,16 @@ def apply_observation_restore(store,approved,*,authorized,quiescent,
                     or (outcome=="failed" and actual=="original_selected"))):
                 _resolve_operation_fence(ledger,journal,actual,lambda:(
                     allowed() and inspect_observation_restore_recovery(store)==actual))
+                if service_owner is not None:
+                    _prepare_service_control_ledger(store,service_owner,allowed)
                 journal["phase"]="closed"
-                _persist_pointer_receipt(store,journal)
+                persist(journal)
             elif not armed and actual=="original_selected" and not ledger.verify_continuity()["restore_pending"]:
                 _resolve_operation_fence(ledger,journal,actual,allowed)
+                if service_owner is not None:
+                    _prepare_service_control_ledger(store,service_owner,allowed)
                 journal["phase"]="closed"
-                _persist_pointer_receipt(store,journal)
+                persist(journal)
 
 
 
