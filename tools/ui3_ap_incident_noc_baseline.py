@@ -64,6 +64,15 @@ def exercise(page, evidence=None):
     expect(card).to_contain_text("미측정")
     expect(noc.locator(".operator-noc-card").filter(has_text="AP-3F-03")).to_have_count(0)
     capture("app-04")
+    noc.get_by_role("button",name="확인 필요 AP 보기",exact=True).click()
+    expect(cards.get_by_role("button",name="확인 필요",exact=False)).to_have_attribute("aria-pressed","true")
+    expect(listing.get_by_role("row").filter(has_text="Ledger fixture Down")).to_have_count(1)
+    expect(listing.get_by_role("button",name="AP-3F-03",exact=True)).to_have_count(0)
+    page.go_back()
+    expect(noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")).to_have_count(1)
+    noc.get_by_role("button",name="조치 필요 보기",exact=True).click()
+    expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
+    expect(page.get_by_role("group",name="현재 사건 처리 단계").get_by_role("button",name="조치 필요",exact=False)).to_have_attribute("aria-pressed","true")
     # The requested initial default is the review set, not all APs. A
     # measured normal AP is a negative control; it remains on explicit All.
     assert "AP-3F-03" not in initial, (

@@ -8251,7 +8251,7 @@ function rfAcknowledgment(item,published,tone,panel){
 }
 
 const incidentIndexState={
-  current:{kind:"all",page:1,q:"",notes:false,focus:false,confirmedOnly:false,workflow:"all"},
+  current:{kind:"all",page:1,q:"",notes:false,focus:false,confirmedOnly:false,workflow:"all",exactCase:null},
   history:{kind:"all",page:1,q:"",notes:false,days:30,end:""}
 };
 function incidentScopeParams(params){
@@ -8285,7 +8285,7 @@ function incidentIndex(section,openPanel){
   const stageLabel=el("p",null,"obs-note");
   if(!history)for(const [key,label] of Object.entries(workflowLabels)){
     const b=el("button",label+" 미확인");b.type="button";b.disabled=true;
-    b.onclick=()=>{state.workflow=key;state.page=1;void load();};
+    b.onclick=()=>{state.workflow=key;state.page=1;state.exactCase=null;void load();};
     b.setAttribute("aria-pressed",String((state.workflow||"all")===key));
     stageButtons.set(key,b);workflowGroup.append(b);
   }
@@ -8359,7 +8359,7 @@ function incidentIndex(section,openPanel){
   showAdvancedCount();
   form.onsubmit=event=>{event.preventDefault();apply();};
   function apply(){
-    state.page=1;state.q=query.value.trim();showAdvancedCount();void load();
+    state.page=1;state.q=query.value.trim();state.exactCase=null;showAdvancedCount();void load();
     if(["history","focus","ended"].includes(incidentsHubState.tab))incidentsHubState.reload?.();
   }
   let ticket=0;
@@ -8422,9 +8422,15 @@ function incidentIndex(section,openPanel){
       const counts=Object.entries(data.counts).map(([key,count])=>sources[key]+" "+count+"건");
       if(data.counts.rf!=null)counts.push("RF 서비스 영향 확인 "+data.rf_confirmed+"건");
       const nodes=[el("p",counts.join(" · ")+" · 확인 후보, 메모, 집중 관측, 공통 원인 묶음은 장애 건수에서 제외합니다.","obs-note")];
-      if(!data.rows.length)nodes.push(el("p",data.complete?"조건에 맞는 사건 기록이 없습니다. 보존 범위와 수집 공백을 확인하세요.":"확인된 기록이 없습니다. 미조회 출처가 있습니다."));
+      const exact=!history?state.exactCase:null;
+      const shown=exact?data.rows.filter(row=>row.id===exact.id&&row.source===exact.source&&row.controller===exact.controller):data.rows;
+      if(exact){
+        nodes.push(el("p","NOC에서 선택한 정확한 사건 · "+exact.id),
+          button("전체 현재 사건",()=>{state.exactCase=null;state.q="";query.value="";state.page=1;void load();}));
+      }
+      if(!shown.length)nodes.push(el("p",exact?"선택한 원본 사건을 현재 범위에서 다시 확인할 수 없습니다.":data.complete?"조건에 맞는 사건 기록이 없습니다. 보존 범위와 수집 공백을 확인하세요.":"확인된 기록이 없습니다. 미조회 출처가 있습니다."));
       else nodes.push(table(["발생 KST","대상 · WLC","유형 · 근거","확인 상태","담당 · 조치","마지막 확인 KST","원본 기록"],
-        data.rows.map(r=>{
+        shown.map(r=>{
           const details=el("details");
           details.append(el("summary","출처·근거"));
           for(const src of r.sources)details.append(el("p",sources[src.source]+" · "+src.id+" · "+(src.state||r.state)));
@@ -8516,7 +8522,7 @@ async function renderIncidentsHub(parent){
   const openPanel=(next,reset=false)=>{
     if(expired||!hub.isConnected)return;
     if(next!=="history"||reset)incidentCutoff=null;
-    if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1,workflow:"all"});
+    if(reset&&incidentIndexState[next])Object.assign(incidentIndexState[next],{kind:"all",page:1,workflow:"all",exactCase:null});
     incidentsHubState.hangGroup=null;
     incidentsHubState.tab=next;
     incidentsHubState.toolsOpen=reset;
@@ -8624,7 +8630,7 @@ async function renderIncidentsHub(parent){
           onOpenComparison:openV15Comparison,
           onOpenIncident:id=>{
             if(expired||!hub.isConnected||typeof id!=="string")return;
-            Object.assign(incidentIndexState.current,{kind:"all",q:id,page:1,notes:false,focus:false,workflow:"all"});
+            Object.assign(incidentIndexState.current,{kind:"all",q:id,page:1,notes:false,focus:false,workflow:"all",exactCase:null});
             openPanel("current");
           },
         }));
@@ -11290,7 +11296,7 @@ function openBoardKpi(kind,confirmedOnly=false){
     });
     incidentsHubState.tab="current";
     incidentsHubState.toolsOpen=kind==="suspected-ap";
-    Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly,workflow:"all"});
+    Object.assign(incidentIndexState.current,{kind:"all",page:1,notes:false,focus:false,q:"",confirmedOnly,workflow:"all",exactCase:null});
     incidentsHubState.candidatePage=1;
     incidentsHubState.formalPage=1;
     incidentsHubState.autoRun=false;
@@ -11582,6 +11588,33 @@ function renderBoard(c,patching=false,stateRoot=c) {
         $("close").focus({preventScroll:true});
       },
       openNocAp:kioskActive?null:(ref,opener)=>void openNocApSummary(ref,opener,scope),
+      openNocCase:kioskActive?null:(event,opener)=>{
+        if(expired||view!=="noc"||kioskActive||!opener?.isConnected||scope!==JSON.stringify([sessionGeneration,boardFilters])||
+           typeof event?.id!=="string"||!event.id||event.id.length>128||
+           !["hang","hang_v15","availability","rf"].includes(event.source))return;
+        const kind={hang:"hang",hang_v15:"hang",availability:"availability",rf:"rf"}[event.source];
+        Object.assign(incidentIndexState.current,{kind,page:1,q:event.id,notes:false,focus:false,
+          confirmedOnly:false,workflow:"all",exactCase:{id:event.id,source:event.source,controller:event.controller}});
+        Object.assign(incidentsHubState,{tab:"current",toolsOpen:false,hangGroup:null,autoRun:false});
+        navigate("incidents");
+      },
+      openNocWorkflow:kioskActive?null:(stage,opener)=>{
+        if(expired||view!=="noc"||kioskActive||!opener?.isConnected||scope!==JSON.stringify([sessionGeneration,boardFilters])||
+           !["all","action_needed","working","recovery_pending","held","impact"].includes(stage))return;
+        Object.assign(incidentIndexState.current,{kind:"all",page:1,q:"",notes:false,focus:false,
+          workflow:stage==="impact"?"all":stage,confirmedOnly:stage==="impact",exactCase:null});
+        Object.assign(incidentsHubState,{tab:"current",toolsOpen:false,hangGroup:null,autoRun:false});
+        navigate("incidents");
+      },
+      openNocReview:kioskActive?null:(mode,opener)=>{
+        if(expired||view!=="noc"||kioskActive||!opener?.isConnected||scope!==JSON.stringify([sessionGeneration,boardFilters])||
+           !["review","unknown"].includes(mode))return;
+        Object.assign(obsHubState,{reviewMode:mode,tab:"ap",apSubView:"physical",page:1,
+          q:boardFilters.q||"",controller:boardFilters.controller||"",band:boardFilters.band||
+            (boardRfBand!=="5GHz"?boardRfBand:""),freshness:boardFilters.freshness||"",
+          risk_status:boardFilters.risk_status||"",quickRadio:"",pinsOnly:false,areaId:"",areaChannel:null});
+        navigate("observations");
+      },
       nocHistoryScope:scope,
       retainNocHistory:patching?key=>{
         const history=[...stateRoot.querySelectorAll("details[data-noc-connection-history]")]
@@ -12019,6 +12052,7 @@ function navigate(v,push=true,internal=false){
     ? document.exitFullscreen().catch(()=>{}) : null;
   const c=$("content");
   viewContext.set(view,{page,incidentPage,query:$("search").value,
+    nocPage:view==="noc"?nocPage:null,nocScope:view==="noc"?nocScope:null,
     scroll:window.scrollY,tableScroll:Array.from(c.querySelectorAll(".table-wrap"),n=>[n.scrollLeft,n.scrollTop]),
     target:incidentPanel?{kind:"incident",id:incidentPanel.id}:selected?.id&&["radio","rf-radio","client","ap","diagnostics"].includes(selected.kind)?{kind:selected.kind,id:selected.id}:selected?.id&&!selected.kind?{kind:"radio",id:selected.id}:null});
   if(v!=="observations")apLastViewed=null;
@@ -12029,6 +12063,9 @@ function navigate(v,push=true,internal=false){
   refreshSearchClients=null;view=v;
   if(push)rememberRoute();
   const previous=viewContext.get(v);
+  if(v==="noc"&&previous?.nocScope===JSON.stringify([sessionGeneration,boardFilters])){
+    nocScope=previous.nocScope;nocPage=previous.nocPage||0;
+  }
   page=previous?.page||1;incidentPage=previous?.incidentPage||1;
   $("search").value=previous?.query||"";
   if(!deviceSection(v)&&!sameBoard)notice("");
