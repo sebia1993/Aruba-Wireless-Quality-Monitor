@@ -1589,6 +1589,10 @@ def _runtime_control_probe_child(mode):
             and mode in {"unsafe","fresh","reopen"},"Exact runtime-control proof required")
     root=default_root();cfg=load_config(root)
     out=root/"logs/native-runtime-control-result.json"
+    marker=root/"logs/native-runtime-control-bootstrap.json"
+    def phase(name):
+        marker.write_text(json.dumps({"stage":name}),encoding="utf-8")
+    phase("child_entered")
     result={"mode":mode,"result":"incomplete","production_wlc_auth_exercised":False,
             "synthetic_https_auth":True,"operating_network":False}
     try:
@@ -1597,6 +1601,7 @@ def _runtime_control_probe_child(mode):
         binding=runtime_service_storage_binding(state,identity)
         require(binding==("service",sid,identity),"Actual dedicated process identity not verified")
         result["exact_nonadmin_service_token"]=True
+        phase("native_owner_verified")
         # Generate a temporary loopback-only cert under the synthetic private
         # log tree. Never output keys, cookies, passwords, or response bodies.
         certroot=root/"logs"/("native-https-"+secrets.token_hex(8))
@@ -1628,8 +1633,10 @@ def _runtime_control_probe_child(mode):
         view=SimpleNamespace(store=SimpleNamespace(root=root/"data"),clock=time.time)
         audit=AuditLog(root/"logs/native-https-audit.db")
         handler=handler_for(view,auth,audit,web,service_config=cfg,stop=threading.Event())
+        phase("https_listener_constructing")
         server=RestrictedTLS(web,handler,tls_context(certfile,keyfile))
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        phase("https_listener_started")
         try:
             ctx=ssl.create_default_context(cafile=str(certfile))
             def request(method,path,*,body=None,headers=None):
@@ -1638,9 +1645,11 @@ def _runtime_control_probe_child(mode):
                     response=conn.getresponse();payload=response.read(1024*1024)
                     return response.status,dict(response.getheaders()),payload
             route="/api/v15/control/status"
+            phase("unauthenticated_request")
             code,_,_=request("GET",route)
             require(code==401,"Unauthenticated control status not refused")
             result["unauthenticated_refused"]=True
+            phase("synthetic_https_login")
             code,headers,_=request("POST","/auth/login",body=urlencode(
                 {"username":"fixture-web","password":password}).encode(),headers={
                 "Content-Type":"application/x-www-form-urlencoded","Origin":"https://"+authority})
@@ -1648,7 +1657,9 @@ def _runtime_control_probe_child(mode):
             cookie=headers["Set-Cookie"].split(";",1)[0]
             require(cookie.startswith("__Host-awqm_session="),"Expected protected session cookie absent")
             result["actual_https_login"]=True
+            phase("authenticated_control_status")
             code,_,payload=request("GET",route,headers={"Cookie":cookie})
+            phase("authenticated_status_returned")
             result["status_code"]=code
             if mode=="unsafe":
                 require(code in (400,403,503),"Untrusted existing control ACL was not refused")
@@ -1662,6 +1673,7 @@ def _runtime_control_probe_child(mode):
                 # Inspect SQLite's actual inherited WAL/SHM ACL while an
                 # empty transaction is held, then rollback without changing
                 # an operational record or dispatching any command.
+                phase("native_sidecar_acl_verification")
                 ledger=ControlLedger(root,service_owner=binding)
                 with ledger._mutex(),closing(ledger._connect()) as db:
                     db.execute("BEGIN IMMEDIATE")
@@ -1679,10 +1691,14 @@ def _runtime_control_probe_child(mode):
                         result["actual_wal_shm_inherited_acl"]=True
                     finally:db.execute("ROLLBACK")
         finally:
-            server.shutdown();thread.join(timeout=15);server.server_close()
+            phase("https_cleanup_started")
+            server.shutdown();phase("https_shutdown_returned")
+            thread.join(timeout=15);server.server_close()
+            phase("https_cleanup_returned")
             require(not thread.is_alive(),"Synthetic HTTPS fixture did not stop")
             certfile.unlink();keyfile.unlink();certroot.rmdir()
         result["result"]="pass"
+        phase("native_result_writing")
     except BaseException as exc:
         result["error_type"]=type(exc).__name__
         # Only static source positions, not the exception message or locals.
@@ -1731,13 +1747,15 @@ def _native_create_with_service_token(token,application,command,environment,cwd)
     kernel.TerminateProcess.argtypes=[w.HANDLE,w.UINT];kernel.TerminateProcess.restype=w.BOOL
     kernel.CloseHandle.argtypes=[w.HANDLE];kernel.CloseHandle.restype=w.BOOL
     try:
-        if kernel.WaitForSingleObject(pi.hProcess,120000)!=0:
-            kernel.TerminateProcess(pi.hProcess,4)
-            raise RuntimeError("Native runtime child timed out")
+        wait=kernel.WaitForSingleObject(pi.hProcess,120000)
+        evidence={"launch_method":"CreateProcessWithTokenW","wait_result":wait,"timed_out":wait==258}
+        if wait!=0:
+            evidence["termination_requested"]=bool(kernel.TerminateProcess(pi.hProcess,4))
+            evidence["termination_verified"]=kernel.WaitForSingleObject(pi.hProcess,5000)==0
         result=w.DWORD()
-        if not kernel.GetExitCodeProcess(pi.hProcess,ctypes.byref(result)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return result.value
+        if kernel.GetExitCodeProcess(pi.hProcess,ctypes.byref(result)):
+            evidence["exit_code"]=result.value
+        return evidence
     finally:
         kernel.CloseHandle(pi.hThread);kernel.CloseHandle(pi.hProcess)
 
@@ -1771,10 +1789,14 @@ def _native_runtime_control_child_process(root,probe_root,account,password,mode)
             if getattr(exc,"winerror",None)!=1314:raise
             return _native_create_with_service_token(token,str(application),env,child_env,str(probe_root))
         try:
-            if win32event.WaitForSingleObject(process,120000)!=win32event.WAIT_OBJECT_0:
+            wait=win32event.WaitForSingleObject(process,120000)
+            evidence={"launch_method":"CreateProcessAsUser","wait_result":wait,"timed_out":wait==258}
+            if wait!=win32event.WAIT_OBJECT_0:
                 win32process.TerminateProcess(process,4)
-                raise RuntimeError("Native runtime child timed out")
-            return win32process.GetExitCodeProcess(process)
+                evidence["termination_requested"]=True
+                evidence["termination_verified"]=win32event.WaitForSingleObject(process,5000)==win32event.WAIT_OBJECT_0
+            evidence["exit_code"]=win32process.GetExitCodeProcess(process)
+            return evidence
         finally:
             thread.Close();process.Close()
     finally:
@@ -1820,20 +1842,28 @@ def verify_native_runtime_control(root,account,password,service_sid,evidence):
             marker.write(b'{"stage":"not_started"}');marker.flush();os.fsync(marker.fileno())
         check_acl(bootstrap_result,service_sid)
         original_identity=(bootstrap_result.stat().st_dev,bootstrap_result.stat().st_ino)
-        rc=_native_runtime_control_child_process(root,probe_root,account,password,mode)
+        evidence[mode]={"result":"missing"}
+        try:
+            native=_native_runtime_control_child_process(root,probe_root,account,password,mode)
+        except BaseException as exc:
+            native={"launch_error_type":type(exc).__name__}
+            if type(getattr(exc,"winerror",None)) is int:native["launch_winerror"]=exc.winerror
+        evidence[mode]["native_process"]=native
         require(bootstrap_result.is_file() and
                 (bootstrap_result.stat().st_dev,bootstrap_result.stat().st_ino)==original_identity,
                 "Runtime bootstrap evidence changed identity")
-        status=json.loads(bootstrap_result.read_text("utf-8"))
+        try:status=json.loads(bootstrap_result.read_text("utf-8"))
+        except (OSError,ValueError):status={"stage":"marker_unreadable_after_process"}
         check_acl(bootstrap_result,service_sid);bootstrap_result.unlink()
         if old.is_file():
             data=json.loads(old.read_text("utf-8"))
             check_acl(old,service_sid);old.unlink()
-            evidence[mode]=data
-        else:evidence[mode]={"result":"missing"}
-        evidence[mode]["native_child_exit_code"]=rc
+            evidence[mode].update(data)
+        evidence[mode]["native_process"]=native
         evidence[mode]["bootstrap"]=status
-        require(rc==0 and evidence[mode].get("result")=="pass","Native runtime-control child did not pass")
+        require(native.get("exit_code")==0 and native.get("timed_out") is False
+                and native.get("wait_result")==0 and evidence[mode].get("result")=="pass",
+                "Native runtime-control child did not pass")
     def descriptor(path):
         flags=sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION
         sd=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,flags)
