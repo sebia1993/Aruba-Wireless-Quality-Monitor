@@ -1634,11 +1634,12 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
             incidents=context.get("incidents",()), mode=review_mode,
             preserve_order=bool(sort and sort!="severity"),coverage=context.get("coverage"))
-        # Ledger-only rows enter after the physical Radio filters. Reapply
-        # the explicit ordering to the complete cohort before pagination;
-        # absent measurements sort last, never as zero. Review severity
-        # retains the reason-priority ordering from project_ap_review.
-        if any(row.get("ledger_only") for row in matched):
+        # Ledger-only rows enter after the physical Radio filters, and
+        # review can withhold current totals on Radio-backed Down APs.
+        # Apply explicit metric ordering to the final displayed values
+        # before pagination: absent measurements sort last, never as zero.
+        # Review severity retains its reason-priority ordering.
+        if metric or any(row.get("ledger_only") for row in matched):
             if sort == "name":
                 matched.sort(key=lambda ap:(ap["ap_name"].casefold(), ap["controller"].casefold(), ap["id"]))
             elif metric:

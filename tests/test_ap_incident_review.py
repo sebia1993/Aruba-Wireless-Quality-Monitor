@@ -320,6 +320,57 @@ class UnifiedReviewTests(TestCase):
             finally:
                 view.store.close()
 
+    def test_ap_total_sort_after_current_down_withholds_prior_radio_total(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.model import Radio
+        from awqm.storage import Store
+        from awqm.observations_view import summarize_aps
+        now=1735788840
+        with TemporaryDirectory() as tmp, Store(Path(tmp),mode="diagnostic") as store:
+            samples=[]
+            for ident,name,count in ((1,"A-Down",100),(2,"Z-Measured",10)):
+                ap=f"site:02:00:00:00:00:{ident:02x}"
+                samples.append(Radio(ap+":0",ap,name,"WLC-1","5GHz",44,now-5,82,
+                                     2,-95,count,source="aos8-cli-unvalidated"))
+            store.save_batch(samples)
+            view=DiagnosticView(store,lambda:now)
+            view.publish({},[(row.radio_id,row.observed_at) for row in samples])
+            def read(**kw):
+                return summarize_aps(view,source="service",**kw)["rows"]
+            before=read(sort="total_clients")
+            self.assertEqual([(r["ap_name"],r["operator_reading"]["total_clients"]) for r in before],
+                             [("A-Down",100),("Z-Measured",10)])
+            down=before[0]["id"]
+            context=dict(connections=[dict(ap_token=down,controller="WLC-1",state="disconnected",
+                down_since=now-2,last_valid=now,ref="down")],hangs=[],incidents=[],complete=True)
+            # Both are Radio-backed APs, but only one currently measured.
+            for mode in ("all","review"):
+                for ordering in ("total_clients","total_clients_asc"):
+                    first=read(size=1,page=1,sort=ordering,review_mode=mode,review_context=context)
+                    second=read(size=1,page=2,sort=ordering,review_mode=mode,review_context=context)
+                    self.assertEqual([(r["ap_name"],r["operator_reading"]["total_clients"]) for r in first],
+                                     [("Z-Measured",10)])
+                    self.assertEqual([(r["ap_name"],r["operator_reading"]["total_clients"]) for r in second],
+                                     [("A-Down",None)])
+                    self.assertTrue(all(not r.get("ledger_only") for r in first+second))
+            names=read(sort="name",review_mode="all",review_context=context)
+            self.assertEqual([r["ap_name"] for r in names],["A-Down","Z-Measured"])
+            # Preserve explicit pin and maintenance precedence rather than
+            # promoting a hidden/pinned row solely on a numerical rank.
+            from types import SimpleNamespace
+            interests=SimpleNamespace(ap_fingerprint=lambda physical:physical)
+            pin=view.token("physical-ap\0"+samples[0].ap_id)
+            pinned=read(sort="total_clients",review_mode="all",review_context=context,
+                        interests=interests,pins=[pin])
+            self.assertEqual([r["ap_name"] for r in pinned],["A-Down","Z-Measured"])
+            suppressed=read(sort="total_clients",review_mode="all",review_context=context,
+                            interests=interests,pins=[pin],maintenance=before[0]["maintenance_id"])
+            self.assertEqual([r["ap_name"] for r in suppressed],["Z-Measured","A-Down"])
+            rf=read(sort="utilization",review_mode="all",review_context=context)
+            self.assertEqual([r["ap_name"] for r in rf],["A-Down","Z-Measured"])
+
     def test_explicit_sort_spans_radio_and_ledger_only_ap_before_pagination(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
