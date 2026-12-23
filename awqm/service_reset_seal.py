@@ -117,7 +117,7 @@ def read_registration(name, installed, service_sid, *, expected_state):
         scm.CloseServiceHandle(manager)
 
 
-def _custody_digest(custody):
+def _custody_payload(custody):
     def acl(value):
         if type(value) is not bytes or len(value)!=32:
             raise StalePlan("invalid Service custody ACL proof")
@@ -135,7 +135,11 @@ def _custody_digest(custody):
             or len(files)!=len(custody.review.plan.identities)
             or tuple(row[0] for row in files)!=tuple(name for name,_ in custody.review.plan.identities)):
         raise StalePlan("incomplete Service custody proof")
-    return sha256(_canonical({"directories":dirs,"files":files})).hexdigest()
+    return {"directories":dirs,"files":files}
+
+
+def _custody_digest(custody):
+    return sha256(_canonical(_custody_payload(custody))).hexdigest()
 
 
 @dataclass(frozen=True, slots=True, repr=False)

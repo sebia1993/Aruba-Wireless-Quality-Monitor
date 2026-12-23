@@ -213,3 +213,83 @@ class ResetBackupPolicy(TestCase):
             self.assertEqual(secret.read_bytes(),b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
             self.assertEqual(unsupported.read_bytes(),b'SYNTHETIC-UNSUPPORTED-DO-NOT-EXPORT')
             self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+            # V2 private seal is candidate evidence only; no marker publish.
+            from awqm.windows_partial_reset_seal import (bind_partial_reset_consent,
+                encode_partial_reset_seal,hold_partial_backup_destination,hold_private_partial_reset_seal)
+            from awqm.data_reset_journal import PendingReset
+            from awqm.windows_security import _hold_approved_reset_root,_hold_reset_handle,_read_reset_content_receipt
+            from contextlib import ExitStack
+            intent=PendingReset('a'*32,'desktop',Mode.FULL,approved.root,plan.signature,
+                len(plan.purge_files),True,native=True)
+            approval=bind_partial_reset_consent(plan,receipt,owner_session='fixture',reset_receipt='r'*32,job='j'*32,
+                partial_acknowledged=True,final_confirmed=True)
+            records=[]
+            with _hold_approved_reset_root(self.root) as (root_path,root_object), ExitStack() as stack:
+                parents={"":root_object}
+                for name in plan.purge_files:
+                    folder,_,leaf=name.rpartition("/")
+                    if folder not in parents:
+                        parents[folder]=stack.enter_context(_hold_reset_handle(root_path/folder,directory=True,
+                            volume=approved.root[0],acl_owner=None))
+                    obj=stack.enter_context(_hold_reset_handle(root_path/name,directory=False,
+                        volume=approved.root[0],acl_owner=approved.owner,read_content=True))
+                    records.append((name,parents[folder].identity,_read_reset_content_receipt(obj,volume=approved.root[0])))
+                seal=encode_partial_reset_seal(plan,intent,receipt,approval,tuple(records))
+            with hold_partial_backup_destination(plan,intent,seal,approved.owner,authorized=lambda:True) as (proof,held):
+                self.assertEqual(proof.receipt,receipt)
+                self.assertTrue(held())
+                with self.assertRaises(OSError):
+                    (snapshot/"0002.db").write_bytes(b"native write must fail")
+            # Durable candidate prearm: complete originals held, protected plan
+            # and seal persisted. Do not publish a startup marker.
+            from awqm.windows_partial_reset_seal import PartialResetPreparation
+            from awqm import windows_partial_reset_prearm as candidate
+            from awqm import data_reset_quiescence as native
+            with patch.object(native,"_native_scope_root",return_value=self.root), \
+                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(backup,"_native_errors",fixture_phase):
+                checkpoint=candidate.persist_partial_reset_prearm_candidate(
+                    plan,PartialResetPreparation(receipt,approval),authorized=lambda:True)
+            from awqm.windows_reset_plan import _plan_leaf
+            from awqm.windows_reset_backup_seal import _leaf_for
+            self.assertEqual((self.root/_plan_leaf(checkpoint.intent)).read_bytes(),checkpoint.original_plan)
+            self.assertEqual((self.root/_leaf_for(checkpoint.intent)).read_bytes(),checkpoint.partial_seal)
+            self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+            self.assertEqual(secret.read_bytes(),b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
+            self.assertEqual(unsupported.read_bytes(),b'SYNTHETIC-UNSUPPORTED-DO-NOT-EXPORT')
+
+            # Inject a fault after actual private plan persistence on a new
+            # exact review; no original, selected backup or startup marker changes.
+            refreshed=preview(self.root,'desktop',Mode.FULL)
+            refreshed_coverage=review_reset_backup_coverage(refreshed)
+            fresh_review=backup.review_windows_desktop_reset_backup(refreshed,destination,authorized=lambda:True,
+                partial_coverage=refreshed_coverage)
+            fresh_receipt=backup.create_windows_desktop_reset_backup(refreshed,fresh_review,authorized=lambda:True)
+            fresh_approval=bind_partial_reset_consent(refreshed,fresh_receipt,owner_session='fixture',
+                reset_receipt='p'*32,job='k'*32,partial_acknowledged=True,final_confirmed=True)
+            native_persist=candidate.persist_original_windows_reset_plan
+            def fault(*args,**kwargs):
+                native_persist(*args,**kwargs)
+                raise RecoveryRequired()
+            with patch.object(native,"_native_scope_root",return_value=self.root), \
+                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(candidate,"persist_original_windows_reset_plan",side_effect=fault):
+                with self.assertRaises(RecoveryRequired):
+                    candidate.persist_partial_reset_prearm_candidate(refreshed,
+                        PartialResetPreparation(fresh_receipt,fresh_approval),authorized=lambda:True)
+            self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+            self.assertEqual(secret.read_bytes(),b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
+            self.assertEqual(dbfile.read_bytes(),original)
+            fresh_snapshot=destination/f"AWQM-reset-{fresh_review.snapshot_id}"
+            self.assertEqual((fresh_snapshot/"0002.db").read_bytes(),original)
+            from awqm.windows_security import _write_held_desktop_reset_evidence
+            _write_held_desktop_reset_evidence(self.root,_leaf_for(intent),approved.root,approved.owner,seal,authorized=lambda:True)
+            with hold_private_partial_reset_seal(plan,intent,approved.owner,authorized=lambda:True) as (raw,proof,held):
+                self.assertEqual(raw,seal)
+                self.assertEqual(proof.receipt,receipt)
+                self.assertTrue(held())
+            (snapshot/"foreign").write_bytes(b"foreign")
+            with self.assertRaises(RecoveryRequired):
+                with hold_partial_backup_destination(plan,intent,seal,approved.owner,authorized=lambda:True):pass
+            self.assertFalse((self.root/".awqm-reset-pending.json").exists())

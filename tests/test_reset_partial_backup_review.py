@@ -119,3 +119,27 @@ class ExplicitPartialBackup(TestCase):
         self.assertEqual(call({**create,"partial_acknowledged":True})[0],409)
         writer.assert_called_once()
         self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_one_use_private_partial_prearm_approval_cannot_be_replayed_or_used_for_v1(self):
+        from awqm.windows_partial_reset_seal import PartialResetPreparation
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        native=WindowsResetBackupReview(self.plan.signature,'S-1-5-21-1',(1,2),self.dest,(3,4),'f'*32,self.coverage)
+        receipt=WindowsResetBackupReceipt(native,(3,5),(3,6),(('fixture',),))
+        controller=DesktopResetBackupReview(probe=Mock(return_value=native),
+            writer=Mock(return_value=receipt),verify=Mock(return_value=receipt))
+        reviewed=controller.review(self.plan,self.dest,partial=True,**self.kw)
+        job=controller.queue_backup_only(self.plan,**self.kw,backup_receipt=reviewed['backup_receipt'],
+                                         acknowledged=True,partial_acknowledged=True)['job']
+        controller._job_thread.join(2)
+        final=dict(self.kw,job=job,final_confirmed=True,final_omissions_confirmed=True)
+        with self.assertRaises(StalePlan):
+            controller.take_verified_for_drained_handoff(self.plan,**self.kw,job=job,final_confirmed=True)
+        with self.assertRaises(StalePlan):
+            controller.take_verified_partial_for_prearm(self.plan,**{**final,'owner':'foreign'})
+        with self.assertRaises(StalePlan):
+            controller.take_verified_partial_for_prearm(self.plan,**{**final,'final_omissions_confirmed':False})
+        proof=controller.take_verified_partial_for_prearm(self.plan,**final)
+        self.assertIs(type(proof),PartialResetPreparation)
+        self.assertEqual(proof.receipt,receipt)
+        with self.assertRaises(StalePlan):controller.take_verified_partial_for_prearm(self.plan,**final)
+        self.assertFalse((self.root/'.awqm-reset-pending.json').exists())

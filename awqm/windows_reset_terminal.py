@@ -51,6 +51,7 @@ class WindowsResetTerminalEvidence:
     history_digest: str | None
     custody_digest: str | None
     mixed_digest: str | None
+    partial_backup_digest: str | None = None
 
     def bytes(self):
         format_name = "awqm-ntfs-full-terminal-1" if self.intent.mode is Mode.FULL else "awqm-ntfs-terminal-1"
@@ -58,11 +59,14 @@ class WindowsResetTerminalEvidence:
                   "marker":sha256(self.intent.bytes()).hexdigest(),"owner":self.owner,
                   "disposition":self.disposition,"history":self.history_digest,
                   "custody":self.custody_digest,"mixed":self.mixed_digest}
+        if self.partial_backup_digest is not None:
+            evidence["format"]=format_name.replace("-1","-2")
+            evidence["partial_backup"]=self.partial_backup_digest
         return (json.dumps(evidence,sort_keys=True,separators=(",",":"))+"\n").encode("ascii")
 
 
 def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_raw,
-                            history_phases,mixed_phases,disposition):
+                            history_phases,mixed_phases,disposition,partial_seal_raw=None):
     """Combine independently decoded groups; reject partial, foreign or aliased evidence."""
     if (type(plan) is not ResetPlan or plan.scope!="desktop" or plan.mode not in (Mode.HISTORY, Mode.FULL)
             or type(intent) is not PendingReset or intent.native is not True
@@ -73,17 +77,21 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
             or type(disposition) is not str or disposition not in ("commit","rollback")
             or type(history_phases) is not tuple or type(mixed_phases) is not tuple):
         raise RecoveryRequired()
-    if disposition=="commit" and intent.backup:
+    if partial_seal_raw is not None and intent.backup is not True:
+        raise RecoveryRequired()
+    if disposition=="commit" and intent.backup and partial_seal_raw is None:
         from .windows_reset_backup import _approved_sources
         _approved_sources(plan)
     commit=disposition=="commit"
     paths=_whole_paths(plan)
     files=[];directories=[intent.root_identity];data_parents=set();full_parents=set()
+    originals=[]
     if paths:
         proof,seal=_whole_proof(plan,intent,owner,history_raw,custody_raw)
         if history_phases!=("held" if commit else "untouched",)*len(paths):
             raise RecoveryRequired()
         directories.append(seal.holding)
+        originals.extend(proof.records)
         for _,parent,original in proof.records:
             if plan.mode is Mode.FULL:
                 if parent != intent.root_identity:
@@ -98,6 +106,7 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
         if mixed_phases!=("replacement_present" if commit else "untouched",)*len(mixed.records):
             raise RecoveryRequired()
         directories.extend((mixed.stage,mixed.holding))
+        originals.extend(row[:3] for row in mixed.records)
         for path,parent,original,replacement in mixed.records:
             if path.startswith("data/"):data_parents.add(parent)
             files.extend((original[0],replacement[0]))
@@ -110,9 +119,12 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
     directories.extend(data_parents | full_parents)
     if len(set(directories))!=len(directories) or len(set(files))!=len(files) or set(files)&set(directories):
         raise RecoveryRequired()
+    if partial_seal_raw is not None:
+        from .windows_partial_reset_seal import require_partial_reset_complete_custody
+        require_partial_reset_complete_custody(partial_seal_raw,plan,intent,owner,tuple(originals))
     digest=lambda raw:None if raw is None else sha256(raw).hexdigest()
     return WindowsResetTerminalEvidence(intent,owner,disposition,digest(history_raw),
-                                        digest(custody_raw),digest(mixed_raw))
+                                        digest(custody_raw),digest(mixed_raw),digest(partial_seal_raw))
 
 
 def decode_terminal_reset_evidence(payload,expected):
@@ -145,7 +157,7 @@ class TerminalCleanupInventory:
 
 
 def terminal_cleanup_inventory(plan,intent,owner,*,history_raw,custody_raw,
-                               mixed_raw,terminal_raw,disposition):
+                               mixed_raw,terminal_raw,disposition,partial_seal_raw=None):
     """Reconstruct the sealed end-state without requiring originals to exist.
 
     A committed reset may discard only held originals. A rolled-back reset
@@ -157,7 +169,7 @@ def terminal_cleanup_inventory(plan,intent,owner,*,history_raw,custody_raw,
     mixed_phases=("replacement_present" if commit else "untouched",)*len(plan.mixed_databases)
     evidence=terminal_reset_evidence(plan,intent,owner,history_raw=history_raw,
         custody_raw=custody_raw,mixed_raw=mixed_raw,history_phases=history_phases,
-        mixed_phases=mixed_phases,disposition=disposition)
+        mixed_phases=mixed_phases,disposition=disposition,partial_seal_raw=partial_seal_raw)
     decode_terminal_reset_evidence(terminal_raw,evidence)
     directories=[];live=[];live_parents=[];targets=[]
     if history_phases:
@@ -248,7 +260,7 @@ def terminal_control_leaves(plan,intent):
             + (".awqm-reset-terminal-"+suffix,RESET_MARKER))
 
 
-def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
+def terminal_closeout_bytes(plan,intent,owner,disposition,controls,*,partial_seal_raw=None):
     """Bind original proof bytes and exact control identities for later recovery.
 
     This serialization is not evidence that the directories are absent. The
@@ -279,13 +291,16 @@ def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
     inv=terminal_cleanup_inventory(plan,intent,owner,disposition=disposition,
         history_raw=by_name.get(before_leaf), custody_raw=by_name.get(custody_leaf),
         mixed_raw=by_name.get(".awqm-reset-transfer-"+intent.id),
-        terminal_raw=controls[-2][2])
+        terminal_raw=controls[-2][2],partial_seal_raw=partial_seal_raw)
     if seen & ({identity for _,identity in inv.directories}
                | {identity for _,identity in inv.live_parents if identity!=intent.root_identity}
                | {receipt[0] for _,receipt in inv.live if receipt is not None}
                | {target.receipt[0] for target in inv.targets}):
         raise RecoveryRequired()
-    result=(json.dumps({"format":"awqm-ntfs-closeout-1","intent":intent.id,
+    partial_binding=({"partial_backup":sha256(partial_seal_raw).hexdigest()}
+                     if partial_seal_raw is not None else {})
+    result=(json.dumps({"format":"awqm-ntfs-closeout-2" if partial_binding else "awqm-ntfs-closeout-1",
+           **partial_binding,"intent":intent.id,
            "plan":plan.signature,"root":list(intent.root_identity),"owner":owner,
            "disposition":disposition,"controls":rows},
            sort_keys=True,separators=(",",":"))+"\n").encode("ascii")
@@ -294,7 +309,7 @@ def terminal_closeout_bytes(plan,intent,owner,disposition,controls):
     return result,inv
 
 
-def decode_terminal_closeout(payload,plan,intent,owner,disposition):
+def decode_terminal_closeout(payload,plan,intent,owner,disposition,*,partial_seal_raw=None):
     """Rebuild inventory without depending on still-present old proof files."""
     from base64 import b64decode
     if type(payload) is not bytes or not 0<len(payload)<=_CLOSEOUT_MAX:
@@ -308,7 +323,7 @@ def decode_terminal_closeout(payload,plan,intent,owner,disposition):
                or type(row[3]) is not str for row in rows):
             raise RecoveryRequired()
         controls=tuple((leaf,tuple(identity),b64decode(raw,validate=True)) for leaf,identity,_,raw in rows)
-        expected,inventory=terminal_closeout_bytes(plan,intent,owner,disposition,controls)
+        expected,inventory=terminal_closeout_bytes(plan,intent,owner,disposition,controls,partial_seal_raw=partial_seal_raw)
     except (KeyError,TypeError,ValueError,RecursionError):
         raise RecoveryRequired() from None
     if expected!=payload:

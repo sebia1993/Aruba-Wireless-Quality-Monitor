@@ -61,6 +61,7 @@ class DesktopResetBackupReview:
         self._verify=verify
         self._pending_proof=None
         self._verified=None
+        self._partial_verified=None
         self._job=None
         self._job_thread=None
         self._lock=Lock()
@@ -80,6 +81,8 @@ class DesktopResetBackupReview:
             self._clear(owner)
             if self._verified is not None and self._verified.offer.owner==owner:
                 self._verified=None
+            if self._partial_verified is not None and self._partial_verified.offer.owner==owner:
+                self._partial_verified=None
             if self._pending_proof is not None and self._pending_proof[0]==owner:
                 self._pending_proof=None
             result={"coverage":coverage.public(),"destination_verified":False,"can_queue":False}
@@ -137,6 +140,7 @@ class DesktopResetBackupReview:
             self._job=(owner,job,{"state":"running","reset_queued":False})
             self._pending_proof=(owner,reset_receipt,job)
             self._verified=None
+            self._partial_verified=None
 
             def alive():
                 return authorized() is True
@@ -150,8 +154,7 @@ class DesktopResetBackupReview:
                         if (type(got) is WindowsResetBackupReceipt and got.review==offer.native
                                 and len(got.rows)==len(review_reset_backup_coverage(offer.plan).selected)
                                 and alive()):
-                            if offer.native.partial_coverage is None:
-                                verified=got
+                            verified=got
                             result={"state":"verified" if offer.native.partial_coverage is None else "verified_partial","reset_queued":False,
                                     "snapshot_folder":"AWQM-reset-"+offer.native.snapshot_id}
                 except Exception:
@@ -163,7 +166,11 @@ class DesktopResetBackupReview:
                         if self._pending_proof==(owner,reset_receipt,job):
                             self._pending_proof=None
                             if verified is not None:
-                                self._verified=_VerifiedBackup(offer,job,verified,self._clock()+90)
+                                proof=_VerifiedBackup(offer,job,verified,self._clock()+90)
+                                if offer.native.partial_coverage is None:
+                                    self._verified=proof
+                                else:
+                                    self._partial_verified=proof
                         self._job=(owner,job,result)
 
             thread=Thread(target=run,daemon=True,name="awqm-reset-backup-only")
@@ -208,6 +215,41 @@ class DesktopResetBackupReview:
         return self._take_verified_backup(plan,owner=owner,reset_receipt=reset_receipt,job=job,
                                           final_confirmed=final_confirmed,authorized=authorized).receipt
 
+    def take_verified_partial_for_prearm(self,plan,*,owner,reset_receipt,job,
+                                         final_confirmed,final_omissions_confirmed,authorized):
+        """Spend exact V2 final approval once; no public route/queue authority.
+
+        The prior separately approved copy is never a V1 reset receipt.
+        Native prearm must independently recheck the full original custody
+        and hold the private seal and selected external copy.
+        """
+        from .windows_partial_reset_seal import PartialResetPreparation,bind_partial_reset_consent
+        self._key(owner,reset_receipt)
+        self._key(owner,job)
+        if (final_confirmed is not True or final_omissions_confirmed is not True
+                or not callable(authorized) or authorized() is not True):
+            raise StalePlan("partial backup final confirmation required")
+        with self._lock:
+            proof=self._partial_verified
+            if (proof is None or proof.deadline<=self._clock() or proof.offer.plan!=plan
+                    or (proof.offer.owner,proof.offer.reset_receipt,proof.job)!=(owner,reset_receipt,job)):
+                raise StalePlan("verified partial backup no longer applies")
+            self._partial_verified=None
+        coverage=review_reset_backup_coverage(plan)
+        if (proof.receipt.review!=proof.offer.native
+                or proof.receipt.review.partial_coverage!=coverage or not coverage.selected
+                or not (coverage.credentials or coverage.unsupported)
+                or len(proof.receipt.rows)!=len(coverage.selected)
+                or authorized() is not True):
+            raise RecoveryRequired()
+        # Final admission is spent even if this exact readback fails.
+        if (self._verify(plan,proof.offer.native,proof.receipt,authorized=authorized)!=proof.receipt
+                or authorized() is not True):
+            raise RecoveryRequired()
+        approval=bind_partial_reset_consent(plan,proof.receipt,owner_session=owner,
+            reset_receipt=reset_receipt,job=job,partial_acknowledged=True,final_confirmed=True)
+        return PartialResetPreparation(proof.receipt,approval)
+
     def running(self):
         with self._lock:
             return self._job is not None and self._job[2]["state"]=="running"
@@ -236,5 +278,9 @@ class DesktopResetBackupReview:
             proof=self._verified
             if proof is not None and (proof.offer.owner,proof.offer.reset_receipt)==(owner,reset_receipt):
                 self._verified=None
+                cancelled=True
+            proof=self._partial_verified
+            if proof is not None and (proof.offer.owner,proof.offer.reset_receipt)==(owner,reset_receipt):
+                self._partial_verified=None
                 cancelled=True
             return cancelled

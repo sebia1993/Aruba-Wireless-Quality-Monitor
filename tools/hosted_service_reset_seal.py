@@ -14,11 +14,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from awqm.data_reset import Mode, StalePlan, _preview_inventory
+from awqm.data_reset import Mode, StalePlan, _preview_inventory, _identity
 from awqm.service_config import load_config
 from awqm import service_reset_admission as admission
 from awqm import service_reset_custody as custody
 from awqm import service_reset_seal as seal
+from awqm import service_reset_transaction as transaction
 from awqm.windows_security import _hold_approved_reset_root, current_sid
 from tools.hosted_scm_validation import provision_account, require, require_hosted
 
@@ -146,9 +147,50 @@ def main():
         uninstall_proof=seal.make_service_seal(uninstall_custody,missing,intent_id=secrets.token_hex(16))
         require(seal.verify_service_registration(uninstall_proof,installed,
                 current_admin=review.administrator_sid),"missing SCM uninstall proof failed")
+        # Exercise real native transaction PREPARATION only, with exact
+        # one-use consent and existing runtime/machine/control guards.
+        # This registration is confirmed missing and the root is disposable.
+        from awqm.collection_owner import collection_lease
+        from awqm.control_ledger import settings_restore_guard
+        from awqm.service_runtime import exclusive
+        from awqm.data_reset_fence import require_startup_clear, RecoveryRequired
+        intent_id=secrets.token_hex(16)
+        def current_proof():
+            refreshed=load_config(root)
+            observed=custody._capture_native(uninstall_review,authorized=lambda:True)
+            registration=seal.read_registration(name,installed,sid,expected_state="missing")
+            return transaction.build_transaction_proof(observed,registration,
+                stat_root=_identity(root)[:2],service_refs=transaction._configured_refs(refreshed),
+                intent_id=intent_id)
+        with exclusive(root),collection_lease(),settings_restore_guard(root,strict_global=True):
+            with _hold_approved_reset_root(root,inserting_child=True) as (_,held):
+                require(held.identity==root_id,"transaction fixture root changed")
+                owner=current_sid()
+                def admitted():
+                    return current_sid()==owner and held.identity==root_id
+                exact=current_proof()
+                approval=transaction.ServiceTransactionConsent()
+                token=approval.issue(exact,admin=owner,operation=admission.Operation.UNINSTALL,
+                    mode=Mode.FULL,confirmed=True,backup=False)
+                prepared=transaction._persist_native_preparation(exact,installed=installed,
+                    consent=approval,token=token,authorized=admitted,live_proof=current_proof)
+                require(prepared.public()["can_execute"] is False,"preparation exposed execution")
+                try:
+                    require_startup_clear(root)
+                except RecoveryRequired:
+                    pass
+                else:
+                    raise RuntimeError("Service marker did not fence startup")
+                # Move only the disposable fixture config to demonstrate
+                # independent protected recovery receipt loading.
+                (root/"config/service.json").rename(root/"config/synthetic-former-config")
+                recovered=transaction._read_native_preparation(root,installed,operation_id=intent_id,
+                    root_identity=root_id,owner=owner,registration_name=name,authorized=admitted)
+                require(recovered==prepared,"native Service transaction recovery proof differs")
         print(json.dumps({"result":"pass","native_receipt_readback":True,"native_files":4,
               "config_independent_registration":True,"startup_change_rejected":True,
               "removed_registration_rejected_for_reset":True,"missing_scm_uninstall_proof":True,
+              "native_marker_transaction_prepared":True,"config_independent_transaction_recovery":True,
               "service_started":False,"destructive_reset_executed":False}),flush=True)
 
 

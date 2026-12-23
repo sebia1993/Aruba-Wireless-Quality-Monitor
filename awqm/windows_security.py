@@ -421,6 +421,8 @@ def _reset_evidence_limit(leaf):
         raise ValueError("invalid native reset evidence name")
     if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal|backup-arm|service-seal)-[0-9a-f]{32}",leaf):
         return 4096
+    if re.fullmatch(r"\.awqm-reset-service-transaction-[0-9a-f]{32}",leaf):
+        return 8*1024*1024
     if re.fullmatch(r"\.awqm-reset-backup-seal-[0-9a-f]{32}",leaf):
         from .windows_reset_backup_seal import MAX_SEAL_BYTES
         return MAX_SEAL_BYTES
@@ -488,7 +490,7 @@ def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root
 def _write_held_desktop_reset_evidence(approved_root, leaf, expected_root, owner_sid, data, *, authorized):
     """Desktop-only authority wrapper for the shared native evidence writer."""
     if (tuple(part.casefold() for part in PureWindowsPath(approved_root).parts[-2:]) != ("awqm","desktop")
-            or (type(leaf) is str and leaf.startswith(".awqm-reset-service-seal-"))):
+            or (type(leaf) is str and leaf.startswith((".awqm-reset-service-seal-",".awqm-reset-service-transaction-")))):
         raise ValueError("unverified Desktop reset scope")
     return _write_private_reset_evidence(approved_root,leaf,expected_root,owner_sid,data,authorized=authorized)
 

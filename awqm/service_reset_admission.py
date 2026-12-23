@@ -101,7 +101,7 @@ def _service_inventory(cfg):
 
 
 @contextmanager
-def _held_service(root, operation, cfg):
+def _held_service(root, operation, cfg, *, inserting_child=False):
     """Hold existing machine/runtime/control locks and a verified NTFS root.
 
     Registered reset requires stopped SCM with the exact installed command
@@ -121,7 +121,7 @@ def _held_service(root, operation, cfg):
            else nullcontext(missing))
     # Match the service runtime's lifetime lock order.
     with exclusive(root), collection_lease(), scm as check_scm, settings_restore_guard(root, strict_global=True):
-        with _hold_approved_reset_root(root) as (_, held):
+        with _hold_approved_reset_root(root, **({"inserting_child":True} if inserting_child else {})) as (_, held):
             def checked():
                 _require_state(operation)
                 check_scm()
