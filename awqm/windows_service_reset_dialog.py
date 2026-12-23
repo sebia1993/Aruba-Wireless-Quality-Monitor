@@ -131,8 +131,8 @@ def _pick_backup_destination():
         # exact holding, validation and explicit backup-creation approval.
         result=shell.SHBrowseForFolder(0,None,"기존의 별도 보호된 백업 폴더 선택",0x1|0x10|0x40|0x200)
         if not result or not result[0]:return None
-        value=shell.SHGetPathFromIDList(result[0])
-        return Path(value) if value else None
+        value=shell.SHGetPathFromIDListW(result[0])
+        return Path(value) if type(value) is str and value else None
     finally:
         pythoncom.CoUninitialize()
 
