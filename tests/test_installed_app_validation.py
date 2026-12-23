@@ -262,6 +262,9 @@ class UninstallTransportEvidenceTests(unittest.TestCase):
         prefix = "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.\r\n"
         self.assertEqual(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]"),
                          "capture_file.access_denied")
+        self.assertEqual(_reset_notice_code(prefix + "[AWQM reset: capture_file.acl_grant.control]"),
+                         "capture_file.acl_grant.control")
+        self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.acl_grant.private_path]"))
         self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.C:\\private]"))
         self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]\nextra"))
 

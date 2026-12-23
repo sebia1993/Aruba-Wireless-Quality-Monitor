@@ -169,7 +169,9 @@ def _capture_full(confirmed, sources, owner, authorized, *, expected_root=None):
             folder = directory_objects[directory]
             candidate = root.joinpath(*pieces)
             with ExitStack() as opened:
-                with classify_reset_admission("capture_file"):
+                # Fixed directory category only; never include the name,
+                # full path, SID, ACL or underlying native exception.
+                with classify_reset_admission("capture_file",target_group=directory or "root"):
                     source = opened.enter_context(_hold_reset_handle(
                         candidate, directory=False, volume=volume, acl_owner=owner, read_content=True))
                 with classify_reset_admission("capture_identity"):

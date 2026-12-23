@@ -47,27 +47,44 @@ _RESET_ADMISSION_CAUSES = {
 }
 
 
+_RESET_ATTESTATION_CAUSES = {
+    "unexpected reset stage owner": "acl_owner",
+    "unexpected reset stage ACL grant": "acl_grant",
+    "null reset stage DACL": "acl_null",
+    "unverified reset stage ACL entry": "acl_shape",
+    "reset stage DACL must be protected": "acl_unprotected",
+    "unexpected reset stage object": "object_identity",
+    "unverified reset stage identity fields": "metadata_fields",
+    "unverified reset stage handle information": "metadata_shape",
+    "unverified reset staging path or volume": "path_volume",
+}
+_RESET_TARGET_GROUPS = frozenset(("root", "config", "control", "data", "logs", "secrets"))
+
+
 class ResetAdmissionFailure(RecoveryRequired):
     """Pre-commit failure with a fixed categorical, non-sensitive support code."""
 
-    def __init__(self, stage, cause):
+    def __init__(self, stage, cause, *, target_group=None):
         super().__init__()
         if (stage not in _RESET_ADMISSION_STAGES
-                or cause not in {*_RESET_ADMISSION_CAUSES.values(), "attestation",
-                                 "stale_inventory", "stale_scope", "stale_confirmation"}):
+                or cause not in {*_RESET_ADMISSION_CAUSES.values(), *_RESET_ATTESTATION_CAUSES.values(),
+                                 "attestation", "stale_inventory", "stale_scope", "stale_confirmation"}
+                or (target_group is not None and
+                    (stage!="capture_file" or target_group not in _RESET_TARGET_GROUPS))):
             raise ValueError("invalid reset admission diagnostic")
-        self.diagnostic = f"{stage}.{cause}"
+        self.diagnostic = f"{stage}.{cause}" + (f".{target_group}" if target_group else "")
 
     def __str__(self):
         return f"{super().__str__()}\n[AWQM reset: {self.diagnostic}]"
 
 
 @contextmanager
-def classify_reset_admission(stage):
+def classify_reset_admission(stage, *, target_group=None):
     """Classify only bounded native/review errors without exposing messages or paths."""
     from .data_reset import StalePlan
 
-    if stage not in _RESET_ADMISSION_STAGES:
+    if (stage not in _RESET_ADMISSION_STAGES or (target_group is not None and
+            (stage!="capture_file" or target_group not in _RESET_TARGET_GROUPS))):
         raise ValueError("invalid reset admission stage")
     try:
         yield
@@ -77,7 +94,10 @@ def classify_reset_admission(stage):
         code = getattr(exc, "winerror", None)
         if type(code) is not int and not isinstance(exc, (ValueError, OSError)):
             raise
-        raise ResetAdmissionFailure(stage, _RESET_ADMISSION_CAUSES.get(code, "attestation")) from None
+        cause = _RESET_ADMISSION_CAUSES.get(code, "attestation")
+        if cause == "attestation" and type(exc) is ValueError:
+            cause = _RESET_ATTESTATION_CAUSES.get(str(exc), "attestation")
+        raise ResetAdmissionFailure(stage, cause, target_group=target_group) from None
 
 
 # Caption-only support IDs let support distinguish a native recovery gate from

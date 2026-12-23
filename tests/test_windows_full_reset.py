@@ -583,6 +583,26 @@ class FullResetAdmissionEvidenceTests(unittest.TestCase):
             with classify_reset_admission("arbitrary private path"):
                 raise OSError("never reached")
 
+    def test_native_capture_attestation_proves_category_without_data_paths(self):
+        from awqm.data_reset_fence import ResetAdmissionFailure, classify_reset_admission
+        for cause,code in (
+            ("unexpected reset stage owner", "acl_owner"),
+            ("unexpected reset stage ACL grant", "acl_grant"),
+            ("null reset stage DACL", "acl_null"),
+            ("unverified reset stage ACL entry", "acl_shape"),
+            ("unexpected reset stage object", "object_identity"),
+            ("unverified reset stage identity fields", "metadata_fields"),
+            ("private literal path", "attestation"),
+        ):
+            with self.subTest(code=code), self.assertRaises(ResetAdmissionFailure) as caught:
+                with classify_reset_admission("capture_file",target_group="control"):
+                    raise ValueError(cause)
+            self.assertEqual(caught.exception.diagnostic,"capture_file."+code+".control")
+            self.assertNotIn(cause,str(caught.exception))
+        with self.assertRaises(ValueError):
+            with classify_reset_admission("capture_file",target_group="D:/private"):
+                self.fail("accepted arbitrary group")
+
     def test_full_guard_failure_records_fixed_admission_boundary_without_mutating(self):
         from awqm.data_reset import StalePlan
         from awqm.data_reset_fence import ResetAdmissionFailure
