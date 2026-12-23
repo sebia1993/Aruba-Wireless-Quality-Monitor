@@ -1,5 +1,6 @@
 """Browser proof for two incident sections, partial retrieval and retained AP search."""
 from pathlib import Path
+import os
 from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 from time import time
@@ -152,14 +153,14 @@ def main():
         manager = HangInvestigationManager(root,clock=lambda:now)
         manager.register_manual_report(physical_ap_id="site:02:00:00:00:00:01",
             ap_name="TEST-AP-0001",owner_wlc_id="WLC-1",note="private-test-note")
-        with server(root) as (base,token,devices), pw.chromium.launch() as browser:
+        with server(root) as (base,token,devices), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
             devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
                 page = browser.new_page(viewport={"width":1366,"height":768})
                 page.goto(base+"#settings="+token)
                 exercise(page, now)
             assert not devices.monitor.requests
-        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(
+        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),
                 args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
             page = browser.new_page(viewport={"width":390,"height":844})
             login(page,url,"operator")
