@@ -555,6 +555,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.offline_create_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: S15 native configured Windows browser DPI evidence and separate CSS emulation
+        run: python -m tools.settings_native_dpi_validation --output browser-unified/settings-native-dpi --channels chrome msedge
       - name: Verify registration response loss does not repeat a committed append
         run: python -m tools.settings_append_lost_reply_browser
       - name: Verify attention recovery preserves the selected row and pending draft
