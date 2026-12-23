@@ -10683,7 +10683,7 @@ function showSettings(c){
   if(tab==="collection"){
     if(window.AwqmV15Panels?.collectionPolicyPanel){
       c.append(window.AwqmV15Panels.collectionPolicyPanel({
-        canEdit:desktopHost||admin,
+        canEdit:desktopHost||admin,compactDesktop:desktopHost,
         cadenceOwner:()=>expired||(desktopHost&&operatorLocal?.handoff)?null:sessionGeneration,
         onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
       }));
@@ -10726,7 +10726,11 @@ function showSettings(c){
       for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
       c.append(receipt);renderRetentionReceipts();
     }
-    if(availability?.retentionSettings)c.append(availability.retentionSettings());
+    if(availability?.retentionSettings){
+      const retention=availability.retentionSettings();
+      if(desktopHost&&retention.querySelector("h3"))retention.querySelector("h3").textContent="데이터 보관 기간 · AP 장애";
+      c.append(retention);
+    }
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){
       c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),
         el("p","최근 관측 Radio 상세에서 대상을 추가한 뒤 여기에서 함께 내보냅니다. 한 Radio만 저장하려면 상세에서 바로 만들 수 있습니다.","obs-note"));
@@ -11642,7 +11646,7 @@ function setLocation(v){
     $("restore-target").hidden=!viewContext.get(v)?.target;
     settingsTab=normalizeSettingsTab(settingsTab)||"devices";
     $("settings-tabs").hidden=!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
-    $("settings-home-back").hidden=!isSettings(v)||(desktopHost?settingsTab==="devices":settingsTab==="home");
+    $("settings-home-back").hidden=!isSettings(v)||(desktopHost?["devices","collection","data"].includes(settingsTab):settingsTab==="home");
     const displayOptions=$("operator-display-settings");
     displayOptions.hidden=expired||!isSettings(v)||["home","program","advanced-menu"].includes(settingsTab);
     if(displayOptions.hidden)displayOptions.open=false;

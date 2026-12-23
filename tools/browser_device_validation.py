@@ -3,6 +3,7 @@ from tools.command_browser import open_command_browser
 from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_routes import expand_advanced_settings
 import json
+import os
 import re
 from pathlib import Path
 import tempfile
@@ -606,7 +607,7 @@ def verify(output):
     from tools.browser_bss_totals import verify_bss_totals
     from tools.redesign_controls import verify as verify_controls
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.environ.get('AWQM_TEST_CHROMIUM'))
         try:
             verify_controls(browser, server)
             verify_bss_totals(browser, server)
@@ -793,6 +794,8 @@ def verify(output):
             expect(page.locator("#overview")).to_be_hidden()
             expect(page.locator("#header-collection-action")).to_contain_text("점검 중지")
             open_settings_category(page, "장비 관리")
+            if not page.locator("#slot").is_visible():
+                page.locator("#test-results .settings-device-choice").first.click()
             page.locator("#slot").select_option(label=fifth_name)
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Registered WLC names overflow the mobile viewport")
@@ -844,6 +847,8 @@ def verify(output):
             if not devices.profiles.alerts_enabled():
                 raise RuntimeError("Alert preference was not persisted")
             open_settings_category(page, "장비 관리")
+            if not page.locator("#slot").is_visible():
+                page.locator("#test-results .settings-device-choice").first.click()
             page.locator("#slot").select_option("WLC-2")
             page.locator("#stop").click()
             expect(page.locator("#stop")).to_be_disabled()
@@ -858,6 +863,7 @@ def verify(output):
             page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             open_settings_category(page, "모니터링")
+            page.locator("#settings-service-advanced > summary").click()
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
@@ -871,11 +877,14 @@ def verify(output):
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
             open_settings_category(page, "모니터링")
+            page.locator("#settings-service-advanced > summary").click()
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
             if devices.monitor.requests != expected:
                 raise RuntimeError("Handoff must not reconnect to WLC")
             open_settings_category(page, "장비 관리")
+            if not page.locator("#slot").is_visible():
+                page.locator("#test-results .settings-device-choice").first.click()
             page.locator("#slot").select_option("WLC-1")
             page.on("dialog", lambda dialog: dialog.accept())
             page.locator("#remove").click()
@@ -891,6 +900,7 @@ def verify(output):
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
             open_settings_category(page, "모니터링")
+            page.locator("#settings-service-advanced > summary").click()
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()

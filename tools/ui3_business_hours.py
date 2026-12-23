@@ -1,4 +1,5 @@
 """Exact route and reload verification in disposable Desktop and HTTPS fixtures."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -49,13 +50,13 @@ def exercise(page):
 with TemporaryDirectory() as tmp,sync_playwright() as pw:
     root=Path(tmp)
     view=synthetic_view(root/"fixture")
-    with server(root/"desktop") as (url,token,devices),pw.chromium.launch() as browser:
+    with server(root/"desktop") as (url,token,devices),pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
         with patch.object(devices.operations.diagnostics,"view",return_value=view):
             page=browser.new_page(viewport={"width":390,"height":840})
             page.goto(url+"#settings="+token)
             exercise(page)
             assert not devices.monitor.requests
-    with service_fixture(root/"service",view) as (url,cert),pw.chromium.launch(args=[
+    with service_fixture(root/"service",view) as (url,cert),pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=[
             "--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
         page=browser.new_page()
         login(page,url,"operator")

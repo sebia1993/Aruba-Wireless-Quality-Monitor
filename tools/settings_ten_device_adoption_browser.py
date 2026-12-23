@@ -58,6 +58,11 @@ class Shell(FixtureSession):
 
 
 def main():
+    evidence=Path(os.environ["AWQM_SETTINGS_EVIDENCE"]) if os.environ.get("AWQM_SETTINGS_EVIDENCE") else None
+    if evidence:
+        evidence.mkdir(parents=True,exist_ok=True)
+    def capture(page,name):
+        if evidence: page.screenshot(path=str(evidence/(name+".png")),full_page=True)
     with TemporaryDirectory() as temp, sync_playwright() as pw:
         root=Path(temp);(root/'config').mkdir()
         (root/'config/hang-role-scope.json').write_text(json.dumps({'version':1,'nodes':[
@@ -85,7 +90,8 @@ def main():
         with (server(root,monitor_factory=factory) as (base,token,devices),
               pw.chromium.launch(executable_path=os.environ.get('AWQM_TEST_CHROMIUM')) as browser,
               patch('awqm.registration_preview.open_session',side_effect=open_fixture)):
-            page=browser.new_page();page.goto(base+'#settings='+token);verify(page)
+            page=browser.new_page(viewport={'width':1366,'height':768});page.goto(base+'#settings='+token);verify(page)
+            capture(page,'first-connection')
             page.locator('#hosts').fill(',\t'.join(HOSTS));page.locator('#wizard-next').click()
             page.locator('#username').fill(USER);page.locator('#password').fill(PASSWORD)
             page.get_by_role('button',name='연결 확인',exact=True).click()
@@ -110,11 +116,50 @@ def main():
             assert all(shells[h].cpu_seen.wait(8) for h in HOSTS[:8])
             assert all(not any(cmd.startswith('show ap ') for cmd in shells[h].calls) for h in HOSTS[:2])
             assert shells[HOSTS[-2]].calls==['show version']
+            capture(page,'ten-device-completed')
             page.reload();verify(page)
             expect(page.locator('#test-summary')).to_contain_text('수집 중 8대 · 확인 필요 2대')
             assert attempts==list(HOSTS)
+            page.get_by_role('tab',name='수집 및 알림').click()
+            capture(page,'collection-alerts')
+            page.get_by_role('tab',name='데이터 관리').click()
+            capture(page,'data-management')
             page.close()
         assert all(shell.close_count==1 for shell in shells.values()),{h:s.close_count for h,s in shells.items()}
+        # New process-equivalent Desktop server and monitor over the same
+        # persisted profile; no auto-login after app/session termination.
+        with server(root,monitor_factory=factory) as (base,token,devices), pw.chromium.launch(
+                executable_path=os.environ.get('AWQM_TEST_CHROMIUM')) as browser:
+            page=browser.new_page(viewport={'width':1366,'height':768})
+            page.goto(base+'#settings='+token);verify(page)
+            rows=page.locator('#test-results tr[data-id]')
+            expect(rows).to_have_count(10)
+            expect(rows.first).to_contain_text('유형 확인 필요')
+            expect(rows.nth(1)).to_contain_text('로그인 거부')
+            expect(page.locator('#slot')).to_have_value(rows.first.get_attribute('data-id'))
+            detail=page.get_by_role('region',name='선택 장비 상세')
+            expect(detail).to_contain_text('유형 확인 필요')
+            assert tuple(p.host for p in devices.profiles.list())==HOSTS
+            assert attempts==list(HOSTS)
+            capture(page,'after-relaunch')
+            page.set_viewport_size({"width":390,"height":840})
+            expect(detail).to_be_hidden()
+            watch_row=rows.nth(1);choice=watch_row.locator(".settings-device-choice")
+            chosen=watch_row.get_attribute("data-id")
+            choice.click()
+            expect(detail).to_be_visible()
+            expect(detail).to_contain_text("로그인 거부")
+            expect(page.locator("#slot")).to_have_value(chosen)
+            expect(rows.first).to_be_hidden()
+            expect(detail.get_by_role("button",name="장비 목록으로",exact=True)).to_be_in_viewport()
+            expect(detail.locator("#settings-device-selected-title")).to_be_in_viewport()
+            capture(page,"narrow-detail")
+            detail.get_by_role("button",name="장비 목록으로",exact=True).click()
+            expect(detail).to_be_hidden()
+            expect(choice).to_be_visible()
+            expect(choice).to_be_focused()
+            capture(page,"narrow-roster")
+            page.close()
         print('S04 actual worker adoption: 10 registered, 8 connected, 2 held, 10 single attempts, 9 shells closed once')
 
 if __name__=='__main__':main()
