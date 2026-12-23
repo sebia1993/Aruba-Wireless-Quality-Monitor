@@ -441,21 +441,25 @@ class ReinstallScopeTests(unittest.TestCase):
     def test_persisted_fixture_snapshot_detects_credential_revision_or_missing_trust(self):
         from tools.installed_app_validation import _synthetic_registration_snapshot
         import sqlite3
+        from contextlib import closing
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp)
-            with sqlite3.connect(root/"devices.sqlite3") as db:
+            root=Path(temp).resolve(strict=True)
+            with closing(sqlite3.connect(root/"devices.sqlite3")) as db,db:
                 db.executescript("""CREATE TABLE profiles(id TEXT,host TEXT);
                     CREATE TABLE ssh_host_keys(host TEXT,port INTEGER,fingerprint TEXT);
                     CREATE TABLE shared_account(id INTEGER,revision BLOB,credential BLOB);
                     INSERT INTO profiles VALUES('WLC-1','192.0.2.11');
                     INSERT INTO shared_account VALUES(1,X'01',X'02');""")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("SELECT 1")
             before=_synthetic_registration_snapshot(root,seed_pin=True)
             self.assertEqual(before,_synthetic_registration_snapshot(root))
-            with sqlite3.connect(root/"devices.sqlite3") as db:
+            with closing(sqlite3.connect(root/"devices.sqlite3")) as db,db:
                 db.execute("UPDATE shared_account SET revision=X'03'")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("SELECT 1")
             self.assertNotEqual(before,_synthetic_registration_snapshot(root))
-            with sqlite3.connect(root/"devices.sqlite3") as db:
+            with closing(sqlite3.connect(root/"devices.sqlite3")) as db,db:
                 db.execute("DELETE FROM ssh_host_keys")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("SELECT 1")
             with self.assertRaises(RuntimeError): _synthetic_registration_snapshot(root)
 
     def test_reinstall_exact_b_retains_and_c_fresh_only(self):

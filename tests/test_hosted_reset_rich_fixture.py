@@ -10,8 +10,13 @@ from awqm.data_reset import Mode,preview
 class RichFixtureTransfer(TestCase):
     def setUp(self):
         self.tmp=self.enterContext(TemporaryDirectory())
-        self.source=Path(self.tmp)/"sealed"
-        self.root=Path(self.tmp)/"AWQM"/"desktop"
+        # Windows tempfile may return an 8.3 short-name alias (RUNNER~1).
+        # The generator resolves its new destination; pass the same canonical
+        # path to the strict observer. Never normalize an untrusted destination
+        # inside the observer or weaken the hosted exact-profile guard.
+        base=Path(self.tmp).resolve(strict=True)
+        self.source=base/"sealed"
+        self.root=base/"AWQM"/"desktop"
         self.root.mkdir(parents=True)
         self.manifest=build(self.source)
 
@@ -29,6 +34,15 @@ class RichFixtureTransfer(TestCase):
             import_fixture(self.source,self.root)
         self.assertEqual(list(self.root.iterdir()),[])
 
+    def test_noncanonical_input_is_rejected_and_canonical_test_path_is_accepted(self):
+        alias=self.source.parent/"AWQM"/".."/"sealed"
+        self.assertNotEqual(alias,self.source)
+        self.assertEqual(alias.resolve(strict=True),self.source)
+        with self.assertRaises(RuntimeError):
+            import_fixture(alias,self.root)
+        self.assertEqual(list(self.root.iterdir()),[])
+        self.assertEqual(import_fixture(alias.resolve(strict=True),self.root),self.manifest)
+
     @skipUnless(os.name=="posix","descriptor-rooted local stage proof")
     def test_native_scope_stage_observations_for_history_and_full(self):
         from awqm import data_reset_journal as journal
@@ -42,7 +56,7 @@ class RichFixtureTransfer(TestCase):
         for name in plan.purge_files:(self.root/name).unlink()
         self.assertTrue(all(observe(self.root,"HISTORY",self.manifest).values()))
         # Independent fresh tree: full expected scope removes all six members.
-        fresh=Path(self.tmp)/"full"/"AWQM"/"desktop";fresh.mkdir(parents=True)
+        fresh=Path(self.tmp).resolve(strict=True)/"full"/"AWQM"/"desktop";fresh.mkdir(parents=True)
         import_fixture(self.source,fresh)
         full=preview(fresh,"desktop",Mode.FULL)
         self.assertTrue(set(FILES)<=set(full.purge_files))
