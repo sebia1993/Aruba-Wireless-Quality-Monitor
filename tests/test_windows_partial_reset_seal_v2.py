@@ -99,6 +99,40 @@ class PartialV2(TestCase):
         other=raw.replace(self.approval.approval_digest.encode(),b'1'*64)
         with self.assertRaises(RecoveryRequired):decode_terminal_closeout(closeout,self.plan,self.intent,self.owner,'commit',partial_seal_raw=other)
 
+    def test_startup_discovery_reuses_exact_held_partial_closeout_seal(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from awqm.windows_partial_reset_seal import encode_partial_reset_seal,decode_partial_reset_seal
+        from awqm.windows_reset_terminal import terminal_closeout_bytes,terminal_control_leaves
+        from awqm.desktop_reset_recovery import _inspect_partial_finalizing_reset,FinalizingReset
+        raw=encode_partial_reset_seal(self.plan,self.intent,self.receipt,self.approval,self.records)
+        terminal=terminal_reset_evidence(self.plan,self.intent,self.owner,partial_seal_raw=raw,
+            history_raw=self.history.bytes(),custody_raw=self.custody.bytes(),mixed_raw=self.transfer.bytes(),
+            history_phases=('held','held'),mixed_phases=('replacement_present',),disposition='commit')
+        payloads=(self.history.bytes(),self.custody.bytes(),self.transfer.bytes(),terminal.bytes(),self.intent.bytes())
+        controls=tuple((leaf,(7,100+i),payload) for i,(leaf,payload) in enumerate(zip(terminal_control_leaves(self.plan,self.intent),payloads,strict=True)))
+        closeout,inventory=terminal_closeout_bytes(self.plan,self.intent,self.owner,'commit',controls,partial_seal_raw=raw)
+        def gate():return True
+        gate.partial_proof=decode_partial_reset_seal(raw,self.plan,self.intent,self.owner)
+        gate.partial_seal_raw=raw
+        gate.partial_plan=self.plan
+        with (patch("awqm.uninstall_scope.owned_file",side_effect=lambda root,name:object() if "closeout" in name else None),
+              patch("awqm.windows_partial_reset_coordinator.load_partial_reset_candidate",return_value=(self.plan,self.intent)),
+              patch("awqm.windows_security.current_sid",return_value=self.owner),
+              patch("awqm.data_reset_quiescence.read_windows_desktop_recovery_intent",side_effect=lambda *a,**k:nullcontext(gate)),
+              patch("awqm.windows_security._hold_windows_reset_evidence",side_effect=lambda *a,**k:nullcontext(((7,999),closeout))),
+              patch("awqm.windows_security.observe_windows_terminal_cleanup",return_value=None),
+              patch("awqm.windows_security.observe_windows_terminal_control_cleanup",return_value=None),
+              patch("awqm.windows_partial_reset_coordinator.resume_partial_reset_candidate") as resume):
+            self.assertEqual(_inspect_partial_finalizing_reset(self.plan.root,self.intent,self.owner),
+                FinalizingReset(self.intent.id,self.plan.mode,'commit',phase='closeout',partial=True))
+            resume.assert_not_called()
+            for seal in (None,raw+b'\n',raw.replace(self.approval.approval_digest.encode(),b'1'*64)):
+                gate.partial_seal_raw=seal
+                with self.assertRaises(RecoveryRequired):
+                    _inspect_partial_finalizing_reset(self.plan.root,self.intent,self.owner)
+            resume.assert_not_called()
+
     def test_partial_rollback_proves_all_originals_without_backup_copy_read(self):
         from awqm.windows_partial_reset_seal import encode_partial_reset_seal
         raw=encode_partial_reset_seal(self.plan,self.intent,self.receipt,self.approval,self.records)

@@ -158,7 +158,11 @@ def _inspect_partial_finalizing_reset(root,intent,owner):
                         partial_rollback=choice=="rollback") as revalidate:
                     with _hold_windows_reset_evidence(root,".awqm-reset-closeout-"+intent.id,intent.root_identity,owner,
                                                        include_identity=True) as (identity,payload):
-                        controls,inventory=decode_terminal_closeout(payload,plan,intent,owner,choice)
+                        # The V3 closeout is cryptographically bound to the
+                        # same owner-private partial seal held by this gate.
+                        # Never infer authority from the closeout alone.
+                        controls,inventory=decode_terminal_closeout(payload,plan,intent,owner,choice,
+                            partial_seal_raw=getattr(revalidate,"partial_seal_raw",None))
                         native._check_backed_control_records(plan,intent,owner,controls,revalidate)
                         if (identity in {row[1] for row in controls}
                                 or observe_windows_terminal_cleanup(plan,intent,owner,inventory,directories=True) is not None):
