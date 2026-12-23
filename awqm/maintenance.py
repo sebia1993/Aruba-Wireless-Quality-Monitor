@@ -794,7 +794,10 @@ class Maintenance:
                 return False
         if not admitted():return BackupRun("owner_unavailable"),None
         try:
-            with settings_restore_guard(self.backup_schedule.root):
+            # The Service gate is a read-only admission check. Its strict
+            # Windows mutex must not create a caller-owned control folder or
+            # fall back to a session-local lock, even in the fixed topology.
+            with settings_restore_guard(self.backup_schedule.root,strict_global=not self.desktop):
                 events=None
                 if self.desktop:
                     from .backup_operation_events import BackupOperationEvents
@@ -844,7 +847,10 @@ class Maintenance:
                 self.state["scheduled_backup_state"]="owner_unavailable"
                 record_event(BackupRun("owner_unavailable"))
                 return
-            with settings_restore_guard(self.backup_schedule.root):
+            # The Service gate is a read-only admission check. Its strict
+            # Windows mutex must not create a caller-owned control folder or
+            # fall back to a session-local lock, even in the fixed topology.
+            with settings_restore_guard(self.backup_schedule.root,strict_global=not self.desktop):
                 result=run_due_backup(self.store,self.backup_schedule,self.backup_root,now,
                     authorized=admitted,usage=self.usage,
                     desktop_state=self.backup_schedule.root if self.desktop else None,

@@ -101,6 +101,38 @@ class ScheduledBackupRunnerTests(unittest.TestCase):
         self.assertEqual(status["scheduled_backup_state"],"verified")
         self.assertNotIn(str(self.root),repr(status))
 
+    def test_service_backup_guard_never_creates_untrusted_control_directory(self):
+        from awqm.maintenance import Maintenance
+        from awqm.control_ledger import settings_restore_guard
+        from contextlib import contextmanager
+        self.configure()
+        m=Maintenance(self.source,self.destination,clock=lambda:self.now,usage=self.space,
+                      core_only=True,desktop=False,backup_schedule_root=self.root,
+                      backup_owner_authorized=lambda:True,
+                      scheduled_service_owner=("service","fixture",((1,2),)))
+        control=self.root/"control"
+        self.assertFalse(control.exists())
+        calls=[]
+        @contextmanager
+        def observed_guard(root,*,strict_global=False):
+            calls.append(strict_global)
+            # Synthetic Windows native mutex adapter; actual guard code
+            # must avoid the generic caller-mode directory creation.
+            with patch("awqm.control_ledger.sys.platform","win32"), \
+                 patch("awqm.control_ledger._acquire_win32_global_mutex",return_value=object()), \
+                 patch("awqm.control_ledger._release_win32_mutex"):
+                with settings_restore_guard(root,strict_global=strict_global):
+                    yield
+        from awqm.backup_schedule import BackupRun
+        with patch("awqm.control_ledger.settings_restore_guard",side_effect=observed_guard), \
+             patch("awqm.backup_schedule.run_due_backup",return_value=BackupRun("verified","fixture",self.now)), \
+             patch("awqm.backup_schedule.run_manual_backup",return_value=BackupRun("verified","fixture")):
+            m._tick_scheduled_backup(self.now)
+            result,_=m.manual_backup(authorized=lambda:True)
+        self.assertEqual(result.state,"verified")
+        self.assertEqual(calls,[True,True])
+        self.assertFalse(control.exists())
+
     def test_durable_failure_and_recovery_share_exact_receipt_without_repeating(self):
         from awqm.maintenance import Maintenance,BackgroundMaintenance
         from awqm.local_diagnostics import LocalDiagnostics

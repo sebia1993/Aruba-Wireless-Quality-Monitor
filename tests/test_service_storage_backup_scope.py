@@ -76,3 +76,46 @@ class ServicePointOwnerScope(unittest.TestCase):
                     self.assertFalse((backup/"must-not-publish").exists())
                     self.assertEqual(verify(out),manifest)
             finally:modern.close()
+
+
+class ServiceControlPreparation(unittest.TestCase):
+    def test_existing_untrusted_control_directory_is_never_repaired(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from awqm.observation_restore_pointer import _prepare_service_control_ledger
+        with TemporaryDirectory() as td:
+            root=Path(td);folder=root/"control";folder.mkdir()
+            sentinel=folder/"existing";sentinel.write_bytes(b"preserve")
+            scope=("service","fixture",((1,2),))
+            registry=SimpleNamespace(root=root,_binding=lambda:scope)
+            with patch("awqm.observation_restore_pointer.sys.platform","win32"), \
+                 patch("awqm.storage_locations.fixed_local",side_effect=lambda path:path.resolve()), \
+                 patch("awqm.windows_security.check_acl",side_effect=ValueError("unexpected ACL grant")), \
+                 patch("awqm.service_storage_security.mkdir_service_stage") as mkdir, \
+                 patch("awqm.service_storage_security.open_service_stage_file") as create:
+                with self.assertRaisesRegex(ValueError,"unexpected ACL grant"):
+                    _prepare_service_control_ledger(registry,scope,lambda:True)
+                mkdir.assert_not_called();create.assert_not_called()
+            self.assertEqual(tuple(folder.iterdir()),(sentinel,))
+            self.assertEqual(sentinel.read_bytes(),b"preserve")
+
+    def test_missing_control_created_only_through_protected_service_creator(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from awqm.observation_restore_pointer import _prepare_service_control_ledger
+        with TemporaryDirectory() as td:
+            root=Path(td);folder=root/"control";scope=("service","fixture",((1,2),))
+            registry=SimpleNamespace(root=root,_binding=lambda:scope)
+            def mkdir(path,sid):
+                self.assertEqual((path,sid),(folder,scope[1]));path.mkdir()
+            def create(path,sid):
+                self.assertEqual((path,sid),(folder/"control-ledger.db",scope[1]));return path.open("xb")
+            with patch("awqm.observation_restore_pointer.sys.platform","win32"), \
+                 patch("awqm.storage_locations.fixed_local",side_effect=lambda path:path.resolve()), \
+                 patch("awqm.windows_security.check_acl") as acl, \
+                 patch("awqm.service_storage_security.mkdir_service_stage",side_effect=mkdir) as make, \
+                 patch("awqm.service_storage_security.open_service_stage_file",side_effect=create) as file:
+                _prepare_service_control_ledger(registry,scope,lambda:True)
+                make.assert_called_once();file.assert_called_once()
+                self.assertEqual(acl.call_count,2)
+            self.assertEqual(tuple(folder.iterdir()),(folder/"control-ledger.db",))
