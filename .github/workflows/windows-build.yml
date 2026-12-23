@@ -847,18 +847,12 @@ jobs:
         run: |
           $bootstrap = Join-Path $env:RUNNER_TEMP 'awqm-runtime-control-bootstrap.py'
           $code = @'
-          import json,os,sys,re
+          import json,os,sys,re,threading
           from pathlib import Path
           marker=Path(os.environ["ProgramData"])/"AWQM"/"logs"/"native-runtime-control-bootstrap.json"
           def report(stage,**extra):
               marker.write_text(json.dumps({"stage":stage,**extra}),encoding="utf-8")
-          report("frozen_bootstrap_started")
-          try:
-              from tools.hosted_scm_validation import _runtime_control_probe_child
-              report("application_imported")
-              code=_runtime_control_probe_child(sys.argv[1])
-              report("child_completed",exit_code=code)
-          except BaseException as exc:
+          def record_error(exc):
               import traceback
               frames=traceback.extract_tb(exc.__traceback__)
               allowed={"awqm-runtime-control-bootstrap.py","hosted_scm_validation.py","service_config.py",
@@ -882,8 +876,37 @@ jobs:
                      import_location=where,import_reason=reason,
                      source_frames=[f"{Path(f.filename).name}:{f.name if f.name.isidentifier() else 'module'}:{f.lineno}"
                                     for f in frames[-8:] if Path(f.filename).name in allowed])
-              code=4
-          raise SystemExit(code)
+          report("frozen_bootstrap_started")
+          try:
+              import win32service,win32serviceutil,servicemanager
+              class NativeControlProof(win32serviceutil.ServiceFramework):
+                  _svc_name_="AWQMNativeControlProof"
+                  _svc_display_name_="AWQM isolated native control proof"
+                  def __init__(self,args):
+                      self.mode=args[1] if len(args)==2 else None
+                      self.stop_event=threading.Event()
+                      super().__init__(args)
+                  def SvcStop(self):
+                      self.stop_event.set()
+                      self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING,waitHint=10000)
+                  def SvcDoRun(self):
+                      report("scm_dispatch_entered")
+                      try:
+                          from tools.hosted_scm_validation import _runtime_control_probe_child
+                          report("application_imported")
+                          code=_runtime_control_probe_child(self.mode,scm_dispatch=True)
+                          report("child_completed",exit_code=code)
+                      except BaseException as exc:
+                          record_error(exc)
+                      finally:
+                          self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+              servicemanager.Initialize()
+              servicemanager.PrepareToHostSingle(NativeControlProof)
+              report("scm_dispatch_starting")
+              servicemanager.StartServiceCtrlDispatcher()
+          except BaseException as exc:
+              record_error(exc)
+              raise SystemExit(4)
           '@
           [IO.File]::WriteAllText($bootstrap,$code,[Text.UTF8Encoding]::new($false))
           # The generated spec lives under RUNNER_TEMP. Resolve data inputs

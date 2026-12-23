@@ -1557,7 +1557,7 @@ def run(args, report):
             win32net.NetUserDel(None, account)
 
 
-def _runtime_control_probe_child(mode):
+def _runtime_control_probe_child(mode,*,scm_dispatch=False):
     """Actual HTTPS handler under dedicated nonadmin primary token.
 
     The only replaced component is the local synthetic web credential
@@ -1584,9 +1584,19 @@ def _runtime_control_probe_child(mode):
     from awqm.web_config import WebConfig,tls_context
     from awqm.windows_security import check_identity,check_acl
     import win32security as sec
-    require_hosted()
-    require(os.environ.get("AWQM_NATIVE_PROOF_VARIANT")=="runtime-control"
-            and mode in {"unsafe","fresh","reopen"},"Exact runtime-control proof required")
+    require(mode in {"unsafe","fresh","reopen"},"Exact runtime-control proof required")
+    if scm_dispatch:
+        # The dedicated SCM registration is verified by the hosted parent.
+        # No runner environment is expected in Session 0; only the private
+        # frozen verifier executable can enter this separate test route.
+        from awqm.service_config import fixed_local
+        require(getattr(sys,"frozen",False) and
+                fixed_local(Path(sys.executable))==fixed_local(Path(os.environ["ProgramFiles"])/"AWQM-Native-Control-Probe")/"AWQMNativeControlProbe.exe",
+                "Exact installed private proof executable required")
+    else:
+        require_hosted()
+        require(os.environ.get("AWQM_NATIVE_PROOF_VARIANT")=="runtime-control",
+                "Exact runtime-control proof required")
     root=default_root();cfg=load_config(root)
     out=root/"logs/native-runtime-control-result.json"
     marker=root/"logs/native-runtime-control-bootstrap.json"
@@ -1712,95 +1722,74 @@ def _runtime_control_probe_child(mode):
     return 0 if result["result"]=="pass" else 3
 
 
-def _native_create_with_service_token(token,application,command,environment,cwd):
-    """Equivalent primary-token launch when runner lacks AssignPrimaryToken.
-
-    No new user credentials, elevation, thread impersonation, or fallback
-    to the caller's identity. Use the exact already-authenticated token.
-    """
-    import ctypes
-    from ctypes import wintypes as w
-    class StartupInfo(ctypes.Structure):
-        _fields_=[("cb",w.DWORD),("lpReserved",w.LPWSTR),("lpDesktop",w.LPWSTR),("lpTitle",w.LPWSTR),
-                  ("dwX",w.DWORD),("dwY",w.DWORD),("dwXSize",w.DWORD),("dwYSize",w.DWORD),
-                  ("dwXCountChars",w.DWORD),("dwYCountChars",w.DWORD),("dwFillAttribute",w.DWORD),
-                  ("dwFlags",w.DWORD),("wShowWindow",w.WORD),("cbReserved2",w.WORD),
-                  ("lpReserved2",ctypes.c_void_p),("hStdInput",w.HANDLE),("hStdOutput",w.HANDLE),("hStdError",w.HANDLE)]
-    class ProcessInfo(ctypes.Structure):
-        _fields_=[("hProcess",w.HANDLE),("hThread",w.HANDLE),("dwProcessId",w.DWORD),("dwThreadId",w.DWORD)]
-    env=ctypes.create_unicode_buffer("\0".join(f"{key}={value}" for key,value in
-        sorted(environment.items(),key=lambda row:row[0].casefold()))+"\0\0")
-    command_buffer=ctypes.create_unicode_buffer(command)
-    si=StartupInfo();si.cb=ctypes.sizeof(si);pi=ProcessInfo()
-    adv=ctypes.WinDLL("advapi32",use_last_error=True)
-    create=adv.CreateProcessWithTokenW
-    create.argtypes=[w.HANDLE,w.DWORD,w.LPCWSTR,w.LPWSTR,w.DWORD,ctypes.c_void_p,w.LPCWSTR,
-                     ctypes.POINTER(StartupInfo),ctypes.POINTER(ProcessInfo)]
-    create.restype=w.BOOL
-    # CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, no LOGON_WITH_PROFILE.
-    if not create(int(token),0,application,command_buffer,0x08000400,ctypes.cast(env,ctypes.c_void_p),cwd,
-                  ctypes.byref(si),ctypes.byref(pi)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
-    kernel.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD];kernel.WaitForSingleObject.restype=w.DWORD
-    kernel.GetExitCodeProcess.argtypes=[w.HANDLE,ctypes.POINTER(w.DWORD)];kernel.GetExitCodeProcess.restype=w.BOOL
-    kernel.TerminateProcess.argtypes=[w.HANDLE,w.UINT];kernel.TerminateProcess.restype=w.BOOL
-    kernel.CloseHandle.argtypes=[w.HANDLE];kernel.CloseHandle.restype=w.BOOL
-    try:
-        wait=kernel.WaitForSingleObject(pi.hProcess,120000)
-        evidence={"launch_method":"CreateProcessWithTokenW","wait_result":wait,"timed_out":wait==258}
-        if wait!=0:
-            evidence["termination_requested"]=bool(kernel.TerminateProcess(pi.hProcess,4))
-            evidence["termination_verified"]=kernel.WaitForSingleObject(pi.hProcess,5000)==0
-        result=w.DWORD()
-        if kernel.GetExitCodeProcess(pi.hProcess,ctypes.byref(result)):
-            evidence["exit_code"]=result.value
-        return evidence
-    finally:
-        kernel.CloseHandle(pi.hThread);kernel.CloseHandle(pi.hProcess)
-
-
 def _native_runtime_control_child_process(root,probe_root,account,password,mode):
-    """Launch exact Service-logon primary token; never impersonate only a thread."""
-    import sys,win32api,win32con,win32event,win32process,win32profile
-    import win32security as sec
+    """Run the dedicated native SCM proof service, not an interactive token.
+
+    This registration is confined to the disposable hosted VM and the
+    exact frozen proof program. No production service control is performed.
+    """
+    import win32service as w
+    from awqm.windows_security import account_sid
     require_hosted()
-    require(scm_info()[1]==1,"Native runtime child requires stopped frozen Service")
+    require(scm_info()[1]==1,"Native control probe requires stopped frozen AWQM")
+    require(mode in {"unsafe","fresh","reopen"},"Unknown runtime-control proof mode")
     application=probe_root/"AWQMNativeControlProbe.exe"
     require(application.is_file(),"Native frozen runtime-control probe executable missing")
-    env=subprocess.list2cmdline([str(application),mode])
-    token=sec.LogonUser(account,".",password,win32con.LOGON32_LOGON_SERVICE,win32con.LOGON32_PROVIDER_DEFAULT)
-    privileges=sec.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_ADJUST_PRIVILEGES|win32con.TOKEN_QUERY)
-    old=sec.AdjustTokenPrivileges(privileges,False,[(sec.LookupPrivilegeValue(None,name),win32con.SE_PRIVILEGE_ENABLED)
-        for name in ("SeAssignPrimaryTokenPrivilege","SeIncreaseQuotaPrivilege")])
+    name="AWQMNativeControlProof"
+    command=f'"{application}"'
+    principal=os.environ["COMPUTERNAME"]+chr(92)+account
+    handle=w.OpenSCManager(None,None,w.SC_MANAGER_CONNECT|w.SC_MANAGER_CREATE_SERVICE)
+    service=None
+    evidence={"launch_method":"SCM_dedicated_proof","timed_out":False}
     try:
-        child_env=win32profile.CreateEnvironmentBlock(token,False)
-        for name in ("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_JOB","GITHUB_REF_NAME",
-                     "GITHUB_EVENT_NAME","GITHUB_REPOSITORY","AWQM_NATIVE_PROOF_VARIANT"):
-            child_env[name]=os.environ[name]
-        for key in tuple(child_env):
-            if key.casefold() in {"programdata","pythonhome","pythonpath","temp","tmp"}:
-                child_env.pop(key)
-        child_env.update(ProgramData=str(root.parent),TEMP=str(root/"logs"),TMP=str(root/"logs"))
-        try:
-            process,thread,_,_=win32process.CreateProcessAsUser(token,str(application),env,None,None,
-                False,win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,child_env,str(probe_root),win32process.STARTUPINFO())
-        except Exception as exc:
-            if getattr(exc,"winerror",None)!=1314:raise
-            return _native_create_with_service_token(token,str(application),env,child_env,str(probe_root))
-        try:
-            wait=win32event.WaitForSingleObject(process,120000)
-            evidence={"launch_method":"CreateProcessAsUser","wait_result":wait,"timed_out":wait==258}
-            if wait!=win32event.WAIT_OBJECT_0:
-                win32process.TerminateProcess(process,4)
+        try:existing=w.OpenService(handle,name,w.SERVICE_QUERY_STATUS)
+        except w.error as exc:
+            if exc.winerror!=1060:raise
+        else:
+            w.CloseServiceHandle(existing)
+            raise RuntimeError("Unexpected existing native proof service")
+        service=w.CreateService(handle,name,"AWQM isolated native control proof",w.SERVICE_ALL_ACCESS,
+            w.SERVICE_WIN32_OWN_PROCESS,w.SERVICE_DEMAND_START,w.SERVICE_ERROR_NORMAL,
+            command,None,0,None,principal,password)
+        config=w.QueryServiceConfig(service)
+        require(config[1]==w.SERVICE_DEMAND_START and
+                os.path.normcase(config[3])==os.path.normcase(command) and
+                account_sid(config[7])==account_sid(principal),
+                "Exact dedicated proof SCM account/image binding not verified")
+        evidence["exact_proof_scm_account_image"]=True
+        w.StartService(service,[mode])
+        deadline=time.monotonic()+120
+        while time.monotonic()<deadline:
+            status=w.QueryServiceStatus(service)
+            if status[1]==w.SERVICE_STOPPED:break
+            time.sleep(0.25)
+        else:
+            evidence["timed_out"]=True
+            try:
+                w.ControlService(service,w.SERVICE_CONTROL_STOP)
                 evidence["termination_requested"]=True
-                evidence["termination_verified"]=win32event.WaitForSingleObject(process,5000)==win32event.WAIT_OBJECT_0
-            evidence["exit_code"]=win32process.GetExitCodeProcess(process)
-            return evidence
-        finally:
-            thread.Close();process.Close()
+            except w.error as exc:evidence["stop_request_winerror"]=exc.winerror
+            try:wait_for("isolated proof service stopping",lambda:w.QueryServiceStatus(service)[1]==w.SERVICE_STOPPED,5)
+            except RuntimeError:pass
+        status=w.QueryServiceStatus(service)
+        evidence["termination_verified"]=status[1]==w.SERVICE_STOPPED
+        evidence["scm_state"]=status[1]
+        evidence["scm_win32_exit_code"]=status[3]
+        evidence["scm_service_exit_code"]=status[4]
+        evidence["exit_code"]=status[3] if evidence["termination_verified"] else None
+        evidence["wait_result"]=0 if evidence["termination_verified"] and not evidence["timed_out"] else 258
     finally:
-        sec.AdjustTokenPrivileges(privileges,False,old);privileges.Close();token.Close()
+        if service is not None:
+            try:
+                if w.QueryServiceStatus(service)[1]==w.SERVICE_STOPPED:
+                    w.DeleteService(service)
+                    evidence["proof_registration_removed"]=True
+                else:
+                    evidence["proof_registration_removed"]=False
+            finally:w.CloseServiceHandle(service)
+        w.CloseServiceHandle(handle)
+    return evidence
+
 
 
 def verify_native_runtime_control(root,account,password,service_sid,evidence):
@@ -1862,7 +1851,8 @@ def verify_native_runtime_control(root,account,password,service_sid,evidence):
         evidence[mode]["native_process"]=native
         evidence[mode]["bootstrap"]=status
         require(native.get("exit_code")==0 and native.get("timed_out") is False
-                and native.get("wait_result")==0 and evidence[mode].get("result")=="pass",
+                and native.get("wait_result")==0 and native.get("proof_registration_removed") is True
+                and evidence[mode].get("result")=="pass",
                 "Native runtime-control child did not pass")
     def descriptor(path):
         flags=sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION
