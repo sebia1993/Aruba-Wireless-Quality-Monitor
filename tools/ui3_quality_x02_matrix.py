@@ -79,9 +79,12 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
     for name in ("AP 목록", "장애 관리"):
         reachable(quality.get_by_role("button", name=name, exact=True))
     controls = page.get_by_role("group", name="AP 상태별 조회")
-    for name in ("이상 의심 AP", "장애 AP"):
+    for name in ("확인 필요 AP", "장애 확정 AP", "전체 AP"):
         reachable(controls.get_by_role("button", name=name, exact=True))
     no_page_overflow()
+    activate(controls.get_by_role("button", name="전체 AP", exact=True))
+    expect(page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")).to_have_count(25)
+    expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
 
     row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="TEST-AP-02")
     activate(row.locator("[data-physical-ap]"))

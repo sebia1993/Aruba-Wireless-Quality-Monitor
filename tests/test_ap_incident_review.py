@@ -166,6 +166,50 @@ class UnifiedReviewTests(TestCase):
         self.assertEqual(actual,[True,False])
         self.assertEqual(actual,[r["review"]["unknown"] for r in all_rows])
 
+    def test_work_order_2000_ap_cohort_and_case_counts_are_distinct(self):
+        # Explicit synthetic evidence inputs exercise the production shared
+        # projection, not a claim of 2000 live devices or browser timings.
+        from awqm.ap_incident_review import project_ap_review, compact_noc_review, case_workflow
+        now=1735788840
+        rows=[dict(id=f"ap{i}",controller="w1" if i%2 else "w2",ap_name=f"TEST-{i}",
+                   operator_reading=dict(fresh_rows=1,scope_rows=1,review_rf_reasons=[]))
+              for i in range(2000)]
+        connections=[dict(ap_token=r["id"],controller=r["controller"],state="connected",last_valid=now)
+                     for r in rows]
+        for i,seconds in ((0,1260),(1,420)):
+            connections[i].update(state="disconnected",down_since=now-seconds)
+        connections[1]["occurrences"]=4
+        for i in (7,8):
+            connections[i].update(state="unavailable")
+        rows[3]["operator_reading"]["review_rf_reasons"]=[dict(kind="rf_danger",metric="utilization",value=89)]
+        rows[4]["operator_reading"]["review_rf_reasons"]=[dict(kind="rf_watch",metric="interference",value=18)]
+        hangs=[dict(ap_token="ap2",controller="w2",observed_at=now)]
+        def event(i,ident,kind,**data):
+            row=dict(id=ident,source=kind,kind=kind,target=rows[i]["id"],controller=rows[i]["controller"],
+                     started=now-1800,impact=False,**data)
+            row["workflow"]=case_workflow(row)
+            return row
+        cases=[event(0,"H-201","hang",actual_work=True,assignee="fixture"),
+               event(1,"D-107","availability",reason="STATE_DOWN"),
+               event(2,"H-204","hang",suspected=True),
+               event(3,"R-311","rf"),
+               event(5,"V-123","availability",observed_recovery=now-240)]
+        cases[0].update(impact=True,impact_at=now-1080)
+        coverage=dict(connection="observed",hang="ready",incidents="ready")
+        counts,cohort=project_ap_review(rows,connections=connections,hangs=hangs,incidents=cases,
+                                        mode="all",coverage=coverage)
+        self.assertEqual(counts,dict(all=2000,review=5,confirmed=1,unknown=2))
+        counts["coverage"]=coverage
+        noc=compact_noc_review(cohort,counts,cases,narrow=False,at=now)
+        self.assertEqual({r["id"] for r in noc["rows"]},{f"ap{i}" for i in range(5)})
+        self.assertEqual(noc["cases"],dict(total=5,impact_confirmed=1,action_needed=3,
+                         working=1,recovery_pending=1,held=0,complete=True))
+        self.assertEqual([r["id"] for r in noc["confirmed_cases"]],["H-201"])
+        self.assertEqual([r["kind"] for r in noc["rows"][0]["review"]["reasons"]],["impact","down"])
+        self.assertEqual({r["kind"] for r in cohort[1]["review"]["reasons"]},{"down","repeat"})
+        self.assertNotIn("ap5",{r["id"] for r in noc["rows"]})
+        self.assertEqual(noc["rows"][0]["review"]["reasons"][1]["observed_seconds"],1260)
+
     def test_projection_before_paging_and_actual_radio_scope(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
