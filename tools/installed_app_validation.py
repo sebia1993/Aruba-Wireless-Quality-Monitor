@@ -560,8 +560,32 @@ def _owned_uninstall_attestation_code(hwnd,owner):
     return matches[0] if len(matches)==1 else None
 
 
+def _native_selector_role(text, kind, style):
+    """Map observed native button semantics, not internal dialog-manager IDs.
+
+    Hosted Windows exposed all three exact radio labels as BS_AUTORADIOBUTTON
+    children but assigned different GetDlgCtrlID values. TaskDialog's public
+    result IDs are not guaranteed to be the child HWND's IDs. Only visible
+    same-process exact text and native button type qualify a logical role.
+    """
+    if kind != "button":
+        return None
+    if style in (4,9):  # BS_RADIOBUTTON / BS_AUTORADIOBUTTON
+        return {
+            "A. 프로그램만 제거 (장비·설정·수집 이력 보존)":1101,
+            "B. 프로그램과 수집 이력 제거 (장비·설정 보존)":1102,
+            "C. 프로그램과 모든 AWQM 데이터 제거":1103,
+        }.get(text)
+    if style in (0,1):  # BS_PUSHBUTTON / BS_DEFPUSHBUTTON
+        if text=="선택한 범위로 계속":
+            return 1001
+        if text in ("Cancel","취소"):
+            return 2
+    return None
+
+
 def _selector_radio_evidence(rows):
-    """Interpret only three exact, visible native state readbacks."""
+    """Interpret only three exact, visible native state readbacks by logical role."""
     if (len(rows)!=3 or {ident for ident,_,_ in rows}!={1101,1102,1103}
             or any(ok is not True or type(value) is not int or value not in (0,1)
                    for _,ok,value in rows)):
@@ -786,19 +810,17 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                 text=ctypes.create_unicode_buffer(1024);n=ctypes.c_size_t()
                 readable=bool(user.SendMessageTimeoutW(control,0x000D,len(text),
                     ctypes.addressof(text),2,80,ctypes.byref(n)))
-                option=next((letter for letter in ("A","B","C") if readable and text.value.startswith(letter+".")),None)
-                item={"id":ident if ident in (2,1001,1101,1102,1103) else "other",
-                      "class":kind,"button_style":style,"option":option}
-                if ident in (2,1001,1101,1102,1103):
-                    handles.setdefault(ident,[]).append(control)
-                if ident in (1101,1102,1103):
+                role=_native_selector_role(text.value,kind,style) if readable else None
+                item={"native_id":ident if -65535<=ident<=65535 else "other",
+                      "class":kind,"button_style":style,
+                      "logical_role":role}
+                if role is not None:
+                    handles.setdefault(role,[]).append(control)
+                if role in (1101,1102,1103):
                     value=ctypes.c_size_t()
                     got=bool(user.SendMessageTimeoutW(control,0x00F0,0,0,2,80,ctypes.byref(value)))
-                    expected={1101:"A",1102:"B",1103:"C"}[ident]
                     item["check"]=int(value.value) if got and value.value<=2 else None
-                    # The recognized label must belong to the same control,
-                    # not a differently named or invisible sibling.
-                    states.append((ident,got and option==expected,int(value.value)))
+                    states.append((role,got,int(value.value)))
                 details.append(item)
                 return True
             user.EnumChildWindows(hwnd,visit,0)
@@ -806,6 +828,11 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
             last={"controls":details,"radio_count":len(states),
                   "state":"ready" if proof else "not_ready"}
             if proof and all(len(handles.get(key,()))==1 for key in (2,1001,1101,1102,1103)) and modal()==(hwnd,clone_pid,helper_pid):
+                default_buttons=[item["logical_role"] for item in details
+                                 if item["class"]=="button" and item["button_style"]==1]
+                if default_buttons!=[2]:
+                    last["state"]="default_action_not_cancel"
+                    return None
                 selectors.update({key:values[0] for key,values in handles.items()})
                 return proof
             return None

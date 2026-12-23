@@ -34,3 +34,20 @@ class NativeSelectorObservationTests(TestCase):
         self.assertIsNone(_selector_radio_evidence([(1101,True,1),(1101,True,1),(1102,True,0),(1103,True,0)]))
         self.assertEqual(_selector_radio_evidence([(1101,True,1),(1102,True,0),(1103,True,0)]),
                          {"default":"A","checked":[1101],"radio_ids":[1101,1102,1103]})
+
+    def test_native_task_dialog_children_map_by_exact_visible_label_and_class(self):
+        from tools.installed_app_validation import _native_selector_role
+        expected = (
+            ("A. 프로그램만 제거 (장비·설정·수집 이력 보존)", 9, 1101),
+            ("B. 프로그램과 수집 이력 제거 (장비·설정 보존)", 9, 1102),
+            ("C. 프로그램과 모든 AWQM 데이터 제거", 9, 1103),
+            ("선택한 범위로 계속", 0, 1001),
+            ("Cancel", 1, 2),
+        )
+        for text,style,role in expected:
+            self.assertEqual(_native_selector_role(text,"button",style),role)
+            self.assertIsNone(_native_selector_role(text,"custom",style))
+            self.assertIsNone(_native_selector_role(text+" forged","button",style))
+        self.assertIsNone(_native_selector_role(expected[0][0],"button",0))
+        self.assertIsNone(_native_selector_role(expected[3][0],"button",9))
+        self.assertEqual(_native_selector_role("취소","button",1),2)
