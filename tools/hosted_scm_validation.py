@@ -318,13 +318,27 @@ def verify_native_storage_review(root, installed, service_sid, *, qualified=Fals
     return result
 
 
-def interactive_storage_selection(argv, *, approve, phrase="서비스 저장 위치 전환", timeout=180):
-    """Real console approval of the frozen manager, not a command-line bypass."""
+def _console_storage_outcome(output):
+    """Extract fixed Manager protocol markers; never retain raw console text."""
+    import re
+    # ConPTY may report ANSI control sequences and wrap at console width.
+    clean=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]","",output)
+    clean=clean.replace("\r","").replace("\n","")
+    match=re.search(r"AWQM manager operation failed: ([A-Za-z][A-Za-z0-9_]{0,48}|Windows error [0-9]{1,9})",clean)
+    return {"manager_error":match.group(1) if match else None,
+            "verified_selected_marker":bool(re.search(r'"status"\s*:\s*"verified_selected"',clean)),
+            "cancelled_marker":"취소됨. 원본과 저장 위치를 변경하지 않았습니다." in clean}
+
+
+def interactive_storage_selection(argv, *, approve, phrase="서비스 저장 위치 전환", timeout=180,
+                                  evidence=None):
+    """Real console approval; capture only protocol markers and bounded errors."""
     from winpty import PtyProcess
     proc=PtyProcess.spawn(argv)
     deadline=time.monotonic()+timeout
+    status={"phase":"before_prompt","approved":approve,"exit_code":None}
+    output=""
     try:
-        output=""
         while phrase not in output:
             remaining=deadline-time.monotonic()
             require(remaining>0,"Storage confirmation prompt unavailable")
@@ -332,12 +346,61 @@ def interactive_storage_selection(argv, *, approve, phrase="서비스 저장 위
             try:
                 output=(output+proc.read())[-4096:]
             except (TimeoutError,EOFError) as exc:
+                status["read_error"]=type(exc).__name__
                 raise RuntimeError("Storage confirmation prompt unavailable: "+type(exc).__name__) from None
+        status["phase"]="prompt_received"
         proc.write((phrase if approve else "cancel synthetic storage trial")+"\r")
-        wait_for("storage manager confirmation to exit",lambda:not proc.isalive(),deadline-time.monotonic())
+        status["phase"]="approval_sent" if approve else "cancellation_sent"
+        output=""
+        # Drain the console while the command runs, including the Manager's
+        # sanitized terminal exception. On EOF wait for process exit; never
+        # treat a disconnected PTY as successful approval.
+        while time.monotonic()<deadline:
+            remaining=deadline-time.monotonic()
+            proc.fileobj.settimeout(min(remaining,2.0))
+            try:
+                output=(output+proc.read())[-8192:]
+            except EOFError:
+                status["console_terminal"]="eof"
+                break
+            except TimeoutError:
+                if not proc.isalive():
+                    status["console_terminal"]="exited_read_timeout"
+                    break
+        wait_for("storage manager confirmation to exit",lambda:not proc.isalive(),max(1,deadline-time.monotonic()))
+        status["phase"]="process_exited"
+        status["exit_code"]=proc.exitstatus
+        status.update(_console_storage_outcome(output))
         require(proc.exitstatus==0,"Frozen interactive storage selection failed or cancellation was not clean")
+        # The process result plus the caller's independent exact pointer,
+        # receipt and original inventory checks determine success; protocol
+        # marker evidence distinguishes console output loss without bypass.
     finally:
+        status.update(_console_storage_outcome(output))
+        if evidence is not None:evidence.update(status)
         proc.close(force=True)
+
+
+def _restore_apply_terminal_evidence(record,receipt,target,prior):
+    """No repair or recovery actions; report only bounded persisted state."""
+    result={}
+    try:
+        result["pointer_unchanged"]=digest(record)==prior
+    except (OSError,ValueError):result["pointer_unchanged"]=None
+    try:
+        from awqm.observation_restore_pointer import read_restore_pointer_receipt
+        data=read_restore_pointer_receipt(record.parent.parent)
+        phase=None if data is None else data.get("phase")
+        result["receipt_phase"]=phase if phase in {None,"in_progress","ready","closed"} else "unknown"
+    except Exception as exc:result["receipt_phase"]="unreadable";result["receipt_error"]=type(exc).__name__
+    try:
+        names=[p.name for p in target.iterdir()]
+        result["empty_target"]=not names
+        result["published_child_present"]="AWQM-data" in names
+        result["partial_child_present"]=any(n.startswith(".awqm-observation-restore-") and n.endswith(".partial") for n in names)
+        result["unexpected_child_present"]=any(n!="AWQM-data" and not (n.startswith(".awqm-observation-restore-") and n.endswith(".partial")) for n in names)
+    except OSError:result["target_readable"]=False
+    return result
 
 
 def _fixture_due_policy(now):
@@ -860,7 +923,12 @@ def verify_native_service_restore(root,installed,candidate,service_sid,args,star
             "Cancelled Service point restore changed storage")
     evidence["review_and_cancel_no_mutation"]=True
 
-    interactive_storage_selection([*base,"--confirm"],approve=True,phrase="서비스 관측 복원",timeout=240)
+    evidence["interactive_restore_approval"]={}
+    try:
+        interactive_storage_selection([*base,"--confirm"],approve=True,phrase="서비스 관측 복원",
+                                      timeout=240,evidence=evidence["interactive_restore_approval"])
+    finally:
+        evidence["interactive_restore_terminal_state"]=_restore_apply_terminal_evidence(record,receipt,target,pointer_before)
     restored=target/"AWQM-data"
     current=json.loads(record.read_text("utf-8"))
     require(current["revision"]==selection["revision"]+1 and current["binding"]==selection["binding"]
@@ -1148,7 +1216,12 @@ def verify_native_fixed_service_restore(root,installed,candidate,service_sid,arg
     interactive_storage_selection([*command,"--confirm"],approve=False,phrase="서비스 관측 복원")
     require(not list(restore_target.iterdir()) and digest(record)==previous_hash
             and not receipt.exists() and private()==fixed_before,"Cancelled fixed restore changed original state")
-    interactive_storage_selection([*command,"--confirm"],approve=True,phrase="서비스 관측 복원",timeout=240)
+    evidence["interactive_restore_approval"]={}
+    try:
+        interactive_storage_selection([*command,"--confirm"],approve=True,phrase="서비스 관측 복원",
+                                      timeout=240,evidence=evidence["interactive_restore_approval"])
+    finally:
+        evidence["interactive_restore_terminal_state"]=_restore_apply_terminal_evidence(record,receipt,restore_target,previous_hash)
     restored=restore_target/"AWQM-data"
     record_value=json.loads(record.read_text("utf-8"))
     journal=read_restore_pointer_receipt(root)
