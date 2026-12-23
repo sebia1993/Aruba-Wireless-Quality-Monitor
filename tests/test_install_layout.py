@@ -70,7 +70,23 @@ class UninstallEntrySourceTests(unittest.TestCase):
             "(Choice.ShowModal = mrOk) and ModeA.Checked and not ModeB.Checked and not ModeC.Checked",
         ):
             self.assertIn(expected,self.dialog)
-        self.assertNotRegex(self.dialog,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+        # The only newly permitted process launch is a fixed, read-only,
+        # current-user attestation that waits for a bounded exit status.
+        # No data deletion, path/choice parameter, shell, or extra Exec is
+        # admitted; B/C and the existing silent path remain fail-closed.
+        probe = (
+            "if not IsAdminInstallMode then begin\n"
+            "    if not Exec(ExpandConstant('{app}\\AWQM.exe'), '--internal-uninstall-attestation',\n"
+            "        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, AttestationCode) then\n"
+            "      AttestationCode := 28;\n"
+            "    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 28)) then\n"
+            "      AttestationCode := 28;\n"
+            "  end;"
+        )
+        self.assertEqual(self.dialog.count(probe), 1)
+        self.assertLess(self.dialog.index(probe), self.dialog.index("Choice := CreateCustomForm("))
+        self.assertNotRegex(self.dialog.replace(probe, "", 1),
+                            r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
 
     def test_silent_path_retains_service_guard_without_dialog_or_data_reset(self):
         self.assertIn("RegKeyExists(HKLM, 'SYSTEM\\CurrentControlSet\\Services\\AWQM')",self.entry)
