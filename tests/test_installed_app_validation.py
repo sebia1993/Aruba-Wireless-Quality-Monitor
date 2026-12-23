@@ -10,6 +10,27 @@ from tools.installed_app_validation import verified_uninstaller
 
 
 class ImmediatePriorUpgradeTests(unittest.TestCase):
+    def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        digest="aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91"
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        proof=object()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:digest)), patch(
+                "tools.installed_app_validation.validate",return_value=proof) as validate:
+            root=Path(tmp)
+            for version in ("1.0.62","1.0.63"):
+                with self.assertRaisesRegex(RuntimeError,"must be newer"):
+                    verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                               version,lambda _:None,root)
+            validate.assert_not_called()
+            self.assertIs(verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                                    "1.0.64",lambda _:None,root),proof)
+            validate.assert_called_once()
+            self.assertIs(validate.call_args.args[0],previous)
+            self.assertTrue(callable(validate.call_args.kwargs["while_running"]))
+
     def test_v062_uses_live_path_only_when_candidate_is_newer(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
 
