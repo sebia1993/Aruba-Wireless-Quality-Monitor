@@ -78,6 +78,20 @@ class NativePhaseCodec(TestCase):
         with self.assertRaises(PlanRejected):
             _raw_closed_guard_packet(123,replace(intent,operation="../foreign"))
 
+    def test_native_closeout_error_category_omits_private_paths(self):
+        from awqm.windows_raw_phase_store import _bounded_closeout_stage
+        class NativeError(OSError):
+            winerror=32
+        with self.assertRaisesRegex(PlanRejected,r"^native raw closeout guard_rename rejected \(Win32 32\)$"):
+            with _bounded_closeout_stage(["guard_rename"]):
+                raise NativeError("sensitive path must not be reported")
+        with self.assertRaisesRegex(PlanRejected,"^native raw closeout receipt_handle rejected$"):
+            with _bounded_closeout_stage(["receipt_handle"]):
+                raise OSError("private file")
+        with self.assertRaisesRegex(PlanRejected,"^native raw closeout consent changed$"):
+            with _bounded_closeout_stage(["guard_readback"]):
+                raise PlanRejected("native raw closeout consent changed")
+
     def test_closeout_guard_blocks_startup_even_after_phase_folder_moves(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

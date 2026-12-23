@@ -293,6 +293,7 @@ def pin_reviewed_windows_raw_backup(state, backup, intent, expected_sid, *, allo
             or current_sid() != expected_sid or not callable(allowed)
             or allowed() is not True):
         raise PlanRejected("native raw saved-point hold unavailable")
+    body_entered=False
     try:
         folders, files, exact = _raw_backup_binding(state, backup, intent, allowed)
         with _pin_existing_proof(folders,files,allowed=allowed,sid=expected_sid,phase_parent=folders[0]) as pinned:
@@ -310,10 +311,25 @@ def pin_reviewed_windows_raw_backup(state, backup, intent, expected_sid, *, allo
                     return False
             if not active():
                 raise PlanRejected("raw saved-point hold changed")
+            body_entered=True
             yield active
-    except (PlanRejected,OSError,ValueError,TypeError,RecursionError):
+    except PlanRejected:
+        # A verified saved-point lease does not own the caller's subsequent
+        # fail-closed operation. Keep its bounded PlanRejected category, rather
+        # than incorrectly blaming backup admission after a terminal rejection.
+        if body_entered:
+            raise
+        raise PlanRejected("native raw saved-point hold unavailable") from None
+    except (OSError,ValueError,TypeError,RecursionError) as exc:
+        if body_entered:
+            code=getattr(exc,"winerror",None)
+            detail=f" (Win32 {code})" if type(code) is int and 0<=code<=0xffffffff else ""
+            raise PlanRejected("native raw held operation unavailable"+detail) from None
         raise PlanRejected("native raw saved-point hold unavailable") from None
     except Exception as exc:
-        if type(getattr(exc,"winerror",None)) is not int:
+        code=getattr(exc,"winerror",None)
+        if type(code) is not int:
             raise
+        if body_entered and 0<=code<=0xffffffff:
+            raise PlanRejected(f"native raw held operation unavailable (Win32 {code})") from None
         raise PlanRejected("native raw saved-point hold unavailable") from None

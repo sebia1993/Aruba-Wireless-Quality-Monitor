@@ -198,6 +198,25 @@ def serve_inventory(root, store, capacity, report):
                 record["send_seconds"]=time.perf_counter()-started
 
     server = RestrictedTLS(cfg, ObservedHandler, tls_context(cert, key))
+    dispatcher=server.wsgi_dispatcher
+    if dispatcher is not None:
+        dispatch_impl=dispatcher.run
+        def traced_dispatch(route,*args,**kwargs):
+            data=getattr(request_timing,"data",None)
+            if data is None:
+                return dispatch_impl(route,*args,**kwargs)
+            queued_at=time.perf_counter()
+            def traced_route():
+                previous=getattr(request_timing,"data",None)
+                request_timing.data=data
+                data["worker_queue_seconds"]=time.perf_counter()-queued_at
+                try:
+                    return route()
+                finally:
+                    data["worker_seconds"]=time.perf_counter()-queued_at-data["worker_queue_seconds"]
+                    request_timing.data=previous
+            return dispatch_impl(traced_route,*args,**kwargs)
+        dispatcher.run=traced_dispatch
     cfg.authority = f"127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

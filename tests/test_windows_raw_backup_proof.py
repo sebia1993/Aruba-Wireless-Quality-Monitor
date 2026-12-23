@@ -168,3 +168,16 @@ class RawBackupPinCandidate(TestCase):
             require_raw_candidate_startup_clear(root)
             with self.assertRaises(PlanRejected):
                 restarted.closeout_terminal_candidate(intent,backup)
+
+    def test_callback_rejection_after_hold_is_not_misreported_as_backup_admission(self):
+        @contextmanager
+        def pin(folders,files,*,allowed,sid,phase_parent):
+            yield allowed
+        module="awqm.windows_manual_history_proof."
+        with (patch(module+"sys.platform","win32"),patch(module+"current_sid",return_value="fixture"),
+              patch(module+"_pin_existing_proof",side_effect=pin)):
+            with self.assertRaisesRegex(PlanRejected,"native raw closeout rename unconfirmed"):
+                with pin_reviewed_windows_raw_backup(self.f.root,self.f.backup,self.intent,"fixture",
+                                                     allowed=lambda:True) as held:
+                    self.assertTrue(held())
+                    raise PlanRejected("native raw closeout rename unconfirmed")

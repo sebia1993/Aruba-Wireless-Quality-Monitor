@@ -75,6 +75,24 @@ def _raw_closed_guard_packet(parent,intent):
     return _raw_fixed_rename_packet(parent,intent,".awqm-raw-retirement-closed-")
 
 
+@contextmanager
+def _bounded_closeout_stage(stage):
+    # Native wrapper exceptions can carry private paths. Report only a
+    # fixed stage and numeric Win32 result. Existing PlanRejected reasons
+    # are fixed by the exact candidate implementation and stay intact.
+    try:
+        yield
+    except PlanRejected:
+        raise
+    except Exception as exc:
+        code=getattr(exc,"winerror",None)
+        if type(code) is int and 0<=code<=0xffffffff:
+            raise PlanRejected(f"native raw closeout {stage[0]} rejected (Win32 {code})") from None
+        if isinstance(exc,(OSError,ValueError,TypeError)):
+            raise PlanRejected(f"native raw closeout {stage[0]} rejected") from None
+        raise
+
+
 def _private_acl(handle, sid):
     import win32security as sec
     _handle_acl(handle, sid)
@@ -429,9 +447,12 @@ class WindowsRawPhaseCandidateStore:
         self._check(intent)
         active=lambda: self.active() is True and current_sid()==self.sid
         archive=self.root/(".awqm-raw-retirement-receipt-"+intent.operation)
-        with pin_reviewed_windows_raw_backup(self.root,backup,intent,self.sid,allowed=active) as saved:
+        stage=["selected_members"]
+        with pin_reviewed_windows_raw_backup(self.root,backup,intent,self.sid,allowed=active) as saved, _bounded_closeout_stage(stage):
             members=_member_paths(self.collection,intent)
+            stage[0]="owner_root"
             with self._owner_root(include_handle=True) as (volume,still,parent),ExitStack() as held:
+                stage[0]="archived_paths"
                 if self.folder.exists() or self.folder.is_symlink():
                     raise PlanRejected("native raw phase archive incomplete")
                 guard_stamp=_stamp(self.closeout,directory=True)
@@ -443,6 +464,7 @@ class WindowsRawPhaseCandidateStore:
                 closed=self.root/closed_leaf
                 if _stamp(closed,directory=True) is not None:
                     raise PlanRejected("native raw closeout already archived")
+                stage[0]="guard_handle"
                 if retire_guard:
                     guard=f.CreateFile(str(guard_path),DELETE|c.READ_CONTROL|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
                                 c.FILE_SHARE_READ,None,c.OPEN_EXISTING,
@@ -452,6 +474,7 @@ class WindowsRawPhaseCandidateStore:
                 else:
                     guard,guard_id=held.enter_context(_pin(guard_path,directory=True,volume=volume,
                             owner=self.sid,share_write=False))
+                stage[0]="archive_handle"
                 arc,arc_id=held.enter_context(_pin(archive,directory=True,volume=volume,
                         owner=self.sid,share_write=False))
                 _private_acl(guard,self.sid);_private_acl(arc,self.sid)
@@ -459,6 +482,7 @@ class WindowsRawPhaseCandidateStore:
                         or guard_id==arc_id or
                         (self.folder_identity is not None and arc_id!=self.folder_identity)):
                     raise PlanRejected("native raw archived evidence changed")
+                stage[0]="receipt_handle"
                 receipt=self.closeout/"00.json"
                 stamp=_stamp(receipt)
                 if stamp is None or not 0<stamp[2]<=_LIMIT:
@@ -482,6 +506,7 @@ class WindowsRawPhaseCandidateStore:
                             or _stamp(receipt)!=stamp
                             or tuple(p.name for p in self.closeout.iterdir())!=("00.json",)):
                         raise PlanRejected("native raw archived evidence changed")
+                stage[0]="receipt_verification"
                 verify()
                 names=tuple(sorted(p.name for p in archive.iterdir()))
                 if names not in (("00.json","01.json","02.json"),("00.json","01.json","02.json","03.json")):
@@ -491,6 +516,7 @@ class WindowsRawPhaseCandidateStore:
                 # Permit insertion only into the exact outer state root
                 # for the fixed native rename; all data/receipt pins stay
                 # independently read-only throughout qualification.
+                stage[0]="live_archive_pins"
                 pinned=held.enter_context(_pin_existing_proof((self.root,self.collection,archive),
                         (*members,*(archive/n for n in names)),allowed=saved,sid=self.sid,
                         phase_parent=self.root if retire_guard else None))
@@ -502,6 +528,7 @@ class WindowsRawPhaseCandidateStore:
                         return True
                     except (PlanRejected,OSError,ValueError):
                         return False
+                stage[0]="actual_terminal"
                 result=self._read(volume,verify,terminal_for=intent,folder=archive,
                                   fingerprint=True,receipt=payload)
                 outcome=result[0][0]
@@ -515,9 +542,11 @@ class WindowsRawPhaseCandidateStore:
                     # leaf, while all actual data and receipts are held.
                     if (not allowed() or _stamp(closed,directory=True) is not None):
                         raise PlanRejected("native raw closeout consent changed")
+                    stage[0]="guard_rename"
                     status=_nt_relative_rename_status(guard,closed_packet)
                     if status!=0:
-                        raise PlanRejected("native raw closeout rename unconfirmed")
+                        raise PlanRejected(f"native raw closeout rename unconfirmed (NTSTATUS 0x{status:08x})")
+                    stage[0]="guard_readback"
                     if (_stamp(self.closeout,directory=True) is not None
                             or _stamp(closed,directory=True)!=guard_stamp
                             or _handle_id(guard,directory=True,volume=volume)!=guard_id
