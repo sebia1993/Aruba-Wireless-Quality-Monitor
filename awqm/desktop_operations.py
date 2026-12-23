@@ -509,6 +509,13 @@ class DesktopOperations:
                 and not getattr(self.devices, "handoff_pending", False)):
             result.update(hang_web.noc_current(view,self.root,filters,admin=True,
                 owners={p.id:p.host for p in self.devices.profiles.list()}))
+            from .ap_incident_review import noc_review_frame
+            try:
+                result["incident_review"]=noc_review_frame(view,self._incident_context(),filters,
+                    source="desktop",rf_list_reference=self.v15.ap_rf_list_reference(),
+                    desktop_cache=self.desktop_observation_cache())
+            except (OSError, ValueError, RuntimeError, SqliteError, AttributeError):
+                result["incident_review"]={"schema":1,"state":"unavailable"}
         if getattr(view, "observation_scope", None) is not None:
             # Do not substitute the unscoped delegated ledger in Service mode.
             if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):

@@ -1285,7 +1285,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                   service_ap_alias_search=None,
                   ap_note_ref=None, observed_order="",
                   rf_list_reference=(DEFAULT_RF_POLICY, "standard"), observed_rf_basis="",
-                  review_mode="", review_context=None):
+                  review_mode="", review_context=None, _all_review_rows=False):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
     rf_policy, rf_state = rf_list_reference
     rf_basis = rf_policy.policy_version if rf_policy is not None else "unverified"
@@ -1629,6 +1629,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                     display_fresh_radio_count=0,fresh_radio_count=0,radio_count=0,
                     observed_at=connection.get("last_valid"),observation_status="unavailable"))
                 display_radios[token]=[]
+        cohort_targets={(row["id"],row["controller"]) for row in matched}
         review_summary, matched = project_ap_review(
             matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
             incidents=context.get("incidents",()), mode=review_mode,
@@ -1637,9 +1638,21 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         review_summary["coverage"] = context.get("coverage",{})
         review_summary["unlinked_connection"] = context.get("unlinked_connection",0)
         review_summary["unlinked_cases"] = context.get("unlinked_cases",0)
+        # Account for historical cases with an opaque target but no verified
+        # current AP in this cohort. For narrow filters do not invent a count.
+        if context.get("unlinked_cases") is not None and "case_rows" in context:
+            review_summary["unlinked_cases"]=sum(bool(case.get("impact")) and
+                (case.get("target"),case.get("controller")) not in cohort_targets
+                for case in context.get("case_rows",()))
+            if review_summary["unlinked_cases"]:
+                review_summary["complete"]=False
         if summary is not None:
             summary["matched"] = len(matched)
     total = len(matched)
+    if _all_review_rows and review_mode:
+        # Private NOC projection needs the complete cohort before paging,
+        # not detailed per-AP band, alias, or historical reference enrichment.
+        return {"rows":matched,"review_summary":review_summary,"published_at":meta.get("published_at")}
     statistics = _filtered_ap_statistics(matched) if operator_summary else None
     indices, changed = observed_page(matched, (row["id"] for row in matched), page, size, observed_order)
     displayed = [matched[i] for i in indices]

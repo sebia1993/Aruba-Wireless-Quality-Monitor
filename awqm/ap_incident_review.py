@@ -226,6 +226,8 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                 current.pop("client_peak_radio",None)
                 display["operator_reading"]=current
                 display.pop("statistics_sample",None)
+            if connection.get("ref"):
+                display["review_connection_ref"]=connection["ref"]
             selected.append(dict(display,review=dict(reasons=reasons,confirmed=bool(confirmed),
                 unknown=bool(unknown),representative=reasons[0]["kind"] if reasons else
                 "maintained" if maintained else "unknown" if unknown else "no_current_reason",
@@ -328,9 +330,17 @@ def load_review_context(view, context, *, controller="", narrow=False):
         matched_refs={(row["ref"],row["controller"]):row["ap_token"]
                       for row in result.get("ledger_only",())}
         conflict_tokens={view.token("obs-ap\0"+pid) for pid in getattr(view,"outside_owner_conflicts",())}
-        result["incidents"]=[dict(row,target=matched_refs.get((row.get("ref"),row["controller"]),row["target"]))
-            if row["source"]=="availability" else row for row in info["rows"] if row.get("target") not in conflict_tokens]
-        result["unlinked_cases"]=sum(row.get("impact") and not row.get("target") for row in info["rows"])
+        case_rows=[]
+        for row in info["rows"]:
+            target=row.get("target")
+            if target in conflict_tokens:
+                target=None
+            elif row["source"]=="availability":
+                target=matched_refs.get((row.get("ref"),row["controller"]),target)
+            case_rows.append(dict(row,target=target))
+        result["case_rows"]=case_rows
+        result["incidents"]=[row for row in case_rows if row["target"]]
+        result["unlinked_cases"]=sum(row.get("impact") and not row.get("target") for row in case_rows)
         result["coverage"]["incidents"]="ready" if info["complete"] else "partial"
     except (OSError,sqlite3.Error,ValueError,RuntimeError,AttributeError):
         pass
@@ -344,4 +354,62 @@ def load_review_context(view, context, *, controller="", narrow=False):
         result["unlinked_cases"]=None
     result["complete"]=(not narrow and not result["unlinked_connection"] and not result["unlinked_cases"]
         and result["coverage"]=={"connection":"observed","hang":"ready","incidents":"ready"})
+    return result
+
+
+def compact_noc_review(rows, summary, cases, *, narrow, at):
+    """The NOC shares the AP cohort and case index, not independent RF totals."""
+    from collections import Counter, defaultdict
+    targets={(row["id"],row["controller"]) for row in rows}
+    public_cases=[]
+    for case in cases:
+        linked=(case.get("target"),case.get("controller")) in targets
+        if narrow and not linked:
+            continue
+        # A broad case stays visible even when current AP membership is
+        # unproved. Never make that case an extra identified AP.
+        public={key:case.get(key) for key in (
+            "id","source","kind","name","controller","target","impact","reason",
+            "started","updated","observed_recovery","assignee","workflow","ref","can_open")}
+        if not linked:
+            public.update(target=None,can_open=False)
+        public_cases.append(public)
+    stages=Counter((row.get("workflow") or {}).get("stage") for row in public_cases)
+    case_summary=dict(total=len(public_cases),impact_confirmed=sum(bool(row["impact"]) for row in public_cases),
+        action_needed=stages["action_needed"],working=stages["working"],
+        recovery_pending=stages["recovery_pending"],held=stages["held"],
+        complete=not narrow and (summary.get("coverage") or {}).get("incidents")=="ready")
+    joined=defaultdict(list)
+    for case in public_cases:
+        joined[case["target"],case["controller"]].append(case)
+    items=[]
+    for row in rows:
+        review=row["review"]
+        if not review["reasons"]:
+            continue
+        reading=row.get("operator_reading") or {}
+        items.append({key:row.get(key) for key in ("id","ap_name","controller","ledger_ref",
+            "ledger_only","prior_client_total","review_connection_ref")}|{"review":review,
+            "operator_reading":{key:reading.get(key) for key in ("total_clients","client_total")},
+            "cases":joined[row["id"],row["controller"]]})
+    items.sort(key=lambda row:(REVIEW_ORDER.get(row["review"]["representative"],len(REVIEW_ORDER)),
+                               row["ap_name"].casefold(),row["controller"],row["id"]))
+    return {"schema":1,"at":at,"rows":items,"summary":summary,"cases":case_summary,
+            "confirmed_cases":[row for row in public_cases if row["impact"]]}
+
+
+def noc_review_frame(view, context, filters, *, source, rf_list_reference, desktop_cache=None):
+    """Single local projection for compact NOC; no I/O to network/collector."""
+    from .observations_view import summarize_aps
+    controller=filters.get("controller","")
+    narrow=any(filters.get(k) for k in ("q","band","rf_band","freshness","risk_status"))
+    context=load_review_context(view,context,controller=controller,narrow=narrow)
+    data=summarize_aps(view,source=source,query=filters.get("q",""),controller=controller,
+        band=filters.get("band") or filters.get("rf_band",""),freshness=filters.get("freshness",""),
+        risk_status=filters.get("risk_status",""),maintenance=filters.get("maintenance",""),
+        rf_list_reference=rf_list_reference,desktop_cache=desktop_cache,
+        review_mode="all",review_context=context,_all_review_rows=True)
+    result=compact_noc_review(data["rows"],data["review_summary"],context.get("case_rows",()),
+                              narrow=narrow,at=data["published_at"])
+    result["generated_at"]=int(view.clock())
     return result

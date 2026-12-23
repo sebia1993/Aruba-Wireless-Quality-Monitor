@@ -55,7 +55,14 @@ def exercise(page, evidence=None):
     capture("app-03")
     page.locator("#nav [data-view=overview]").click()
     page.locator("#noc-mode").click()
-    expect(page.locator(".operator-noc")).to_be_visible()
+    noc=page.locator(".operator-noc")
+    expect(noc).to_be_visible()
+    expect(noc.get_by_role("region",name="서비스 영향 확인 장애")).to_be_visible()
+    card=noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text("AP 끊김")
+    expect(card).to_contain_text("미측정")
+    expect(noc.locator(".operator-noc-card").filter(has_text="AP-3F-03")).to_have_count(0)
     capture("app-04")
     # The requested initial default is the review set, not all APs. A
     # measured normal AP is a negative control; it remains on explicit All.

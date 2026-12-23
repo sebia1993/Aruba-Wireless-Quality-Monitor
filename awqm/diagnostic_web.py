@@ -576,6 +576,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             result.update(hang_web.noc_current(active_view, service_config.root, filters,
                                 base=service_config.hang_detection, admin=s.role=="admin",
                                 owners={t.id:t.ip for t in service_targets or ()}))
+                            from .ap_incident_review import noc_review_frame
+                            try:
+                                result["incident_review"]=noc_review_frame(active_view,{
+                                    "root":service_config.root,"admin":s.role=="admin","owner":True,
+                                    "registered":tuple(t.id for t in service_targets or ()),
+                                    "owners":{t.ip:t.id for t in service_config.targets}
+                                },filters,source="service",rf_list_reference=_v15().ap_rf_list_reference())
+                            except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError):
+                                result["incident_review"]={"schema":1,"state":"unavailable"}
                         if getattr(active_view, "observation_scope", None) is not None:
                             if service_config is not None and s.role in ("operator", "admin"):
                                 result.update(hang_web.overview(active_view, service_config.root,

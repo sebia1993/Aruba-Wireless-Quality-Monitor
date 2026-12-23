@@ -230,7 +230,40 @@ class UnifiedReviewTests(TestCase):
                 self.assertEqual(result["review_summary"]["all"],43)
                 self.assertEqual(result["review_summary"]["unknown"],2) # one retained stale Radio + one ledger UNKNOWN
                 self.assertNotIn("site:02:",str(result))
+                from awqm.ap_incident_review import noc_review_frame
+                noc=noc_review_frame(view,ctx,{},source="service",rf_list_reference=(DEFAULT_RF_POLICY,"standard"))
+                self.assertEqual(noc["summary"],result["review_summary"])
+                self.assertEqual(len(noc["rows"]),39)
+                self.assertEqual(len({row["id"] for row in noc["rows"]}),39)
+                self.assertNotIn("site:02:",str(noc))
                 status,_=read_query(urlsplit("/api/observations/aps?review=all"),view,None,role="guest",incident_context=ctx)
                 self.assertEqual(status,403)
             finally:
                 view.store.close()
+
+class SharedNocReviewTests(TestCase):
+    def test_one_review_ap_per_identity_and_separate_case_counts_without_truncation(self):
+        from awqm.ap_incident_review import compact_noc_review
+        reviewed=[]
+        for i in range(32):
+            reviewed.append(dict(id=str(i),ap_name="AP-"+str(i),controller="WLC-1",
+                review=dict(reasons=[dict(kind="down",first_at=10,last_at=20)],confirmed=False,unknown=False,
+                            representative="down"),operator_reading={}))
+        cases=[dict(id="case-one",source="availability",target="0",controller="WLC-1",name="AP-0",
+                    impact=True,started=10,updated=20,workflow=dict(stage="working")),
+               dict(id="case-two",source="hang",target="0",controller="WLC-1",name="AP-0",
+                    impact=False,started=11,updated=21,workflow=dict(stage="action_needed")),
+               dict(id="case-unknown",source="hang",target=None,controller="WLC-1",name="",
+                    impact=True,started=9,updated=20,workflow=dict(stage="action_needed"))]
+        summary=dict(all=33,review=32,confirmed=1,unknown=1,complete=True)
+        result=compact_noc_review(reviewed,summary,cases,narrow=False,at=20)
+        self.assertEqual(len(result["rows"]),32)
+        self.assertEqual(result["cases"]["total"],3)
+        self.assertEqual(result["cases"]["impact_confirmed"],2)
+        self.assertEqual(len(result["confirmed_cases"]),2)
+        self.assertEqual(len(result["rows"][0]["cases"]),2)
+        self.assertEqual(result["summary"],summary)
+        narrow=compact_noc_review(reviewed,summary,cases,narrow=True,at=20)
+        self.assertEqual(narrow["cases"]["total"],2)
+        self.assertFalse(narrow["cases"]["complete"])
+        self.assertNotIn("case-unknown",[row["id"] for row in narrow["confirmed_cases"]])
