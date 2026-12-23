@@ -886,7 +886,15 @@ jobs:
           raise SystemExit(code)
           '@
           [IO.File]::WriteAllText($bootstrap,$code,[Text.UTF8Encoding]::new($false))
-          python -m PyInstaller --noconfirm --clean --onedir --name AWQMNativeControlProbe --paths "$pwd" --hidden-import win32timezone --distpath proof-dist --workpath (Join-Path $env:RUNNER_TEMP 'awqm-native-control-build') --specpath $env:RUNNER_TEMP --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" --add-data "awqm/assets/app.ico;awqm/assets" $bootstrap
+          # The generated spec lives under RUNNER_TEMP. Resolve data inputs
+          # against the exact checked-out product root, never the spec folder.
+          $repo = (Resolve-Path $env:GITHUB_WORKSPACE).Path
+          if ((Resolve-Path '.').Path -ne $repo) { throw 'Unexpected probe build checkout' }
+          $static = (Resolve-Path (Join-Path $repo 'awqm/static')).Path
+          $tray = (Resolve-Path (Join-Path $repo 'awqm/assets/tray')).Path
+          $icon = (Resolve-Path (Join-Path $repo 'awqm/assets/app.ico')).Path
+          $dist = Join-Path $repo 'proof-dist'
+          python -m PyInstaller --noconfirm --clean --onedir --name AWQMNativeControlProbe --paths $repo --hidden-import win32timezone --distpath $dist --workpath (Join-Path $env:RUNNER_TEMP 'awqm-native-control-build') --specpath $env:RUNNER_TEMP --add-data "$static;awqm/static" --add-data "$tray;awqm/assets/tray" --add-data "$icon;awqm/assets" $bootstrap
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual dedicated-account frozen Service topology qualification
         shell: pwsh
