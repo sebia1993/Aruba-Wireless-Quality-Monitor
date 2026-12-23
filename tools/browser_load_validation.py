@@ -145,19 +145,65 @@ def serve_inventory(root, store, capacity, report):
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, roles, cert_expiry(cert, "127.0.0.1"))))
     stop = threading.Event()
 
+    # Diagnostic-only bounded times for the active Radio HTTPS path.
+    # No URLs, queries, scopes, account IDs or payloads are retained.
+    request_timing=threading.local()
+    timing_lock=threading.Lock()
+    page_impl=DiagnosticView.page
+    def traced_page(self,*args,**kwargs):
+        data=getattr(request_timing,"data",None)
+        if data is None:
+            return page_impl(self,*args,**kwargs)
+        entered=time.perf_counter()
+        data["before_page_seconds"]=entered-data["start"]
+        try:
+            return page_impl(self,*args,**kwargs)
+        finally:
+            data["page_seconds"]=time.perf_counter()-entered
+            data["page_end"]=time.perf_counter()
+
     class ObservedHandler(handler_for(view, auth, audit, cfg, stop=stop)):
+        def do_GET(self):
+            if (urlsplit(self.path).path!="/api/radios" or
+                    report.get("phase")!="active_collection_with_ten_browsers"):
+                return super().do_GET()
+            record={"start":time.perf_counter()}
+            request_timing.data=record
+            try:
+                return super().do_GET()
+            finally:
+                total=time.perf_counter()-record["start"]
+                record["total_seconds"]=total
+                record.pop("start",None);record.pop("page_end",None)
+                with timing_lock:
+                    entries=report.setdefault("slow_active_server_radios",[])
+                    entries.append({k:round(v,6) if type(v) is float else v for k,v in record.items()})
+                    entries[:]=sorted(entries,key=lambda row:row["total_seconds"],reverse=True)[:16]
+                request_timing.data=None
+
         def _send(self, status, *args, **kwargs):
             if (status != 200 and report.get("phase") != "session_revocation"
                     and urlsplit(self.path).path == "/api/radios"):
                 report.setdefault("first_radio_error",radio_error(status,sys.exception()))
-            return super()._send(status,*args,**kwargs)
+            record=getattr(request_timing,"data",None)
+            if record is None:
+                return super()._send(status,*args,**kwargs)
+            started=time.perf_counter()
+            if "page_end" in record:
+                record["after_page_before_send_seconds"]=started-record["page_end"]
+            record["status"]=status
+            try:
+                return super()._send(status,*args,**kwargs)
+            finally:
+                record["send_seconds"]=time.perf_counter()-started
 
     server = RestrictedTLS(cfg, ObservedHandler, tls_context(cert, key))
     cfg.authority = f"127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield "https://" + cfg.authority, cert, auth, view, publish
+        with patch.object(DiagnosticView,"page",traced_page):
+            yield "https://" + cfg.authority, cert, auth, view, publish
     finally:
         stop.set()
         server.shutdown()

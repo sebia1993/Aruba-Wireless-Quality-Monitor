@@ -67,6 +67,17 @@ class NativePhaseCodec(TestCase):
         with self.assertRaises(PlanRejected):
             _raw_archive_packet(123,replace(intent,operation="../"+intent.operation))
 
+    def test_closeout_packet_fixed_private_leaf_never_overwrites(self):
+        from awqm.windows_raw_phase_store import _raw_closed_guard_packet
+        import struct
+        intent=_intent()
+        leaf,packet=_raw_closed_guard_packet(123,intent)
+        self.assertEqual(leaf,".awqm-raw-retirement-closed-"+intent.operation)
+        self.assertEqual(struct.unpack_from("<I4xQI",packet),(0,123,len(leaf.encode("utf-16-le"))))
+        self.assertEqual(packet[20:-4].decode("utf-16-le"),leaf)
+        with self.assertRaises(PlanRejected):
+            _raw_closed_guard_packet(123,replace(intent,operation="../foreign"))
+
     def test_closeout_guard_blocks_startup_even_after_phase_folder_moves(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

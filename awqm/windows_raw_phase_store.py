@@ -54,15 +54,25 @@ def _checked_archived_receipt(payloads, receipt, expected):
     return outcome
 
 
-def _raw_archive_packet(parent, intent):
+def _raw_fixed_rename_packet(parent,intent,prefix):
     import struct
     encode_raw_phase(intent,"prepared")
     if type(parent) is not int or not 0<parent<2**64-1:
         raise PlanRejected("native raw archive parent invalid")
-    leaf=".awqm-raw-retirement-receipt-"+intent.operation
+    if prefix not in (".awqm-raw-retirement-receipt-",".awqm-raw-retirement-closed-"):
+        raise PlanRejected("invalid raw receipt boundary")
+    leaf=prefix+intent.operation
     raw=leaf.encode("utf-16-le")
     # Win64 FILE_RENAME_INFORMATION, zero replacement flags, exact one leaf.
     return leaf,struct.pack("<I4xQI",0,parent,len(raw))+raw+b"\0"*4
+
+
+def _raw_archive_packet(parent,intent):
+    return _raw_fixed_rename_packet(parent,intent,".awqm-raw-retirement-receipt-")
+
+
+def _raw_closed_guard_packet(parent,intent):
+    return _raw_fixed_rename_packet(parent,intent,".awqm-raw-retirement-closed-")
 
 
 def _private_acl(handle, sid):
@@ -399,7 +409,21 @@ class WindowsRawPhaseCandidateStore:
         database and saved-point members are pinned against writes/deletes.
         A separate exact native coordinator and closeout release are required.
         """
+        return self._attest_archived_terminal(intent,backup,retire_guard=False)
+
+    def closeout_terminal_candidate(self,intent,backup):
+        """Candidate-only atomic closeout commit, retaining all evidence.
+
+        No SQL mutation or production coordinator calls this method. A
+        verified native caller must hold the approved stopped owner lease.
+        """
+        return self._attest_archived_terminal(intent,backup,retire_guard=True)
+
+    def _attest_archived_terminal(self,intent,backup,*,retire_guard):
+        import win32con as c
         import win32file as f
+        from ntsecuritycon import DELETE,FILE_LIST_DIRECTORY,FILE_READ_ATTRIBUTES
+        from .desktop_backup_delete import _nt_relative_rename_status
         from .manual_history_raw_candidate import _member_paths, _verify_restored_terminal
         from .windows_manual_history_proof import _pin_existing_proof, pin_reviewed_windows_raw_backup
         self._check(intent)
@@ -407,15 +431,27 @@ class WindowsRawPhaseCandidateStore:
         archive=self.root/(".awqm-raw-retirement-receipt-"+intent.operation)
         with pin_reviewed_windows_raw_backup(self.root,backup,intent,self.sid,allowed=active) as saved:
             members=_member_paths(self.collection,intent)
-            with self._owner_root() as (volume,still),ExitStack() as held:
+            with self._owner_root(include_handle=True) as (volume,still,parent),ExitStack() as held:
                 if self.folder.exists() or self.folder.is_symlink():
                     raise PlanRejected("native raw phase archive incomplete")
                 guard_stamp=_stamp(self.closeout,directory=True)
                 archive_stamp=_stamp(archive,directory=True)
                 if guard_stamp is None or archive_stamp is None:
                     raise PlanRejected("native raw archived evidence absent")
-                guard,guard_id=held.enter_context(_pin(self.closeout,directory=True,volume=volume,
-                        owner=self.sid,share_write=False))
+                guard_path=self.closeout
+                closed_leaf,closed_packet=_raw_closed_guard_packet(int(parent),intent)
+                closed=self.root/closed_leaf
+                if _stamp(closed,directory=True) is not None:
+                    raise PlanRejected("native raw closeout already archived")
+                if retire_guard:
+                    guard=f.CreateFile(str(guard_path),DELETE|c.READ_CONTROL|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
+                                c.FILE_SHARE_READ,None,c.OPEN_EXISTING,
+                                f.FILE_FLAG_OPEN_REPARSE_POINT|c.FILE_FLAG_BACKUP_SEMANTICS,None)
+                    held.callback(guard.Close)
+                    guard_id=_handle_id(guard,directory=True,volume=volume)
+                else:
+                    guard,guard_id=held.enter_context(_pin(guard_path,directory=True,volume=volume,
+                            owner=self.sid,share_write=False))
                 arc,arc_id=held.enter_context(_pin(archive,directory=True,volume=volume,
                         owner=self.sid,share_write=False))
                 _private_acl(guard,self.sid);_private_acl(arc,self.sid)
@@ -452,8 +488,12 @@ class WindowsRawPhaseCandidateStore:
                     raise PlanRejected("native raw archived phase membership changed")
                 # Retain read-only native pins on every phase and live DB
                 # across the complete before/after data re-attestation.
-                pinned=held.enter_context(_pin_existing_proof((self.collection,archive),
-                        (*members,*(archive/n for n in names)),allowed=saved,sid=self.sid))
+                # Permit insertion only into the exact outer state root
+                # for the fixed native rename; all data/receipt pins stay
+                # independently read-only throughout qualification.
+                pinned=held.enter_context(_pin_existing_proof((self.root,self.collection,archive),
+                        (*members,*(archive/n for n in names)),allowed=saved,sid=self.sid,
+                        phase_parent=self.root if retire_guard else None))
                 def allowed():
                     if not pinned():
                         return False
@@ -469,6 +509,24 @@ class WindowsRawPhaseCandidateStore:
                 if (not allowed() or self._read(volume,verify,terminal_for=intent,folder=archive,
                                                fingerprint=True,receipt=payload)!=result):
                     raise PlanRejected("native raw archived terminal changed")
+                if retire_guard:
+                    # Final atomic commit: only the verified native
+                    # closeout directory may move, to the exact absent fixed
+                    # leaf, while all actual data and receipts are held.
+                    if (not allowed() or _stamp(closed,directory=True) is not None):
+                        raise PlanRejected("native raw closeout consent changed")
+                    status=_nt_relative_rename_status(guard,closed_packet)
+                    if status!=0:
+                        raise PlanRejected("native raw closeout rename unconfirmed")
+                    if (_stamp(self.closeout,directory=True) is not None
+                            or _stamp(closed,directory=True)!=guard_stamp
+                            or _handle_id(guard,directory=True,volume=volume)!=guard_id
+                            or _stamp(closed/"00.json")!=stamp
+                            or tuple(p.name for p in closed.iterdir())!=("00.json",)
+                            or _handle_id(rh,directory=False,volume=volume)!=rid):
+                        raise PlanRejected("native raw completed closeout evidence changed")
+                    _private_acl(guard,self.sid)
+                    _private_acl(rh,self.sid)
                 return outcome
 
     def finish(self, intent):
