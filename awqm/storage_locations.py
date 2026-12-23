@@ -1021,9 +1021,14 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     restore=read_restore_pointer_receipt(state)
     if restore is not None:
         if owner=="service":
-            from .service_storage_topology import SERVICE_STORAGE_RESTORE_ENABLED
+            from .service_storage_topology import (SERVICE_STORAGE_RESTORE_ENABLED,SERVICE_STORAGE_ROLLBACK_ENABLED,
+                                                   SERVICE_STORAGE_FIXED_RESTORE_ENABLED)
             if not SERVICE_STORAGE_RESTORE_ENABLED:
                 raise StorageRestoreRecoveryRequired("selected Service restore is not qualified")
+            if restore["version"]==2 and not SERVICE_STORAGE_ROLLBACK_ENABLED:
+                raise StorageRestoreRecoveryRequired("selected Service original reactivation is not qualified")
+            if restore["version"]==4 and not SERVICE_STORAGE_FIXED_RESTORE_ENABLED:
+                raise StorageRestoreRecoveryRequired("selected Service fixed-source restore is not qualified")
         import json
         scope=json.loads(json.dumps(LocationSelectionStore(state,owner=owner)._binding()))
         if restore["phase"]!="closed" or restore["binding"]!=scope:
@@ -1149,8 +1154,9 @@ def read_restore_pointer_receipt(state):
         d=json.loads(raw)
         keys={"version","operation","phase","binding","old","new","ledger","old_inventory","new_inventory"}
         version=d.get("version") if type(d) is dict else None
-        if (type(version) is not int or version not in (2,3)
-                or d.keys()!=(keys if version==2 else keys|{"retained_root"})
+        if (type(version) is not int or version not in (2,3,4)
+                or d.keys()!=(keys if version==2 else keys|{"retained_root"} if version==3
+                              else keys|{"retained_root","fixed_private"})
                 or not re.fullmatch(r"[0-9a-f]{32}",d["operation"])
                 or d["phase"] not in ("in_progress","ready","closed")
                 or type(d["binding"]) is not list or len(d["binding"])!=3
@@ -1166,7 +1172,7 @@ def read_restore_pointer_receipt(state):
                 or (d["phase"]=="ready" and d["new"] is None)
                 or raw!=json.dumps(d,sort_keys=True,separators=(",",":")).encode("utf-8")):
             raise ValueError
-        if version==3:
+        if version in (3,4):
             retained=d["retained_root"]
             if (type(retained) is not list or len(retained)!=2 or type(retained[0]) is not str
                     or not 0<len(retained[0])<=1024 or not Path(retained[0]).is_absolute()
@@ -1174,6 +1180,22 @@ def read_restore_pointer_receipt(state):
                     or not 1<=len(retained[1])<=32 or any(type(pair) is not list or len(pair)!=2
                         or any(type(n) is not int or n<0 for n in pair) for pair in retained[1])):
                 raise ValueError
+        if version==4:
+            expected_names={"controller-roles.sqlite3","observed-history.dpapi"}
+            fixed=d["fixed_private"]
+            if (d["binding"][0]!="service" or Path(retained[0])!=safe_path(state,"data")
+                    or type(fixed) is not list or len(fixed)>2):
+                raise ValueError
+            recognized=[]
+            for row in fixed:
+                if (type(row) is not list or len(row)!=4 or type(row[0]) is not str
+                        or row[0] not in expected_names or type(row[1]) is not list or len(row[1])!=2
+                        or any(type(n) is not int or n<0 for n in row[1])
+                        or type(row[2]) is not int or not 0<=row[2]<2**63
+                        or type(row[3]) is not int or row[3]<0):
+                    raise ValueError
+                recognized.append(row[0])
+            if recognized!=sorted(set(recognized)):raise ValueError
         return d
     except (OSError,ValueError,TypeError,RecursionError) as exc:
         raise StorageRestoreRecoveryRequired("invalid restore pointer receipt") from exc

@@ -41,6 +41,20 @@ def service_collection_members(state,root,*,check_acl):
     return tuple(sorted(names))
 
 
+def fixed_service_private_proof(state,root,*,check_acl):
+    """Only metadata for two fixed, never-copied, separately scoped leaves."""
+    root,entries=_inventory(root)
+    if root!=Path(state)/"data":
+        raise ValueError("fixed Service private scope requires canonical data root")
+    proof=[]
+    for entry in entries:
+        if entry.name in _FIXED_COLLECTION:
+            stamp=_data_stat(entry.lstat())
+            check_acl(entry)
+            proof.append((entry.name,*stamp))
+    return tuple(sorted(proof))
+
+
 def service_backup_members(state,root,*,check_acl):
     """Keep ProgramData/AWQM/backup/updates fixed; do not treat it as a point."""
     root,entries=_inventory(root)
@@ -111,6 +125,8 @@ def hold_service_target(target, service_sid, allowed):
 # shipped enabled before actual dedicated-account/SCM native evidence.
 SERVICE_STORAGE_SELECTION_ENABLED = True
 SERVICE_STORAGE_RESTORE_ENABLED = False
+SERVICE_STORAGE_ROLLBACK_ENABLED = False
+SERVICE_STORAGE_FIXED_RESTORE_ENABLED = False
 
 
 def _protected_user_profiles():
@@ -354,7 +370,8 @@ class StoppedServicePointRestore:
                   +sum(_data_stat((selected.collection/name).lstat())[1] for name in preserved))
         location=preview_location("collection",selected.collection,selected.backup,target,
             state_root=registry.root,copy_bytes=expected,usage=self._usage,protected_roots=profiles)
-        exact=preview_observation_restore(location,point[0],selected,quiescent=allowed,service_owner=binding)
+        exact=preview_observation_restore(location,point[0],selected,quiescent=allowed,
+                                          service_owner=binding,service_state=registry.root,service_acl=acl)
         if (exact.snapshot.identity!=point[1][0]
                 or exact.snapshot.files!=tuple(sorted(point[2],key=lambda f:f.name))):
             raise PermissionError("reviewed Service restore point changed")
@@ -363,7 +380,7 @@ class StoppedServicePointRestore:
         disclosure=(history["created_at"],history["investigation_history"],
                     None if projection is None else projection["incidents"],
                     None if projection is None else projection["terminal_jobs"],
-                    any(f.name=="hourly-rf-v2.db" for f in point[2]))
+                    any(f.name=="hourly-rf-v2.db" for f in point[2]),exact.fixed_source)
         return exact,disclosure
 
     def preview(self,target,at,*,operator,authorized):
@@ -393,6 +410,8 @@ class StoppedServicePointRestore:
             if (approved is not True or not operator or review is not offer
                     or offer.owner!=operator or offer.expiry<=self._clock()):
                 raise PermissionError("exact Service restore approval required")
+            if offer.manifest.fixed_source and not SERVICE_STORAGE_FIXED_RESTORE_ENABLED:
+                raise PermissionError("fixed collection Service restore remains unqualified")
             self._offer=None
             with self._authority(self.state,authorized) as (state,owner,binding,profiles,allowed,acl):
                 registry=LocationSelectionStore(state,owner="service",stopped_service_owner=owner)
@@ -413,3 +432,72 @@ class StoppedServicePointRestore:
                     if held() is not True or registry.read()!=result:
                         raise PermissionError("Service restore publication not verified")
                     return result
+
+@dataclass(frozen=True,slots=True,repr=False)
+class _ReviewedServiceRollback:
+    binding: tuple
+    owner: str
+    retained: object
+    current_members: tuple
+    original_members: tuple
+    profiles: tuple
+    expiry: float
+
+
+class StoppedServiceOriginalRestore:
+    """Explicit no-copy reactivation of a verified retained external source."""
+    def __init__(self,state,*,authority=_stopped_restore_authority,usage=None,clock=monotonic):
+        import shutil
+        self.state,self._authority=state,authority
+        self._usage,self._clock=usage or shutil.disk_usage,clock
+        self._lock,self._offer=Lock(),None
+
+    def _review(self,registry,profiles,allowed,acl):
+        from .observation_restore_pointer import inspect_retained_observation,_review_retained_equivalence
+        retained=inspect_retained_observation(registry,quiescent=allowed,usage=self._usage,protected_roots=profiles)
+        # Verify both independent roots and all closed app-owned members.
+        for root in (retained.current.collection,retained.original):
+            acl(root.parent);_closed_acl_tree(root,acl)
+        current,original=_review_retained_equivalence(retained,allowed,service=True)
+        if allowed() is not True:
+            raise PermissionError("Service rollback authority changed")
+        return retained,current,original
+
+    def preview(self,*,operator,authorized):
+        from .storage_locations import LocationSelectionStore
+        if not operator:raise PermissionError("exact Service rollback operator required")
+        with self._lock:
+            self._offer=None
+            with self._authority(self.state,authorized) as (state,owner,binding,profiles,allowed,acl):
+                registry=LocationSelectionStore(state,owner="service",stopped_service_owner=owner)
+                retained,current,original=self._review(registry,profiles,allowed,acl)
+                offer=_ReviewedServiceRollback(binding,operator,retained,current,original,profiles,self._clock()+120)
+                self._offer=offer
+                return offer
+
+    def apply(self,review,*,operator,approved,authorized):
+        from .observation_restore_pointer import reactivate_retained_observation
+        from .storage_locations import LocationSelectionStore
+        if not (SERVICE_STORAGE_SELECTION_ENABLED and SERVICE_STORAGE_RESTORE_ENABLED
+                and SERVICE_STORAGE_ROLLBACK_ENABLED):
+            raise PermissionError("Service original reactivation remains unqualified")
+        with self._lock:
+            offer=self._offer
+            if (approved is not True or offer is None or review is not offer
+                    or offer.owner!=operator or offer.expiry<=self._clock()):
+                raise PermissionError("exact unexpired Service rollback approval required")
+            self._offer=None
+            with self._authority(self.state,authorized) as (state,owner,binding,profiles,allowed,acl):
+                registry=LocationSelectionStore(state,owner="service",stopped_service_owner=owner)
+                if binding!=offer.binding or profiles!=offer.profiles:
+                    raise PermissionError("reviewed Service rollback authority changed")
+                exact=self._review(registry,profiles,allowed,acl)
+                if exact!=(offer.retained,offer.current_members,offer.original_members):
+                    raise PermissionError("reviewed Service rollback evidence changed")
+                updated=reactivate_retained_observation(registry,offer.retained,
+                    authorized=lambda token:token is offer.retained and allowed() is True,
+                    quiescent=allowed,usage=self._usage,protected_roots=profiles)
+                acl(registry._path())
+                if registry.read()!=updated or allowed() is not True:
+                    raise PermissionError("Service original reactivation not verified")
+                return updated

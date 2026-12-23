@@ -143,7 +143,31 @@ class ServiceClosedScopeTests(TestCase):
                 with closing(sqlite3.connect(runtime.collection/"core.db")) as db,db:
                     db.execute("INSERT INTO latest VALUES(?,?,?,?)",("after point",300,"{}","restarted"))
                 (runtime.collection/"maintenance.json").write_text('{"fixture":true}',encoding="utf-8")
+                from awqm.association_history import AssociationHistory
+                with Store(runtime.collection,recover=False) as fixture:
+                    AssociationHistory(fixture,"fixture",b"x"*32,{})
+                association=runtime.collection/"association.db"
+                with closing(sqlite3.connect(association)) as db,db:
+                    db.execute("INSERT INTO association_segments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("fixture",100,120,"ap","fixture","radio","5GHz","bss","network","aac","context",
+                         None,None,"unknown","fixture"))
                 point_restore=StoppedServicePointRestore(state,authority=authority,target_hold=target_hold,usage=usage)
+                with self.assertRaises(PermissionError):
+                    point_restore.preview(restore,int(time())+1,operator="admin-session",authorized=auth)
+                with closing(sqlite3.connect(association)) as db,db:
+                    db.execute("DELETE FROM association_segments")
+                association_bytes=association.read_bytes()
+                from awqm.observation_restore_pointer import _verify_empty_association
+                orphan=association.with_name(association.name+"-wal")
+                orphan.write_bytes(b"unresolved synthetic sidecar")
+                with self.assertRaises(PermissionError):_verify_empty_association(association,auth)
+                orphan.unlink()
+                # A hard-linked source is not an exact private file even
+                # though its schema is logically empty.
+                alias=association.with_name("association-alias")
+                os.link(association,alias)
+                with self.assertRaises(ValueError):_verify_empty_association(association,auth)
+                alias.unlink()
                 review=point_restore.preview(restore,int(time())+1,operator="admin-session",authorized=auth)
                 # A direct shared backend cannot bypass the independently
                 # gated Service restore operation, even with an exact owner.
@@ -162,6 +186,9 @@ class ServiceClosedScopeTests(TestCase):
                 with self.assertRaises(PermissionError):
                     point_restore.apply(review,operator="admin-session",approved=True,authorized=auth)
                 self.assertEqual(restored.collection,restore/"AWQM-data")
+                self.assertEqual(association.read_bytes(),association_bytes)
+                self.assertFalse((restored.collection/"association.db").exists())
+                self.assertTrue(review.manifest.empty_association_omitted)
                 self.assertTrue((restored.collection/"maintenance.json").is_file())
                 self.assertEqual(restored.backup,backup_selection.backup)
                 with closing(sqlite3.connect(restored.collection/"core.db")) as db:
@@ -180,3 +207,172 @@ class ServiceClosedScopeTests(TestCase):
                 restored.collection.rename(restore/"replacement-simulation")
                 with self.assertRaises(ValueError):
                     resolve_runtime_storage_locations(state,owner="service",check_service_acl=lambda _:None)
+                (restore/"replacement-simulation").rename(restored.collection)
+                from awqm.service_storage_topology import StoppedServiceOriginalRestore
+                from awqm.observation_restore_pointer import reactivate_retained_observation,RestoreOperatorRecordsChanged
+                from awqm.control_ledger import ControlLedger
+                rollback=StoppedServiceOriginalRestore(state,authority=authority,usage=usage)
+                with patch("awqm.windows_security.check_acl"), \
+                        patch("awqm.observation_restore_pointer._pin_current_rollback",side_effect=lambda *a,**k:nullcontext()):
+                    offer=rollback.preview(operator="admin-session",authorized=auth)
+                    # A direct backend call cannot bypass the independent
+                    # native rollback qualification gate.
+                    with authority(state,auth) as (_,proof,_,_,allowed,_):
+                        registry=LocationSelectionStore(state,owner="service",stopped_service_owner=proof)
+                        with patch("awqm.service_storage_topology.SERVICE_STORAGE_ROLLBACK_ENABLED",False), \
+                                self.assertRaises(PermissionError):
+                            reactivate_retained_observation(registry,offer.retained,
+                                authorized=lambda token:True,quiescent=allowed,usage=usage)
+                        self.assertEqual(registry.read(),restored)
+                    with patch("awqm.service_storage_topology.SERVICE_STORAGE_ROLLBACK_ENABLED",True):
+                        with self.assertRaises(PermissionError):
+                            rollback.apply(offer,operator="admin-session",approved=False,authorized=auth)
+                        # Current retained policy/evidence cannot be rolled
+                        # back while it differs, even with old approval.
+                        maintenance=restored.collection/"maintenance.json"
+                        saved=maintenance.read_bytes()
+                        maintenance.write_text('{"fixture":true,"newer":true}',encoding="utf-8")
+                        with self.assertRaises(RestoreOperatorRecordsChanged):
+                            rollback.preview(operator="admin-session",authorized=auth)
+                        self.assertEqual(resolve_runtime_storage_locations(state,owner="service",
+                            check_service_acl=lambda _:None).collection,restored.collection)
+                        maintenance.write_bytes(saved)  # synthetic fixture only
+                        offer=rollback.preview(operator="admin-session",authorized=auth)
+                        original_bytes=(runtime.collection/"core.db").read_bytes()
+                        current_bytes=(restored.collection/"core.db").read_bytes()
+                        reverted=rollback.apply(offer,operator="admin-session",approved=True,authorized=auth)
+                        self.assertEqual(reverted.collection,runtime.collection)
+                        self.assertEqual(reverted.backup,backup_selection.backup)
+                        self.assertEqual(reverted.revision,restored.revision+1)
+                        self.assertEqual((runtime.collection/"core.db").read_bytes(),original_bytes)
+                        self.assertEqual((restored.collection/"core.db").read_bytes(),current_bytes)
+                        self.assertFalse(ControlLedger(state).verify_continuity()["restore_pending"])
+                        self.assertEqual(resolve_runtime_storage_locations(state,owner="service",
+                            check_service_acl=lambda _:None).collection,reverted.collection)
+                        with patch("awqm.service_storage_topology.SERVICE_STORAGE_ROLLBACK_ENABLED",False), \
+                                self.assertRaises(StorageRestoreRecoveryRequired):
+                            resolve_runtime_storage_locations(state,owner="service",check_service_acl=lambda _:None)
+
+                        with self.assertRaises(PermissionError):
+                            rollback.apply(offer,operator="admin-session",approved=True,authorized=auth)
+
+    def test_fixed_collection_with_selected_backup_excludes_private_leaves_from_restore(self):
+        from contextlib import contextmanager,closing,nullcontext
+        from collections import namedtuple
+        import sqlite3
+        from unittest.mock import patch
+        from time import time
+        from awqm.service_storage_binding import _StoppedServiceOwner
+        from awqm.service_storage_topology import (StoppedServiceStorage,StoppedServicePointRestore,
+            StoppedServiceOriginalRestore,service_backup_binding)
+        from awqm.storage_locations import (LocationSelectionStore,resolve_runtime_storage_locations,
+            read_restore_pointer_receipt,StorageRestoreRecoveryRequired)
+        from awqm.storage import Store
+        from awqm.maintenance import verified_backup
+        from awqm.fs_safe import atomic_write_bytes
+        from awqm.observation_restore_pointer import preview_observation_restore
+        import awqm.storage_locations as locations
+        import awqm.observation_restore_pointer as pointer
+        with TemporaryDirectory() as td:
+            base=Path(td).resolve();state=base/"AWQM";data=state/"data";backup=state/"backup"
+            backup.mkdir(parents=True);(backup/"updates").mkdir()
+            with Store(data,recover=False) as store:pass
+            with closing(sqlite3.connect(data/"core.db")) as db,db:
+                db.execute("INSERT INTO latest VALUES(?,?,?,?)",("earlier",100,"{}","initial"))
+            # These synthetic contents stand for fixed private authority,
+            # never observation data. The restore must not digest/copy them.
+            role=data/"controller-roles.sqlite3";key=data/"observed-history.dpapi"
+            role.write_bytes(b"private role authority");key.write_bytes(b"private synthetic key")
+            backup_target=base/"backup-target";backup_target.mkdir()
+            restore_target=base/"restore-target";restore_target.mkdir()
+            binding=("service","S-1-5-21-1234",LocationSelectionStore(state,owner="service").identity)
+            @contextmanager
+            def authority(requested,authorized):
+                self.assertEqual(requested,state)
+                proof=_StoppedServiceOwner(lambda:binding)
+                try:yield state,proof,binding,(),authorized,lambda path:None
+                finally:proof._compute=None
+            @contextmanager
+            def hold(target,sid,authorized):
+                self.assertEqual(sid,binding[1])
+                yield authorized
+            def synthetic_publish(path,payload,sid,*,authorized,current_expected):
+                if authorized() is not True or current_expected() is not True:raise PermissionError
+                atomic_write_bytes(path,payload)
+            allow=lambda:True
+            usage=lambda _:namedtuple("Usage","total free")(10**12,10**11)
+            original_binding=LocationSelectionStore._binding
+            def runtime_sid(st):
+                return original_binding(st) if st._stopped_service_owner is not None else binding
+            original_file_proof=locations._collection_file_proof
+            def no_private_content(path,*a,**kw):
+                self.assertNotIn(path.name,{role.name,key.name})
+                return original_file_proof(path,*a,**kw)
+            with patch("awqm.service_storage_topology.SERVICE_STORAGE_SELECTION_ENABLED",True), \
+                    patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",True), \
+                    patch("awqm.service_storage_security.open_service_stage_file",side_effect=lambda path,sid:path.open("xb")), \
+                    patch("awqm.service_storage_security.mkdir_service_stage",side_effect=lambda path,sid:path.mkdir()), \
+                    patch("awqm.service_storage_security.publish_service_selection",side_effect=synthetic_publish), \
+                    patch("awqm.observation_restore_pointer._prepare_service_control_ledger"), \
+                    patch("awqm.observation_restore_pointer._hold_service_restore_inputs",side_effect=lambda *a:nullcontext()), \
+                    patch.object(LocationSelectionStore,"_binding",runtime_sid), \
+                    patch("awqm.windows_security.check_acl"), \
+                    patch("awqm.service_storage_topology._protected_user_profiles",return_value=()), \
+                    patch.object(locations,"_collection_file_proof",side_effect=no_private_content), \
+                    patch.object(pointer,"_collection_file_proof",side_effect=no_private_content):
+                choose=StoppedServiceStorage(state,authority=authority,target_hold=hold,usage=usage)
+                offer=choose.preview(backup_target,"backup",operator="admin",authorized=allow)
+                active=choose.apply(offer,operator="admin",approved=True,authorized=allow)
+                self.assertEqual(active.collection,data)
+                from awqm.maintenance import verified_backup
+                with Store(data,recover=False) as store:
+                    point=verified_backup(store,active.backup/("manual-"+"a"*32),include_raw=True,
+                        service_binding=service_backup_binding(binding),authorized=allow,usage=usage)
+                with closing(sqlite3.connect(data/"core.db")) as db,db:
+                    db.execute("INSERT INTO latest VALUES(?,?,?,?)",("later",200,"{}","current"))
+                for name in (role.name,key.name): self.assertFalse((point/name).exists())
+                restore=StoppedServicePointRestore(state,authority=authority,target_hold=hold,usage=usage)
+                # Unknown or WAL sidecar in fixed private scope must block,
+                # rather than being silently excluded or deleted.
+                sidecar=data/(role.name+"-wal");sidecar.write_bytes(b"unresolved")
+                with self.assertRaises(ValueError):
+                    restore.preview(restore_target,int(time())+1,operator="admin",authorized=allow)
+                sidecar.unlink()
+                preview=restore.preview(restore_target,int(time())+1,operator="admin",authorized=allow)
+                self.assertTrue(preview.manifest.fixed_source)
+                self.assertEqual({p[0] for p in preview.manifest.fixed_private},{role.name,key.name})
+                self.assertNotIn(role.name,{f.name for f in preview.manifest.files})
+                self.assertNotIn(key.name,{f.name for f in preview.manifest.files})
+                with patch("awqm.service_storage_topology.SERVICE_STORAGE_FIXED_RESTORE_ENABLED",False), \
+                        self.assertRaises(PermissionError):
+                    restore.apply(preview,operator="admin",approved=True,authorized=allow)
+                with patch("awqm.service_storage_topology.SERVICE_STORAGE_FIXED_RESTORE_ENABLED",True):
+                    key.write_bytes(b"synthetic changed key")
+                    with self.assertRaises(PermissionError):
+                        restore.apply(preview,operator="admin",approved=True,authorized=allow)
+                    self.assertFalse(list(restore_target.iterdir()))
+                    self.assertEqual(resolve_runtime_storage_locations(state,owner="service",
+                        check_service_acl=lambda path:None).collection,data)
+                    preview=restore.preview(restore_target,int(time())+1,operator="admin",authorized=allow)
+                    expected={p:p.read_bytes() for p in (role,key)}
+                    original=(data/"core.db").read_bytes();saved=(point/"core.db").read_bytes()
+                    restored=restore.apply(preview,operator="admin",approved=True,authorized=allow)
+                    self.assertEqual((restored.collection/"core.db").read_bytes(),saved)
+                    self.assertEqual((data/"core.db").read_bytes(),original)
+                    for p,value in expected.items():
+                        self.assertEqual(p.read_bytes(),value)
+                        self.assertFalse((restored.collection/p.name).exists())
+                    receipt=read_restore_pointer_receipt(state)
+                    self.assertEqual(receipt["version"],4)
+                    self.assertEqual(receipt["phase"],"closed")
+                    self.assertEqual({row[0] for row in receipt["fixed_private"]},{role.name,key.name})
+                    self.assertEqual(resolve_runtime_storage_locations(state,owner="service",
+                        check_service_acl=lambda path:None).collection,restored.collection)
+                    with patch("awqm.service_storage_topology.SERVICE_STORAGE_FIXED_RESTORE_ENABLED",False), \
+                            self.assertRaises(StorageRestoreRecoveryRequired):
+                        resolve_runtime_storage_locations(state,owner="service",check_service_acl=lambda path:None)
+                    # Fixed original reactivation is explicitly a different
+                    # unqualified scope; do not reuse the external rollback.
+                    rollback=StoppedServiceOriginalRestore(state,authority=authority,usage=usage)
+                    with self.assertRaises(ValueError):
+                        rollback.preview(operator="admin",authorized=allow)

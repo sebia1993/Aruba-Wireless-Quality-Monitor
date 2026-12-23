@@ -33,7 +33,9 @@ class ServiceStorageManagerRoute(TestCase):
         result=self.call_main(["storage-review","--kind","collection","--target","new"],cfg=cfg,backend=backend)
         self.assertEqual(result,{"status":"review_only","kind":"collection","source":"old","destination_parent":"new",
                                  "bytes_to_copy":77,"target_free_bytes":100,"after_copy_free_bytes":23,
-                                 "original_retained":True,"can_apply":False})
+                                 "original_retained":True,"can_apply":False,
+                                 "legacy_update_rollback_available":False,
+                                 "legacy_update_warning":"외부 저장 위치를 선택하면 기존 고정 경로 업데이트·프로그램 롤백은 사용할 수 없습니다. 원본은 보존됩니다."})
         backend.preview.assert_called_once()
         self.assertEqual(backend.preview.call_args.args,(Path("new"),"collection"))
         self.assertTrue(backend.preview.call_args.kwargs["authorized"]())
@@ -116,7 +118,7 @@ class ServiceStorageManagerRoute(TestCase):
         backend=Mock()
         backend.preview.return_value=SimpleNamespace(manifest=SimpleNamespace(location=SimpleNamespace(
             kind="collection",source=Path("old"),target=Path("new"),copy_bytes=77,target_free=100,after_copy_free=23)),
-            disclosure=(1780000000,"projection_v1",1,2,True))
+            disclosure=(1780000000,"projection_v1",1,2,True,False))
         out=StringIO()
         with (patch("awqm.windows_update.require_admin"),
               patch("awqm.windows_security.current_sid",return_value="S-1-5-21-100"),
@@ -132,3 +134,30 @@ class ServiceStorageManagerRoute(TestCase):
         self.assertEqual(result["historical_investigation"],{"scope":"projection_v1","incidents":1,
             "terminal_jobs":2,"current_authority_retained":True,"read_only":True})
         backend.apply.assert_not_called()
+
+    def test_service_original_reactivation_requires_its_own_gate_and_exact_interactive_phrase(self):
+        from awqm.manager import service_storage_review
+        cfg=SimpleNamespace(root=Path("fixture-root"))
+        args=SimpleNamespace(kind="restore-rollback",target=None,at=None,confirm=True)
+        backend=Mock()
+        backend.preview.return_value=SimpleNamespace(retained=SimpleNamespace(
+            current=SimpleNamespace(collection=Path("restored")),original=Path("retained")))
+        backend.apply.return_value=SimpleNamespace(revision=4)
+        with (patch("awqm.windows_update.require_admin"),
+              patch("awqm.windows_security.current_sid",return_value="S-1-5-21-100"),
+              patch("awqm.service_storage_topology.StoppedServiceOriginalRestore",return_value=backend),
+              patch("awqm.service_storage_topology.SERVICE_STORAGE_SELECTION_ENABLED",True),
+              patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",True),
+              patch("awqm.manager.sys.stdin") as tty,patch("builtins.input") as answer,
+              redirect_stdout(StringIO())):
+            tty.isatty.return_value=True
+            with patch("awqm.service_storage_topology.SERVICE_STORAGE_ROLLBACK_ENABLED",False),self.assertRaises(PermissionError):
+                service_storage_review(cfg,args)
+            backend.preview.assert_not_called()
+            with patch("awqm.service_storage_topology.SERVICE_STORAGE_ROLLBACK_ENABLED",True):
+                answer.return_value="서비스 관측 복원"
+                service_storage_review(cfg,args)
+                backend.apply.assert_not_called()
+                answer.return_value="서비스 이전 원본 복귀"
+                service_storage_review(cfg,args)
+                backend.apply.assert_called_once()

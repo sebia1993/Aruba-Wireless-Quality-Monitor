@@ -200,18 +200,22 @@ def service_storage_review(cfg,args):
     disabled by the same backend gate and always requires interactive consent;
     command-line switches alone cannot approve a copy or restore.
     """
-    from .service_storage_topology import (StoppedServiceStorage,StoppedServicePointRestore,
-                                           SERVICE_STORAGE_SELECTION_ENABLED,SERVICE_STORAGE_RESTORE_ENABLED)
+    from .service_storage_topology import (StoppedServiceStorage,StoppedServicePointRestore,StoppedServiceOriginalRestore,
+                                           SERVICE_STORAGE_SELECTION_ENABLED,SERVICE_STORAGE_RESTORE_ENABLED,
+                                           SERVICE_STORAGE_ROLLBACK_ENABLED,SERVICE_STORAGE_FIXED_RESTORE_ENABLED)
     from .windows_update import require_admin
     from .windows_security import current_sid
 
     require_admin()
     operator=current_sid()
-    if not operator or (args.kind=="restore")!=(args.at is not None):
+    if (not operator or (args.kind=="restore")!=(args.at is not None)
+            or (args.kind=="restore-rollback")!=(args.target is None)):
         raise ValueError("exact operator and restore point required")
     if args.kind=="restore" and (type(args.at) is not int or not 0<args.at<253402214399):
         raise ValueError("invalid restore point")
-    enabled=SERVICE_STORAGE_SELECTION_ENABLED and (args.kind!="restore" or SERVICE_STORAGE_RESTORE_ENABLED)
+    enabled=(SERVICE_STORAGE_SELECTION_ENABLED
+             and (args.kind not in ("restore","restore-rollback") or SERVICE_STORAGE_RESTORE_ENABLED)
+             and (args.kind!="restore-rollback" or SERVICE_STORAGE_ROLLBACK_ENABLED))
     if args.confirm and (not enabled
                          or not sys.stdin or not sys.stdin.isatty()):
         raise PermissionError("Service storage apply unavailable or noninteractive")
@@ -220,7 +224,10 @@ def service_storage_review(cfg,args):
         require_admin()
         return current_sid()==operator
 
-    if args.kind=="restore":
+    if args.kind=="restore-rollback":
+        backend=StoppedServiceOriginalRestore(cfg.root)
+        offer=backend.preview(operator=operator,authorized=authorized)
+    elif args.kind=="restore":
         backend=StoppedServicePointRestore(cfg.root)
         offer=backend.preview(args.target,args.at,operator=operator,authorized=authorized)
     else:
@@ -228,22 +235,38 @@ def service_storage_review(cfg,args):
         offer=backend.preview(args.target,args.kind,operator=operator,authorized=authorized)
     if not authorized():
         raise PermissionError("Service storage operator changed")
-    location=offer.manifest.location
-    summary={"status":"review_only","kind":args.kind,"source":str(location.source),
-             "destination_parent":str(location.target),"bytes_to_copy":location.copy_bytes,
-             "target_free_bytes":location.target_free,"after_copy_free_bytes":location.after_copy_free,
-             "original_retained":True,"can_apply":enabled}
+    if args.kind=="restore-rollback":
+        summary={"status":"review_only","kind":args.kind,"source":str(offer.retained.current.collection),
+                 "retained_original":str(offer.retained.original),"bytes_to_copy":0,
+                 "operator_records_match":True,"original_retained":True,"can_apply":enabled}
+    else:
+        location=offer.manifest.location
+        summary={"status":"review_only","kind":args.kind,"source":str(location.source),
+                 "destination_parent":str(location.target),"bytes_to_copy":location.copy_bytes,
+                 "target_free_bytes":location.target_free,"after_copy_free_bytes":location.after_copy_free,
+                 "original_retained":True,"can_apply":enabled}
+    # Explicitly warn before consent: legacy updater/rollback protects only
+    # the fixed layout and must not be represented as supporting selected roots.
+    summary.update(legacy_update_rollback_available=False,
+        legacy_update_warning="외부 저장 위치를 선택하면 기존 고정 경로 업데이트·프로그램 롤백은 사용할 수 없습니다. 원본은 보존됩니다.")
     if args.kind=="restore":
         # All fields were verified under the stopped owner guard and tied
         # to the exact point receipt. Raw authority, AP IDs and CLI payload
         # are deliberately not part of this local confirmation.
-        at,history,incidents,jobs,modern=offer.disclosure
-        summary.update(restore_at_utc=at,modern_rf_included=modern,
+        at,history,incidents,jobs,modern,fixed=offer.disclosure
+        if fixed and not SERVICE_STORAGE_FIXED_RESTORE_ENABLED:
+            enabled=False
+            summary["can_apply"]=False
+        summary.update(restore_at_utc=at,modern_rf_included=modern,fixed_private_retained_in_place=fixed,
+            empty_association_schema_omitted=getattr(offer.manifest,"empty_association_omitted",False),
+            fixed_original_reactivation_supported=False if fixed else None,
             historical_investigation={"scope":history,"incidents":incidents,"terminal_jobs":jobs,
                                       "current_authority_retained":True,"read_only":True})
     print(json.dumps(summary,ensure_ascii=False))
     if args.confirm:
-        phrase="서비스 관측 복원" if args.kind=="restore" else "서비스 저장 위치 전환"
+        if not enabled:raise PermissionError("specific Service restore scope remains unqualified")
+        phrase={"restore":"서비스 관측 복원","restore-rollback":"서비스 이전 원본 복귀"}.get(
+            args.kind,"서비스 저장 위치 전환")
         if input(f"위 범위를 확인했습니다. 승인하려면 '{phrase}' 입력: ")!=phrase:
             print("취소됨. 원본과 저장 위치를 변경하지 않았습니다.")
             return
@@ -285,8 +308,8 @@ def main():
     q.add_argument("--acknowledge-data-displacement",action="store_true",required=True)
     q.add_argument("--include-association-history",action="store_true")
     q=sub.add_parser("storage-review",help="review selected Service storage or restore with explicit local approval")
-    q.add_argument("--kind",choices=("collection","backup","restore"),required=True)
-    q.add_argument("--target",type=Path,required=True)
+    q.add_argument("--kind",choices=("collection","backup","restore","restore-rollback"),required=True)
+    q.add_argument("--target",type=Path,help="existing empty target; omitted only for restore-rollback")
     q.add_argument("--at",type=int,help="verified restore point in UTC epoch seconds (restore only)")
     q.add_argument("--confirm",action="store_true",help="request interactive consent only after qualified preview")
     sub.add_parser("provision-history-key",help="create a protected local history pseudonym key")
