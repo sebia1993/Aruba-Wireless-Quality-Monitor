@@ -1,17 +1,17 @@
-name: Service manager registered backup verification only - NOT RELEASE
+name: Service manager registered backed recovery verification only - NOT RELEASE
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   service-manager-verify:
-    if: github.ref == 'refs/heads/verify/awqm-service-manager-backup'
+    if: github.ref == 'refs/heads/verify/awqm-service-backed-manager-recovery'
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        case: [B, C]
+        case: [commit-B, rollback-C]
     steps:
       - uses: actions/checkout@v4
         with:
