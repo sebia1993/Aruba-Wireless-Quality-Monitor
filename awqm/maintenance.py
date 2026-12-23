@@ -6,7 +6,7 @@ Run from the single collection coordinator, not from an HTTP request.
 """
 import hashlib,json,logging,os,shutil,sqlite3,time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack,contextmanager,closing
 from pathlib import Path
 from threading import Event, RLock
 from uuid import uuid4
@@ -46,8 +46,49 @@ def _measure_volume(usage, target):
     return total, free, disk_level(free, total)
 
 
+@contextmanager
+def _modern_owner_rf_point(store,authorized):
+    """Bracket the core/Radio and modern-RF snapshots by one stable version.
+
+    A bound point must not silently mix modern evidence committed during
+    the other database copies. A concurrent commit fails this attempt;
+    original data, backup points and operator authority remain unchanged.
+    """
+    from time import monotonic
+    from .manual_history_plan import _canonical_root,_stamp
+    from .manual_history_modern_evidence import _schema
+    root,identity=_canonical_root(Path(store.root).absolute())
+    source=root/"hourly-rf-v2.db"
+    before=_stamp(source)
+    deadline=monotonic()+300
+    def stable():
+        current=_stamp(source)
+        if (authorized() is not True or _canonical_root(root)!=(root,identity)
+                or (None if current is None else current[:2])!=(None if before is None else before[:2])):
+            raise ValueError("modern RF point owner or identity changed")
+        if before is None:
+            if any(os.path.lexists(str(source)+suffix) for suffix in ("-wal","-shm","-journal")):
+                raise ValueError("modern RF source unavailable")
+        elif monotonic()>=deadline:
+            raise ValueError("modern RF point stability deadline exceeded")
+    stable()
+    if before is None:
+        yield False
+        stable()
+        return
+    with closing(sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        version=db.execute("PRAGMA data_version").fetchone()
+        _schema(db)
+        stable()
+        yield True
+        stable()
+        if db.execute("PRAGMA data_version").fetchone()!=version:
+            raise ValueError("modern RF observations changed during the backup point")
+
+
 def _backup_modern_owner_rf(store, snap, *, authorized, usage):
-    """Copy only the installed Desktop's existing modern aggregate database.
+    """Copy only the installed owner's existing modern aggregate database.
 
     SQLite backup reads committed data, including live WAL, and writes only
     a fresh stage. A failed proof never publishes a partially scoped point.
@@ -131,6 +172,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             portable=(desktop_binding is not None or service_binding is not None) and include_raw is True and include_aggregates is True
             projection=point_scope.enter_context(capture_investigation_projection(
                 store.root/"hang-investigations.sqlite3",allowed=authorized)) if portable else None
+            modern=point_scope.enter_context(_modern_owner_rf_point(store,authorized)) if portable else False
             snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates,usage=usage)
             manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
             manifest["format"]=1
@@ -165,8 +207,9 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
                     verify_interest_schema(b)
                 finally:a.close();b.close()
                 manifest["files"].append("interests.db")
-            if (desktop_binding is not None and include_raw is True and include_aggregates is True
-                    and _backup_modern_owner_rf(store,snap,authorized=authorized,usage=usage)):
+            if modern:
+                if _backup_modern_owner_rf(store,snap,authorized=authorized,usage=usage) is not True:
+                    raise ValueError("reviewed modern RF source disappeared")
                 manifest["format"]=2
                 manifest["include_modern_rf"]=True
                 manifest["files"].append("hourly-rf-v2.db")
@@ -184,9 +227,6 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             if service_binding is not None:
                 manifest["service_binding"]=service_binding
             write_json(snap/"manifest.json",manifest)
-            if (desktop_binding is not None and include_raw is True and include_aggregates is True
-                    and manifest["format"]==1 and (store.root/"hourly-rf-v2.db").exists()):
-                raise ValueError("modern RF initialized during the backup; create a new point")
             if authorized is not None:
                 # A user-authorized point is published only after validating
                 # staged bytes and rechecking current owner approval.
@@ -246,8 +286,8 @@ def verify(source,*,authorized=None,file_proofs=None):
     if ("web-audit.db" in names)!=(m["scope"]=="radio-core-audit"):raise ValueError("backup scope mismatch")
     modern=m["format"]==2
     if (modern!=("hourly-rf-v2.db" in names)
-            or modern and (m.get("include_modern_rf") is not True or "desktop_binding" not in m
-                           or "service_binding" in m or m.get("include_raw") is not True
+            or modern and (m.get("include_modern_rf") is not True
+                           or ("desktop_binding" in m)==("service_binding" in m) or m.get("include_raw") is not True
                            or m.get("include_aggregates") is not True)
             or not modern and "include_modern_rf" in m):
         raise ValueError("modern RF owner or backup scope mismatch")

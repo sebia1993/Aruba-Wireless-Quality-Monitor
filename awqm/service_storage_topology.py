@@ -188,6 +188,7 @@ class _ReviewedServiceStorage:
     manifest: object
     profiles: tuple
     expiry: float
+    disclosure: tuple | None = None
 
 
 class StoppedServiceStorage:
@@ -357,7 +358,13 @@ class StoppedServicePointRestore:
         if (exact.snapshot.identity!=point[1][0]
                 or exact.snapshot.files!=tuple(sorted(point[2],key=lambda f:f.name))):
             raise PermissionError("reviewed Service restore point changed")
-        return exact
+        history=summary["candidate"]
+        projection=history.get("historical_projection")
+        disclosure=(history["created_at"],history["investigation_history"],
+                    None if projection is None else projection["incidents"],
+                    None if projection is None else projection["terminal_jobs"],
+                    any(f.name=="hourly-rf-v2.db" for f in point[2]))
+        return exact,disclosure
 
     def preview(self,target,at,*,operator,authorized):
         from .storage_locations import LocationSelectionStore
@@ -369,8 +376,8 @@ class StoppedServicePointRestore:
                 registry=LocationSelectionStore(state,owner="service",stopped_service_owner=owner)
                 current=registry.read()
                 with self._hold(target,binding[1],allowed) as held:
-                    exact=self._review(registry,current,target,at,binding,profiles,held,acl)
-                offer=_ReviewedServiceStorage(binding,operator,current,exact,profiles,self._clock()+120)
+                    exact,disclosure=self._review(registry,current,target,at,binding,profiles,held,acl)
+                offer=_ReviewedServiceStorage(binding,operator,current,exact,profiles,self._clock()+120,disclosure)
                 self._offer=offer,at
                 return offer
 
@@ -393,10 +400,11 @@ class StoppedServicePointRestore:
                     raise PermissionError("reviewed Service restore authority changed")
                 loc=offer.manifest.location
                 with self._hold(loc.target,binding[1],allowed) as held:
-                    exact=self._review(registry,offer.previous,loc.target,at,binding,profiles,held,acl)
+                    exact,disclosure=self._review(registry,offer.previous,loc.target,at,binding,profiles,held,acl)
                     from dataclasses import replace
-                    if replace(exact,location=replace(exact.location,target_free=loc.target_free,
-                        after_copy_free=loc.after_copy_free))!=offer.manifest or held() is not True:
+                    if (replace(exact,location=replace(exact.location,target_free=loc.target_free,
+                        after_copy_free=loc.after_copy_free))!=offer.manifest or disclosure!=offer.disclosure
+                            or held() is not True):
                         raise PermissionError("reviewed Service restore inventory changed")
                     result=apply_observation_restore(registry,exact,authorized=lambda approved:
                         approved is exact and held() is True,quiescent=held,usage=self._usage,

@@ -455,6 +455,19 @@ def verify_native_storage_selection(root,installed,candidate,service_sid,args,st
         job=historical.approve_and_queue(incident["incident_id"],physical_ap_id="historical-fixture-ap",
             ap_name="historical-fixture-ap",owner_wlc_id="fixture",actor="synthetic-private-actor")
         historical.complete_investigation(job["job_id"],state="PARTIAL",result={"raw":"synthetic-private-result"})
+        from awqm.hourly_rf_store import HourlyRFStore
+        def modern_sample(at):
+            modern=HourlyRFStore(selected_data)
+            try:
+                require(modern.ingest_samples([dict(site="fixture",physical_ap_id="fixture:02:00:00:00:00:01",
+                    radio_id="fixture-modern",band="5GHz",observed_at=at,ap_name="synthetic-ap",
+                    owner_wlc_id="fixture",utilization=30,interference=2,noise=-95,clients=3)])["accepted"]==1,
+                    "Synthetic modern RF fixture unavailable")
+            finally:modern.close()
+        modern_sample(stamp+60)
+        subprocess.run(["icacls",str(selected_data/"hourly-rf-v2.db"),"/setowner","*S-1-5-32-544"],
+                       check=True,capture_output=True)
+
         # Only the newly created *fixture* database may be normalized before
         # scheduled backup. Never repair the product's staged restore ACL.
         subprocess.run(["icacls",str(historical.db_path),"/setowner","*S-1-5-32-544"],
@@ -522,7 +535,7 @@ def verify_native_storage_selection(root,installed,candidate,service_sid,args,st
         verify_native_service_restore(root,installed,candidate,service_sid,args,start,stop,
             manager_run,restore_evidence,selection=second,selected_data=selected_data,
             selected_backup=selected_backup,point=scheduled,point_manifest=manifest,
-            stamp=stamp,radio=radio,manager=historical,new_target=new_target,
+            stamp=stamp,radio=radio,modern_sample=modern_sample,manager=historical,new_target=new_target,
             fixed_data=original_data,fixed_data_receipt=data_before,fixed_point=old_point,
             fixed_point_receipt=point_before,selected_files=selected_files,snapshot_bytes=snapshot_bytes)
 
@@ -530,7 +543,7 @@ def verify_native_storage_selection(root,installed,candidate,service_sid,args,st
 
 def verify_native_service_restore(root,installed,candidate,service_sid,args,start,stop,manager_run,evidence,
                                   *,selection,selected_data,selected_backup,point,point_manifest,
-                                  stamp,radio,manager,new_target,fixed_data,fixed_data_receipt,fixed_point,
+                                  stamp,radio,modern_sample,manager,new_target,fixed_data,fixed_data_receipt,fixed_point,
                                   fixed_point_receipt,selected_files,snapshot_bytes):
     """Actual stopped dedicated Service point selection, never production data.
 
@@ -555,6 +568,12 @@ def verify_native_service_restore(root,installed,candidate,service_sid,args,star
     receipt=root/"config/observation-restore-pointer.json"
     require(scm_info()[1]==1 and not receipt.exists(),"Stopped fresh restore scope required")
     require(point_manifest["investigation_history"]=="projection_v1","Service point omitted historical projection")
+    require(point_manifest["format"]==2 and point_manifest.get("include_modern_rf") is True,
+            "Service point omitted modern RF evidence")
+    with closing(sqlite3.connect((point/"hourly-rf-v2.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        require(db.execute("SELECT max(last_valid_at) FROM rf_hourly_v2").fetchone()==(stamp+60,),
+                "Service point modern RF evidence mismatch")
+    evidence["native_same_owner_modern_rf_point"]=True
     point_before=snapshot_bytes(point)
     point_at=int(datetime.fromisoformat(point_manifest["created_at"]).timestamp())+1
     old_summary=verify_investigation_projection(point/ARCHIVE_NAME,allowed=lambda:True,
@@ -568,6 +587,7 @@ def verify_native_service_restore(root,installed,candidate,service_sid,args,star
     # restore cannot silently cancel or displace a live authority queue.
     with Store(selected_data,mode="diagnostic") as store:
         store.save(radio(stamp+120))
+    modern_sample(stamp+120)
     now_incident=manager.register_manual_report(physical_ap_id="current-fixture-ap",
         ap_name="current-fixture-ap",owner_wlc_id="fixture",symptom_type="ap_drop",
         channel="operator",note="newer synthetic operator note")
@@ -593,7 +613,10 @@ def verify_native_service_restore(root,installed,candidate,service_sid,args,star
     summary=json.loads(preview.stdout.strip())
     require(summary["status"]=="review_only" and summary["kind"]=="restore"
             and summary["can_apply"] is True and summary["original_retained"] is True
-            and Path(summary["source"])==selected_data and Path(summary["destination_parent"])==target,
+            and Path(summary["source"])==selected_data and Path(summary["destination_parent"])==target
+            and summary["restore_at_utc"]==point_at-1 and summary["modern_rf_included"] is True
+            and summary["historical_investigation"]=={"scope":"projection_v1","incidents":1,"terminal_jobs":1,
+                "current_authority_retained":True,"read_only":True},
             "Unexpected Service restore review or independent gate")
     require(not list(target.iterdir()) and digest(record)==pointer_before and not receipt.exists(),
             "Service point review changed active storage")
@@ -627,6 +650,7 @@ def verify_native_service_restore(root,installed,candidate,service_sid,args,star
                 "Service restored historical approval/job state into the live queue")
     require(digest(restored/ARCHIVE_NAME)==digest(point/ARCHIVE_NAME)
             and digest(restored/"core.db")==digest(point/"core.db")
+            and digest(restored/"hourly-rf-v2.db")==digest(point/"hourly-rf-v2.db")
             and verify_investigation_projection(restored/ARCHIVE_NAME,allowed=lambda:True,
                 binding=point_manifest["service_binding"])==old_summary,
             "Service restore did not copy the exact verified history and core")
@@ -670,6 +694,9 @@ def verify_native_service_restore(root,installed,candidate,service_sid,args,star
     with closing(sqlite3.connect((newer[0]/"core.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
         require(db.execute("SELECT max(observed_at) FROM latest WHERE radio_id='fixture-selection:0'").fetchone()==(stamp+60,),
                 "Restarted Service used a retained data root instead of restored point")
+    with closing(sqlite3.connect((newer[0]/"hourly-rf-v2.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        require(db.execute("SELECT max(last_valid_at) FROM rf_hourly_v2").fetchone()==(stamp+60,),
+                "Restarted Service did not use restored modern RF point")
     require(snapshot_bytes(selected_data)==kept and snapshot_bytes(point)==point_before
             and selected_files(fixed_data)==fixed_data_receipt and snapshot_bytes(fixed_point)==fixed_point_receipt,
             "Restored Service runtime modified retained original or source backup")

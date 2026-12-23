@@ -108,3 +108,27 @@ class ServiceStorageManagerRoute(TestCase):
                            cfg=cfg,backend=backend,qualified=True)
         self.assertEqual(refused.exception.code,2)
         backend.apply.assert_not_called()
+
+    def test_service_restore_preview_discloses_bound_point_without_live_authority(self):
+        from awqm.manager import service_storage_review
+        cfg=SimpleNamespace(root=Path("fixture-root"))
+        args=SimpleNamespace(kind="restore",target=Path("new"),at=1780000001,confirm=False)
+        backend=Mock()
+        backend.preview.return_value=SimpleNamespace(manifest=SimpleNamespace(location=SimpleNamespace(
+            kind="collection",source=Path("old"),target=Path("new"),copy_bytes=77,target_free=100,after_copy_free=23)),
+            disclosure=(1780000000,"projection_v1",1,2,True))
+        out=StringIO()
+        with (patch("awqm.windows_update.require_admin"),
+              patch("awqm.windows_security.current_sid",return_value="S-1-5-21-100"),
+              patch("awqm.service_storage_topology.StoppedServicePointRestore",return_value=backend),
+              patch("awqm.service_storage_topology.SERVICE_STORAGE_SELECTION_ENABLED",True),
+              patch("awqm.service_storage_topology.SERVICE_STORAGE_RESTORE_ENABLED",False),
+              redirect_stdout(out)):
+            service_storage_review(cfg,args)
+        result=json.loads(out.getvalue())
+        self.assertFalse(result["can_apply"])
+        self.assertEqual(result["restore_at_utc"],1780000000)
+        self.assertTrue(result["modern_rf_included"])
+        self.assertEqual(result["historical_investigation"],{"scope":"projection_v1","incidents":1,
+            "terminal_jobs":2,"current_authority_retained":True,"read_only":True})
+        backend.apply.assert_not_called()

@@ -229,10 +229,19 @@ def service_storage_review(cfg,args):
     if not authorized():
         raise PermissionError("Service storage operator changed")
     location=offer.manifest.location
-    print(json.dumps({"status":"review_only","kind":args.kind,"source":str(location.source),
-                      "destination_parent":str(location.target),"bytes_to_copy":location.copy_bytes,
-                      "target_free_bytes":location.target_free,"after_copy_free_bytes":location.after_copy_free,
-                      "original_retained":True,"can_apply":enabled},ensure_ascii=False))
+    summary={"status":"review_only","kind":args.kind,"source":str(location.source),
+             "destination_parent":str(location.target),"bytes_to_copy":location.copy_bytes,
+             "target_free_bytes":location.target_free,"after_copy_free_bytes":location.after_copy_free,
+             "original_retained":True,"can_apply":enabled}
+    if args.kind=="restore":
+        # All fields were verified under the stopped owner guard and tied
+        # to the exact point receipt. Raw authority, AP IDs and CLI payload
+        # are deliberately not part of this local confirmation.
+        at,history,incidents,jobs,modern=offer.disclosure
+        summary.update(restore_at_utc=at,modern_rf_included=modern,
+            historical_investigation={"scope":history,"incidents":incidents,"terminal_jobs":jobs,
+                                      "current_authority_retained":True,"read_only":True})
+    print(json.dumps(summary,ensure_ascii=False))
     if args.confirm:
         phrase="서비스 관측 복원" if args.kind=="restore" else "서비스 저장 위치 전환"
         if input(f"위 범위를 확인했습니다. 승인하려면 '{phrase}' 입력: ")!=phrase:
