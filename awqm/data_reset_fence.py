@@ -39,6 +39,7 @@ def reset_startup_fence(root):
 _RESET_ADMISSION_STAGES = frozenset((
     "capture_root", "capture_parent", "capture_file", "capture_identity",
     "capture_read", "capture_revalidate", "prepare_root", "prepare_plan", "prepare_marker",
+    "guard_acquire", "guard_owner", "guard_revalidate", "guard_release",
 ))
 _RESET_ADMISSION_CAUSES = {
     2: "missing", 3: "missing", 5: "access_denied", 32: "sharing",
@@ -52,7 +53,8 @@ class ResetAdmissionFailure(RecoveryRequired):
     def __init__(self, stage, cause):
         super().__init__()
         if (stage not in _RESET_ADMISSION_STAGES
-                or cause not in {*_RESET_ADMISSION_CAUSES.values(), "attestation"}):
+                or cause not in {*_RESET_ADMISSION_CAUSES.values(), "attestation",
+                                 "stale_inventory", "stale_scope", "stale_confirmation"}):
             raise ValueError("invalid reset admission diagnostic")
         self.diagnostic = f"{stage}.{cause}"
 

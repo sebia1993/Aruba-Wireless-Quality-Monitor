@@ -582,3 +582,30 @@ class FullResetAdmissionEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with classify_reset_admission("arbitrary private path"):
                 raise OSError("never reached")
+
+    def test_full_guard_failure_records_fixed_admission_boundary_without_mutating(self):
+        from awqm.data_reset import StalePlan
+        from awqm.data_reset_fence import ResetAdmissionFailure
+        from contextlib import contextmanager
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "devices.sqlite3"
+            target.write_bytes(b"fixture")
+            identity = _identity(target)
+            plan = ResetPlan(root,"desktop",Mode.FULL,(target.name,),(),"a"*64,
+                             ((target.name,identity),),identity[2],False,0,0)
+            for error, code in (
+                    (StalePlan("reset target changed"), "guard_acquire.stale_inventory"),
+                    (StalePlan("reset confirmation does not match the current installation"), "guard_acquire.stale_scope"),
+                    (ValueError("private fixture path"), "guard_acquire.attestation")):
+                @contextmanager
+                def blocked(*args, **kwargs):
+                    raise error
+                    yield
+                with self.subTest(code=code), patch.object(full,"windows_reset_guard",blocked):
+                    with self.assertRaises(ResetAdmissionFailure) as caught:
+                        full.capture_windows_desktop_full_before_state(plan,backup=False,authorized=lambda:True)
+                    self.assertEqual(caught.exception.diagnostic,code)
+                    self.assertNotIn("private fixture path",str(caught.exception))
+                    self.assertEqual(target.read_bytes(),b"fixture")
+                    self.assertFalse((root/".awqm-reset-pending.json").exists())

@@ -819,7 +819,8 @@ _RESET_NOTICE_CODES = {
 _RESET_ADMISSION_NOTICE = re.compile(
     r"이전 초기화의 완료를 확인할 수 없습니다\. 수집을 시작하지 않았습니다\.\n"
     r"\[AWQM reset: ((?:capture_(?:root|parent|file|identity|read|revalidate)|"
-    r"prepare_(?:root|plan|marker))\.(?:missing|access_denied|sharing|already_exists|attestation))\]"
+    r"prepare_(?:root|plan|marker)|guard_(?:acquire|owner|revalidate|release))\."
+    r"(?:missing|access_denied|sharing|already_exists|attestation|stale_inventory|stale_scope|stale_confirmation))\]"
 )
 
 

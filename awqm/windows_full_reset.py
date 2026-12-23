@@ -12,8 +12,8 @@ import json
 import re
 from pathlib import Path
 
-from .data_reset import Mode, ResetPlan
-from .data_reset_fence import RecoveryRequired, classify_reset_admission
+from .data_reset import Mode, ResetPlan, StalePlan
+from .data_reset_fence import RecoveryRequired, ResetAdmissionFailure, classify_reset_admission
 from .data_reset_journal import PendingReset, _locked_source_versions
 from .data_reset_quiescence import (prepare_windows_desktop_reset_intent,
     read_windows_desktop_recovery_intent, windows_reset_guard)
@@ -95,6 +95,20 @@ def _bind_full_backup(intent,gate,records):
 
 
 
+@contextmanager
+def _classify_full_guard(stage):
+    """Bounded failure category, not underlying path, content or token."""
+    try:
+        with classify_reset_admission(stage):
+            yield
+    except StalePlan as exc:
+        # Only these fixed internal values are recognized, never interpolate text.
+        cause = {"reset target changed": "stale_inventory",
+                 "reset confirmation does not match the current installation": "stale_scope"
+                 }.get(str(exc), "stale_confirmation")
+        raise ResetAdmissionFailure(stage, cause) from None
+
+
 def capture_windows_desktop_full_before_state(confirmed, *, backup, authorized):
     """Validate current admission and hash the exact reviewed allowlisted files.
 
@@ -105,10 +119,16 @@ def capture_windows_desktop_full_before_state(confirmed, *, backup, authorized):
     """
     sources = _full_reset_sources(confirmed, backup=backup)
     try:
-        with windows_reset_guard(confirmed, authorized=authorized) as revalidate:
-            owner = current_sid()
+        with ExitStack() as guards:
+            with _classify_full_guard("guard_acquire"):
+                revalidate = guards.enter_context(windows_reset_guard(confirmed, authorized=authorized))
+            with _classify_full_guard("guard_owner"):
+                owner = current_sid()
             result = _capture_full(confirmed, sources, owner, authorized)
-            revalidate()
+            with _classify_full_guard("guard_revalidate"):
+                revalidate()
+            with _classify_full_guard("guard_release"):
+                guards.close()
             return result
     except (OSError, ValueError) as exc:
         if isinstance(exc, RecoveryRequired):

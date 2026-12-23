@@ -202,6 +202,13 @@ class RegisteredUninstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"before the explicit close check"):close()
 
 class PackagedResetExitEvidenceTests(unittest.TestCase):
+    def test_pre_marker_full_guard_diagnostic_is_bounded(self):
+        from tools.installed_app_validation import _reset_notice_code
+        message = "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다."
+        self.assertEqual(_reset_notice_code(message + "\n[AWQM reset: guard_acquire.stale_inventory]"),
+                         "guard_acquire.stale_inventory")
+        self.assertIsNone(_reset_notice_code(message + "\n[AWQM reset: guard_acquire.private_path]"))
+
     def test_timeout_evidence_keeps_only_exact_owned_categories(self):
         from tools.installed_app_validation import packaged_reset_exit_evidence
 
