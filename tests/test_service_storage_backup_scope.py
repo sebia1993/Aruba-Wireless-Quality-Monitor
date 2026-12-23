@@ -104,7 +104,7 @@ class ServiceControlPreparation(unittest.TestCase):
         from types import SimpleNamespace
         from awqm.observation_restore_pointer import _prepare_service_control_ledger
         with TemporaryDirectory() as td:
-            root=Path(td);folder=root/"control";scope=("service","fixture",((1,2),))
+            root=Path(td).resolve();folder=root/"control";scope=("service","fixture",((1,2),))
             registry=SimpleNamespace(root=root,_binding=lambda:scope)
             def mkdir(path,sid):
                 self.assertEqual((path,sid),(folder,scope[1]));path.mkdir()

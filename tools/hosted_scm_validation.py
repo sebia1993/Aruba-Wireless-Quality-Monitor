@@ -1868,7 +1868,7 @@ def run_native_only(args,report):
            SERVICE_STORAGE_ROLLBACK_ENABLED,SERVICE_STORAGE_FIXED_RESTORE_ENABLED)
     require(gates==NATIVE_PROOF_VARIANTS[variant] and all(type(v) is bool for v in gates),
             "Verifier source has unexpected qualification-only flags")
-    require(os.environ.get("AWQM_VERIFIER_PRODUCT_TREE")=="7ed2c08bbee4472045804331fb528e7e69eb63dc",
+    require(os.environ.get("AWQM_VERIFIER_PRODUCT_TREE")=="6d4f8084b77fefabe7b7e544a466aea479c129c3",
             "Exact product tree provenance required")
     root=default_root()
     programs=Path(os.environ["ProgramFiles"])

@@ -742,8 +742,8 @@ jobs:
       contents: read
     env:
       AWQM_NATIVE_PROOF_VARIANT: ${{ matrix.variant }}
-      AWQM_VERIFIER_PRODUCT_TREE: 7ed2c08bbee4472045804331fb528e7e69eb63dc
-      AWQM_BUILD_SHA: 043d9d85cff4719b2bd66f34788aaff5d5753e5f
+      AWQM_VERIFIER_PRODUCT_TREE: 6d4f8084b77fefabe7b7e544a466aea479c129c3
+      AWQM_BUILD_SHA: d314d214933eecd5f916ac8a4bc2860014d1b76a
       AWQM_BUILD_RUN: ${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
