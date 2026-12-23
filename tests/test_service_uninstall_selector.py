@@ -87,3 +87,25 @@ class ServiceUninstallSelectorTests(unittest.TestCase):
              patch('awqm.windows_service_reset_dialog._discover_recovery',side_effect=ValueError("corrupt marker")):
             self.assertIs(selector.run_held_service_uninstall_review(lambda _:self.fail("unexpected selector")),
                           Outcome.BLOCKED)
+
+    def test_actual_child_hwnd_disables_only_exact_own_unavailable_radio_controls(self):
+        import sys,os
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        labels=("A exact","B exact","C exact")
+        names={11:"A exact",21:"B exact (현재 사용할 수 없음)",31:"C exact (현재 사용할 수 없음)",41:"C exact"}
+        states={handle:True for handle in names}
+        foreign=41
+        gui=SimpleNamespace(
+            EnumChildWindows=lambda hwnd,visit,arg:[visit(handle,arg) for handle in names],
+            GetClassName=lambda handle:"Button",GetWindowLong=lambda handle,index:9,
+            GetWindowText=names.__getitem__,IsWindowEnabled=states.__getitem__,
+            EnableWindow=Mock(side_effect=lambda handle,value:states.__setitem__(handle,value)))
+        process=SimpleNamespace(GetWindowThreadProcessId=lambda handle:(1,os.getpid()+1 if handle==foreign else os.getpid()))
+        with patch.dict(sys.modules,{"win32gui":gui,"win32process":process}):
+            self.assertTrue(selector._apply_service_radio_availability(1,(Choice.A,),labels))
+            self.assertEqual(states,{11:True,21:False,31:False,41:True})
+            self.assertEqual([call.args for call in gui.EnableWindow.call_args_list],[(21,False),(31,False)])
+            # A mismatched or duplicate own radio never certifies Continue.
+            names[31]="C exact different"
+            self.assertFalse(selector._apply_service_radio_availability(1,(Choice.A,),labels))

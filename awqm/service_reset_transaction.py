@@ -355,6 +355,8 @@ def _read_native_preparation(root,installed,*,operation_id,root_identity,owner,r
     from .windows_security import _hold_windows_reset_evidence,current_sid
     from .service_reset_seal import _require_native_seal_root,verify_service_registration,_ID
     _require_native_seal_root(root,registration_name)
+    from .service_reset_admission import require_default_service_storage
+    require_default_service_storage(root)
     if (not _valid_text(operation_id,_ID) or not callable(authorized) or authorized() is not True
             or current_sid()!=owner):
         raise StalePlan("Service recovery authorization missing")

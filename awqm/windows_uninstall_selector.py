@@ -11,6 +11,43 @@ def interpret_selection(hr,button,radio):
     return _OPTIONS.get(radio) if hr==0 and button==_CONTINUE else None
 
 
+def _apply_service_radio_availability(hwnd,allowed,labels):
+    """Verify exact own TaskDialog controls and disable unavailable HWNDs.
+
+    TaskDialog logical command IDs need not be child HWND IDs on Windows.
+    Do not select controls by ID, position, or partial text. If exact native
+    radio controls cannot be confirmed, Continue remains fail-closed.
+    """
+    import os
+    import win32gui as gui
+    import win32process as process
+    try:
+        own=os.getpid()
+        if process.GetWindowThreadProcessId(hwnd)[1]!=own:return False
+        expected={label+(" (현재 사용할 수 없음)" if choice not in allowed else ""):choice
+                    for label,choice in zip(labels,_OPTIONS.values(),strict=True)}
+        found={}
+        def visit(control,_):
+            if (process.GetWindowThreadProcessId(control)[1]==own
+                    and gui.GetClassName(control).casefold()=="button"
+                    and gui.GetWindowLong(control,-16)&0xF in (4,9)):
+                label=gui.GetWindowText(control)
+                if label in expected:found.setdefault(expected[label],[]).append(control)
+            return True
+        gui.EnumChildWindows(hwnd,visit,None)
+        if set(found)!=set(_OPTIONS.values()) or any(len(items)!=1 for items in found.values()):
+            return False
+        for choice,items in found.items():
+            control=items[0]
+            # Direct actual HWND enable state, not merely a disabled label.
+            # Never enable an unavailable control or a foreign process HWND.
+            if choice not in allowed:gui.EnableWindow(control,False)
+        return all(bool(gui.IsWindowEnabled(items[0]))==(choice in allowed)
+                   for choice,items in found.items())
+    except Exception:
+        return False
+
+
 def select_native_uninstall_choice(*,service=False,allowed=None):
     """Native radio choices, default A; explicit Continue, default action Cancel."""
     if sys.platform!="win32" or type(service) is not bool:
@@ -61,6 +98,7 @@ def select_native_uninstall_choice(*,service=False,allowed=None):
         # Disable native radio controls (not merely label them unavailable).
         # TDN_CREATED=0, TDM_ENABLE_RADIO_BUTTON=WM_USER+114.
         callback=None
+        availability_verified=not service
         if service:
             callback_type=ct.WINFUNCTYPE(ct.c_long,w.HWND,w.UINT,w.WPARAM,w.LPARAM,ct.c_ssize_t)
             send=ct.WinDLL("user32",use_last_error=True).SendMessageW
@@ -68,9 +106,16 @@ def select_native_uninstall_choice(*,service=False,allowed=None):
             send.restype=ct.c_ssize_t
             @callback_type
             def callback(hwnd,notification,wparam,lparam,ref):
-                if notification==0:
+                nonlocal availability_verified
+                if notification in (0,7): # TDN_CREATED / TDN_DIALOG_CONSTRUCTED
                     for ident,choice in _OPTIONS.items():
                         if choice not in allowed:send(hwnd,0x0472,ident,0)
+                    availability_verified=_apply_service_radio_availability(hwnd,allowed,labels)
+                if notification==2 and wparam==_CONTINUE: # TDN_BUTTON_CLICKED
+                    # S_FALSE keeps the dialog open if native availability
+                    # was not confirmed. User can always Cancel.
+                    availability_verified=_apply_service_radio_availability(hwnd,allowed,labels)
+                    if not availability_verified:return 1
                 return 0
             spec.callback=ct.cast(callback,ct.c_void_p).value
         spec.button_count=len(buttons);spec.buttons=buttons
@@ -83,7 +128,7 @@ def select_native_uninstall_choice(*,service=False,allowed=None):
         if hr!=0 or (button.value==_CONTINUE and radio.value not in _OPTIONS):
             raise ValueError("native uninstall selector result unavailable")
         selected=interpret_selection(hr,button.value,radio.value)
-        if selected is not None and selected not in allowed:
+        if selected is not None and (selected not in allowed or not availability_verified):
             raise ValueError("disabled native uninstall choice")
         return selected
     except (AttributeError,OSError,ValueError):

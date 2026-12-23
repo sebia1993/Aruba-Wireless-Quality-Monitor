@@ -5558,6 +5558,11 @@ async function renderObservationsHub(parent){
     select.value=String(uiViewPrefs.apPageSize||25);
     select.onchange=async()=>{
       const apPageSize=Number(select.value);
+      // An explicit page-size action commits the current query draft just
+      // like other filter controls. Do not let a pending input debounce
+      // silently ignore the user's selection or leave the old page visible.
+      if(obsHubState.debounceTimer){clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;}
+      readHubControls();
       obsHubState.page=1;
       void loadObsTab();
       await saveDisplay("apPageSize",apPageSize);

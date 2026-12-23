@@ -95,11 +95,17 @@ def _held_proof(proof,authorized):
     cfg=load_config(proof.plan.root)
     with admission._held_service(proof.plan.root,review.operation,cfg) as checked:
         installed=_native_installed()
+        from .service_reset_transfer import _protected_acl
         def revalidate():
             if (authorized() is not True or checked()!=proof.intent.root_identity
                 or _snapshot_under_guard(review,cfg,intent_id=proof.intent.id,
                     installed=installed,authorized=authorized)!=proof):
                 raise RecoveryRequired()
+            # The proven Service operation domain is protected exact ACLs.
+            # Reject inherited mutation targets before even creating the
+            # external payload, not only at later destructive marker arming.
+            for name in (*proof.plan.purge_files,*proof.plan.mixed_databases):
+                _protected_acl(proof.plan.root/name)
             return True
         revalidate();yield revalidate;revalidate()
 

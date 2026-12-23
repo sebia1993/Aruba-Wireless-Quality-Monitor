@@ -160,6 +160,51 @@ class ServiceResetAdmissionTest(unittest.TestCase):
                                             authorized=lambda: self.active)
 
 
+    def test_selected_storage_and_restore_receipts_are_never_default_data_scope(self):
+        parent=self.root.parent.parent/"external"
+        collection=parent/"AWQM-data";backup=parent/"AWQM-backup"
+        collection.mkdir(parents=True);backup.mkdir()
+        sentinels={collection/"observation.db":b"external history",backup/"backup.zip":b"external backup"}
+        for path,data in sentinels.items():path.write_bytes(data)
+        def identities(path):
+            return tuple((p.stat().st_dev,p.stat().st_ino) for p in (*reversed(path.parents),path))
+        selection=self.root/"config/storage-locations.json"
+        before={p:p.read_bytes() for p in sentinels}
+        for selected_collection in (collection,self.root/"data"):
+            body=json.dumps({"version":2,"binding":["service",self.service,identities(self.root)],
+                "revision":1,"collection":str(selected_collection),"backup":str(backup),
+                "identities":[identities(selected_collection),identities(backup)]},sort_keys=True,separators=(",",":")).encode()
+            selection.write_bytes(body)
+            for op,state in ((admission.Operation.RESET,"stopped"),(admission.Operation.UNINSTALL,"missing")):
+                self.state=state
+                for mode in (Mode.HISTORY,Mode.FULL):
+                    with self.assertRaises(admission.SelectedServiceStorageNotAdmitted):
+                        admission.review_service_scope(op,mode,authorized=lambda:True)
+                    self.assertEqual(selection.read_bytes(),body)
+                    self.assertEqual({p:p.read_bytes() for p in sentinels},before)
+            selection.unlink()
+        for marker in ("storage-locations.json","observation-restore-pointer.json"):
+            pointer=self.root/"config"/marker
+            for payload in (b"broken JSON",b'{"phase":"closed"}',b'{"phase":"pending"}'):
+                pointer.write_bytes(payload)
+                with self.assertRaises(admission.SelectedServiceStorageNotAdmitted):
+                    admission.require_default_service_storage(self.root)
+                self.assertEqual(pointer.read_bytes(),payload)
+            pointer.unlink()
+            pointer.mkdir()
+            with self.assertRaises(admission.SelectedServiceStorageNotAdmitted):
+                admission.require_default_service_storage(self.root)
+            pointer.rmdir()
+            # A reparse/symlink is unsafe even when dangling.
+            try:pointer.symlink_to(parent/"missing-record")
+            except OSError:pass
+            else:
+                with self.assertRaises(admission.SelectedServiceStorageNotAdmitted):
+                    admission.require_default_service_storage(self.root)
+                pointer.unlink()
+        admission.require_default_service_storage(self.root)
+
+
 class NativeServiceGuardContract(unittest.TestCase):
     """Exercise actual lock adapter calls with fake SCM/native handles."""
 
@@ -168,7 +213,8 @@ class NativeServiceGuardContract(unittest.TestCase):
         from awqm import collection_owner, control_ledger, data_reset_quiescence
         from awqm import service_runtime, windows_security
         events = []
-        root = Path('/synthetic/ProgramData/AWQM')
+        root=Path(self.enterContext(TemporaryDirectory())).resolve()/"ProgramData"/"AWQM"
+        (root/"config").mkdir(parents=True)
         cfg = SimpleNamespace(root=root)
         state = ['stopped']
 
@@ -214,6 +260,11 @@ class NativeServiceGuardContract(unittest.TestCase):
              patch.object(windows_security, '_hold_approved_reset_root', side_effect=native):
             with admission._held_service(root, admission.Operation.RESET, cfg) as checked:
                 self.assertEqual(checked(), (8, 99))
+                late=root/"config/storage-locations.json"
+                late.write_bytes(b'{"selection":"late"}')
+                with self.assertRaises(admission.SelectedServiceStorageNotAdmitted):checked()
+                self.assertEqual(late.read_bytes(),b'{"selection":"late"}')
+                late.unlink()
                 state[0] = 'running'
                 with self.assertRaises(StalePlan):
                     checked()

@@ -40,7 +40,7 @@ class ServiceTransactionTests(unittest.TestCase):
         ids=dict((name,identity) for name,identity,_ in dirs)
         records=[]
         for i,(name,meta) in enumerate(plan.identities):
-            records.append((name,ids[name.split('/')[0]],((10,30+i),meta[2],
+            records.append((name,ids[name.split('/')[0] if '/' in name else ''],((10,30+i),meta[2],
                             datetime(2026,12,23,tzinfo=timezone.utc),'f'*64),b'e'*32))
         observed=custody.ServiceScopeCustody(review,dirs,tuple(records))
         reg=seal.RegistrationProof('AWQM',self.sid,'stopped','7'*64)
@@ -108,6 +108,14 @@ class ServiceTransactionTests(unittest.TestCase):
             self.assertEqual(tx._read_native_preparation(self.root,Path('/fixture/not-installed'),
                        operation_id=proof.intent.id,root_identity=self.root_id,owner=self.owner,
                        registration_name='AWQM',authorized=lambda:True),receipt)
+            late=self.root/'config/observation-restore-pointer.json'
+            late.write_bytes(b'{"phase":"pending"}')
+            with self.assertRaises(admission.SelectedServiceStorageNotAdmitted):
+                tx._read_native_preparation(self.root,Path('/fixture/not-installed'),
+                       operation_id=proof.intent.id,root_identity=self.root_id,owner=self.owner,
+                       registration_name='AWQM',authorized=lambda:True)
+            self.assertEqual(late.read_bytes(),b'{"phase":"pending"}')
+            self.assertEqual(stored[RESET_MARKER][1],proof.intent.bytes())
 
     def test_host_admin_executor_is_hard_disabled_before_native_qualification(self):
         from awqm import service_reset_host_backend as backend
@@ -132,13 +140,71 @@ class ServiceTransactionTests(unittest.TestCase):
         for op in (admission.Operation.RESET,admission.Operation.UNINSTALL):
             for mode in (Mode.HISTORY,Mode.FULL):
                 self.assertTrue(backend.execution_qualified(op,mode))
-                self.assertFalse(backend.execution_qualified(op,mode,backup=True))
-                self.assertEqual(backend.recovery_dispositions(op,mode,backup=True,allowed=('commit','rollback')),())
+                self.assertTrue(backend.execution_qualified(op,mode,backup=True))
+                self.assertEqual(backend.recovery_dispositions(op,mode,backup=True,allowed=('commit','rollback')),('commit','rollback'))
                 self.assertEqual(backend.recovery_dispositions(op,mode,backup=False,allowed=('commit','rollback')),
                     ('commit','rollback'))
         self.assertFalse(backend.execution_qualified('uninstall',Mode.FULL))
         self.assertEqual(backend.recovery_dispositions(admission.Operation.UNINSTALL,Mode.FULL,
             backup=False,allowed=([],)),())
+
+    def test_inherited_acl_refused_before_any_external_destination_admission(self):
+        from awqm import service_reset_backup_native as native,service_reset_transfer as transfer
+        from awqm.data_reset_fence import RecoveryRequired
+        (self.root/'data/radio_5m_202612.db').write_bytes(b'synthetic aggregate')
+        proof=self.proof(Mode.HISTORY)
+        @contextmanager
+        def held(*args,**kwargs):yield lambda:proof.intent.root_identity
+        with patch.object(native.admission,'_held_service',side_effect=held), \
+             patch.object(native,'_native_installed',return_value=self.root), \
+             patch.object(native,'_snapshot_under_guard',return_value=proof), \
+             patch.object(transfer,'_protected_acl',side_effect=StalePlan("inherited ACL requires qualification")) as acl, \
+             patch.object(native,'_hold_external_destination') as dest:
+            with self.assertRaises(RecoveryRequired):
+                native.review_service_external_backup(proof,r'E:\parent\external',
+                    authorized=lambda:True,partial_acknowledged=True)
+            acl.assert_called_once()
+            dest.assert_not_called()
+
+    def test_backed_history_preserves_mixed_database_and_roundtrips_receipt(self):
+        from awqm.service_reset_backup_scope import bind_service_backup_review
+        from awqm.windows_reset_backup import WindowsResetBackupReceipt
+        (self.root/'data/association.db').unlink()
+        (self.root/'data/radio_5m_202612.db').write_bytes(b'synthetic aggregate')
+        import sqlite3
+        from contextlib import closing
+        from awqm.reset_management_capsule import render_management_continuity,decode_management_continuity
+        from awqm.data_reset_fence import RecoveryRequired
+        path=self.root/'devices.sqlite3'
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("CREATE TABLE management_area_windows(area,slot,host,lo,hi);"
+                "INSERT INTO management_area_windows VALUES('fixture','one','synthetic',1,2);")
+            db.commit()
+        with self.assertRaises(RecoveryRequired):render_management_continuity(path)
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("DROP TABLE management_area_windows;"
+                "CREATE TABLE management_area_windows(area TEXT NOT NULL,slot TEXT NOT NULL,host TEXT NOT NULL,"
+                "lo INTEGER NOT NULL,hi INTEGER NOT NULL,PRIMARY KEY(area,slot,host,lo));"
+                "INSERT INTO management_area_windows VALUES('fixture','one','synthetic',1,2);"
+                "CREATE TABLE retained_config(key,value);INSERT INTO retained_config VALUES('fixture','keep');")
+            db.commit()
+        capsule=render_management_continuity(path)
+        self.assertEqual(decode_management_continuity(capsule)['intervals'],[[1,1,1,1,2]])
+        self.assertNotIn(b'fixture',capsule);self.assertNotIn(b'synthetic',capsule);self.assertNotIn(b'keep',capsule)
+        proof=self.proof(Mode.HISTORY)
+        self.assertEqual(proof.plan.mixed_databases,('devices.sqlite3',))
+        reviewed=bind_service_backup_review(proof,destination=r'E:\parent\external',
+            destination_identity=(20,21),snapshot_id='a'*32,partial_acknowledged=True)
+        self.assertEqual(reviewed.partial_coverage.selected,('data/radio_5m_202612.db','devices.sqlite3'))
+        from hashlib import sha256
+        record,registry=(next(row[2] for row in proof.custody.file_proofs if row[0]==name)
+                         for name in reviewed.partial_coverage.selected)
+        receipt=WindowsResetBackupReceipt(reviewed,(20,22),(20,23),
+            (('data/radio_5m_202612.db','0001.db',record[0],record[1],record[3],record[3],(20,24)),
+             ('devices.sqlite3','0002.continuity.json',registry[0],registry[1],registry[3],sha256(capsule).hexdigest(),(20,25))))
+        backed=tx.bind_backed_service_transaction(proof,receipt)
+        self.assertEqual(backed.plan,proof.plan)
+        self.assertEqual(tx.decode_transaction_proof(backed.bytes(),self.root,backed.intent,backed.seal),backed)
 
     def test_consent_is_single_use_exact_scope_and_mode(self):
         proof=self.proof()

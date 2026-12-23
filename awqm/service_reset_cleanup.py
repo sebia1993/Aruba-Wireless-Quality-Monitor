@@ -330,6 +330,7 @@ def _resume_native_service_transaction(*,operation_id,disposition,authorize,perm
     owner=admission._inspect_admin()
     installed=_native_installed()
     def authorized():
+        admission.require_default_service_storage(root)
         return (authorize(operation_id,disposition) is True and admission._inspect_admin()==owner
                 and admission._native_service_root()==root)
     def exists(path):
@@ -338,6 +339,7 @@ def _resume_native_service_transaction(*,operation_id,disposition,authorize,perm
     with exclusive(root),collection_lease(),settings_restore_guard(root,strict_global=True):
         with _hold_approved_reset_root(root,inserting_child=True) as (_,held):
             root_id=held.identity
+            admission.require_default_service_storage(root)
             closeout=root/(".awqm-reset-service-closeout-"+operation_id)
             from .service_reset_backup_native import hold_sealed_service_backup_destination
             from .windows_security import _hold_windows_reset_evidence

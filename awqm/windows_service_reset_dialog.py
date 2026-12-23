@@ -194,6 +194,7 @@ def _discover_recovery(*,authorized):
     installed=_native_installed()
     with exclusive(root),collection_lease(),settings_restore_guard(root,strict_global=True):
         with _hold_approved_reset_root(root) as (_,held):
+            admission.require_default_service_storage(root)
             identity=held.identity
             with _hold_windows_reset_evidence(root,RESET_MARKER,identity,owner) as marker:
                 intent=_decode_bound(marker,"service",identity,native=True)
@@ -351,7 +352,11 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             return Outcome.BLOCKED
         _success(mode,operation)
         return Outcome.VERIFIED_COMPLETE
-    except Exception:
+    except Exception as exc:
+        from .service_reset_admission import SelectedServiceStorageNotAdmitted
+        if isinstance(exc,SelectedServiceStorageNotAdmitted):
+            _notice(_TITLE,"별도로 선택한 서비스 저장·백업 위치 또는 관측 복원 기록이 있어 현재 버전에서는 해당 데이터 초기화·제거를 지원하지 않습니다. 이번 요청의 삭제·초기화는 중단했습니다. 기존 작업 기록을 먼저 확인하세요.")
+            return Outcome.BLOCKED
         _notice(_TITLE,"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다. 데이터나 프로그램을 추가로 제거하지 마세요.")
         return Outcome.BLOCKED
 

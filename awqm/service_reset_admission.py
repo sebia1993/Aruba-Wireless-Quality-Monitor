@@ -22,6 +22,33 @@ class Operation(Enum):
     UNINSTALL = "service_uninstall"
 
 
+class SelectedServiceStorageNotAdmitted(StalePlan):
+    """The fixed-root native reset cannot claim an alternate data topology."""
+
+
+def require_default_service_storage(root):
+    """Fail closed on storage selection/restore records before data custody.
+
+    The native Service reset engine knows only the fixed ProgramData root.
+    A separate owner-bound selection may point at relocated collection or
+    backup files, including a backup-only selection. Neither reading its
+    external data nor treating the pointer as disposable is supported here.
+    Only genuine absence admits the default root; malformed, inaccessible,
+    reparse-point or directory records block the same way. Missing config
+    after an already sealed FULL transaction is permitted.
+    """
+    from .service_config import safe_path
+    for relative in ("config/storage-locations.json","config/observation-restore-pointer.json"):
+        try:
+            path=safe_path(root,relative)
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except (OSError,ValueError):
+            raise SelectedServiceStorageNotAdmitted("Service storage location or restore record not admitted") from None
+        raise SelectedServiceStorageNotAdmitted("Service storage location or restore record not admitted")
+
+
 def _native_service_root():
     from .data_reset_quiescence import _native_scope_root
     if os.name != "nt":
@@ -82,6 +109,7 @@ def _service_inventory(cfg):
     traverses one level of secrets, so such a layout remains unsupported.
     """
     root = cfg.root
+    require_default_service_storage(root)
     inventory = plan_owned_files(root, "service")
     owned = set(inventory.owned)
     extras = set()
@@ -123,6 +151,7 @@ def _held_service(root, operation, cfg, *, inserting_child=False):
     with exclusive(root), collection_lease(), scm as check_scm, settings_restore_guard(root, strict_global=True):
         with _hold_approved_reset_root(root, **({"inserting_child":True} if inserting_child else {})) as (_, held):
             def checked():
+                require_default_service_storage(root)
                 _require_state(operation)
                 check_scm()
                 if load_config(root) != cfg or root != _native_service_root():
@@ -174,6 +203,7 @@ def review_service_scope(operation, mode, *, authorized):
         admin = _inspect_admin()
         _require_state(operation)
         require_startup_clear(root)
+        require_default_service_storage(root)
         cfg = load_config(root)
         if cfg.root != root:
             raise StalePlan("Service root changed")

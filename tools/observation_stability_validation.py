@@ -300,9 +300,42 @@ def exercise(pw, root, desktop):
         # stable scroll coordinates on the desktop table immediately above
         # the responsive breakpoint.
         page.set_viewport_size({"width": 830, "height": 540})
-        for count in (50, 100, 200, 25):
-            size.select_option(str(count))
-            expect(names).to_have_count(count)
+        # A deliberate page-size action must commit a pending query draft
+        # immediately, just like a band/controller filter. Dispatch both
+        # actual DOM events in one task to reproduce a pending debounce.
+        expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy","false")
+        immediate=page.evaluate("""() => {
+          const q=document.querySelector('#obs-hub-query'),size=document.querySelector('#obs-ap-page-size');
+          q.dispatchEvent(new Event('input',{bubbles:true}));
+          size.value='50';size.dispatchEvent(new Event('change',{bubbles:true}));
+          return [size.value,document.querySelector('.obs-hub-body').getAttribute('aria-busy')];
+        }""")
+        assert immediate==["50","true"],("explicit page size lost behind pending query",immediate)
+        expect(names).to_have_count(50)
+        size.select_option("25")
+        expect(names).to_have_count(25)
+        # Original ordinary native selection loop still runs unchanged, and
+        # failures report only finite fixture page-size/status facts.
+        from urllib.parse import urlsplit,parse_qs
+        page_size_requests=[]
+        def remember_ap_response(response):
+            url=urlsplit(response.url)
+            if url.path=="/api/observations/aps":
+                value=parse_qs(url.query).get("size",[""])[0]
+                if value in ("25","50","100","200"):
+                    page_size_requests.append((value,response.status))
+        page.on("response",remember_ap_response)
+        try:
+            for count in (50, 100, 200, 25):
+                size.select_option(str(count))
+                expect(size).to_have_value(str(count))
+                expect(names).to_have_count(count)
+        except AssertionError:
+            print("fixture page size diagnostics",{"responses":page_size_requests[-12:],
+                "selected_size":size.input_value(),"busy":page.locator(".obs-hub-body").get_attribute("aria-busy"),
+                "rows":names.count()},flush=True)
+            raise
+        finally:page.remove_listener("response",remember_ap_response)
         query = page.locator("#obs-hub-query")
         first_row = page.locator("tr").filter(has=page.locator("[data-physical-ap]", has_text="LAB-AP-001"))
         all_names = names.all_text_contents()

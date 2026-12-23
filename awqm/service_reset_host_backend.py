@@ -18,15 +18,17 @@ from .service_reset_cleanup import _resume_native_service_transaction
 # destructive scenarios. Actual hosted protected-ACL evidence:
 # 819 Inno B/C no-backup; 825/830 explicit UNINSTALL recovery;
 # 832 installed registered-manager HISTORY and FULL no-backup;
-# 837 explicit registered-manager HISTORY commit/FULL rollback no-backup.
+# 837 explicit registered-manager HISTORY commit/FULL rollback no-backup;
+# 854 backed Inno B/C; 855 backed registered RESET B/C;
+# 856 backed Inno recovery and 857 backed registered RESET recovery.
 UNINSTALL_NO_BACKUP_QUALIFIED=True
 REGISTERED_RESET_NO_BACKUP_QUALIFIED=True
 UNINSTALL_NO_BACKUP_RECOVERY_QUALIFIED=True
 REGISTERED_RESET_NO_BACKUP_RECOVERY_QUALIFIED=True
-UNINSTALL_BACKUP_QUALIFIED=False
-REGISTERED_RESET_BACKUP_QUALIFIED=False
-UNINSTALL_BACKUP_RECOVERY_QUALIFIED=False
-REGISTERED_RESET_BACKUP_RECOVERY_QUALIFIED=False
+UNINSTALL_BACKUP_QUALIFIED=True
+REGISTERED_RESET_BACKUP_QUALIFIED=True
+UNINSTALL_BACKUP_RECOVERY_QUALIFIED=True
+REGISTERED_RESET_BACKUP_RECOVERY_QUALIFIED=True
 
 
 def execution_qualified(operation,mode,*,backup=False):

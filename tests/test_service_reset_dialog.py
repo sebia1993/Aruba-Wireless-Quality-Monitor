@@ -180,6 +180,7 @@ class ServiceDialogTests(unittest.TestCase):
              patch.object(ui,'_select_backup',return_value="portable") as select, \
              patch.object(ui,'_pick_backup_destination') as picker, \
              patch.object(ui,'_ask') as ask, \
+             patch.object(backend,'REGISTERED_RESET_BACKUP_QUALIFIED',False), \
              patch.object(backend,'review_host_admin_service_transaction',return_value=proof), \
              patch.object(backend,'execute_approved_service_transaction') as execute:
             self.assertEqual(ui.run_manager_data_reset(),Outcome.BLOCKED)
