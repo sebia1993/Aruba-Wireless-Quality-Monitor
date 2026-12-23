@@ -116,6 +116,12 @@ class RawBackupReview(TestCase):
         from unittest.mock import patch
         from awqm.manual_history_candidate import NativeHistoryCandidate
         from awqm.manual_history_raw_review import build_raw_selection_protection
+        from awqm.windows_security import current_sid as live_sid
+        # Resolve all native module imports before mocking the boundary SID.
+        from awqm import windows_raw_coordinator as raw_native
+        from awqm import windows_raw_phase_store as raw_phase
+        self.assertIs(raw_native.current_sid,live_sid)
+        self.assertIs(raw_phase.current_sid,live_sid)
         plan=self.planner.preview(self.days,("raw",),owner=self.owner,quiescent=self.idle)
         proof=build_raw_selection_protection(self.root,self.backup,plan,
                  owner=self.owner,quiescent=self.idle,wall_clock=lambda:self.now)
@@ -150,3 +156,7 @@ class RawBackupReview(TestCase):
             run.assert_called_once()
             marker.write_bytes(original)
         self.assertEqual(self.snapshot(),before)
+        # A route mock must never leave an imported native module holding
+        # a synthetic SID callable for later same-process Windows tests.
+        self.assertIs(raw_native.current_sid,live_sid)
+        self.assertIs(raw_phase.current_sid,live_sid)
