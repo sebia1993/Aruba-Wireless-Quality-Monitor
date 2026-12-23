@@ -1748,8 +1748,9 @@ def _native_runtime_control_child_process(root,probe_root,account,password,mode)
     import win32security as sec
     require_hosted()
     require(scm_info()[1]==1,"Native runtime child requires stopped frozen Service")
-    runtime=probe_root/"python";source=probe_root/"source"
-    env=subprocess.list2cmdline([str(runtime/"python.exe"),"-I","-B",str(source/"runtime-control-bootstrap.py"),mode])
+    application=probe_root/"AWQMNativeControlProbe.exe"
+    require(application.is_file(),"Native frozen runtime-control probe executable missing")
+    env=subprocess.list2cmdline([str(application),mode])
     token=sec.LogonUser(account,".",password,win32con.LOGON32_LOGON_SERVICE,win32con.LOGON32_PROVIDER_DEFAULT)
     privileges=sec.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_ADJUST_PRIVILEGES|win32con.TOKEN_QUERY)
     old=sec.AdjustTokenPrivileges(privileges,False,[(sec.LookupPrivilegeValue(None,name),win32con.SE_PRIVILEGE_ENABLED)
@@ -1764,11 +1765,11 @@ def _native_runtime_control_child_process(root,probe_root,account,password,mode)
                 child_env.pop(key)
         child_env.update(ProgramData=str(root.parent),TEMP=str(root/"logs"),TMP=str(root/"logs"))
         try:
-            process,thread,_,_=win32process.CreateProcessAsUser(token,str(runtime/"python.exe"),env,None,None,
-                False,win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,child_env,str(source),win32process.STARTUPINFO())
+            process,thread,_,_=win32process.CreateProcessAsUser(token,str(application),env,None,None,
+                False,win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,child_env,str(probe_root),win32process.STARTUPINFO())
         except Exception as exc:
             if getattr(exc,"winerror",None)!=1314:raise
-            return _native_create_with_service_token(token,str(runtime/"python.exe"),env,child_env,str(source))
+            return _native_create_with_service_token(token,str(application),env,child_env,str(probe_root))
         try:
             if win32event.WaitForSingleObject(process,120000)!=win32event.WAIT_OBJECT_0:
                 win32process.TerminateProcess(process,4)
@@ -1800,40 +1801,13 @@ def verify_native_runtime_control(root,account,password,service_sid,evidence):
                     "*S-1-5-32-544:(OI)(CI)F","*"+service_sid+":(OI)(CI)RX"],check=True,capture_output=True)
     from awqm.windows_security import check_program_acl
     check_program_acl(probe_root)
-    shutil.copytree(Path(sys.executable).parent,probe_root/"python")
-    source=probe_root/"source";source.mkdir()
     here=Path(__file__).resolve().parent.parent
-    shutil.copytree(here/"awqm",source/"awqm",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
-    (source/"tools").mkdir();shutil.copy2(Path(__file__),source/"tools/hosted_scm_validation.py")
-    if (here/"tools/__init__.py").is_file():
-        shutil.copy2(here/"tools/__init__.py",source/"tools/__init__.py")
-    # Absolute, stdlib-only bootstrap under isolated interpreter mode. Record
-    # startup before importing application dependencies. Do not emit raw
-    # traceback text, environment values or file locations.
-    bootstrap=source/"runtime-control-bootstrap.py"
-    bootstrap.write_text('''import json,os,sys
-from pathlib import Path
-marker=Path(os.environ["ProgramData"])/"AWQM"/"logs"/"native-runtime-control-bootstrap.json"
-def report(stage,**extra):
-    marker.write_text(json.dumps({"stage":stage,**extra}),encoding="utf-8")
-report("python_started")
-try:
-    sys.path.insert(0,str(Path(__file__).resolve().parent))
-    from tools.hosted_scm_validation import _runtime_control_probe_child
-    report("application_imported")
-    code=_runtime_control_probe_child(sys.argv[1])
-    report("child_completed",exit_code=code)
-except BaseException as exc:
-    import traceback
-    frames=traceback.extract_tb(exc.__traceback__)
-    allowed={"runtime-control-bootstrap.py","hosted_scm_validation.py","service_config.py",
-             "windows_security.py","service_storage_binding.py","service_storage_security.py"}
-    report("child_exception",error_type=type(exc).__name__,
-           source_frames=[f"{Path(f.filename).name}:{f.name}:{f.lineno}" for f in frames[-5:]
-                          if Path(f.filename).name in allowed and f.name.isidentifier()])
-    code=4
-raise SystemExit(code)
-''',encoding="utf-8")
+    proof=here/"proof-dist/AWQMNativeControlProbe"
+    require(proof.is_dir() and (proof/"AWQMNativeControlProbe.exe").is_file(),
+            "Exact private frozen native control probe build unavailable")
+    # Only the independent, proof-only frozen executable is copied; no
+    # reliance on user site, copied interpreter DLL search or process cwd.
+    shutil.copytree(proof,probe_root,dirs_exist_ok=True)
     from awqm.update_snapshot import _walk
     _,files,dirs=_walk(probe_root,check_program_acl)
     evidence["probe_program_private_acl_verified"]=True

@@ -841,6 +841,53 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLower()
           "AWQM_NATIVE_PROOF_ZIP=$package" >> $env:GITHUB_ENV
           "AWQM_NATIVE_PROOF_SHA256=$hash" >> $env:GITHUB_ENV
+      - name: Build independent frozen runtime-control proof executable
+        if: matrix.variant == 'runtime-control'
+        shell: pwsh
+        run: |
+          $bootstrap = Join-Path $env:RUNNER_TEMP 'awqm-runtime-control-bootstrap.py'
+          $code = @'
+          import json,os,sys,re
+          from pathlib import Path
+          marker=Path(os.environ["ProgramData"])/"AWQM"/"logs"/"native-runtime-control-bootstrap.json"
+          def report(stage,**extra):
+              marker.write_text(json.dumps({"stage":stage,**extra}),encoding="utf-8")
+          report("frozen_bootstrap_started")
+          try:
+              from tools.hosted_scm_validation import _runtime_control_probe_child
+              report("application_imported")
+              code=_runtime_control_probe_child(sys.argv[1])
+              report("child_completed",exit_code=code)
+          except BaseException as exc:
+              import traceback
+              frames=traceback.extract_tb(exc.__traceback__)
+              allowed={"awqm-runtime-control-bootstrap.py","hosted_scm_validation.py","service_config.py",
+                       "windows_security.py","service_storage_binding.py","service_storage_security.py",
+                       "control_ledger.py","diagnostic_web.py","maintenance.py","storage.py","__init__.py",
+                       "pyimod02_importers.py","pyimod03_ctypes.py","sqlite3.py","ssl.py"}
+              module=getattr(exc,"name",None)
+              if not isinstance(module,str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,99}",module):module=None
+              location=getattr(exc,"path",None)
+              where="not_reported"
+              if isinstance(location,str):
+                  try:
+                      where="frozen_bundle" if Path(location).resolve().is_relative_to(
+                          Path(sys._MEIPASS).resolve()) else "outside_bundle"
+                  except (ValueError,OSError):where="unverified"
+              message=str(exc).casefold() if isinstance(exc,ImportError) else ""
+              reason=("native_dll_load" if "dll load failed" in message else
+                      "module_unavailable" if "no module named" in message else
+                      "symbol_unavailable" if "cannot import name" in message else "unclassified")
+              report("child_exception",error_type=type(exc).__name__,import_module=module,
+                     import_location=where,import_reason=reason,
+                     source_frames=[f"{Path(f.filename).name}:{f.name if f.name.isidentifier() else 'module'}:{f.lineno}"
+                                    for f in frames[-8:] if Path(f.filename).name in allowed])
+              code=4
+          raise SystemExit(code)
+          '@
+          [IO.File]::WriteAllText($bootstrap,$code,[Text.UTF8Encoding]::new($false))
+          python -m PyInstaller --noconfirm --clean --onedir --name AWQMNativeControlProbe --paths "$pwd" --hidden-import win32timezone --distpath proof-dist --workpath (Join-Path $env:RUNNER_TEMP 'awqm-native-control-build') --specpath $env:RUNNER_TEMP --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" --add-data "awqm/assets/app.ico;awqm/assets" $bootstrap
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual dedicated-account frozen Service topology qualification
         shell: pwsh
         run: |
