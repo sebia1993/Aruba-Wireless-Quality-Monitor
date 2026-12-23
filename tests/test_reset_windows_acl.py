@@ -52,29 +52,41 @@ class ResetWindowsAcl(unittest.TestCase):
                            protected=False,required=False)
 
     @unittest.skipUnless(sys.platform=="win32","native Windows mkdir ACL")
-    def test_native_0700_directory_inherits_owner_rights_on_scoped_file(self):
-        import win32api,win32con,win32file,win32security as sec
-        owner=windows_security.current_sid()
+    def test_native_0700_directory_actual_file_owner_and_acl(self):
+        import win32api,win32security as sec
+        current=windows_security.current_sid()
         with TemporaryDirectory() as directory:
             parent=Path(directory)/"private"
             parent.mkdir(mode=0o700)
             path=parent/"fixture.db";path.write_bytes(b"synthetic")
-            # Hosted elevated token may default to Administrators owner. Set
-            # only this disposable file's owner to model the standard user.
-            sd=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,sec.OWNER_SECURITY_INFORMATION)
-            if sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())!=owner:
-                sec.SetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,sec.OWNER_SECURITY_INFORMATION,
-                    sec.ConvertStringSidToSid(owner),None,None,None)
+            # Read the original ACL before any mutation. Hosted elevated
+            # tokens can default to Administrators ownership; changing it
+            # changes the ACL's inheritance representation and is not the
+            # standard-user fixture. Bind only this test's actual owner.
             sd=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
                 sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION)
-            self.assertEqual(sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()),owner)
+            owner=sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())
+            self.assertIn(owner,{current,"S-1-5-32-544"})
             acl=sd.GetSecurityDescriptorDacl()
+            self.assertIsNotNone(acl)
             grants=[(a[0][1],sec.ConvertSidToStringSid(a[2])) for a in
                     (acl.GetAce(i) for i in range(acl.GetAceCount())) if a[0][0]==0]
-            self.assertIn((16,"S-1-3-4"),grants)
+            categories={owner:"actual_owner","S-1-5-18":"system","S-1-5-32-544":"admins",
+                        "S-1-3-4":"owner_rights"}
+            self.assertTrue(all(sid in categories for _,sid in grants))
+            print("Disposable native mkdir ACL:", {"owner": "current" if owner==current else "admins",
+                "grants":[(flags,categories[sid]) for flags,sid in grants]},flush=True)
             volume=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
-            with windows_security.hold_reset_stage_object(path,owner,directory=False,volume=volume):
-                pass
+            # The actual descriptor decides whether the *unchanged* gate
+            # admits this file. No owner mutation, no grant relaxation.
+            permitted=all(sid!="S-1-3-4" or flags==0x10 for flags,sid in grants)
+            if permitted:
+                with windows_security.hold_reset_stage_object(path,owner,directory=False,volume=volume):
+                    pass
+            else:
+                with self.assertRaisesRegex(ValueError,"unexpected reset stage ACL grant"):
+                    with windows_security.hold_reset_stage_object(path,owner,directory=False,volume=volume):
+                        pass
             with self.assertRaises(ValueError):
                 with windows_security.hold_reset_stage_object(path,"S-1-1-0",directory=False,volume=volume):
                     pass

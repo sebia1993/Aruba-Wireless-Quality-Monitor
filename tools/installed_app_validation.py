@@ -1106,6 +1106,11 @@ def verify_packaged_reset_restart(app, local, username, progress):
             with opener.open(req, timeout=10) as reply:
                 return reply.status, json.load(reply)
 
+        # Read the original actual standard-user profile before any reset
+        # changes its objects. The bounded categorical evidence is useful
+        # even when all following stages pass.
+        progress("packaged FULL original ACL categories " +
+                 json.dumps(_disposable_reset_acl_evidence(root,username),sort_keys=True))
         progress("packaged FULL requesting exact preview")
         code, preview = request({"action": "preview", "mode": "full", "backup": False})
         if code != 200 or preview.get("can_queue") is not True or not Path(preview["local_folder"]).samefile(root):
