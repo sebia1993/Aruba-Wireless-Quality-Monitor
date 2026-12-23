@@ -63,6 +63,16 @@ def exercise(page, evidence=None):
     open_secondary(page,"incidents")
     expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
     expect(page.locator("#incident-index")).to_be_visible()
+    index=page.locator("#incident-index")
+    expect(index.get_by_role("columnheader",name="다음 조치 · 당시 근거")).to_be_visible()
+    expect(index.get_by_role("row").filter(has_text="fixture-closed-check")).to_have_count(0)
+    index.locator("#incident-open-followup").click()
+    expect(page.get_by_role("tab",name="지난 장애 · 이력 조사")).to_have_attribute("aria-selected","true")
+    expect(index.get_by_role("row").filter(has_text="종료 · 남은 점검")).to_have_count(1)
+    expect(index.get_by_role("row").filter(has_text="종료 · 남은 점검")).to_contain_text("fixture-operator")
+    capture("app-03-follow-up")
+    page.get_by_role("tab",name="현재 장애").click()
+    expect(page.get_by_role("tab",name="현재 장애")).to_have_attribute("aria-selected","true")
     capture("app-03")
     page.locator("#nav [data-view=overview]").click()
     page.locator("#noc-mode").click()
@@ -116,6 +126,15 @@ def main():
                     service="service",name="AP-3F-01",at=now,deadline=now+600,state="DOWN",
                     severity="warning",risk="R0",last_valid=now,down_since=now-30,metrics={}))
                 tx.put("peers","east",dict(at=now,state="success",scope="east"))
+                event="fixture-closed-check"
+                tx.put("incidents",event,dict(uid=uid,site="fixture",scope="east",controller="WLC-1",
+                    name="Ledger fixture Down",kind="STATE_DOWN",state="closed",at=now-45,
+                    started_at=now-150,recovered_at=now-60,inspection="fixture-review"))
+                tx.put("inspections","fixture-review",dict(uid=uid,controller="WLC-1",at=now-44,
+                    state="working",assignee="fixture-operator",linked=[event]))
+                event="fixture-open-check"
+                tx.put("incidents",event,dict(uid=matched,site="fixture",scope="east",controller="WLC-1",
+                    name="AP-3F-01",kind="STATE_DOWN",state="open",at=now-5,started_at=now-30))
             with server(root/"desktop") as (url,token,devices), pw.chromium.launch(
                     executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
                 devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])

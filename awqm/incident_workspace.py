@@ -261,7 +261,7 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
     """Resolve identities once, then count, sort and page across the selected sources."""
     _page(query, page, size)
     validate_filters(controller, "")
-    if workflow not in ("","all",*(WORKFLOW_STAGES-{"closed"})) or workflow and section!="current":
+    if workflow not in (("", "all", *(WORKFLOW_STAGES-{"closed"})) if section=="current" else ("", "follow_up")):
         raise ValueError("invalid incident workflow")
     if (section not in ("current", "history") or kind not in ("all", "hang", "availability", "rf")
             or not 0 <= start < end <= min(start+366*86400, 2**62)):
@@ -386,7 +386,16 @@ def cases(view, context, *, section, start, end, page, size=25, kind="all", cont
         for row in records:
             counts.update(source["source"] for source in row["sources"])
     workflow_summary = None
-    if workflow:
+    if workflow == "follow_up":
+        records = [row for row in records if row.get("ended") is not None and
+                   row["source"] != "reboot" and case_workflow(row)["follow_up"]]
+        for row in records:
+            row["workflow"] = case_workflow(row)
+        counts = Counter({source:0 for source in counts})
+        for row in records:
+            counts.update(source["source"] for source in row["sources"])
+        records.sort(key=lambda r: (-r["updated"],r["source"],r["id"]))
+    elif workflow:
         for row in records:
             row["workflow"] = case_workflow(row)
         stages = Counter(row["workflow"]["stage"] for row in records)

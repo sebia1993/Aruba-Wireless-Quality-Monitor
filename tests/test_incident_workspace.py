@@ -156,6 +156,24 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(action["workflow_summary"],result["workflow_summary"])
         self.assertEqual(self.read(workflow="recovery_pending")["rows"][0]["id"],"H3")
 
+    def test_closed_follow_up_is_distinct_from_current_and_completed_history(self):
+        base={"physical":self.pid,"controller":"WLC-1","started":self.now-80,
+              "updated":self.now-5,"state":"RECOVERED"}
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[
+            dict(base,id="open",reason="STATE_DOWN",action="working"),
+            dict(base,id="todo",reason="STATE_DOWN",ended=self.now-10,action="working"),
+            dict(base,id="done",reason="STATE_DOWN",ended=self.now-11,action="done"),
+            dict(base,id="unknown",reason="STATE_DOWN",ended=self.now-12,action=None)]))
+        self.assertEqual([r["id"] for r in self.read(workflow="all")["rows"]],["open"])
+        follow=self.read(section="history",workflow="follow_up",size=1)
+        self.assertEqual(follow["total"],1)
+        self.assertEqual(follow["rows"][0]["id"],"todo")
+        self.assertTrue(follow["rows"][0]["workflow"]["follow_up"])
+        self.assertEqual(self.read(section="history",workflow="follow_up",controller="WLC-2")["total"],0)
+        self.assertEqual(self.read(section="history")["total"],4)
+        with self.assertRaises(ValueError):
+            self.read(workflow="follow_up")
+
     def test_confirmed_ap_route_filters_authoritative_records_before_page(self):
         item = {"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
                 "updated":self.now-5,"state":"INVESTIGATING","impact":False}

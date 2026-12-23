@@ -1300,3 +1300,11 @@ div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:
 .ap-incident-summary[data-tone="ok"] {border-inline-start-color:var(--ok);}
 .ap-incident-reasons {display:grid;gap:.25rem;padding-inline-start:1.3rem;overflow-wrap:anywhere;}
 .ap-incident-impact {font-weight:650;}
+
+/* Current incident badges retain readable labels in every color scheme. */
+.incident-stage-badge { display:inline-block; padding:.2rem .4rem; border:1px solid currentColor; border-radius:.4rem; white-space:normal; }
+.incident-stage-badge[data-stage="action_needed"] { color:var(--warning, #b05e00); }
+.incident-stage-badge[data-stage="working"] { color:var(--accent, #087c76); }
+.incident-stage-badge[data-stage="recovery_pending"] { color:var(--warning, #b05e00); }
+.incident-stage-badge[data-stage="held"] { color:var(--muted, #637282); }
+.incident-stage-badge[data-impact="true"] { color:var(--danger, #b43132); font-weight:700; }
