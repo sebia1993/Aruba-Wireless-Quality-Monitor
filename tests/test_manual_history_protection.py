@@ -86,6 +86,20 @@ class BoundProtectionTest(TestCase):
             self.assertEqual(db.execute("SELECT bucket FROM radio_aggregate").fetchall(),
                              [(day_start("20261112"),)])
 
+    def test_retired_empty_raw_is_bound_and_cannot_change_after_approval(self):
+        from awqm.storage import RAW_SCHEMA
+        raw=self.live/f"radio_{self.days[0]}.db"
+        with closing(sqlite3.connect(raw)) as db:
+            db.execute(RAW_SCHEMA);db.commit()
+        self.plan=self.planner.preview(self.days,("hourly",),owner=self.owner,quiescent=self.idle)
+        proof=self.prove()
+        self.assertIn(raw.name,dict(proof.binding[1][1]))
+        self.assertIsNotNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with closing(sqlite3.connect(raw)) as db:
+            db.execute("INSERT INTO radio_raw VALUES(?,?,?)",("fixture",day_start(self.days[0]),"{}"));db.commit()
+        self.assertIsNone(proof.check(self.plan,self.days[0],"hourly",rows=1))
+        with self.assertRaises(PlanRejected):self.prove()
+
     def test_unknown_and_manual_ledgers_block_without_reading_values(self):
         unrelated=self.live/"unknown.db"
         unrelated.touch()

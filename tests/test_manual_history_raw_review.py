@@ -11,6 +11,7 @@ from awqm.manual_history_plan import ManualHistoryPlanner,PlanRejected
 from awqm.manual_history_raw_review import review_raw_date_backup
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store,day_start
+from awqm.storage_locations import desktop_backup_binding
 from test_retention import sample
 
 
@@ -19,6 +20,7 @@ class RawBackupReview(TestCase):
         self.root=Path(self.enterContext(TemporaryDirectory())).resolve()
         self.data=self.root/"data"
         self.backup=self.root/"backup"/"fixture-raw"
+        self.backup.parent.mkdir()
         self.now=day_start("20261222")
         self.days=("20261031","20261101")
         self.idle=lambda:True
@@ -30,7 +32,7 @@ class RawBackupReview(TestCase):
             for day in self.days:
                 store.aggregate_day(day,day_start("20261103"))
             verified_backup(store,self.backup,include_aggregates=True,include_raw=True,
-                usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+                desktop_binding=desktop_backup_binding(self.root),authorized=lambda:True,usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
         self.planner=ManualHistoryPlanner(self.data,wall_clock=lambda:self.now)
 
     def proof(self,kinds=("raw",)):
@@ -48,6 +50,22 @@ class RawBackupReview(TestCase):
             "actual_reclaimed_bytes":None,"execution_available":False,
             "execution_hold":"atomic_raw_retirement_unqualified","wal_atomicity_blocked":True})
         self.assertEqual(self.snapshot(),before)
+
+    def test_raw_backup_rejects_unbound_foreign_or_service_manifest(self):
+        import json
+        marker=self.backup/"manifest.json"
+        original=json.loads(marker.read_text(encoding="utf-8"))
+        for kind in ("unbound","foreign","service"):
+            obj=dict(original)
+            if kind=="unbound":obj.pop("desktop_binding")
+            elif kind=="foreign":obj["desktop_binding"]="desktop-v1:"+"f"*64
+            else:obj["service_binding"]="service-v1:"+"e"*64
+            marker.write_text(json.dumps(obj),encoding="utf-8")
+            before=self.snapshot()
+            with self.assertRaises(PlanRejected):
+                self.proof()
+            self.assertEqual(self.snapshot(),before)
+        marker.write_text(json.dumps(original),encoding="utf-8")
 
     def test_raw_tamper_or_mixed_approval_is_not_partial(self):
         with self.assertRaises(PlanRejected):

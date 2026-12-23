@@ -20,7 +20,8 @@ def _proof_paths(proof):
     source_receipt=proof.binding[1][1]
     required={"core.db",*_OPTIONAL_DATA}
     names_seen={name for name,_ in source_receipt}
-    if (not required<=names_seen<=required|_PINNABLE_METADATA|{_CONTROL_LEDGER}
+    retired_raw={f"radio_{day}.db" for day in proof.plan.days}
+    if (not required<=names_seen<=required|_PINNABLE_METADATA|{_CONTROL_LEDGER}|retired_raw
             or len(names_seen)!=len(source_receipt)
             or any(stamp is None for _,stamp in source_receipt)):
         # The read-only proof can describe absence, but this mutation boundary
@@ -277,8 +278,11 @@ def _raw_backup_binding(state, backup, intent, allowed):
         raise PlanRejected("raw backup members changed")
     with (backup / "manifest.json").open("rb") as stream:
         marker = stream.read(_MANIFEST_MAX + 1)
+    from .manual_history_raw_review import raw_backup_owner_matches
+    manifest=json.loads(marker,object_pairs_hook=_unique)
     if (len(marker) > _MANIFEST_MAX or sha256(marker).hexdigest() != binding[1]
-            or json.loads(marker,object_pairs_hook=_unique).get("include_raw") is not True
+            or not raw_backup_owner_matches(state,manifest)
+            or manifest.get("include_raw") is not True
             or allowed() is not True):
         raise PlanRejected("raw-inclusive backup changed")
     files = (backup / "manifest.json", *(backup / n for n in sorted(names)))

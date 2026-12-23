@@ -58,6 +58,17 @@ def _bound_source_bytes(root):
     return size
 
 
+def _raw_recovery_clear(state):
+    """A pending raw closeout owns its backup and location until recovery."""
+    from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+    from .manual_history_plan import PlanRejected
+    try:
+        require_raw_candidate_startup_clear(state)
+        return True
+    except (PlanRejected,OSError):
+        return False
+
+
 @contextmanager
 def _native_guard(state,authorized,quiescent,*,owns_control_fence=False):
     if sys.platform!="win32":
@@ -75,6 +86,7 @@ def _native_guard(state,authorized,quiescent,*,owns_control_fence=False):
         with local_collection_lease(),(nullcontext() if owns_control_fence else settings_restore_guard(state)):
             def allowed():
                 return (authorized() is True and quiescent() is True and sid==current_sid()
+                        and _raw_recovery_clear(state)
                         and service_state() in ("missing","stopped")
                         and _directory(_native_desktop_state())==_directory(state))
             if not allowed():

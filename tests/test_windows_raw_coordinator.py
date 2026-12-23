@@ -12,6 +12,7 @@ from awqm.manual_history_plan import PlanRejected,ManualHistoryPlanner
 from awqm.manual_history_raw_candidate import make_raw_candidate_intent,require_raw_candidate_startup_clear
 from awqm.maintenance import verified_backup
 from awqm.storage import Store,day_start
+from awqm.storage_locations import desktop_backup_binding
 from awqm.quality_ledger import QualityLedger
 from test_retention import sample
 
@@ -37,7 +38,7 @@ class RawCoordinatorTests(TestCase):
             for day in days:
                 store.aggregate_day(day,day_start("20261203"))
             verified_backup(store,backup,include_aggregates=True,include_raw=True,
-                            usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+                            desktop_binding=desktop_backup_binding(root),authorized=lambda:True,usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
         return root,data,backup,days,kept,now
 
     def dependencies(self,root,data,now):

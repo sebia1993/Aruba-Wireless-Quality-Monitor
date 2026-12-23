@@ -64,6 +64,16 @@ class EvidenceTests(unittest.TestCase):
             db.execute("UPDATE aggregate_manifest SET retired=0");db.commit()
         self.assertFalse(self.inspect().no_rebuild)
 
+    def test_exact_closed_empty_raw_shard_after_retirement_is_not_rebuild_source(self):
+        from awqm.storage import RAW_SCHEMA
+        raw=self.live/f"radio_{self.day}.db"
+        with closing(sqlite3.connect(raw)) as db:
+            db.execute(RAW_SCHEMA);db.commit()
+        self.assertTrue(self.inspect().no_rebuild)
+        with closing(sqlite3.connect(raw)) as db:
+            db.execute("INSERT INTO radio_raw VALUES(?,?,?)",("fixture",self.epoch,"{}"));db.commit()
+        self.assertFalse(self.inspect().no_rebuild)
+
     def test_independent_incident_overlap_holds_even_if_backup_rows_match(self):
         with closing(sqlite3.connect(self.live/"core.db")) as db:
             db.execute("INSERT INTO rf_incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",

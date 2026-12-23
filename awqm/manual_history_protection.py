@@ -159,7 +159,7 @@ def _operator_dependencies(db,name,tables):
     _empty(db,tables)
 
 
-def _ledger_evidence(state,live,authorized,*,days=(),modern_target=None):
+def _ledger_evidence(state,live,authorized,*,days=(),modern_target=None,retired_raw=False):
     if modern_target is not None:
         from .manual_history_modern_evidence import BoundModernEvidence
         if (type(modern_target) is not BoundModernEvidence or modern_target.state!=state
@@ -216,6 +216,14 @@ def _ledger_evidence(state,live,authorized,*,days=(),modern_target=None):
                 or db.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=("diagnostic",)):
             raise PlanRejected("unknown live protection schema")
         _empty(db,tables&_OPTIONAL_CORE)
+        if retired_raw:
+            from .manual_history_evidence import _retired,exact_empty_raw_fact
+            for day in days:
+                name=f"radio_{day}.db"
+                raw=live/name
+                if _closed_file(raw) is None:continue
+                if _retired(db,day) is None:raise PlanRejected("selected raw shard is not retired")
+                observations.append((name,exact_empty_raw_fact(raw,deadline,authorized)))
     for name,tables in _OPTIONAL_DATA.items():
         path=live/name
         before=_closed_file(path)
@@ -295,7 +303,7 @@ class _HistoryProtection:
                 return None
             if (tuple(_canonical_root(path)[1] for path in (self.state,self.live,self.backup))!=self.root_ids
                     or _backup_binding(self.backup,self.file_name,self._authorized)!=self.binding[0]
-                    or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days)!=self.binding[1]):
+                    or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days,retired_raw=True)!=self.binding[1]):
                 return None
             evidence=inspect_aggregate_deletion_evidence(self.live,self.backup,day,kind,
                 expected_rows=rows,authorized=self._authorized)
@@ -342,7 +350,7 @@ def build_history_protection(state,backup,plan,*,owner,quiescent,wall_clock=time
         if before is None:
             raise PlanRejected("selected aggregate missing")
         proof_bundle=_backup_binding(backup,name,allowed)
-        ledger=_ledger_evidence(state,live,allowed,days=plan.days)
+        ledger=_ledger_evidence(state,live,allowed,days=plan.days,retired_raw=True)
         deadline=monotonic()+4
         with _read(file,deadline,allowed) as db:
             rows=tuple((day,db.execute(

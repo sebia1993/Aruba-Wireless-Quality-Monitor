@@ -40,7 +40,7 @@ class MultiHistoryProtection:
                 return None
             if (tuple(_canonical_root(path)[1] for path in (self.state,self.live,self.backup))!=self.root_ids
                     or _backup_binding(self.backup,self.file_names[0],self._authorized)!=self.binding[0]
-                    or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days)!=self.binding[1]):
+                    or _ledger_evidence(self.state,self.live,self._authorized,days=plan.days,retired_raw=True)!=self.binding[1]):
                 return None
             evidence=inspect_aggregate_deletion_evidence(self.live,self.backup,day,kind,
                 expected_rows=rows,authorized=self._authorized)
@@ -77,7 +77,7 @@ def build_aggregate_selection_protection(state,backup,plan,*,owner,quiescent,wal
         saved=_backup_binding(backup,names[0],allowed)
         if not set(names)<=set(name for name,_ in saved[0][1]):
             raise PlanRejected("one or more reviewed shards absent in selected backup")
-        ledger=_ledger_evidence(state,live,allowed,days=plan.days)
+        ledger=_ledger_evidence(state,live,allowed,days=plan.days,retired_raw=True)
         drafts={}
         for name in names:
             file=live/name

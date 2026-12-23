@@ -30,6 +30,7 @@ class WindowsHistoryProofTest(TestCase):
             live=state/"data"
             backup=state/"backup"/"chosen"
             file_name="radio_1h_202611.db"
+            plan=SimpleNamespace(days=("20261111",))
             binding=((((1,2), (("core.db",(1,3)),("radio_1h_202611.db",(1,4)))),"digest"),
                      ((),(("core.db",(1,5)),("ap-focus.db",(1,6)),
                            ("hang-investigations.sqlite3",(1,7)),("user-interventions.db",(1,8)))))
@@ -89,7 +90,7 @@ class WindowsHistoryProofTest(TestCase):
         from awqm.manual_history_plan import ManualHistoryPlanner
         from awqm.manual_history_protection import build_history_protection
         from awqm.quality_ledger import QualityLedger
-        from awqm.storage import AGG_SCHEMA, Store, day_start
+        from awqm.storage import AGG_SCHEMA, RAW_SCHEMA, Store, day_start
         from awqm.user_interventions import UserInterventionStore
         from awqm.windows_manual_history_proof import execute_protected_windows_aggregate
         from awqm.windows_security import current_sid
@@ -120,6 +121,12 @@ class WindowsHistoryProofTest(TestCase):
                     db.executemany("INSERT INTO aggregate_manifest VALUES (?,1,1,1,1)",[(d,) for d in days])
                 verified_backup(store,backup,include_aggregates=True,
                                 usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+            # A successfully retired raw day may keep an exact empty raw
+            # shard. This must be pinned as independent evidence, not used
+            # as a writer or silently considered rebuildable.
+            for day in days:
+                with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                    db.execute(RAW_SCHEMA);db.commit()
             APFocusHistory(data/"ap-focus.db",lambda:now).set_location("a"*64,"Synthetic building")
             from awqm.user_interests import UserInterests
             UserInterests(data/"interests.db",clock=lambda:now)

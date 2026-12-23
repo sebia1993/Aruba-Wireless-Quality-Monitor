@@ -99,6 +99,12 @@ def _same_aggregate(live,saved,start,end,count,deadline,allowed):
             raise PlanRejected("retained aggregate count mismatch")
 
 
+def raw_backup_owner_matches(state, manifest):
+    from .storage_locations import desktop_backup_binding
+    return (type(manifest) is dict and manifest.get("desktop_binding")==desktop_backup_binding(state)
+            and "service_binding" not in manifest)
+
+
 def review_raw_date_backup(state,backup,plan,*,owner,quiescent,wall_clock=time):
     """Require exact original raw bytes plus completed, unchanged retained evidence."""
     if (type(plan) is not HistoryPreview or plan.kinds!=("raw",) or type(plan.days) is not tuple
@@ -127,8 +133,10 @@ def review_raw_date_backup(state,backup,plan,*,owner,quiescent,wall_clock=time):
         with (backup/"manifest.json").open("rb") as stream:
             marker=stream.read(_MANIFEST_MAX+1)
         from hashlib import sha256
+        manifest=json.loads(marker,object_pairs_hook=_unique)
         if (len(marker)>_MANIFEST_MAX or sha256(marker).hexdigest()!=bundle[1]
-                or json.loads(marker,object_pairs_hook=_unique).get("include_raw") is not True):
+                or not raw_backup_owner_matches(state,manifest)
+                or manifest.get("include_raw") is not True):
             raise PlanRejected("selected backup is not raw-inclusive")
         ledger=_ledger_evidence(state,live,active,days=plan.days)
         files=tuple(live/name for name in (*raw_names,*agg_names,"core.db"))

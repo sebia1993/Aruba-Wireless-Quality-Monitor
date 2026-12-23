@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import sys
 
 from awqm.manual_history_plan import PlanRejected
+from awqm.storage_locations import desktop_backup_binding
 from awqm.manual_history_raw_candidate import make_raw_candidate_intent
 from awqm.windows_manual_history_proof import _raw_backup_binding, pin_reviewed_windows_raw_backup
 import test_manual_history_raw_review as fixtures
@@ -44,7 +45,9 @@ class RawBackupPinCandidate(TestCase):
             yield allowed
 
         module="awqm.windows_manual_history_proof."
+        owner_binding=desktop_backup_binding(self.f.root)
         with (patch(module+"sys.platform","win32"),patch(module+"current_sid",return_value="fixture"),
+              patch("awqm.storage_locations.desktop_backup_binding",return_value=owner_binding),
               patch(module+"_pin_existing_proof",side_effect=pin)):
             with pin_reviewed_windows_raw_backup(self.f.root,self.f.backup,self.intent,"fixture",
                                                  allowed=lambda:allow[0]) as held:
@@ -60,7 +63,7 @@ class RawBackupPinCandidate(TestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         import win32con, win32file
-        from awqm.storage_locations import _mkdir_storage_stage
+        from awqm.storage_locations import _mkdir_storage_stage,desktop_backup_binding
         from awqm.windows_security import current_sid
         from awqm.storage import Store,day_start
         from awqm.quality_ledger import QualityLedger
@@ -81,7 +84,7 @@ class RawBackupPinCandidate(TestCase):
                 for day in days:
                     store.aggregate_day(day,day_start("20261203"))
                 verified_backup(store,backup,include_aggregates=True,include_raw=True,
-                                usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+                                desktop_binding=desktop_backup_binding(root),authorized=lambda:True,usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
             owner=lambda:"native-disposable"
             active=[True]
             now=day_start("20270201")
@@ -174,7 +177,9 @@ class RawBackupPinCandidate(TestCase):
         def pin(folders,files,*,allowed,sid,phase_parent):
             yield allowed
         module="awqm.windows_manual_history_proof."
+        owner_binding=desktop_backup_binding(self.f.root)
         with (patch(module+"sys.platform","win32"),patch(module+"current_sid",return_value="fixture"),
+              patch("awqm.storage_locations.desktop_backup_binding",return_value=owner_binding),
               patch(module+"_pin_existing_proof",side_effect=pin)):
             with self.assertRaisesRegex(PlanRejected,"native raw closeout rename unconfirmed"):
                 with pin_reviewed_windows_raw_backup(self.f.root,self.f.backup,self.intent,"fixture",

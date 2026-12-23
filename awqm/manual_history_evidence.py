@@ -94,6 +94,20 @@ def _retired(core,day):
     return row
 
 
+def exact_empty_raw_fact(raw,deadline,authorized):
+    """Recognize only a closed, empty, exact-schema retired raw shard."""
+    from .manual_history_raw_review import _raw_schema
+    before=_closed_file(raw)
+    if before is None:return None
+    with _read(raw,deadline,authorized) as db:
+        _raw_schema(db)
+        if db.execute("SELECT 1 FROM radio_raw LIMIT 1").fetchone() is not None:
+            raise PlanRejected("retired raw shard is not empty")
+    if authorized() is not True or monotonic()>=deadline or _closed_file(raw)!=before:
+        raise PlanRejected("retired raw evidence changed")
+    return before
+
+
 def inspect_aggregate_deletion_evidence(live, backup, day, kind, *, expected_rows, authorized):
     """Verify this exact selected slice and independently check RF dependencies.
 
@@ -134,7 +148,10 @@ def inspect_aggregate_deletion_evidence(live, backup, day, kind, *, expected_row
             state=_retired(core,day)
             saved_state=_retired(saved_core,day)
             no_pending=(core.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None)
-            no_rebuild=state is not None and stamps[-1] is None
+            no_rebuild=False
+            if state is not None:
+                no_rebuild=(stamps[-1] is None or
+                    exact_empty_raw_fact(raw,deadline,authorized)==stamps[-1])
             count=0
             different=False
             missing=object()
