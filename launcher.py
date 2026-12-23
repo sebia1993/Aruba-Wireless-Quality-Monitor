@@ -31,6 +31,11 @@ def portable_runtime():
 
 def main():
     configure_utf8_output(sys.stdout, sys.stderr)
+    if sys.argv[1:] == ["--internal-uninstall-review"]:
+        # No caller-supplied choice, path, or identity. An independently
+        # verified live native uninstaller chain owns the actual selector.
+        from awqm.windows_uninstall_selector import run_native_uninstall_selection
+        raise SystemExit(run_native_uninstall_selection())
     if sys.argv[1:] == ["--internal-uninstall-attestation"]:
         # No data operations or command-supplied paths: only the registered
         # exact native helper's real parent chain may reserve its own clone.

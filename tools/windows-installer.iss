@@ -137,19 +137,8 @@ var
   ModeA, ModeB, ModeC: TNewRadioButton;
   ContinueButton, CancelButton: TNewButton;
   ScopeLabel: String;
-  AttestationCode: Integer;
 begin
   Result := False;
-  { The read-only helper proves the registered process chain and reserves
-    this clone's Desktop singleton lifetime. No B/C execution is enabled. }
-  AttestationCode := 21;
-  if not IsAdminInstallMode then begin
-    if not Exec(ExpandConstant('{app}\AWQM.exe'), '--internal-uninstall-attestation',
-        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, AttestationCode) then
-      AttestationCode := 28;
-    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 42) or ((AttestationCode > 28) and (AttestationCode < 31))) then
-      AttestationCode := 28;
-  end;
   Choice := CreateCustomForm(440, 245, False, False);
   try
     Choice.Caption := '어디까지 제거할까요?';
@@ -187,8 +176,7 @@ begin
     HoldText.SetBounds(ScaleX(16), ScaleY(153), Choice.ClientWidth - ScaleX(32), ScaleY(38));
     HoldText.AutoSize := False;
     HoldText.WordWrap := True;
-    HoldText.Caption := '데이터 삭제형 제거는 안전 검증 전입니다. B/C 사용 불가.' + #13#10 +
-      '[AWQM transport: ' + IntToStr(AttestationCode) + ']';
+    HoldText.Caption := '서비스·관리자 설치에서는 데이터 삭제형 제거를 사용할 수 없습니다.';
 
     ContinueButton := TNewButton.Create(Choice);
     ContinueButton.Parent := Choice;
@@ -219,14 +207,30 @@ begin
     Exit;
   end;
   { Unattended uninstall retains the existing program-only behavior. }
-  if not UninstallSilent then
+  if (not UninstallSilent) and IsAdminInstallMode then
     Result := ConfirmProgramOnlyUninstall;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunKey, Saved: String;
+  ReviewCode: Integer;
 begin
+  { Run the native selector only at the documented pre-uninstall step,
+    after the ordinary uninstall startup confirmation. The same helper
+    keeps live transport custody through selection and data confirmation.
+    Abort before program removal on every result except verified A/B/C. }
+  if (CurUninstallStep = usUninstall) and (not UninstallSilent) and (not IsAdminInstallMode) then begin
+    ReviewCode := 12;
+    if not Exec(ExpandConstant('{app}\AWQM.exe'), '--internal-uninstall-review',
+        ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode) then
+      ReviewCode := 12;
+    if (ReviewCode <> 0) and (ReviewCode <> 10) then begin
+      if ReviewCode <> 11 then
+        MsgBox('제거 범위 또는 안전 조건을 확인하지 못했습니다. 프로그램 제거를 중단합니다.', mbError, MB_OK);
+      Abort;
+    end;
+  end;
   if CurUninstallStep <> usPostUninstall then Exit;
   RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
   if RegQueryStringValue(HKCU, RunKey, 'AWQM Desktop', Saved) and

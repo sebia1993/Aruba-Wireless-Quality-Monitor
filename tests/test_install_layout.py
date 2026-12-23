@@ -59,7 +59,7 @@ class UninstallEntrySourceTests(unittest.TestCase):
         code=src.read_text(encoding="utf-8-sig")
         cls.dialog,remaining=code.split("function ConfirmProgramOnlyUninstall: Boolean;",1)[1].split(
             "function InitializeUninstall: Boolean;",1)
-        cls.entry=remaining.split("procedure CurUninstallStepChanged",1)[0]
+        cls.entry,cls.pre_remove=remaining.split("procedure CurUninstallStepChanged",1)
 
     def test_interactive_cancel_and_unsupported_modes_fail_closed(self):
         for expected in (
@@ -70,26 +70,22 @@ class UninstallEntrySourceTests(unittest.TestCase):
             "(Choice.ShowModal = mrOk) and ModeA.Checked and not ModeB.Checked and not ModeC.Checked",
         ):
             self.assertIn(expected,self.dialog)
-        # The only newly permitted process launch is a fixed, read-only,
-        # current-user attestation that waits for a bounded exit status.
-        # No data deletion, path/choice parameter, shell, or extra Exec is
-        # admitted; B/C and the existing silent path remain fail-closed.
-        probe = (
-            "if not IsAdminInstallMode then begin\n"
-            "    if not Exec(ExpandConstant('{app}\\AWQM.exe'), '--internal-uninstall-attestation',\n"
-            "        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, AttestationCode) then\n"
-            "      AttestationCode := 28;\n"
-            "    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 42) or ((AttestationCode > 28) and (AttestationCode < 31))) then\n"
-            "      AttestationCode := 28;\n"
-            "  end;"
-        )
-        self.assertEqual(self.dialog.count(probe), 1)
-        self.assertLess(self.dialog.index(probe), self.dialog.index("Choice := CreateCustomForm("))
-        self.assertNotRegex(self.dialog.replace(probe, "", 1),
-                            r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+        # The administrator-only fallback never launches a data worker.
+        self.assertNotRegex(self.dialog,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+
+    def test_exact_pre_uninstall_native_selector_and_fail_closed_outcomes(self):
+        for expected in (
+            "CurUninstallStep = usUninstall", "(not UninstallSilent) and (not IsAdminInstallMode)",
+            "'--internal-uninstall-review'", "SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode",
+            "(ReviewCode <> 0) and (ReviewCode <> 10)", "Abort;",
+        ):
+            self.assertIn(expected,self.pre_remove)
+        self.assertEqual(self.pre_remove.count("Exec("),1)
+        self.assertLess(self.pre_remove.index("Abort;"),self.pre_remove.index("usPostUninstall"))
+        self.assertNotIn("--internal-uninstall-attestation",self.pre_remove)
 
     def test_silent_path_retains_service_guard_without_dialog_or_data_reset(self):
         self.assertIn("RegKeyExists(HKLM, 'SYSTEM\\CurrentControlSet\\Services\\AWQM')",self.entry)
         self.assertLess(self.entry.index("Exit;"),self.entry.index("Result := ConfirmProgramOnlyUninstall;"))
-        self.assertIn("if not UninstallSilent then\n    Result := ConfirmProgramOnlyUninstall;",self.entry)
+        self.assertIn("if (not UninstallSilent) and IsAdminInstallMode then\n    Result := ConfirmProgramOnlyUninstall;",self.entry)
         self.assertNotRegex(self.entry,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
