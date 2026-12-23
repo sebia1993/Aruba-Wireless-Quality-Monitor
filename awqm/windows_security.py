@@ -1266,9 +1266,11 @@ def observe_windows_terminal_cleanup(plan, intent, owner, inventory, *, delete=N
     deleting = None
     full = plan.mode is Mode.FULL
     if full:
-        from .windows_full_reset import _full_reset_sources,_intent_leaves
+        from .windows_full_reset import _full_reset_sources_for_intent,_intent_leaves
         from .windows_reset_terminal import TerminalCleanupInventory
-        source_paths = tuple(name for name,_ in _full_reset_sources(plan, backup=intent.backup))
+        # A backed FULL intent uses the same strict approved-source policy as
+        # custody and backup validation. The unbacked helper rejects backup=True.
+        source_paths = tuple(name for name,_ in _full_reset_sources_for_intent(plan, intent))
         _,_,holding_leaf = _intent_leaves(intent)
         if (type(inventory) is not TerminalCleanupInventory or inventory.evidence.intent != intent
                 or inventory.evidence.owner != owner or len(inventory.directories) != 1

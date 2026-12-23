@@ -396,6 +396,57 @@ class FullResetBeforeState(unittest.TestCase):
             with self.subTest(leaf=leaf), self.assertRaises(ValueError):
                 win._reset_rename_request(128, leaf, full_target=target)
 
+    def test_backed_full_terminal_observer_accepts_only_same_exact_approved_sources(self):
+        from awqm import windows_reset_terminal as terminal
+
+        class ReachedNativeRoot(Exception):
+            pass
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            sources = ("config/collection-policy.json", "data/radio_5m_202612.db")
+            for name in sources:
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"fixture")
+            plan = self.plan(root, *sources)
+            intent = PendingReset("d" * 32, "desktop", Mode.FULL, (7, 1), plan.signature,
+                                  2, True, native=True)
+            owner = "S-1-5-21-11"
+            stamp = datetime(2026, 12, 23, tzinfo=timezone.utc)
+            proof = full.WindowsFullResetProof(intent, owner, tuple(
+                (name, (7, i), ((7, i + 2), 7, stamp, "b" * 64))
+                for i, name in enumerate(sources, 2)))
+            custody = full.WindowsFullResetCustody(proof, (7, 6))
+            keys = dict(history_raw=proof.bytes(), custody_raw=custody.bytes(), mixed_raw=None)
+            for disposition, phases in (("commit", ("held", "held")),
+                                        ("rollback", ("untouched", "untouched"))):
+                result = terminal.terminal_reset_evidence(
+                    plan, intent, owner, **keys, history_phases=phases,
+                    mixed_phases=(), disposition=disposition)
+                inventory = terminal.terminal_cleanup_inventory(
+                    plan, intent, owner, **keys, terminal_raw=result.bytes(), disposition=disposition)
+                # Only test admission to the exact held-native root boundary;
+                # real NTFS receipt, delete and restart proof lives in the native lifecycle suite.
+                with patch.dict(sys.modules, {"pywintypes":SimpleNamespace(error=OSError),
+                                               "winerror":SimpleNamespace(ERROR_FILE_NOT_FOUND=2)}), \
+                     patch.object(win, "_hold_approved_reset_root",
+                                  side_effect=ReachedNativeRoot) as held:
+                    with self.assertRaises(ReachedNativeRoot):
+                        win.observe_windows_terminal_cleanup(plan, intent, owner, inventory, classify=True)
+                    held.assert_called_once_with(root)
+                    held.reset_mock()
+                    bad = replace(plan, purge_files=("devices.sqlite3", sources[1]),
+                                  identities=(("devices.sqlite3", plan.identities[0][1]), plan.identities[1]))
+                    with self.assertRaises(RecoveryRequired):
+                        win.observe_windows_terminal_cleanup(bad, intent, owner, inventory, classify=True)
+                    with self.assertRaises(RecoveryRequired):
+                        win.observe_windows_terminal_cleanup(plan, intent, owner,
+                            replace(inventory, live_parents=inventory.live_parents[:1]), classify=True)
+                    held.assert_not_called()
+            for name in sources:
+                self.assertEqual((root / name).read_bytes(), b"fixture")
+
     def test_full_terminal_binding_and_interrupted_cleanup_replay(self):
         from awqm import windows_reset_terminal as terminal
         with TemporaryDirectory() as temp:
