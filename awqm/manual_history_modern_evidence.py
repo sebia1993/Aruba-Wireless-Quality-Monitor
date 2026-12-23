@@ -5,6 +5,8 @@ native lease, incident/association evidence, and one-time consent. Until that
 path exists, this proof alone cannot make a date selectable or mutate a DB.
 """
 from dataclasses import dataclass,field
+from hashlib import sha256
+import json
 from itertools import zip_longest
 from pathlib import Path
 from time import monotonic
@@ -35,10 +37,12 @@ def _schema(db):
             or any(kind not in ("table","index") or table not in _TABLES for kind,_,table,_ in objects)
             or db.execute("SELECT value FROM rf_hourly_meta WHERE key='schema_version'").fetchone()!=("2",)):
         raise PlanRejected("unsupported modern RF schema")
-    for table,field in _PARTITIONS:
-        columns=db.execute(f"PRAGMA table_info({table})").fetchall()
-        if field not in [row[1] for row in columns] or not any(row[-1] for row in columns):
-            raise PlanRejected("modern partition identity unavailable")
+    # Bind the complete current v2 layout, including bounds, defaults, keys
+    # and official indexes. Two matching foreign schemas are not evidence.
+    columns={table:db.execute(f"PRAGMA table_info({table})").fetchall() for table in _TABLES}
+    signature=sha256(json.dumps([objects,columns],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    if signature!="f58802b2023437de24d5971d99d48ee93fa2c412feb2ae0fab8c78c6ae9cd666":
+        raise PlanRejected("unsupported modern RF layout")
     return tuple(objects)
 
 
@@ -130,3 +134,58 @@ def inspect_modern_rf_selection(live,backup,days,*,authorized):
         return ModernEvidence(days,tuple(result),*stamps)
     except sqlite3.Error as exc:
         raise PlanRejected("modern evidence unavailable") from exc
+
+@dataclass(frozen=True,slots=True,repr=False)
+class BoundModernEvidence:
+    selection: ModernEvidence
+    state: Path=field(repr=False)
+    live: Path=field(repr=False)
+    backup: Path=field(repr=False)
+    roots: tuple=field(repr=False)
+    manifest: tuple=field(repr=False)
+    owner_identity: str=field(repr=False)
+
+
+def inspect_bound_modern_rf_selection(state,backup,days,*,owner,quiescent,wall_clock=None):
+    """Bind selected aggregate evidence to the exact Desktop owner and point.
+
+    This is still read-only. Incident/association/core dependencies and
+    a native held transaction must be qualified separately before deletion.
+    """
+    from time import time
+    from .manual_history_protection import _backup_binding,_old
+    from .storage_locations import desktop_backup_binding
+    from .maintenance import verify
+    wall_clock=wall_clock or time
+    if (type(days) is not tuple or not 1<=len(days)<=31 or not callable(owner)
+            or not callable(quiescent) or not callable(wall_clock) or any(not _old(day,wall_clock) for day in days)):
+        raise PlanRejected("unsupported modern date selection")
+    identity=owner()
+    deadline=monotonic()+15
+    def allowed():
+        return (type(identity) is str and bool(identity) and owner()==identity
+                and quiescent() is True and monotonic()<deadline)
+    if not allowed():
+        raise PlanRejected("modern RF Desktop owner unavailable")
+    try:
+        state,sid=_canonical_root(Path(state))
+        live,lid=_canonical_root(state/"data")
+        backup,bid=_canonical_root(Path(backup))
+        parent,_=_canonical_root(state/"backup")
+        if backup.parent!=parent or len({sid,lid,bid})!=3:
+            raise PlanRejected("modern RF backup outside the reviewed Desktop layout")
+        marker=desktop_backup_binding(state)
+        manifest=_backup_binding(backup,_FILE,allowed)
+        verified=verify(backup,authorized=allowed)
+        if (verified.get("format")!=2 or verified.get("include_modern_rf") is not True
+                or verified.get("desktop_binding")!=marker or "service_binding" in verified):
+            raise PlanRejected("modern RF backup owner unavailable")
+        selection=inspect_modern_rf_selection(live,backup,days,authorized=allowed)
+        if (_backup_binding(backup,_FILE,allowed)!=manifest
+                or desktop_backup_binding(state)!=marker
+                or tuple(_canonical_root(root)[1] for root in (state,live,backup))!=(sid,lid,bid)
+                or not allowed()):
+            raise PlanRejected("modern RF review changed")
+        return BoundModernEvidence(selection,state,live,backup,(sid,lid,bid),manifest,identity)
+    except (OSError,ValueError,sqlite3.Error,TypeError,RecursionError,KeyError) as exc:
+        raise PlanRejected("verified Desktop modern RF snapshot unavailable") from exc

@@ -36,7 +36,7 @@ def _observe(path):
     if len(raw)!=before[2] or _stamp(marker)!=before:
         raise PlanRejected("backup list entry changed")
     obj=json.loads(raw)
-    if (type(obj) is not dict or type(obj.get("format")) is not int or obj["format"]!=1
+    if (type(obj) is not dict or type(obj.get("format")) is not int or obj["format"] not in (1,2)
             or obj.get("scope") not in ("radio-core-only","radio-core-audit")
             or obj.get("include_aggregates") is not True):
         raise PlanRejected("unsupported aggregate backup point")

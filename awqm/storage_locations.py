@@ -814,7 +814,7 @@ def _backup_inventory(root,allowed,*,selected_name=None,service_source_inventory
     def files(directory):
         result=[]
         for child in directory.iterdir():
-            if len(result)>=10001 or not (child.name in ("manifest.json","core.db","web-audit.db","interests.db")
+            if len(result)>=10001 or not (child.name in ("manifest.json","core.db","web-audit.db","interests.db","hourly-rf-v2.db")
                     or DAY.fullmatch(child.name) or MONTH.fullmatch(child.name)):
                 raise ValueError("unrecognized backup file")
             result.append(child.name)

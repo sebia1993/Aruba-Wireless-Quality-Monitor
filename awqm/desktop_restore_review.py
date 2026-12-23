@@ -50,7 +50,7 @@ def _metadata(folder):
             data[k]=v
         return data
     data=json.loads(raw,object_pairs_hook=unique)
-    if type(data) is not dict or type(data.get("format")) is not int or data["format"]!=1:
+    if type(data) is not dict or type(data.get("format")) is not int or data["format"] not in (1,2):
         raise ValueError("unsupported manifest")
     created=data.get("created_at")
     if type(created) is not str or not 0<len(created)<=48:
@@ -156,6 +156,8 @@ def review_restore_point(selection, requested, *, authorized, owner_state=None, 
                     reason=("verified_owner" if current_binding is not None and marker==current_binding
                             else "backup_owner_mismatch" if marker is not None or other is not None
                             else "legacy_owner_unverified")
+                    if reason=="verified_owner" and (start.collection/"hourly-rf-v2.db").exists() and data["format"]!=2:
+                        reason="modern_backup_unavailable"
                     verified={"created_at":meta[3],
                               "scope":"observation",
                               "raw_partitions":sum(f.name.startswith("radio_") and len(f.name)==17

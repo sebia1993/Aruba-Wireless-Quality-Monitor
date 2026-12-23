@@ -10784,7 +10784,8 @@ function desktopRestoreReviewPanel(){
       if(!alive())return;
       const point=result.candidate;
       const reasons={legacy_owner_unverified:"이전 백업은 설치본 귀속을 확인할 수 없어 검토만 가능합니다. 이 앱에서 새 백업을 만든 후 선택하세요.",
-        backup_owner_mismatch:"현재 설치본이 만든 백업인지 확인되지 않아 복원할 수 없습니다."};
+        backup_owner_mismatch:"현재 설치본이 만든 백업인지 확인되지 않아 복원할 수 없습니다.",
+        modern_backup_unavailable:"현재 RF 시간대 이력이 포함되지 않은 이전 백업입니다. 이력 범위가 확인된 새 백업을 선택하세요."};
       ready=result.activation_available===true;
       const totals=" · 제한 보호본 "+result.protected_only+"개 · 확인 실패 "+result.verification_failed+"개";
       out.textContent=point

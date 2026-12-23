@@ -45,6 +45,55 @@ def _measure_volume(usage, target):
     return total, free, disk_level(free, total)
 
 
+def _backup_modern_owner_rf(store, snap, *, authorized, usage):
+    """Copy only the installed Desktop's existing modern aggregate database.
+
+    SQLite backup reads committed data, including live WAL, and writes only
+    a fresh stage. A failed proof never publishes a partially scoped point.
+    """
+    import os
+    from time import monotonic
+    from .manual_history_plan import _canonical_root, _stamp
+    from .manual_history_modern_evidence import _schema
+    name="hourly-rf-v2.db"
+    root,root_id=_canonical_root(Path(store.root).absolute())
+    source=root/name
+    before=_stamp(source)
+    if before is None:
+        if any(os.path.lexists(str(source)+suffix) for suffix in ("-wal","-shm","-journal")):
+            raise ValueError("modern RF source unavailable")
+        return False
+    if authorized() is not True:
+        raise ValueError("modern RF owner approval changed")
+    require_backup_space(root,snap,usage=usage)
+    deadline=monotonic()+300
+    def check(status,remaining,total):
+        current=_stamp(source)
+        if (authorized() is not True or monotonic()>=deadline or _canonical_root(root)!=(root,root_id)
+                or current is None or current[:2]!=before[:2]):
+            raise ValueError("modern RF source identity or approval changed")
+        require_backup_space(root,snap,usage=usage)
+    a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+    b=sqlite3.connect(snap/name)
+    try:
+        a.execute("PRAGMA trusted_schema=OFF")
+        b.execute("PRAGMA trusted_schema=OFF")
+        b.execute("PRAGMA synchronous=FULL")
+        a.backup(b,pages=128,sleep=.05,progress=check)
+        check(0,0,0)
+        b.execute("PRAGMA journal_mode=DELETE").fetchone()
+        b.set_progress_handler(lambda:0 if authorized() is True else 1,65536)
+        if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+            raise ValueError("modern RF backup integrity failure")
+        _schema(b)
+        check(0,0,0)
+    finally:
+        b.close();a.close()
+    if any(os.path.lexists(str(snap/name)+suffix) for suffix in ("-wal","-shm","-journal")):
+        raise ValueError("modern RF staged backup not closed")
+    return True
+
+
 def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None,scheduled_slot=None,authorized=None,desktop_binding=None,service_binding=None):
     if service_binding is not None:
         from .service_storage_topology import valid_service_backup_binding
@@ -105,6 +154,11 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
                 verify_interest_schema(b)
             finally:a.close();b.close()
             manifest["files"].append("interests.db")
+        if (desktop_binding is not None and include_raw is True and include_aggregates is True
+                and _backup_modern_owner_rf(store,snap,authorized=authorized,usage=usage)):
+            manifest["format"]=2
+            manifest["include_modern_rf"]=True
+            manifest["files"].append("hourly-rf-v2.db")
         manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
         if scheduled_slot is not None:
             manifest["scheduled_slot"]=scheduled_slot
@@ -113,6 +167,9 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
         if service_binding is not None:
             manifest["service_binding"]=service_binding
         write_json(snap/"manifest.json",manifest)
+        if (desktop_binding is not None and include_raw is True and include_aggregates is True
+                and manifest["format"]==1 and (store.root/"hourly-rf-v2.db").exists()):
+            raise ValueError("modern RF initialized during the backup; create a new point")
         if authorized is not None:
             # A user-authorized point is published only after validating
             # staged bytes and rechecking current owner approval.
@@ -141,7 +198,7 @@ def verify(source,*,authorized=None,file_proofs=None):
     if len(payload)>4*1024*1024:
         raise ValueError("backup manifest exceeds verification bound")
     m=json.loads(payload.decode("utf-8"))
-    if m.get("format")!=1 or m.get("scope") not in ("radio-core-only","radio-core-audit") or m.get("mode")!="diagnostic":
+    if type(m.get("format")) is not int or m["format"] not in (1,2) or m.get("scope") not in ("radio-core-only","radio-core-audit") or m.get("mode")!="diagnostic":
         raise ValueError("unsupported backup manifest")
     if "desktop_binding" in m:
         from .storage_locations import valid_desktop_backup_binding
@@ -159,8 +216,15 @@ def verify(source,*,authorized=None,file_proofs=None):
     if not isinstance(names,list) or not isinstance(hashes,dict) or len(names)>10000 or len(set(names))!=len(names) or set(names)!=set(hashes) or "core.db" not in names:
         raise ValueError("invalid manifest file list")
     if ("web-audit.db" in names)!=(m["scope"]=="radio-core-audit"):raise ValueError("backup scope mismatch")
+    modern=m["format"]==2
+    if (modern!=("hourly-rf-v2.db" in names)
+            or modern and (m.get("include_modern_rf") is not True or "desktop_binding" not in m
+                           or "service_binding" in m or m.get("include_raw") is not True
+                           or m.get("include_aggregates") is not True)
+            or not modern and "include_modern_rf" in m):
+        raise ValueError("modern RF owner or backup scope mismatch")
     for name in names:
-        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db") or DAY.fullmatch(name) or MONTH.fullmatch(name)):
+        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db","hourly-rf-v2.db") or DAY.fullmatch(name) or MONTH.fullmatch(name)):
             raise ValueError("unsafe backup path")
         path=root/name
         if authorized is not None and authorized() is not True:
@@ -189,6 +253,11 @@ def verify(source,*,authorized=None,file_proofs=None):
                 c.execute("SELECT id,at,event FROM audit LIMIT 0")
             if name=="interests.db":
                 verify_interest_schema(c)
+            if name=="hourly-rf-v2.db":
+                from .manual_history_modern_evidence import _schema
+                from .manual_history_evidence import _closed_file
+                if _closed_file(path) is None:raise ValueError("modern RF backup is not closed")
+                _schema(c)
             if name=="core.db":
                 if c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=(m["mode"],):
                     raise ValueError("backup mode mismatch")
@@ -269,6 +338,7 @@ def restore_new(source,destination):
     if dst.exists() or src==dst or src in dst.parents:
         raise ValueError("new restore directory outside backup required")
     m=verify(src)
+    if m["format"]==2:raise ValueError("owner-bound restore review required")
     dst.parent.mkdir(parents=True,exist_ok=True)
     stage=dst.parent/(".awqm-restore-"+uuid4().hex)
     stage.mkdir()
@@ -344,6 +414,7 @@ def restore_live_protected(
 
         # Step 3: Verify backup integrity and stage outside live data_dir
         manifest = verify(src)
+        if manifest["format"]==2:raise ValueError("owner-bound restore review required")
         dst.parent.mkdir(parents=True, exist_ok=True)
         stage = dst.parent / (".awqm-live-restore-" + uuid4().hex)
         stage.mkdir()

@@ -38,7 +38,7 @@ class ObservationRestorePreview:
 
 
 def _observation(name):
-    return name=="core.db" or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
+    return name in ("core.db","hourly-rf-v2.db") or bool(DAY.fullmatch(name) or MONTH.fullmatch(name))
 
 
 _PRESERVE=frozenset(("interests.db","ap-focus.db","user-interventions.db",
@@ -150,6 +150,10 @@ def preview_observation_restore(location,snapshot_name,selection,*,quiescent,own
                 or data.get("include_raw") is not True or data.get("include_aggregates") is not True):
             raise ValueError("backup owner or scope is not verified")
     observations=tuple(f for f in chosen.files if _observation(f.name))
+    live_modern=any(f.name=="hourly-rf-v2.db" for f in live.files)
+    saved_modern=any(f.name=="hourly-rf-v2.db" for f in observations)
+    if live_modern and not saved_modern or saved_modern and not owner_bound:
+        raise ValueError("the modern RF point must be covered by an exact owner-bound backup")
     if owner_bound:
         _verify_restorable(location.other/snapshot_name,observations,allowed=quiescent)
         _require_same_core_operator_records(location.source/"core.db",
@@ -167,6 +171,13 @@ def _verify_restorable(directory,files,*,allowed=None):
     names={f.name for f in files}
     if allowed is not None and allowed() is not True:
         raise PermissionError("restore verification deadline or owner changed")
+    if "hourly-rf-v2.db" in names:
+        if allowed is None:raise ValueError("modern RF restore owner gate required")
+        from .manual_history_modern_evidence import _schema
+        with closing(sqlite3.connect((directory/"hourly-rf-v2.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+            db.set_progress_handler(lambda:0 if allowed() is True else 1,65536)
+            db.execute("PRAGMA trusted_schema=OFF")
+            _schema(db)
     if allowed is None:
         _validate_restored_incident_links(directory/"core.db")
     else:
@@ -209,7 +220,7 @@ def _inspect_recovery_data(path,receipt,actual,quiescent):
             or _directory(path)[1]!=identity or tuple(sorted(p.name for p in path.iterdir()))!=names):
         raise StorageRestoreRecoveryRequired("observation inventory changed since restore")
     if actual=="verified_copy_selected":
-        _verify_restorable(path,files)
+        _verify_restorable(path,files,allowed=quiescent)
         _verify_preserved(path,tuple(f for f in files if f.name in _PRESERVE),quiescent)
 
 

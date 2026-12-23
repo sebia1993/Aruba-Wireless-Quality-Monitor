@@ -146,3 +146,37 @@ class ObservationRestorePointer(unittest.TestCase):
         with self.assertRaises(StorageRestoreRecoveryRequired):
             reconcile_observation_restore(self.selection,authorized=lambda *_:True,quiescent=self.allow)
         self.assertTrue(ledger.continuity_info()["restore_pending"])
+
+    def test_bound_modern_point_restore_preserves_original_and_legacy_point_refused(self):
+        from awqm.hourly_rf_store import HourlyRFStore
+        from awqm.storage_locations import desktop_backup_binding
+        from awqm.observation_restore_pointer import preview_observation_restore
+        from awqm.storage import day_start
+        when=day_start("20261113")+60
+        store=HourlyRFStore(self.data)
+        try:
+            store.ingest_samples([dict(site="fixture",physical_ap_id="fixture:02:00:00:00:00:01",
+                radio_id="fixture-radio",band="5GHz",observed_at=when,ap_name="fixture",owner_wlc_id="WLC-1",
+                utilization=30,interference=2,noise=-95,clients=3)])
+        finally:store.close()
+        with closing(sqlite3.connect(self.data/"hourly-rf-v2.db")) as db:
+            db.execute("PRAGMA journal_mode=DELETE").fetchone()
+        old_name="manual-"+"d"*32
+        new_name="manual-"+"e"*32
+        with Store(self.data,mode="diagnostic",recover=False) as base:
+            # A full but old unowned point cannot account for modern aggregate state.
+            verified_backup(base,self.backup/old_name,include_raw=True,usage=self.usage)
+            verified_backup(base,self.backup/new_name,include_raw=True,usage=self.usage,
+                authorized=self.allow,desktop_binding=desktop_backup_binding(self.state))
+        with closing(sqlite3.connect(self.data/"core.db")) as db:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            db.execute("PRAGMA journal_mode=DELETE").fetchone()
+        with self.assertRaises(ValueError):
+            preview_observation_restore(self.location,old_name,self.selection.read(),quiescent=self.allow,owner_state=self.state)
+        before=(self.data/"hourly-rf-v2.db").read_bytes()
+        chosen=preview_observation_restore(self.location,new_name,self.selection.read(),quiescent=self.allow,owner_state=self.state)
+        copy=self.apply(chosen)
+        self.assertEqual((self.data/"hourly-rf-v2.db").read_bytes(),before)
+        self.assertEqual((copy.collection/"hourly-rf-v2.db").read_bytes(),(self.backup/new_name/"hourly-rf-v2.db").read_bytes())
+        with closing(sqlite3.connect(copy.collection/"hourly-rf-v2.db")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM rf_hourly_v2").fetchone(),(1,))
