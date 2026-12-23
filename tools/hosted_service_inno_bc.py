@@ -52,6 +52,8 @@ class QualificationFixture:
     root: Path=field(repr=False)
     service_sid: str=field(repr=False)
     account: str=field(repr=False)
+    root_identity: tuple=field(repr=False)
+    administrator_sid: str=field(repr=False)
     records: dict=field(repr=False)
     acl_proofs: dict=field(repr=False)
     target_counts: dict
@@ -96,6 +98,21 @@ class QualificationFixture:
                     "Service mixed DB exact ACL changed")
         closeouts=tuple(self.root.glob(".awqm-reset-service-closeout-*"))
         require(len(closeouts)==1 and closeouts[0].is_file(),"Service protected terminal evidence not retained")
+        from awqm.windows_security import _hold_windows_reset_evidence
+        from awqm.service_reset_cleanup import _decode_closeout
+        match=re.fullmatch(r"\.awqm-reset-service-closeout-([0-9a-f]{32})",closeouts[0].name)
+        require(match is not None,"Unrecognized retained Service closeout")
+        with _hold_windows_reset_evidence(self.root,closeouts[0].name,self.root_identity,
+            self.administrator_sid) as raw:
+            closeout=_decode_closeout(raw,self.root,self.root_identity,self.administrator_sid,
+                match[1],"AWQM","commit")
+            proof=closeout.terminal.manifest.prepared.proof
+            require(proof.seal.service_sid==self.service_sid
+                and proof.seal.registration.state=="missing"
+                and proof.seal.operation==Operation.UNINSTALL.value
+                and proof.intent.mode is (Mode.HISTORY if choice=="B" else Mode.FULL)
+                and proof.intent.backup is False and closeout.terminal.disposition=="commit",
+                "Retained Service terminal proof differs from exact synthetic choice")
 
 
 def seed_fixture(root,account,sid):
@@ -140,7 +157,8 @@ def seed_fixture(root,account,sid):
         counts[choice]=(len(proof.plan.purge_files),len(proof.plan.mixed_databases))
     external=root.parent/("AWQM-BC-synthetic-outside-"+secrets.token_hex(16)+".txt")
     with external.open("xb") as stream:stream.write(b"outside exact synthetic preservation")
-    fixture=QualificationFixture(root,sid,account,{name:_fixture_digest(root/name) for name in names},
+    fixture=QualificationFixture(root,sid,account,proof.intent.root_identity,proof.seal.administrator_sid,
+        {name:_fixture_digest(root/name) for name in names},
         {name:_acl_proof(root/name,sid) for name in names},counts,external,_fixture_digest(external))
     fixture.assert_before()
     return fixture
