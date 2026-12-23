@@ -50,6 +50,18 @@ class UninstallTransportTests(TestCase):
             with self.subTest(replacement=replacement):
                 self.assertFalse(matches_uninstall_transport(replacement))
 
+    def test_fixed_rejection_categories_do_not_expose_process_or_token_values(self):
+        from awqm.windows_uninstall_transport import _transport_rejection_code,matches_uninstall_transport
+        f=self.fixture()
+        samples=((f,0),(replace(f,original=replace(f.original,image=f.helper.image)),38),
+                 (replace(f,clone=replace(f.clone,image=f.local/"Roaming"/"foreign.exe")),39),
+                 (replace(f,helper=replace(f.helper,image=f.local/"Programs"/"other"/"AWQM.exe")),40),
+                 (replace(f,clone=replace(f.clone,created=100)),41),
+                 (replace(f,clone=replace(f.clone,token=("fixture private",3,False))),36))
+        for candidate,expected in samples:
+            self.assertEqual(_transport_rejection_code(candidate),expected)
+            self.assertEqual(matches_uninstall_transport(candidate),expected==0)
+
     def test_transport_link_requires_same_bytes_two_live_checks_and_held_paths(self):
         from awqm.windows_uninstall_transport import verify_held_uninstall_transport
         first=self.fixture()

@@ -97,31 +97,40 @@ def _process(row):
             and type(session) is int and session>0 and elevated is False)
 
 
-def matches_uninstall_transport(snapshot):
-    """Check immutable shape and chain before reading any image content."""
+def _transport_rejection_code(snapshot):
+    """Fixed categories only, with no process ID, path, token or digest output."""
     if (type(snapshot) is not TransportSnapshot or not _path(snapshot.local)
             or not _path(snapshot.registered)):
-        return False
+        return 36
     original,clone,helper=snapshot.original,snapshot.clone,snapshot.helper
     bootstrap=snapshot.bootstrap
     chain=(original,clone,helper) if bootstrap is None else (original,clone,bootstrap,helper)
     if not all(_process(row) for row in chain):
-        return False
+        return 36
     if bootstrap is not None and bootstrap.image!=helper.image:
-        return False
+        return 37
     local=snapshot.local
-    return bool(
-        snapshot.registered.parent==local/"Programs"/"AWQM Setup"/"Uninstall"
-        and _UNINSTALLER.fullmatch(snapshot.registered.name)
-        and original.image==snapshot.registered
-        and clone.image.is_relative_to(local/"Temp") and clone.image!=local/"Temp"
-        and clone.image.suffix.casefold() in (".tmp",".exe")
-        and clone.image!=original.image
-        and helper.image==local/"Programs"/"AWQM"/"AWQM.exe"
-        and len({row.pid for row in chain})==len(chain)
-        and original.parent_pid not in {row.pid for row in chain}
-        and all(child.parent_pid==parent.pid and parent.created<child.created
-                and parent.token==child.token for parent,child in zip(chain,chain[1:])))
+    if not (snapshot.registered.parent==local/"Programs"/"AWQM Setup"/"Uninstall"
+            and _UNINSTALLER.fullmatch(snapshot.registered.name)
+            and original.image==snapshot.registered):
+        return 38
+    if not (clone.image.is_relative_to(local/"Temp") and clone.image!=local/"Temp"
+            and clone.image.suffix.casefold() in (".tmp",".exe")
+            and clone.image!=original.image):
+        return 39
+    if helper.image!=local/"Programs"/"AWQM"/"AWQM.exe":
+        return 40
+    if not (len({row.pid for row in chain})==len(chain)
+            and original.parent_pid not in {row.pid for row in chain}
+            and all(child.parent_pid==parent.pid and parent.created<child.created
+                    and parent.token==child.token for parent,child in zip(chain,chain[1:]))):
+        return 41
+    return 0
+
+
+def matches_uninstall_transport(snapshot):
+    """Check immutable shape and chain before reading any image content."""
+    return _transport_rejection_code(snapshot)==0
 
 
 def verify_held_uninstall_transport(read_live, image_digests, handles_held):
@@ -261,7 +270,7 @@ def hold_native_uninstall_transport():
     stage=22
     try:
         local,registered=read_registered_member()
-        stage=23
+        stage=31
         kernel,parents,read=_native_process_api()
         own=os.getpid()
         with ExitStack() as held:
@@ -275,18 +284,26 @@ def hold_native_uninstall_transport():
                 held.callback(kernel.CloseHandle,handle)
                 handles[pid]=handle
                 return read(handle,pid,parents())
+            stage=32
             helper=open_process(own)
+            stage=33
             parent=open_process(helper.parent_pid)
             bootstrap=None
             if parent.image==helper.image:
                 bootstrap=parent
+                stage=34
                 clone=open_process(parent.parent_pid)
             else:
                 clone=parent
+            stage=35
             original=open_process(clone.parent_pid)
             snap=TransportSnapshot(local,registered,original,clone,helper,bootstrap)
-            if not matches_uninstall_transport(snap) or helper.token[0]!=current_sid():
+            stage=_transport_rejection_code(snap)
+            if stage!=0:
                 raise ValueError("unverified native uninstall chain")
+            stage=42
+            if helper.token[0]!=current_sid():
+                raise ValueError("unverified native uninstall token owner")
             stage=26
             image_objects={}
             for path in (registered,clone.image,helper.image):

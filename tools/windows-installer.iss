@@ -147,7 +147,7 @@ begin
     if not Exec(ExpandConstant('{app}\AWQM.exe'), '--internal-uninstall-attestation',
         ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, AttestationCode) then
       AttestationCode := 28;
-    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 28)) then
+    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 42) or ((AttestationCode > 28) and (AttestationCode < 31))) then
       AttestationCode := 28;
   end;
   Choice := CreateCustomForm(440, 245, False, False);

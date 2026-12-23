@@ -553,7 +553,7 @@ def _owned_uninstall_attestation_code(hwnd,owner):
         if (user.GetWindowThreadProcessId(control,ctypes.byref(pid)) and pid.value==owner
                 and user.SendMessageTimeoutW(control,0x000D,len(buf),ctypes.addressof(buf),
                     0x0002,60,ctypes.byref(got))):
-            m=re.search(r"\[AWQM transport: (0|2[1-8])\]$",buf.value)
+            m=re.search(r"\[AWQM transport: (0|2[1-8]|3[1-9]|4[0-2])\]$",buf.value)
             if m:matches.append(int(m[1]))
         return True
     user.EnumChildWindows(hwnd,child,0)
@@ -605,9 +605,11 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
         original_file, original_token = inspect(tree.pid)
         clone_file, clone_token = inspect(clone_pid)
         temp = Path(tempfile.gettempdir()).resolve(strict=True)
-        clone_safe = (temp.is_relative_to(local.resolve(strict=True))
-                      and clone_file.resolve(strict=True) == clone_file
-                      and clone_file.is_relative_to(temp) and not clone_file.samefile(uninstaller))
+        clone_facts={"temp_below_local":temp.is_relative_to(local.resolve(strict=True)),
+                     "clone_canonical":clone_file.resolve(strict=True)==clone_file,
+                     "clone_below_temp":clone_file.is_relative_to(temp),
+                     "clone_distinct":not clone_file.samefile(uninstaller)}
+        clone_safe=all(clone_facts.values())
         content_matches = False
         if clone_safe and clone_file.stat().st_size == uninstaller.stat().st_size <= 16 * 1024 * 1024:
             content_matches = hashlib.sha256(clone_file.read_bytes()).digest() == hashlib.sha256(
@@ -676,7 +678,8 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
         # Cancellation already verified; no destructive operation executed.
         raise RuntimeError("Native uninstall lifetime not qualified: "
                            f"stage={actual['code']}, result={actual['status']}, "
-                           f"chain={evidence['clone_chain']}, fence={evidence['desktop_fence']}")
+                           f"chain={evidence['clone_chain']}, fence={evidence['desktop_fence']}, "
+                           f"checks={json.dumps({**clone_facts, 'registered':exact, 'same_bytes':contents, 'same_token':matches_token, 'cancelled':still_installed},sort_keys=True)}")
     return evidence
 
 

@@ -79,7 +79,7 @@ class UninstallEntrySourceTests(unittest.TestCase):
             "    if not Exec(ExpandConstant('{app}\\AWQM.exe'), '--internal-uninstall-attestation',\n"
             "        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, AttestationCode) then\n"
             "      AttestationCode := 28;\n"
-            "    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 28)) then\n"
+            "    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 42) or ((AttestationCode > 28) and (AttestationCode < 31))) then\n"
             "      AttestationCode := 28;\n"
             "  end;"
         )
