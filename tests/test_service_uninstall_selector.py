@@ -13,10 +13,12 @@ class ServiceUninstallSelectorTests(unittest.TestCase):
         self.assertTrue(service)
         yield lambda:True
 
-    def exercise(self,choice,*,qualified=False,preview=None,reset=Outcome.VERIFIED_COMPLETE):
+    def exercise(self,choice,*,qualified=False,preview=None,reset=Outcome.VERIFIED_COMPLETE,recovery=None):
         with patch('awqm.windows_uninstall_prompt._interactive_service_admin_token',return_value=True), \
              patch('awqm.windows_uninstall_transport.hold_native_uninstall_transport',side_effect=self.held), \
              patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',qualified), \
+             patch('awqm.windows_service_reset_dialog._discover_recovery',side_effect=lambda **_:recovery), \
+             patch('awqm.windows_service_reset_dialog._notice'), \
              patch.object(selector,'_service_choice_available',side_effect=preview or (lambda c,a:True)) as available, \
              patch('awqm.windows_service_reset_dialog.run_elevated_service_uninstall_choice',return_value=reset) as execute:
             called=[]
@@ -55,3 +57,33 @@ class ServiceUninstallSelectorTests(unittest.TestCase):
              patch('awqm.windows_uninstall_transport.hold_native_uninstall_transport',side_effect=denied):
             self.assertIs(selector.run_held_service_uninstall_review(lambda _:self.fail('unexpected dialog')),
                           Outcome.NOT_AVAILABLE)
+
+    def test_pending_uninstall_recovery_reaches_only_exact_mode_without_a_selector(self):
+        from types import SimpleNamespace
+        from awqm.service_reset_admission import Operation
+        from awqm.data_reset import Mode
+        for mode,expected in ((Mode.HISTORY,Choice.B),(Mode.FULL,Choice.C)):
+            recovered=SimpleNamespace(operation=Operation.UNINSTALL,mode=mode)
+            result,selected,available,execute=self.exercise(Choice.A,qualified=True,recovery=recovered)
+            self.assertIs(result,Outcome.VERIFIED_COMPLETE)
+            self.assertEqual(selected,[])
+            available.assert_not_called()
+            self.assertEqual(execute.call_args.args,(expected,))
+
+    def test_pending_unqualified_or_registered_reset_blocks_program_removal(self):
+        from types import SimpleNamespace
+        from awqm.service_reset_admission import Operation
+        from awqm.data_reset import Mode
+        for qualified,operation in ((False,Operation.UNINSTALL),(True,Operation.RESET)):
+            result,selected,available,execute=self.exercise(Choice.A,qualified=qualified,
+                recovery=SimpleNamespace(operation=operation,mode=Mode.FULL))
+            self.assertIs(result,Outcome.BLOCKED)
+            self.assertEqual(selected,[])
+            available.assert_not_called();execute.assert_not_called()
+
+    def test_recovery_discovery_failure_never_allows_a_fallback(self):
+        with patch('awqm.windows_uninstall_prompt._interactive_service_admin_token',return_value=True), \
+             patch('awqm.windows_uninstall_transport.hold_native_uninstall_transport',side_effect=self.held), \
+             patch('awqm.windows_service_reset_dialog._discover_recovery',side_effect=ValueError("corrupt marker")):
+            self.assertIs(selector.run_held_service_uninstall_review(lambda _:self.fail("unexpected selector")),
+                          Outcome.BLOCKED)

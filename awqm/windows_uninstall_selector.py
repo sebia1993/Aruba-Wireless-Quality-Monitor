@@ -137,7 +137,9 @@ def run_held_service_uninstall_review(select_choice):
     from .windows_uninstall_prompt import Outcome,_interactive_service_admin_token
     from .windows_uninstall_transport import hold_native_uninstall_transport
     from . import service_reset_host_backend as backend
-    from .windows_service_reset_dialog import run_elevated_service_uninstall_choice
+    from .windows_service_reset_dialog import run_elevated_service_uninstall_choice,_discover_recovery,_notice,_TITLE
+    from .service_reset_admission import Operation
+    from .data_reset import Mode
     if not callable(select_choice) or not _interactive_service_admin_token():
         return Outcome.NOT_AVAILABLE
     shown=False
@@ -152,14 +154,29 @@ def run_held_service_uninstall_review(select_choice):
                 return active
             try:
                 if not authority():return Outcome.NOT_AVAILABLE
+                # A pending protected record is an existing transaction, not
+                # an opportunity to choose a fresh uninstall scope. Discovery
+                # must fail closed instead of permitting an A-only fallback.
+                shown=True
+                recovery=_discover_recovery(authorized=authority)
+                if recovery is not None:
+                    if (not backend.SERVICE_EXECUTION_QUALIFIED or recovery.operation is not Operation.UNINSTALL
+                            or recovery.mode not in (Mode.HISTORY,Mode.FULL) or not authority()):
+                        _notice(_TITLE,"이전 서비스 데이터 작업을 먼저 복구하세요. 프로그램 제거를 시작하지 않았습니다.")
+                        return Outcome.BLOCKED
+                    choice=Choice.B if recovery.mode is Mode.HISTORY else Choice.C
+                    outcome=run_elevated_service_uninstall_choice(choice,transport=authority,expected_recovery=recovery)
+                    if outcome is Outcome.CANCELLED:return outcome
+                    return Outcome.VERIFIED_COMPLETE if outcome is Outcome.VERIFIED_COMPLETE and authority() else Outcome.BLOCKED
                 allowed=(Choice.A,)
                 if backend.SERVICE_EXECUTION_QUALIFIED:
                     allowed+=tuple(choice for choice in (Choice.B,Choice.C) if _service_choice_available(choice,authority))
-                if not authority():return Outcome.NOT_AVAILABLE
-                shown=True
+                if not authority():return Outcome.BLOCKED
                 selected=select_choice(allowed)
                 if selected is None:return Outcome.CANCELLED
                 if type(selected) is not Choice or selected not in allowed or not authority():
+                    return Outcome.BLOCKED
+                if _discover_recovery(authorized=authority) is not None or not authority():
                     return Outcome.BLOCKED
                 if selected is Choice.A:return Outcome.PROGRAM_ONLY
                 if not backend.SERVICE_EXECUTION_QUALIFIED or not _service_choice_available(selected,authority):

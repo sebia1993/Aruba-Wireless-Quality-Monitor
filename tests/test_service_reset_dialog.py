@@ -157,6 +157,18 @@ class ServiceDialogTests(unittest.TestCase):
                     self.assertTrue(execute.call_args.args[0].intent.backup)
                     self.assertEqual(execute.call_args.args[0].backup_receipt,receipt)
 
+    def test_expected_recovery_missing_never_turns_into_fresh_data_removal(self):
+        from types import SimpleNamespace
+        with patch.object(ui,'_admin_anchor',return_value=SimpleNamespace(sid=self.owner)), \
+             patch.object(ui,'_discover_recovery',return_value=None), \
+             patch.object(ui,'_notice'), \
+             patch.object(backend,'review_host_admin_service_transaction') as preview, \
+             patch.object(backend,'execute_approved_service_transaction') as execute:
+            result=ui.run_elevated_service_uninstall_choice(Choice.B,transport=lambda:True,
+                        expected_recovery=SimpleNamespace(operation=admission.Operation.UNINSTALL,mode=Mode.HISTORY))
+            self.assertEqual(result,Outcome.BLOCKED)
+            preview.assert_not_called();execute.assert_not_called()
+
     def test_hard_qualification_gate_never_asks_for_destructive_approval(self):
         result,preview,ask,execute,notices=self.exercise(qualified=False)
         self.assertEqual(result,Outcome.BLOCKED)

@@ -212,6 +212,14 @@ begin
     Result := ScmCode = 1060;
 end;
 
+function ServiceRecoveryMarkerPresent: Boolean;
+var
+  Marker: String;
+begin
+  Marker := ExpandConstant('{commonappdata}\AWQM\.awqm-reset-pending.json');
+  Result := FileExists(Marker) or DirExists(Marker);
+end;
+
 function InitializeUninstall: Boolean;
 begin
   Result := True;
@@ -240,6 +248,8 @@ begin
     Abort before program removal on every result except verified A/B/C. }
   if (CurUninstallStep = usUninstall) and IsAdminInstallMode and not ServiceRegistrationAbsent then
     Abort;
+  if (CurUninstallStep = usUninstall) and IsAdminInstallMode and
+      UninstallSilent and ServiceRecoveryMarkerPresent then Abort;
   if (CurUninstallStep = usUninstall) and (not UninstallSilent) then begin
     ReviewCode := 12;
     if IsAdminInstallMode then ReviewArgument := '--internal-service-uninstall-review'
@@ -251,10 +261,12 @@ begin
       shown) may offer a fresh A-only decision. Never downgrade a selected
       or failed B/C review to program-only removal. }
     if IsAdminInstallMode and (ReviewCode = 13) then begin
-      if ServiceRegistrationAbsent and ConfirmProgramOnlyUninstall then ReviewCode := 0
+      if not ServiceRecoveryMarkerPresent and ServiceRegistrationAbsent and ConfirmProgramOnlyUninstall then ReviewCode := 0
       else ReviewCode := 11;
     end;
     if IsAdminInstallMode and not ServiceRegistrationAbsent then Abort;
+    { Even program-only fallback cannot strand protected recovery evidence. }
+    if IsAdminInstallMode and ServiceRecoveryMarkerPresent then Abort;
     if (ReviewCode <> 0) and (ReviewCode <> 10) then begin
       if ReviewCode = 14 then
         MsgBox('데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]', mbError, MB_OK)

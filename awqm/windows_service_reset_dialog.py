@@ -253,7 +253,7 @@ def _success(mode,operation,*,rollback=False):
         _notice(_TITLE,"선택한 서비스 데이터 처리가 완료되었습니다. 서비스는 자동 시작하지 않았습니다.")
 
 
-def _run_dialog(operation,*,mode=None,transport=None):
+def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
     anchor=_admin_anchor(transport,deep=True)
     if anchor is None:
         return Outcome.NOT_AVAILABLE
@@ -266,6 +266,9 @@ def _run_dialog(operation,*,mode=None,transport=None):
         return not revoked
     try:
         recovery=_discover_recovery(authorized=authorized)
+        if expected_recovery is not None and recovery!=expected_recovery:
+            _notice(_TITLE,"이전 서비스 작업의 복구 기록이 변경되었습니다. 새 작업을 시작하지 않았습니다.")
+            return Outcome.BLOCKED
         if recovery is not None:
             if recovery.operation is not operation or mode is not None and recovery.mode is not mode:
                 _notice(_TITLE,"다른 서비스 작업의 복구 기록이 남아 있습니다. 해당 작업 경로에서 먼저 확인하세요.")
@@ -343,11 +346,11 @@ def run_manager_data_reset():
     return _run_dialog(Operation.RESET)
 
 
-def run_elevated_service_uninstall_choice(choice,*,transport):
+def run_elevated_service_uninstall_choice(choice,*,transport,expected_recovery=None):
     """Reusable internal B/C UI seam; verified elevated Inno transport required."""
     if type(choice) is not Choice or choice not in (Choice.B,Choice.C) or not callable(transport):
         return Outcome.NOT_AVAILABLE
     try:
         if transport() is not True:return Outcome.NOT_AVAILABLE
     except Exception:return Outcome.NOT_AVAILABLE
-    return _run_dialog(Operation.UNINSTALL,mode=Mode.HISTORY if choice is Choice.B else Mode.FULL,transport=transport)
+    return _run_dialog(Operation.UNINSTALL,mode=Mode.HISTORY if choice is Choice.B else Mode.FULL,transport=transport,expected_recovery=expected_recovery)

@@ -94,3 +94,11 @@ class UninstallEntrySourceTests(unittest.TestCase):
         self.assertNotIn("ConfirmProgramOnlyUninstall",self.entry)
         self.assertEqual(self.entry.count("Exec("),1)
         self.assertNotRegex(self.entry,r"(?i)\b(shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+
+
+    def test_pending_service_recovery_preserves_program_on_fallback_and_silent(self):
+        self.assertIn("function ServiceRecoveryMarkerPresent: Boolean;",self.entry)
+        self.assertIn(r"{commonappdata}\AWQM\.awqm-reset-pending.json",self.entry)
+        self.assertIn("UninstallSilent and ServiceRecoveryMarkerPresent",self.pre_remove)
+        self.assertIn("not ServiceRecoveryMarkerPresent",self.pre_remove)
+        self.assertIn("if IsAdminInstallMode and ServiceRecoveryMarkerPresent then Abort;",self.pre_remove)
