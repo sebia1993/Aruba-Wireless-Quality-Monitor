@@ -386,6 +386,11 @@ def _arm_reviewed_service_preparation(proof, consent, token, *, authorized):
     with admission._held_service(proof.plan.root,review.operation,cfg,inserting_child=True) as checked:
         def admitted():
             return authorized() is True and checked()==review.ntfs_identity
+        # Reject inherited ACLs before creating the startup fence. The
+        # bounded native transfer backend has not qualified restoring those.
+        from .service_reset_transfer import _protected_acl
+        for name in (*proof.plan.purge_files,*proof.plan.mixed_databases):
+            _protected_acl(proof.plan.root/name)
         return _persist_native_preparation(proof,installed=installed,consent=consent,token=token,
             authorized=admitted,live_proof=lambda:_snapshot_under_guard(review,cfg,intent_id=proof.intent.id,
                                                                         installed=installed,authorized=admitted))

@@ -90,6 +90,7 @@ def resume_windows_desktop_history_reset(confirmed,intent,*,phase,disposition,au
 
 
 def resume_windows_desktop_backed_history_reset(confirmed,intent,*,phase,disposition,authorized):
+    if getattr(intent,"partial_backup",False) is True:raise RecoveryRequired()
     return _resume_history(confirmed,intent,phase=phase,disposition=disposition,authorized=authorized,backed=True)
 
 
@@ -101,7 +102,7 @@ def _resume_history(confirmed,intent,*,phase,disposition,authorized,backed):
     interrupted unsealed preparation is intentionally not adopted or retried.
     """
     history,mixed=_admit(confirmed,authorized)
-    if (not history+mixed or type(intent) is not PendingReset or intent.backup is not backed or backed and mixed
+    if (not history+mixed or type(intent) is not PendingReset or intent.backup is not backed or backed and mixed and not intent.partial_backup
             or phase not in ("sealed","terminal","closeout")
             or disposition not in ("commit","rollback")):
         raise RecoveryRequired()

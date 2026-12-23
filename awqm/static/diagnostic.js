@@ -10563,6 +10563,29 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function serviceResetScopePanel(){
+  const panel=el("section");panel.id="service-reset-scope";
+  panel.append(el("h3","초기화"),el("p","서비스의 공유 데이터는 모든 사용자에게 영향을 줍니다. Windows 서비스 등록·실행 계정과 접근 권한은 별도로 보호합니다.","obs-note"));
+  const review=el("button","공유 범위 및 권한 확인");review.type="button";
+  const status=el("p");status.setAttribute("role","status");
+  panel.append(review,status);
+  const epoch=sessionGeneration;
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  review.addEventListener("click",async()=>{
+    if(!active()||review.disabled)return;
+    review.disabled=true;
+    status.textContent="서비스 초기화 권한 확인 중";
+    try{
+      const data=await request("/api/admin/service-data-reset");
+      if(!active())return;
+      if(data.scope!=="service"||data.shared!==true||data.host_admin_required!==true||data.remote_execute!==false)throw Error("service_scope_unavailable");
+      status.textContent="호스트의 Windows 관리자 권한 및 서비스 수집 중지 확인이 필요합니다. 이 원격 화면에서는 데이터를 삭제하지 않습니다. 현재 서비스 초기화 실행은 검증 중이므로 사용할 수 없습니다.";
+    }catch{if(active())status.textContent="서비스 관리자 권한 또는 공유 범위를 확인하지 못했습니다. 데이터를 변경하지 않습니다.";}
+    finally{if(active())review.disabled=false;}
+  });
+  return panel;
+}
+
 function desktopResetReviewPanel(){
   const panel=el("section");panel.id="desktop-reset-review";
   panel.append(el("h3","초기화"),el("p","초기화 범위와 백업 선택을 먼저 확인합니다. 미리보기는 데이터를 변경하지 않습니다.","obs-note"));
@@ -10943,6 +10966,8 @@ function showSettings(c){
       receipt.setAttribute("aria-label","보관 정책 저장 결과");
       for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
       c.append(receipt);renderRetentionReceipts();
+    }else if(admin){
+      c.append(serviceResetScopePanel());
     }
     if(availability?.retentionSettings)c.append(availability.retentionSettings());
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){

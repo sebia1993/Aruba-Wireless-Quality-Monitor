@@ -8,7 +8,7 @@ from .windows_reset_backup_seal import _leaf_for
 
 
 @contextmanager
-def hold_partial_rollback_seal(plan,intent,owner,*,authorized):
+def hold_partial_rollback_seal(plan,intent,owner,*,authorized,inserting_child=False):
     """Rollback may prove originals even if external partial backup vanished.
 
     No credential or omitted data was exported. Never treat the selected copy
@@ -20,7 +20,7 @@ def hold_partial_rollback_seal(plan,intent,owner,*,authorized):
     if not callable(authorized) or authorized() is not True or current_sid()!=owner:
         raise RecoveryRequired()
     with _native_errors(), _hold_windows_reset_evidence(plan.root,_leaf_for(intent),intent.root_identity,
-             owner,include_identity=True) as (identity,raw):
+             owner,include_identity=True,inserting_child=inserting_child) as (identity,raw):
         proof=decode_partial_reset_seal(raw,plan,intent,owner)
         originals={row[2][0] for row in proof.originals};parents={row[1] for row in proof.originals}
         if identity in (originals|parents|{intent.root_identity}):raise RecoveryRequired()
@@ -52,7 +52,7 @@ def inspect_partial_terminal_candidate(plan,intent,*,disposition,authorized):
     from .windows_reset_backup import _native_errors
 
     if (not native._is_windows() or type(plan) is not ResetPlan or plan.scope!="desktop"
-            or type(intent) is not PendingReset or intent.backup is not True or intent.native is not True
+            or type(intent) is not PendingReset or intent.backup is not True or intent.native is not True or intent.partial_backup is not True
             or intent.scope!="desktop" or intent.mode!=plan.mode or intent.plan_signature!=plan.signature
             or disposition not in ("commit","rollback") or not callable(authorized)
             or authorized() is not True):
@@ -64,7 +64,7 @@ def inspect_partial_terminal_candidate(plan,intent,*,disposition,authorized):
             return (authorized() is True and current_sid()==owner and native._native_scope_root("desktop")==root
                     and native._desktop_scm_state() in ("stopped","missing")
                     and _decode_bound(read_held_windows_reset_marker(root,intent.root_identity,owner),
-                                      "desktop",intent.root_identity,native=True)==intent)
+                                      "desktop",intent.root_identity,native=True,allow_partial=True)==intent)
         if not admitted():raise RecoveryRequired()
         hold=hold_private_partial_reset_seal if disposition=="commit" else hold_partial_rollback_seal
         raw,proof,pinned=stack.enter_context(hold(plan,intent,owner,authorized=admitted))

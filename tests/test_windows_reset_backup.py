@@ -221,7 +221,7 @@ class ResetBackupPolicy(TestCase):
             from awqm.windows_security import _hold_approved_reset_root,_hold_reset_handle,_read_reset_content_receipt
             from contextlib import ExitStack
             intent=PendingReset('a'*32,'desktop',Mode.FULL,approved.root,plan.signature,
-                len(plan.purge_files),True,native=True)
+                len(plan.purge_files),True,native=True,partial_backup=True)
             approval=bind_partial_reset_consent(plan,receipt,owner_session='fixture',reset_receipt='r'*32,job='j'*32,
                 partial_acknowledged=True,final_confirmed=True)
             records=[]
@@ -293,3 +293,46 @@ class ResetBackupPolicy(TestCase):
             with self.assertRaises(RecoveryRequired):
                 with hold_partial_backup_destination(plan,intent,seal,approved.owner,authorized=lambda:True):pass
             self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+            # V3 atomic marker publication and fresh pre-custody rollback.
+            # The original targets remain untouched even if the external
+            # partial backup is unavailable at recovery time.
+            from awqm.windows_partial_reset_disarm import disarm_partial_reset_candidate
+            from awqm.data_reset_journal import _decode_bound
+            from contextlib import nullcontext
+            new_plan=preview(self.root,'desktop',Mode.FULL)
+            new_coverage=review_reset_backup_coverage(new_plan)
+            new_review=backup.review_windows_desktop_reset_backup(new_plan,destination,authorized=lambda:True,
+                partial_coverage=new_coverage)
+            new_receipt=backup.create_windows_desktop_reset_backup(new_plan,new_review,authorized=lambda:True)
+            new_approval=bind_partial_reset_consent(new_plan,new_receipt,owner_session='fixture',reset_receipt='q'*32,job='l'*32,
+                partial_acknowledged=True,final_confirmed=True)
+            with patch.object(native,"_native_scope_root",return_value=self.root), \
+                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(backup,"_native_errors",fixture_phase):
+                armed=candidate.arm_partial_reset_candidate(new_plan,PartialResetPreparation(new_receipt,new_approval),
+                                                             authorized=lambda:True)
+            marker=self.root/".awqm-reset-pending.json"
+            self.assertEqual(marker.read_bytes(),armed.intent.bytes())
+            self.assertTrue(armed.intent.partial_backup)
+            with self.assertRaises(RecoveryRequired):
+                _decode_bound(marker.read_bytes(),"desktop",armed.intent.root_identity,native=True)
+            self.assertEqual(dbfile.read_bytes(),original)
+            self.assertEqual(secret.read_bytes(),b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
+            new_snapshot=destination/f"AWQM-reset-{new_review.snapshot_id}"
+            new_snapshot.rename(destination/"offline-fixture-copy")
+            with patch.object(native,"_native_scope_root",return_value=self.root), \
+                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(native,"collection_lease",side_effect=lambda:nullcontext()), \
+                 patch.object(native,"settings_restore_guard",side_effect=lambda *a,**k:nullcontext()):
+                with self.assertRaises(RecoveryRequired):
+                    disarm_partial_reset_candidate(operation_id=armed.intent.id,authorize=lambda *a:False,finish=True)
+                self.assertTrue(marker.exists())
+                consent=lambda operation,phase,choice:(operation,phase,choice)==(armed.intent.id,"pre_custody","disarm")
+                self.assertEqual(disarm_partial_reset_candidate(operation_id=armed.intent.id,authorize=consent),"available")
+                self.assertTrue(marker.exists())
+                self.assertEqual(disarm_partial_reset_candidate(operation_id=armed.intent.id,authorize=consent,finish=True),"disarmed")
+            self.assertFalse(marker.exists())
+            self.assertEqual(dbfile.read_bytes(),original)
+            self.assertEqual(secret.read_bytes(),b'SYNTHETIC-SECRET-DO-NOT-EXPORT')
+            self.assertEqual((destination/"offline-fixture-copy"/"0002.db").read_bytes(),original)

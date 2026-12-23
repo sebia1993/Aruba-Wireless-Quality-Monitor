@@ -98,11 +98,11 @@ class PartialResetPreparation:
 
 def _intent(plan,intent,owner):
     if (type(plan) is not ResetPlan or plan.scope!="desktop" or plan.mode not in (Mode.HISTORY,Mode.FULL)
-            or type(intent) is not PendingReset or intent.native is not True or intent.backup is not True
+            or type(intent) is not PendingReset or intent.native is not True or intent.backup is not True or intent.partial_backup is not True
             or intent.scope!=plan.scope or intent.mode is not plan.mode or intent.plan_signature!=plan.signature
             or intent.target_count!=len(plan.purge_files)+len(plan.mixed_databases)
             or type(owner) is not str or not re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}",owner)
-            or _decode_bound(intent.bytes(),"desktop",_identity(intent.root_identity),native=True)!=intent):
+            or _decode_bound(intent.bytes(),"desktop",_identity(intent.root_identity),native=True,allow_partial=True)!=intent):
         raise RecoveryRequired()
 
 
@@ -313,7 +313,7 @@ def hold_partial_backup_destination(plan,intent,raw,owner,*,authorized):
 
 
 @contextmanager
-def hold_private_partial_reset_seal(plan,intent,owner,*,authorized):
+def hold_private_partial_reset_seal(plan,intent,owner,*,authorized,inserting_child=False):
     """Hold owner-private V2 bytes and external copies; no marker publication."""
     from .windows_reset_backup_seal import _leaf_for
     from .windows_reset_backup import _native_errors
@@ -322,7 +322,7 @@ def hold_private_partial_reset_seal(plan,intent,owner,*,authorized):
     if not callable(authorized) or authorized() is not True or current_sid()!=owner:
         raise RecoveryRequired()
     with _native_errors(), _hold_windows_reset_evidence(plan.root,_leaf_for(intent),intent.root_identity,
-             owner,include_identity=True) as (identity,raw):
+             owner,include_identity=True,inserting_child=inserting_child) as (identity,raw):
         with hold_partial_backup_destination(plan,intent,raw,owner,authorized=authorized) as (proof,held):
             originals={row[2][0] for row in proof.originals};parents={row[1] for row in proof.originals}
             review=proof.receipt.review

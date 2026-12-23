@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sqlite3
 from tempfile import TemporaryDirectory
 import time
 
@@ -20,6 +21,8 @@ from awqm import service_reset_admission as admission
 from awqm import service_reset_custody as custody
 from awqm import service_reset_seal as seal
 from awqm import service_reset_transaction as transaction
+from awqm import service_reset_transfer as transfer
+from awqm import service_reset_cleanup as cleanup
 from awqm.windows_security import _hold_approved_reset_root, current_sid
 from tools.hosted_scm_validation import provision_account, require, require_hosted
 
@@ -27,6 +30,41 @@ from tools.hosted_scm_validation import provision_account, require, require_host
 def checked_acl(args):
     result=subprocess.run(["icacls",*args],capture_output=True)
     require(result.returncode==0,"synthetic Service ACL setup failed")
+
+
+def set_fixture_acl(path,sid,*,container):
+    """Replace the *synthetic* ACL exactly; do not inherit runner TEMP grants.
+
+    icacls /grant:r replaces only the named principals' explicit grants. A
+    TEMP-created directory can retain other explicit runner/owner ACEs after
+    removing inherited entries. This fixture must contain only the intended
+    service, Administrators and SYSTEM grants, never loosen production checks.
+    """
+    import win32security as security
+    flags="OICI" if container else ""
+    descriptor=security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:BAD:P(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)(A;{flags};0x1301bf;;;{sid})",
+        security.SDDL_REVISION_1)
+    info=security.OWNER_SECURITY_INFORMATION|security.DACL_SECURITY_INFORMATION
+    security.SetNamedSecurityInfo(str(path),security.SE_FILE_OBJECT,
+        info|security.PROTECTED_DACL_SECURITY_INFORMATION,
+        descriptor.GetSecurityDescriptorOwner(),None,descriptor.GetSecurityDescriptorDacl(),None)
+    observed=security.GetNamedSecurityInfo(str(path),security.SE_FILE_OBJECT,info)
+    acl=observed.GetSecurityDescriptorDacl()
+    expected={"S-1-5-18","S-1-5-32-544",sid}
+    actual=[]
+    if acl is not None:
+        for i in range(acl.GetAceCount()):
+            ace=acl.GetAce(i)
+            if len(ace)!=3 or ace[0][0]!=0:
+                raise RuntimeError("synthetic ACL contains unexpected ACE type")
+            actual.append(security.ConvertSidToStringSid(ace[2]))
+    if (security.ConvertSidToStringSid(observed.GetSecurityDescriptorOwner())!="S-1-5-32-544"
+            or not observed.GetSecurityDescriptorControl()[0]&security.SE_DACL_PROTECTED
+            or len(actual)!=3 or set(actual)!=expected):
+        categories={"system":actual.count("S-1-5-18"),"administrators":actual.count("S-1-5-32-544"),
+                    "fixture_service":actual.count(sid),"other":sum(v not in expected for v in actual)}
+        raise RuntimeError("synthetic protected ACL mismatch: "+json.dumps(categories,sort_keys=True))
 
 
 def main():
@@ -46,8 +84,7 @@ def main():
         root.mkdir()
         sid=provision_account(user,password)
         stack.callback(win32net.NetUserDel,None,user)
-        checked_acl([str(root),"/inheritance:r","/grant:r","*S-1-5-18:(OI)(CI)F",
-                     "*S-1-5-32-544:(OI)(CI)F","*"+sid+":(OI)(CI)M"])
+        set_fixture_acl(root,sid,container=True)
         for part in ("config","secrets","data","backup","logs"):
             (root/part).mkdir()
         config={"version":1,"mode":"diagnostic","windows_account":".\\"+user,
@@ -119,6 +156,114 @@ def main():
         require(seal.verify_service_registration(read_seal(),installed,
                 current_admin=review.administrator_sid),"restored fixture proof failed")
         require(scm.QueryServiceStatus(handle)[1]==scm.SERVICE_STOPPED,"fixture Service unexpectedly started")
+        from awqm.collection_owner import collection_lease
+        from awqm.control_ledger import settings_restore_guard
+        from awqm.service_runtime import exclusive
+        from awqm.data_reset_fence import require_startup_clear, RecoveryRequired
+        def protect_files(folder,names):
+            for relative in names:
+                set_fixture_acl(folder/relative,sid,container=False)
+        # Independent HISTORY fixture with a genuine mixed SQLite schema.
+        # It uses the exact uniquely registered stopped SCM fixture, never a real installation.
+        mixed_base=Path(stack.enter_context(TemporaryDirectory(prefix="AWQMResetProof-"+suffix+"-"))).resolve()
+        history_root=mixed_base/"AWQM"; history_root.mkdir()
+        set_fixture_acl(history_root,sid,container=True)
+        for part in ("config","secrets","data","backup","logs"):
+            (history_root/part).mkdir()
+        (history_root/"config/service.json").write_text(json.dumps(config),encoding="utf-8")
+        (history_root/"secrets/known_hosts").write_bytes(b"synthetic lookup")
+        (history_root/"secrets/fixture.dpapi").write_bytes(b"synthetic envelope")
+        (history_root/"data/association.db").write_bytes(b"synthetic history")
+        db_path=history_root/"devices.sqlite3"
+        db=sqlite3.connect(db_path)
+        try:
+            db.executescript("CREATE TABLE management_area_windows(area,slot,host,lo,hi);"
+                             "INSERT INTO management_area_windows VALUES('fixture','one','synthetic',1,2);"
+                             "CREATE TABLE retained_config(key,value);"
+                             "INSERT INTO retained_config VALUES('fixture','keep');")
+            db.commit()
+        finally:
+            db.close()
+        checked_acl([str(history_root),"/setowner","*S-1-5-32-544","/T"])
+        protect_files(history_root,("config/service.json","secrets/known_hosts","secrets/fixture.dpapi",
+                                    "data/association.db","devices.sqlite3"))
+        history_cfg=load_config(history_root)
+        with _hold_approved_reset_root(history_root) as (_,opened):
+            history_id=opened.identity
+        history_plan=_preview_inventory(history_root,"service",Mode.HISTORY,admission._service_inventory(history_cfg))
+        history_review=admission.ServiceScopeReview(admission.Operation.RESET,history_plan,current_sid(),sid,
+                                            history_id,admission._config_binding(history_root))
+        history_intent=secrets.token_hex(16)
+        def history_proof():
+            refreshed=load_config(history_root)
+            observed=custody._capture_native(history_review,authorized=lambda:True)
+            registration=seal.read_registration(name,installed,sid,expected_state="stopped")
+            return transaction.build_transaction_proof(observed,registration,
+                stat_root=_identity(history_root)[:2],service_refs=transaction._configured_refs(refreshed),
+                intent_id=history_intent)
+        def counts():
+            db=sqlite3.connect(db_path.as_uri()+"?mode=ro",uri=True)
+            try:
+                return (db.execute("SELECT count(*) FROM management_area_windows").fetchone()[0],
+                        db.execute("SELECT value FROM retained_config WHERE key='fixture'").fetchone()[0])
+            finally:
+                db.close()
+        with exclusive(history_root),collection_lease(),settings_restore_guard(history_root,strict_global=True):
+            with _hold_approved_reset_root(history_root,inserting_child=True) as (_,held_history):
+                require(held_history.identity==history_id,"HISTORY fixture root changed")
+                def history_admitted():
+                    return current_sid()==history_review.administrator_sid and held_history.identity==history_id
+                exact=history_proof()
+                approval=transaction.ServiceTransactionConsent()
+                token=approval.issue(exact,admin=history_review.administrator_sid,
+                    operation=admission.Operation.RESET,mode=Mode.HISTORY,confirmed=True,backup=False)
+                prepared=transaction._persist_native_preparation(exact,installed=installed,
+                    consent=approval,token=token,authorized=history_admitted,live_proof=history_proof)
+                history_manifest=transfer._prepare_native_transfer_locked(prepared,installed,authorized=history_admitted)
+                require(counts()==(1,"keep"),"HISTORY stage modified live database")
+                steps=len(history_plan.purge_files)+2*len(history_plan.mixed_databases)
+                for _ in range(steps):
+                    phases=transfer._advance_native_transfer_locked(prepared,installed,rollback=False,authorized=history_admitted)
+                require(phases==("held","replacement_present") and counts()==(0,"keep")
+                        and (history_root/"config/service.json").is_file()
+                        and (history_root/"secrets/fixture.dpapi").is_file(),
+                        "HISTORY fixture replacement lost retained config or history scrub")
+                for _ in range(steps):
+                    phases=transfer._advance_native_transfer_locked(prepared,installed,rollback=True,authorized=history_admitted)
+                require(phases==("untouched","untouched") and counts()==(1,"keep"),"HISTORY rollback changed original")
+                transfer._persist_native_terminal_locked(prepared,installed,disposition="rollback",authorized=history_admitted)
+                cleanup._persist_closeout_locked(prepared,installed,disposition="rollback",authorized=history_admitted)
+                def finish_history(disposition):
+                    return cleanup._finish_closeout_locked(history_root,installed,operation_id=history_intent,
+                        root_id=history_id,owner=history_review.administrator_sid,registration_name=name,
+                        disposition=disposition,authorized=history_admitted)
+                require(finish_history("rollback")=="completed" and finish_history("rollback")=="completed",
+                        "HISTORY rollback marker closeout failed")
+                require_startup_clear(history_root)
+                # A second exact synthetic operation commits the scrub.
+                history_review=replace(history_review,plan=_preview_inventory(history_root,"service",Mode.HISTORY,
+                                                        admission._service_inventory(load_config(history_root))))
+                history_intent=secrets.token_hex(16)
+                exact=history_proof()
+                approval=transaction.ServiceTransactionConsent()
+                token=approval.issue(exact,admin=history_review.administrator_sid,
+                    operation=admission.Operation.RESET,mode=Mode.HISTORY,confirmed=True,backup=False)
+                prepared=transaction._persist_native_preparation(exact,installed=installed,
+                    consent=approval,token=token,authorized=history_admitted,live_proof=history_proof)
+                transfer._prepare_native_transfer_locked(prepared,installed,authorized=history_admitted)
+                for _ in range(steps):
+                    transfer._advance_native_transfer_locked(prepared,installed,rollback=False,authorized=history_admitted)
+                transfer._persist_native_terminal_locked(prepared,installed,disposition="commit",authorized=history_admitted)
+                cleanup._persist_closeout_locked(prepared,installed,disposition="commit",authorized=history_admitted)
+                require(finish_history("commit")=="completed" and finish_history("commit")=="completed",
+                        "HISTORY commit marker closeout failed")
+                require_startup_clear(history_root)
+                require(counts()==(0,"keep") and (history_root/"config/service.json").is_file()
+                        and (history_root/"secrets/fixture.dpapi").is_file()
+                        and not (history_root/"data/association.db").exists()
+                        and seal.read_registration(name,installed,sid,expected_state="stopped")==registered,
+                        "HISTORY commit failed preservation of SCM or retained settings")
+
         # Only the unique fixture may be removed here. Prove the distinct
         # administrator-uninstall admission requires confirmed missing SCM.
         remove_created()
@@ -140,6 +285,7 @@ def main():
         # Restore only the synthetic configuration before reviewing the
         # separate uninstall scope; original registration never returns.
         (root/"config/synthetic-former-config").rename(root/"config/service.json")
+        protect_files(root,("config/service.json","secrets/known_hosts","secrets/fixture.dpapi","data/association.db"))
         cfg=load_config(root)
         uninstall_review=replace(review,operation=admission.Operation.UNINSTALL,
             plan=_preview_inventory(root,"service",Mode.FULL,admission._service_inventory(cfg)))
@@ -150,10 +296,6 @@ def main():
         # Exercise real native transaction PREPARATION only, with exact
         # one-use consent and existing runtime/machine/control guards.
         # This registration is confirmed missing and the root is disposable.
-        from awqm.collection_owner import collection_lease
-        from awqm.control_ledger import settings_restore_guard
-        from awqm.service_runtime import exclusive
-        from awqm.data_reset_fence import require_startup_clear, RecoveryRequired
         intent_id=secrets.token_hex(16)
         def current_proof():
             refreshed=load_config(root)
@@ -181,17 +323,56 @@ def main():
                     pass
                 else:
                     raise RuntimeError("Service marker did not fence startup")
-                # Move only the disposable fixture config to demonstrate
-                # independent protected recovery receipt loading.
-                (root/"config/service.json").rename(root/"config/synthetic-former-config")
+                # Actual private native FULL transfer in the disposable root.
+                full_manifest=transfer._prepare_native_transfer_locked(prepared,installed,authorized=admitted)
+                for _ in full_manifest.targets:
+                    full_phases=transfer._advance_native_transfer_locked(prepared,installed,rollback=False,authorized=admitted)
+                require(full_phases==("held",)*len(full_manifest.targets) and not (root/"config/service.json").exists(),
+                        "FULL fixture transfer did not hold declared files")
                 recovered=transaction._read_native_preparation(root,installed,operation_id=intent_id,
                     root_identity=root_id,owner=owner,registration_name=name,authorized=admitted)
                 require(recovered==prepared,"native Service transaction recovery proof differs")
+                for _ in full_manifest.targets:
+                    full_phases=transfer._advance_native_transfer_locked(prepared,installed,rollback=True,authorized=admitted)
+                require(full_phases==("untouched",)*len(full_manifest.targets) and (root/"config/service.json").is_file(),
+                        "FULL fixture rollback did not restore exact files and ACLs")
+                transfer._persist_native_terminal_locked(prepared,installed,disposition="rollback",authorized=admitted)
+                cleanup._persist_closeout_locked(prepared,installed,disposition="rollback",authorized=admitted)
+                def finish_full(disposition):
+                    return cleanup._finish_closeout_locked(root,installed,operation_id=intent_id,
+                        root_id=root_id,owner=owner,registration_name=name,disposition=disposition,authorized=admitted)
+                require(finish_full("rollback")=="completed" and finish_full("rollback")=="completed",
+                        "FULL rollback marker closeout failed")
+                require_startup_clear(root)
+                uninstall_review=replace(uninstall_review,plan=_preview_inventory(root,"service",Mode.FULL,
+                                                        admission._service_inventory(load_config(root))))
+                intent_id=secrets.token_hex(16)
+                exact=current_proof()
+                approval=transaction.ServiceTransactionConsent()
+                token=approval.issue(exact,admin=owner,operation=admission.Operation.UNINSTALL,
+                    mode=Mode.FULL,confirmed=True,backup=False)
+                prepared=transaction._persist_native_preparation(exact,installed=installed,
+                    consent=approval,token=token,authorized=admitted,live_proof=current_proof)
+                full_manifest=transfer._prepare_native_transfer_locked(prepared,installed,authorized=admitted)
+                for _ in full_manifest.targets:
+                    transfer._advance_native_transfer_locked(prepared,installed,rollback=False,authorized=admitted)
+                transfer._persist_native_terminal_locked(prepared,installed,disposition="commit",authorized=admitted)
+                cleanup._persist_closeout_locked(prepared,installed,disposition="commit",authorized=admitted)
+                require(finish_full("commit")=="completed" and finish_full("commit")=="completed",
+                        "FULL commit marker closeout failed")
+                require_startup_clear(root)
+                require(all(not (root/member).exists() for member in full_manifest.targets)
+                        and seal.read_registration(name,installed,sid,expected_state="missing")==missing,
+                        "FULL commit left approved data or altered SCM")
+
         print(json.dumps({"result":"pass","native_receipt_readback":True,"native_files":4,
               "config_independent_registration":True,"startup_change_rejected":True,
               "removed_registration_rejected_for_reset":True,"missing_scm_uninstall_proof":True,
               "native_marker_transaction_prepared":True,"config_independent_transaction_recovery":True,
-              "service_started":False,"destructive_reset_executed":False}),flush=True)
+              "full_native_transfer_and_rollback":True,"history_native_scrub_and_rollback":True,
+              "native_terminal_rollback_sealed":True,"full_native_commit_closed":True,
+              "history_native_commit_closed":True,"marker_retirement_replay":True,
+              "service_started":False,"operational_reset_executed":False,"synthetic_reset_executed":True}),flush=True)
 
 
 if __name__=="__main__":

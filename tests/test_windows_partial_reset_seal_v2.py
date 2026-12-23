@@ -24,7 +24,7 @@ class PartialV2(TestCase):
         self.plan=ResetPlan(Path(r'C:\Fixture\AWQM\desktop'),'desktop',Mode.HISTORY,
             (self.omitted,self.selected),(self.mixed,),'a'*64,
             ((self.omitted,(1,2,7,1,0)),(self.mixed,(1,3,9,1,0)),(self.selected,(1,4,8,1,0))),15,True,0,0)
-        self.intent=PendingReset('b'*32,'desktop',Mode.HISTORY,(7,10),'a'*64,3,True,True)
+        self.intent=PendingReset('b'*32,'desktop',Mode.HISTORY,(7,10),'a'*64,3,True,True,True)
         stamp=datetime(2026,12,22,tzinfo=timezone.utc)
         self.history=WindowsHistoryPurgeProof(self.intent,self.owner,(
             (self.omitted,(7,20),((7,30),7,stamp,'c'*64)),
@@ -145,3 +145,25 @@ class PartialV2(TestCase):
             h.side_effect=[('untouched','untouched'),('untouched','held')]
             with self.assertRaises(RecoveryRequired):
                 candidate.inspect_partial_terminal_candidate(self.plan,self.intent,disposition='rollback',authorized=lambda:True)
+
+    def test_native_group_boundary_rejects_backup_subset_or_missing_omitted_target(self):
+        from awqm.windows_partial_reset_seal import encode_partial_reset_seal,decode_partial_reset_seal
+        from awqm.data_reset_quiescence import _check_partial_group
+        raw=encode_partial_reset_seal(self.plan,self.intent,self.receipt,self.approval,self.records)
+        proof=decode_partial_reset_seal(raw,self.plan,self.intent,self.owner)
+        gate=lambda:True
+        gate.partial_proof=proof
+        _check_partial_group(self.intent,gate,self.history.records,self.plan.purge_files)
+        _check_partial_group(self.intent,gate,tuple(row[:3] for row in self.transfer.records),self.plan.mixed_databases)
+        with self.assertRaises(RecoveryRequired):
+            _check_partial_group(self.intent,gate,self.history.records[1:],self.plan.purge_files)
+        with self.assertRaises(RecoveryRequired):
+            _check_partial_group(self.intent,gate,self.history.records,self.plan.mixed_databases)
+
+    def test_full_custody_selection_is_all_deletion_targets_not_portable_subset(self):
+        from awqm.windows_full_reset import _full_reset_sources_for_intent
+        from awqm.windows_reset_backup import _approved_sources
+        plan=replace(self.plan,mode=Mode.FULL,purge_files=(self.omitted,self.mixed,self.selected),mixed_databases=())
+        intent=replace(self.intent,mode=Mode.FULL)
+        self.assertEqual({name for name,_ in _full_reset_sources_for_intent(plan,intent)},set(plan.purge_files))
+        self.assertEqual(tuple(name for name,_ in _approved_sources(plan,partial_coverage=review_reset_backup_coverage(plan))),(self.selected,))

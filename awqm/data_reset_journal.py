@@ -36,9 +36,10 @@ class PendingReset:
     target_count: int
     backup: bool
     native: bool = False
+    partial_backup: bool = False
 
     def bytes(self):
-        return (json.dumps({"format":2 if self.native else 1, "phase":"prepared", "id":self.id,
+        return (json.dumps({"format":3 if self.partial_backup else 2 if self.native else 1, "phase":"prepared", "id":self.id,
                             "scope":self.scope, "mode":self.mode.value, "root":self.root_identity,
                             "plan":self.plan_signature, "target_count":self.target_count,
                             "backup":self.backup}, separators=(",",":"),sort_keys=True)+"\n").encode("ascii")
@@ -60,13 +61,15 @@ def _decode(raw, scope, root_info):
     return _decode_bound(raw,scope,_identity(root_info),native=False)
 
 
-def _decode_bound(raw, scope, root_identity, *, native):
+def _decode_bound(raw, scope, root_identity, *, native, allow_partial=False):
     try:
         if (not raw or len(raw)>_LIMIT or not raw.endswith(b"\n")):
             raise ValueError()
         value=json.loads(raw.decode("ascii"),object_pairs_hook=_unique_fields)
+        partial=(type(value) is dict and value.get("format")==3 and native is True and allow_partial is True)
         if (type(value) is not dict or value.keys()!=_FIELDS or type(value["format"]) is not int
-                or value["format"]!=(2 if native else 1) or value["phase"]!="prepared" or value["scope"]!=scope
+                or value["format"]!=(3 if partial else 2 if native else 1)
+                or partial and (scope!="desktop" or value["backup"] is not True) or value["phase"]!="prepared" or value["scope"]!=scope
                 or value["root"]!=list(root_identity) or type(value["root"]) is not list
                 or any(type(n) is not int or n<0 for n in value["root"])
                 or type(value["id"]) is not str or not _OP_ID.fullmatch(value["id"])
@@ -75,7 +78,7 @@ def _decode_bound(raw, scope, root_identity, *, native):
                 or not 0<=value["target_count"]<=1_000_000):
             raise ValueError()
         intent=PendingReset(value["id"],scope,Mode(value["mode"]),root_identity,
-                            value["plan"],value["target_count"],value["backup"],native=native)
+                            value["plan"],value["target_count"],value["backup"],native=native,partial_backup=partial)
         if intent.bytes()!=raw:
             raise ValueError()
         return intent

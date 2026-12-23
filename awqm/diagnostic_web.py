@@ -711,6 +711,16 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     q=self._query(path,{"id","page"})
                     audit.record(s.username,"association_history")
                     self._json(200,view.association_page(q["id"],int(q["page"])))
+                elif path.path=="/api/admin/service-data-reset":
+                    # A Web admin session is not a Windows administrator token.
+                    # Review only; never accept a path/mode/consent for deletion.
+                    if s.role!="admin" or not expected:
+                        self._json(403,{"error":"access_denied"});return
+                    if path.query:
+                        self._json(400,{"error":"invalid_request"});return
+                    self._json(200,{"scope":"service","shared":True,"host_admin_required":True,
+                        "service_stop_required":True,"remote_execute":False,"available":False,
+                        "modes":["history","full"]})
                 elif self.path=="/api/admin/collection":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     if operations is None:self._json(200,{"enabled":False});return
@@ -936,6 +946,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)
                     self._json(202,{"id":job_id})
+                elif urlsplit(self.path).path == "/api/admin/service-data-reset":
+                    # A remote Web request, even with a valid admin cookie,
+                    # cannot supply the host's Windows token and local consent.
+                    self._json(403,{"error":"host_admin_required"});return
                 elif self.path == "/api/admin/controller-planned-maintenance":
                     s = auth.session(self._token(), view_id=self._view_id())
                     if s.role != "admin":

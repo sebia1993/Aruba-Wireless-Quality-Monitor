@@ -109,6 +109,22 @@ class ServiceTransactionTests(unittest.TestCase):
                        operation_id=proof.intent.id,root_identity=self.root_id,owner=self.owner,
                        registration_name='AWQM',authorized=lambda:True),receipt)
 
+    def test_host_admin_executor_is_hard_disabled_before_native_qualification(self):
+        from awqm import service_reset_host_backend as backend
+        from unittest.mock import patch
+        proof=self.proof()
+        consent=tx.ServiceTransactionConsent()
+        token=consent.issue(proof,admin=self.owner,operation=admission.Operation.RESET,
+                            mode=Mode.FULL,confirmed=True,backup=False)
+        with patch.object(backend,'_arm_reviewed_service_preparation') as arm:
+            with self.assertRaises(StalePlan):
+                backend.execute_approved_service_transaction(proof,consent,token,authorized=lambda:True)
+            arm.assert_not_called()
+        with patch.object(backend,'_resume_native_service_transaction') as resume:
+            with self.assertRaises(StalePlan):
+                backend.recover_approved_service_transaction(proof.intent.id,'rollback',authorize=lambda *_:True)
+            resume.assert_not_called()
+
     def test_consent_is_single_use_exact_scope_and_mode(self):
         proof=self.proof()
         authority=tx.ServiceTransactionConsent(clock=lambda:100)

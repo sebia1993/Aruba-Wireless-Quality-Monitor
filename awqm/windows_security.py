@@ -419,9 +419,11 @@ def _reset_evidence_limit(leaf):
     from .uninstall_scope import RESET_MARKER
     if type(leaf) is not str:
         raise ValueError("invalid native reset evidence name")
-    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal|backup-arm|service-seal)-[0-9a-f]{32}",leaf):
+    if leaf==RESET_MARKER or re.fullmatch(r"\.awqm-reset-(?:transfer|history-custody|full-custody|terminal|backup-arm|service-seal|service-terminal)-[0-9a-f]{32}",leaf):
         return 4096
-    if re.fullmatch(r"\.awqm-reset-service-transaction-[0-9a-f]{32}",leaf):
+    if re.fullmatch(r"\.awqm-reset-service-closeout-[0-9a-f]{32}",leaf):
+        return 24*1024*1024
+    if re.fullmatch(r"\.awqm-reset-service-(?:transaction|transfer)-[0-9a-f]{32}",leaf):
         return 8*1024*1024
     if re.fullmatch(r"\.awqm-reset-backup-seal-[0-9a-f]{32}",leaf):
         from .windows_reset_backup_seal import MAX_SEAL_BYTES
@@ -490,7 +492,7 @@ def hold_windows_reset_transfer_manifest(approved_root, intent_id, expected_root
 def _write_held_desktop_reset_evidence(approved_root, leaf, expected_root, owner_sid, data, *, authorized):
     """Desktop-only authority wrapper for the shared native evidence writer."""
     if (tuple(part.casefold() for part in PureWindowsPath(approved_root).parts[-2:]) != ("awqm","desktop")
-            or (type(leaf) is str and leaf.startswith((".awqm-reset-service-seal-",".awqm-reset-service-transaction-")))):
+            or (type(leaf) is str and leaf.startswith(".awqm-reset-service-"))):
         raise ValueError("unverified Desktop reset scope")
     return _write_private_reset_evidence(approved_root,leaf,expected_root,owner_sid,data,authorized=authorized)
 
@@ -908,7 +910,7 @@ def hold_verified_reset_stage(approved_root, stage_name, owner_sid, manifest):
         yield tuple(verified)
 
 
-def _reset_rename_request(directory_handle, leaf, *, full_target=None, backed_arm=False):
+def _reset_rename_request(directory_handle, leaf, *, full_target=None, backed_arm=False, service_target=None):
     """Build only the Win64 FILE_RENAME_INFORMATION no-overwrite request.
 
     RootDirectory binds the target to an already held folder. The caller
@@ -925,7 +927,12 @@ def _reset_rename_request(directory_handle, leaf, *, full_target=None, backed_ar
     live_names = {file.rsplit("/",1)[-1] for file in _MIXED_DATABASES}
     from .windows_history_purge import is_history_leaf
     history_slot=re.fullmatch(r"(?:0[0-9]{4}|10000)\.history-original",leaf)
-    if backed_arm is True:
+    if service_target is not None:
+        from .service_reset_transfer import native_target_leaf
+        if (full_target is not None or backed_arm is not False or type(service_target) is not tuple
+                or len(service_target)!=2 or native_target_leaf(*service_target)!=leaf):
+            raise ValueError("unverified Service reset move target")
+    elif backed_arm is True:
         from .uninstall_scope import RESET_MARKER
         if full_target is not None or leaf!=RESET_MARKER:
             raise ValueError("unsupported reset fence publication target")
@@ -967,7 +974,7 @@ def _nt_reset_rename(source_handle, request):
     return rename(source_handle,ctypes.byref(iosb),ctypes.byref(payload),len(request),10) & 0xffffffff
 
 
-def rename_held_reset_object(source, target_directory, leaf, *, full_target=None):
+def rename_held_reset_object(source, target_directory, leaf, *, full_target=None, service_target=None):
     """Move one approved held file without overwriting any existing target.
 
     The caller owns the trusted plan, quiescence, move-enabled handles and
@@ -979,7 +986,8 @@ def rename_held_reset_object(source, target_directory, leaf, *, full_target=None
         raise ValueError("unverified held reset move endpoints")
     volume=source.identity[0]
     request=_reset_rename_request(int(target_directory.handle),leaf, **(
-        {"full_target": full_target} if full_target is not None else {}))
+        {"full_target": full_target} if full_target is not None else {}), **(
+        {"service_target":service_target} if service_target is not None else {}))
     def check_file():
         if _reset_handle_metadata(source.handle,directory=False,volume=volume)!=source:
             raise ValueError("held reset move source changed")

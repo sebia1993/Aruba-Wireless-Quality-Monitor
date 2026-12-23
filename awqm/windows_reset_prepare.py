@@ -154,7 +154,7 @@ def prepare_windows_desktop_mixed_stage(confirmed, intent, *, authorized):
     if not paths or len(paths) != len(set(paths)) or any(name not in _STAGES for name in paths):
         raise RecoveryRequired()
     try:
-        with read_windows_desktop_recovery_intent(confirmed, intent, authorized=authorized) as revalidate:
+        with read_windows_desktop_recovery_intent(confirmed, intent, authorized=authorized,**({"allow_partial":True} if intent.partial_backup else {})) as revalidate:
             if type(intent.id) is not str or not re.fullmatch(r"[0-9a-f]{32}", intent.id):
                 raise RecoveryRequired()
             import win32file
@@ -219,6 +219,9 @@ def prepare_windows_desktop_mixed_stage(confirmed, intent, *, authorized):
             rows = capture_windows_mixed_reset_group(root, intent.id, owner, paths, expected,
                 root_identity=intent.root_identity, stage_identity=stage_identity,
                 holding_identity=holding, data_identity=data_identity)
+            if intent.partial_backup:
+                from .data_reset_quiescence import _check_partial_group
+                _check_partial_group(intent,revalidate,tuple(row[:3] for row in rows),confirmed.mixed_databases)
             if tuple(row[2] for row in rows) != tuple(initial):
                 raise RecoveryRequired()
             confirm()

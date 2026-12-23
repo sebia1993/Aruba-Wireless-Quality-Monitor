@@ -87,6 +87,8 @@ def _full_reset_sources(plan, *, backup):
 def _full_reset_sources_for_intent(plan, intent):
     if type(intent) is not PendingReset or type(intent.backup) is not bool:
         raise RecoveryRequired()
+    if intent.partial_backup:
+        return _full_reset_sources(plan,backup=False)
     if intent.backup:
         from .windows_reset_backup import _approved_sources
         if type(plan) is not ResetPlan or plan.mode is not Mode.FULL:
@@ -96,7 +98,10 @@ def _full_reset_sources_for_intent(plan, intent):
 
 
 def _bind_full_backup(intent,gate,records):
-    if intent.backup:
+    if intent.partial_backup:
+        from .data_reset_quiescence import _check_history_backup_binding
+        _check_history_backup_binding(intent,gate,records)
+    elif intent.backup:
         from .windows_reset_backup_seal import require_backed_history_matches_custody
         require_backed_history_matches_custody(getattr(gate,"backup_receipt",None),records)
 
@@ -349,7 +354,7 @@ def persist_windows_desktop_full_custody(confirmed, intent, *, authorized):
     sources = _full_reset_sources_for_intent(confirmed,intent)
     try:
         with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,
-                **({"allow_backed_full":True} if intent.backup else {})) as revalidate:
+                **({"allow_backed_full":True} if intent.backup else {}),**({"allow_partial":True} if intent.partial_backup else {})) as revalidate:
             owner = current_sid()
             root = confirmed.root
 
@@ -422,11 +427,11 @@ def _full_transfer_leaf(target):
 
 
 @contextmanager
-def _held_full_custody(confirmed, intent, *, authorized):
+def _held_full_custody(confirmed, intent, *, authorized, rollback=False):
     purge_leaf, custody_leaf, _ = _intent_leaves(intent)
     _full_reset_sources_for_intent(confirmed,intent)
     with read_windows_desktop_recovery_intent(confirmed,intent,authorized=authorized,
-                **({"allow_backed_full":True} if intent.backup else {})) as revalidate:
+                **({"allow_backed_full":True} if intent.backup else {}),**({"allow_partial":True,"partial_rollback":rollback} if intent.partial_backup else {})) as revalidate:
         owner = current_sid()
         with _hold_windows_reset_evidence(confirmed.root, purge_leaf,
                 intent.root_identity, owner, include_identity=True) as (before_id, before), \
@@ -557,7 +562,7 @@ def _full_custody_step(confirmed, intent, *, authorized, phases, rollback):
     from .windows_history_purge import plan_history_custody_move
 
     try:
-        with _held_full_custody(confirmed, intent, authorized=authorized) as (custody, revalidate):
+        with _held_full_custody(confirmed, intent, authorized=authorized,**({"rollback":rollback is not False} if intent.partial_backup else {})) as (custody, revalidate):
             observed = _observe_full_custody(confirmed, custody)
             if revalidate() is not True or (phases is not None and observed != phases):
                 raise RecoveryRequired()
@@ -606,7 +611,7 @@ def resume_windows_desktop_full_reset(confirmed, intent, *, phase, disposition, 
 
 def resume_windows_desktop_backed_full_reset(confirmed,intent,*,phase,disposition,authorized):
     """Restart may finish only an already durable commit, never infer one."""
-    if phase=="sealed" and disposition!="rollback":
+    if getattr(intent,"partial_backup",False) is True or phase=="sealed" and disposition!="rollback":
         raise RecoveryRequired()
     return _resume_full(confirmed,intent,phase=phase,disposition=disposition,authorized=authorized,backed=True)
 

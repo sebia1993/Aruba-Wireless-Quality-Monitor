@@ -597,6 +597,7 @@ class DesktopWindow:
     TRAY_HELP, TRAY_SUMMARY, SERVICE_GUIDANCE = 114, 115, 116
     PAUSE, LOG, WIDGET, AUTOSTART, PORT, PORT_LABEL, SAVE_PORT = range(117, 124)
     COPY_ADDRESS, VERSION, FALLBACK, AUTOSTART_ON, AUTOSTART_OFF = range(124, 129)
+    SERVICE_RESET = 129
     states = {"missing": "미등록", "stopped": "중지됨", "running": "실행 중", "starting": "시작 중",
               "stopping": "중지 중", "other": "전환 중", "unknown": "확인할 수 없음"}
 
@@ -818,6 +819,7 @@ class DesktopWindow:
     def management_menu_items(self):
         """The tray and the visible no-tray fallback expose the same controls."""
         status = self.states.get(self.state, self.states["unknown"])
+        from .service_reset_host_backend import SERVICE_EXECUTION_QUALIFIED
         service = (
             (self.TRAY_SUMMARY, f"이 PC의 서비스: {status}", False),
             (self.REFRESH, "새로 고침", True),
@@ -825,6 +827,8 @@ class DesktopWindow:
              and prepared_service() else "등록 안내", self.state == "missing" and self.manager is None),
             (self.START, "시작", bool(self.installed) and self.state == "stopped" and self.manager is None),
             (self.STOP, "중지", bool(self.installed) and self.state == "running" and self.manager is None),
+            (self.SERVICE_RESET, "서비스 데이터 초기화·복구",
+             SERVICE_EXECUTION_QUALIFIED and bool(self.installed) and self.state == "stopped" and self.manager is None),
         )
         startup_available = bool(desktop_preferences.startup_command())
         try:
@@ -1041,7 +1045,7 @@ class DesktopWindow:
         try:
             result = shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS, hwnd=self.hwnd,
                 lpVerb="runas", lpFile=str(self.installed), lpParameters="--manager " + action,
-                lpDirectory=str(self.installed.parent), nShow=c.SW_SHOWNORMAL if action == "install" else c.SW_HIDE)
+                lpDirectory=str(self.installed.parent), nShow=c.SW_SHOWNORMAL if action in ("install","data-reset") else c.SW_HIDE)
             self.manager = result["hProcess"]
             self.refresh()
             g.SetWindowText(self.controls[self.NOTICE], "Windows 서비스 작업을 요청했습니다.")
@@ -1174,8 +1178,9 @@ class DesktopWindow:
                 webbrowser.open("https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest")
             elif control == self.REFRESH:
                 self.refresh()
-            elif control in (self.START, self.STOP, self.INSTALL):
-                self.manage({self.START: "start", self.STOP: "stop", self.INSTALL: "install"}[control])
+            elif control in (self.START, self.STOP, self.INSTALL, self.SERVICE_RESET):
+                self.manage({self.START: "start", self.STOP: "stop", self.INSTALL: "install",
+                             self.SERVICE_RESET: "data-reset"}[control])
             elif control == self.CLOSE:
                 self.begin_shutdown()
             elif control == c.IDCANCEL:

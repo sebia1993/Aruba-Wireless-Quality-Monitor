@@ -77,7 +77,7 @@ def terminal_reset_evidence(plan,intent,owner,*,history_raw,custody_raw,mixed_ra
             or type(disposition) is not str or disposition not in ("commit","rollback")
             or type(history_phases) is not tuple or type(mixed_phases) is not tuple):
         raise RecoveryRequired()
-    if partial_seal_raw is not None and intent.backup is not True:
+    if (partial_seal_raw is not None)!=(intent.partial_backup is True):
         raise RecoveryRequired()
     if disposition=="commit" and intent.backup and partial_seal_raw is None:
         from .windows_reset_backup import _approved_sources
