@@ -72,11 +72,18 @@ class DesktopResetHandoff:
     def backed_enabled(self):
         return self._backed_enabled
 
+    def pending(self):
+        with self._lock:
+            return bool(self._running or self._ticket and self._ticket.deadline>self._clock())
+
     @property
     def partial_enabled(self):
         return self._partial_enabled
 
     def queue(self, plan, *, session, receipt, backup_evidence=None, partial_preparation=None, partial_job=None):
+        from .reset_storage_scope import default_reset_storage_scope
+        if type(plan) is not ResetPlan or not default_reset_storage_scope(plan.root):
+            return False
         backed = backup_evidence is not None
         partial = partial_preparation is not None
         if backed and partial or backed and not self._backed_enabled or partial and not self._partial_enabled or not partial and partial_job is not None:
@@ -145,10 +152,12 @@ class DesktopResetHandoff:
                     or ticket.deadline <= self._clock() or current_sid() != ticket.sid):
                 return "not_started"
             self._running = True
+        from .reset_storage_scope import default_reset_storage_scope
         active = True
         def authorized():
-            return active and current_sid() == ticket.sid
+            return active and current_sid() == ticket.sid and default_reset_storage_scope(ticket.plan.root)
         try:
+            if not authorized():return "not_started"
             if ticket.partial_preparation is not None:
                 if not self._partial_enabled:
                     return "not_started"

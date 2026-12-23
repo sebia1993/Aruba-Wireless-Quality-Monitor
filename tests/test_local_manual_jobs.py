@@ -205,8 +205,11 @@ class LocalManualJobsTests(unittest.TestCase):
         profile = self.profile
         cfg = Config(self.root, "fixture", "lab", self.root/"unused",
                      (Target(profile.id, profile.host, profile.username, self.root/"unused"),))
+        from awqm.storage_locations import resolve_runtime_storage_locations
+        topology=resolve_runtime_storage_locations(cfg.root,owner="service")
         runtime = build_diagnostic_runtime(cfg, self.enterContext(ExitStack()), lambda _: self.shell,
-                                           threading.Event(), rf_proof_provider=lambda *_: profile.fingerprint,core_only=False)
+                                           threading.Event(), rf_proof_provider=lambda *_: profile.fingerprint,
+                                           core_only=False,startup_storage=topology)
         engine = runtime.engine
         worker = engine.workers[profile.id]
         wall, mono = int(time.time()), time.monotonic()

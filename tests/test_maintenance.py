@@ -9,7 +9,7 @@ def sample(t):
     return Radio("r","a","DEMO","w","5GHz",44,t,85,5,-94,source="aos8-cli-unvalidated")
 
 class MaintenanceTests(unittest.TestCase):
-    def test_schedule_and_restore(self):
+    def test_aggregation_and_explicit_backup_restore(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);s=Store(p/"data")
             t=day_start("20261101")+3600;s.save(sample(t))
@@ -21,17 +21,19 @@ class MaintenanceTests(unittest.TestCase):
             self.assertGreater(a["database_bytes"],0)
             self.assertEqual(a["data_free_bytes"],60*10**9)
             self.assertEqual(a["last_aggregated_day"],"20261101")
-            b=p/"backups"/a["last_backup"]
+            self.assertNotIn("last_backup", a)
+            b=verified_backup(s,p/"backups"/"operator-request",include_aggregates=True)
             self.assertTrue(verify(b)["include_aggregates"])
             restored=Store(restore_new(b,p/"restored"))
             self.assertEqual(restored.snapshot()["radios"][0]["radio_id"],"r")
             self.assertEqual(len(restored.history("r",t,t+300,"5m")),1)
             self.assertEqual(restored.history("r",t,t+1),[])
             with self.assertRaises(ValueError):restored.save(sample(t+1))
-            self.assertEqual(m.tick()["last_backup"],a["last_backup"])
+            self.assertNotIn("last_backup",m.tick())
             now[0]+=86400
             daily=m.tick()
-            self.assertFalse(verify(p/"backups"/daily["last_backup"])["include_aggregates"])
+            self.assertNotIn("last_backup",daily)
+            self.assertEqual([child.resolve() for child in (p/"backups").iterdir()],[b.resolve()])
             self.assertTrue((s.root/"radio_20261101.db").exists())
     def test_core_only_preserves_history_without_rollups_or_audit_backups(self):
         with tempfile.TemporaryDirectory() as root:

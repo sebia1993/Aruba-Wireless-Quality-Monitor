@@ -107,8 +107,19 @@ def verify_missing_structure(browser):
         try:
             with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/cli-structure.js")):
                 page.goto(base + "devices#settings=" + token)
-            page.locator("#start").click()
-            expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 2 / 2대", timeout=10000)
+            # Starting the group navigates away from Device Settings. Its
+            # hidden status text can still be "ready" even after the actual
+            # collector began. Bind to the POST and both committed source
+            # receipts before exercising the missing formatter.
+            with page.expect_response(lambda r: r.request.method=="POST"
+                    and r.url.endswith("/api/desktop/devices")
+                    and r.request.post_data_json.get("action")=="start_all") as started:
+                page.locator("#start").click()
+            assert started.value.status==200, started.value.status
+            assert started.value.json().get("ok") is True, started.value.json()
+            page.wait_for_function("""() => snapshot?.slots?.length===2 &&
+                snapshot.slots.every(slot => slot.sources?.some(s => s.command==='show ap radio-summary'
+                    && s.run_id && s.capture?.snapshot_id && s.capture.run_id===s.run_id))""",timeout=15000)
             open_command_browser(page)
             panel = page.locator("#source-diagnostics-panel > summary")
             expect(panel).to_be_visible()

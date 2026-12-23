@@ -10,6 +10,29 @@ def row(t=T,u=90,epoch="1",**kw):
     return replace(Radio("r:0","r","DEMO","w1","5GHz",44,t,u,5,-94,2,source="aos8-cli-unvalidated",epoch=epoch),**kw)
 
 class StorageLifecycle(unittest.TestCase):
+    def test_snapshot_retains_exact_fields_hashes_and_fresh_rows_without_recursive_copy(self):
+        from dataclasses import asdict
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as root:
+            with Store(root) as store:
+                sample=row(client_count_basis="active_fallback")
+                store.save(sample)
+                with store._db(store.root/"core.db") as db:
+                    payload,state=db.execute("SELECT payload,state FROM latest").fetchone()
+                expected={**asdict(Radio(**json.loads(payload))),"score":None,
+                          **json.loads(state),"client_count_basis":"active_fallback"}
+                # The JSON decoder has already allocated a fresh row and its
+                # data. A recursive dataclass copy adds no isolation here.
+                with patch("awqm.storage.asdict",side_effect=AssertionError("redundant recursive copy")):
+                    first=store.snapshot(radio_hashes_for={sample.radio_id})
+                    self.assertEqual(first["radios"],[expected])
+                    self.assertEqual(first["radio_hashes"],{sample.radio_id:sha256(payload.encode("utf-8")).digest()})
+                    first["radios"][0]["ap_name"]="changed in caller"
+                    second=store.snapshot(radio_hashes_for={sample.radio_id})
+                    self.assertEqual(second["radios"],[expected])
+                    self.assertEqual(second["pending_writes"],0)
+                    self.assertEqual(second["events"],[])
+
     def test_batch_and_recovery(self):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root)

@@ -40,7 +40,7 @@ class RuntimeTests(unittest.TestCase):
         times = [0, .25, .5, 1, 1.25, 1.5, 5, 6.5]
         with patch.object(service_runtime, "write_json") as status:
             service_runtime._poll(engine, Mock(), PollStop(len(times)), Path("unused"),
-                usage=lambda _: SimpleNamespace(free=80e9, total=100e9),
+                usage=lambda _: SimpleNamespace(free=80*10**9, total=100*10**9),
                 clock=Mock(side_effect=times), wall=lambda: 100, view=view)
         self.assertEqual([(c.args[1], c.kwargs["available"]) for c in view.publish.call_args_list],
             [((), True), ((("r1", 100),), True), ((("r1", 101),), True),
@@ -56,7 +56,7 @@ class RuntimeTests(unittest.TestCase):
             stop = PollStop(1)
             with self.assertRaisesRegex(RuntimeError, "private fixture"):
                 service_runtime.pump(engine, Mock(), stop, path,
-                                     usage=lambda _: SimpleNamespace(free=80e9, total=100e9))
+                                     usage=lambda _: SimpleNamespace(free=80*10**9, total=100*10**9))
             self.assertTrue(stop.is_set())
             engine.close.assert_called_once()
             self.assertEqual(json.loads(path.read_text())["state"], "failed")
@@ -79,8 +79,8 @@ class RuntimeTests(unittest.TestCase):
             engine.store.root = Path(directory)
             engine.error = None
             engine.pulse.return_value = {"paused": False}
-            usage = Mock(side_effect=[SimpleNamespace(free=80e9, total=100e9),
-                                      SimpleNamespace(free=1e9, total=100e9)])
+            usage = Mock(side_effect=[SimpleNamespace(free=80*10**9, total=100*10**9),
+                                      SimpleNamespace(free=1*10**9, total=100*10**9)])
             status = []
             with patch.object(service_runtime, "write_json", side_effect=lambda _, record: status.append(record)):
                 service_runtime.pump(engine, Mock(), PollStop(2), path, usage=usage,

@@ -58,11 +58,36 @@ def _identity(path):
     return (row.st_dev,row.st_ino,row.st_size,row.st_mtime_ns,row.st_mode)
 
 
+def require_default_desktop_storage(root):
+    """Fixed-root reset cannot silently omit a selected external topology."""
+    import stat
+    from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+    from .manual_history_plan import PlanRejected
+    root=Path(root)
+    try:
+        require_raw_candidate_startup_clear(root)
+    except (PlanRejected,OSError):
+        raise StalePlan("Desktop history recovery pending") from None
+    config=root/"config"
+    try:meta=config.lstat()
+    except FileNotFoundError:return
+    except OSError:raise StalePlan("Desktop storage scope unavailable") from None
+    if not stat.S_ISDIR(meta.st_mode) or getattr(meta,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise StalePlan("Desktop storage scope unavailable")
+    for name in ("storage-locations.json","observation-restore-pointer.json"):
+        try:(config/name).lstat()
+        except FileNotFoundError:continue
+        except OSError:raise StalePlan("Desktop storage scope unavailable") from None
+        raise StalePlan("Selected Desktop storage reset not admitted")
+
+
+
 def preview(root, scope, mode):
     if not isinstance(mode,Mode) or scope not in ("desktop","service"):
         raise ValueError("unsupported reset mode or scope")
     root=Path(root)
     require_startup_clear(root)
+    if scope=="desktop":require_default_desktop_storage(root)
     inventory=plan_owned_files(root,scope)
     return _preview_inventory(root,scope,mode,inventory)
 

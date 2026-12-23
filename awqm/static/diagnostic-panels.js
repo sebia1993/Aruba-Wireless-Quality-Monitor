@@ -1113,29 +1113,23 @@ window.AwqmDiagnosticPanels = (() => {
         "사용자가 실행하는 별도 작업입니다. 이 화면은 파일이 실제로 저장됐는지 확인하지 않습니다.");};
       if (!value?.available) {
         root.append(el("p", "유지보수 상태를 확인할 수 없습니다."));
-        backupLine("core","핵심 DB 정기 백업","확인 불가");
-        backupLine("aggregate","집계 DB 정기 백업","확인 불가");
-        backupLine("protection","Radio 정리 전 보호 백업","확인 불가");
+        backupLine("core","이전 핵심 DB 백업 기록","확인 불가");
+        backupLine("aggregate","이전 집계 DB 백업 기록","확인 불가");
+        backupLine("protection","이전 Radio 보호 백업 기록","확인 불가");
         manual();
         return root;
       }
       const priorSuccess=t=>Number.isSafeInteger(t)&&t>0 ? "기록된 최근 성공 "+kst(t) : "성공 기록 없음";
-      const scheduled=(time,days)=>Number.isSafeInteger(days)&&days>0 ? priorSuccess(time)+" · "+days+"일 목표" :
-        (value.core_only===true?"현재 모드에서 정기 실행 안 함":"주기 확인 불가")+" · "+priorSuccess(time);
-      backupLine("core","핵심 DB 정기 백업",scheduled(value.last_core_backup,value.core_backup_interval_days));
-      backupLine("aggregate","집계 DB 정기 백업",scheduled(value.last_aggregate_backup,value.aggregate_backup_interval_days));
-      const protection={
-        conditional:"원시 이력 정리 조건을 충족할 때만 수행 · 핵심 DB와 집계 포함",
-        disabled:"현재 원시 이력 선택 정리 사용 안 함",
-        disk_hold:"디스크 보호로 처리 보류",
-        unsupported:"현재 모드에서 별도 지원 안 함",
-        unknown:"실행 조건 확인 불가",
-      };
-      backupLine("protection","Radio 정리 전 보호 백업",
-        (Object.hasOwn(protection,value.protection_backup_status)?protection[value.protection_backup_status]:protection.unknown)+
-        " · "+priorSuccess(value.last_protection_backup));
+      backupLine("core","이전 핵심 DB 백업 기록",priorSuccess(value.last_core_backup));
+      backupLine("aggregate","이전 집계 DB 백업 기록",priorSuccess(value.last_aggregate_backup));
+      backupLine("protection","이전 Radio 보호 백업 기록",priorSuccess(value.last_protection_backup));
+      const scheduleLabel={verified:"검증 완료",failed:"실패",disabled:"꺼짐",disk_protection:"공간 부족",
+        owner_unavailable:"소유권 확인 필요",pending_writes:"저장 대기",location_unavailable:"위치 확인 필요"};
+      backupLine("scheduled","새 수집 데이터 예약 백업",value.scheduled_backup_enabled?
+        (scheduleLabel[value.scheduled_backup_state]||"확인 중")+" · 다음 "+(value.next_scheduled_backup==null?"미확인":kst(value.next_scheduled_backup))+
+          " · "+priorSuccess(value.last_scheduled_backup):"꺼짐 또는 미확인 · 직접 활성화한 경우에만 실행");
       manual();
-      root.append(el("p","자동 DB 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.","obs-note"));
+      root.append(el("p","새 수동·예약 백업은 일별 Radio 원시 이력과 집계 자료를 포함합니다. 메모리에만 있는 CLI 원문은 포함하지 않습니다.","obs-note"));
       const statuses = {
         ok: "정상",
         running: "처리 중",
@@ -1153,10 +1147,10 @@ window.AwqmDiagnosticPanels = (() => {
       root.append(el("p", "유지보수 상태: " + (statuses[value.status] || "미확인") + " · 최근 시도 " + kst(value.last_attempt)),
         el("p", "데이터 디스크: " + (levels[value.disk_level] || "미확인") + " · 백업 디스크: " + (levels[value.backup_disk_level] || "미확인")),
         el("p", "최근 점검 시점 SQLite 파일 합계 " + mib(value.database_bytes) + " · 데이터 여유 " + mib(value.data_free_bytes) + " · 백업 여유 " + mib(value.backup_free_bytes)),
-        el("p", "데이터 보존: " + (value.retention_enabled ? "보호된 정책 승인됨" : "자동 삭제 비활성") + " · 최근 시도 " + kst(value.last_retention_attempt)),
-        el("p", "정책 기준: 원본 " + (days.raw ?? "—") + "일 · 5분 " + (days.five_minute ?? "—") + "일 · 1시간 " + (days.hourly ?? "—") + "일 · 단말 접속 " + (days.association ?? "—") + "일 · 종료된 장애 " + (days.closed_incident ?? "—") + "일 · 감사 " + (days.audit ?? "—") + "일"),
-        el("p", "백업 보관 만료: " + (value.archive_expiration_days == null ? "자동 삭제 비활성" : value.archive_expiration_days + "일") + " · 최근 시도 " + kst(value.last_archive_retention_attempt)),
-        el("p", local ? "로컬 유지보수의 마지막 확인 상태입니다. 삭제 조건이 충족되지 않으면 데이터가 더 오래 남을 수 있습니다." : "위 값은 서비스에서 승인된 적용 상태입니다. 삭제 기준을 충족하지 못한 데이터는 더 오래 남을 수 있습니다. 경로 및 자격 증명은 표시하지 않습니다. 보존 정책 변경은 보호된 로컬 관리자 절차로만 수행합니다."));
+        el("p", "데이터 보존: 자동 삭제 비활성 · 이전 정리 시도 " + kst(value.last_retention_attempt)),
+        el("p", "이전 보관 기준 (참고): 원본 " + (days.raw ?? "—") + "일 · 5분 " + (days.five_minute ?? "—") + "일 · 1시간 " + (days.hourly ?? "—") + "일 · 단말 접속 " + (days.association ?? "—") + "일 · 종료된 장애 " + (days.closed_incident ?? "—") + "일 · 감사 " + (days.audit ?? "—") + "일"),
+        el("p", "백업 보관: 자동 삭제 비활성 · 이전 만료 시도 " + kst(value.last_archive_retention_attempt)),
+        el("p", local ? "로컬 유지보수의 마지막 확인 상태입니다. 자동 삭제하지 않습니다." : "서비스 호스트의 확인 상태입니다. 경로와 자격 증명은 표시하지 않으며 자동 삭제하지 않습니다."));
       return root;
     }
 

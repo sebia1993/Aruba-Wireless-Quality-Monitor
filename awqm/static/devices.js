@@ -149,7 +149,7 @@ function renderStorageWarning(overviewStorage) {
   } else if (startFailure) text = "점검 시작 실패 · " + startFailure;
   else if (readFailure) text = "장비 상태 조회 실패 · " + readFailure;
   else if (["maintenance_state_invalid", "maintenance_state_unwritable"].includes(storage?.warning?.reason))
-    text = "이력 자동 정리 보류 · " + desktopFailureText(storage.warning);
+    text = "이력 저장 보호 · " + desktopFailureText(storage.warning);
   if (desktopStopping || view === "expired" || view === "noc" || snapshot?.handoff_pending) text = "";
   const observation = view === "observations";
   for (const [id, visible] of [["operator-history-storage-warning", !observation], ["observation-storage-warning", observation]]) {
@@ -995,8 +995,6 @@ function render() {
     }
   }
   syncDeviceMenus();
-  const retentionField = $("raw-history-days");
-  if (!retentionField.dataset.edited) retentionField.value = String(snapshot.raw_history_days ?? "");
   syncRawHistoryChoices();
   if(!intervalEdited)$("interval").value=snapshot.interval;
   renderLocalPeriods();
@@ -1933,60 +1931,11 @@ $("settings-draft-save").addEventListener("click",()=>{
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"이 PC의 AWQM 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
 function syncRawHistoryChoices(){
-  const field=$("raw-history-days");
-  const disabled=desktopStopping||busy||!snapshot||snapshot.handoff_pending||field.dataset.recheck==="1";
-  for(const button of $("raw-history-options").querySelectorAll("[data-raw-history-value]")){
-    button.disabled=disabled;
-    button.setAttribute("aria-pressed",String(button.dataset.rawHistoryValue===field.value));
-  }
-  $("save-raw-history-days").disabled=disabled||!field.dataset.edited;
-  $("cancel-raw-history-days").disabled=disabled||!field.dataset.edited;
+  const reference=$("raw-history-policy-reference");
+  const before=snapshot?.raw_history_days;
+  if(reference)reference.textContent="이전 Radio 보관 기준: "+([7,14,30].includes(before)?before+"일":before==null?"별도 설정 없음":"확인 필요")+
+    " (참고용). 자동 정리하지 않습니다.";
 }
-$("raw-history-days").addEventListener("change", event => {
-  const field=event.target;
-  if(snapshot&&field.value!==String(snapshot.raw_history_days??""))field.dataset.edited="1";
-  else delete field.dataset.edited;
-  syncRawHistoryChoices();
-});
-$("raw-history-options").addEventListener("click",event=>{
-  const choice=event.target.closest?.("button[data-raw-history-value]");
-  if(!choice||choice.disabled||desktopStopping||busy||!snapshot||snapshot.handoff_pending)return;
-  const field=$("raw-history-days");
-  if(field.value!==choice.dataset.rawHistoryValue){
-    field.value=choice.dataset.rawHistoryValue;
-    field.dispatchEvent(new Event("change",{bubbles:true}));
-  }
-});
-$("cancel-raw-history-days").addEventListener("click", event => {
-  if(event.currentTarget.disabled||desktopStopping||busy||!snapshot||snapshot.handoff_pending)return;
-  const field=$("raw-history-days");
-  field.value=String(snapshot.raw_history_days??"");
-  delete field.dataset.edited;
-  syncRawHistoryChoices();
-  $("raw-history-options").querySelector('[aria-pressed="true"]')?.focus();
-});
-$("save-raw-history-days").addEventListener("click", () => {
-  const field = $("raw-history-days");
-  if(!snapshot||busy||snapshot.handoff_pending||!field.dataset.edited||field.dataset.recheck==="1")return;
-  const days=field.value ? Number(field.value) : null, prior=snapshot.raw_history_days;
-  const receipt=window.awqmRetentionReceipt?.("radio","pending");
-  act(async()=>{
-    try{
-      const reply=await api({action:"raw_history_days",days});
-      if(reply.days!==days)throw Error();
-      delete field.dataset.edited;
-      receipt?.("saved");
-    }catch(err){
-      if(err.sessionClosed)throw err;
-      let unchanged=false;
-      try{unchanged=(await api({action:"read_raw_history_days"})).days===prior;}
-      catch(readError){if(readError.sessionClosed)throw readError;}
-      if(!unchanged)field.dataset.recheck="1";
-      receipt?.(unchanged?"retry":"recheck");
-      throw Error(unchanged?"Radio 원시 이력만 다시 저장할 수 있습니다.":"Radio 저장을 확인하지 못했습니다. 새로고침하여 저장된 값을 확인하세요.");
-    }
-  },"Radio 원시 이력 보관 기간 저장 확인 · 삭제를 실행하지 않았습니다.");
-});
 for(const button of document.querySelectorAll("[data-poll-seconds]")){
   button.addEventListener("click",()=>{
     if(!snapshot||busy)return;
