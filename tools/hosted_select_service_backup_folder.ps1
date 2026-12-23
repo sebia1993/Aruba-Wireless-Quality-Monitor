@@ -12,14 +12,15 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     !(Test-Path -LiteralPath $Destination -PathType Container)) {
     throw 'Exact disposable backup fixture unavailable'
 }
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
 $observed = @{
     drive_found=$false; leaf_found=$false; leaf_selected=$false; tree_observed=$false
-    stage='window'; error_kind='none'; item_count=0; namespace_count=0
+    stage='assembly'; error_kind='none'; item_count=0; namespace_count=0
     expandable_namespace_count=0; drive_node_count=0; leaf_node_count=0
 }
 try {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $observed.stage='window'
     $windowElement = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Window)
     if ($null -eq $windowElement -or $windowElement.Current.ProcessId -ne $HelperPid) {
         throw 'Exact native helper tree ancestry unavailable'
@@ -87,8 +88,8 @@ try {
                 $observed.stage='select-leaf'
                 if ($matching[0].Current.ProcessId -ne $HelperPid) { throw 'Destination node owner changed' }
                 $value=$null
-                if (!$matching[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$value)
-                    -or $null -eq $value) { throw 'Exact destination selection pattern unavailable' }
+                if (!$matching[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$value) -or
+                    $null -eq $value) { throw 'Exact destination selection pattern unavailable' }
                 $select=[Windows.Automation.SelectionItemPattern]$value
                 $select.Select()
                 if (!$select.Current.IsSelected) { throw 'Exact synthetic folder not selected' }

@@ -336,7 +336,19 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                     "-Destination",str(destination)],capture_output=True,text=True,timeout=45)
                 try:observation=json.loads(selected.stdout)
                 except (ValueError,TypeError):observation={}
-                print(json.dumps({"native_tree_selection":observation},sort_keys=True),flush=True)
+                # Expose a bounded stderr category only, never native text or paths.
+                errors=selected.stderr.casefold()
+                error_categories=[tag for tag,needle in (
+                    ("parser_error","parsererror"),("unexpected_token","unexpected token"),
+                    ("missing_end_parenthesis","missingendparenthesis"),("missing_expression","missingexpression"),
+                    ("type_not_found","typenotfound"),("assembly","cannot add type"),
+                    ("method_invocation","methodinvocationexception"),("command_not_found","commandnotfoundexception"),
+                    ("parameter_binding","parameterbindingexception"),("authorization","unauthorizedaccess"),
+                    ("fixture_guard","exact disposable backup fixture unavailable"),
+                    ("script_controlled_failure","native synthetic destination tree selection did not complete"))
+                    if needle in errors]
+                print(json.dumps({"native_tree_selection":observation,"stderr_categories":error_categories,
+                    "exit_code":selected.returncode,"nonempty_stderr":bool(errors)},sort_keys=True),flush=True)
                 require(selected.returncode==0 and all(observation.get(key) is True for key in
                     ("drive_found","leaf_found","leaf_selected","tree_observed"))
                     and observation.get("stage")=="complete" and observation.get("error_kind")=="none",
