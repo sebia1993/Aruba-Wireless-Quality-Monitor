@@ -130,9 +130,11 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
     activate(page.locator("#nav [data-view=overview]"))
     activate(page.locator("#noc-mode"))
     page.evaluate("() => window.awqmRefreshOverview()")
+    activate(page.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True))
+    expect(page.locator(".operator-noc")).to_have_attribute("data-evidence-mode","true")
     cards = page.locator(".operator-noc-card")
     expect(cards).to_have_count(4)
-    expect(page.locator(".operator-noc-counts dd")).to_have_text(
+    expect(page.locator('[aria-label="관제 현황 집계"] dd')).to_have_text(
         ["4 / 4대", "126 / 128대", "1대", "1대", "1대", "1대"])
     activate(cards.first.get_by_text("최근 24시간 연결 이력", exact=True))
     expect(cards.first.get_by_role("cell", name="끊김 확인")).to_be_visible()

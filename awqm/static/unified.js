@@ -3137,22 +3137,26 @@ window.AwqmUnified = (() => {
     return merged.sort((a,b)=>weight(a)-weight(b));
   }
 
-  function operatorNocFrame(data, limited, page=0, now=Date.now()/1000) {
+  function operatorNocFrame(data, limited, page=0, now=Date.now()/1000, evidenceMode=false) {
     const PAGE_SIZE = 12;
     const source = data?.operator_noc, at = data?.published_at;
     const counts=operatorNocCounts(data,limited,now);
     const blank = (state, stamp=null) => ({state,page:0,pages:1,items:[],total:null,danger:null,watch:null,coverage:null,at:stamp,summary:counts});
     const review=data?.incident_review;
     if(review?.schema===1){
-      if(review.state==="unavailable"||!review.summary||!Array.isArray(review.rows))
-        return {...blank("partial",at??null),review};
+      // Keep the same verified operational summary when reviewing the
+      // legacy source evidence. Show only one list at a time, not duplicates.
+      const legacy=operatorNocFrame({...data,incident_review:null},limited,evidenceMode?page:0,now);
       const current=Number.isFinite(review.generated_at)&&review.generated_at<=now&&now-review.generated_at<180&&!data.paused;
+      if(evidenceMode)return {...legacy,review,current,evidenceMode:true};
+      if(review.state==="unavailable"||!review.summary||!Array.isArray(review.rows))
+        return {...blank("partial",at??null),summary:legacy.summary,review,current,evidenceMode:false};
       const items=current?review.rows:[];
       const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
       page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
       return {state:items.length?"candidates":current&&review.summary.complete&&review.summary.review===0?"clear":"partial",
         page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),listed:items.length,
-        at:review.at,total:review.summary.review,summary:counts,review,current,
+        at:review.at,total:review.summary.review,summary:legacy.summary,review,current,evidenceMode:false,
         danger:0,watch:0,coverage:review.summary.complete?"full":"partial"};
     }
     if (!data?.available || data.paused || !Number.isFinite(at) || at<=0 || at>now || !source) return blank("unknown");
@@ -3188,9 +3192,10 @@ window.AwqmUnified = (() => {
       observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(rfItems.length||rfClear)?rfItems.length:null}};
   }
   function operatorNocPanel(data, actions) {
-    const f=operatorNocFrame(data,actions.limited,actions.nocPage());
+    const f=operatorNocFrame(data,actions.limited,actions.nocPage(),Date.now()/1000,actions.nocEvidenceMode?.()===true);
     const root=node("section",null,"operator-noc");
     root.dataset.frame=f.state;
+    root.dataset.evidenceMode=String(f.evidenceMode===true);
     root.dataset.pages=f.pages;
     root.dataset.page=f.page;
     root.dataset.listed=f.listed||0;
@@ -3255,7 +3260,7 @@ window.AwqmUnified = (() => {
       if(allConfirmed.length>5)confirmed.append(node("p","추가 영향 확인 사건 "+(allConfirmed.length-5)+"건"));
       if(actions.openNocWorkflow)confirmed.append(button("영향 확인 사건 전체",ev=>actions.openNocWorkflow("impact",ev.currentTarget),"noc-cases-impact"));
       root.prepend(confirmed);
-      const stages=node("dl",null,"operator-noc-counts");
+      const stages=node("dl",null,"operator-noc-counts");stages.setAttribute("aria-label","장애 처리 현황 집계");
       const caseValues=review.cases||{}, apValues=review.summary||{};
       const display=(n,unit,complete)=>Number.isSafeInteger(n)&&f.current&&complete?n+unit:
         Number.isSafeInteger(n)&&n>0?"확인 "+n+unit+" · 전체 미확인":"미확인";
@@ -3270,6 +3275,16 @@ window.AwqmUnified = (() => {
         stages.append(item);
       }
       root.insertBefore(stages,signal);
+      if(actions.toggleNocEvidence){
+        const switcher=button(f.evidenceMode?"확인 필요 AP 목록으로":"RF·연결 전체 근거 보기",
+          ()=>actions.toggleNocEvidence(),"noc-evidence-mode");
+        switcher.setAttribute("aria-pressed",String(f.evidenceMode===true));
+        const secondary=node("div",null,"operator-noc-footer");
+        secondary.append(switcher,node("small",f.evidenceMode?
+          "원본 RF·연결·Hang 후보입니다. 실제 장애로 집계하지 않습니다.":
+          "연결 확인 불가·단발 RF 주의 등 전체 관측 근거는 보조 화면에서 확인할 수 있습니다."));
+        root.append(secondary);
+      }
     }
     if(f.items.length){
       const list=node("ul",null,"operator-noc-cards");

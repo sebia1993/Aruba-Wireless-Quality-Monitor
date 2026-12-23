@@ -68,7 +68,7 @@ const rawDetailHash = desktopDetail || location.hash.slice(1);
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
   || /^(rf-radio)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{32})$/i.exec(rawDetailHash);
 let nocRfGroupId="", pendingOpenOverviewHistory=false;
-let nocDetailed=false,nocPaused=false,nocAutoTurn=false,nocAutoIntervalMs=15000,nocPage=0,nocClock=null,nocNext=0,nocScope=null,kioskActive=false;
+let nocEvidenceMode=false,nocDetailed=false,nocPaused=false,nocAutoTurn=false,nocAutoIntervalMs=15000,nocPage=0,nocClock=null,nocNext=0,nocScope=null,kioskActive=false;
 const kioskSlides=["risk","wlc","rf"], kioskSlideLabels=["현재 RF 확인 후보","WLC 수집 현황","클러스터 RF 요약"];
 let kioskSlide=0,kioskSlidePeriod=0,kioskSlideDue=0;
 function nocLiveClockText(){
@@ -99,7 +99,7 @@ function stopNocClock(){
   clearInterval(nocClock);nocClock=null;nocNext=0;
 }
 function resetNocDisplay(){
-  stopNocClock();nocDetailed=nocPaused=nocAutoTurn=false;nocPage=0;nocScope=null;
+  stopNocClock();nocEvidenceMode=nocDetailed=nocPaused=nocAutoTurn=false;nocPage=0;nocScope=null;
   kioskSlide=0;stopKioskRotation();
   boardTrendElement=null;
   delete document.body.dataset.nocDetail;
@@ -113,7 +113,7 @@ function syncNocClock(){
 }
 function stepNocPage(delta){
   if(view!=="noc"||expired||nocDetailed||(kioskActive&&kioskSlide!==0))return false;
-  const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
+  const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage,Date.now()/1000,nocEvidenceMode&&!kioskActive);
   if(f.pages<=1)return false;
   const next=Math.min(Math.max(f.page+delta,0),f.pages-1);
   if(next===f.page&&!nocAutoTurn)return false;
@@ -141,7 +141,7 @@ function tickNoc(){
   if(kioskActive&&kioskSlide!==0)return;
   const root=$("content").querySelector(".operator-noc");
   if(!root)return;
-  const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
+  const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage,Date.now()/1000,nocEvidenceMode&&!kioskActive);
   let next=f.page;
   if(nocAutoTurn&&!nocPaused&&!root.querySelector("details[open]")&&f.pages>1&&now>=nocNext){
     nocNext=now+nocAutoIntervalMs;
@@ -11687,8 +11687,8 @@ function renderBoard(c,patching=false,stateRoot=c) {
   }
   if(view==="noc"&&!nocDetailed){
     const scope=JSON.stringify([sessionGeneration,boardFilters]);
-    if(nocScope!==scope){nocPage=0;nocScope=scope;nocNext=performance.now()+nocAutoIntervalMs;}
-    const frame=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
+    if(nocScope!==scope){nocPage=0;nocEvidenceMode=false;nocScope=scope;nocNext=performance.now()+nocAutoIntervalMs;}
+    const frame=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage,Date.now()/1000,nocEvidenceMode&&!kioskActive);
     nocPage=frame.page;
     if(frame.pages<=1)nocAutoTurn=false;
     unified.renderView(c,view,overviewData,{
@@ -11737,6 +11737,13 @@ function renderBoard(c,patching=false,stateRoot=c) {
         return history?dom.retainedSlot(history):null;
       }:null,
       nocPage:()=>nocPage,nocPaused:()=>nocPaused,
+      nocEvidenceMode:()=>nocEvidenceMode&&!kioskActive,
+      toggleNocEvidence:kioskActive?null:()=>{
+        if(expired||view!=="noc"||scope!==JSON.stringify([sessionGeneration,boardFilters]))return;
+        nocEvidenceMode=!nocEvidenceMode;nocPage=0;nocAutoTurn=false;
+        nocNext=performance.now()+nocAutoIntervalMs;render();
+        $("content").querySelector('[data-focus-key="noc-evidence-mode"]')?.focus({preventScroll:true});
+      },
       nocAutoTurn:()=>nocAutoTurn,
       nocAutoIntervalMs:()=>nocAutoIntervalMs,
       prevNocPage:()=>stepNocPage(-1),
@@ -12167,7 +12174,7 @@ function navigate(v,push=true,internal=false){
     ? document.exitFullscreen().catch(()=>{}) : null;
   const c=$("content");
   viewContext.set(view,{page,incidentPage,query:$("search").value,
-    nocPage:view==="noc"?nocPage:null,nocScope:view==="noc"?nocScope:null,
+    nocPage:view==="noc"?nocPage:null,nocScope:view==="noc"?nocScope:null,nocEvidenceMode:view==="noc"?nocEvidenceMode:false,
     scroll:window.scrollY,tableScroll:Array.from(c.querySelectorAll(".table-wrap"),n=>[n.scrollLeft,n.scrollTop]),
     target:incidentPanel?{kind:"incident",id:incidentPanel.id}:selected?.id&&["radio","rf-radio","client","ap","diagnostics"].includes(selected.kind)?{kind:selected.kind,id:selected.id}:selected?.id&&!selected.kind?{kind:"radio",id:selected.id}:null});
   if(v!=="observations")apLastViewed=null;
@@ -12179,7 +12186,7 @@ function navigate(v,push=true,internal=false){
   if(push)rememberRoute();
   const previous=viewContext.get(v);
   if(v==="noc"&&previous?.nocScope===JSON.stringify([sessionGeneration,boardFilters])){
-    nocScope=previous.nocScope;nocPage=previous.nocPage||0;
+    nocScope=previous.nocScope;nocPage=previous.nocPage||0;nocEvidenceMode=previous.nocEvidenceMode===true;
   }
   page=previous?.page||1;incidentPage=previous?.incidentPage||1;
   $("search").value=previous?.query||"";

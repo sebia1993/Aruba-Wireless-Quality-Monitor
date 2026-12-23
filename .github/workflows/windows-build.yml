@@ -655,6 +655,10 @@ jobs:
         run: python -m tools.ui3_noc_pause_resume
       - name: Verify NOC unified 128-AP fixture, paging and scoped evidence
         run: python -m tools.ui3_noc_pager
+      - name: Verify AP review, case workflow, NOC primary and supplemental evidence
+        env:
+          AWQM_AP_INCIDENT_EVIDENCE: browser-unified/ap-incident-noc
+        run: python -m tools.ui3_ap_incident_noc_baseline
       - name: Verify opt-in kiosk rotation and navigation on Desktop and HTTPS Service
         run: python -m tools.ui3_kiosk_rotation
       - name: Actual local device settings browser validation

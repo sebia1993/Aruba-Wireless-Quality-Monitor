@@ -94,6 +94,19 @@ def exercise(page, evidence=None, confirmed_case=None):
     expect(card).to_contain_text("미측정")
     expect(noc.locator(".operator-noc-card").filter(has_text="AP-3F-03")).to_have_count(0)
     capture("app-04")
+    # Secondary RF/connection source remains reachable without replacing
+    # the confirmed-impact header or adding a top-level menu.
+    switch=noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True)
+    expect(switch).to_be_visible()
+    switch.click()
+    expect(noc).to_have_attribute("data-evidence-mode","true")
+    expect(impact).to_be_visible()
+    if confirmed_case: expect(impact).to_contain_text(confirmed_case)
+    expect(noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")).to_have_count(1)
+    noc.get_by_role("button",name="확인 필요 AP 목록으로",exact=True).click()
+    expect(noc).to_have_attribute("data-evidence-mode","false")
+    expect(impact).to_be_visible()
+    capture("app-04")
     if confirmed_case:
         impact.get_by_role("button",name="사건 원본 보기").click()
         index=page.locator("#incident-index")
