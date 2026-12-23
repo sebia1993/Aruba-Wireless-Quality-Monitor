@@ -143,7 +143,7 @@ class RawBackupPinCandidate(TestCase):
                 require_raw_candidate_startup_clear(root)
 
             # Restore the synthetic manifest to exactly all-before, then
-            # atomically archive only the held closeout directory. Both
+            # atomically archive only the held closeout file. Both
             # phase evidence and verified saved point must remain intact.
             with closing(sqlite3.connect(live/"core.db")) as db,db:
                 db.execute("UPDATE aggregate_manifest SET retired=0 WHERE day=?",(days[0],))
@@ -151,18 +151,18 @@ class RawBackupPinCandidate(TestCase):
             closed.mkdir()
             with self.assertRaises(PlanRejected):
                 restarted.closeout_terminal_candidate(intent,backup)
-            self.assertTrue(restarted.closeout.is_dir())
+            self.assertTrue(restarted.closeout.is_file())
             closed.rmdir()
             active[0]=False
             with self.assertRaises(PlanRejected):
                 restarted.closeout_terminal_candidate(intent,backup)
             active[0]=True
-            guard_bytes=(restarted.closeout/"00.json").read_bytes()
+            guard_bytes=restarted.closeout.read_bytes()
             archive=root/(".awqm-raw-retirement-receipt-"+intent.operation)
             evidence={p.name:p.read_bytes() for p in archive.iterdir()}
             self.assertEqual(restarted.closeout_terminal_candidate(intent,backup),"rolled_back")
             self.assertFalse(restarted.closeout.exists())
-            self.assertEqual((closed/"00.json").read_bytes(),guard_bytes)
+            self.assertEqual(closed.read_bytes(),guard_bytes)
             self.assertEqual({p.name:p.read_bytes() for p in archive.iterdir()},evidence)
             self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
             require_raw_candidate_startup_clear(root)

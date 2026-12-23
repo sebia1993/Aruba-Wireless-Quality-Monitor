@@ -102,6 +102,27 @@ class NativePhaseCodec(TestCase):
             with self.assertRaises(PlanRejected):
                 require_raw_candidate_startup_clear(root)
 
+    def test_closeout_is_one_protected_file_and_legacy_directory_still_blocks(self):
+        from awqm.windows_raw_phase_store import _closeout_stamp
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            marker=root/_CLOSEOUT
+            marker.mkdir()
+            with self.assertRaises(PlanRejected):
+                _closeout_stamp(marker)
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+            marker.rmdir()
+            marker.write_bytes(encode_raw_phase(_intent(),"rolled_back"))
+            self.assertEqual(_closeout_stamp(marker),_stamp(marker))
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+            marker.write_bytes(b"")
+            with self.assertRaises(PlanRejected):
+                _closeout_stamp(marker)
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+
     @skipUnless(sys.platform!="win32","portable denial")
     def test_non_windows_never_creates_native_fence(self):
         with TemporaryDirectory() as tmp:
@@ -154,7 +175,7 @@ class NativePhaseCodec(TestCase):
             self.assertFalse(p.closeout.exists())
             archive.rmdir()
             self.assertEqual(p.prepare_closeout(intent),"rolled_back")
-            self.assertEqual(decode_raw_phase((p.closeout/"00.json").read_bytes()),(intent,"rolled_back"))
+            self.assertEqual(decode_raw_phase(p.closeout.read_bytes()),(intent,"rolled_back"))
             with self.assertRaises(PlanRejected):
                 p.prepare_closeout(intent)
             with self.assertRaises(PlanRejected):
@@ -191,4 +212,4 @@ class NativePhaseCodec(TestCase):
                 require_raw_candidate_startup_clear(root)
             with self.assertRaises(PlanRejected):
                 p.begin(intent)
-            self.assertEqual(decode_raw_phase((p.closeout/"00.json").read_bytes()),(intent,"rolled_back"))
+            self.assertEqual(decode_raw_phase(p.closeout.read_bytes()),(intent,"rolled_back"))

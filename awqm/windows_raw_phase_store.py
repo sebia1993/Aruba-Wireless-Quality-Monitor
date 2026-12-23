@@ -93,6 +93,16 @@ def _bounded_closeout_stage(stage):
         raise
 
 
+def _closeout_stamp(path):
+    # Only a lone, nonempty single-link regular file is admissible. Legacy
+    # directory fences, malformed files and reparse points remain startup
+    # blockers, never automatically converted or removed.
+    stamp = _stamp(path)
+    if stamp is not None and not 0 < stamp[2] <= _LIMIT:
+        raise PlanRejected("native raw closeout receipt invalid")
+    return stamp
+
+
 def _private_acl(handle, sid):
     import win32security as sec
     _handle_acl(handle, sid)
@@ -301,7 +311,6 @@ class WindowsRawPhaseCandidateStore:
         here. A separate, qualified terminal archive operation must verify
         the saved point, actual restored modes and data before release.
         """
-        from .storage_locations import _mkdir_storage_stage
         self._check(intent)
         with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
             outcome, _ = self._read(volume, verify, terminal_for=intent)
@@ -309,27 +318,22 @@ class WindowsRawPhaseCandidateStore:
             archive=self.root/(".awqm-raw-retirement-receipt-"+intent.operation)
             if _stamp(archive, directory=True) is not None or archive.is_symlink():
                 raise PlanRejected("raw terminal receipt already exists")
-            if _stamp(self.closeout, directory=True) is not None:
+            if _closeout_stamp(self.closeout) is not None:
                 raise PlanRejected("native raw closeout already exists")
-            _mkdir_storage_stage(self.closeout, desktop_private=True)
-            before=_stamp(self.closeout,directory=True)
-            with _pin(self.closeout,directory=True,volume=volume,owner=self.sid) as (handle,identity):
+            self._write_new(self.closeout,payload,volume,verify)
+            stamp=_closeout_stamp(self.closeout)
+            if stamp is None:
+                raise PlanRejected("native raw closeout receipt absent")
+            with _pin(self.closeout,directory=False,volume=volume,owner=self.sid,share_write=False) as (handle,identity):
+                import win32file
                 _private_acl(handle,self.sid)
-                if before is None or identity[1]!=before[1]:
+                code,readback=win32file.ReadFile(handle,stamp[2])
+                if (code or readback!=payload or identity[1]!=stamp[1]
+                        or _closeout_stamp(self.closeout)!=stamp):
                     raise PlanRejected("native raw closeout changed")
-                def guard():
-                    verify()
-                    _private_acl(handle,self.sid)
-                    if (_handle_id(handle,directory=True,volume=volume)!=identity
-                            or _stamp(self.closeout,directory=True)[:2]!=before[:2]):
-                        raise PlanRejected("native raw closeout changed")
-                path=self.closeout/"00.json"
-                self._write_new(path,payload,volume,guard)
-                if tuple(p.name for p in self.closeout.iterdir())!=("00.json",):
-                    raise PlanRejected("native raw closeout membership changed")
                 if self._read(volume,verify,terminal_for=intent)[0]!=outcome:
                     raise PlanRejected("native raw terminal outcome changed")
-                guard()
+                verify()
                 return outcome
 
     def archive_terminal(self,intent):
@@ -349,23 +353,15 @@ class WindowsRawPhaseCandidateStore:
             archive=self.root/leaf
             if _stamp(archive,directory=True) is not None:
                 raise PlanRejected("native raw archive already exists")
-            guard_stamp=_stamp(self.closeout,directory=True)
+            guard_stamp=_closeout_stamp(self.closeout)
             if guard_stamp is None:
                 raise PlanRejected("native raw closeout fence absent")
-            guard,guard_id=held.enter_context(_pin(self.closeout,directory=True,volume=volume,owner=self.sid,
+            guard,guard_id=held.enter_context(_pin(self.closeout,directory=False,volume=volume,owner=self.sid,
                                                    share_write=False))
             _private_acl(guard,self.sid)
-            if guard_id[1]!=guard_stamp[1] or tuple(p.name for p in self.closeout.iterdir())!=("00.json",):
-                raise PlanRejected("native raw closeout changed")
-            receipt=self.closeout/"00.json"
-            stamp=_stamp(receipt)
-            if stamp is None or not 0<stamp[2]<=_LIMIT:
-                raise PlanRejected("native raw closeout receipt absent")
-            receipt_handle,rid=held.enter_context(_pin(receipt,directory=False,volume=volume,owner=self.sid,
-                                                      share_write=False))
-            _private_acl(receipt_handle,self.sid)
-            status,payload=f.ReadFile(receipt_handle,stamp[2])
-            if status or len(payload)!=stamp[2] or rid[1]!=stamp[1] or _stamp(receipt)!=stamp:
+            status,payload=f.ReadFile(guard,guard_stamp[2])
+            if (status or len(payload)!=guard_stamp[2] or guard_id[1]!=guard_stamp[1]
+                    or _closeout_stamp(self.closeout)!=guard_stamp):
                 raise PlanRejected("native raw closeout receipt changed")
             known,outcome=decode_raw_phase(payload)
             if known!=intent or outcome not in ("committed","rolled_back"):
@@ -373,12 +369,8 @@ class WindowsRawPhaseCandidateStore:
             def guard_check():
                 still()
                 _private_acl(guard,self.sid)
-                _private_acl(receipt_handle,self.sid)
-                if (_handle_id(guard,directory=True,volume=volume)!=guard_id
-                        or _stamp(self.closeout,directory=True)!=guard_stamp
-                        or tuple(p.name for p in self.closeout.iterdir())!=("00.json",)
-                        or _handle_id(receipt_handle,directory=False,volume=volume)!=rid
-                        or _stamp(receipt)!=stamp):
+                if (_handle_id(guard,directory=False,volume=volume)!=guard_id
+                        or _closeout_stamp(self.closeout)!=guard_stamp):
                     raise PlanRejected("native raw closeout changed")
             guard_check()
             before=_stamp(self.folder,directory=True)
@@ -440,7 +432,7 @@ class WindowsRawPhaseCandidateStore:
     def _attest_archived_terminal(self,intent,backup,*,retire_guard):
         import win32con as c
         import win32file as f
-        from ntsecuritycon import DELETE,FILE_LIST_DIRECTORY,FILE_READ_ATTRIBUTES
+        from ntsecuritycon import DELETE,FILE_READ_DATA,FILE_READ_ATTRIBUTES
         from .desktop_backup_delete import _nt_relative_rename_status
         from .manual_history_raw_candidate import _member_paths, _verify_restored_terminal
         from .windows_manual_history_proof import _pin_existing_proof, pin_reviewed_windows_raw_backup
@@ -455,24 +447,24 @@ class WindowsRawPhaseCandidateStore:
                 stage[0]="archived_paths"
                 if self.folder.exists() or self.folder.is_symlink():
                     raise PlanRejected("native raw phase archive incomplete")
-                guard_stamp=_stamp(self.closeout,directory=True)
+                guard_stamp=_closeout_stamp(self.closeout)
                 archive_stamp=_stamp(archive,directory=True)
                 if guard_stamp is None or archive_stamp is None:
                     raise PlanRejected("native raw archived evidence absent")
                 guard_path=self.closeout
                 closed_leaf,closed_packet=_raw_closed_guard_packet(int(parent),intent)
                 closed=self.root/closed_leaf
-                if _stamp(closed,directory=True) is not None:
+                if _closeout_stamp(closed) is not None:
                     raise PlanRejected("native raw closeout already archived")
                 stage[0]="guard_handle"
                 if retire_guard:
-                    guard=f.CreateFile(str(guard_path),DELETE|c.READ_CONTROL|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
+                    guard=f.CreateFile(str(guard_path),DELETE|c.READ_CONTROL|FILE_READ_DATA|FILE_READ_ATTRIBUTES,
                                 c.FILE_SHARE_READ,None,c.OPEN_EXISTING,
-                                f.FILE_FLAG_OPEN_REPARSE_POINT|c.FILE_FLAG_BACKUP_SEMANTICS,None)
+                                f.FILE_FLAG_OPEN_REPARSE_POINT,None)
                     held.callback(guard.Close)
-                    guard_id=_handle_id(guard,directory=True,volume=volume)
+                    guard_id=_handle_id(guard,directory=False,volume=volume)
                 else:
-                    guard,guard_id=held.enter_context(_pin(guard_path,directory=True,volume=volume,
+                    guard,guard_id=held.enter_context(_pin(guard_path,directory=False,volume=volume,
                             owner=self.sid,share_write=False))
                 stage[0]="archive_handle"
                 arc,arc_id=held.enter_context(_pin(archive,directory=True,volume=volume,
@@ -483,28 +475,18 @@ class WindowsRawPhaseCandidateStore:
                         (self.folder_identity is not None and arc_id!=self.folder_identity)):
                     raise PlanRejected("native raw archived evidence changed")
                 stage[0]="receipt_handle"
-                receipt=self.closeout/"00.json"
-                stamp=_stamp(receipt)
-                if stamp is None or not 0<stamp[2]<=_LIMIT:
-                    raise PlanRejected("native raw closeout receipt absent")
-                rh,rid=held.enter_context(_pin(receipt,directory=False,volume=volume,owner=self.sid,
-                                               share_write=False))
-                _private_acl(rh,self.sid)
-                code,payload=f.ReadFile(rh,stamp[2])
-                if code or len(payload)!=stamp[2] or rid[1]!=stamp[1]:
+                code,payload=f.ReadFile(guard,guard_stamp[2])
+                if code or len(payload)!=guard_stamp[2]:
                     raise PlanRejected("native raw closeout receipt unreadable")
                 def verify():
                     still()
-                    for h in (guard,arc,rh):
+                    for h in (guard,arc):
                         _private_acl(h,self.sid)
                     if (saved() is not True or self.folder.exists() or self.folder.is_symlink()
-                            or _handle_id(guard,directory=True,volume=volume)!=guard_id
+                            or _handle_id(guard,directory=False,volume=volume)!=guard_id
                             or _handle_id(arc,directory=True,volume=volume)!=arc_id
-                            or _handle_id(rh,directory=False,volume=volume)!=rid
-                            or _stamp(self.closeout,directory=True)!=guard_stamp
-                            or _stamp(archive,directory=True)!=archive_stamp
-                            or _stamp(receipt)!=stamp
-                            or tuple(p.name for p in self.closeout.iterdir())!=("00.json",)):
+                            or _closeout_stamp(self.closeout)!=guard_stamp
+                            or _stamp(archive,directory=True)!=archive_stamp):
                         raise PlanRejected("native raw archived evidence changed")
                 stage[0]="receipt_verification"
                 verify()
@@ -538,24 +520,24 @@ class WindowsRawPhaseCandidateStore:
                     raise PlanRejected("native raw archived terminal changed")
                 if retire_guard:
                     # Final atomic commit: only the verified native
-                    # closeout directory may move, to the exact absent fixed
+                    # closeout file may move, to the exact absent fixed
                     # leaf, while all actual data and receipts are held.
-                    if (not allowed() or _stamp(closed,directory=True) is not None):
+                    if (not allowed() or _closeout_stamp(closed) is not None):
                         raise PlanRejected("native raw closeout consent changed")
                     stage[0]="guard_rename"
                     status=_nt_relative_rename_status(guard,closed_packet)
                     if status!=0:
                         raise PlanRejected(f"native raw closeout rename unconfirmed (NTSTATUS 0x{status:08x})")
                     stage[0]="guard_readback"
-                    if (_stamp(self.closeout,directory=True) is not None
-                            or _stamp(closed,directory=True)!=guard_stamp
-                            or _handle_id(guard,directory=True,volume=volume)!=guard_id
-                            or _stamp(closed/"00.json")!=stamp
-                            or tuple(p.name for p in closed.iterdir())!=("00.json",)
-                            or _handle_id(rh,directory=False,volume=volume)!=rid):
+                    fresh=_closeout_stamp(closed)
+                    f.SetFilePointer(guard,0,c.FILE_BEGIN)
+                    status,readback=f.ReadFile(guard,guard_stamp[2])
+                    if (_closeout_stamp(self.closeout) is not None
+                            or fresh is None or fresh[:4]!=guard_stamp[:4]
+                            or _handle_id(guard,directory=False,volume=volume)!=guard_id
+                            or status or readback!=payload):
                         raise PlanRejected("native raw completed closeout evidence changed")
                     _private_acl(guard,self.sid)
-                    _private_acl(rh,self.sid)
                 return outcome
 
     def finish(self, intent):
