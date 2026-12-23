@@ -15,7 +15,7 @@ from awqm.incidents import Incidents
 from tools.desktop_http_fixture import server
 from tools.ui3_incident_rf_filters import sample_view, service_fixture
 from tools.browser_validation import fixture_spki, login
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 
 
 def verify(browser, devices, base, credential, viewport):
@@ -57,12 +57,14 @@ def verify(browser, devices, base, credential, viewport):
     current=page.locator("[data-inc-tab=current]")
     if current.get_attribute("aria-selected")!="true":
         current.click()
+    expand_incident_tools(page)
     scope=page.locator("#inc-current-formal")
     ap_button=scope.get_by_role("button",name=name,exact=True).first
     panel=page.locator("#detailBody")
     expect(ap_button).to_be_visible(timeout=15000)
     ap_button.click()
     expect(panel.get_by_role("heading",name=name+" · 현재 AP 요약")).to_be_visible()
+    expect(panel.get_by_text("AP 연결 단말 수",exact=True)).to_be_visible()
     launch=panel.get_by_role("button",name="단말별 사용량 보기")
     launch.click()
     start=panel.get_by_role("button",name="5분 관측 시작")

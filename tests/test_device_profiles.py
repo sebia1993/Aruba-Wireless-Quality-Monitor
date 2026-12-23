@@ -90,8 +90,26 @@ class ProfileTests(unittest.TestCase):
             except ValueError:
                 return False
 
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            self.assertEqual(sum(pool.map(add, profiles)), len(profiles))
+        # Capture only SQLite error class/code and source line on failure;
+        # the production exception intentionally hides database details.
+        from collections import deque
+        from traceback import extract_tb
+        evidence=deque(maxlen=10)
+        record=devices.record_suppressed_exception
+        def trace(location, exc):
+            frames=extract_tb(exc.__traceback__)
+            evidence.append({"location":location,"error":type(exc).__name__,
+                "sqlite_code":getattr(exc,"sqlite_errorcode",None),
+                "sqlite_name":getattr(exc,"sqlite_errorname",None),
+                "line":frames[-1].lineno if frames else None})
+            return record(location,exc)
+        try:
+            with patch.object(devices,"record_suppressed_exception",side_effect=trace), \
+                 ThreadPoolExecutor(max_workers=5) as pool:
+                self.assertEqual(sum(pool.map(add, profiles)), len(profiles))
+        except Exception:
+            print("PROFILE_CONCURRENT_WRITE_EVIDENCE",list(evidence),flush=True)
+            raise
         saved = self.store.list()
         self.assertEqual(saved, profiles)
         with self.assertRaises(ValueError):

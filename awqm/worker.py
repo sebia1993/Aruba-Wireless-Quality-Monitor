@@ -5,7 +5,7 @@ provided by tests; a future approved service will inject the pinned SSH session.
 Only commands with a parser are enabled in this increment.
 """
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from threading import Lock
 from typing import NamedTuple
@@ -131,6 +131,7 @@ class Reading:
     run_id: str|None=None
     received_mono: float|None=None
     hang_scope: tuple|None=None
+    _radio_capture_key: str|None=field(default=None,repr=False,compare=False)
 
 
 class _IdentityFrame(NamedTuple):
@@ -466,6 +467,7 @@ class ControllerWorker:
             "commands":commands,
             "radio_worker_instance":self.instance_id,
             "raw_radio_at":raw_radio_at,
+            "_raw_radio_capture_key":latest_radio._radio_capture_key if raw_radio_at is not None else None,
             "raw_radios":raw_radios,
         }
     def _build_association_snapshot_locked(self):
@@ -563,7 +565,8 @@ class ControllerWorker:
             self.service_collection_watch.cycle(name, status, period)
         r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics), run_id=run_id,
-                  received_mono=self.clock() if run_id else None)
+                  received_mono=self.clock() if run_id else None,
+                  _radio_capture_key=uuid4().hex if name==RADIO_COMMAND and status=="success" else None)
         if name == RADIO_COMMAND:
             prior = self.outcomes.get(name)
             skipped = self.protection_skips.get(name)
@@ -1827,7 +1830,8 @@ class ControllerWorker:
         # cannot retroactively attach it to a different physical AP or score it.
         self._desktop_history_only = (self.generation, radio_at)
         return ControllerSnapshot(self.controller, radio_at, inventory.data, active.data, radio.data, None,
-                                  inventory_at=inventory.observed_at, anchor_at=active.observed_at)
+                                  inventory_at=inventory.observed_at, anchor_at=active.observed_at,
+                                  _radio_capture_key=radio._radio_capture_key)
 
     def identity_only_snapshot(self, now, *, desktop=False):
         """Read atomically published claims without waiting on an in-flight poll."""
@@ -1889,7 +1893,8 @@ class ControllerWorker:
                 inventory_at=times[0],anchor_at=times[1],association_at=a.observed_at if assoc is not None else None,
                 field_tag=tag,field_until=until,field_connection=self.instance_id+":"+str(self.generation),
                 field_profile=self.schedule.mode,radio_interval=lims["radio_interval"],
-                assoc_interval=lims["assoc_interval"],bss_interval=lims["bss_interval"])
+                assoc_interval=lims["assoc_interval"],bss_interval=lims["bss_interval"],
+                _radio_capture_key=readings[2]._radio_capture_key)
 
 class ClusterWorkers:
     def __init__(self,workers):

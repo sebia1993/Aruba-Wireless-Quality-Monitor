@@ -202,7 +202,16 @@ def verify(browser, server):
             assert len(starts) == 1, starts
             page.locator("#nav [data-view=observations]").click()
             open_command_browser(page)
-            expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
+            try:
+                expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
+            except AssertionError:
+                # Discriminate delayed UI from a single admitted fixture start.
+                # Only fixture slot labels and fixed status attributes, never credentials.
+                statuses=page.locator("#test-results tr").evaluate_all(
+                    "rows=>rows.map(row=>({state:row.dataset.testStatus||null}))")
+                print("COLLECTION_START_STATUS",json.dumps({"states":statuses,
+                    "synthetic_starts":devices.monitor.requests,"header_requests":len(starts)}),flush=True)
+                raise
             expected_starts = [("WLC-1", False), ("WLC-2", False)]
             assert devices.monitor.requests == expected_starts
             expect(opener).to_have_text("“Group”")

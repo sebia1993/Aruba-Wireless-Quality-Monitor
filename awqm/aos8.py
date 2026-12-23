@@ -4,7 +4,7 @@ These parsers are tested against invented, documentation-shaped fixtures, not
 captured production output. A layout mismatch fails closed.
 """
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 from math import isfinite
 import re
@@ -507,6 +507,8 @@ class ControllerSnapshot:
     radio_interval: int = 60
     assoc_interval: int = 120
     bss_interval: int = 300
+    # Internal response identity; never part of the persisted/public Radio row.
+    _radio_capture_key: str | None = field(default=None, repr=False, compare=False)
 
 def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
     """Only map physical radios with unique AP MAC, AAC and matching physical Radio ID.

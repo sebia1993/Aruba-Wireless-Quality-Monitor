@@ -40,11 +40,12 @@ class _RollbackOffer:
 
 
 class DesktopObservationRestore:
-    def __init__(self,state,*,guard,prepare,target_guard=_hold_native_target,usage=shutil.disk_usage):
+    def __init__(self,state,*,guard,prepare,target_guard=_hold_native_target,usage=shutil.disk_usage,confirmed=None):
         self.state=Path(state)
         self._guard,self._prepare,self._target_guard,self._usage=guard,prepare,target_guard,usage
         self._lock=RLock()
         self._offer=self._job=self._worker=None
+        self._confirmed=confirmed
 
     def preview(self,target,stamp,*,owner,authorized,quiescent):
         if not owner or authorized() is not True or quiescent() is not True:
@@ -125,6 +126,9 @@ class DesktopObservationRestore:
 
             def work():
                 registry=None
+                events=None
+                outcome_started=False
+                kind="rollback" if type(offer) is _RollbackOffer else "restore"
                 result={"state":"failed","source_retained":True}
                 try:
                     registry=LocationSelectionStore(self.state,owner="desktop")
@@ -132,6 +136,11 @@ class DesktopObservationRestore:
                     def timely():
                         return monotonic()<deadline and authorized() is True
                     with self._guard(registry.root,timely,quiescent) as (allowed,protected):
+                        from .backup_operation_events import BackupOperationEvents
+                        from time import time
+                        events=BackupOperationEvents(registry.root)
+                        events.publish(kind,"pending",at=int(time()),authorized=allowed)
+                        outcome_started=True
                         if type(offer) is _RollbackOffer:
                             retained=offer.retained
                             if inspect_retained_observation(registry,quiescent=allowed,
@@ -147,6 +156,8 @@ class DesktopObservationRestore:
                                 if active.collection!=update.collection or active.backup!=retained.current.backup:
                                     raise LocationRejected()
                                 result={"state":"rollback_verified","source_retained":True,"restart_required":True}
+                                try:events.publish(kind,"verified",at=int(time()),authorized=allowed)
+                                except (OSError,ValueError,RuntimeError):pass
                             return
                         with self._target_guard(offer.location.target,allowed) as pinned:
                             if registry.read()!=offer.current or pinned() is not True:
@@ -177,6 +188,13 @@ class DesktopObservationRestore:
                             if active.collection!=updated.collection or active.backup!=offer.current.backup:
                                 raise LocationRejected()
                             result={"state":"verified","source_retained":True,"restart_required":True}
+                            try:events.publish(kind,"verified",at=int(time()),authorized=allowed)
+                            except (OSError,ValueError,RuntimeError):pass
+                            if self._confirmed is not None:
+                                try:
+                                    if self._confirmed(owner,updated.revision) is True:
+                                        result["resume_offer_saved"]=True
+                                except (OSError,ValueError,RuntimeError):pass
                 except RestoreOperatorRecordsChanged:
                     result={"state":"operator_records_changed","source_retained":True}
                 except Exception as exc:
@@ -194,6 +212,14 @@ class DesktopObservationRestore:
                         except (OSError,RuntimeError,ValueError):
                             result={"state":"recovery_required","source_retained":True}
                 finally:
+                    # Failure may have released the native guard. Reacquire
+                    # it for metadata only; never write outside the owner
+                    # boundary or infer success from a partially moved point.
+                    if outcome_started and result["state"] not in ("verified","rollback_verified"):
+                        try:
+                            with self._guard(registry.root,authorized,quiescent) as (allowed,_):
+                                events.publish(kind,result["state"],at=int(time()),authorized=allowed)
+                        except (OSError,ValueError,RuntimeError):pass
                     with self._lock:
                         self._job=(owner,job,result)
             self._worker=Thread(target=work,name="awqm-observation-restore",daemon=True)

@@ -68,9 +68,13 @@ class DesktopOperations:
         self.storage_fence=DesktopStorageFence()
         self._collection_location=DesktopCollectionLocation(self.root,guard=self._collection_location_guard,
             prepare_approved=self.close)
+        from .restore_resume_offer import RestoreResumeOffer
+        self._restore_resume=RestoreResumeOffer(self.root,
+            binding=self._restore_resume_owner,revision=lambda:self.storage_paths.revision,
+            profile_binding=self._restore_resume_profile_binding)
         self._observation_restore=DesktopObservationRestore(self.root,
             guard=lambda state,auth,idle:self._collection_location_guard(state,auth,idle,restore=True),
-            prepare=self.close)
+            prepare=self.close,confirmed=self._restore_resume.publish)
         self._backup_delete=DesktopBackupDelete()
         from .manual_history_candidate import NativeHistoryCandidate
         self._manual_history = ManualHistoryReview(ManualHistoryPlanner(self.storage_paths.collection),
@@ -527,7 +531,7 @@ class DesktopOperations:
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
-            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref,
+            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref, noc_link_allowed=True,
         )
         if management_scope is not None and management_scope.management_area and filters.get("controller"):
             result.pop("management_area_summaries", None)  # A member is not an area total.
@@ -542,6 +546,10 @@ class DesktopOperations:
         if callable(health):
             result["collector_health"] = health()
         state = self._service_state()
+        if (filters.get("noc_current") == "1" and state in ("stopped", "missing")
+                and not getattr(self.devices, "handoff_pending", False)):
+            result.update(hang_web.noc_current(view,self.root,filters,admin=True,
+                owners={p.id:p.host for p in self.devices.profiles.list()}))
         if getattr(view, "observation_scope", None) is not None:
             # Do not substitute the unscoped delegated ledger in Service mode.
             if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
@@ -699,6 +707,10 @@ class DesktopOperations:
         lookup = getattr(monitor, "ap_stability_evidence", None)
         if include_tables and callable(lookup):
             result["ap_stability_evidence"] = lookup
+        if include_tables and callable(impact_lookup := getattr(self.diagnostics,"current_hang_packet_impact",None)):
+            result["hang_packet_impact"]=impact_lookup
+        if include_tables and callable(inventory_status := getattr(self.diagnostics, "desktop_inventory_status", None)):
+            result["desktop_inventory_status"] = inventory_status
         if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
             result["ap_down_reports"] = lookup_down
         if include_ap_down and callable(lookup_identified := getattr(monitor, "down_inventory", None)):
@@ -916,7 +928,10 @@ class DesktopOperations:
             value.pop("enabled_at")
             _,next_at=schedule_window(record.policy, now, last_claimed=record.last_claimed)
             recent=getattr(self.diagnostics,"scheduled_backup_event",lambda:None)()
-            return {"revision":revision(record),**value,"next_at":next_at,"event":recent}
+            from .backup_operation_events import BackupOperationEvents,backup_operation_text
+            manual=BackupOperationEvents(self.root).read()
+            return {"revision":revision(record),**value,"next_at":next_at,"event":recent,
+                    "manual_events":[text for event in manual if (text:=backup_operation_text(event)) is not None]}
         if not admitted():
             return 409, {"error":"local_backup_owner_required"}
         store=BackupScheduleStore(self.root)
@@ -1163,6 +1178,62 @@ class DesktopOperations:
         except LocationRejected:
             return 409,{"state":"location_review_unavailable"}
 
+    def _restore_resume_owner(self):
+        from hashlib import sha256
+        from .storage_locations import LocationSelectionStore
+        return sha256(repr(LocationSelectionStore(self.root,owner="desktop")._binding()).encode()).hexdigest()
+
+    def _restore_resume_profile_binding(self,ids):
+        # Only a bounded non-secret digest is kept across restart. Current
+        # credentials or session tokens are deliberately not a part of it.
+        import sqlite3
+        from contextlib import closing
+        from hashlib import sha256
+        from .collection_policy import load_collection_policy
+        try:
+            with self.devices.profiles._lock, closing(sqlite3.connect(
+                    (self.root/"devices.sqlite3").absolute().as_uri()+"?mode=ro",uri=True,timeout=.15)) as db:
+                db.execute("BEGIN")
+                account=db.execute("SELECT username,revision,credential IS NULL FROM shared_account WHERE id=1").fetchone()
+                if account is None or not account[-1]:return None
+                items=[]
+                for id in ids:
+                    profile=db.execute("SELECT host,username,revision,credential IS NULL FROM profiles WHERE id=?",(id,)).fetchone()
+                    if profile is None or not profile[-1] or profile[1]!=account[0]:return None
+                    host=profile[0]
+                    role=db.execute("SELECT role FROM device_roles WHERE host=?",(host,)).fetchone()
+                    pin=db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",(host,)).fetchone()
+                    blocked=db.execute("SELECT 1 FROM paused_collection WHERE host=? UNION ALL SELECT 1 FROM wlc_account_exceptions WHERE id=? LIMIT 1",(host,id)).fetchone()
+                    if blocked or not pin or (role and role[0] not in ("wlc","mm")):return None
+                    items.append((id,profile,role,pin))
+            policy=load_collection_policy(self.root).policy_version
+            return sha256(repr((account,items,policy)).encode()).hexdigest()
+        except (OSError,ValueError,sqlite3.Error,RuntimeError):return None
+
+    def _capture_restore_resume(self,owner,authorized):
+        # Read exact ordinary, healthy workers under the existing monitor
+        # lock. This does not send CLI, stop or restart a device.
+        devices=self.devices
+        with devices.lock:
+            if (not authorized() or devices.batch is not None or devices._exception_probe is not None
+                    or devices._paused_targets or devices._ap_detail):return 0
+            epoch=devices.profiles.storage_resume_epoch()
+            if epoch is None:return 0
+            with devices.monitor._lock:
+                cohort=devices.monitor._storage_resume_cohort_locked()
+            profiles={p.id:p for p in devices.profiles.list()}
+            ids=tuple(sorted(item.slot for item in cohort))
+            if not ids or any(item.slot not in profiles or
+                    devices.profiles.storage_resume_identity_current(profiles[item.slot],item.fingerprint,epoch) is None
+                    for item in cohort):return 0
+            count=self._restore_resume.capture(owner,ids)
+            with devices.monitor._lock:
+                still_current=cohort==devices.monitor._storage_resume_cohort_locked()
+            if not still_current or authorized() is not True:
+                self._restore_resume.cancel(owner)
+                return 0
+            return count
+
     def _desktop_observation_restore(self, request, owner, authorize):
         import json
         from .offline_analysis_http import _unique_keys
@@ -1192,7 +1263,9 @@ class DesktopOperations:
                 raise ValueError
             fields=json.loads(raw,object_pairs_hook=_unique_keys)
             keys={"preview":{"action","target","requested_at"},"rollback_preview":{"action"},"apply":{"action","receipt","approved"},
-                  "cancel":{"action","receipt"},"status":{"action","job"}}
+                  "cancel":{"action","receipt"},"status":{"action","job"},
+                  "capture_resume":{"action"},"resume_offer":{"action"},
+                  "review_resume":{"action","receipt","approved"}}
             if type(fields) is not dict or type(fields.get("action")) is not str or fields.keys()!=keys.get(fields["action"]):
                 raise ValueError
             for key in ("receipt","job"):
@@ -1205,11 +1278,23 @@ class DesktopOperations:
         try:
             if action=="status":
                 return 200,coordinator.status(owner,fields["job"])
+            if action=="resume_offer":
+                return 200,{"offer":self._restore_resume.status() if authorized() else None}
+            if action=="review_resume":
+                if authorized() is not True:return 403,{"state":"access_denied"}
+                ids=self._restore_resume.consume(fields["receipt"],approved=fields["approved"])
+                return (200,{"state":"reviewed","targets":ids,"started":0}) if ids else (409,{"state":"stale"})
             if self.storage_fence.restart_required:
                 return 409,{"state":"restart_required"}
+            if action=="capture_resume":
+                self._restore_resume.cancel(owner)
+                count=self._capture_restore_resume(owner,authorized)
+                return 200,{"state":"captured" if count else "unavailable","count":count}
             if action=="cancel":
+                self._restore_resume.cancel(owner)
                 return 200,coordinator.cancel(owner,fields["receipt"])
             if action=="rollback_preview":
+                self._restore_resume.cancel(owner)
                 return 200,coordinator.preview_rollback(owner=owner,authorized=authorized,quiescent=quiescent)
             if action=="preview":
                 return 200,coordinator.preview(parse_windows_backup_target(fields["target"]),
@@ -1581,7 +1666,7 @@ class DesktopOperations:
                     include_ap_down=True, include_ap_idle=True, include_ap_area_loss=True,
                     include_ap_models="model_chips=1" in path.query.split("&"),
                 )
-            elif path.path == "/api/observations/ap" and "summary=1" in path.query.split("&"):
+            elif path.path == "/api/observations/ap":
                 cache=lambda: self.desktop_observation_cache(include_ap_summary=True)
             elif path.path.startswith("/api/observations/"):
                 cache = self.desktop_observation_cache

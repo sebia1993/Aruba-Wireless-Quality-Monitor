@@ -21,6 +21,9 @@ from tests.test_device_monitor import Session,profile,until
 
 
 class StorageResumeDispatchTests(TestCase):
+    def test_restore_capture_records_only_four_existing_collectors_without_start_or_stop(self):
+        self._scenario("restore_capture")
+
     def test_exact_previously_active_cohort_rejoins_after_real_writer_recovery(self):
         self._scenario("recover")
 
@@ -118,11 +121,11 @@ class StorageResumeDispatchTests(TestCase):
                 recovery.set()
                 return real_recover()
 
-            def request(server,fields,*,token="fixture-token",origin=None):
+            def request(server,fields,*,token="fixture-token",origin=None,source="/api/operations/storage-resume"):
                 port=server.server_port
                 conn=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
                 try:
-                    conn.request("POST","/api/desktop/analysis",body=json.dumps({"source":"/api/operations/storage-resume",
+                    conn.request("POST","/api/desktop/analysis",body=json.dumps({"source":source,
                         "fields":{"payload":json.dumps(fields)}}),headers={"Content-Type":"application/json",
                         "X-AWQM-Settings":token,"Origin":origin or f"http://127.0.0.1:{port}"})
                     reply=conn.getresponse()
@@ -165,6 +168,17 @@ class StorageResumeDispatchTests(TestCase):
                                       else "fixture-password").result(3)
                     until(lambda:active==expected)
                     owner=monitor._owner
+                    if case=="restore_capture":
+                        route="/api/operations/observation-restore"
+                        self.assertEqual(request(server,{"action":"capture_resume"},token="wrong",source=route)[0],403)
+                        status,data=request(server,{"action":"capture_resume"},source=route)
+                        self.assertEqual((status,data),(200,{"state":"captured","count":4}))
+                        self.assertEqual(request(server,{"action":"resume_offer"},source=route),(200,{"offer":None}))
+                        self.assertEqual(active,expected)
+                        self.assertIs(monitor._owner,owner)
+                        self.assertFalse(any(s.closed for s in old))
+                        self.assertEqual(authenticated,[])
+                        return
                     optin={"action":"configure","enabled":True,"confirmed":True}
                     self.assertFalse(request(server,{"action":"status"})[1]["requested"])
                     self.assertEqual(request(server,optin,token="wrong")[0],403)

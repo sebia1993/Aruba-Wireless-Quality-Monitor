@@ -1,0 +1,197 @@
+"""X02: real four-screen Desktop journeys; DPR is browser emulation, not Win11 DPI."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_playwright
+
+from awqm.diagnostic_view import DiagnosticView
+from awqm.incidents import Incidents
+from awqm.model import Radio
+from awqm.storage import Store
+from tools.desktop_http_fixture import server
+from tools.ui3_noc_pager import publish_exact_demo_case
+
+
+def exercise(page, url, key, stamp, *, touch, delay_cases=False):
+    page.set_default_timeout(6500)
+    page.clock.install(time=datetime.fromtimestamp(stamp + 1, tz=timezone.utc))
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def reachable(locator):
+        expect(locator).to_be_visible()
+        locator.scroll_into_view_if_needed()
+        # After normal scroll, at least one position in the middle third of the
+        # control must receive pointer input, and its width must fit the viewport.
+        target = locator.element_handle()
+        try:
+            page.wait_for_function("""node => {
+              const r = node.getBoundingClientRect();
+              const y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom))/2;
+              return r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 &&
+                y > r.top && y < r.bottom &&
+                [1/3,1/2,2/3].some(f => node.contains(document.elementFromPoint(r.left+r.width*f,y)));
+            }""", arg=target, timeout=1800)
+        except BrowserTimeout:
+            # Distinguish a replaced DOM node from an obscured live control.
+            # Only fixed state and geometry, never text or page content.
+            geometry = """node => {
+              const r = node.getBoundingClientRect();
+              const y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom))/2;
+              const hits = [1/3,1/2,2/3].map(f => {
+                const hit = document.elementFromPoint(r.left+r.width*f,y);
+                return !hit ? 'none' : node.contains(hit) ? 'target' :
+                  hit.closest('.workspace-heading') ? 'sticky-heading' : 'other';
+              });
+              return {connected:node.isConnected, box:[r.left,r.top,r.right,r.bottom],
+                      viewport:[innerWidth,innerHeight], hits, modal:!!node.closest('dialog')};
+            }"""
+            try:
+                original = target.evaluate(geometry)
+                current = locator.evaluate(geometry, timeout=250)
+                print("X02_REACHABILITY", json.dumps({"original":original,"current":current}), flush=True)
+            except Exception as error:
+                print("X02_REACHABILITY", type(error).__name__, flush=True)
+            raise
+
+    def activate(locator):
+        reachable(locator)
+        if touch:
+            locator.tap()
+        else:
+            locator.focus()
+            expect(locator).to_be_focused()
+            locator.press("Enter")
+
+    def no_page_overflow():
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+    page.goto(url + "#settings=" + key)
+    activate(page.locator("#nav [data-view=observations]"))
+    quality = page.get_by_role("navigation", name="품질 및 장애 화면")
+    for name in ("AP 목록", "장애 관리"):
+        reachable(quality.get_by_role("button", name=name, exact=True))
+    controls = page.get_by_role("group", name="AP 상태별 조회")
+    for name in ("이상 의심 AP", "장애 AP"):
+        reachable(controls.get_by_role("button", name=name, exact=True))
+    no_page_overflow()
+
+    row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="TEST-AP-02")
+    activate(row.locator("[data-physical-ap]"))
+    detail = page.locator("#detailBody")
+    expect(detail.get_by_role("region", name="AP 요약", exact=True)).to_be_visible()
+    reachable(detail.locator(".ap-summary-total"))
+    activate(detail.get_by_text("Radio 근거 및 상세", exact=True))
+    reachable(detail.get_by_role("button", name="Radio 상세·이력", exact=True))
+    activate(page.locator("#close"))
+    no_page_overflow()
+
+    held=[]
+    def delay_case(route):
+        body=route.request.post_data_json or {}
+        if str(body.get("source","")).startswith("/api/incidents/cases?") and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    if delay_cases:
+        page.route("**/api/desktop/analysis",delay_case)
+    activate(page.locator("#quality-incidents"))
+    summary=page.locator("#incident-investigation-tools > summary")
+    if delay_cases:
+        # Hold the real index response until the operator reaches the
+        # visible next control at the failing 910x512 CSS viewport.
+        reachable(summary)
+        assert held,"case route not captured"
+        geometry="""node=>{const r=node.getBoundingClientRect();return {
+          top:r.top,bottom:r.bottom,viewport:innerHeight,scrollY:window.scrollY}}"""
+        before=summary.evaluate(geometry)
+        with page.expect_response(lambda r:r.request.post_data_json and str(r.request.post_data_json.get("source","")).startswith("/api/incidents/cases?")):
+            held[0].continue_()
+        expect(page.locator("#incident-index [role=status]")).not_to_contain_text("사건 기록을 확인하는 중입니다.")
+        after=summary.evaluate(geometry)
+        print("X02_DELAYED_CASE_GEOMETRY",json.dumps({"before":before,"after":after}),flush=True)
+        assert abs(after["top"]-before["top"])<=2, "visible investigation control shifted after async index response"
+        page.unroute("**/api/desktop/analysis",delay_case)
+    activate(summary)
+    action = page.locator("#inc-current-formal").get_by_role("button", name="TEST-AP-02", exact=True)
+    activate(action)
+    expect(detail.get_by_role("heading", name="TEST-AP-02 · 현재 AP 요약", exact=True)).to_be_visible()
+    expect(detail).to_contain_text("장애 발생 시점이 아닌 현재 수집 결과입니다.")
+    activate(page.locator("#close"))
+    no_page_overflow()
+
+    activate(page.locator("#nav [data-view=overview]"))
+    activate(page.locator("#noc-mode"))
+    page.evaluate("() => window.awqmRefreshOverview()")
+    cards = page.locator(".operator-noc-card")
+    expect(cards).to_have_count(4)
+    expect(page.locator(".operator-noc-counts dd")).to_have_text(
+        ["4 / 4대", "126 / 128대", "1대", "1대", "1대", "1대"])
+    activate(cards.first.get_by_text("최근 24시간 연결 이력", exact=True))
+    expect(cards.first.get_by_role("cell", name="끊김 확인")).to_be_visible()
+    reachable(cards.get_by_role("button", name="Hang 근거 보기", exact=True))
+    reachable(cards.get_by_role("button", name="AP 요약 보기", exact=True))
+    no_page_overflow()
+    assert not errors, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", type=int, choices=range(14), help="Run one numbered diagnostic case.")
+    parser.add_argument("--evidence", type=Path, help="Directory for screenshots of layout failures.")
+    args = parser.parse_args()
+    if args.evidence:
+        args.evidence.mkdir(parents=True, exist_ok=True)
+    # Exact physical viewport divided by device scale, matching the CSS area
+    # available at equivalent display scaling without changing OS settings.
+    cases = [(360, 800, 1, True, False), (768, 1024, 1, True, False)]
+    cases += [(w, h, dpr, False, forced) for w, h in ((1366, 768), (1920, 1080))
+              for dpr in (1, 1.25, 1.5) for forced in (False, True)]
+    if args.case is not None:
+        cases = [cases[args.case]]
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        root, stamp = Path(tmp), int(time()) - 10
+        with Store(root / "data", mode="diagnostic") as store, server(root / "desktop") as (url, key, devices), \
+                pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
+            devices.profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1"])
+            view = DiagnosticView(store, lambda: stamp)
+            publish_exact_demo_case(view, stamp)
+            ledger = Incidents(store, clock=lambda: stamp)
+            view.incidents = ledger
+            rid = "test:02:00:00:00:00:02"
+            radio = Radio(rid + ":0", rid, "TEST-AP-02", "WLC-1", "5GHz", 44, stamp, 91, 5, -96)
+            with ledger.transaction() as db:
+                ledger.observe(db, radio, "fixture", SimpleNamespace(status="DETECTED"), 50)
+            with patch.object(devices.operations.diagnostics, "view", return_value=view):
+                for width, height, dpr, touch, forced in cases:
+                    page = browser.new_page(
+                        viewport={"width": int(width/dpr), "height": int(height/dpr)},
+                        device_scale_factor=dpr, has_touch=touch,
+                        forced_colors="active" if forced else "none")
+                    try:
+                        assert page.evaluate("matchMedia('(forced-colors: active)').matches") == forced
+                        exercise(page, url, key, stamp, touch=touch,
+                                 delay_cases=(width,height,dpr)==(1366,768,1.5) and not forced)
+                    except Exception:
+                        if args.evidence:
+                            filename = f"x02-{width}x{height}-{dpr}-touch{touch}-forced{forced}.png"
+                            page.screenshot(path=str(args.evidence / filename), animations="disabled")
+                        raise
+                    finally:
+                        page.close()
+                    print(json.dumps({"size": [width, height], "scale": dpr,
+                                      "touch": touch, "forced_colors": forced, "screens": 4}),
+                          flush=True)
+            assert not devices.monitor.requests
+    print("X02 synthetic Desktop: four screens, zero collector requests; native Windows DPI not tested.")
+
+
+if __name__ == "__main__":
+    main()

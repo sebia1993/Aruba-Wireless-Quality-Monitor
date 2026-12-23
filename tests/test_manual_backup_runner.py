@@ -58,6 +58,10 @@ class ManualBackupRunnerTests(TestCase):
         from awqm.maintenance import Maintenance,BackgroundMaintenance
         m=Maintenance(self.source,self.target,usage=self.space,core_only=True,desktop=True,
                       backup_schedule_root=self.root,backup_owner_authorized=lambda:True)
+        from awqm.backup_operation_events import BackupOperationEvents
+        scheduled={"state":"failed","cause":"disk_protection","at":1780000000,"slot":1780000000,
+                   "next_at":1780003600,"retry":"next_slot"}
+        m.state["scheduled_backup_event"]=scheduled
         bg=BackgroundMaintenance(m)
         self.addCleanup(bg.close)
         self.assertTrue(bg.submit_manual_backup("fixture-job",authorized=lambda:True))
@@ -67,6 +71,9 @@ class ManualBackupRunnerTests(TestCase):
         self.assertEqual(len(list(self.target.iterdir())),1)
         self.assertFalse(self.schedule.read().policy.enabled)
         self.assertIsNone(bg.manual_backup_status("other-job"))
+        self.assertEqual(m.state["scheduled_backup_event"],scheduled)
+        event,=BackupOperationEvents(self.root).read()
+        self.assertEqual((event["kind"],event["state"],event["cause"]),("manual_backup","verified","verified"))
 
     def test_desktop_receipt_is_owner_bound_consumed_on_cancel_and_confirm(self):
         from awqm.desktop_operations import DesktopOperations

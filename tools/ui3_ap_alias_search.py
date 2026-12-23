@@ -1,4 +1,5 @@
 """Desktop scoped search and private, explicit Service AP alias editing."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 import json
 from pathlib import Path
@@ -141,6 +142,7 @@ def main():
             detail=page.locator("#detailBody")
             alias_requests=[]
             page.on("request", lambda r: alias_requests.append(r.method) if "/api/observations/ap-alias" in r.url else None)
+            open_ap_equipment(page)
             expect(detail.get_by_role("button",name="내 위치 별칭 편집")).to_be_visible()
             assert alias_requests==[]
             detail.get_by_role("button",name="내 위치 별칭 편집").click()
@@ -170,6 +172,7 @@ def main():
             expect(q).to_be_focused()
             q.fill(alias)
             own_row.press("Enter")
+            open_ap_equipment(page)
             detail.get_by_role("button",name="내 위치 별칭 편집").click()
             expect(field).to_have_value(alias)
             other=br.new_page()
@@ -180,6 +183,7 @@ def main():
             other.locator("#obs-hub-query").fill("")
             other_rows.get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
             other_detail=other.locator("#detailBody")
+            open_ap_equipment(other)
             other_detail.get_by_role("button",name="내 위치 별칭 편집").click()
             expect(other_detail.get_by_label("내 위치 별칭",exact=True)).to_be_enabled()
             expect(other_detail.get_by_label("내 위치 별칭",exact=True)).to_have_value("")
@@ -190,6 +194,7 @@ def main():
             expect(page.locator("#obs-hub-query")).to_have_value(alias)
             page.locator("#obs-hub-query").fill(new_label)
             rows.get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
+            open_ap_equipment(page)
             detail.get_by_role("button",name="내 위치 별칭 편집").click()
             expect(field).to_have_value(new_label)
             field.fill("")

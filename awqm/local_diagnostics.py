@@ -27,7 +27,8 @@ from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
 from .desktop_client_table import ClientTables
 from .desktop_client_cohort import (ACTIVE, ASSOCIATION, DesktopScope, INVENTORY, desktop_inventory_identity,
-                                    desktop_round_attempts, verify_corroborated_batch)
+                                    desktop_round_attempts, routine_parser_times_mismatch,
+                                    verify_corroborated_batch)
 from .dpapi import DPAPIError
 from .field_validation import fingerprint
 from .fs_safe import cleanup_stale_temp_files
@@ -845,6 +846,7 @@ class LocalDiagnostics:
                 with ExitStack() as setup:
                     runtime = self._build_runtime(cfg, setup, _desktop_proof)
                     runtime.engine.stability_runtime.publish = getattr(self, "stability_publish", None)
+                    runtime.engine.stability_runtime.publish_connection = getattr(self, "stability_connection_publish", None)
                     if runtime.engine.hang_detector is not None:
                         runtime.engine.hang_detector.alert_publish = getattr(self, "hang_publish", None)
                     for worker in runtime.engine.workers.values():
@@ -956,23 +958,25 @@ class LocalDiagnostics:
         if current_radio is None:
             result = engine.pulse(external_frames=frames, desktop_history=history_sample)
         else:
-            scope, at, captures, run, installed, still_owned, identity, attempts = current_radio
+            scope, at, captures, run, installed, still_owned, identity, attempts, rejection = current_radio
+            required=(RADIO,) if rejection else (RADIO,ACTIVE,ASSOCIATION)
             with engine.store.capture_radio_stage(at) as stage:
                 result = engine.pulse(external_frames=frames, desktop_history=history_sample)
                 if (not engine.error and still_owned()
-                        and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
+                        and captures.matches_routine_receipt(run, installed, required)):
                     payloads = {}
                     proven = engine.store.corroborated_site_round(engine.site, at, stage, payloads=payloads)
                     published = set(engine.published_radios)
                     proven = {ap: rows for ap, rows in proven.items()
                               if all((rid, at) in published for rid, _ in rows)}
                     if (proven and still_owned()
-                            and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION))):
+                            and captures.matches_routine_receipt(run, installed, required)):
                         now = int(time.time())
                         inventory = identity.current_receipt(scope, now)
-                        verified = verify_corroborated_batch(scope, inventory, attempts,
-                            {ap: payloads[ap] for ap in proven}, site=engine.site, now=now)
-                        if still_owned() and captures.matches_routine_receipt(run, installed, (RADIO, ACTIVE, ASSOCIATION)):
+                        verified = ({ap:(rejection,None,None,at) for ap in proven}
+                                    if rejection else verify_corroborated_batch(scope, inventory, attempts,
+                                        {ap: payloads[ap] for ap in proven}, site=engine.site, now=now))
+                        if still_owned() and captures.matches_routine_receipt(run, installed, required):
                             self._desktop_current_radio[scope.owner[0]] = (scope, at, MappingProxyType(proven))
                             if verified:
                                 self._desktop_current_clients[scope.owner[0]] = (
@@ -1078,9 +1082,31 @@ class LocalDiagnostics:
         if not 0 <= stamp <= 253402300799 or not still_owned():
             return None
         measurements = desktop_round_attempts(scope, scope, captures, run, installed, readings, at, attempted)
+        rejection=("association_time_mismatch" if measurements
+                   and routine_parser_times_mismatch(measurements) else None)
         if not measurements:
+            if not captures.matches_routine_receipt(run,installed,(RADIO,)):
+                return None
+            rejection="association_unverified"
+            if captures.matches_routine_receipt(run,installed,(RADIO,ACTIVE)):
+                reason=captures.routine_receipt_reason(run,installed,(ASSOCIATION,))
+                rejection={"foreign_owner":"association_different_owner",
+                           "different_round":"association_different_round"}.get(reason,rejection)
+        return scope, stamp, captures, run, installed, still_owned, identity, measurements, rejection
+
+    def desktop_inventory_status(self, slot_id, now):
+        if not self._lock.acquire(blocking=False):
             return None
-        return scope, stamp, captures, run, installed, still_owned, identity, measurements
+        try:
+            if self._runtime is None or self._storage_failure:
+                return None
+            engine = self._runtime.engine
+            worker = engine.workers.get(slot_id)
+            if worker is None or engine.paused or engine.error or not engine.store.stability.enabled:
+                return None
+            return engine.stability_runtime.desktop_inventory_status(worker, now)
+        finally:
+            self._lock.release()
 
     def take_desktop_inventory_advance(self, slot_id, session, now, due, last, interval):
         if not self._lock.acquire(blocking=False):
@@ -1365,6 +1391,18 @@ class LocalDiagnostics:
             if action == "cancel":
                 return self._manual.cancel("desktop-user",fields["epoch"],fields["receipt_id"])
             raise ValueError("invalid reservation action")
+
+    def current_hang_packet_impact(self,slot,physical):
+        """Bounded read of an existing exact optional packet cohort, never SSH."""
+        with self._lock:
+            if self._runtime is None or self._error or self._stop.is_set():
+                return None
+            engine=self._runtime.engine
+            monitor=engine.hang_detector
+            worker=engine.workers.get(slot)
+            if not monitor or not monitor.optional or worker is None:
+                return None
+            return monitor.optional.current_packet_impact(worker,physical)
 
     def record_hang_action(self, fields, audit):
         from .collection_owner import local_collection_lease

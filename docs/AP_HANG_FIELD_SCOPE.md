@@ -6,9 +6,9 @@
 
 ## 선택 수집을 여는 조건
 
-§0의 현장 검증 뒤 로컬 관리자만 소유자 프로필의 `config/hang-failure-scopes.json`을 준비한다. 이 파일은 현장 PC에 둔다. 최초 설치 후 수집 프로세스를 다시 시작하면 Desktop 단독 모드와 Service가 같은 형식의 설정을 읽는다. 설정에서 해당 경로의 허용을 켜고 검증된 MD별 옵트인을 켠다. 최초 응답은 기준선으로 저장한다. 표적 조회는 현재 물리 AP와 열린 사건을 재확인한 뒤 동일 SSH 세션의 유휴 슬롯에서 진행한다.
+§0의 현장 검증 뒤 로컬 관리자만 소유자 프로필의 `config/hang-failure-scopes.json`을 준비한다. 이 파일은 현장 PC에 둔다. 최초 설치 후 수집 프로세스를 다시 시작하면 Desktop 단독 모드와 Service가 같은 형식의 설정을 읽는다. 설정에서 해당 경로의 허용을 켜고 검증된 MD별 옵트인을 켠다. 최초 응답은 기준선으로 저장한다. 표적 조회는 현재 물리 AP와 열린 사건을 재확인한 뒤 동일 SSH 세션의 유휴 슬롯에서 진행한다. 같은 소유자·세션에서 신뢰된 실제 Down이 확인되면 그 AP의 대기 조회는 중지하고 진행 중 결과는 폐기한다. 다른 AP는 영향을 받지 않는다.
 
-파일의 최상위 필드는 정수 `version`(1)과 `nodes` 배열이다. 각 노드에는 다음 필드가 필요하다.
+파일의 최상위 필드는 정수 `version`(2)과 `nodes` 배열이다. 각 노드에는 다음 필드가 필요하다. 이전 v1은 기존 검증된 일괄 범위만 유지하고 대상 조회는 보류하며, 현장 관리자가 v2의 AP별 목록을 새로 승인한 뒤 옵트인을 다시 켜야 한다. 승인 목록의 값은 화면·로그·공개 자료에 내보내지 않는다.
 
 | 필드 | 현장에서 입력할 값 |
 | --- | --- |
@@ -18,6 +18,7 @@
 | `checks` | `read_only`, `target_comparison`, `complete_footer`, `output_scope`, `row_identity`, `reason_mapping`, `timing_and_load`, `current_owner_bssid`를 현장에서 각각 확인한 후 모두 true로 기록 |
 | `physical_aps_compared` | 해당 노드에서 독립적으로 대조한 물리 AP 수. 일괄 조회는 2대 이상 필요 |
 | `bulk_syntax`, `targeted_syntax` | 각 범위에서 검증한 기본 문법. `show ap debug association-failure` 또는 `show ap remote debug association-failure` 중 실측값. 미검증 경로는 빈 문자열 |
+| `approved_target_aps` | 별도로 읽기 전용 대상 조회를 승인한 정확한 물리 AP 식별자(`site:소문자 wired MAC`) 목록, 최대 256개, 중복 없음. 대상 조회 미검증이면 빈 목록. 현재 소속·세션·열린 사건·BSSID를 명령 직전 및 결과 수용 시 재확인한다. 같은 AP명이 여러 물리 AP에 대응하면 이름 기반 조회는 보류한다. |
 | `mac_syntax`, `quoted_names` | 검증된 wired-mac 표적 문법과 공백 있는 AP명 인용 문법의 지원 여부. 불리언 값 |
 | `idle_recurrence`, `count_recurrence` | 같은 행의 유휴 시간 감소 또는 실패 카운터 증가를 실제 재발로 확인했을 때만 true |
 | `title`, `footer_label` | 독립된 전체 표 제목과 행 수 바로 앞의 고정 문구. 정규식 대신 현장 문자열을 입력 |

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 from unittest.mock import patch
 
@@ -256,8 +257,25 @@ def _expect_header_start(page, button, devices):
             for method in ("dispatch", "_begin_sequence", "_record_desktop_audit"):
                 timed(stack, devices, method)
             timed(stack, devices.monitor, "start")
+            finished=Event()
+            original_finish=devices._finish_sequence
+            def finish(*args,**kwargs):
+                event("server-enter:_finish_sequence")
+                try:return original_finish(*args,**kwargs)
+                finally:
+                    event("server-exit:_finish_sequence");finished.set()
+            stack.enter_context(patch.object(devices,"_finish_sequence",new=finish))
             event("activate")
-            button.evaluate("b=>{b.click();b.click();}")
+            with page.expect_response(lambda response:action(response.request)=="header_start") as started:
+                button.evaluate("b=>{b.click();b.click();}")
+            assert started.value.ok and started.value.json()["start_state"]=="starting"
+            if not finished.wait(5):
+                raise AssertionError("synthetic device batch did not finish within five seconds")
+            with devices.lock:
+                assert devices.batch is None
+                counts={status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
+            assert counts=={"success":6,"failed":1},counts
+            page.evaluate("awqmRefreshDevices()")
             expect(button).to_contain_text("점검 중지", timeout=5000)
     except AssertionError:
         # Only enum/boolean/count/timings; never include request/response bodies
@@ -299,6 +317,7 @@ def verify(browser, server):
             button.click()
             expect(page.locator("#settings")).to_be_visible()
             devices.dispatch(profile)
+            devices.monitor.provision_existing_trust(profile["hosts"])
             page.reload()
             expect(button).to_contain_text("점검 시작")
             page.evaluate("awqmOperatorLocalCollection(null)")

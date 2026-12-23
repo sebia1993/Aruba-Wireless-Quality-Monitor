@@ -21,7 +21,7 @@ from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server
 from tools.browser_validation import PASSWORD, ROLES, fixture_spki, login
 from tools.https_validation import certificate
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 
 
 def sample_view(root):
@@ -142,6 +142,7 @@ def check(browser, url, *, service=False):
     expect(rows).to_have_count(4)
     expect(query).to_have_value("")
     page.locator("[data-inc-tab=history]").click()
+    expand_incident_tools(page)
     expect(page.locator("#incidents-history-host")).to_be_visible()
     expect(filters).to_have_count(0)
     page.close()

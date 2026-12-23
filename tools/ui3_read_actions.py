@@ -12,9 +12,10 @@ from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+
+from tools.ui3_overview_history_lazy import path_of
 
 from tools.ui2_local_scale import local_server, paint, wait_for_desktop_collection, wire_counts
 
@@ -92,6 +93,7 @@ def verify():
                     else:
                         errors.append("unexpected console error")
                 page.on("console", console)
+                startup_started = time.monotonic()
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
                            "js_errors": 0, "asset_failures": 0, "device_failures": 0,
                            "script_http": [], "script_failed": [], "api_requests": [],
@@ -148,6 +150,12 @@ def verify():
                     expect(cards).to_have_count(4)
                     print("Startup fixture timing:", json.dumps({"cards":4,"desktop_tunnel":startup["desktop_tunnel"],"server_events":list(server_events)}),flush=True)
                 except AssertionError:
+                    init = page.evaluate("""() => ({
+                        ready: document.readyState,
+                        refresh_devices: typeof window.awqmRefreshDevices === "function",
+                        refresh_overview: typeof window.awqmRefreshOverview === "function",
+                        settings_fragment_present: location.hash.startsWith("#settings="),
+                    })""")
                     print("Startup fixture evidence:", json.dumps({
                         **startup, "server_events": list(server_events), "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],

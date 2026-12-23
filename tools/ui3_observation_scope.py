@@ -306,8 +306,9 @@ def verify_observed_primary(page, view, store, now, targets):
       return [stat,list.rows?.map(row=>row.incident_id),ok,detail.owner_label,masked,exported.masked,blocked];
     }""", {"group":group["group"], "inside":inside, "outside":outside})
     assert hang_results == [200,[inside],200,slots[4],200,True,404], hang_results
-    from tools.ui3_routes import open_secondary
+    from tools.ui3_routes import open_secondary, expand_incident_tools
     open_secondary(page,"incidents")
+    expand_incident_tools(page)
     page.locator('[data-inc-panel="hang"]').click()
     expect(page.locator("#incident-page")).to_contain_text("AP 사건 "+inside[:8])
     expect(page.locator("#incident-page")).not_to_contain_text(outside[:8])

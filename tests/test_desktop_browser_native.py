@@ -35,3 +35,28 @@ class NativeBrowserSelectionTests(unittest.TestCase):
         result, gui = self.activate(b"11")
         self.assertTrue(result)
         gui.SetForegroundWindow.assert_called_once_with(11)
+
+
+class NativeBrowserTraceTests(unittest.TestCase):
+    def test_trace_preserves_selection_actions_and_omits_metadata(self):
+        from tools.desktop_browser_validation import traced_selection_script
+        script = traced_selection_script(selector._SELECT_TAB)
+        without_trace = "\n".join(line for line in script.splitlines()
+                                   if "Write-AwqmStage " not in line)
+        for call in ("$ui::FromHandle", "$element.Current.ControlType",
+                     "$element.Current.Name", "$element.GetCurrentPattern",
+                     "$selection.Select()", "$walker.GetFirstChild", "$walker.GetNextSibling"):
+            self.assertEqual(without_trace.count(call), selector._SELECT_TAB.count(call))
+        self.assertNotIn('WriteLine($handle)', script.split("function Write-AwqmStage", 1)[1].split("}", 1)[0])
+
+    def test_trace_filters_non_categories_and_preserves_interrupted_stage(self):
+        from tools.desktop_browser_validation import parse_uia_trace
+        trace = parse_uia_trace(b"AWQM_STAGE|assembly_begin|12\n"
+                                b"AWQM_STAGE|assembly_ready|822\n"
+                                b"sensitive provider error or title\n"
+                                b"AWQM_STAGE|unknown|823\n"
+                                b"AWQM_STAGE|type_begin|831\n")
+        self.assertEqual(trace["stage_count"], 3)
+        self.assertEqual(trace["last"][-1], ("type_begin", 831))
+        self.assertEqual(trace["slow_calls_ms"], [("assembly_begin", 810)])
+        self.assertNotIn("sensitive", str(trace))

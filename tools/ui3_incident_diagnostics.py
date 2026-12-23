@@ -1,5 +1,5 @@
 """Loopback browser regressions for scoped history, analysis and pinned CLI captures."""
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,6 +22,7 @@ def incidents(p, view):
     loc("#global-wlc").select_option("WLC-2")
     open_secondary(p, "incidents")
     loc("button[data-inc-tab=history]").click()
+    expand_incident_tools(p)
     host = loc("#incidents-history-host")
     expect(host).to_contain_text("0건")
     cutoff = datetime.fromtimestamp(int(view.clock()) - 650, timezone(timedelta(hours=9)))
@@ -65,6 +66,7 @@ def incidents(p, view):
     expect(loc("#manual-inv-result")).not_to_contain_text("분석 중")
     p.unroute("**/api/desktop/analysis", delay)
     loc("button[data-inc-tab=history]").click()
+    expand_incident_tools(p)
     target = host.locator("tbody button").first
     for close in ("back", "escape", "button"):
         target.click()

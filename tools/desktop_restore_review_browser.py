@@ -40,7 +40,7 @@ def main():
             panel=page.locator("#desktop-restore-review")
             field=panel.get_by_label("희망 복원 시각 (한국 시간)")
             review=panel.get_by_role("button",name="검증된 백업 시점 확인")
-            outcome=panel.get_by_role("status")
+            outcome=panel.get_by_role("status",name="시점 복원 상태")
             field.fill("2026-12-22T18:30")
             review.click()
             expect(outcome).to_contain_text("요청보다 90분 이전")
@@ -73,17 +73,17 @@ def verify_bound_confirm():
             point=(datetime.now(timezone(timedelta(hours=9)))+timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
             panel.get_by_label("희망 복원 시각 (한국 시간)").fill(point)
             panel.get_by_role("button",name="검증된 백업 시점 확인").click()
-            expect(panel.get_by_role("status")).to_contain_text("복원 위치를 선택하고 범위를 미리보세요.")
+            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("복원 위치를 선택하고 범위를 미리보세요.")
             panel.get_by_label("새 복원 위치의 빈 폴더").fill(r"E:\restore")
             panel.get_by_role("button",name="복원 범위 미리보기").click()
-            expect(panel.get_by_role("status")).to_contain_text("기존 원본은 보존됩니다.")
+            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("기존 원본은 보존됩니다.")
             assert list(fixture.target.iterdir())==[]
             page.once("dialog",lambda d:d.dismiss())
             panel.get_by_role("button",name="이번만 복원 승인").click()
             assert list(fixture.target.iterdir())==[]
             page.once("dialog",lambda d:d.accept())
             panel.get_by_role("button",name="이번만 복원 승인").click()
-            expect(panel.get_by_role("status")).to_contain_text("AWQM을 닫고 다시 시작하세요.",timeout=15000)
+            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("AWQM을 닫고 다시 시작하세요.",timeout=15000)
             assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.target/"AWQM-data"
             assert (fixture.target/"AWQM-data"/"core.db").read_bytes()==(fixture.bound/"core.db").read_bytes()
             assert (fixture.data/"core.db").is_file()
@@ -94,13 +94,13 @@ def verify_bound_confirm():
             data(page)
             panel=page.locator("#desktop-restore-review")
             panel.get_by_role("button",name="이전 수집 원본 되돌리기 검토").click()
-            expect(panel.get_by_role("status")).to_contain_text("확인된 이전 수집 원본")
+            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("확인된 이전 수집 원본")
             page.once("dialog",lambda d:d.dismiss())
             panel.get_by_role("button",name="이번만 되돌리기 승인").click()
             assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.target/"AWQM-data"
             page.once("dialog",lambda d:d.accept())
             panel.get_by_role("button",name="이번만 되돌리기 승인").click()
-            expect(panel.get_by_role("status")).to_contain_text("검증된 이전 수집 원본을 다시 선택했습니다.",timeout=15000)
+            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("검증된 이전 수집 원본을 다시 선택했습니다.",timeout=15000)
             assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.data
             assert (fixture.target/"AWQM-data"/"core.db").is_file()
     finally:

@@ -29,13 +29,20 @@ def main():
                 QualityLedger(store)
                 with closing(sqlite3.connect(monthly)) as db:
                     db.execute(AGG_SCHEMA)
-                    for day in ("20261111","20261112","20261114"):
+                    for day in ("20261111","20261112","20261114","20261115"):
                         db.execute("INSERT INTO radio_aggregate VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (day_start(day),"ap","epoch","5",36,"fixture",1,1,0,0,0,0,0,0,0,None,None,None,0))
                     db.commit()
                 with store._db(path/"core.db") as db:
                     db.executemany("INSERT INTO aggregate_manifest VALUES (?,1,1,1,1)",
                                    [("20261111",),("20261114",)])
+                from awqm.association_history import AssociationHistory
+                AssociationHistory(store,"fixture",b"k"*32,{})
+                with store._db(path/"association.db") as db:
+                    start=day_start("20261115")
+                    db.execute("INSERT INTO association_segments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("fixture-id",start,start+60,"fixture-ap","fixture","fixture-radio","5GHz",
+                         "fixture-bss","fixture-network","WLC-1","fixture-context",None,None,"unknown","first_observation"))
                 verified_backup(store,state/"backup"/("manual-"+"a"*32),include_aggregates=True,
                     usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
             from awqm.hourly_rf_store import HourlyRFStore
@@ -49,6 +56,7 @@ def main():
             for file in path.glob("*.db"):
                 with closing(sqlite3.connect(file)) as db:
                     db.execute("PRAGMA journal_mode=DELETE").fetchone()
+            association_before=(path/"association.db").read_bytes()
             before=monthly.read_bytes()
             modern_before=(path/"hourly-rf-v2.db").read_bytes()
             planner=ManualHistoryPlanner(path,wall_clock=lambda:day_start("20261222"))
@@ -60,11 +68,13 @@ def main():
                 panel=page.locator("#local-manual-history")
                 panel.locator("summary").click()
                 panel.get_by_label("시작일").fill("2026-11-11")
-                panel.get_by_label("종료일").fill("2026-11-14")
+                panel.get_by_label("종료일").fill("2026-11-15")
                 panel.get_by_role("button",name="기간 집계").click()
                 expect(panel.get_by_text("선택 날짜 0개",exact=True)).to_be_visible()
                 expect(panel.get_by_role("button",name="선택 내용 확인")).to_be_disabled()
                 expect(panel.get_by_role("status",name="이력 검토 상태")).to_have_text("집계가 끝났습니다. 검토할 수 있는 날짜를 직접 선택하세요.")
+                expect(panel.get_by_role("checkbox",name="2026-11-15",exact=False)).to_be_disabled()
+                expect(panel.get_by_text("별도 승인 대상 · 보호 중 · 이 작업에서 삭제하지 않음",exact=False)).to_be_visible()
                 panel.get_by_role("checkbox",name="2026-11-11",exact=False).check()
                 panel.get_by_role("checkbox",name="2026-11-14",exact=False).check()
                 expect(panel.get_by_role("checkbox",name="2026-11-12",exact=False)).not_to_be_checked()
@@ -118,6 +128,7 @@ def main():
                 expect(panel.get_by_role("status",name="백업 검토 상태")).to_contain_text("보호 범위를 확인할 수 없습니다")
                 expect(panel.get_by_role("button",name="선택한 날짜 삭제")).to_be_hidden()
                 panel.get_by_role("button",name="선택·검토 취소").click()
+                assert (path/"association.db").read_bytes()==association_before
                 assert monthly.read_bytes()==before
                 assert (path/"hourly-rf-v2.db").read_bytes()==modern_before
                 assert not devices.monitor.requests

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -137,6 +138,27 @@ def build_hang_balloon_payload(incident: dict) -> dict:
     ap_id = str(incident.get("physical_ap_id") or "")
     title = f"AWQM {stage} · {ap_name}"
     text = f"{wlc} · {ap_name} ({up_label}) · {reason[:80]}"
+    if incident.get("masked_tray") is True:
+        # The shell notification can appear on the lock screen. The exact
+        # AP is resolved only in the existing access-controlled dashboard.
+        ap_name, wlc, ap_id = "대상 AP 1대", "", ""
+        if len(inc_id) != 32 or any(ch not in "0123456789abcdef" for ch in inc_id):
+            inc_id = ""
+        title = "AWQM AP 이상 의심"
+        reason = {
+            "join_fail": "신규 접속 실패",
+            "comm_stall": "기존 단말 송수신 정체",
+            "ap_drop": "AP 관측 소실",
+            "radio_bss_loss": "Radio/BSSID 관측 소실",
+            "client_drop": "단말 수 급감",
+            "radio_error": "Radio 오류 증가",
+        }.get(str(incident.get("symptom_type","")), "관측 이상")
+        count, observed = incident.get("observed_clients"), incident.get("observed_at")
+        detail = (f" · 정체 관측 {count}대" if incident.get("symptom_type") == "comm_stall"
+                  and type(count) is int and 0 < count <= 10000 else "")
+        timestamp = (datetime.fromtimestamp(observed, timezone(timedelta(hours=9))).strftime("%m-%d %H:%M KST")
+                     if type(observed) is int and 0 < observed < 4_102_444_800 else "시각 미확인")
+        text = f"{ap_name} · {reason}{detail} · {timestamp}. 누르면 근거를 확인합니다."
     # Strictly sanitized read-only fragment for AP detail deep-link (0 CLI side effects)
     safe_inc = "".join(ch for ch in inc_id if ch.isalnum() or ch in ("-", "_"))[:64]
     safe_ap = "".join(ch for ch in ap_id if ch.isalnum() or ch in ("-", "_", ":"))[:64]

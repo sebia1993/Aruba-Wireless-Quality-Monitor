@@ -1,4 +1,6 @@
 """AP incident queries and operator writes shared by the two authenticated hosts."""
+import math
+import re
 import sqlite3
 import time
 from urllib.parse import parse_qsl, urlencode
@@ -59,6 +61,114 @@ def _header(row, view):
                 result["ap_name"] = item.get("ap_name")
                 break
     return result
+
+
+def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin):
+    """Join already-eligible current Hang ledger rows to the live scoped AP view.
+
+    The caller must gate the ledger by authorized owner/time windows. This
+    projection never resolves owners by labels, reads transport, or grants
+    access to an incident. Raw AP IDs, addresses and evidence stay private.
+    """
+    if (type(owner_addresses) is not dict or not owner_addresses or len(owner_addresses) > 128
+            or any(type(slot) is not str or not slot or type(addr) is not str or not addr
+                   for slot,addr in owner_addresses.items())
+            or len(set(owner_addresses.values())) != len(owner_addresses)
+            or type(eligible_rows) not in (tuple,list) or len(eligible_rows) > 128):
+        return []
+    slots = {addr:slot for slot,addr in owner_addresses.items()}
+    with view.lock:
+        now = int(view.clock())
+        stamp = view.meta.get("published_at")
+        if (view.meta.get("available") is not True or view.meta.get("paused")
+                or type(stamp) not in (int,float) or not 0 <= now-stamp <= 20):
+            return []
+        known = {}
+        conflicts = getattr(view, "outside_owner_conflicts", ())
+        for row in eligible_rows:
+            ap = row.get("ap_key")
+            if (type(ap) is not str or not ap or ap in conflicts or ap.startswith("service-group:")
+                    or row.get("stage") not in ("SUSPECTED","SUSTAINED")):
+                continue
+            known.setdefault(ap,[]).append(row)
+        active = {}
+        for row in view.rows:
+            ap = view.ap_index.get(row.get("id"))
+            if ap in known and row.get("freshness") == "observed":
+                active.setdefault(ap,[]).append(row)
+        output = []
+        for ap, entries in known.items():
+            if len(entries) != 1:
+                continue
+            evidence = entries[0]
+            slot = slots.get(evidence.get("owner_wlc_ip"))
+            at = evidence.get("last_valid_utc")
+            observed = active.get(ap,())
+            if (not slot or type(at) not in (int,float) or not 0 <= now-at <= 660
+                    or at != int(at)
+                    or {row.get("controller") for row in observed} != {slot}):
+                continue
+            fresh = [row for row in observed if type(row.get("observed_at")) in (int,float)
+                     and 0 <= now-row["observed_at"] < 180 and not row.get("maintenance_active")]
+            if not fresh:
+                continue
+            token = view.token("noc-ap-owner\0" + ap + "\0" + slot)
+            names = {row["ap_name"] for row in fresh if type(row.get("ap_name")) is str and row["ap_name"]}
+            name = next(iter(names)) if admin and len(names)==1 else "AP-" + token[:8]
+            public = {"noc_match":token,"state":"hang_suspected","controller":slot,
+                      "name":name,"observed_at":int(at)}
+            incident = evidence.get("active_incident_id")
+            if type(incident) is str and re.fullmatch(r"[a-f0-9]{32}", incident):
+                public["incident_id"] = incident
+            output.append(public)
+        return output
+
+
+def noc_current(view, root, filters, *, owners, admin, base=None):
+    """Optional read for the detailed NOC on an already authorized host."""
+    from .observation_scope import _history_windows
+    from .service_config import load_hang_policy
+
+    unknown = {"hang_noc": {"state":"unavailable","rows":[]}}
+    if filters.get("noc_current") != "1":
+        return {}
+    # Do not reuse a differently filtered aggregate for an AP-level display.
+    if any(filters.get(key) for key in ("q","band","freshness","risk_status","cluster_group","maintenance")):
+        return unknown
+    try:
+        if not load_hang_policy(root, base).enabled or getattr(view, "hang_storage_problem", lambda:False)():
+            return unknown
+        with view.lock:
+            now = int(view.clock())
+            scope = getattr(view, "observation_scope", None)
+            slots = set(scope.slots if scope is not None else owners)
+            if filters.get("controller"):
+                slots &= {filters["controller"]}
+            selected = {slot:owners[slot] for slot in slots if owners.get(slot)}
+            if not 0 < len(slots) <= 128 or set(selected) != slots or len(set(selected.values())) != len(slots):
+                return unknown
+            if scope is None:
+                raw = [(slot,max(0,now-660),now+1) for slot in sorted(slots)]
+            else:
+                raw,basis = _history_windows(view,scope)
+                if basis != "confirmed_intervals":
+                    return unknown
+            windows = []
+            for slot,start,end in raw:
+                if (slot in slots and type(start) in (float,int) and type(end) in (float,int)
+                        and math.isfinite(start) and math.isfinite(end) and start <= now < end):
+                    windows.append((selected[slot],max(math.ceil(start),now-660,0),min(math.ceil(end),now+1)))
+            if len(windows)!=len(slots) or {owner for owner,_,_ in windows} != set(selected.values()):
+                return unknown
+            eligible = HangStore(view.store,readonly=True).noc_current_rows(now=now,owner_windows=windows)
+            if eligible is None:
+                return unknown
+            rows = noc_hang_projection(view,eligible,owner_addresses=selected,admin=admin)
+        # Absence is not complete monitoring. Legacy aggregate coverage still
+        # independently determines all-clear, not this list of proven APs.
+        return {"hang_noc":{"state":"ready","rows":rows}}
+    except (OSError,sqlite3.Error,ValueError,OverflowError,TypeError):
+        return unknown
 
 
 def read_physical_incidents(path, view, manager, *, allowed_owners=None):
@@ -184,7 +294,7 @@ def read(path, view, audit, *, owners=None, scope_context=None):
             public["evidence"] = public_measurements(values)
             result["events"].append(public)
         result["actions"] = [{key: action.get(key) for key in
-                              ("action_type", "symptom_type", "action_utc", "created_utc", "bssid",
+                              ("action_type", "symptom_type", "action_utc", "created_utc", "revision", "bssid",
                                "last_ok_step", "first_fail_step", "neighbor_check", "note",
                                "retest_result", "original_ap")}
                              for action in item.get("actions", ())]

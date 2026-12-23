@@ -15,11 +15,20 @@ def public_measurements(evidence):
     selected = {}
     for key in ("baseline","baseline_samples","client_count","consecutive","valid_duration_seconds",
                 "missing_count","observed_members","affected_count","before","after","port",
-                "unchanged_intervals","distinct_clients",
+                "unchanged_intervals","distinct_clients","failed_attempts","observed_bssid_count",
                 "consecutive_intervals","prior_service_aps","timeout_count"):
         value = evidence.get(key)
         if type(value) is int and 0 <= value < 2**64 or type(value) is float and isfinite(value) and value >= 0:
             selected[key] = value
+    if evidence.get("attachment_counts_incomplete") is True and type(evidence.get("observed_bssid_count")) is int and evidence["observed_bssid_count"]>64:
+        selected["attachment_counts_incomplete"]=True
+    counts=evidence.get("attachment_counts")
+    if (isinstance(counts,list) and 1<=len(counts)<=64 and all(
+            type(row) is dict and {"distinct_clients"}<=row.keys()<={"distinct_clients","failed_attempts"}
+            and type(row["distinct_clients"]) is int and 1<=row["distinct_clients"]<2**64
+            and ("failed_attempts" not in row or (type(row["failed_attempts"]) is int
+                and row["distinct_clients"]<=row["failed_attempts"]<2**64)) for row in counts)):
+        selected["attachment_counts"]=[dict(row) for row in counts]
     for key in ("roster_present","independent_radio_error","confirmed_data_failure"):
         if type(evidence.get(key)) is bool:
             selected[key] = evidence[key]

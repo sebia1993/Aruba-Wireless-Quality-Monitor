@@ -151,6 +151,9 @@ class DesktopObservationRestoreHTTP(TestCase):
         _,plan=self.preview()
         self.available=1024
         self.wait(plan,"failed")
+        from awqm.backup_operation_events import BackupOperationEvents
+        failed,=BackupOperationEvents(self.state).read()
+        self.assertEqual((failed["kind"],failed["state"]),("restore","failed"))
         self.assertEqual(resolve_runtime_storage_locations(self.state,owner="desktop").collection,self.data)
         self.assertFalse(self.web.operations.storage_fence.restart_required)
         self.assertEqual(list(self.target.iterdir()),[])
@@ -166,6 +169,11 @@ class DesktopObservationRestoreHTTP(TestCase):
 
         _,plan=self.preview()
         self.wait(plan,"verified")
+        event,=BackupOperationEvents(self.state).read()
+        self.assertEqual((event["kind"],event["state"],event["retry"]),("restore","verified","restart_required"))
+        snapshot=self.web.tray_snapshot()
+        self.assertEqual(len(snapshot.manual_backup_events),1)
+        self.assertIn("검증 완료",snapshot.manual_backup_events[0][1])
         target=self.target/"AWQM-data"
         self.assertEqual((target/"core.db").read_bytes(),saved)
         self.assertEqual((self.bound/"core.db").read_bytes(),saved)
@@ -189,6 +197,39 @@ class DesktopObservationRestoreHTTP(TestCase):
         with closing(sqlite3.connect(target/"core.db")) as db:
             self.assertEqual(db.execute("SELECT max(observed_at) FROM latest").fetchone(),(T,))
 
+
+    def test_verified_restore_and_reopen_offer_exact_prior_targets_without_starting(self):
+        from tests.test_device_monitor import profile
+        registered=[profile(i) for i in range(1,4)]
+        profiles=self.web.profiles
+        profiles.configure_shared("readonly","fixture-password",False,[p.host for p in registered])
+        with profiles._database() as db:
+            db.executemany("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                           [(p.host,"SHA256:"+"A"*43) for p in registered])
+        self.make_owned_point()
+        # Actual live-cohort capture is independently exercised by
+        # test_storage_resume_dispatch using four synthetic active workers.
+        manager=self.web.operations._restore_resume
+        with patch.object(self.web.operations,"_capture_restore_resume",side_effect=
+                          lambda owner,authorized: manager.capture(owner,("WLC-1","WLC-3")) if authorized() else 0):
+            self.assertEqual(self.call("capture_resume"),(200,{"state":"captured","count":2}))
+        self.assertEqual(self.call("resume_offer"),(200,{"offer":None}))
+        _,plan=self.preview()
+        self.wait(plan,"verified")
+        self.assertEqual(self.call("resume_offer"),(200,{"offer":None}))
+        self.restart()
+        status,record=self.call("resume_offer")
+        self.assertEqual(status,200)
+        self.assertEqual(record["offer"]["targets"],["WLC-1","WLC-3"])
+        self.assertFalse(record["offer"]["start_automatically"])
+        receipt=record["offer"]["receipt"]
+        self.assertEqual(self.call("review_resume",receipt=receipt,approved=True,token="bad")[0],403)
+        self.assertEqual(self.call("review_resume",receipt=receipt,approved=False)[0],409)
+        self.assertEqual(self.call("review_resume",receipt=receipt,approved=True),
+                         (200,{"state":"reviewed","targets":["WLC-1","WLC-3"],"started":0}))
+        self.assertEqual(self.call("review_resume",receipt=receipt,approved=True)[0],409)
+        self.assertEqual(self.call("resume_offer"),(200,{"offer":None}))
+        self.assertEqual(self.web.monitor.ownership_state(),"idle")
 
     def test_different_installation_marker_cannot_authorize_restore(self):
         other=self.state.parent/"different-owner-state"

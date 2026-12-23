@@ -675,12 +675,24 @@ class Maintenance:
         if not admitted():return BackupRun("owner_unavailable"),None
         try:
             with settings_restore_guard(self.backup_schedule.root):
-                result=run_manual_backup(self.store,self.backup_root,confirmed=True,
-                            authorized=admitted,usage=self.usage,
-                            desktop_state=self.backup_schedule.root if self.desktop else None,
-                            **({"service_owner":self.scheduled_service_owner}
-                               if self.scheduled_service_owner is not None else {}))
-                return result,int(self.clock()) if result.state=="verified" else None
+                events=None
+                if self.desktop:
+                    from .backup_operation_events import BackupOperationEvents
+                    events=BackupOperationEvents(self.backup_schedule.root)
+                    events.publish("manual_backup","pending",at=int(self.clock()),authorized=admitted)
+                try:
+                    result=run_manual_backup(self.store,self.backup_root,confirmed=True,
+                                authorized=admitted,usage=self.usage,
+                                desktop_state=self.backup_schedule.root if self.desktop else None,
+                                **({"service_owner":self.scheduled_service_owner}
+                                   if self.scheduled_service_owner is not None else {}))
+                except (OSError,ValueError,RuntimeError,sqlite3.Error):
+                    result=BackupRun("failed")
+                at=int(self.clock())
+                if events is not None:
+                    try:events.publish("manual_backup",result.state,at=at,authorized=admitted)
+                    except (OSError,ValueError,RuntimeError):pass
+                return result,at if result.state=="verified" else None
         except (OSError,ValueError,RuntimeError,sqlite3.Error):
             return BackupRun("failed"),None
 
