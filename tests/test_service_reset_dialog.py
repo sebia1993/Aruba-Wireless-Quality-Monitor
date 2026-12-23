@@ -143,7 +143,7 @@ class ServiceDialogTests(unittest.TestCase):
                  patch.object(ui,'_select_mode',return_value=Mode.HISTORY), \
                  patch.object(ui,'_select_backup',return_value="portable"), \
                  patch.object(ui,'_pick_backup_destination',return_value=Path('/fixture')), \
-                 patch.object(ui,'_ask',side_effect=choices),patch.object(ui,'_notice'), \
+                 patch.object(ui,'_ask',side_effect=choices) as ask,patch.object(ui,'_notice'), \
                  patch.object(backend,'REGISTERED_RESET_BACKUP_QUALIFIED',True), \
                  patch.object(backend,'review_host_admin_service_transaction',return_value=proof), \
                  patch.object(native,'review_service_external_backup',return_value=reviewed), \
@@ -153,6 +153,8 @@ class ServiceDialogTests(unittest.TestCase):
                 self.assertEqual(ui.run_manager_data_reset(),expected)
                 self.assertEqual(copy.call_count,copy_count)
                 self.assertEqual(execute.call_count,execute_count)
+                self.assertIn(str(reviewed.destination),ask.call_args_list[0].args[1])
+                if copy_count:self.assertIn(str(reviewed.destination),ask.call_args_list[-1].args[1])
                 if execute_count:
                     self.assertTrue(execute.call_args.args[0].intent.backup)
                     self.assertEqual(execute.call_args.args[0].backup_receipt,receipt)
@@ -191,9 +193,33 @@ class ServiceDialogTests(unittest.TestCase):
         with patch.object(ui,'_admin_anchor',return_value=SimpleNamespace(sid=self.owner)), \
              patch.object(ui,'_discover_recovery',return_value=recovery), \
              patch.object(ui,'_select_disposition') as select,patch.object(ui,'_notice'), \
+             patch.object(backend,'REGISTERED_RESET_NO_BACKUP_RECOVERY_QUALIFIED',False), \
              patch.object(backend,'recover_approved_service_transaction') as execute:
             self.assertEqual(ui.run_manager_data_reset(),Outcome.BLOCKED)
             select.assert_not_called();execute.assert_not_called()
+
+    def test_native_picker_uses_unicode_shell_path_not_legacy_bytes(self):
+        import sys
+        from types import ModuleType
+        from unittest.mock import Mock
+        from pathlib import Path
+        pythoncom=ModuleType("pythoncom")
+        pythoncom.CoInitialize=Mock()
+        pythoncom.CoUninitialize=Mock()
+        win32com=ModuleType("win32com");shell_module=ModuleType("win32com.shell")
+        shell=SimpleNamespace(SHBrowseForFolder=Mock(return_value=([b"pidl"],"folder",0)),
+            SHGetPathFromIDList=Mock(return_value=b"E:\\backup"),
+            SHGetPathFromIDListW=Mock(return_value="E:\\백업\\선택"))
+        shell_module.shell=shell
+        with patch.dict(sys.modules,{"pythoncom":pythoncom,"win32com":win32com,"win32com.shell":shell_module}):
+            self.assertEqual(ui._pick_backup_destination(),Path("E:\\백업\\선택"))
+            shell.SHGetPathFromIDList.assert_not_called()
+            shell.SHGetPathFromIDListW.assert_called_once_with([b"pidl"])
+            pythoncom.CoUninitialize.assert_called_once()
+            shell.SHGetPathFromIDListW.return_value=b"not a Unicode path"
+            self.assertIsNone(ui._pick_backup_destination())
+            shell.SHBrowseForFolder.return_value=(None,"",0)
+            self.assertIsNone(ui._pick_backup_destination())
 
     def test_hard_qualification_gate_never_asks_for_destructive_approval(self):
         result,preview,ask,execute,notices=self.exercise(qualified=False)

@@ -139,12 +139,16 @@ def probe_selector(uninstaller,app,*,affirm_a):
         selector_identity=wait_for("Verified elevated machine selector not observed",modal,timeout=30)
         hwnd,clone_pid,helper_pid,clone_path=selector_identity
         clone_identity=(clone_pid,clone_path)
+        selector_observations=[]
         def selector_controls():
             if modal()!=selector_identity:return None
-            radios=[];handles={};enabled={};default=[]
+            radios=[];handles={};enabled={};default=[];unavailable=[];unknown_buttons=0
             for control,_,kind,text,style in children(hwnd):
                 role=_native_selector_role(text.removesuffix(" (현재 사용할 수 없음)"),kind,style)
-                if role is None:continue
+                if role is None:
+                    if kind=="button":unknown_buttons+=1
+                    continue
+                if text.endswith(" (현재 사용할 수 없음)"):unavailable.append(role)
                 if role in handles:return None
                 handles[role]=control
                 enabled[role]=bool(user.IsWindowEnabled(control))
@@ -153,8 +157,14 @@ def probe_selector(uninstaller,app,*,affirm_a):
                     read=bool(user.SendMessageTimeoutW(control,0x00F0,0,0,2,80,ctypes.byref(value)))
                     radios.append((role,read,int(value.value)))
                 if style==1:default.append(role)
+            observation={"roles":sorted(handles),"enabled":enabled,"default":default,"unavailable_labels":sorted(unavailable),
+                         "radio_readback":radios,"unknown_buttons":unknown_buttons}
+            if selector_observations!=[observation]:
+                selector_observations[:]=[observation]
+                print(json.dumps({"negative_scope_selector":observation},sort_keys=True),flush=True)
             if (set(handles)!={1101,1102,1103,1001,2} or not _selector_radio_evidence(radios)
-                    or default!=[2] or enabled!={1101:True,1102:False,1103:False,1001:True,2:True}):
+                    or default!=[2] or enabled!={1101:True,1102:False,1103:False,1001:True,2:True}
+                    or sorted(unavailable)!=[1102,1103]):
                 return None
             return handles
         controls=wait_for("Exact A default / disabled B,C / default Cancel unavailable",selector_controls,timeout=10)
@@ -221,6 +231,18 @@ def main():
            root/"fixture-unclassified-preserve.txt":b"synthetic preservation unknown"}
     for path,data in files.items():path.write_bytes(data)
     before={path:_fixture_digest(path) for path in files}
+    # Qualified execution must never make incomplete/unverified data eligible.
+    # Check exact negative source admission separately; no caller-side
+    # destructive proof or mutation is attempted.
+    from awqm.service_reset_admission import Operation,review_service_scope
+    from awqm.data_reset import Mode,StalePlan
+    rejected=[]
+    for mode in (Mode.HISTORY,Mode.FULL):
+        try:review_service_scope(Operation.UNINSTALL,mode,authorized=lambda:True)
+        except StalePlan:rejected.append(mode.value)
+        else:raise RuntimeError("Incomplete synthetic Service scope unexpectedly admitted")
+    require(rejected==["history","full"],"Exact invalid Service scope negative check failed")
+    print(json.dumps({"invalid_service_scope_rejected":rejected},sort_keys=True),flush=True)
     def unchanged():
         return all(path.is_file() and _fixture_digest(path)==digest for path,digest in before.items()) and not (root/".awqm-reset-pending.json").exists()
     direct=subprocess.run([str(app),"--internal-service-uninstall-review"],timeout=20)

@@ -17,11 +17,12 @@ from .service_reset_cleanup import _resume_native_service_transaction
 # environment override, or a single gate that silently activates additional
 # destructive scenarios. Actual hosted protected-ACL evidence:
 # 819 Inno B/C no-backup; 825/830 explicit UNINSTALL recovery;
-# 832 installed registered-manager HISTORY and FULL no-backup.
+# 832 installed registered-manager HISTORY and FULL no-backup;
+# 837 explicit registered-manager HISTORY commit/FULL rollback no-backup.
 UNINSTALL_NO_BACKUP_QUALIFIED=True
 REGISTERED_RESET_NO_BACKUP_QUALIFIED=True
 UNINSTALL_NO_BACKUP_RECOVERY_QUALIFIED=True
-REGISTERED_RESET_NO_BACKUP_RECOVERY_QUALIFIED=False
+REGISTERED_RESET_NO_BACKUP_RECOVERY_QUALIFIED=True
 UNINSTALL_BACKUP_QUALIFIED=False
 REGISTERED_RESET_BACKUP_QUALIFIED=False
 UNINSTALL_BACKUP_RECOVERY_QUALIFIED=False
