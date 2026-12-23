@@ -1650,8 +1650,10 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                     reference_severity_rank(ap["operator_reading"]["level"]),
                     ap["ap_name"].casefold(), ap["controller"], ap["id"],
                 ))
-            if sort and (sort!="severity" or review_mode=="all"):
-                if hidden_ids:
+            if review_mode=="all" or sort and sort!="severity":
+                # Ledger-only maintenance does not populate Radio hidden_ids.
+                # Preserve the maintenance partition for the merged inventory.
+                if hidden_ids or any(ap.get("maintenance_active") for ap in matched):
                     matched.sort(key=lambda ap: bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids))
                 if can_pin and pin_rank:
                     matched.sort(key=lambda ap: (bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids),

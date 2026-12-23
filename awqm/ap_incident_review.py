@@ -3,11 +3,17 @@ from math import isfinite
 from .radio_attention import evaluate_radio_observation_attention
 
 
+def _finite_utc(value):
+    """A valid epoch number; keep fractional seconds for chronological ordering."""
+    if type(value) in (int, float) and 0 <= value <= 2**53-1 and isfinite(value):
+        return value
+    return None
+
+
 def normalize_impact_at(value):
     """Normalize finite SQLite REAL UTC epoch seconds to integer display precision."""
-    if type(value) in (int, float) and 0 <= value <= 2**53-1 and isfinite(value):
-        return int(value)
-    return None
+    stamp=_finite_utc(value)
+    return int(stamp) if stamp is not None else None
 
 
 class RadioReviewFrames:
@@ -169,8 +175,8 @@ def case_priority(row):
     else:
         rank = 5
     # Notes and live redraws do not reshuffle incident priority.
-    started = row.get("started")
-    return (rank, started if type(started) is int else 2**62,
+    started = _finite_utc(row.get("started"))
+    return (rank, started if started is not None else 2**62,
             str(row.get("source") or ""), str(row.get("id") or ""),
             str(row.get("controller") or ""))
 

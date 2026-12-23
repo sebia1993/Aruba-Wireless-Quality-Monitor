@@ -230,6 +230,32 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(store.list(ended=True,start=self.now,end=self.now+1)["rows"]),1)
         self.assertFalse(store.list(ended=True,end=self.now)["rows"])
 
+    def test_real_sqlite_hang_start_order_precedes_identifier_before_paging(self):
+        from awqm.hang_store import HangStore
+        from types import SimpleNamespace
+        from awqm.ap_incident_review import case_priority
+        legacy=HangStore(self.view.store,clock=lambda:self.now)
+        pids=list(dict.fromkeys(self.view.ap_index.values()))
+        earlier="f"*32;later="a"*32
+        for ident,physical,started in ((earlier,pids[0],self.now-200.25),(later,pids[1],self.now-100.5)):
+            with patch("awqm.hang_store.uuid4",return_value=SimpleNamespace(hex=ident)):
+                self.assertEqual(legacy.record_observation(dict(ap_key=physical,owner_wlc_ip="192.0.2.10",
+                    observation_quality="OBSERVED",entry_reason="H03_CLIENT_ANOMALY",stage="SUSPECTED",
+                    source_cmd="association",run_id="synthetic-"+ident[:1],observed_utc=started)),ident)
+        self.context["owners"]={"192.0.2.10":"WLC-1"}
+        def read_page(page):
+            return cases(self.view,self.context,section="current",start=self.now-3600,end=self.now+1,
+                page=page,size=1,kind="hang",workflow="all")["rows"][0]
+        first,second=read_page(1),read_page(2)
+        self.assertIs(type(first["started"]),float) # SQLite REAL, not mock JSON
+        self.assertEqual([first["id"],second["id"]],[earlier,later])
+        self.assertEqual([first["started"],second["started"]],[self.now-200.25,self.now-100.5])
+        base=dict(source="hang",kind="hang",suspected=True)
+        rows=[dict(base,id="z-older",started=100.25),dict(base,id="a-newer",started=100.5),
+              dict(base,id="unknown",started=None),dict(base,id="bool",started=True),
+              dict(base,id="infinity",started=float("inf")),dict(base,id="nan",started=float("nan"))]
+        self.assertEqual([r["id"] for r in sorted(rows,key=case_priority)[:2]],["z-older","a-newer"])
+
     def test_real_hang_store_and_sent_action_remain_distinct_from_availability(self):
         from awqm.ap_stability_detector import evaluate
         from awqm.hang_store import HangStore

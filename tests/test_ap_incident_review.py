@@ -371,6 +371,50 @@ class UnifiedReviewTests(TestCase):
             rf=read(sort="utilization",review_mode="all",review_context=context)
             self.assertEqual([r["ap_name"] for r in rf],["A-Down","Z-Measured"])
 
+    def test_ledger_only_maintenance_precedence_even_without_radio_hidden_ids(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from test_incident_workspace import synthetic_inventory
+        from awqm.ap_incident_review import load_review_context
+        from awqm.observations_view import summarize_aps
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);now=1735788840
+            view=synthetic_inventory(root,now,2)
+            try:
+                stability=view.store.stability
+                stability.configure({"enabled":True,"scopes":[dict(site="site",scope="east",
+                    controllers=["WLC-1"],skew=30,uptime_verified=False)]},
+                    actor="fixture",version=0,now=now-30,reason="synthetic")
+                uid="site:02:00:00:00:ff:01"
+                with stability.write() as tx:
+                    tx.put("watermarks",uid,dict(uid=uid,site="site",scope="east",controller="WLC-1",
+                        service="service",name="A-Maintained",at=now,deadline=now+600,
+                        state="DOWN",severity="warning",risk="R0",last_valid=now,metrics={}))
+                    tx.put("peers","east",dict(at=now,state="success",scope="east"))
+                context=load_review_context(view,dict(root=root,owner=True,admin=True,registered=("WLC-1",)))
+                [ledger]=context["ledger_only"]
+                maintenance=ledger["maintenance_id"]
+                self.assertEqual(maintenance,view.token("maintenance-ap\0"+uid))
+                def read(mode,sort,page,size=1):
+                    return summarize_aps(view,source="service",review_mode=mode,sort=sort,maintenance=maintenance,
+                        review_context=context,page=page,size=size)["rows"]
+                # Only the ledger-only AP is maintained; radio hidden_ids is empty.
+                for order in ("name","utilization","total_clients","recent_change","severity",""):
+                    first=read("all",order,1)
+                    last=read("all",order,3)
+                    self.assertNotEqual(first[0]["ap_name"],"A-Maintained",order)
+                    self.assertEqual(last[0]["ap_name"],"A-Maintained",order)
+                    self.assertTrue(last[0]["maintenance_active"])
+                # Confirmed cases still appear in review despite maintenance;
+                # explicitly selected name sort must retain maintenance precedence.
+                current=read("all","name",1)[0]
+                context["incidents"]=[dict(id="radio-case",target=current["id"],controller="WLC-1",impact=True),
+                    dict(id="ledger-case",target=ledger["ap_token"],controller="WLC-1",impact=True)]
+                self.assertEqual(read("review","name",1)[0]["ap_name"],current["ap_name"])
+                self.assertEqual(read("review","name",2)[0]["ap_name"],"A-Maintained")
+            finally:
+                view.store.close()
+
     def test_explicit_sort_spans_radio_and_ledger_only_ap_before_pagination(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
