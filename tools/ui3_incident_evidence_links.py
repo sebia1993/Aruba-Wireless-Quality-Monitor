@@ -38,6 +38,7 @@ def exercise(page,view,hid,rid,h_ap,r_ap,now,*,service=False):
     for row,name,physical in ((h,'TEST-AP-0001',h_ap),(r,'TEST-AP-0002',r_ap)):
         with page.expect_request(lambda req:urlsplit(request_path(req)).path=='/api/observations/ap') as pending:
             opener=row.get_by_role('button',name='현재 AP 요약',exact=True)
+            expect(opener).to_have_count(1)
             opener.click()
         q=parse_qs(urlsplit(request_path(pending.value)).query)
         assert q['id']==[view.token('obs-ap\0'+physical)] and q['controller']==['WLC-1'],q
