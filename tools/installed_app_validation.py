@@ -596,6 +596,43 @@ def _selector_radio_evidence(rows):
     return {"default":"A","checked":selected,"radio_ids":[1101,1102,1103]}
 
 
+def seed_disposable_uninstall_preview(local, username):
+    """Create only new, valid synthetic history and configuration in the hosted user."""
+    import stat
+    if os.name != "nt" or not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.I):
+        raise RuntimeError("Hosted disposable Windows account required")
+    buf=ctypes.create_unicode_buffer(257); size=wintypes.DWORD(len(buf))
+    if (not ctypes.windll.advapi32.GetUserNameW(buf,ctypes.byref(size))
+            or buf.value.casefold()!=username.casefold()
+            or ctypes.windll.shell32.IsUserAnAdmin()
+            or username.casefold()!=os.environ.get("USERNAME","").casefold()
+            or not local.samefile(os.environ["LOCALAPPDATA"])):
+        raise RuntimeError("Current disposable owner not verified")
+    root=local/"AWQM"/"desktop"
+    if not root.is_dir() or root.resolve(strict=True)!=root or (root/".awqm-reset-pending.json").exists():
+        raise RuntimeError("Unexpected synthetic profile scope")
+    for folder in (root, root/"data", root/"config"):
+        if folder!=root and not folder.exists():
+            folder.mkdir()
+        if not folder.is_dir() or folder.resolve(strict=True)!=folder:
+            raise RuntimeError("Fixture parent changed")
+        for parent in (*folder.parents,folder):
+            info=parent.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise RuntimeError("Fixture parent is a link")
+    targets=(root/"data/radio_20000101.db",root/"config/collection.json",
+             root/"fixture-unclassified-preserve.txt")
+    if any(os.path.lexists(p) for p in targets):
+        raise RuntimeError("Synthetic fixture requires fresh exact filenames")
+    with targets[0].open("xb"): pass
+    with closing(sqlite3.connect(targets[0])) as db, db:
+        db.execute("CREATE TABLE radio_raw(radio_id TEXT NOT NULL, observed_at INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(radio_id,observed_at))")
+        db.execute("INSERT INTO radio_raw VALUES(?,?,?)",("fixture-radio",946684800,"{}"))
+    for path,content in zip(targets[1:],(b'{}\n',b'synthetic unclassified\n')):
+        with path.open("xb") as out: out.write(content)
+    return {"history_present":True,"settings_present":True,"unclassified_present":True}
+
+
 def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_choice=None):
     """Observe exact installed chain; optional B/C preview is always cancelled."""
     if data_choice not in (None,"B","C"):
@@ -1616,6 +1653,8 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             record["uninstall_transport_observation"] = probe_registered_uninstaller_cancel(
                 app, local, programs / "Aruba Wireless Quality Monitor.lnk", username)
             record["packaged_full_reset_restart"] = verify_packaged_reset_restart(app, local, username, progress)
+            progress("seeding fresh synthetic collected history after packaged FULL")
+            record["uninstall_preview_fixture"]=seed_disposable_uninstall_preview(local,username)
             progress("verifying both disposable native data-removal previews cancel without removal")
             record["uninstall_data_preview_cancel"]={
                 mode:probe_registered_uninstaller_cancel(app,local,
