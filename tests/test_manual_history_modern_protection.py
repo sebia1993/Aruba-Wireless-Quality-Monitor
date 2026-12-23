@@ -70,6 +70,35 @@ class ModernProtectionTests(TestCase):
             db.execute("INSERT INTO aggregate_manifest VALUES ('20261111',1,1,1,1)")
         with self.assertRaises(PlanRejected): self.prove()
 
+    def test_mixed_readonly_exact_retired_legacy_and_modern_backup(self):
+        from awqm.manual_history_mixed_protection import inspect_mixed_history_protection
+        path=self.data/"radio_1h_202611.db"
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute(AGG_SCHEMA)
+            db.executemany("INSERT INTO radio_aggregate VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [(day_start(day),"r","e","5",36,"s",1,1,0,0,0,0,0,0,0,None,None,None,0)
+                 for day in ("20261111","20261112")])
+        with Store(self.data,mode="diagnostic") as core:
+            with core._db(self.data/"core.db") as db:
+                db.execute("INSERT INTO aggregate_manifest VALUES ('20261111',1,1,1,1)")
+            snapshot=self.point.parent/"mixed"
+            verified_backup(core,snapshot,include_raw=True,desktop_binding=desktop_backup_binding(self.state),
+                            authorized=lambda:True,usage=lambda _:SimpleNamespace(total=10**12,free=10**11))
+        for member in self.data.glob("*.db"):
+            with closing(sqlite3.connect(member)) as db:
+                db.execute("PRAGMA journal_mode=DELETE").fetchone()
+        def proof():
+            return inspect_mixed_history_protection(self.state,snapshot,("20261111",),
+                owner=lambda:"fixture" if self.allowed else None,quiescent=lambda:True,wall_clock=lambda:self.now)
+        before={p:p.read_bytes() for p in self.state.rglob("*") if p.is_file()}
+        result=proof()
+        self.assertEqual([(r.day,r.kind,r.rows) for r in result.legacy_rows],[("20261111","hourly",1)])
+        self.assertEqual(tuple(name for name,_ in result.legacy_stamps),(path.name,))
+        self.assertEqual(before,{p:p.read_bytes() for p in self.state.rglob("*") if p.is_file()})
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("UPDATE radio_aggregate SET utilization_sum=99 WHERE bucket=?",(day_start("20261111"),))
+        with self.assertRaises(PlanRejected):proof()
+
     def test_core_latest_and_operator_evidence_are_not_unchecked(self):
         with closing(sqlite3.connect(self.data/"core.db")) as db,db:
             db.execute("INSERT INTO latest VALUES ('fixture',?, '{}','valid')",(day_start("20261111"),))
@@ -166,6 +195,10 @@ class ModernProtectionTests(TestCase):
             self._assert_selected_only(before,retained)
 
     def test_typed_modern_web_preview_and_backup_consent_do_not_enable_unqualified_writer(self):
+        # Exercise the negative gate explicitly on every platform; production
+        # is now qualified for modern-only dates by the positive native HTTP test.
+        from unittest.mock import patch
+        self.enterContext(patch("awqm.manual_history_candidate._MODERN_ROUTE_QUALIFIED",False))
         from awqm.manual_history_plan import ManualHistoryPlanner
         from awqm.manual_history_web import ManualHistoryReview
         from awqm.manual_history_candidate import NativeHistoryCandidate

@@ -14,7 +14,7 @@ from .manual_history_evidence import _closed_file,_read
 from .manual_history_plan import PlanRejected,_canonical_root
 from .storage import DAY,MONTH,day_start
 
-def _exclusive_legacy(bound,authorized):
+def _exclusive_legacy(bound,authorized,*,mixed=False):
     """Prove selected modern dates are not shared with older stores."""
     from .manual_history_execution import _schema as aggregate_schema
     from .manual_history_raw_review import _raw_schema
@@ -23,6 +23,8 @@ def _exclusive_legacy(bound,authorized):
     deadline=monotonic()+5
     names=tuple(sorted(p.name for p in live.iterdir()))
     facts=[]
+    reviewed=[]
+    retired_days=set()
     core=live/"core.db"
     stamp=_closed_file(core)
     if stamp is None:raise PlanRejected("core evidence unavailable")
@@ -37,7 +39,10 @@ def _exclusive_legacy(bound,authorized):
             raise PlanRejected("pending writes prevent modern history review")
         for day in bound.selection.days:
             if db.execute("SELECT 1 FROM aggregate_manifest WHERE day=? LIMIT 1",(day,)).fetchone():
-                raise PlanRejected("selected dates have legacy rebuild evidence")
+                from .manual_history_evidence import _retired
+                if not mixed or _retired(db,day) is None:
+                    raise PlanRejected("selected dates have legacy rebuild evidence")
+                retired_days.add(day)
         for table in ("latest","radio_client_provenance_v1","radio_quality_latest","radio_quality_events"):
             no_intersection(db,table,"observed_at")
         if any(db.execute("SELECT 1 FROM rf_incidents WHERE first_at<? AND last_at>=? LIMIT 1",(end,start)).fetchone()
@@ -55,13 +60,45 @@ def _exclusive_legacy(bound,authorized):
             if DAY.fullmatch(name):
                 _raw_schema(db);no_intersection(db,"radio_raw","observed_at")
             else:
-                aggregate_schema(db);no_intersection(db,"radio_aggregate","bucket")
+                aggregate_schema(db)
+                if not mixed:
+                    no_intersection(db,"radio_aggregate","bucket")
+                else:
+                    from .manual_history_atomic import _ShardDay
+                    from .manual_history_execution import _MONTHLY
+                    if db.execute("SELECT 1 FROM radio_aggregate WHERE typeof(bucket)!='integer' OR bucket<0 LIMIT 1").fetchone():
+                        raise PlanRejected("legacy history timestamp unavailable")
+                    kind=next((k for k,tag in _MONTHLY.items() if name.startswith(f"radio_{tag}_")),None)
+                    candidates=[]
+                    for day in bound.selection.days:
+                        start=day_start(day)
+                        count=db.execute("SELECT count(*) FROM radio_aggregate WHERE bucket>=? AND bucket<?",(start,start+86400)).fetchone()[0]
+                        if name!=f"radio_{_MONTHLY[kind]}_{day[:6]}.db":
+                            if count: raise PlanRejected("foreign legacy month")
+                            continue
+                        candidates.append(_ShardDay(day,kind,name,start,count))
+                    if any(row.rows for row in candidates):
+                        reviewed.extend(candidates)
         if _closed_file(path)!=before:
             raise PlanRejected("legacy evidence changed")
         facts.append((name,before))
     if (authorized() is not True or monotonic()>=deadline or
             names!=tuple(sorted(p.name for p in live.iterdir()))):
         raise PlanRejected("legacy review changed")
+    if mixed:
+        from .manual_history_evidence import inspect_aggregate_deletion_evidence
+        positive={row.day for row in reviewed if row.rows}
+        if not reviewed or positive!=retired_days:
+            raise PlanRejected("mixed legacy retirement evidence differs")
+        for row in reviewed:
+            if row.rows:
+                evidence=inspect_aggregate_deletion_evidence(live,bound.backup,row.day,row.kind,
+                     expected_rows=row.rows,authorized=authorized)
+                if not (evidence.exact_backup and evidence.no_pending and evidence.no_rebuild and evidence.no_rf_dependency):
+                    raise PlanRejected("mixed legacy backup or dependency differs")
+        if not authorized() or any(_closed_file(live/name)!=stamp for name,stamp in facts):
+            raise PlanRejected("mixed legacy evidence changed")
+        return tuple(facts),tuple(reviewed)
     return tuple(facts)
 
 @dataclass(frozen=True,slots=True,repr=False)
