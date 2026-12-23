@@ -42,7 +42,7 @@ class ServiceDialogTests(unittest.TestCase):
              patch.object(ui,'_select_backup',return_value="none"), \
              patch.object(ui,'_ask',return_value=confirm) as ask, \
              patch.object(ui,'_notice',side_effect=lambda title,message:notices.append(message)), \
-             patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',qualified), \
+             patch.multiple(backend,UNINSTALL_NO_BACKUP_QUALIFIED=qualified,REGISTERED_RESET_NO_BACKUP_QUALIFIED=qualified), \
              patch.object(backend,'review_host_admin_service_transaction',return_value=proof) as preview, \
              patch.object(backend,'execute_approved_service_transaction',return_value=backend.HostServiceOutcome(
                  'completed',proof.intent.id,operation is admission.Operation.RESET and mode is Mode.FULL)) as execute:
@@ -108,7 +108,7 @@ class ServiceDialogTests(unittest.TestCase):
                  patch.object(ui,'_discover_recovery',return_value=recovery), \
                  patch.object(ui,'_select_disposition',return_value=disposition) as select, \
                  patch.object(ui,'_ask',return_value=confirm),patch.object(ui,'_notice'), \
-                 patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',True), \
+                 patch.object(backend,'REGISTERED_RESET_NO_BACKUP_RECOVERY_QUALIFIED',True), \
                  patch.object(backend,'recover_approved_service_transaction',return_value='completed') as resume:
                 self.assertEqual(ui.run_manager_data_reset(),expected)
                 select.assert_called_once_with(('rollback',))
@@ -144,7 +144,7 @@ class ServiceDialogTests(unittest.TestCase):
                  patch.object(ui,'_select_backup',return_value="portable"), \
                  patch.object(ui,'_pick_backup_destination',return_value=Path('/fixture')), \
                  patch.object(ui,'_ask',side_effect=choices),patch.object(ui,'_notice'), \
-                 patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',True), \
+                 patch.object(backend,'REGISTERED_RESET_BACKUP_QUALIFIED',True), \
                  patch.object(backend,'review_host_admin_service_transaction',return_value=proof), \
                  patch.object(native,'review_service_external_backup',return_value=reviewed), \
                  patch.object(native,'create_service_external_backup',return_value=receipt) as copy, \
@@ -168,6 +168,32 @@ class ServiceDialogTests(unittest.TestCase):
                         expected_recovery=SimpleNamespace(operation=admission.Operation.UNINSTALL,mode=Mode.HISTORY))
             self.assertEqual(result,Outcome.BLOCKED)
             preview.assert_not_called();execute.assert_not_called()
+
+    def test_proven_no_backup_routes_cannot_open_unqualified_backup(self):
+        proof=self.proof()
+        with patch.object(ui,'_admin_anchor',return_value=SimpleNamespace(sid=self.owner)), \
+             patch.object(ui,'_discover_recovery',return_value=None), \
+             patch.object(ui,'_scm_state',return_value="stopped"), \
+             patch.object(ui,'_select_mode',return_value=Mode.FULL), \
+             patch.object(ui,'_select_backup',return_value="portable") as select, \
+             patch.object(ui,'_pick_backup_destination') as picker, \
+             patch.object(ui,'_ask') as ask, \
+             patch.object(backend,'review_host_admin_service_transaction',return_value=proof), \
+             patch.object(backend,'execute_approved_service_transaction') as execute:
+            self.assertEqual(ui.run_manager_data_reset(),Outcome.BLOCKED)
+            select.assert_called_once_with(allow_portable=False)
+            picker.assert_not_called();ask.assert_not_called();execute.assert_not_called()
+
+    def test_registered_recovery_is_not_enabled_by_initial_execution_gate(self):
+        proof=self.proof()
+        recovery=ui.RecoveryReview(proof.intent.id,admission.Operation.RESET,Mode.FULL,
+            ('commit','rollback'),proof.plan,'a'*64)
+        with patch.object(ui,'_admin_anchor',return_value=SimpleNamespace(sid=self.owner)), \
+             patch.object(ui,'_discover_recovery',return_value=recovery), \
+             patch.object(ui,'_select_disposition') as select,patch.object(ui,'_notice'), \
+             patch.object(backend,'recover_approved_service_transaction') as execute:
+            self.assertEqual(ui.run_manager_data_reset(),Outcome.BLOCKED)
+            select.assert_not_called();execute.assert_not_called()
 
     def test_hard_qualification_gate_never_asks_for_destructive_approval(self):
         result,preview,ask,execute,notices=self.exercise(qualified=False)

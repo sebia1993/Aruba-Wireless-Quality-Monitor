@@ -16,7 +16,7 @@ class ServiceUninstallSelectorTests(unittest.TestCase):
     def exercise(self,choice,*,qualified=False,preview=None,reset=Outcome.VERIFIED_COMPLETE,recovery=None):
         with patch('awqm.windows_uninstall_prompt._interactive_service_admin_token',return_value=True), \
              patch('awqm.windows_uninstall_transport.hold_native_uninstall_transport',side_effect=self.held), \
-             patch.object(backend,'SERVICE_EXECUTION_QUALIFIED',qualified), \
+             patch.multiple(backend,UNINSTALL_NO_BACKUP_QUALIFIED=qualified,UNINSTALL_NO_BACKUP_RECOVERY_QUALIFIED=qualified), \
              patch('awqm.windows_service_reset_dialog._discover_recovery',side_effect=lambda **_:recovery), \
              patch('awqm.windows_service_reset_dialog._notice'), \
              patch.object(selector,'_service_choice_available',side_effect=preview or (lambda c,a:True)) as available, \
@@ -63,7 +63,7 @@ class ServiceUninstallSelectorTests(unittest.TestCase):
         from awqm.service_reset_admission import Operation
         from awqm.data_reset import Mode
         for mode,expected in ((Mode.HISTORY,Choice.B),(Mode.FULL,Choice.C)):
-            recovered=SimpleNamespace(operation=Operation.UNINSTALL,mode=mode)
+            recovered=SimpleNamespace(operation=Operation.UNINSTALL,mode=mode,backup=False,allowed=("commit","rollback"))
             result,selected,available,execute=self.exercise(Choice.A,qualified=True,recovery=recovered)
             self.assertIs(result,Outcome.VERIFIED_COMPLETE)
             self.assertEqual(selected,[])
@@ -76,7 +76,7 @@ class ServiceUninstallSelectorTests(unittest.TestCase):
         from awqm.data_reset import Mode
         for qualified,operation in ((False,Operation.UNINSTALL),(True,Operation.RESET)):
             result,selected,available,execute=self.exercise(Choice.A,qualified=qualified,
-                recovery=SimpleNamespace(operation=operation,mode=Mode.FULL))
+                recovery=SimpleNamespace(operation=operation,mode=Mode.FULL,backup=False,allowed=("commit","rollback")))
             self.assertIs(result,Outcome.BLOCKED)
             self.assertEqual(selected,[])
             available.assert_not_called();execute.assert_not_called()

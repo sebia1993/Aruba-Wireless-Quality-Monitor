@@ -116,14 +116,27 @@ class ServiceTransactionTests(unittest.TestCase):
         consent=tx.ServiceTransactionConsent()
         token=consent.issue(proof,admin=self.owner,operation=admission.Operation.RESET,
                             mode=Mode.FULL,confirmed=True,backup=False)
-        with patch.object(backend,'_arm_reviewed_service_preparation') as arm:
+        with patch.object(backend,'REGISTERED_RESET_NO_BACKUP_QUALIFIED',False), patch.object(backend,'_arm_reviewed_service_preparation') as arm:
             with self.assertRaises(StalePlan):
                 backend.execute_approved_service_transaction(proof,consent,token,authorized=lambda:True)
             arm.assert_not_called()
-        with patch.object(backend,'_resume_native_service_transaction') as resume:
-            with self.assertRaises(StalePlan):
-                backend.recover_approved_service_transaction(proof.intent.id,'rollback',authorize=lambda *_:True)
-            resume.assert_not_called()
+        with patch.object(backend,'_resume_native_service_transaction',return_value='blocked') as resume:
+            backend.recover_approved_service_transaction(proof.intent.id,'rollback',authorize=lambda *_:True)
+            self.assertFalse(resume.call_args.kwargs['permit'](proof))
+        self.assertFalse(backend._recovery_proof_qualified(proof,'commit'))
+
+    def test_exact_product_operation_qualification_matrix(self):
+        from awqm import service_reset_host_backend as backend
+        for op in (admission.Operation.RESET,admission.Operation.UNINSTALL):
+            for mode in (Mode.HISTORY,Mode.FULL):
+                self.assertTrue(backend.execution_qualified(op,mode))
+                self.assertFalse(backend.execution_qualified(op,mode,backup=True))
+                self.assertEqual(backend.recovery_dispositions(op,mode,backup=True,allowed=('commit','rollback')),())
+                self.assertEqual(backend.recovery_dispositions(op,mode,backup=False,allowed=('commit','rollback')),
+                    ('commit','rollback') if op is admission.Operation.UNINSTALL else ())
+        self.assertFalse(backend.execution_qualified('uninstall',Mode.FULL))
+        self.assertEqual(backend.recovery_dispositions(admission.Operation.UNINSTALL,Mode.FULL,
+            backup=False,allowed=([],)),())
 
     def test_consent_is_single_use_exact_scope_and_mode(self):
         proof=self.proof()

@@ -819,7 +819,9 @@ class DesktopWindow:
     def management_menu_items(self):
         """The tray and the visible no-tray fallback expose the same controls."""
         status = self.states.get(self.state, self.states["unknown"])
-        from .service_reset_host_backend import SERVICE_EXECUTION_QUALIFIED
+        from .service_reset_host_backend import execution_qualified
+        from .service_reset_admission import Operation
+        from .data_reset import Mode
         service = (
             (self.TRAY_SUMMARY, f"이 PC의 서비스: {status}", False),
             (self.REFRESH, "새로 고침", True),
@@ -828,7 +830,7 @@ class DesktopWindow:
             (self.START, "시작", bool(self.installed) and self.state == "stopped" and self.manager is None),
             (self.STOP, "중지", bool(self.installed) and self.state == "running" and self.manager is None),
             (self.SERVICE_RESET, "서비스 데이터 초기화·복구",
-             SERVICE_EXECUTION_QUALIFIED and bool(self.installed) and self.state == "stopped" and self.manager is None),
+             execution_qualified(Operation.RESET,Mode.HISTORY) and bool(self.installed) and self.state == "stopped" and self.manager is None),
         )
         startup_available = bool(desktop_preferences.startup_command())
         try:

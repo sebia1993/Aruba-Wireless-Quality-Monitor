@@ -305,10 +305,12 @@ def _finish_closeout_locked(root,installed,*,operation_id,root_id,owner,registra
     raise RecoveryRequired()
 
 
-def _resume_native_service_transaction(*,operation_id,disposition,authorize):
+def _resume_native_service_transaction(*,operation_id,disposition,authorize,permit=None):
     """Private native resume/rollback backend, no live admin UI or route.
 
-    Every wake needs a new exact administrator decision. No new marker is
+    A host entry may additionally require operation qualification on the exact
+    decoded proof, within these same native locks. Every wake needs a new
+    exact administrator decision. No new marker is
     created. Partial unsealed staging is not adopted; such failures remain
     fenced. Existing terminal/closeout fixes the disposition permanently.
     """
@@ -321,7 +323,8 @@ def _resume_native_service_transaction(*,operation_id,disposition,authorize):
     from .service_reset_transfer import (_prepare_native_transfer_locked,_advance_native_transfer_locked,
                                          _persist_native_terminal_locked)
     if (not _valid_text(operation_id,_ID) or disposition not in ("commit","rollback")
-            or not callable(authorize) or authorize(operation_id,disposition) is not True):
+            or not callable(authorize) or authorize(operation_id,disposition) is not True
+            or permit is not None and not callable(permit)):
         raise RecoveryRequired()
     root=admission._native_service_root()
     owner=admission._inspect_admin()
@@ -347,10 +350,12 @@ def _resume_native_service_transaction(*,operation_id,disposition,authorize):
                     p=_read_native_preparation(root,installed,operation_id=operation_id,root_identity=root_id,
                         owner=owner,registration_name="AWQM",authorized=authorized)
                     proof=p.proof
+                if permit is not None and permit(proof) is not True:raise RecoveryRequired()
                 backup_held=(backup_guard.enter_context(hold_sealed_service_backup_destination(proof,authorized=authorized))
                             if proof.intent.backup and disposition=="commit" else None)
                 def gate():
-                    return authorized() is True and (backup_held is None or backup_held() is True)
+                    return (authorized() is True and (permit is None or permit(proof) is True)
+                            and (backup_held is None or backup_held() is True))
                 if not gate():raise RecoveryRequired()
                 if not exists(closeout):
                     if not exists(root/_terminal_leaf(p)):

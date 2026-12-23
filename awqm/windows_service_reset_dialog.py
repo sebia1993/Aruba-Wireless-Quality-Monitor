@@ -116,10 +116,16 @@ def _select_disposition(allowed):
         tuple((value,labels[value]) for value in allowed))
 
 
-def _select_backup():
+def _select_backup(*,allow_portable):
+    # Until native portable backup is qualified, make the unavailable
+    # alternative explicit. A single visible radio is still NOT preselected.
+    if type(allow_portable) is not bool:return None
+    options=(("none","백업 없이 진행"),)
+    if allow_portable:options+=(("portable","검증 가능한 부분 백업을 외부 폴더에 저장"),)
     return _native_select("외부 백업 여부를 선택하세요",
-        "계정·자격 증명과 일부 이력은 외부 백업에서 제외될 수 있습니다. 선택하지 않으면 아무 작업도 시작하지 않습니다.",
-        (("none","백업 없이 진행"),("portable","검증 가능한 부분 백업을 외부 폴더에 저장")))
+        ("계정·자격 증명과 일부 이력은 외부 백업에서 제외될 수 있습니다."
+         if allow_portable else "서비스 외부 백업은 Windows 검증 중입니다. 지금은 사용할 수 없습니다.")
+        +" 선택하지 않으면 아무 작업도 시작하지 않습니다.",options)
 
 
 def _pick_backup_destination():
@@ -273,11 +279,12 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             if recovery.operation is not operation or mode is not None and recovery.mode is not mode:
                 _notice(_TITLE,"다른 서비스 작업의 복구 기록이 남아 있습니다. 해당 작업 경로에서 먼저 확인하세요.")
                 return Outcome.BLOCKED
-            if not backend.SERVICE_EXECUTION_QUALIFIED:
+            allowed=backend.recovery_dispositions(operation,recovery.mode,backup=recovery.backup,allowed=recovery.allowed)
+            if not allowed:
                 _notice(_TITLE,"보호된 복구 기록을 확인했습니다. Windows 네이티브 검증이 아직 완료되지 않아 실행하지 않습니다.")
                 return Outcome.BLOCKED
-            disposition=_select_disposition(recovery.allowed)
-            if disposition not in recovery.allowed:return Outcome.CANCELLED
+            disposition=_select_disposition(allowed)
+            if disposition not in allowed:return Outcome.CANCELLED
             message=_preview_message(recovery.plan,operation,recovery.mode,backup=recovery.backup)
             if _ask(_TITLE,message+"\n\n이전 작업을 "+("완료 방향으로 복구" if disposition=="commit" else "원상복구")
                     +"할까요?") is not True:return Outcome.CANCELLED
@@ -301,12 +308,15 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
                 or proof.plan.scope!="service" or proof.seal.administrator_sid!=anchor.sid):
             return Outcome.REVIEW_REJECTED
         message=_preview_message(proof.plan,operation,mode)
-        if not backend.SERVICE_EXECUTION_QUALIFIED:
+        if not backend.execution_qualified(operation,mode):
             _notice(_TITLE,message+"\n\nWindows 네이티브 검증이 아직 완료되지 않아 미리보기만 가능합니다.")
             return Outcome.BLOCKED
-        backup=_select_backup()
+        allow_portable=backend.execution_qualified(operation,mode,backup=True)
+        backup=_select_backup(allow_portable=allow_portable)
         if backup not in ("none","portable"):return Outcome.CANCELLED
         if backup=="portable":
+            if not allow_portable or not backend.execution_qualified(operation,mode,backup=True):
+                return Outcome.BLOCKED
             from .service_reset_backup_scope import review_service_backup_coverage
             from .service_reset_backup_native import review_service_external_backup,create_service_external_backup
             from .service_reset_transaction import bind_backed_service_transaction

@@ -160,7 +160,8 @@ def run_held_service_uninstall_review(select_choice):
                 shown=True
                 recovery=_discover_recovery(authorized=authority)
                 if recovery is not None:
-                    if (not backend.SERVICE_EXECUTION_QUALIFIED or recovery.operation is not Operation.UNINSTALL
+                    if (not backend.recovery_dispositions(recovery.operation,recovery.mode,backup=recovery.backup,allowed=recovery.allowed)
+                            or recovery.operation is not Operation.UNINSTALL
                             or recovery.mode not in (Mode.HISTORY,Mode.FULL) or not authority()):
                         _notice(_TITLE,"이전 서비스 데이터 작업을 먼저 복구하세요. 프로그램 제거를 시작하지 않았습니다.")
                         return Outcome.BLOCKED
@@ -169,8 +170,9 @@ def run_held_service_uninstall_review(select_choice):
                     if outcome is Outcome.CANCELLED:return outcome
                     return Outcome.VERIFIED_COMPLETE if outcome is Outcome.VERIFIED_COMPLETE and authority() else Outcome.BLOCKED
                 allowed=(Choice.A,)
-                if backend.SERVICE_EXECUTION_QUALIFIED:
-                    allowed+=tuple(choice for choice in (Choice.B,Choice.C) if _service_choice_available(choice,authority))
+                allowed+=tuple(choice for choice in (Choice.B,Choice.C)
+                    if backend.execution_qualified(Operation.UNINSTALL,Mode.HISTORY if choice is Choice.B else Mode.FULL)
+                    and _service_choice_available(choice,authority))
                 if not authority():return Outcome.BLOCKED
                 selected=select_choice(allowed)
                 if selected is None:return Outcome.CANCELLED
@@ -179,7 +181,7 @@ def run_held_service_uninstall_review(select_choice):
                 if _discover_recovery(authorized=authority) is not None or not authority():
                     return Outcome.BLOCKED
                 if selected is Choice.A:return Outcome.PROGRAM_ONLY
-                if not backend.SERVICE_EXECUTION_QUALIFIED or not _service_choice_available(selected,authority):
+                if not backend.execution_qualified(Operation.UNINSTALL,Mode.HISTORY if selected is Choice.B else Mode.FULL) or not _service_choice_available(selected,authority):
                     return Outcome.BLOCKED
                 outcome=run_elevated_service_uninstall_choice(selected,transport=authority)
                 if outcome is Outcome.NOT_AVAILABLE or outcome is Outcome.PROGRAM_ONLY:
