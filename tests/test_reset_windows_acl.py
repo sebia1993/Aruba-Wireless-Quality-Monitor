@@ -1,6 +1,8 @@
 """Contract for reading reset staging ACLs from an already-held Windows handle."""
 from types import SimpleNamespace
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +35,50 @@ class ResetWindowsAcl(unittest.TestCase):
     def test_same_held_handle_owner_and_known_admin_only(self):
         self.check([((0,0),0x1f01ff,OWNER), ((0,0),0x1f01ff,SYSTEM)])
         self.check([((0,16),0x1f01ff,OWNER)], protected=False, required=False)
+
+    def test_only_inherited_owner_rights_alias_for_exact_existing_file(self):
+        owner_rights="S-1-3-4"
+        self.check([((0,16),0x1f01ff,owner_rights),((0,16),0x1f01ff,SYSTEM)],
+                   protected=False,required=False)
+        for kwargs in ({"owner":EVERYONE,"protected":False,"required":False},
+                       {"required":True}, {"protected":False,"required":True}):
+            with self.assertRaises(ValueError):
+                self.check([((0,16),0x1f01ff,owner_rights)],**kwargs)
+        with self.assertRaises(ValueError):
+            self.check([((0,0),0x1f01ff,owner_rights)],protected=False,required=False)
+        for principal in (EVERYONE,"S-1-5-32-545","S-1-5-11","S-1-5-21-123-456-789-1002"):
+            with self.assertRaises(ValueError):
+                self.check([((0,16),0x1f01ff,owner_rights),((0,16),0x1f01ff,principal)],
+                           protected=False,required=False)
+
+    @unittest.skipUnless(sys.platform=="win32","native Windows mkdir ACL")
+    def test_native_0700_directory_inherits_owner_rights_on_scoped_file(self):
+        import win32api,win32con,win32file,win32security as sec
+        owner=windows_security.current_sid()
+        with TemporaryDirectory() as directory:
+            parent=Path(directory)/"private"
+            parent.mkdir(mode=0o700)
+            path=parent/"fixture.db";path.write_bytes(b"synthetic")
+            # Hosted elevated token may default to Administrators owner. Set
+            # only this disposable file's owner to model the standard user.
+            sd=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,sec.OWNER_SECURITY_INFORMATION)
+            if sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())!=owner:
+                sec.SetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,sec.OWNER_SECURITY_INFORMATION,
+                    sec.ConvertStringSidToSid(owner),None,None,None)
+            sd=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,
+                sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION)
+            self.assertEqual(sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()),owner)
+            acl=sd.GetSecurityDescriptorDacl()
+            grants=[(a[0][1],sec.ConvertSidToStringSid(a[2])) for a in
+                    (acl.GetAce(i) for i in range(acl.GetAceCount())) if a[0][0]==0]
+            self.assertIn((16,"S-1-3-4"),grants)
+            volume=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
+            with windows_security.hold_reset_stage_object(path,owner,directory=False,volume=volume):
+                pass
+            with self.assertRaises(ValueError):
+                with windows_security.hold_reset_stage_object(path,"S-1-1-0",directory=False,volume=volume):
+                    pass
+            self.assertEqual(path.read_bytes(),b"synthetic")
 
     def test_wrong_owner_public_grant_and_nonprotected_directory_fail(self):
         self.assertRaises(ValueError, self.check, [], owner=EVERYONE)

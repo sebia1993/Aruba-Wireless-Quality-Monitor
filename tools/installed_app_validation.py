@@ -866,7 +866,7 @@ _ACL_EVIDENCE_FIELDS = {
     "group": {"root", "config", "control", "data", "logs", "secrets"},
     "owner": {"current", "system_or_admin", "other"},
     "principal": {"everyone", "builtin_users", "authenticated_users", "creator_owner",
-                  "application_packages", "local_service", "network_service", "other"},
+                  "application_packages", "local_service", "network_service", "owner_rights", "other"},
     "origin": {"inherited", "explicit", "inherit_only"},
     "rights": {"read_or_metadata", "write_or_control"},
 }
@@ -907,7 +907,7 @@ $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $trusted = @($current, 'S-1-5-18', 'S-1-5-32-544')
 $principals = @{
   'S-1-1-0'='everyone'; 'S-1-5-32-545'='builtin_users'; 'S-1-5-11'='authenticated_users';
-  'S-1-3-0'='creator_owner'; 'S-1-15-2-1'='application_packages';
+  'S-1-3-0'='creator_owner'; 'S-1-3-4'='owner_rights'; 'S-1-15-2-1'='application_packages';
   'S-1-15-2-2'='application_packages'; 'S-1-5-19'='local_service'; 'S-1-5-20'='network_service'
 }
 $rows = @()

@@ -153,7 +153,18 @@ def check_reset_stage_handle_acl(handle, owner_sid, *, require_protected=True):
                 or not isinstance(ace[0], tuple) or len(ace[0]) != 2
                 or ace[0][0] not in (0, 1)):
             raise ValueError("unverified reset stage ACL entry")
-        if ace[0][0] == 0 and security.ConvertSidToStringSid(ace[2]) not in allowed:
+        if ace[0][0] == 0:
+            principal=security.ConvertSidToStringSid(ace[2])
+            if principal in allowed:
+                continue
+            # CPython's private mkdir(0700) on Windows creates inheritable
+            # OWNER RIGHTS, SYSTEM and Administrators entries. OWNER RIGHTS
+            # denotes the exact owner we already verified above, not another
+            # user or group. Admit only the inherited existing-file form;
+            # newly protected staging directories still need explicit grants.
+            if (not require_protected and principal=="S-1-3-4"
+                    and ace[0][1]==0x10):
+                continue
             raise ValueError("unexpected reset stage ACL grant")
 
 
