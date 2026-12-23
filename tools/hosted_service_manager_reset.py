@@ -36,6 +36,26 @@ def exercise(app,fixture,choice,*,affirm,cancel_picker=False):
     user.SendMessageTimeoutW.restype=wintypes.LPARAM
     visitor=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
     user.EnumChildWindows.argtypes=(wintypes.HWND,visitor,wintypes.LPARAM)
+    destination=fixture.create_destination()
+    if not cancel_picker:
+        from awqm.service_reset_host_backend import review_host_admin_service_transaction
+        from awqm.service_reset_admission import Operation
+        from awqm.data_reset import Mode
+        from awqm import service_reset_backup_native as native
+        try:
+            base=review_host_admin_service_transaction(Operation.RESET, Mode.HISTORY if choice=="B" else Mode.FULL,
+                        authorized=lambda:True)
+            reviewed=native.review_service_external_backup(base,destination,authorized=lambda:True,partial_acknowledged=True)
+            require(Path(reviewed.destination)==destination and not list(destination.iterdir()),
+                    "Independent registered destination review changed scope")
+        except Exception as exc:
+            kind=type(exc).__name__
+            if kind not in ("RecoveryRequired","StalePlan","OSError","PermissionError","ValueError","RuntimeError","TypeError"):
+                kind="other"
+            print(json.dumps({"independent_destination_review":False,"native_stage":native.VERIFICATION_BACKUP_STAGE,
+                              "error":kind}),flush=True)
+            raise RuntimeError("Read-only exact intended registered destination admission failed") from None
+        print(json.dumps({"independent_destination_review":True,"destination_empty":True}),flush=True)
     proc=subprocess.Popen([str(app),"--manager","data-reset"])
     def pid(hwnd):
         out=wintypes.DWORD();user.GetWindowThreadProcessId(hwnd,ctypes.byref(out));return out.value
@@ -88,26 +108,6 @@ def exercise(app,fixture,choice,*,affirm,cancel_picker=False):
     history="수집 이력 초기화 (장비·계정·설정·메모 보존)"
     full="전체 초기화 (서비스 데이터·장비 계정 삭제)"
     select_radio(history if choice=="B" else full,full if choice=="B" else history)
-    destination=fixture.create_destination()
-    if not cancel_picker:
-        from awqm.service_reset_host_backend import review_host_admin_service_transaction
-        from awqm.service_reset_admission import Operation
-        from awqm.data_reset import Mode
-        from awqm import service_reset_backup_native as native
-        try:
-            base=review_host_admin_service_transaction(Operation.RESET, Mode.HISTORY if choice=="B" else Mode.FULL,
-                        authorized=lambda:True)
-            reviewed=native.review_service_external_backup(base,destination,authorized=lambda:True,partial_acknowledged=True)
-            require(Path(reviewed.destination)==destination and not list(destination.iterdir()),
-                    "Independent registered destination review changed scope")
-        except Exception as exc:
-            kind=type(exc).__name__
-            if kind not in ("RecoveryRequired","StalePlan","OSError","PermissionError","ValueError","RuntimeError","TypeError"):
-                kind="other"
-            print(json.dumps({"independent_destination_review":False,"native_stage":native.VERIFICATION_BACKUP_STAGE,
-                              "error":kind}),flush=True)
-            raise RuntimeError("Read-only exact intended registered destination admission failed") from None
-        print(json.dumps({"independent_destination_review":True,"destination_empty":True}),flush=True)
     select_radio("검증 가능한 부분 백업을 외부 폴더에 저장","백업 없이 진행")
     # Real native Shell tree owned by exact installed manager. No path supplied
     # to the product invocation, only user-facing native chooser selection.
