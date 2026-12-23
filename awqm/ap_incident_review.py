@@ -192,7 +192,9 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                 reasons.append(dict(kind="down",first_at=first if valid else None,
                                     last_at=last,observed_seconds=last-first if valid else None))
             for event in hang_index.get(identity,()):
-                reasons.append(dict(kind="hang",last_at=event.get("observed_at"),
+                reasons.append(dict(kind="hang",first_at=event.get("first_observed_at"),
+                                    last_at=event.get("observed_at"),
+                                    observed_seconds=event.get("observed_seconds"),
                                     incident_id=event.get("incident_id")))
             if (connection.get("state") in ("connected","disconnected") and
                     type(connection.get("occurrences")) is int and connection["occurrences"]>0):
@@ -335,17 +337,18 @@ def load_review_context(view, context, *, controller="", narrow=False):
     now = int(view.clock())
     with view.lock:
         stamp = view.meta.get("published_at")
+        scope = getattr(view,"observation_scope",None)
+        windows = getattr(view,"history_windows",None)
     result = dict(connections=[],hangs=[],incidents=[],complete=False,publication=stamp,
                   coverage={"connection":"unavailable","hang":"unavailable","incidents":"unavailable"},
                   unlinked_connection=0,unlinked_cases=0)
     if not context.get("owner"):
         return result
-    scope = getattr(view,"observation_scope",None)
     try:
         led = ap_stability_api.query(view.store.stability,
             {"view":"overview","controller":controller},admin=context.get("admin",False),
             now=now,allowed_slots=getattr(scope,"slots",None),
-            history_windows=getattr(view,"history_windows",None),review_inventory=True)
+            history_windows=windows,review_inventory=True)
         connection=led.get("connection") or {}
         rows,only,unresolved=link_review_inventory(view,connection.get("rows",[]))
         result["connections"]=rows
@@ -385,10 +388,24 @@ def load_review_context(view, context, *, controller="", narrow=False):
     except (OSError,sqlite3.Error,ValueError,RuntimeError,AttributeError):
         pass
     with view.lock:
-        if stamp!=view.meta.get("published_at") or view.meta.get("paused"):
-            return dict(connections=[],hangs=[],incidents=[],complete=False,
+        scope_changed=(scope!=getattr(view,"observation_scope",None) or
+                       windows!=getattr(view,"history_windows",None))
+        if scope_changed:
+            # A permission or membership change invalidates even the
+            # previously read case list. Never surface an older scope.
+            return dict(connections=[],hangs=[],incidents=[],case_rows=[],complete=False,
                         coverage={"connection":"changed","hang":"changed","incidents":"changed"},
                         unlinked_connection=0,unlinked_cases=0)
+        if stamp!=view.meta.get("published_at") or view.meta.get("paused"):
+            # An accepted open case is retained independently from a
+            # collector gap. Its current AP association is not proven by a
+            # changed/paused publication; keep only the already-authorized
+            # case record and withhold current AP/connection projections.
+            case_rows=[dict(case,target=None,can_open=False) for case in result.get("case_rows",())]
+            return dict(connections=[],hangs=[],incidents=[],case_rows=case_rows,complete=False,
+                        publication=stamp,coverage={"connection":"changed","hang":"changed",
+                        "incidents":result["coverage"]["incidents"]},unlinked_connection=None,
+                        unlinked_cases=None if narrow else sum(bool(r.get("impact")) for r in case_rows))
     if narrow:
         result["unlinked_connection"]=None
         result["unlinked_cases"]=None

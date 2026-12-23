@@ -210,6 +210,37 @@ class UnifiedReviewTests(TestCase):
         self.assertNotIn("ap5",{r["id"] for r in noc["rows"]})
         self.assertEqual(noc["rows"][0]["review"]["reasons"][1]["observed_seconds"],1260)
 
+    def test_paused_publication_keeps_authorized_open_case_but_scope_change_withholds_it(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from test_incident_workspace import synthetic_inventory
+        from awqm.ap_incident_review import load_review_context
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);view=synthetic_inventory(root,1735788840,3)
+            try:
+                case=dict(id="confirmed",source="hang",controller="WLC-1",target="a",impact=True,can_open=True)
+                context=dict(root=root,owner=True,admin=True)
+                view.meta["paused"]=True
+                with patch("awqm.incident_workspace.cases",return_value=dict(rows=[case],complete=True)):
+                    result=load_review_context(view,context)
+                self.assertEqual(result["case_rows"],[dict(case,target=None,can_open=False)])
+                self.assertFalse(result["incidents"])
+                self.assertFalse(result["complete"])
+                self.assertEqual(result["coverage"]["connection"],"changed")
+                # A concurrent authorization/membership change may not
+                # retain a case from the old scope even when it was confirmed.
+                def change(*args,**kwargs):
+                    view.observation_scope=SimpleNamespace(slots={"WLC-2"})
+                    return dict(rows=[case],complete=True)
+                with patch("awqm.incident_workspace.cases",side_effect=change):
+                    result=load_review_context(view,context)
+                self.assertEqual(result["case_rows"],[])
+                self.assertEqual(result["coverage"]["incidents"],"changed")
+            finally:
+                view.store.close()
+
     def test_projection_before_paging_and_actual_radio_scope(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

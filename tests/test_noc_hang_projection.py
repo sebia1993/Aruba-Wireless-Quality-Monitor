@@ -41,6 +41,16 @@ class NOCHangProjection(unittest.TestCase):
         self.assertIs(type(read[0]["observed_at"]),int)
         self.assertFalse(self.project(dict(self.eligible,last_valid_utc=992.5)))
 
+    def test_review_elapsed_is_exact_valid_observation_interval_not_wall_time(self):
+        row=dict(self.eligible,first_observed_utc=332,last_valid_utc=992)
+        result=noc_hang_projection(self.view,[row],owner_addresses=self.owners,admin=False,review=True)[0]
+        self.assertEqual(result["first_observed_at"],332)
+        self.assertEqual(result["observed_seconds"],660)
+        result=noc_hang_projection(self.view,[dict(row,first_observed_utc=993)],
+                                   owner_addresses=self.owners,admin=False,review=True)[0]
+        self.assertNotIn("observed_seconds",result)
+        self.assertNotIn("first_observed_at",result)
+
     def test_conflicting_owner_old_scope_and_nonmatch_cannot_link_by_shared_name(self):
         self.assertFalse(self.project(dict(self.eligible,owner_wlc_ip="192.0.2.9")))
         self.assertFalse(self.project(dict(self.eligible,ap_key="different-ap-name")))
@@ -85,3 +95,19 @@ class NOCHangProjection(unittest.TestCase):
             query.assert_called_once_with(now=1000,owner_windows=[("192.0.2.1",992,1001)])
             query.return_value = None
             self.assertEqual(read({"noc_current":"1"})["hang_noc"],{"state":"unavailable","rows":[]})
+
+
+    def test_review_global_recorded_controller_keeps_exact_current_hang_without_claiming_group_history(self):
+        with patch("awqm.service_config.load_hang_policy",return_value=SimpleNamespace(enabled=True)), \
+                patch("awqm.hang_web.HangStore") as store, patch("awqm.observation_scope._history_windows") as paths:
+            self.view.observation_scope=SimpleNamespace(slots={"WLC-1"},mode="all",
+                configured="",observed="",management_area="")
+            paths.return_value=(("WLC-1",0,1001),),"recorded_controller"
+            query=store.return_value.noc_current_rows
+            query.return_value=[dict(self.eligible,first_observed_utc=100)]
+            result=noc_current(self.view,None,{"noc_current":"1"},owners=self.owners,admin=False,review=True)
+            self.assertEqual(result["hang_noc"]["rows"][0]["first_observed_at"],100)
+            query.assert_called_once_with(now=1000,owner_windows=[("192.0.2.1",0,1001)],review=True)
+            self.view.observation_scope.configured="other-group"
+            self.assertEqual(noc_current(self.view,None,{"noc_current":"1"},owners=self.owners,admin=False,review=True)["hang_noc"],{"state":"unavailable","rows":[]})
+            self.assertEqual(query.call_count,1)

@@ -119,6 +119,12 @@ def noc_hang_projection(view, eligible_rows, *, owner_addresses, admin, review=F
                       "name":name,"observed_at":int(at)}
             if review:
                 public["ap_token"] = view.token("obs-ap\0" + ap)
+                first=evidence.get("first_observed_utc")
+                if type(first) is int and 0<=first<=at:
+                    public["first_observed_at"]=first
+                    # The interval between two accepted observations does
+                    # not establish continuous client/service impact.
+                    public["observed_seconds"]=int(at)-first
             incident = evidence.get("active_incident_id")
             if type(incident) is str and re.fullmatch(r"[a-f0-9]{32}", incident):
                 public["incident_id"] = incident
@@ -150,19 +156,26 @@ def noc_current(view, root, filters, *, owners, admin, base=None, review=False):
             if not 0 < len(slots) <= 128 or set(selected) != slots or len(set(selected.values())) != len(slots):
                 return unknown
             if scope is None:
-                raw = [(slot,max(0,now-660),now+1) for slot in sorted(slots)]
+                raw = [(slot,0 if review else max(0,now-660),now+1) for slot in sorted(slots)]
             else:
                 raw,basis = _history_windows(view,scope)
-                if basis != "confirmed_intervals":
+                # The ungrouped all-services scope is the explicitly current
+                # registered controller set, not a historical group filter.
+                # Permit only the review projection's exact current physical
+                # AP/owner join; narrower membership still requires intervals.
+                global_review = (review and basis=="recorded_controller"
+                    and scope.mode=="all" and not (scope.configured or scope.observed or scope.management_area))
+                if basis != "confirmed_intervals" and not global_review:
                     return unknown
             windows = []
             for slot,start,end in raw:
                 if (slot in slots and type(start) in (float,int) and type(end) in (float,int)
                         and math.isfinite(start) and math.isfinite(end) and start <= now < end):
-                    windows.append((selected[slot],max(math.ceil(start),now-660,0),min(math.ceil(end),now+1)))
+                    windows.append((selected[slot],max(math.ceil(start),0 if review else now-660,0),min(math.ceil(end),now+1)))
             if len(windows)!=len(slots) or {owner for owner,_,_ in windows} != set(selected.values()):
                 return unknown
-            eligible = HangStore(view.store,readonly=True).noc_current_rows(now=now,owner_windows=windows)
+            eligible = HangStore(view.store,readonly=True).noc_current_rows(
+                now=now,owner_windows=windows,**({"review":True} if review else {}))
             if eligible is None:
                 return unknown
             rows = noc_hang_projection(view,eligible,owner_addresses=selected,admin=admin,review=review)

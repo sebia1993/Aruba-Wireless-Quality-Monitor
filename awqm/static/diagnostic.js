@@ -4229,7 +4229,7 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
       if(reason.kind==="impact")text+=" · 영향 확인 "+(Number.isSafeInteger(reason.impact_at)?kst(reason.impact_at)+" KST":"시각 미확인");
       if(Number.isSafeInteger(reason.first_at))text+=" · 최초 "+kst(reason.first_at)+" KST";
       if(Number.isSafeInteger(reason.last_at))text+=" · 최근 "+kst(reason.last_at)+" KST";
-      if(Number.isSafeInteger(reason.observed_seconds))text+=" · 유효 관측 "+reason.observed_seconds+"초";
+      if(Number.isSafeInteger(reason.observed_seconds)&&reason.observed_seconds>=0)text+=" · 유효 관측 "+downElapsed(reason.observed_seconds);
       if(Number.isSafeInteger(reason.occurrences))text+=" · 최근 24시간 "+reason.occurrences+"회";
       const item=el("li",text);
       if(typeof actions[reason.kind]==="function"){

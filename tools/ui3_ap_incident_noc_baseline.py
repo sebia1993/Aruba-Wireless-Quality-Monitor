@@ -15,7 +15,7 @@ from tools.ui3_ap_area_health_cards import sample_view
 from tools.ui3_routes import open_secondary
 
 
-def exercise(page, evidence=None, confirmed_case=None):
+def exercise(page, evidence=None, confirmed_case=None, view=None):
     page.set_default_timeout(12000)
     page.locator("#nav [data-view=observations]").click()
     cards = page.get_by_role("group", name="AP 상태별 조회")
@@ -26,6 +26,10 @@ def exercise(page, evidence=None, confirmed_case=None):
     # future default result. Explicit full-list retrieval must retain them.
     labels = cards.get_by_role("button").all_text_contents()
     initial = listing.inner_text()
+    suspected=listing.get_by_role("row").filter(has_text="AP-3F-02")
+    expect(suspected).to_contain_text("Hang 의심")
+    expect(suspected).to_contain_text("유효 관측 11분")
+
     ledger=listing.get_by_role("row").filter(has_text="Ledger fixture Down")
     expect(ledger).to_have_count(1)
     expect(ledger).to_contain_text("AP Down")
@@ -88,6 +92,23 @@ def exercise(page, evidence=None, confirmed_case=None):
         expect(impact).not_to_contain_text("영향 확인 미확인")
         expect(impact).to_contain_text("조치 중")
         expect(impact.get_by_role("button",name="사건 원본 보기")).to_have_count(1)
+    if confirmed_case and view is not None:
+        # The collector may be paused with an independently confirmed
+        # incident still open. Exact current AP rows must be withheld;
+        # the previously authorized case must remain pinned.
+        with view.lock:view.meta["paused"]=True
+        try:
+            page.evaluate("() => window.awqmRefreshOverview()")
+            expect(impact).to_contain_text(confirmed_case)
+            expect(impact).to_contain_text("일부 범위")
+            expect(noc.locator(".operator-noc-card")).to_have_count(0)
+        finally:
+            with view.lock:view.meta["paused"]=False
+            page.evaluate("() => window.awqmRefreshOverview()")
+        expect(impact).to_contain_text(confirmed_case)
+    hang_card=noc.locator(".operator-noc-card").filter(has_text="AP-3F-02")
+    expect(hang_card).to_contain_text("Hang 의심")
+    expect(hang_card).to_contain_text("관측 경과 11분")
     card=noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")
     expect(card).to_have_count(1)
     expect(card).to_contain_text("AP 끊김")
@@ -176,6 +197,15 @@ def main():
                 session_gen="1",run_id="hfixture",source_cmd="association",radio_id="radio-fixture",
                 observed_utc=now-30,observation_quality="OBSERVED",entry_reason="H03_CLIENT_ANOMALY",
                 stage="WATCH",evidence={"before":25,"after":3}))
+            # Two valid observations of one exact open suspected incident;
+            # elapsed is the observed interval, not a service outage claim.
+            suspected="fixture:02:00:00:00:00:02"
+            for index,at in enumerate((now-660,now)):
+                hang.record_observation(dict(ap_key=suspected,owner_wlc_ip="192.0.2.1",
+                    cluster_group="fixture",session_gen="1",run_id=f"hang-observed-{index}",
+                    source_cmd="show ap active details",radio_id="",observed_utc=at,
+                    observation_quality="OBSERVED",entry_reason="H01_AP_MISSING",
+                    stage="SUSPECTED" if not index else "SUSTAINED",evidence={}))
             revision=hang.detail(confirmed)["current_revision"]
             case=hang.operator_action(dict(request_id="impact-fixture",action_type="CONFIRM_IMPACT",symptom_type="CONNECTION_FAILURE",
                 incident_id=confirmed,base_revision=revision,action_utc=now-10),actor="fixture")
@@ -188,7 +218,7 @@ def main():
                     page=browser.new_page(viewport={"width":1366,"height":768})
                     page.goto(url+"#settings="+token)
                     try:
-                        exercise(page,target,confirmed)
+                        exercise(page,target,confirmed,view)
                     finally:
                         assert not devices.monitor.requests
         finally:
