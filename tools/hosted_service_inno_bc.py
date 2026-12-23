@@ -34,7 +34,7 @@ _AGGREGATE="data/radio_5m_202612.db"
 _MIXED="devices.sqlite3"
 _UNKNOWN="fixture-unclassified-preserve.txt"
 _SITE="hosted-manager-verification"
-_REF="refs/heads/verify/awqm-service-manager-reset"
+_REF="refs/heads/verify/awqm-service-manager-recovery"
 _JOB="service-manager-verify"
 
 

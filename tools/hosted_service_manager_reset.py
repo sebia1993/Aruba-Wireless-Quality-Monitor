@@ -19,9 +19,9 @@ from tools.hosted_scm_validation import provision_account
 from tools.installed_app_validation import _probe_uninstall_native,wait_for
 
 
-def exercise(app,fixture,choice,*,affirm):
+def exercise(app,fixture,choice,*,affirm,disposition):
     require_qualification_host()
-    fixture.assert_before()
+    fixture.assert_before(pending=True)
     app_digest=_fixture_digest(app)
     kernel,user,parents,token,inspect=_probe_uninstall_native()
     own=token(kernel.GetCurrentProcess())
@@ -85,16 +85,16 @@ def exercise(app,fixture,choice,*,affirm):
             return new if new and new[0]==data[0] and new[1] and new[1][target][1]==1 and new[1][other][1]==0 else None
         exact=wait_for("Exact manager radio did not settle",selected,timeout=5)
         require(selected()==exact and user.PostMessageW(exact[1]["continue"][0],0x00F5,0,0),"Cannot enter exact manager review")
-    history="수집 이력 초기화 (장비·계정·설정·메모 보존)"
-    full="전체 초기화 (서비스 데이터·장비 계정 삭제)"
-    select_radio(history if choice=="B" else full,full if choice=="B" else history)
-    select_radio("백업 없이 진행","검증 가능한 부분 백업을 외부 폴더에 저장")
+    commit="기존 승인 작업 완료 방향으로 복구"
+    rollback="기존 승인 작업의 원상복구"
+    select_radio(commit if disposition=="commit" else rollback,rollback if disposition=="commit" else commit)
     def final():
         here=modal()
         if here is None or here[1]!=initial[1]:return None
         h=here[0];controls=rows(h);labels=" ".join(r[3] for r in controls)
         expected="서비스 수집 이력 초기화" if choice=="B" else "서비스 전체 초기화"
         if (expected not in labels or "%ProgramData%" not in labels or "백업 없이 진행합니다." not in labels
+            or ("완료 방향으로 복구" if disposition=="commit" else "원상복구") not in labels
             or "Windows 서비스 등록·실행 계정·접근 권한과 설치 파일은 유지합니다." not in labels
             or f"삭제 파일: {fixture.target_counts[choice][0]}개" not in labels
             or f"혼합 DB 일부 기록: {fixture.target_counts[choice][1]}개" not in labels):return None
@@ -102,38 +102,40 @@ def exercise(app,fixture,choice,*,affirm):
         if any(len(v)!=1 for v in buttons.values()) or buttons[2][0][1]!=1:return None
         return h,buttons[6 if affirm else 2][0][0]
     confirm=wait_for("Exact registered Service reset confirmation missing",final,timeout=45)
-    fixture.assert_before()
+    fixture.assert_before(pending=True)
     require(final()==confirm and user.PostMessageW(confirm[1],0x00F5,0,0),"Cannot confirm/cancel exact manager reset")
     if not affirm:
         proc.wait(timeout=45)
-        fixture.assert_before()
+        fixture.assert_before(pending=True)
         require(registration_exists() and _fixture_digest(app)==app_digest,"Manager cancel altered installation")
         return {"cancelled":True,"data_byte_exact":True,"registration_unchanged":True}
     def success():
         here=modal()
         if here is None or here[1]!=initial[1]:return None
         h=here[0];controls=rows(h);labels=" ".join(r[3] for r in controls)
-        if choice=="C":
+        if disposition=="rollback":
+            if "복구가 완료되었습니다. 프로그램 제거는 진행하지 않습니다." not in labels:return None
+        elif choice=="C":
             if ("서비스 전체 초기화를 완료했습니다." not in labels or "서비스 수집 설정을 재설정한 후 시작하세요." not in labels):return None
         elif "선택한 서비스 데이터 처리가 완료되었습니다." not in labels:return None
-        if "서비스는 자동 시작하지 않았습니다." not in labels:return None
+        if disposition=="commit" and "서비스는 자동 시작하지 않았습니다." not in labels:return None
         ok=[c for c,_,button,label,_ in controls if button and label.replace("&","").strip().casefold() in ("ok","확인")]
         return (h,ok[0]) if len(ok)==1 else None
     done=wait_for("Verified registered Service reset outcome unavailable",success,timeout=110)
-    fixture.assert_after(choice)
+    fixture.assert_after(choice,disposition=disposition)
     require(registration_exists() and _fixture_digest(app)==app_digest and success()==done,
             "Registered Service/program changed after reset")
     require(user.PostMessageW(done[1],0x00F5,0,0),"Cannot dismiss verified reset")
     proc.wait(timeout=40)
-    fixture.assert_after(choice)
+    fixture.assert_after(choice,disposition=disposition)
     return {"completed":True,"exact_terminal":True,"registration_unchanged":True,"program_preserved":True,
-            "service_started":False,"full_reconfigure_notice":choice=="C"}
+            "service_started":False,"disposition":disposition,"rollback_preserved":disposition=="rollback"}
 
 
 def main():
     require_qualification_host()
-    if len(sys.argv)!=4 or sys.argv[3] not in ("B","C"):raise RuntimeError("Exact synthetic reset B/C case needed")
-    installer=Path(sys.argv[1]).resolve(strict=True);output=Path(sys.argv[2]);choice=sys.argv[3]
+    if len(sys.argv)!=4 or sys.argv[3] not in ("commit-B","rollback-C"):raise RuntimeError("Exact synthetic reset B/C case needed")
+    installer=Path(sys.argv[1]).resolve(strict=True);output=Path(sys.argv[2]);case=sys.argv[3];choice=case[-1];disposition=case.split("-")[0]
     require(installer.name=="AWQM.exe","Exact private candidate installer required")
     from win32com.shell import shell,shellcon
     import win32service as scm,win32net
@@ -159,13 +161,30 @@ def main():
         del password
         proof=read_registration("AWQM",app.parent,sid,expected_state="stopped")
         fixture=seed_fixture(root,account,sid,registration=proof)
-        cancelled=exercise(app,fixture,choice,affirm=False)
-        accepted=exercise(app,fixture,choice,affirm=True)
+        from awqm.service_reset_transaction import ServiceTransactionConsent,_arm_reviewed_service_preparation
+        from awqm.service_reset_host_backend import review_host_admin_service_transaction
+        from awqm.service_reset_admission import Operation
+        from awqm.data_reset import Mode
+        mode=Mode.HISTORY if choice=="B" else Mode.FULL
+        exact=review_host_admin_service_transaction(Operation.RESET,mode,authorized=lambda:True)
+        consent=ServiceTransactionConsent()
+        approval=consent.issue(exact,admin=fixture.administrator_sid,operation=Operation.RESET,
+                               mode=mode,confirmed=True,backup=False)
+        prepared=_arm_reviewed_service_preparation(exact,consent,approval,authorized=lambda:True)
+        require(prepared.proof==exact,"Protected registered reset marker mismatch")
+        evidence={"marker":_fixture_digest(root/".awqm-reset-pending.json")}
+        evidence.update({p.name:_fixture_digest(p) for p in root.glob(".awqm-reset-service-*")})
+        require(len(evidence)==3,"Missing exact pending marker/seal/transaction")
+        cancelled=exercise(app,fixture,choice,affirm=False,disposition=disposition)
+        pending={"marker":_fixture_digest(root/".awqm-reset-pending.json")}
+        pending.update({p.name:_fixture_digest(p) for p in root.glob(".awqm-reset-service-*")})
+        require(pending==evidence,"Cancellation changed protected recovery evidence")
+        accepted=exercise(app,fixture,choice,affirm=True,disposition=disposition)
         require(read_registration("AWQM",app.parent,sid,expected_state="stopped")==proof,
                 "Registered account/SCM/ACL changed")
         result={"qualification_only":True,"not_product_release":True,"source_ref":_REF,
                 "source_sha":os.environ.get("GITHUB_SHA"),"installer_sha256":hashlib.sha256(installer.read_bytes()).hexdigest(),
-                "mode":choice,"actual_registered_disabled_service":True,"no_service_start":True,
+                "mode":choice,"disposition":disposition,"actual_registered_disabled_service":True,"no_service_start":True,
                 "cancellation":cancelled,"affirmative":accepted}
         output.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
         print(json.dumps(result,sort_keys=True),flush=True)

@@ -21,7 +21,7 @@ from .service_reset_cleanup import _resume_native_service_transaction
 import os
 SERVICE_EXECUTION_QUALIFIED=(os.environ.get("GITHUB_ACTIONS")=="true"
     and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-    and os.environ.get("GITHUB_REF")=="refs/heads/verify/awqm-service-manager-reset"
+    and os.environ.get("GITHUB_REF")=="refs/heads/verify/awqm-service-manager-recovery"
     and os.environ.get("GITHUB_JOB")=="service-manager-verify")
 
 
@@ -78,4 +78,9 @@ def execute_approved_service_transaction(proof,consent,token,*,authorized):
 
 def recover_approved_service_transaction(operation_id,disposition,*,authorize):
     """Fresh exact admin approval for protected marker/closeout replay."""
-    raise StalePlan("verification-only manual recovery not admitted in registered reset fixture")
+    if not SERVICE_EXECUTION_QUALIFIED or not callable(authorize) or authorize(operation_id,disposition) is not True:
+        raise StalePlan("verification-only registered recovery consent missing")
+    from .service_reset_transaction import load_native_service_preparation
+    prepared=load_native_service_preparation(operation_id=operation_id,disposition=disposition,authorize=authorize)
+    _require_verification_fixture(prepared.proof)
+    return _resume_native_service_transaction(operation_id=operation_id,disposition=disposition,authorize=authorize)
