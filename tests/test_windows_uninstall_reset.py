@@ -24,7 +24,37 @@ class WindowsUninstallResetTests(TestCase):
             fake = patch("awqm.windows_uninstall_reset." + name, return_value=value)
             setattr(self, name, fake.start())
             self.addCleanup(fake.stop)
-        self.session = WindowsUninstallReset()
+        self.live=True
+        self.session = WindowsUninstallReset(authority=lambda:self.live)
+
+    def test_without_held_native_transport_no_reset_plan_is_admitted(self):
+        with self.assertRaises(StalePlan):
+            WindowsUninstallReset().preview(Choice.B)
+        self.assertTrue(self.source.exists())
+
+    def test_revoked_transport_never_re_admits_old_review(self):
+        review=self.session.preview(Choice.B)
+        self.live=False
+        with patch("awqm.windows_uninstall_reset.run_windows_desktop_history_reset") as run:
+            with self.assertRaises(StalePlan):
+                self.session.execute(review,choice=Choice.B,approved=True)
+            self.live=True
+            with self.assertRaises(StalePlan):
+                self.session.execute(review,choice=Choice.B,approved=True)
+            run.assert_not_called()
+        self.assertTrue(self.source.exists())
+
+    def test_transport_loss_during_common_executor_blocks_program_removal_even_if_scope_matches(self):
+        review=self.session.preview(Choice.B)
+        def execute(plan,*,backup,authorized):
+            self.assertTrue(authorized())
+            self.live=False
+            self.assertFalse(authorized())
+            self.live=True
+            self.assertFalse(authorized())
+            return SimpleNamespace(status="completed")
+        with patch("awqm.windows_uninstall_reset.run_windows_desktop_history_reset",side_effect=execute):
+            self.assertEqual(self.session.execute(review,choice=Choice.B,approved=True),"unconfirmed")
 
     def test_b_and_c_route_to_exact_common_engine(self):
         for choice, mode, runner in ((Choice.B, Mode.HISTORY, "run_windows_desktop_history_reset"),
@@ -76,7 +106,7 @@ class WindowsUninstallResetTests(TestCase):
 
     def test_cancel_expiry_and_signalled_recovery_never_authorize_again(self):
         now = [100]
-        session = WindowsUninstallReset(clock=lambda: now[0])
+        session = WindowsUninstallReset(clock=lambda: now[0],authority=lambda:True)
         cancelled = session.preview(Choice.B)
         session.cancel()
         expired = session.preview(Choice.B)
@@ -133,7 +163,8 @@ class NativeWindowsUninstallResetTests(TestCase):
                      patch.object(gates, "_desktop_scm_state", return_value="missing"), \
                      patch("awqm.windows_uninstall_reset._native_scope_root", return_value=root), \
                      patch("awqm.windows_uninstall_reset._desktop_scm_state", return_value="missing"):
-                    session = WindowsUninstallReset()
+                    # This fixture qualifies only the native engine, not transport.
+                    session = WindowsUninstallReset(authority=lambda:True)
                     review = session.preview(choice)
                     self.assertEqual(session.execute(review, choice=choice, approved=True), "completed")
                 require_startup_clear(root)

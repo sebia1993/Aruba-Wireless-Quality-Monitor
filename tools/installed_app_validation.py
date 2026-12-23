@@ -605,11 +605,19 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
         original_file, original_token = inspect(tree.pid)
         clone_file, clone_token = inspect(clone_pid)
         temp = Path(tempfile.gettempdir()).resolve(strict=True)
+        import stat
+        canonical_clone=clone_file.resolve(strict=True)
+        def no_links(path):
+            return all(not stat.S_ISLNK(p.lstat().st_mode) and
+                       not getattr(p.lstat(),"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
+                       for p in (*path.parents,path))
         clone_facts={"temp_below_local":temp.is_relative_to(local.resolve(strict=True)),
-                     "clone_canonical":clone_file.resolve(strict=True)==clone_file,
-                     "clone_below_temp":clone_file.is_relative_to(temp),
+                     "clone_canonical":clone_file.samefile(canonical_clone)
+                         and no_links(clone_file) and no_links(canonical_clone),
+                     "clone_below_temp":canonical_clone.is_relative_to(temp),
                      "clone_distinct":not clone_file.samefile(uninstaller)}
         clone_safe=all(clone_facts.values())
+        clone_facts["clone_alias"]=clone_file!=canonical_clone
         content_matches = False
         if clone_safe and clone_file.stat().st_size == uninstaller.stat().st_size <= 16 * 1024 * 1024:
             content_matches = hashlib.sha256(clone_file.read_bytes()).digest() == hashlib.sha256(

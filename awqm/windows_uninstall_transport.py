@@ -5,7 +5,7 @@ handles and the registered current-user uninstaller. These predicates are only
 a necessary condition; they cannot grant B/C or prove the Desktop singleton
 is held. In particular, a matching path or digest alone is insufficient.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from pathlib import PureWindowsPath
 import re
 
@@ -227,6 +227,34 @@ def _native_process_api():
     return kernel,parents,read
 
 
+def bind_held_clone_path(raw,canonical,opened,reopened):
+    """Only normalize an already pinned object to the same independently pinned object."""
+    if (not _process(raw) or not _path(canonical)
+            or canonical.anchor.casefold()!=raw.image.anchor.casefold()
+            or (opened.identity,opened.size,opened.modified)!=
+               (reopened.identity,reopened.size,reopened.modified)):
+        raise ValueError("native clone path identity mismatch")
+    return replace(raw,image=canonical)
+
+
+def _normalized_dos_image(handle):
+    """Win32 handle-derived normalized DOS path; no UNC, device or caller path."""
+    import ctypes
+    from ctypes import wintypes as w
+    api=ctypes.WinDLL("kernel32",use_last_error=True).GetFinalPathNameByHandleW
+    api.argtypes=(w.HANDLE,w.LPWSTR,w.DWORD,w.DWORD)
+    api.restype=w.DWORD
+    buf=ctypes.create_unicode_buffer(32768)
+    count=api(int(handle),buf,len(buf),0)
+    prefix=chr(92)*2+"?"+chr(92)
+    if not 0<count<len(buf) or not buf.value.startswith(prefix):
+        raise ValueError("normalized native clone image unavailable")
+    canonical=PureWindowsPath(buf.value[len(prefix):])
+    if not _path(canonical):
+        raise ValueError("normalized native clone image not fixed DOS path")
+    return canonical
+
+
 def _read_held_digest(obj):
     from hashlib import sha256
     import win32file
@@ -297,6 +325,26 @@ def hold_native_uninstall_transport():
                 clone=parent
             stage=35
             original=open_process(clone.parent_pid)
+            # QueryFullProcessImageName can report an 8.3 spelling (the
+            # actual hosted trace rejected the clone before digest read).
+            # Pin every raw ancestor and the raw image first; independently
+            # pin every normalized ancestor and image to prove both names
+            # are the same non-reparse single-link object. The immutable
+            # product policy still requires normalized local/Temp below.
+            raw_clone=clone
+            stage=26
+            if not _process(raw_clone):
+                raise ValueError("unverified raw uninstall clone")
+            held.enter_context(_hold_approved_reset_root(raw_clone.image.parent))
+            raw_volume=win32api.GetVolumeInformation(raw_clone.image.anchor)[1]&0xffffffff
+            raw_object=held.enter_context(_hold_reset_handle(raw_clone.image,directory=False,
+                volume=raw_volume,acl_owner=None,read_content=True))
+            canonical=_normalized_dos_image(raw_object.handle)
+            held.enter_context(_hold_approved_reset_root(canonical.parent))
+            normal_volume=win32api.GetVolumeInformation(canonical.anchor)[1]&0xffffffff
+            canonical_object=held.enter_context(_hold_reset_handle(canonical,directory=False,
+                volume=normal_volume,acl_owner=None,read_content=True))
+            clone=bind_held_clone_path(raw_clone,canonical,raw_object,canonical_object)
             snap=TransportSnapshot(local,registered,original,clone,helper,bootstrap)
             stage=_transport_rejection_code(snap)
             if stage!=0:
@@ -305,8 +353,9 @@ def hold_native_uninstall_transport():
             if helper.token[0]!=current_sid():
                 raise ValueError("unverified native uninstall token owner")
             stage=26
-            image_objects={}
-            for path in (registered,clone.image,helper.image):
+            check_program_acl(clone.image)
+            image_objects={clone.image:(canonical_object,normal_volume)}
+            for path in (registered,helper.image):
                 # Exact NTFS path, no replaceable ancestors, no write/delete
                 # sharing on the held image itself. No path supplied by CLI.
                 held.enter_context(_hold_approved_reset_root(path.parent))
@@ -327,13 +376,18 @@ def hold_native_uninstall_transport():
                     raise ValueError("native uninstall scope changed")
                 ancestry=parents()
                 instances={pid:read(handle,pid,ancestry) for pid,handle in handles.items()}
+                if instances[clone.pid]!=raw_clone or _normalized_dos_image(raw_object.handle)!=clone.image:
+                    raise ValueError("native clone image spelling or process changed")
+                current_raw=_reset_handle_metadata(raw_object.handle,directory=False,volume=raw_volume)
+                current_normal=_reset_handle_metadata(canonical_object.handle,directory=False,volume=normal_volume)
+                current_clone=bind_held_clone_path(instances[clone.pid],clone.image,current_raw,current_normal)
                 return TransportSnapshot(local,registered,instances[original.pid],
-                       instances[clone.pid],instances[own],
+                       current_clone,instances[own],
                        instances[bootstrap.pid] if bootstrap is not None else None)
             def intact():
                 if not active:
                     return False
-                for path,(old,serial) in image_objects.items():
+                for old,serial in (*image_objects.values(),(raw_object,raw_volume)):
                     now=_reset_handle_metadata(old.handle,directory=False,volume=serial)
                     if (now.identity,now.size,now.modified)!=(old.identity,old.size,old.modified):
                         return False
@@ -346,41 +400,79 @@ def hold_native_uninstall_transport():
             stage=24
             if not verified():
                 raise ValueError("native uninstall transport attestation failed")
-            def reserve():
-                # Derive the target exclusively from the held real ancestor;
-                # no PID, path, SID or handle is supplied by CLI/Inno.
+            @contextmanager
+            def hold_for_review():
+                # Native handle value obtained only from DuplicateHandle into
+                # the verified clone, never supplied by command line or UI.
                 from .windows_uninstall_desktop_fence import _hold_fresh_desktop_fence_handle
                 import ctypes
                 from ctypes import wintypes as w
                 if not verified():
-                    return False
+                    raise ValueError("native uninstall chain no longer verified")
                 process=kernel.OpenProcess(0x100000|0x1000|0x40,False,clone.pid)
                 if not process:
-                    return False
+                    raise ValueError("native clone is unavailable")
                 try:
-                    if read(process,clone.pid,parents())!=clone:
-                        return False
+                    if read(process,clone.pid,parents())!=raw_clone:
+                        raise ValueError("native clone changed")
                     kernel.GetCurrentProcess.argtypes=()
                     kernel.GetCurrentProcess.restype=w.HANDLE
                     kernel.DuplicateHandle.argtypes=(w.HANDLE,w.HANDLE,w.HANDLE,
                                   ctypes.POINTER(w.HANDLE),w.DWORD,w.BOOL,w.DWORD)
                     kernel.DuplicateHandle.restype=w.BOOL
+                    compare=ctypes.WinDLL("kernelbase",use_last_error=True).CompareObjectHandles
+                    compare.argtypes=(w.HANDLE,w.HANDLE)
+                    compare.restype=w.BOOL
+                    own_process=kernel.GetCurrentProcess()
                     with _hold_fresh_desktop_fence_handle() as (mutex,held_mutex):
-                        if not held_mutex() or not verified() or read(process,clone.pid,parents())!=clone:
-                            return False
+                        if not held_mutex() or not verified() or read(process,clone.pid,parents())!=raw_clone:
+                            raise ValueError("native clone fence changed")
                         remote=w.HANDLE()
-                        # Only the exact live clone owns the returned handle
-                        # value. Never close that value in the helper process.
-                        if not kernel.DuplicateHandle(kernel.GetCurrentProcess(),int(mutex),
+                        if not kernel.DuplicateHandle(own_process,int(mutex),
                                       process,ctypes.byref(remote),0,False,2) or not remote.value:
-                            return False
-                        return (held_mutex() and verified()
-                                and read(process,clone.pid,parents())==clone)
-                except Exception:
-                    return False
+                            raise ValueError("native clone fence transfer unavailable")
+                        running=True
+                        def still_held():
+                            nonlocal running
+                            if not running:
+                                return False
+                            try:
+                                if not held_mutex() or not verified() or read(process,clone.pid,parents())!=raw_clone:
+                                    running=False
+                                    return False
+                                # Duplicate a readback reference into this
+                                # helper; never close the clone's handle.
+                                back=w.HANDLE()
+                                if (not kernel.DuplicateHandle(process,remote,own_process,
+                                                  ctypes.byref(back),0,False,2) or not back.value):
+                                    running=False
+                                    return False
+                                try:
+                                    running=bool(compare(int(mutex),back))
+                                    return running
+                                finally:
+                                    kernel.CloseHandle(back)
+                            except Exception:
+                                running=False
+                                return False
+                        try:
+                            if not still_held():
+                                raise ValueError("native clone fence readback unverified")
+                            yield still_held
+                        finally:
+                            running=False
                 finally:
                     kernel.CloseHandle(process)
+
+            def reserve():
+                try:
+                    with hold_for_review() as held_review:
+                        return held_review() is True
+                except Exception:
+                    return False
+
             verified.reserve_desktop_for_clone=reserve
+            verified.hold_desktop_for_clone=hold_for_review
             try:
                 yield verified
             finally:
@@ -402,3 +494,35 @@ def probe_current_uninstall_lifetime():
         return exc.code
     except Exception:
         return 25
+
+
+
+@contextmanager
+def hold_verified_uninstall_review():
+    """Candidate only: keep transport and exact singleton custody throughout consent.
+
+    A completed probe returned after its helper exits is not a live review.
+    This function cannot be invoked from a public command or HTTP route.
+    """
+    from inspect import getattr_static
+    with hold_native_uninstall_transport() as checked:
+        hold=getattr_static(checked,"hold_desktop_for_clone",None)
+        if not callable(checked) or checked() is not True or not callable(hold):
+            raise ValueError("held native uninstall review unavailable")
+        with hold() as fence:
+            active=True
+            def authorized():
+                nonlocal active
+                if not active:
+                    return False
+                try:
+                    active=checked() is True and fence() is True
+                except Exception:
+                    active=False
+                return active
+            try:
+                if not authorized():
+                    raise ValueError("held native uninstall review changed")
+                yield authorized
+            finally:
+                active=False

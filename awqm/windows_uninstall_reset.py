@@ -66,21 +66,34 @@ class WindowsUninstallReset:
     call before removing program files so failure can retain recovery.
     This object does not stop any program/service or remove program binaries.
     """
-    def __init__(self, *, clock=monotonic):
+    def __init__(self, *, clock=monotonic, authority=None):
         self._clock = clock
+        self._authority=authority
+        self._authority_revoked=False
         self._lock = Lock()
         self._pending = None
         self._running = False
 
+    def _transport_live(self):
+        if self._authority_revoked:
+            return False
+        try:
+            allowed=callable(self._authority) and self._authority() is True
+        except Exception:
+            allowed=False
+        if not allowed:
+            self._authority_revoked=True
+        return allowed
+
     def preview(self, choice):
         with self._lock:
             self._pending = None
-            if self._running or type(choice) is not Choice or choice not in _MODES:
+            if not self._transport_live() or self._running or type(choice) is not Choice or choice not in _MODES:
                 raise StalePlan("data removal was not selected")
             sid, root = _current_scope()
             plan = preview(root, "desktop", _MODES[choice])
             validate_reset_plan_support(plan, backup=False)
-            if _current_scope() != (sid, root):
+            if not self._transport_live() or _current_scope() != (sid, root):
                 raise StalePlan("uninstall scope changed during review")
             summary = plan.public()
             review = UninstallReview(plan.root, choice, summary["file_count"], summary["mixed_database_count"],
@@ -96,7 +109,7 @@ class WindowsUninstallReset:
     def execute(self, review, *, choice, approved):
         with self._lock:
             ticket = self._pending
-            if (self._running or approved is not True or ticket is None or ticket.review is not review
+            if (not self._transport_live() or self._running or approved is not True or ticket is None or ticket.review is not review
                     or ticket.review.choice is not choice or ticket.expires <= self._clock()):
                 raise StalePlan("uninstall data confirmation no longer applies")
             plan = ticket.plan
@@ -109,7 +122,7 @@ class WindowsUninstallReset:
         active = True
 
         def authorized():
-            if not active:
+            if not active or not self._transport_live():
                 return False
             try:
                 return _current_scope() == (ticket.sid, plan.root)
@@ -120,7 +133,7 @@ class WindowsUninstallReset:
             runner = (run_windows_desktop_history_reset if plan.mode is Mode.HISTORY
                       else run_windows_desktop_full_reset)
             result = runner(plan, backup=False, authorized=authorized)
-            return "completed" if result.status == "completed" else "unconfirmed"
+            return "completed" if result.status == "completed" and authorized() else "unconfirmed"
         finally:
             active = False
             with self._lock:

@@ -62,6 +62,24 @@ class UninstallTransportTests(TestCase):
             self.assertEqual(_transport_rejection_code(candidate),expected)
             self.assertEqual(matches_uninstall_transport(candidate),expected==0)
 
+    def test_short_clone_spelling_is_normalized_only_with_exact_held_object_identity(self):
+        from awqm.windows_uninstall_transport import bind_held_clone_path, matches_uninstall_transport
+        from types import SimpleNamespace
+        f=self.fixture()
+        alias=PureWindowsPath(r"C:\Users\FIXTUR~1\AppData\Local\Temp\is-TEST.tmp\unins000.tmp")
+        raw=replace(f.clone,image=alias)
+        self.assertFalse(matches_uninstall_transport(replace(f,clone=raw)))
+        held=SimpleNamespace(identity=(123,456),size=1000,modified=1)
+        bound=bind_held_clone_path(raw,f.clone.image,held,held)
+        self.assertEqual(bound,f.clone)
+        self.assertTrue(matches_uninstall_transport(replace(f,clone=bound)))
+        for other in (SimpleNamespace(identity=(123,457),size=1000,modified=1),
+                      SimpleNamespace(identity=(123,456),size=1000,modified=2)):
+            with self.assertRaises(ValueError):
+                bind_held_clone_path(raw,f.clone.image,held,other)
+        outside=bind_held_clone_path(raw,f.local/"other"/"foreign.tmp",held,held)
+        self.assertFalse(matches_uninstall_transport(replace(f,clone=outside)))
+
     def test_transport_link_requires_same_bytes_two_live_checks_and_held_paths(self):
         from awqm.windows_uninstall_transport import verify_held_uninstall_transport
         first=self.fixture()
@@ -147,6 +165,27 @@ class UninstallTransportTests(TestCase):
                     path.write_bytes(b"replacement")
             self.assertEqual(path.read_bytes(),content)
 
+    def test_native_normalized_clone_name_is_same_pinned_single_link_object(self):
+        import sys
+        if sys.platform!="win32":
+            self.skipTest("native Windows held image spelling")
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import win32api
+        from awqm.windows_security import _hold_reset_handle
+        from awqm.windows_uninstall_transport import _normalized_dos_image
+        with TemporaryDirectory() as directory:
+            path=Path(directory).resolve()/"Long disposable uninstaller name.tmp"
+            path.write_bytes(b"synthetic clone")
+            short=Path(win32api.GetShortPathName(str(path)))
+            volume=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
+            with _hold_reset_handle(short,directory=False,volume=volume,acl_owner=None,read_content=True) as raw:
+                canonical=_normalized_dos_image(raw.handle)
+                self.assertEqual(canonical,PureWindowsPath(path))
+                with _hold_reset_handle(canonical,directory=False,volume=volume,acl_owner=None,read_content=True) as reopened:
+                    self.assertEqual((raw.identity,raw.size,raw.modified),
+                                     (reopened.identity,reopened.size,reopened.modified))
+
     def test_pyhandle_without_context_protocol_is_explicitly_closed_on_success_and_denial(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -183,3 +222,43 @@ class UninstallTransportTests(TestCase):
                 yield checked
             with patch("awqm.windows_uninstall_transport.hold_native_uninstall_transport",hold):
                 self.assertEqual(probe_current_uninstall_lifetime(),expected)
+
+    def test_held_review_cannot_be_inferred_from_old_boolean_transfer(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch,Mock
+        from awqm.windows_uninstall_transport import hold_verified_uninstall_review
+        @contextmanager
+        def transport():
+            checked=Mock(return_value=True)
+            checked.reserve_desktop_for_clone.return_value=True
+            yield checked
+        with patch("awqm.windows_uninstall_transport.hold_native_uninstall_transport",transport):
+            with self.assertRaises(ValueError):
+                with hold_verified_uninstall_review():
+                    self.fail("one-time probe is not a live review fence")
+
+    def test_review_authority_covers_same_transport_and_active_fence(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm.windows_uninstall_transport import hold_verified_uninstall_review
+        live=[True];fence=[True]
+        @contextmanager
+        def transport():
+            def checked():return live[0]
+            @contextmanager
+            def hold():
+                yield lambda:fence[0]
+            checked.hold_desktop_for_clone=hold
+            yield checked
+        with patch("awqm.windows_uninstall_transport.hold_native_uninstall_transport",transport):
+            with hold_verified_uninstall_review() as authorized:
+                self.assertTrue(authorized())
+                fence[0]=False
+                self.assertFalse(authorized())
+                fence[0]=True
+                self.assertFalse(authorized())
+            self.assertFalse(authorized())
+            with hold_verified_uninstall_review() as authorized:
+                self.assertTrue(authorized())
+                live[0]=False
+                self.assertFalse(authorized())

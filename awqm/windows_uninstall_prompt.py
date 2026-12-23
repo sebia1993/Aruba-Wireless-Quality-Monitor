@@ -8,6 +8,7 @@ from .windows_uninstall_reset import Choice, StalePlan, WindowsUninstallReset
 
 
 class Outcome(Enum):
+    PROGRAM_ONLY = "program_only"
     VERIFIED_COMPLETE = "verified_complete"
     CANCELLED = "cancelled"
     BLOCKED = "blocked"
@@ -70,26 +71,68 @@ def _confirmation(choice, review):
     )
 
 
-def confirm_and_run(choice):
+def confirm_and_run(choice, *, transport=None):
     """Run only an interactive, exact confirmed Desktop transaction.
 
     A caller must already be the trusted installed-user UI. It must not
     continue program removal unless the exact result is VERIFIED_COMPLETE.
     This seam is deliberately not exposed via a command-line argument.
     """
-    if (type(choice) is not Choice or choice not in (Choice.B, Choice.C)
-            or not _interactive_standard_token()):
+    revoked=False
+    def authority():
+        nonlocal revoked
+        if revoked:
+            return False
+        try:
+            allowed=(_interactive_standard_token() and callable(transport)
+                     and transport() is True)
+        except Exception:
+            allowed=False
+        if not allowed:
+            revoked=True
+        return allowed
+    if type(choice) is not Choice or choice not in (Choice.B, Choice.C) or not authority():
         return Outcome.NOT_AVAILABLE
-    session = WindowsUninstallReset()
+    session = WindowsUninstallReset(authority=authority)
     try:
         review = session.preview(choice)
         if _ask(*_confirmation(choice, review)) is not True:
             return Outcome.CANCELLED
-        if not _interactive_standard_token():
+        if not authority():
             return Outcome.BLOCKED
         result = session.execute(review, choice=choice, approved=True)
-        return Outcome.VERIFIED_COMPLETE if result == "completed" else Outcome.BLOCKED
+        return Outcome.VERIFIED_COMPLETE if result == "completed" and authority() else Outcome.BLOCKED
     except (StalePlan, ScopeUnsafe, CollectionBusy, OSError):
         return Outcome.BLOCKED
     finally:
         session.cancel()
+
+
+
+def run_held_uninstall_review(select_choice):
+    """Candidate orchestration for one current-user native selector lifetime.
+
+    The eventual packaged entry must supply its own trusted local selector;
+    neither arbitrary caller data nor a prior attestation exit code is consent.
+    This seam is not connected to a launcher or Inno removal decision.
+    """
+    from .windows_uninstall_transport import hold_verified_uninstall_review
+    if not callable(select_choice) or not _interactive_standard_token():
+        return Outcome.NOT_AVAILABLE
+    try:
+        with hold_verified_uninstall_review() as held:
+            if held() is not True:
+                return Outcome.BLOCKED
+            choice=select_choice()
+            if type(choice) is not Choice:
+                return Outcome.CANCELLED
+            if held() is not True or not _interactive_standard_token():
+                return Outcome.BLOCKED
+            if choice is Choice.A:
+                return Outcome.PROGRAM_ONLY
+            result=confirm_and_run(choice,transport=held)
+            if result is Outcome.VERIFIED_COMPLETE and held() is not True:
+                return Outcome.BLOCKED
+            return result
+    except (ValueError,ScopeUnsafe,CollectionBusy,OSError):
+        return Outcome.BLOCKED
