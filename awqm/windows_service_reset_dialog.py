@@ -266,6 +266,8 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
         if _admin_anchor(transport,deep=deep)!=anchor:
             revoked=True
         return not revoked
+    verification_stage="initial"
+    selected_fixture_shape=False
     try:
         recovery=_discover_recovery(authorized=authorized)
         if expected_recovery is not None and recovery!=expected_recovery:
@@ -316,14 +318,23 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             if not coverage.selected:
                 _notice(_TITLE,"안전하게 외부 백업할 수 있는 항목이 없습니다. 삭제를 시작하지 않았습니다.")
                 return Outcome.BLOCKED
+            verification_stage="picker"
             destination=_pick_backup_destination()
             if destination is None:return Outcome.CANCELLED
+            # Verification-only bounded shape, never path value. Product
+            # authorization still derives solely from exact native admission.
+            import re
+            selected_fixture_shape=bool(re.fullmatch(r"AWQM-BC-External-[0-9a-f]{24}",destination.name)
+                                        and destination.parent==Path(destination.anchor))
+            verification_stage="review"
             reviewed=review_service_external_backup(proof,destination,authorized=authorized,partial_acknowledged=True)
             disclosure=(f"검증된 외부 백업 위치: {reviewed.destination}\n외부 백업 가능 {len(coverage.selected)}개 / 계정·자격 증명 제외 {len(coverage.credentials)}개 / "
                 f"기타 미지원 {len(coverage.unsupported)}개. 모든 삭제 항목을 복원할 수 있는 백업은 아닙니다.")
+            verification_stage="copy-confirmation"
             if _ask(_TITLE,disclosure+"\n\n선택한 외부 보호 폴더에 백업을 생성하시나요?") is not True:
                 return Outcome.CANCELLED
             if not authorized(deep=True):return Outcome.BLOCKED
+            verification_stage="copy"
             receipt=create_service_external_backup(proof,reviewed,authorized=authorized)
             proof=bind_backed_service_transaction(proof,receipt)
             message=_preview_message(proof.plan,operation,mode,backup=True)+"\n"+disclosure
@@ -338,8 +349,13 @@ def _run_dialog(operation,*,mode=None,transport=None,expected_recovery=None):
             return Outcome.BLOCKED
         _success(mode,operation)
         return Outcome.VERIFIED_COMPLETE
-    except Exception:
-        _notice(_TITLE,"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다. 데이터나 프로그램을 추가로 제거하지 마세요.")
+    except Exception as exc:
+        from .service_reset_backup_native import VERIFICATION_BACKUP_STAGE
+        kind=type(exc).__name__
+        if kind not in ("RecoveryRequired","StalePlan","OSError","PermissionError","ValueError","RuntimeError","TypeError"):
+            kind="other"
+        _notice(_TITLE,"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다. 데이터나 프로그램을 추가로 제거하지 마세요."
+            +f" [fixture-stage:{verification_stage};native-stage:{VERIFICATION_BACKUP_STAGE};error:{kind};shape:{int(selected_fixture_shape)}]")
         return Outcome.BLOCKED
 
 

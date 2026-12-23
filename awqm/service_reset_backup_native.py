@@ -69,15 +69,24 @@ def _excluded_machine_roots():
     return tuple(roots)
 
 
+# VERIFICATION REF ONLY: fixed stage labels, never data or path text.
+VERIFICATION_BACKUP_STAGE="not-started"
+
 @contextmanager
 def _hold_external_destination(proof,destination):
+    global VERIFICATION_BACKUP_STAGE
+    VERIFICATION_BACKUP_STAGE="external-excluded-roots"
     owner=proof.seal.administrator_sid
     roots=(*_excluded_machine_roots(),str(proof.plan.root),str(_native_installed()))
+    VERIFICATION_BACKUP_STAGE="external-path-admission"
     path=_external_destination(str(destination),roots)
+    VERIFICATION_BACKUP_STAGE="external-root-hold"
     with _hold_approved_reset_root(path,inserting_child=True,acl_owner=owner) as (folder,obj):
+        VERIFICATION_BACKUP_STAGE="external-owner"
         if obj.identity==proof.intent.root_identity or current_sid()!=owner:
             raise RecoveryRequired()
         yield folder,obj
+        VERIFICATION_BACKUP_STAGE="external-revalidation"
         if current_sid()!=owner or obj.identity!=_reset_handle_metadata(obj.handle,
                 directory=True,volume=obj.identity[0]).identity:
             raise RecoveryRequired()
@@ -106,11 +115,15 @@ def _held_proof(proof,authorized):
 
 def review_service_external_backup(proof,destination,*,authorized,partial_acknowledged):
     """Read-only exact external directory review; no automatic backup/reset."""
+    global VERIFICATION_BACKUP_STAGE
+    VERIFICATION_BACKUP_STAGE="source-proof-hold"
     if partial_acknowledged is not True:
         raise RecoveryRequired()
     with _native_errors(),_held_proof(proof,authorized) as checked:
         with _hold_external_destination(proof,destination) as (path,obj):
+            VERIFICATION_BACKUP_STAGE="source-proof-revalidation"
             checked()
+            VERIFICATION_BACKUP_STAGE="destination-bind-review"
             return bind_service_backup_review(proof,destination=str(path),
                 destination_identity=obj.identity,snapshot_id=token_hex(16),
                 partial_acknowledged=partial_acknowledged)

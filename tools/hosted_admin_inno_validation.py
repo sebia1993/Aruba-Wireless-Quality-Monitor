@@ -345,10 +345,30 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                     require(not list(destination.iterdir()) and app.is_file() and _fixture_digest(app)==original_hash
                             and registration_exists(),"Native folder cancellation altered data/program or copied payload")
                     return {"native_picker_cancelled":True,"destination_empty":True,"data_byte_exact":True}
+                approval_observations=[]
                 def backup_confirmation():
                     h=service_dialog()
-                    if not h:return None
+                    if not h:
+                        folder_dialog() # observe whether shell chooser remains
+                        if tree.poll() is not None:raise RuntimeError("Native helper closed before backup review")
+                        return None
                     rows=children(h);labels=" ".join(r[3] for r in rows)
+                    import re
+                    diag=re.search(r"\[fixture-stage:([a-z-]+);native-stage:([a-z-]+);error:([A-Za-z]+);shape:([01])\]",labels)
+                    fields={"coverage":"외부 백업 가능" in labels,"credentials":"계정·자격 증명 제외" in labels,
+                            "destination_label":"검증된 외부 백업 위치:" in labels,
+                            "exact_destination":f"검증된 외부 백업 위치: {destination}" in labels,
+                            "copy_prompt":"선택한 외부 보호 폴더에 백업을 생성하시나요?" in labels,
+                            "blocked":"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다." in labels,
+                            "yes_count":sum(kind=="button" and ident==6 for _,ident,kind,_,_ in rows),
+                            "cancel_default_count":sum(kind=="button" and ident==2 and style==1 for _,ident,kind,_,style in rows)}
+                    if diag:fields["diagnostic"]={"stage":diag[1],"native_stage":diag[2],"error":diag[3],"selected_fixture_shape":diag[4]=="1"}
+                    if approval_observations!=[fields]:
+                        approval_observations[:]=[fields]
+                        print(json.dumps({"copy_approval_controls":fields},sort_keys=True),flush=True)
+                    if fields["blocked"]:raise RuntimeError("Native protected destination review blocked before copy")
+                    if fields["copy_prompt"] and fields["destination_label"] and not fields["exact_destination"]:
+                        raise RuntimeError("Native review returned different destination; copy not approved")
                     if ("외부 백업 가능" not in labels or "계정·자격 증명 제외" not in labels
                         or f"검증된 외부 백업 위치: {destination}" not in labels
                         or "선택한 외부 보호 폴더에 백업을 생성하시나요?" not in labels):return None
