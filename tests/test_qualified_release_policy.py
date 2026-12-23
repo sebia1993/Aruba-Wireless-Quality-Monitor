@@ -235,6 +235,16 @@ class QualifiedReleasePolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.policy["validate_release"](preview, release, DIGEST, False)
 
+    def test_standard_user_native_recovery_fixture_dependencies_precede_execution(self):
+        full = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        section = full.split("  standard-user-launch:\n", 1)[1]
+        section = re.split(r"^  [a-z][a-z-]+:\n", section, maxsplit=1, flags=re.M)[0]
+        install = section.index("python -m pip install -r requirements.txt pywinpty==3.1.2")
+        self.assertLess(install, section.index("-DataUninstallChoice RECOVERY_HISTORY"))
+        self.assertLess(install, section.index("-DataUninstallChoice RECOVERY_FULL"))
+        self.assertLess(install, section.index("python -m tools.ui2_hosted_trial"))
+        self.assertEqual(section.count("python -m pip install -r requirements.txt pywinpty==3.1.2"), 1)
+
     def test_dispatch_and_publish_flags_keep_stable_separate_from_preview(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("github.ref == 'refs/heads/main' && github.event_name == 'push'", workflow)

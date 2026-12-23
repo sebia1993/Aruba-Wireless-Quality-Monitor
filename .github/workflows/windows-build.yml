@@ -254,6 +254,15 @@ jobs:
           $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice BACKED_HISTORY -Output standard-user-backed-history.json
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice BACKED_FULL -Output standard-user-backed-full.json
+      - name: Prepare source dependencies for native recovery and isolated SSH fixtures
+        shell: pwsh
+        run: |
+          # The packaged EXE has its own runtime. Native interruption fixture setup
+          # also imports the exact checked-out source using the hosted Python.
+          python -m pip install -r requirements.txt pywinpty==3.1.2
+          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the source fixture dependencies' }
+          python -c "import win32file, win32gui, win32con, win32process"
+          if ($LASTEXITCODE -ne 0) { throw 'Native source fixture imports unavailable' }
       - name: Confirm actual packaged interrupted partial recovery, decline and relaunch in separate disposable users
         shell: pwsh
         run: |
@@ -326,8 +335,6 @@ jobs:
       - name: Verify v1.0.18 upgrade and persistent operations under a standard user's token
         shell: pwsh
         run: |
-          python -m pip install -r requirements.txt pywinpty==3.1.2
-          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the isolated SSH fixture' }
           $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.18.exe'
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.18/AWQM.exe' -OutFile $prior
           if ((Get-FileHash -LiteralPath $prior).Hash -ine '5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b') { throw 'Published v1.0.18 digest mismatch' }
