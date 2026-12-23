@@ -10,7 +10,7 @@ from awqm.reset_storage_scope import default_reset_storage_scope,reset_clear_for
 
 class CombinedFences(TestCase):
     def setUp(self):
-        self.root=Path(self.enterContext(TemporaryDirectory()))/"AWQM"/"desktop"
+        self.root=Path(self.enterContext(TemporaryDirectory())).resolve()/"AWQM"/"desktop"
         (self.root/"data").mkdir(parents=True)
         (self.root/"data/association.db").write_bytes(b"fixture")
         devices=Mock();devices.profiles.root=self.root;devices.lock=RLock()
