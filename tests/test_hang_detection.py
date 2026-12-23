@@ -179,6 +179,50 @@ class PassiveCollectionTests(unittest.TestCase):
                 engine.close()
                 store.close()
 
+    def test_corrupt_target_approval_never_interrupts_passive_collection(self):
+        from awqm.hang_site_failure import SiteFailureAdapter, MANIFEST
+        from awqm.hang_optional import OptionalRuntime
+        import json
+        wall=[1000]
+        worker=ControllerWorker("W1",Mock(),clock=lambda:wall[0],wall=lambda:wall[0],mode="standard")
+        worker.session=Mock()
+        inv,active,radio,_=sample()
+        fields=["Name","bssid","mac","auth","assoc","essid","Flags"]
+        policy=HangPolicy(enabled=True,allow_targeted_detail=True)
+        with TemporaryDirectory() as tmp, patch("awqm.hang_roles.confirmed_md",return_value=(OWNER,"fixture")):
+            root=Path(tmp)
+            (root/"config").mkdir()
+            from test_hang_site_failure import profile
+            import time
+            bad=profile(int(time.time()));bad["approved_target_aps"]=["*"]
+            (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[bad]}))
+            store=Store(root/"data",recover=False)
+            adapter=SiteFailureAdapter(root,store,"test",{"W1":OWNER},lambda:policy)
+            runtime=OptionalRuntime(adapter,lambda:policy)
+            engine=Engine([worker],store,site="test",clock=lambda:wall[0],wall=lambda:wall[0],
+                          hang_detector=PassiveMonitor(store,{"W1":OWNER},lambda:policy,optional=runtime))
+            try:
+                for n in [10,10,10,10,10,2]:
+                    wall[0]+=120
+                    data=[[ "DEMO-AP","02:00:00:00:00:11",f"02:00:00:00:01:{i:02x}","y","y","demo","A"] for i in range(n)]
+                    assoc=table("Association Table",fields,data,f"Num Clients:{n}")
+                    for cmd,raw in ((INVENTORY,inv),(ACTIVE,active),(RADIO,radio),(ASSOC,assoc)):
+                        reply=CliReply(raw,ReceiveEvidence(cmd,source="ssh",sequence=wall[0],prompt_status="matched"))
+                        ctx=ParseContext.from_reply(reply)
+                        parsed=PARSERS[cmd](raw,context=ctx)
+                        last=worker._record(cmd,"success",parsed,diagnostics=ctx.diagnostics.to_dict(),run_id=str(wall[0]))
+                    engine._accept_frame("W1",engine.observation_frame(worker,last))
+                self.assertFalse(engine.hang_errors)
+                events=store.hang.list_incidents()
+                self.assertEqual([(e["ap_key"],e["entry_reason"]) for e in events],[(AP_KEY,CLIENT_DROP)])
+                snap=store.hang.ap_summary(AP_KEY)["snapshot"]
+                self.assertEqual(snap["investigation_wait_reason"],"TARGET_SCOPE_UNVERIFIED")
+                self.assertIsNone(adapter.approval(OWNER))
+                worker.session.run_response.assert_not_called()
+                worker.session_factory.assert_not_called()
+            finally:
+                engine.close();store.close()
+
     def test_parsed_response_to_physical_ap_without_new_cli(self):
         worker = ControllerWorker("W1", Mock(), clock=lambda: 100, wall=lambda: 100, mode="standard")
         raw = sample()

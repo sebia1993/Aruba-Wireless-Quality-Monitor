@@ -4290,6 +4290,15 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       ["활성 AP 목록",inv.active_listed||(d.source==="service"?"미수집 (서비스 공개 범위)":"미확인")],
       ...(inv.flap_threshold_met===true?[["반복 상태 전환","같은 WLC 인벤토리에서 최근 30분 내 Up/Down 상태 2회 이상 전환"]]:[]),
     ]));
+    const recheck=inv.inventory_recheck;
+    if(desktopHost&&["queued","held"].includes(recheck?.state)){
+      const reasons={protected:"장비 보호 중",cooldown:"중복 확인 제한",stale:"이전 응답이 오래됨",
+        minimum_gap:"최소 수집 간격 유지",scheduled_soon:"정기 수집 예정"};
+      const queue=recheck.state==="queued"?"활성 목록 누락으로 우선 확인 대기":
+        "우선 확인 보류: "+(reasons[recheck.reason]||"수집 조건 확인 필요");
+      const due=Number.isFinite(recheck.scheduled_at)?" · 정기 예정 "+kst(recheck.scheduled_at)+" KST":"";
+      invSec.append(el("p","같은 WLC의 인벤토리 · "+queue+due+" (AP 끊김 확정 아님)","obs-note"));
+    }
     if(desktopHost&&d.anchor_radio_id){
       const form=el("form",null,"obs-hub-filters"), loc=el("input"), save=el("button","설치 위치 저장"), status=el("p");
       const label=el("label","설치 위치");label.append(loc);
@@ -4444,6 +4453,40 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
 
     const ssidSec=el("section",null,"obs-detail-section");
     ssidSec.append(el("h4","3. SSID별 연결"));
+    const cross=d.ssids?.radio_grid;
+    if(desktopHost&&d.source==="desktop"&&cross?.radios?.length&&cross.rows?.length){
+      const panel=el("details");
+      panel.append(el("summary","SSID별 Radio 관측"),
+        el("p","관측은 연결 성공이나 장애 판정이 아닙니다. 미측정은 0이 아닙니다.","obs-note"),
+        table(["SSID",...cross.radios.map(r=>r.band+" · 채널 "+r.channel)],
+          cross.rows.map(r=>[r.ssid===""?"(빈 SSID)":r.ssid,...r.cells.map(c=>{
+            const base=c.status!=="observed"?"미측정":c.connections==null?
+              "BSS "+c.bss_count+"개 관측 · 연결 수 미측정":"BSS 관측 · 연결 "+c.connections+"건";
+            const packet={suspected:"송수신 정체 의심",normal:"양방향 증가 대조군",unmeasured:"통신 미측정"}[c.packet_state];
+            return packet?base+" · "+packet:base;
+          })])));
+      const impact=cross.impact;
+      if(impact?.status==="unconfirmed"&&impact.reason==="measurement_only"){
+        const status=el("p","부분 장애 미확인 · 영향 단말 미확인 · 정상 대조군 미확인","obs-note");
+        status.setAttribute("role","note");
+        status.setAttribute("aria-label","부분 장애 판정 근거");
+        if(Number.isInteger(impact.observed_cells)&&Number.isInteger(impact.unmeasured_cells)){
+          status.append(" · 관측 "+impact.observed_cells+"칸 · 미측정 "+impact.unmeasured_cells+"칸");
+        }
+        panel.append(status);
+      }
+      if(impact?.reason==="verified_packet_comparison"){
+        const patterns={radio_multiple_ssids:"한 Radio의 여러 SSID 정체 의심",
+          ssid_multiple_bands:"한 SSID의 여러 대역 정체 의심",
+          shared_service:"공통 서비스 단서 · 부분 장애 판정 보류",insufficient:"부분 장애 범위 판정 보류"};
+        const summary=el("p",(patterns[impact.pattern]||patterns.insufficient)+
+          " · 영향 의심 단말 "+(Number.isSafeInteger(impact.affected_clients)?impact.affected_clients+"대":"미확인")+
+          " · 양방향 증가 대조군 "+impact.normal_controls+"칸 · 통신 미측정 "+impact.packet_unmeasured_cells+"칸","obs-note");
+        summary.setAttribute("role","note");summary.setAttribute("aria-label","부분 장애 판정 근거");
+        panel.append(summary,el("p","동일 수집 회차에서 확인한 통신 표본입니다. 실제 서비스 장애나 복구를 확정하지 않습니다.","obs-note"));
+      }
+      ssidSec.append(panel);
+    }
     if(d.ssids?.available && d.ssids.rows?.length){
       const sources=new Map(), proof=new Map();
       const ssidKey=(kind,name)=>JSON.stringify([kind,name]);

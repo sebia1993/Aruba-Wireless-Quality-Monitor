@@ -1,6 +1,9 @@
 """T-01 / T-05. Exercise both Desktop entry points without a device connection."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from collections import deque
+from time import monotonic
 from unittest.mock import patch
 
 from tools.ui3_routes import open_settings_category
@@ -210,13 +213,58 @@ def verify(browser, server):
             button.click()
             expect(page.locator("#settings")).to_be_visible()
             devices.dispatch(profile)
+            devices.monitor.provision_existing_trust(profile["hosts"])
             page.reload()
             expect(button).to_contain_text("점검 시작")
             page.evaluate("awqmOperatorLocalCollection(null)")
             expect(button).to_be_disabled()
             expect(button).to_have_text("상태 확인 중")
             page.evaluate("awqmRefreshDevices()")
-            button.evaluate("b=>{b.click();b.click();}")
+            # Verify the actual header request and synthetic batch separately
+            # from the Settings table's polling phase. "점검 중지" can appear
+            # after the first device, so it is not a completion receipt.
+            finished = Event()
+            finish_sequence = devices._finish_sequence
+            stages=deque(maxlen=48)
+            begin=monotonic()
+            def stamp(stage,event):
+                stages.append((stage,event,round((monotonic()-begin)*1000)))
+            def observe(stage,call):
+                def measured(*args,**kwargs):
+                    stamp(stage,"enter")
+                    try:return call(*args,**kwargs)
+                    finally:stamp(stage,"exit")
+                return measured
+
+            def finish_and_signal(*args):
+                stamp("finish_sequence","enter")
+                try:
+                    return finish_sequence(*args)
+                finally:
+                    stamp("finish_sequence","exit")
+                    finished.set()
+
+            def is_header_start(reply):
+                req = reply.request
+                return (req.method == "POST" and req.url.endswith("/api/desktop/devices")
+                        and req.post_data_json.get("action") == "header_start")
+
+            with patch.object(devices,"_finish_sequence",side_effect=finish_and_signal), \
+                 patch.object(devices,"_save_identity",new=observe("save_identity",devices._save_identity)), \
+                 patch.object(devices,"_next_login",new=observe("next_login",devices._next_login)):
+                with page.expect_response(is_header_start) as started:
+                    button.evaluate("b=>{b.click();b.click();}")
+                assert started.value.ok and started.value.json()["start_state"] == "starting"
+                if not finished.wait(5):
+                    print("SYNTHETIC_BATCH_TIMING",list(stages),flush=True)
+                    raise AssertionError("synthetic device batch did not finish within five seconds")
+            with devices.lock:
+                assert devices.batch is None
+                counts = {status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
+            assert counts == {"success":6,"failed":1}, counts
+            # Read once from the existing UI path after the committed batch;
+            # the rendered values must still come from the real HTTP fixture.
+            page.evaluate("awqmRefreshDevices()")
             expect(button).to_contain_text("점검 중지")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             assert devices.monitor.requests == [(f"WLC-{n}", False) for n in range(1, 8)]

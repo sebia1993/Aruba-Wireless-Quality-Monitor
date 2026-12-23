@@ -13,7 +13,7 @@ import re
 import secrets
 import sqlite3
 
-from .ap_stability_scope import LedgerScope
+from .ap_stability_scope import LedgerScope, incident_owner
 from .operations_queries import query_fields
 from .reporting import cell, timestamp
 
@@ -208,6 +208,70 @@ def _configured_target(settings, row):
     )
 
 
+def _timeline_event(event, admin):
+    item = _pick(event, "at kind state severity risk exclusion controller weight "
+                 "previous_at first_down last_down first_up recovered_at"
+                 + (" reason" if admin or event["kind"] == "GAP" else ""))
+    if event["kind"] in ("UPTIME_RESET", "RESET_CLUE"):
+        before, after = event.get("before"), event.get("after")
+        source = event.get("source")
+        observed = (source in ("database_status", "active_uptime")
+                    and all(type(n) is int and 0 <= n <= 2**32-1 for n in (before, after)))
+        evidence = {"verified": bool(observed and event["kind"] == "UPTIME_RESET"
+                                     and before > after and type(event.get("weight")) is int
+                                     and event["weight"] == 1)}
+        if observed:
+            evidence.update(before_seconds=before, after_seconds=after, source=source)
+        item["restart"] = evidence
+    return item
+
+
+_PORT_LABEL = re.compile(r"(?:[A-Za-z]{1,12}[- ]?)?[0-9]{1,4}(?:[/][0-9]{1,4}){0,4}", re.ASCII)
+
+
+def _common_topology(access, group):
+    """Project event-time link evidence, without treating correlation as a cause."""
+    maps = {}
+    members = group.get("members", ())
+    anchor = group.get("anchor")
+    for uid in members[:200]:
+        source = group["sources"][uid]
+        record = access.tx.get("events", source.get("key"), {})
+        case = access.tx.get("incidents", source.get("incident"), {})
+        at, mapped = record.get("at"), record.get("lldp_at")
+        owner, chassis, port = (record.get(k) for k in ("controller", "chassis", "port"))
+        if (record.get("kind") != "STATE_DOWN" or record.get("uid") != uid
+                or record.get("incident") != source.get("incident")
+                or record.get("segment") != source.get("segment")
+                or record.get("site") != group.get("site") or record.get("scope") != group.get("scope")
+                or type(at) is not int or type(mapped) is not int or not 0 <= at - mapped <= 900
+                or type(anchor) is not int or abs(at-anchor) > 180
+                or case.get("uid") != uid or not owner or incident_owner(access.tx, case) != owner
+                or not access.allows(owner, mapped) or not access.allows(owner, at)
+                or (access.windows is not None and not any(slot == owner and low <= mapped <= at < high
+                                                           for slot, low, high in access.windows))
+                or type(chassis) is not str or not 1 <= len(chassis) <= 160
+                or type(port) is not str or not _PORT_LABEL.fullmatch(port)):
+            continue
+        maps.setdefault(chassis, []).append({"ref": _ref(uid), "controller": owner, "port": port})
+    switches = []
+    for chassis, rows in maps.items():
+        # One direct LLDP port cannot prove two physical APs at once. An
+        # ambiguous port is omitted, not assigned to the first report.
+        counts = {}
+        for member in rows:
+            key = member["port"].casefold()
+            counts[key] = counts.get(key, 0) + 1
+        verified = [member for member in rows if counts[member["port"].casefold()] == 1]
+        if verified:
+            switches.append({"ref": _ref("availability-switch:" + chassis), "ap_count": len(verified),
+                             "members": verified, "shared": len(verified) > 1})
+    known = sum(item["ap_count"] for item in switches)
+    return {"switches": switches, "mapped_aps": known, "total_aps": len(members),
+            "partial": known < len(members), "cause_confirmed": False}
+
+
+
 def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     from .ap_stability_cli import causes
 
@@ -233,18 +297,20 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
     hints = causes(row, matching[0] if matching else None)
     if latest and (latest.get("evidence_expired") or not matching):
         hints = _job(latest)["summary"]
+    timeline = [_timeline_event(event, admin) for event in events[:200]]
+    connection_evidence = {
+        "observed_down": sum(e["kind"] == "STATE_DOWN" and type(e.get("weight")) is int
+                             and e["weight"] == 1 for e in timeline),
+        "restart_evidence": sum(e.get("restart", {}).get("verified") is True for e in timeline),
+        "restart_clue": sum(e.get("restart", {}).get("verified") is False for e in timeline),
+        "partial": len(events) > 200,
+    }
     result = {
         "item": _project(row, task, version, admin, token, rf_pairs),
         "configured": _configured_target(tx.settings(), row),
-        "timeline": [
-            _pick(
-                event,
-                "at kind state severity risk exclusion controller weight "
-                "previous_at first_down last_down first_up recovered_at"
-                + (" reason" if admin or event["kind"] == "GAP" else ""),
-            )
-            for event in events[:200]
-        ],
+        "timeline": timeline,
+        "connection_evidence": connection_evidence,
+        "repeat_history": access.repeat_history(row),
         "truncated": len(events) > 200,
         "jobs": [_job(job) for job in jobs],
         "evidence": [
@@ -273,6 +339,7 @@ def _detail(tx, params, version, now, admin, token, rf_pairs, access):
             "state": group.get("state"),
             "causes": group.get("causes", []) if admin else [],
             "members": [_ref(i) for i in group.get("members", [])[:200]],
+            "topology": _common_topology(access, group),
         }
     return result
 

@@ -984,11 +984,31 @@ console.log(JSON.stringify([
         self.assertNotIn(self.mac1, serialized)
         self.assertNotIn("02:cc:00:00:00:01", serialized)
 
+        fresh_cache = self.ops.desktop_observation_cache()
+        row = fresh_cache["slots"]["WLC-1"]
+        fresh_cache["slots"]["WLC-1"] = dict(row, running=True, stale=False, sources=[
+            {"command":"show ap bss-table","status":"parsed","last_success_at":self.now}])
+        requested = []
+        def pending(owner, now):
+            requested.append((owner, now))
+            return {"state":"queued", "reason":"active_gap", "scheduled_at":now+300}
+        fresh_cache["desktop_inventory_status"] = pending
+        joined = ap_detail(self.view, ap1_token, source="desktop", role="operator", desktop_cache=fresh_cache)
+        self.assertEqual(requested, [("WLC-1", self.now)])
+        self.assertEqual(joined["inventory"]["inventory_recheck"]["state"], "queued")
+        grid = joined["ssids"]["radio_grid"]
+        self.assertIn("CORP-WIFI",{r["ssid"] for r in grid["rows"]})
+        self.assertNotIn("02:aa:bb:cc",json.dumps(grid))
+        self.assertNotIn("healthy",json.dumps(grid))
+
         # Service AP detail MUST redact raw SSID/BSSID and desktop inventory cache
         svc_detail = ap_detail(
             self.view, ap1_token, source="service", role="operator",
-            desktop_cache=self.ops.desktop_observation_cache(),
+            desktop_cache=fresh_cache,
         )
+        self.assertNotIn("radio_grid",svc_detail["ssids"])
+        self.assertNotIn("inventory_recheck",svc_detail["inventory"])
+        self.assertEqual(requested, [("WLC-1", self.now)])
         self.assertFalse(svc_detail["ssids"]["available"])
         self.assertEqual(svc_detail["ssids"]["reason"], "service_raw_ssid_bssid_not_published")
         self.assertEqual(svc_detail["ssids"]["rows"], [])

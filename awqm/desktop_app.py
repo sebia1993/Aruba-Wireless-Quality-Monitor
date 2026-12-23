@@ -923,8 +923,12 @@ class DesktopWindow:
             self.show_window()
             return
         url = self.dashboard.browser_url(self.url, first_controller=self._first_controller)
-        if (hang_incident and not self.live and not self._first_controller and "#settings=" in url
-                and re.fullmatch(r"[a-f0-9]{32}", hang_incident)):
+        if hang_incident is not None:
+            if (self.live or self._first_controller or "#settings=" not in url
+                    or not isinstance(hang_incident,str) or not re.fullmatch(r"[a-f0-9]{32}",hang_incident)):
+                self.show_window()
+                self._set_notice("이 사건 근거는 현재 PC의 로컬 대시보드에서만 확인할 수 있습니다.")
+                return
             url += "&hang_incident=" + hang_incident
         self._browser_pending = True
         def launch():
@@ -1027,15 +1031,21 @@ class DesktopWindow:
         if isinstance(event, dict) and event.get("kind") == "hang_suspect":
             from .hang_investigation import build_hang_balloon_payload
             payload = build_hang_balloon_payload(event)
-            self._last_balloon_fragment = payload["deep_link_fragment"]
-            self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
+            accepted = self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
+            if accepted is True:
+                self._last_balloon_fragment = payload["deep_link_fragment"]
+                callback = getattr(getattr(self.dashboard, "devices", None),"note_hang_tray_accepted",None)
+                if callable(callback):
+                    callback(event)
             return
-        self._last_balloon_fragment = None
         if event.get("kind") == "ap_stability":
-            self.tray_icon.show_alert("AWQM AP 가용성", event["status"], timeout_ms=10000, info_flags=2)
-            return
-        text = event["id"] + " · " + event["status"] + " (수집 상태)"
-        self.tray_icon.show_alert("AWQM 수집 알림", text, timeout_ms=10000, info_flags=2)
+            title, text = "AWQM AP 가용성", event["status"]
+        else:
+            title, text = "AWQM 수집 알림", event["id"] + " · " + event["status"] + " (수집 상태)"
+        if self.tray_icon.show_alert(title, text, timeout_ms=10000, info_flags=2) is True:
+            from .ap_stability_alerts import linked_hang_route
+            evidence=linked_hang_route(event,int(time.time()))
+            self._last_balloon_fragment = "hang_incident="+evidence if evidence else None
 
     def _open_balloon_deep_link(self):
         """Open read-only dashboard deep-link when the user clicks a Hang balloon (0 CLI/reboot)."""
@@ -1089,7 +1099,14 @@ class DesktopWindow:
             return
         if self.dashboard.devices is not None:
             for event in self.dashboard.devices.poll_alerts():
+                if self.panels:
+                    self.panels.record_hang_notice(event)
+                    self.panels.record_linked_connection_notice(event)
                 self.show_alert(event)
+            linked = getattr(self.dashboard.devices,"poll_linked_connection_evidence",None)
+            if self.panels and callable(linked):
+                for event in linked():
+                    self.panels.record_linked_connection_notice(event)
             recovery = getattr(getattr(self.dashboard.devices, "monitor", None), "recovery_log", None)
             if self.panels and callable(recovery):
                 self.panels.recovery(recovery(after=self.panels.recovery_seq))
@@ -1240,7 +1257,11 @@ class DesktopWindow:
                              (message.hWnd and g.IsChild(self.hwnd, message.hWnd)))):
                     self.hide_to_tray()
                     continue
-                if not user32.IsDialogMessageW(hwnd, ctypes.byref(message)):
+                panel = self.panels.dialog_window(message.hWnd) if self.panels else None
+                if panel and message.message == c.WM_KEYDOWN and message.wParam == c.VK_ESCAPE:
+                    g.ShowWindow(panel, c.SW_HIDE)
+                    continue
+                if not user32.IsDialogMessageW(wintypes.HWND(panel) if panel else hwnd, ctypes.byref(message)):
                     user32.TranslateMessage(ctypes.byref(message))
                     user32.DispatchMessageW(ctypes.byref(message))
         finally:

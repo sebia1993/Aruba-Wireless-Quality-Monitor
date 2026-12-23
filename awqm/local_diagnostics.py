@@ -667,6 +667,7 @@ class LocalDiagnostics:
                 with ExitStack() as setup:
                     runtime = self._build_runtime(cfg, setup, _desktop_proof)
                     runtime.engine.stability_runtime.publish = getattr(self, "stability_publish", None)
+                    runtime.engine.stability_runtime.publish_connection = getattr(self, "stability_connection_publish", None)
                     if runtime.engine.hang_detector is not None:
                         runtime.engine.hang_detector.alert_publish = getattr(self, "hang_publish", None)
                     for worker in runtime.engine.workers.values():
@@ -886,6 +887,20 @@ class LocalDiagnostics:
                 rejection={"foreign_owner":"association_different_owner",
                            "different_round":"association_different_round"}.get(reason,rejection)
         return scope, stamp, captures, run, installed, still_owned, identity, measurements, rejection
+
+    def desktop_inventory_status(self, slot_id, now):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if self._runtime is None or self._storage_failure:
+                return None
+            engine = self._runtime.engine
+            worker = engine.workers.get(slot_id)
+            if worker is None or engine.paused or engine.error or not engine.store.stability.enabled:
+                return None
+            return engine.stability_runtime.desktop_inventory_status(worker, now)
+        finally:
+            self._lock.release()
 
     def take_desktop_inventory_advance(self, slot_id, session, now, due, last, interval):
         if not self._lock.acquire(blocking=False):
@@ -1170,6 +1185,18 @@ class LocalDiagnostics:
             if action == "cancel":
                 return self._manual.cancel("desktop-user",fields["epoch"],fields["receipt_id"])
             raise ValueError("invalid reservation action")
+
+    def current_hang_packet_impact(self,slot,physical):
+        """Bounded read of an existing exact optional packet cohort, never SSH."""
+        with self._lock:
+            if self._runtime is None or self._error or self._stop.is_set():
+                return None
+            engine=self._runtime.engine
+            monitor=engine.hang_detector
+            worker=engine.workers.get(slot)
+            if not monitor or not monitor.optional or worker is None:
+                return None
+            return monitor.optional.current_packet_impact(worker,physical)
 
     def record_hang_action(self, fields, audit):
         from .collection_owner import local_collection_lease

@@ -11,6 +11,7 @@ import sqlite3
 from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
 from .ap_stability import down_identity
+from .ap_ssid_radio_grid import ssid_radio_grid, attach_packet_impact
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
 from .desktop_client_cohort import INCOMPATIBLE_MEASUREMENT
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
@@ -1997,13 +1998,21 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
     intermittent_reference = (_ap_intermittent_reference(target, ap_intermittent, now)
                               if intermittent_enabled and maintenance_id(view, physical) not in maintenance_ids(maintenance)
                               else None)
-    inventory_flap, client_drop = None, None
+    inventory_flap, client_drop, inventory_recheck = None, None, None
     if source == "desktop" and available and not meta.get("paused") and isinstance(effective_cache, dict):
         lookup = effective_cache.get("ap_stability_evidence")
         if callable(lookup):
             # This identity was verified by the diagnostic view. Never join
             # an event to an AP by a display name or a potentially reused IP.
             inventory_flap, client_drop = lookup(target["controller"], physical.split(":", 1)[1]) or (None, None)
+
+        owner = target["controller"]
+        slot = effective_cache.get("slots", {}).get(owner, {})
+        pending = effective_cache.get("desktop_inventory_status")
+        if (callable(pending) and slot.get("running") is True and not slot.get("stale")
+                and not target["_client_owner_conflict"]
+                and maintenance_id(view, physical) not in maintenance_ids(maintenance)):
+            inventory_recheck = pending(owner, now)
 
     radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue")}
               for row in target["_radios"]]
@@ -2012,8 +2021,23 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         from .ap_client_usage import ap_summary
         group_summary = ap_summary(target,meta,source=source,cache=effective_cache,now=now,
             available=available and maintenance_id(view,physical) not in maintenance_ids(maintenance))
+        unique_name = not any(row is not target and target["controller"] in row["controllers"]
+            and target["ap_name"].casefold() in {name.casefold() for name in row["observed_names"]}
+            for row in records)
+        grid = ssid_radio_grid(radios,bsses,(effective_cache or {}).get("slots",{}),
+            owner=target["controller"],source=source,now=now,current=bool(available and unique_name
+                and not meta.get("paused") and not target["_client_owner_conflict"]
+                and maintenance_id(view,physical) not in maintenance_ids(maintenance)))
+        impact_lookup=(effective_cache or {}).get("hang_packet_impact")
+        if grid is not None and callable(impact_lookup):
+            evidence=impact_lookup(target["controller"],physical)
+            bss_sources=(effective_cache or {}).get("slots",{}).get(target["controller"],{}).get("sources",())
+            receipt=[item for item in bss_sources if item.get("command")=="show ap bss-table"]
+            if len(receipt)==1:
+                grid=attach_packet_impact(grid,evidence,now=now,bss_at=receipt[0].get("last_success_at"))
         ssid_section = {
             "groups": group_summary["ssids"],
+            **({"radio_grid":grid} if grid is not None else {}),
             "available": bool(bsses),
             "reason": "ok" if bsses else "no_cached_bss_for_ap",
             "scope": "desktop_cached_bss_and_association",
@@ -2067,6 +2091,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             "model": target["model"],
             "ap_group": target["ap_group"],
             "inventory_status": target["inventory_status"],
+            **({"inventory_recheck": inventory_recheck} if inventory_recheck else {}),
             **({"flap_threshold_met": True} if inventory_flap == 2 else {}),
             "active_listed": target["active_listed"],
             "inventory_at": target["inventory_at"],

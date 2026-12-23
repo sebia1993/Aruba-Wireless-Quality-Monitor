@@ -437,8 +437,10 @@ class StabilityRuntime:
         self.inventory_signature = None
         self.conflicts = set()
         self.publish = None
+        self.publish_connection = None
         self.inventory_rechecks = Counter()
         self.desktop_inventory_requests = {}
+        self.desktop_inventory_holds = {}
         self.desktop_inventory_last = {}
         self.service_inventory_requests = {}
         self.inventory_policy_version = None
@@ -452,9 +454,11 @@ class StabilityRuntime:
                 self.inventory_rechecks["scope_cancelled"] += 1
         if scope is None:
             self.desktop_inventory_requests.clear()
+            self.desktop_inventory_holds.clear()
         else:
             for slot in slots:
                 self.desktop_inventory_requests.pop(slot, None)
+                self.desktop_inventory_holds.pop(slot, None)
 
     def suspend_inventory_rechecks(self):
         """Discard optional hints while leaving regular collection untouched."""
@@ -514,6 +518,7 @@ class StabilityRuntime:
                     if pending and pending[2] >= now:
                         self.inventory_rechecks["peer_coalesced"] += 1
                         continue
+                    self.desktop_inventory_holds.pop(slot, None)
                     self.desktop_inventory_requests[slot] = (inv, active, min(now+180, active.due+60))
                     self.inventory_rechecks["peer_accepted"] += 1
                 return "staged"
@@ -531,31 +536,76 @@ class StabilityRuntime:
             self.inventory_rechecks[f"peer_{value}"] += 1
         return "staged"
 
-    def take_desktop_inventory_advance(self, worker, session, now, due, last, interval):
-        """Consume a bound request inside an existing Desktop CPU-first routine round."""
-        from .ap_inventory_advance import advance_status
-        request = self.desktop_inventory_requests.pop(worker.controller, None)
-        if not request:
-            return False
-        inv, active, deadline = request
+    def _record_desktop_hold(self, scope, sources, now, reason):
+        """Publish a bounded, non-runnable status for an initial admission hold."""
+        if reason not in {"protected", "cooldown", "stale", "minimum_gap", "scheduled_soon"}:
+            return
+        ready = (
+            all((worker := self.workers.get(slot)) is not None and worker.desktop_schedule
+                and DB in frame and ACTIVE in frame for slot, frame in sources.items())
+        )
+        if not ready:
+            return
+        # The batch was withheld. Do not let an older hint for a peer survive
+        # the new hold, and never promote this status after CPU recovery.
+        self._cancel_inventory_requests(scope, sources)
+        for slot, frame in sources.items():
+            inventory, active = frame[DB], frame[ACTIVE]
+            self.desktop_inventory_holds[slot] = (
+                (inventory, active, min(now + 60, active.due + 60)), reason)
+
+    @staticmethod
+    def _desktop_request_current(worker, session, request):
+        inv, active, _ = request
         current = worker.outcomes.get(DB)
         active_current = worker.outcomes.get(ACTIVE)
+        proof = confirmed_md_strict(worker.session)
+        return bool(proof and session is not None and getattr(worker.session, "source", None) is session
+                    and worker.desktop_schedule and not worker.blocked and not worker.maintenance_requested
+                    and not worker.schedule.paused and digest(list(proof)) == inv.epoch
+                    and inv.generation == f"{worker.instance_id}:{worker.generation}"
+                    and current and current.observed_at == inv.at and current.status == "success"
+                    and active_current and active_current.observed_at == active.at
+                    and active_current.status == "success")
+
+    def _desktop_advance_status(self, worker, now, last, due, interval, deadline):
+        from .ap_inventory_advance import advance_status
         protection = worker.schedule.protection
         mono = worker.clock()
-        proof = confirmed_md_strict(worker.session)
-        if (not proof or getattr(worker.session, "source", None) is not session
-                or not worker.desktop_schedule or worker.blocked or worker.maintenance_requested
-                or worker.schedule.paused or digest(list(proof)) != inv.epoch
-                or inv.generation != f"{worker.instance_id}:{worker.generation}"
-                or not current or current.observed_at != inv.at or current.status != "success"
-                or not active_current or active_current.observed_at != active.at or active_current.status != "success"):
-            self.inventory_rechecks["desktop_unavailable"] += 1
-            return False
-        status = advance_status(now, last, due, interval,
+        return advance_status(now, last, due, interval,
             self.desktop_inventory_last.get(worker.controller, float("-inf")),
             healthy=(protection.effective(mono) == "normal" and protection.last_cpu is not None and
                      protection.last_cpu < 70 and protection.budget(mono, 300) <= 90),
             deadline=min(deadline, now + 60))
+
+    def desktop_inventory_status(self, worker, now):
+        """A safe snapshot of one WLC's pending recheck, without consuming it."""
+        request = self.desktop_inventory_requests.get(worker.controller)
+        initial_hold = self.desktop_inventory_holds.get(worker.controller)
+        if request is None and initial_hold:
+            request, initial_reason = initial_hold
+        else:
+            initial_reason = None
+        source = getattr(worker.session, "source", None)
+        if (not request or not request[0].at <= now < request[2]
+                or not self._desktop_request_current(worker, source, request)):
+            return None
+        inv, _, deadline = request
+        status = initial_reason or self._desktop_advance_status(
+            worker, now, inv.at, inv.due, inv.interval, deadline)
+        return {"state":"queued" if status == "accepted" else "held",
+                "reason":"active_gap" if status == "accepted" else status,
+                "scheduled_at":inv.due if now < inv.due <= now + inv.interval else None}
+
+    def take_desktop_inventory_advance(self, worker, session, now, due, last, interval):
+        """Consume a bound request inside an existing Desktop CPU-first routine round."""
+        request = self.desktop_inventory_requests.pop(worker.controller, None)
+        if not request:
+            return False
+        if not self._desktop_request_current(worker, session, request):
+            self.inventory_rechecks["desktop_unavailable"] += 1
+            return False
+        status = self._desktop_advance_status(worker, now, last, due, interval, request[2])
         if status != "accepted":
             self.inventory_rechecks[f"desktop_{status}"] += 1
             return False
@@ -672,6 +722,9 @@ class StabilityRuntime:
         for name, (expires, revoked) in tuple(self.service_inventory_requests.items()):
             if expires <= now or revoked.is_set():
                 self.service_inventory_requests.pop(name, None)
+        for slot, (request, _) in tuple(self.desktop_inventory_holds.items()):
+            if request[2] <= now:
+                self.desktop_inventory_holds.pop(slot, None)
         groups = []
         for scope in policy["scopes"]:
             sources = {}
@@ -767,11 +820,14 @@ class StabilityRuntime:
             if new_missing:
                 self.inventory_rechecks["observed_ap_requests"] += new_missing
                 self.inventory_rechecks["scope_requests"] += 1
-                self.inventory_rechecks[self._advance_group(scope["scope"], sources, now)] += 1
+                decision = self._advance_group(scope["scope"], sources, now)
+                self._record_desktop_hold(scope["scope"], sources, now, decision)
+                self.inventory_rechecks[decision] += 1
             self.last[scope["scope"]] = signature
         if now >= self.next_dispatch:
             from .ap_stability_actions import dispatch
 
-            dispatch(ledger, now, publish=self.publish, port_lookup=self.port_lookup)
+            dispatch(ledger, now, publish=self.publish, port_lookup=self.port_lookup,
+                     publish_connection=self.publish_connection)
             self.next_dispatch = now + 10
         ledger.problem = ""

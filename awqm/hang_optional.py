@@ -69,6 +69,7 @@ class Approval:
     mac_syntax: bool = False
     quoted_names: bool = False
     opt_epoch: str = ""
+    approved_target_aps: tuple[str, ...] = ()
 
     def binding(self):
         return sha256(repr(self).encode()).hexdigest()
@@ -121,6 +122,16 @@ class FailureEvidence:
         self.is_demoted, self.demote = is_demoted, demote
         self.tables = {}
         self.seen = {}
+        self.common_impacts = {}
+
+    def common_impact(self,owner,ap,session,binding,ssids,*,at,now):
+        # Only a fresh independently emitted multi-AP shared-service receipt
+        # may override a local packet pattern. No inference from absence.
+        for label in ssids:
+            value=self.common_impacts.get((owner,ap,label))
+            if value and value[0]==(binding,session) and 0<=now-value[1]<=150 and abs(at-value[1])<=150:
+                return True
+        return False
 
     def ingest(self, approval, policy, proof, build, table, current, open_aps):
         """current maps (physical AP, actual radio, BSSID) to confirmed Up.
@@ -158,53 +169,111 @@ class FailureEvidence:
         old = self.tables.get(key)
         if old and old[0] == context and (table.run == old[1] or table.utc <= old[2]):
             return []
-        # Never accept a reappearing row as a new failure after output rotation.
-        history = set() if not old or old[0] != context else old[4]
-        if len(history | records.keys()) > policy.bulk_fail_max_rows * 2:
+        # Never accept a reappearing row/event after output rotation. Bind a
+        # stable event ID within the observed AP/Radio/BSSID, not to mutable
+        # reason text. These keys are local only and are never serialized.
+        continuing = old is not None and old[0] == context
+        history = old[4] if continuing else set()
+        id_history = old[5] if continuing else set()
+        unstable_counters = old[6].copy() if continuing else set()
+        prior = old[3] if continuing else None
+
+        def attachment(row):
+            return row.ap, row.radio, row.bssid
+
+        by_id = {}
+        for row in table.rows:
+            if row.stable_id:
+                by_id.setdefault((*attachment(row), row.stable_id), []).append(row)
+        keys = set(by_id)
+        if max(len(history | records.keys()), len(id_history | keys)) > policy.bulk_fail_max_rows * 2:
             if not targeted:
                 self.demote(*slot, "FAILURE_IDENTITY_HISTORY_FULL")
             self.tables.pop(key, None)
             return []
-        prior = old[3] if old and old[0] == context else None
-        self.tables[key] = context, table.run, table.utc, records, history | records.keys()
+        self.tables[key] = (context, table.run, table.utc, records,
+                            history | records.keys(), id_history | keys, unstable_counters)
         if prior is None:
             return []
         events = []
+        emitted_ids = set()
         for identity, row in records.items():
-            if not current.get((row.ap, row.radio, row.bssid)) or not row.client_token:
-                continue
             prev = prior.get(identity)
-            fresh = prev is None and identity not in history
-            repeated = prev is not None and (
-                approval.idle_recurrence and row.idle is not None and prev.idle is not None and 0 <= row.idle < prev.idle
-                or approval.count_recurrence and row.counter is not None and prev.counter is not None
-                and 0 <= prev.counter < row.counter)
-            if not (fresh or repeated) or row.reason not in CANDIDATE | COMMON:
+            if (prev is not None and prev.counter is not None and
+                    (row.counter is None or row.counter < prev.counter)):
+                unstable_counters.add(identity)
+            if not current.get(attachment(row)) or not row.client_token or row.reason not in CANDIDATE | COMMON:
                 continue
-            # The token is an opaque local identifier, never written to events.
+            quantity = None
+            if row.stable_id:
+                stable = (*attachment(row), row.stable_id)
+                duplicates = by_id[stable]
+                if (stable in id_history or stable in emitted_ids or
+                        any(other.client_token != row.client_token for other in duplicates)):
+                    continue
+                # Shared-service evidence takes priority over a local symptom
+                # when the same attempt appears more than once.
+                if row.reason not in COMMON and any(other.reason in COMMON for other in duplicates):
+                    continue
+                emitted_ids.add(stable)
+                quantity = ("event", 1)
+                repeated = False
+            else:
+                fresh = prev is None and identity not in history
+                counter_rise = (approval.count_recurrence and prev is not None and row.counter is not None
+                                and prev.counter is not None and 0 <= prev.counter < row.counter)
+                idle_restart = (approval.idle_recurrence and prev is not None and row.idle is not None
+                                and prev.idle is not None and 0 <= row.idle < prev.idle)
+                repeated = counter_rise or idle_restart
+                if not (fresh or repeated):
+                    continue
+                if counter_rise and identity not in unstable_counters and row.counter < 2**64:
+                    quantity = ("delta", row.counter-prev.counter)
             fingerprint = sha256(repr((table.owner, context, identity, row.counter if repeated else None,
                                         row.idle if repeated else None)).encode()).digest()
             if fingerprint in self.seen and table.utc - self.seen[fingerprint] <= 900:
                 continue
             self.seen[fingerprint] = table.utc
-            events.append(row)
+            events.append((row, quantity))
         self.seen = {k: t for k, t in self.seen.items() if 0 <= table.utc - t <= 900}
         affected = {}
         group_clients = {}
         ap_clients = {}
-        for row in events:
+        quantities = {}
+        local_reasons = {}
+        for row, quantity in events:
             if row.reason in COMMON:
                 group = row.ssid,row.reason
                 affected.setdefault(group,set()).add(row.ap)
                 group_clients.setdefault(group,set()).add(row.client_token)
             else:
-                ap_clients.setdefault((row.ap,row.radio),set()).add(row.client_token)
+                scope = attachment(row)
+                ap_clients.setdefault(scope,set()).add(row.client_token)
+                quantities.setdefault(scope,[]).append(quantity)
+                local_reasons.setdefault(scope[:2],set()).add(row.reason)
+        # Only newly attributed, current, independently verified failures
+        # spanning multiple physical APs may establish shared-service scope.
+        # Keep evidence local and short-lived; never publish the SSID/AP keys.
+        self.common_impacts={key:value for key,value in self.common_impacts.items()
+                             if 0<=table.utc-value[1]<=150}
+        if not targeted:
+            for (ssid,reason),aps in affected.items():
+                if len(aps)<2:continue
+                for ap in aps:
+                    if len(self.common_impacts)>=32768:break
+                    self.common_impacts[table.owner,ap,ssid]=((approval.binding(),table.session),table.utc)
         grouped = set()
+        local_groups = {}
+        for scope in ap_clients:
+            local_groups.setdefault(scope[:2], []).append(scope)
+        local_emitted = set()
         result = []
-        for row in events:
+        for row, _ in events:
             group = (row.ssid, row.reason)
             ap, radio = row.ap, row.radio
-            if row.reason in COMMON:
+            measurements = {}
+            reason = row.reason
+            if reason in COMMON:
                 if len(affected[group]) < 2 or group in grouped:
                     continue
                 grouped.add(group)
@@ -212,17 +281,50 @@ class FailureEvidence:
                 # result ordering, the participating APs and the per-session client salt.
                 ap = "service-group:"+sha256(repr((table.owner,*group)).encode()).hexdigest()
                 radio = ""
-                clients = group_clients[group]
+                measurements["distinct_clients"] = len(group_clients[group])
             else:
-                clients = ap_clients[(ap,radio)]
+                key = (ap, radio)
+                if key in local_emitted:
+                    continue
+                local_emitted.add(key)
+                # One durable event per AP/radio/run. Counts remain separate for
+                # each BSSID; the anonymous order applies to this run ONLY.
+                # Never persist raw BSSID, client tokens or event identifiers.
+                scopes=sorted(local_groups[key])
+                measurements["observed_bssid_count"]=len(scopes)
+                measurements["distinct_clients"]=len(set().union(*(ap_clients[scope] for scope in scopes)))
+                reasons=local_reasons[key]
+                reason=next(r for r in ("AP_TIMEOUT","RESOURCE","UNKNOWN_REJECTION") if r in reasons)
+                if len(scopes)<=64:
+                    counts=[]
+                    for scope in scopes:
+                        clients=ap_clients[scope]
+                        observations=quantities[scope]
+                        counts_row={"distinct_clients":len(clients)}
+                        if all(q is not None for q in observations):
+                            modes={q[0] for q in observations}
+                            if modes=={"event"} or (modes=={"delta"} and len(observations)==len(clients)):
+                                count=sum(q[1] for q in observations)
+                                if len(clients)<=count<2**64:
+                                    counts_row["failed_attempts"]=count
+                        counts.append(counts_row)
+                    measurements["attachment_counts"]=counts
+                    if len(counts)==1:
+                        measurements.update(counts[0])
+                else:
+                    # Preserve aggregate evidence, but never imply the bounded
+                    # per-attachment detail is complete above its storage limit.
+                    measurements["attachment_counts_incomplete"]=True
             result.append(dict(ap_key=ap, radio_id=radio, owner_wlc_ip=table.owner,
                                session_gen=table.session, run_id=table.run, observed_utc=table.utc,
                                source_cmd="targeted-association-failure" if targeted else "bulk-association-failure",
                                observation_quality="OBSERVED", stage="WATCH", entry_reason="WLC_ASSOC_FAILURE",
-                               diag_class="COMMON_SERVICE" if row.reason in COMMON else "UNKNOWN",
-                               evidence={"reason": row.reason, "distinct_clients": len(clients),
-                                         "affected_count": len(affected.get(group, ())) or 1,
-                                         "detection_path": PATH_B if targeted else PATH_A}))
+                               event_type="WLC_ASSOC_FAILURE",
+                               diag_class="COMMON_SERVICE" if reason in COMMON else "UNKNOWN",
+                               evidence={"reason":reason,
+                                         "affected_count":len(affected.get(group, ())) or 1,
+                                         "detection_path":PATH_B if targeted else PATH_A,
+                                         **measurements}))
         return result
 
 
@@ -256,7 +358,10 @@ class OptionalSlots:
 
     def enqueue(self, incident, owner, ap, session, revision, now, profile, *, recent_activity=False, supported=None):
         plans = {"JOIN": ("targeted_failure", "radio_stats", "radio_stats"),
-                 "DATA": ("client_table",) * 4 + ("radio_stats",) * 2 if recent_activity else
+                 # A baseline plus observed movement plus three valid flat
+                 # intervals needs five separate receipts. The existing
+                 # eight-attempt/15-minute/CPU budgets remain unchanged.
+                 "DATA": ("client_table",) * 5 + ("radio_stats",) * 2 if recent_activity else
                          ("radio_stats", "targeted_failure"),
                  "UPLINK": ("port_status",) * 3, "CRASH": ("crash_info",)}
         with self.lock:
@@ -419,6 +524,8 @@ class OptionalRuntime:
         self.results_lock = RLock()
         self.timeouts = {}
         self.bindings = {}
+        self.packet_rosters = {}
+        self.packet_incidents = {}
         self.report_cursors = {}
         self.crash_runs = {}
 
@@ -545,12 +652,24 @@ class OptionalRuntime:
                 policy, approval = self.policy(), self.adapter.approval(owner)
                 if (frame.session != session or frame.mono-attempts[-1][1] > 300 or not policy.enabled
                         or not policy.allow_targeted_detail or not approval or not approval.target_opt_in
-                        or approval.binding() != binding or ap not in self.adapter.open_targets(owner)):
+                        or approval.binding() != binding or ap not in self.adapter.open_targets(owner)
+                        or callable(getattr(type(self.adapter),"target_frame_permits",None))
+                        and not self.adapter.target_frame_permits(frame,ap)):
                     del self.timeouts[key]
                     continue
-                if not 0 < frame.mono - attempts[-1][1] <= 150 or ap not in frame.aps:
+                target = frame.aps.get(ap)
+                if (frame.source != RADIO or not 0 < frame.mono - attempts[-1][1] <= 150
+                        or not target or not target.up or target.excluded):
                     continue
-                healthy_peer = any(k != ap and v.up and not v.excluded and v.radios for k,v in frame.aps.items())
+                # RADIO frames with a verified, active service row prove that
+                # another AP responded on this owner/session. Inventory slots,
+                # excluded bands and unmeasured entries do not prove a response.
+                healthy_peer = any(
+                    key != ap and peer.up and not peer.excluded and peer.members
+                    and any((slot, "") in peer.members and band not in peer.held_bands
+                            for slot, band, _ in peer.radios)
+                    for key, peer in frame.aps.items()
+                )
                 if target_timeout_evidence(attempts, owner, ap, session, True, True, healthy_peer):
                     results.append(dict(ap_key=ap, owner_wlc_ip=owner, session_gen=session, source_cmd=frame.source,
                                         run_id=frame.run, observed_utc=frame.utc, observation_quality="OBSERVED",
@@ -574,7 +693,68 @@ class OptionalRuntime:
         if step == "bulk_failure":
             return mode == PATH_A and self.adapter.bulk_scope_ready(worker)
         return (mode != PATH_C and policy.allow_targeted_detail and approval.target_opt_in
-                and target in self.adapter.open_targets(proof[0]))
+                and target in self.adapter.open_targets(proof[0])
+                and (not callable(getattr(type(self.adapter),"target_result_permits",None))
+                     or self.adapter.target_result_permits(worker,target)))
+
+    def current_packet_impact(self,worker,ap):
+        """Local read model only; never enqueue or perform an optional query."""
+        from .hang_roles import confirmed_md_strict
+        from .hang_impact_matrix import packet_impact_projection
+        proof=confirmed_md_strict(worker.session)
+        if not proof or type(ap) is not str:
+            return None
+        try:
+            approval=self.target_approval(worker,proof)
+            mapping=getattr(type(self.adapter),"packet_impact_bindings",None)
+            if (approval is None or ap not in approval.approved_target_aps or not callable(mapping)
+                    or "client_table" not in self.adapter.supported_steps(approval)):
+                return None
+            binding=approval.binding()
+            scope=(binding,"client_table",ap)
+            if not self.still_allowed(worker,scope):
+                return None
+            session=f"{worker.instance_id}:{worker.generation}"
+            now=int(worker.wall())
+            with self.results_lock:
+                if self.bindings.get(proof[0])!=binding:
+                    return None
+                roster=self.adapter.packet_impact_bindings(worker,ap)
+                if type(roster) is not tuple or not 0<len(roster)<=256:
+                    return None
+                if any(type(row) is not tuple or len(row)!=5 for row in roster):
+                    return None
+                receipt=self.packets.cohorts.get((proof[0],ap))
+                if self.packet_rosters.get((proof[0],ap))!=(binding,session,roster):
+                    return None
+                expected=frozenset((row[0],row[3]) for row in roster)
+                if (receipt is None or receipt[0]!=session or receipt[3]!=expected
+                        or len(expected)!=len(roster) or not 0<=now-receipt[2]<=150):
+                    return None
+                _,run,at,_=receipt
+                policy=self.policy()
+                shared=frozenset(row[2] for row in roster if approval.bulk_opt_in and policy.allow_bulk_assoc_failure
+                    and not self.adapter.is_demoted(proof[0],approval.revision)
+                    and self.failures.common_impact(proof[0],ap,session,binding,
+                        {row[2]},at=at,now=now))
+                result=packet_impact_projection(self.packets,tuple(row[:4] for row in roster),
+                    owner=proof[0],ap=ap,session=session,run=run,at=at,
+                    now=now,minimum=policy.h03_min_active_clients,shared_ssids=shared)
+                if (result is None or self.adapter.packet_impact_bindings(worker,ap)!=roster
+                        or not self.still_allowed(worker,scope) or session!=f"{worker.instance_id}:{worker.generation}"):
+                    return None
+                axes={(row[0],row[1]):row[4] for row in roster}
+                return {"impact":result["impact"],"cells":[{"band":row["band"],
+                    "channel":axes[row["radio"],row["band"]],"ssid":row["ssid"],"state":row["state"]}
+                    for row in result["cells"]],"at":at}
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return None
+
+    def passive_hold_reason(self,worker,proof,ap):
+        # A new observation may precede the creation of an incident/queue.
+        # Use only the real adapter's non-dispatching reason projection.
+        describe=getattr(type(self.adapter),"target_hold_reason",None)
+        return self.adapter.target_hold_reason(worker,proof,ap) if callable(describe) else None
 
     def wait_reasons(self, worker, proof):
         owner = proof[0]
@@ -606,7 +786,7 @@ class OptionalRuntime:
 
     def idle_turn(self, worker):
         from .hang_roles import confirmed_md_strict
-        from .hang_packets import PacketSample
+        from .hang_packets import PacketSample,PacketCohort
         from .hang_support import DetailSample
         from .worker import Reading
         policy = self.policy()
@@ -634,8 +814,13 @@ class OptionalRuntime:
             return (approval.targeted and approval.target_opt_in and policy.allow_targeted_detail
                     and self.adapter.target_permits(worker, job.incident, job.ap, step, session))
         reservation = self.slots.reserve(owner, session, approval.binding(), now, prot, permits, hold_until_reply=True)
+        incident = None
         if reservation:
             target, step, timeout = reservation
+            with self.slots.lock:
+                pending = self.slots.reading.get(owner)
+                if pending is not None:
+                    incident = pending[0].incident
         elif mode == PATH_A:
             if not self.adapter.bulk_scope_ready(worker):
                 return None
@@ -665,6 +850,9 @@ class OptionalRuntime:
                         return None
                     wire = verified_failure_request(approval.targeted_syntax,ap_name=name,
                                                     quoted_names=approval.quoted_names)
+            if (target is not None and callable(getattr(type(self.adapter),"target_result_permits",None))
+                    and not self.adapter.target_result_permits(worker,target)):
+                raise EligibilityLost("HANG_SITE_TARGET_SCOPE_INVALID")
             table = self.adapter.read_verified(worker, step, target, timeout, wire_command=wire)
         except EligibilityLost:
             self.slots.stop_read(owner, "INVESTIGATION_SCOPE_CHANGED", now)
@@ -698,7 +886,7 @@ class OptionalRuntime:
         with self.results_lock:
             if self.bindings.get(owner) != scope[0]:
                 self.bindings[owner] = scope[0]
-                for cache in (self.failures.tables,self.packets.samples,self.packets.open,self.support.last):
+                for cache in (self.failures.tables,self.failures.common_impacts,self.packets.samples,self.packets.open,self.packets.shared,self.packets.controls,self.packets.cohorts,self.packet_rosters,self.packet_incidents,self.support.last):
                     for key in [k for k in cache if k[0] == owner]:
                         del cache[key]
             if isinstance(table, FailureTable):
@@ -706,10 +894,66 @@ class OptionalRuntime:
                     return None
                 events = self.failures.ingest(approval, policy, proof, build, table,
                                               self.adapter.current_bssids(worker), self.adapter.open_targets(owner))
+            elif type(table) is PacketCohort and step=="client_table" and table.ap==target:
+                self.packets.cohorts.pop((owner,target),None)
+                previous_roster=self.packet_rosters.get((owner,target))
+                mapping=getattr(type(self.adapter),"packet_impact_bindings",None)
+                if (not callable(mapping) or target not in approval.approved_target_aps
+                        or "client_table" not in self.adapter.supported_steps(approval)
+                        or type(table.utc) is not int or not 0<=int(worker.wall())-table.utc<=150):
+                    return None
+                roster=self.adapter.packet_impact_bindings(worker,target)
+                if (type(roster) is not tuple or not 1<=len(roster)<=256
+                        or any(type(r) is not tuple or len(r)!=5 or any(type(x) is not str or not x for x in r[:4])
+                               for r in roster)):
+                    return None
+                expected=frozenset((r[0],r[3]) for r in roster)
+                current=self.adapter.current_bssids(worker)
+                if (len(expected)!=len(roster) or any(current.get((target,radio,bss)) is not True for radio,bss in expected)
+                        or self.adapter.packet_impact_bindings(worker,target)!=roster or not self.still_allowed(worker,scope)):
+                    return None
+                shared={r[2] for r in roster if approval.bulk_opt_in and policy.allow_bulk_assoc_failure
+                        and not self.adapter.is_demoted(owner,approval.revision)
+                        and self.failures.common_impact(owner,target,session,scope[0],
+                            {r[2]},at=table.utc,now=int(worker.wall()))}
+                shared_scopes=frozenset((r[0],r[3]) for r in roster if r[2] in shared)
+                previous_incident=self.packet_incidents.get((owner,target))
+                checker=getattr(type(self.adapter),"packet_incident_transition",None)
+                changed=False
+                if callable(checker):
+                    local_unresolved=any(key[:2]==(owner,target) for key in self.packets.open)
+                    if self.adapter.packet_incident_transition(owner,target,session,previous_incident,incident,
+                            require_operator_close=local_unresolved) is not True:
+                        return None
+                    changed=previous_incident is not None and previous_incident!=incident
+                if (owner,target) not in self.packet_rosters and len(self.packet_rosters)>=32768:
+                    return None
+                events=self.packets.observe_cohort(table,expected,policy.h03_min_active_clients,
+                        radio_error=self.adapter.has_verified_radio_error,
+                        data_failure=self.adapter.has_confirmed_data_failure,shared_scopes=shared_scopes,new_incident=changed,
+                        reset_history=(previous_roster is not None and previous_roster!=(scope[0],session,roster))
+                        or (previous_roster is None and any(key[:2]==(owner,target) for key in self.packets.samples)))
+                if events is None:return None
+                # A label/channel remap with the same BSSID cannot relabel a
+                # prior packet cohort. Keep the exact admitted chart roster.
+                if (owner,target) not in self.packet_rosters and len(self.packet_rosters)>=32768:
+                    self.packets.cohorts.pop((owner,target),None)
+                    return None
+                self.packet_rosters[owner,target]=(scope[0],session,roster)
+                if callable(checker):self.packet_incidents[owner,target]=incident
             elif isinstance(table, PacketSample) and step == "client_table" and table.ap == target:
+                # A cohort-capable adapter must prove the entire current chart.
+                # Reject singleton output without dropping the last valid roster
+                # or changing its baselines. A later remap still resets evidence.
+                if (callable(getattr(type(self.adapter),"packet_impact_bindings",None))
+                        or (owner,target) in self.packet_rosters):
+                    self.packets.cohorts.pop((owner,target),None)
+                    return None
                 confirmation = self.adapter.current_bssids(worker).get((table.ap, table.radio, table.bssid))
                 if not confirmation:
                     return None
+                self.packets.cohorts.pop((owner,target),None)
+                self.packet_rosters.pop((owner,target),None)
                 record = self.packets.observe(table, policy.h03_min_active_clients,
                       independent_radio_error=self.adapter.has_verified_radio_error(table) is True,
                       confirmed_data_failure=self.adapter.has_confirmed_data_failure(table) is True)

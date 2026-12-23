@@ -524,6 +524,132 @@ class AvailabilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read(**q)
 
+    def test_connection_timeline_keeps_restart_evidence_separate_from_down_and_gaps(self):
+        DAY = 86400
+
+        events = (
+            ("ACTIVE_MISSING", {}),
+            ("ACTIVE_RETURN", {}),
+            ("RESET_CLUE", dict(before=300, after=40, source="active_uptime", weight=0)),
+            ("STATE_DOWN", dict(weight=1)),
+            ("BASELINE_DOWN", dict(weight=0)),
+            ("GAP", dict(reason="PEER_MISSING")),
+            ("UPTIME_RESET", dict(before=900, after=30, source="database_status", weight=1)),
+            ("UPTIME_RESET", dict(before=900, after=30, source="192.0.2.9 raw fixture", weight=1)),
+        )
+        with self.s.write() as tx:
+            for i, (kind, details) in enumerate(events):
+                tx.add("events", "u2"+str(i), dict(at=NOW-(len(events)-i)*60, uid=UID,
+                    incident="incident", kind=kind, scope="east", controller="ctrl", **details))
+            tx.add("events", "old", dict(at=NOW-DAY-10, uid=UID, kind="STATE_DOWN",
+                weight=1, scope="east", controller="ctrl"))
+        ref = self.read(False, filter="repeat")["rows"][0]["ref"]
+        data = self.read(False, view="detail", ref=ref, window="24h")
+        self.assertEqual(data["connection_evidence"], {"observed_down": 1, "restart_evidence": 1,
+                                                       "restart_clue": 2, "partial": False})
+        resets = [e["restart"] for e in data["timeline"] if "restart" in e]
+        self.assertIn(dict(verified=True, before_seconds=900, after_seconds=30,
+                           source="database_status"), resets)
+        self.assertIn(dict(verified=False, before_seconds=300, after_seconds=40,
+                           source="active_uptime"), resets)
+        self.assertIn({"verified": False}, resets)
+        self.assertNotIn("192.0.2.9", json.dumps(data))
+        self.assertEqual(data["item"]["state"], "UP")
+
+    def test_t10_scoped_repeat_detail_reports_three_observed_spans_without_counting_gaps(self):
+        from awqm.ap_stability_detector import evaluate
+        start = NOW - 158 * 60
+        uid = "east:02:00:00:00:00:09"
+        episodes = ((10, 20), (70, 80), (130, 150))
+
+        def report(minute, state, *, gap=False):
+            at = start + minute * 60
+            return dict(uid=uid, at=at, site="east", scope="east", state=state,
+                        name="AP-SYNTHETIC-R2", controller="ctrl", group="G",
+                        deadline=at + 150, interval=120, db_flags="", active_flags="",
+                        uptime=None, break_continuity=gap)
+
+        with self.s.write() as tx:
+            for minute in range(0, 160, 2):
+                state = "DOWN" if (minute == 0 or 154 <= minute <= 156 or any(
+                    a <= minute <= b for a, b in episodes)) else "UP"
+                sample = report(minute, state, gap=minute == 154)
+                evaluate(tx, [sample], sample["at"])
+            # A duplicate or older sample must not become another event.
+            duplicate = report(70, "DOWN")
+            evaluate(tx, [duplicate], duplicate["at"])
+        data = self.read(False, view="detail", ref=api._ref(uid), window="15m")
+        self.assertEqual((data["item"]["state"], data["item"]["risk"]), ("UP", "R2"))
+        projected = data["repeat_history"]
+        self.assertEqual(projected["valid_down_starts"], 3)
+        self.assertEqual(projected["observed_seconds"], 2400)
+        self.assertEqual(projected["intervals_seconds"], [3600, 3600])
+        self.assertEqual([(v["from"], v["through"], v["seconds"]) for v in projected["segments"]],
+                         [(start + a*60, start + b*60, (b-a)*60) for a,b in episodes])
+        self.assertFalse(projected["partial"])
+        self.assertIn("E24>=3", data["item"]["risk_reasons"])
+
+    def test_u3_scope_boundaries_and_later_common_corrections_do_not_leak_spans(self):
+        with self.s.write() as tx:
+            tx.add("events", "u3-start", dict(at=NOW-200, uid=UID, scope="east",
+                controller="ctrl", kind="STATE_DOWN", weight=1, segment="fixture",
+                previous_at=NOW-215))
+            tx.add("events", "u3-end", dict(at=NOW-60, uid=UID, scope="east",
+                controller="ctrl", kind="RANGE_END", segment="fixture",
+                start=NOW-200, end=NOW-80))
+        ref = api._ref(UID)
+        def query(now, windows=None):
+            return api.query(self.s, {"view":"detail","ref":ref}, admin=False, now=now,
+                             history_windows=windows)["repeat_history"]
+        self.assertEqual(query(NOW)["observed_seconds"], 120)
+        # No established coverage from the preceding UP sample through the
+        # start in the selected management-area history.
+        windows = (("ctrl", NOW-205, NOW+10),)
+        self.assertEqual(query(NOW, windows)["valid_down_starts"], 0)
+        # Disjoint visibility windows must never connect two numeric endpoints.
+        windows = (("ctrl", NOW-220, NOW-180), ("ctrl", NOW-100, NOW+10))
+        self.assertEqual(query(NOW, windows)["observed_seconds"], 0)
+        with self.s.write() as tx:
+            tx.add("events", "u3-correction", dict(at=NOW+10, uid=UID, scope="east",
+                controller="ctrl", kind="CORRECTION", target="fixture"))
+        self.assertEqual(query(NOW)["valid_down_starts"], 1)
+        self.assertEqual(query(NOW+10)["valid_down_starts"], 0)
+
+    def test_t11_four_aps_two_wlcs_use_only_observation_time_switch_evidence(self):
+        from awqm.ap_stability_detector import evaluate
+        from tests.test_ap_stability_detector import sample
+        from tests.test_ap_stability_detector import T as epoch
+
+        for stale in (False, True):
+            cohort = range(21 if stale else 11, 25 if stale else 15)
+            with self.s.write() as tx:
+                for offset, state in ((-600, "UP"), (0, "DOWN")):
+                    batch = [sample(offset, state, n, site="lab-stale" if stale else "lab",
+                                    controller="ctrl" if i<2 else "ctrl-2",
+                                    group="synthetic-group", group_total=8,
+                                    chassis="sensitive-switch-identifier",
+                                    port="1/1/"+str(i+1), switch_total=8,
+                                    lldp_at=epoch-(901 if stale else 610))
+                             for i,n in enumerate(cohort)]
+                    evaluate(tx, batch, epoch+offset)
+            uid = batch[0]["uid"]
+            params = {"view":"detail", "ref":api._ref(uid)}
+            view = api.query(self.s, params, admin=False, now=NOW)
+            topology = view["group"]["topology"]
+            self.assertNotIn("sensitive-switch-identifier", json.dumps(topology))
+            self.assertFalse(topology["cause_confirmed"])
+            if stale:
+                self.assertEqual(topology["switches"], [])
+                self.assertEqual(topology["mapped_aps"], 0)
+            else:
+                self.assertEqual(topology["mapped_aps"], 4)
+                self.assertEqual(topology["switches"][0]["ap_count"], 4)
+                members = topology["switches"][0]["members"]
+                self.assertEqual({m["controller"] for m in members}, {"ctrl","ctrl-2"})
+                self.assertEqual({m["port"] for m in members}, {"1/1/1","1/1/2","1/1/3","1/1/4"})
+            scoped = api.query(self.s, params, admin=False, now=NOW, allowed_slots={"ctrl"})
+            self.assertNotIn("group", scoped)
+
     def test_same_snapshot_safe_csv_markdown_and_stale_refresh(self):
         d = self.read(filter="repeat")
         p = dict(filter="repeat", snapshot=d["snapshot"])
@@ -959,3 +1085,28 @@ class AvailabilityTests(unittest.TestCase):
         for row in view.rows:
             row["freshness"] = "stale_or_unconfirmed"
         self.assertIsNone(shortcut())
+
+    def test_t11_does_not_promote_owner_mismatch_or_conflicting_switch_port(self):
+        from types import SimpleNamespace
+        refs = [f"lab:02:00:00:00:00:{i:02x}" for i in range(1, 5)]
+        sources, events, cases = {}, {}, {}
+        for i, uid in enumerate(refs):
+            case, event = f"case-{i}", f"event-{i}"
+            owner = "WLC-A" if i < 2 else "WLC-B"
+            sources[uid] = {"key":event, "incident":case, "segment":"initial"}
+            cases[case] = {"uid":uid, "controller":owner, "started_at":NOW-50, "at":NOW-50}
+            events[event] = {"uid":uid,"incident":case,"kind":"STATE_DOWN","segment":"initial",
+                "site":"lab","scope":"synthetic","controller":owner,"chassis":"private-id",
+                "port":f"1/1/{i+1}","at":NOW-20,"lldp_at":NOW-30}
+        tables = {"events":events,"incidents":cases}
+        access = SimpleNamespace(tx=SimpleNamespace(get=lambda table,key,default:tables[table].get(key,default)),
+                                 allows=lambda owner, at: owner in ("WLC-A","WLC-B") and at<=NOW,windows=None)
+        group = {"members":refs,"sources":sources,"site":"lab","scope":"synthetic","anchor":NOW-20}
+        self.assertEqual(api._common_topology(access,group)["mapped_aps"],4)
+        events["event-0"]["controller"] = "WLC-B"
+        events["event-1"]["port"] = events["event-2"]["port"]
+        topology = api._common_topology(access,group)
+        self.assertEqual(topology["mapped_aps"],1)
+        self.assertTrue(topology["partial"])
+        self.assertFalse(topology["switches"][0]["shared"])
+        self.assertFalse(topology["cause_confirmed"])

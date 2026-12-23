@@ -288,6 +288,17 @@ jobs:
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.62/AWQM.exe' -OutFile $prior
           if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ine '5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5') { throw 'Published v1.0.62 digest mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.62' -Output $output
+      - name: Upgrade the current official v1.0.63 under a disposable standard user
+        shell: pwsh
+        run: |
+          $version = [version]((Get-Content VERSION.txt -Raw).Trim())
+          if ($version -le [version]'1.0.63') { throw 'Candidate must be newer than current official v1.0.63' }
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.63.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.63/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ine 'aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91') { throw 'Published v1.0.63 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.63' -Output standard-user-v063-upgrade.json
+          if ($LASTEXITCODE -ne 0) { throw 'Current official v1.0.63 upgrade qualification failed' }
+          if (!(Test-Path -LiteralPath 'standard-user-v063-upgrade.json')) { throw 'Current official v1.0.63 upgrade receipt missing' }
       - name: Verify v1.0.18 upgrade and persistent operations under a standard user's token
         shell: pwsh
         run: |
@@ -316,6 +327,7 @@ jobs:
             standard-user-live-upgrade.json
             standard-user-v052-upgrade.json
             standard-user-v062-upgrade.json
+            standard-user-v063-upgrade.json
             standard-user-unresponsive-upgrade.json
             standard-user-unified.json
           if-no-files-found: warn
@@ -617,6 +629,8 @@ jobs:
         run: python -m tools.ui3_incident_evidence_links
       - name: Verify AP incident evidence and operator actions in Desktop and authenticated Service
         run: python -m tools.ui3_hang_validation --output browser-unified/ap-hang.json
+      - name: Verify AP SSID Radio packet evidence and positive comparator
+        run: python -m tools.ui3_ap_ssid_grid_browser
       - name: Verify CLI stages and downloads without initiating SSH
         run: python -m tools.ui3_read_actions
       - name: Verify Cluster RF 4+2 flow, NOC pinning, 2-track chart and XLSX/HTML parity

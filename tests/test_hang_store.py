@@ -194,6 +194,39 @@ class HangStorageTests(unittest.TestCase):
         self.assertEqual(final["closed_utc"], self.now)
         self.assertEqual(final["service_recovered_utc"], self.now)
 
+    def test_h6_joined_retests_keep_observed_case_open_until_newer_original_ap_success(self):
+        ident = self.ledger.record_observation(sample(at=100))
+        open_item = self.operator("h6-report", "REPORT", incident=self.ledger.detail(ident),
+                                  symptom_type="DATA_STALL", action_utc=110)
+        self.assertEqual(open_item["incident_id"], ident)
+        self.ledger.record_observation(sample("h6-observed", 120, stage="RECOVERED",
+                                              close_reason="RECOVERED_OBSERVED"))
+        observed = self.ledger.detail(ident)
+        self.assertEqual(observed["recovered_utc"], 120)
+        self.assertIsNone(observed["closed_utc"])
+
+        def retest(name, incident, at, result, *, original=True):
+            return self.operator(name, "RETEST", incident=incident, symptom_type="DATA_STALL",
+                                 action_utc=at, retest_result=result, original_ap=original)
+
+        failed = retest("h6-failed", observed, 130, "FAILURE")
+        neighbor = retest("h6-neighbor", failed, 135, "SUCCESS", original=False)
+        delayed = retest("h6-delayed", neighbor, 125, "SUCCESS")
+        for item in (failed, neighbor, delayed):
+            self.assertEqual(item["incident_id"], ident)
+            self.assertIsNone(item["service_recovered_utc"])
+            self.assertIsNone(item["closed_utc"])
+        self.assertEqual(self.ledger.ap_summary(AP)["active_incident_id"], ident)
+
+        final = retest("h6-success", delayed, 140, "SUCCESS")
+        self.assertEqual(final["incident_id"], ident)
+        self.assertEqual(final["recovered_utc"], 120)
+        self.assertEqual(final["service_recovered_utc"], 140)
+        self.assertEqual(final["close_reason"], "RECOVERED_OBSERVED")
+        self.assertIsNone(self.ledger.ap_summary(AP)["active_incident_id"])
+        detail = self.ledger.detail(ident)
+        self.assertEqual([a["action_utc"] for a in detail["actions"]], [140, 125, 135, 130, 110])
+
     def test_restart_stale_replay_and_owner_change(self):
         i = self.ledger.record_observation(sample(snapshot={"state":"synthetic"}))
         duplicate_handle = HangStore(self.base, clock=lambda:self.now)
@@ -222,6 +255,32 @@ class HangStorageTests(unittest.TestCase):
         old = self.ledger.detail(i)
         self.operator("late-old","MITIGATION",incident=old)
         self.assertEqual(self.ledger.ap_summary(AP)["active_incident_id"], second)
+
+    def test_packet_history_transition_requires_explicit_durable_close(self):
+        first=self.ledger.record_observation(sample())
+        check=self.ledger.packet_incident_transition
+        owner="192.0.2.4"
+        self.assertTrue(check(owner,AP,"1",None,first))
+        self.assertFalse(check(owner,AP,"2",None,first))
+        self.assertFalse(check(owner,OTHER,"1",None,first))
+        self.operator("close-packet","CLOSE",incident=self.ledger.detail(first))
+        self.assertFalse(check(owner,AP,"1",first,first))
+        self.now=170
+        second=self.ledger.record_observation(sample("second",160))
+        self.assertNotEqual(first,second)
+        self.assertTrue(check(owner,AP,"1",first,second))
+        self.assertFalse(check(owner,AP,"1","absent",second))
+
+    def test_natural_packet_recovery_allows_next_clean_incident_not_remap_veto(self):
+        first=self.ledger.record_observation(sample())
+        self.ledger.record_observation(sample("recovered",130,stage="RECOVERED",close_reason="RECOVERED_OBSERVED"))
+        self.assertIsNotNone(self.ledger.detail(first)["closed_utc"])
+        self.now=170
+        second=self.ledger.record_observation(sample("next",160))
+        check=self.ledger.packet_incident_transition
+        self.assertTrue(check("192.0.2.4",AP,"1",first,second,require_operator_close=False))
+        self.assertFalse(check("192.0.2.4",AP,"1",first,second,require_operator_close=True))
+        self.assertFalse(check("192.0.2.4",AP,"wrong-session",first,second,require_operator_close=False))
 
     def test_raw_pruning_capacity_and_atomic_batch(self):
         open_id, closed_id = self.ledger.record_observations([

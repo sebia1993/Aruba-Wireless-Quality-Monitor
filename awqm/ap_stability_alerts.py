@@ -1,12 +1,73 @@
 """Durable, coalesced AP availability alerts. Tray readers never call this module."""
 
 from collections import defaultdict
+from dataclasses import dataclass
+import re
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from .ap_stability_store import digest
 
+_TRAY_PROCESS = uuid4().hex
 _KST = timezone(timedelta(hours=9))
 _LABELS = ("관찰", "주의", "우선 점검", "DOWN 경고", "DOWN 긴급")
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionTrayNotice:
+    """Local, exact one-AP episode routing. No address or AP identity escapes here."""
+    incident_id: str
+    down_at: int
+    expires_at: int
+    hang_refs: tuple
+    text: str
+
+
+def linked_hang_route(event, now):
+    """Return an unambiguous local Hang evidence link for a typed Down episode."""
+    if not isinstance(event,dict) or event.get("kind")!="ap_stability":
+        return None
+    incident, observed, expiry, refs = (event.get(k) for k in ("incident_id","at","expires_at","hang_refs"))
+    if (not isinstance(incident,str) or not re.fullmatch(r"[a-f0-9]{32}",incident)
+            or type(now) is not int or type(observed) is not int or type(expiry) is not int
+            or not 0 <= now-observed <= 1800 or not now <= expiry <= now+60
+            or type(refs) is not tuple or len(refs)!=1
+            or type(refs[0]) is not tuple or len(refs[0])!=2):
+        return None
+    ident, when=refs[0]
+    return (ident if isinstance(ident,str) and re.fullmatch(r"[a-f0-9]{32}",ident)
+            and type(when) is int and 0 <= when <= observed else None)
+
+
+def _connection_notice(stability, item, now):
+    if (item.get("kind") != "alert" or item.get("event_type") != "STATE_DOWN"
+            or item.get("common") or item["level"] < 3):
+        return None
+    with stability.read() as tx:
+        row = tx.get("watermarks", item["uid"], {})
+        if (_subject(row) != item["incident"] or row.get("state") != "DOWN"
+                or row.get("trusted") is not True or row.get("service") != "service"
+                or row.get("scope") != item.get("scope") or row.get("controller") != item.get("controller")
+                or row.get("common") or row.get("exclusion") or not row.get("connection_episode")):
+            return None
+        start, deadline = row.get("first_down"), row.get("deadline")
+        if (type(start) is not int or type(deadline) is not int or not start <= row["at"] <= now <= deadline
+                or not re.fullmatch(r"[a-f0-9]{32}", item["incident"])):
+            return None
+        refs = set()
+        for event in tx.rows("events",uid=item["uid"],incident=item["incident"],
+                             kind="HANG_EVIDENCE_LINK",since=start,until=start,limit=8):
+            hang_id, observed = event.get("hang_incident"), event.get("hang_observed_at")
+            if (event.get("connection_episode") == row["connection_episode"]
+                    and event.get("controller") == row["controller"] and event.get("scope") == row["scope"]
+                    and event.get("segment") == row.get("segment")
+                    and isinstance(hang_id,str) and re.fullmatch(r"[a-f0-9]{32}",hang_id)
+                    and type(observed) is int and 0 <= observed <= start):
+                refs.add((hang_id, observed))
+        if not refs:
+            return None
+        return ConnectionTrayNotice(item["incident"], start, min(deadline,now+60),
+                                    tuple(sorted(refs)), item["text"])
 
 
 def muted(settings):
@@ -100,6 +161,7 @@ def enqueue(tx, previous, current, now):
             common=common,
             channel="tray",
             recipient=receiver,
+            tray_process=_TRAY_PROCESS,
             promoted=(
                 current.get("risk", "R0") > previous.get("risk", "R0")
                 or (current.get("mandatory") and not previous.get("mandatory"))
@@ -137,6 +199,7 @@ def recover_common(tx, parent, now):
             at=now,
             due=now,
             reason="",
+            tray_process=_TRAY_PROCESS,
             level=0,
             text=_text(sent, "recovery", 0),
         ),
@@ -189,6 +252,15 @@ def _validate(tx, notice, now):
         notice["due"] = work["snooze_until"]
         return "snoozed"
     if kind == "alert":
+        if (not notice.get("common") and notice.get("event_type") == "STATE_DOWN"
+                and notice["level"] >= 3):
+            # Warning -> urgent changes the same outage's visible severity.
+            # A sent or crash-uncertain dispatch already owns its outage popup.
+            # Do not suppress a new incident or the durable stable recovery.
+            if any(a["kind"] == "alert" and a.get("event_type") == "STATE_DOWN"
+                   and a["level"] >= 3 and a["state"] in ("sending", "sent")
+                   for a in tx.rows("notifications", incident=notice["incident"])):
+                return "outage_already_notified"
         if not notice.get("common") and _level(row) != notice["level"]:
             # A brief warning can end while a simultaneous risk promotion
             # still requires review. Never render a stale DOWN message.
@@ -223,7 +295,16 @@ def _reserve(stability, now):
             if notice["due"] > now:
                 continue
             subject = notice["incident"]
-            reason = "shadow_or_no_consent" if off else _validate(tx, notice, now)
+            # Pending alerts belong to the process which observed them. Do
+            # not let a new process emit a prior alert or an old unpresented
+            # recovery. Scheduled reminders retain their separate live-row
+            # checks; a previously sending attempt is never selected here.
+            if off:
+                reason = "shadow_or_no_consent"
+            elif notice["kind"] != "reminder" and notice.get("tray_process") != _TRAY_PROCESS:
+                reason = "process_restarted"
+            else:
+                reason = _validate(tx, notice, now)
             if subject in seen:
                 reason = "coalesced"
             if not reason:
@@ -234,29 +315,53 @@ def _reserve(stability, now):
     return batches.values()
 
 
-def deliver(stability, now, publish):
+def deliver(stability, now, publish, *, publish_connection=None):
     """A crash after reservation never redelivers an uncertain popup."""
     with stability.read() as tx:
         if not tx.rows("notifications", state="pending", until=now, limit=1):
             return
+    def publish_if_enabled(callback, value):
+        # Reservation and dispatch are distinct. Do not send an already
+        # reserved popup if consent was withdrawn while preparing it.
+        with stability.read() as tx:
+            if muted(tx.settings()):
+                return None
+        return callback(value) is True
+
     for batch in _reserve(stability, now):
-        text = batch[0]["text"]
-        if len(batch) > 1:
-            text += f" 외 {len(batch) - 1}건"
-        try:
-            accepted = publish(text) is True
-        except Exception:
-            accepted = False
+        ordinary, outcomes = [], []
+        for item in batch:
+            try:
+                # Resolve exact evidence before aggregating. A previously
+                # shown Hang can consume only its own Down, never a peer's.
+                notice = (_connection_notice(stability, item, now)
+                          if publish_connection is not None else None)
+                if notice is None:
+                    ordinary.append(item)
+                else:
+                    outcomes.append((item, publish_if_enabled(publish_connection, notice)))
+            except Exception:
+                outcomes.append((item, False))
+        if ordinary:
+            text = ordinary[0]["text"]
+            if len(ordinary) > 1:
+                text += f" 외 {len(ordinary) - 1}건"
+            try:
+                accepted = publish_if_enabled(publish, text)
+            except Exception:
+                accepted = False
+            outcomes.extend((item, accepted) for item in ordinary)
         with stability.write() as tx:
-            for item in batch:
+            for item, accepted in outcomes:
                 tx.put(
                     "notifications",
                     item["key"],
                     dict(
                         item,
                         at=now,
-                        state="sent" if accepted else "failed",
-                        reason="" if accepted else "tray_unavailable",
+                        state="suppressed" if accepted is None else "sent" if accepted else "failed",
+                        reason=("shadow_or_no_consent" if accepted is None else
+                                "" if accepted else "tray_unavailable"),
                     ),
                 )
                 if accepted and item["kind"] == "alert":

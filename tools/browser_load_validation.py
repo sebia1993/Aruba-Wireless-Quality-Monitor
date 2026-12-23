@@ -333,6 +333,8 @@ async def active_collection(pages, signals, url, view, report):
     publication = DashboardPublication(view)
     finished = asyncio.Event()
     operator_actions = asyncio.Lock()
+    reader_round = None
+    last_reader_round = None
     browser_per_page=[[] for _ in pages]
     slots={id(page):i for i,page in enumerate(pages)}
     network_open=[{} for _ in pages]
@@ -362,11 +364,17 @@ async def active_collection(pages, signals, url, view, report):
     started = time.perf_counter()
 
     async def read_continuously():
+        nonlocal reader_round,last_reader_round
         while not finished.is_set():
             cycle = metrics["read_rounds"]
             queries = ["" if (n + cycle) % 2 == 0 else f"DEMO-AP-{n*199+11+cycle%4:04d}" for n in range(USERS)]
             async with operator_actions:
-                intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+                reader_round=(cycle,time.perf_counter())
+                try:
+                    intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+                finally:
+                    last_reader_round=(*reader_round,time.perf_counter())
+                    reader_round=None
             require(max(a for a, b in intervals) < min(b for a, b in intervals), "operator reads did not overlap")
             samples.extend(b-a for a, b in intervals)
             metrics["read_rounds"] += 1
@@ -438,6 +446,7 @@ async def active_collection(pages, signals, url, view, report):
                             "durable writer has no receipt for this sample")
                     full_commit = max(commit_clock[rid][1] for rid in current)
                     lock_start = time.perf_counter()
+                    overlapping_round = reader_round
                     async with operator_actions:
                         lock_acquired = time.perf_counter()
                         # No search/click may refresh the DOM during this timer.
@@ -457,6 +466,10 @@ async def active_collection(pages, signals, url, view, report):
                             "snapshot_seconds": round(snapshot_end-snapshot_start, 6),
                             "post_snapshot_checks_seconds": round(lock_start-snapshot_end, 6),
                             "fixture_operator_lock_wait_seconds": round(lock_acquired-lock_start, 6),
+                            "overlapping_operator_read": ({"round":overlapping_round[0],
+                                "read_started_relative_to_commit":round(overlapping_round[1]-full_commit,6),
+                                "read_finished_relative_to_commit":round(last_reader_round[2]-full_commit,6)}
+                                if overlapping_round and last_reader_round and overlapping_round[0]==last_reader_round[0] else None),
                             "lock_acquired_to_publication_start_seconds": round(start-lock_acquired, 6),
                             "publication_call_seconds": round(publication_end-start, 6),
                             "commit_to_publication_start_seconds": round(start-full_commit, 6),
