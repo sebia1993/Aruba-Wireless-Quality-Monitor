@@ -24,12 +24,12 @@ def _interactive_standard_token():
         import win32security
         import win32ts
 
-        with win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY) as token:
-            # Refuse elevated tokens and Session 0 rather than attempting to
-            # acquire a different user's token. Missing evidence is unavailable.
-            if (win32security.GetTokenInformation(token, win32security.TokenElevation) != 0
-                    or win32security.GetTokenInformation(token, win32security.TokenSessionId) <= 0):
-                return False
+        from .windows_uninstall_transport import _query_process_token
+        # Refuse elevated tokens and Session 0; the same explicit token
+        # Close path is used by the actual held-process transport.
+        _,session,elevated=_query_process_token(win32api.GetCurrentProcess())
+        if elevated or session<=0:
+            return False
         try:
             thread = win32security.OpenThreadToken(win32api.GetCurrentThread(), win32con.TOKEN_QUERY, True)
         except pywintypes.error as exc:

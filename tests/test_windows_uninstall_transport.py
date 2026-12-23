@@ -134,3 +134,40 @@ class UninstallTransportTests(TestCase):
                 with self.assertRaises(OSError):
                     path.write_bytes(b"replacement")
             self.assertEqual(path.read_bytes(),content)
+
+    def test_pyhandle_without_context_protocol_is_explicitly_closed_on_success_and_denial(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.windows_uninstall_transport import _query_process_token
+        class NativeHandle:
+            closed=False
+            def Close(self): self.closed=True
+        for fail in (False,True):
+            handle=NativeHandle()
+            def info(token,code):
+                self.assertIs(token,handle)
+                if fail and code==12:raise OSError("synthetic token read failure")
+                return {1:("fixture SID",0),12:3,20:0}[code]
+            sec=SimpleNamespace(OpenProcessToken=lambda process,access:handle,
+                                GetTokenInformation=info,
+                                TokenUser=1,TokenSessionId=12,TokenElevation=20,
+                                ConvertSidToStringSid=lambda _: "S-1-5-21-11")
+            with patch.dict("sys.modules",{"win32security":sec}):
+                if fail:
+                    with self.assertRaises(OSError):_query_process_token(1)
+                else:
+                    self.assertEqual(_query_process_token(1),("S-1-5-21-11",3,False))
+                self.assertTrue(handle.closed)
+
+    def test_readonly_probe_only_success_after_held_chain_and_lifetime_confirmation(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from awqm.windows_uninstall_transport import probe_current_uninstall_lifetime
+        for chain,transfer,expected in ((True,True,0),(True,False,25),(False,True,24)):
+            @contextmanager
+            def hold():
+                def checked():return chain
+                checked.reserve_desktop_for_clone=lambda:transfer
+                yield checked
+            with patch("awqm.windows_uninstall_transport.hold_native_uninstall_transport",hold):
+                self.assertEqual(probe_current_uninstall_lifetime(),expected)

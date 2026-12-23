@@ -535,6 +535,31 @@ def _probe_uninstall_native():
     return kernel, user, parents, token, inspect
 
 
+def _owned_uninstall_attestation_code(hwnd,owner):
+    """Read only the fixed candidate transport status from its own native dialog."""
+    user=ctypes.WinDLL("user32",use_last_error=True)
+    visit=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+    user.GetWindowThreadProcessId.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.DWORD))
+    user.SendMessageTimeoutW.argtypes=(wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM,
+                                      wintypes.UINT,wintypes.UINT,ctypes.POINTER(ctypes.c_size_t))
+    user.SendMessageTimeoutW.restype=wintypes.LPARAM
+    user.EnumChildWindows.argtypes=(wintypes.HWND,visit,wintypes.LPARAM)
+    matches=[];seen=[0]
+    @visit
+    def child(control,_):
+        seen[0]+=1
+        if seen[0]>32:return False
+        pid=wintypes.DWORD();buf=ctypes.create_unicode_buffer(256);got=ctypes.c_size_t()
+        if (user.GetWindowThreadProcessId(control,ctypes.byref(pid)) and pid.value==owner
+                and user.SendMessageTimeoutW(control,0x000D,len(buf),ctypes.addressof(buf),
+                    0x0002,60,ctypes.byref(got))):
+            m=re.search(r"\[AWQM transport: (0|2[1-8])\]$",buf.value)
+            if m:matches.append(int(m[1]))
+        return True
+    user.EnumChildWindows(hwnd,child,0)
+    return matches[0] if len(matches)==1 else None
+
+
 def probe_registered_uninstaller_cancel(app, local, shortcut, username):
     """Observe the installed original→clone chain; cancel, never select removal."""
     import winreg
@@ -574,6 +599,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
     before_hash = hashlib.sha256(app.read_bytes()).digest()
     tree = subprocess.Popen([str(uninstaller)])
     observed = None
+    actual={"status":"not_observed","code":None}
     try:
         hwnd, clone_pid = wait_for("Disposable uninstaller clone did not show its cancelable form", modal, timeout=12)
         original_file, original_token = inspect(tree.pid)
@@ -588,11 +614,28 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
                 uninstaller.read_bytes()).digest()
         observed = (original_file.samefile(uninstaller), clone_safe, content_matches,
                     original_token == clone_token == own, fence_visible())
-        # Read the real Inno fence before the observer creates any test mutex.
-        # A fixture-held singleton is never evidence that Inno holds it.
+        # A real clone-owned singleton must remain after the helper has
+        # returned its result. Never acquire/replace it in the observer.
+        code=_owned_uninstall_attestation_code(hwnd,clone_pid)
+        actual={"status":"unverified","code":code}
+        if all(observed[:4]) and before is False and observed[4] is True and code==0:
+            user.FindWindowW.argtypes=(wintypes.LPCWSTR,wintypes.LPCWSTR)
+            user.FindWindowW.restype=wintypes.HWND
+            entrant=subprocess.Popen([str(app),"--start-in-tray"],cwd=app.parent,
+                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                status=entrant.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                entrant.kill();entrant.wait(timeout=5)
+                status=-1
+            if (status==0 and not user.FindWindowW("AWQM.Desktop",None)
+                    and modal()==(hwnd,clone_pid) and fence_visible() is True):
+                actual={"status":"relaunch_blocked_by_clone","code":0}
+        # Preserve a separately labeled fixture observation only when the
+        # actual Inno proof is absent, never substitute it for qualification.
         relaunch = {"owner":"fixture_only","state":"review_identity_unverified",
                     "relaunch":"not_attempted","b_c_activation":"disabled"}
-        if observed[0] and observed[3]:
+        if observed[0] and observed[3] and observed[4] is False:
             if __package__:
                 from .uninstall_singleton_observation import observe_singleton_relaunch
             else:
@@ -628,6 +671,12 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username):
         clone_content_matches=contents, desktop_fence_before=before, desktop_fence_during=during,
         desktop_fence_after=fence_visible(), cancelled_without_removal=still_installed)
     evidence["simulated_singleton_relaunch"] = relaunch
+    evidence["actual_clone_lifetime"] = actual
+    if actual["status"]!="relaunch_blocked_by_clone" or fence_visible() is not False:
+        # Cancellation already verified; no destructive operation executed.
+        raise RuntimeError("Native uninstall lifetime not qualified: "
+                           f"stage={actual['code']}, result={actual['status']}, "
+                           f"chain={evidence['clone_chain']}, fence={evidence['desktop_fence']}")
     return evidence
 
 

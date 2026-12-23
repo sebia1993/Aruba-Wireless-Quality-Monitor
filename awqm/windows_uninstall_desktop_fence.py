@@ -20,7 +20,7 @@ def desktop_fence_name(sid):
 
 
 @contextmanager
-def hold_fresh_desktop_fence():
+def _hold_fresh_desktop_fence_handle():
     """Create the same per-session/current-SID name used by normal Desktop.
 
     Reject an existing mutex; do not adopt, wait on or release another
@@ -49,7 +49,13 @@ def hold_fresh_desktop_fence():
                 return False
         if held() is not True:
             raise ValueError("Desktop singleton owner changed")
-        yield held
+        yield handle,held
     finally:
         active=False
         handle.Close()
+
+
+@contextmanager
+def hold_fresh_desktop_fence():
+    with _hold_fresh_desktop_fence_handle() as (_,held):
+        yield held

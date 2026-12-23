@@ -31,6 +31,11 @@ def portable_runtime():
 
 def main():
     configure_utf8_output(sys.stdout, sys.stderr)
+    if sys.argv[1:] == ["--internal-uninstall-attestation"]:
+        # No data operations or command-supplied paths: only the registered
+        # exact native helper's real parent chain may reserve its own clone.
+        from awqm.windows_uninstall_transport import probe_current_uninstall_lifetime
+        raise SystemExit(probe_current_uninstall_lifetime())
     if sys.argv[1:] == ["--version"]:
         print(__version__)
         return

@@ -137,8 +137,19 @@ var
   ModeA, ModeB, ModeC: TNewRadioButton;
   ContinueButton, CancelButton: TNewButton;
   ScopeLabel: String;
+  AttestationCode: Integer;
 begin
   Result := False;
+  { The read-only helper proves the registered process chain and reserves
+    this clone's Desktop singleton lifetime. No B/C execution is enabled. }
+  AttestationCode := 21;
+  if not IsAdminInstallMode then begin
+    if not Exec(ExpandConstant('{app}\AWQM.exe'), '--internal-uninstall-attestation',
+        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, AttestationCode) then
+      AttestationCode := 28;
+    if (AttestationCode <> 0) and ((AttestationCode < 21) or (AttestationCode > 28)) then
+      AttestationCode := 28;
+  end;
   Choice := CreateCustomForm(440, 245, False, False);
   try
     Choice.Caption := '어디까지 제거할까요?';
@@ -176,7 +187,8 @@ begin
     HoldText.SetBounds(ScaleX(16), ScaleY(153), Choice.ClientWidth - ScaleX(32), ScaleY(38));
     HoldText.AutoSize := False;
     HoldText.WordWrap := True;
-    HoldText.Caption := '데이터 삭제를 제거 과정에서 안전하게 실행할 수 없어 B와 C를 제공하지 않습니다.';
+    HoldText.Caption := '데이터 삭제형 제거는 안전 검증 전입니다. B/C 사용 불가.' + #13#10 +
+      '[AWQM transport: ' + IntToStr(AttestationCode) + ']';
 
     ContinueButton := TNewButton.Create(Choice);
     ContinueButton.Parent := Choice;

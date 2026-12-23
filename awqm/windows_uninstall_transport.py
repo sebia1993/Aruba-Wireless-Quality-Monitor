@@ -151,6 +151,21 @@ def verify_held_uninstall_transport(read_live, image_digests, handles_held):
         return False
 
 
+def _query_process_token(handle):
+    """PyHANDLE is not a context manager on every supported pywin32 build."""
+    import win32security as security
+    token=security.OpenProcessToken(handle,8)
+    try:
+        sid=security.ConvertSidToStringSid(security.GetTokenInformation(token,security.TokenUser)[0])
+        session=security.GetTokenInformation(token,security.TokenSessionId)
+        elevation=security.GetTokenInformation(token,security.TokenElevation)
+        if elevation not in (0,1):
+            raise ValueError("native token elevation unavailable")
+        return sid,session,bool(elevation)
+    finally:
+        token.Close()
+
+
 def _native_process_api():
     """Limited query-only process custody. No injection, signals or escalation."""
     import ctypes
@@ -189,7 +204,6 @@ def _native_process_api():
         finally:
             kernel.CloseHandle(handle)
     def read(handle,pid,ancestry):
-        import win32security as security
         if kernel.WaitForSingleObject(handle,0)!=258 or pid not in ancestry:
             raise ValueError("native process no longer live")
         name=ctypes.create_unicode_buffer(32768);length=w.DWORD(len(name))
@@ -197,15 +211,10 @@ def _native_process_api():
         if (not kernel.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(length))
                 or not kernel.GetProcessTimes(handle,*(ctypes.byref(item) for item in times))):
             raise ValueError("native process identity unavailable")
-        with security.OpenProcessToken(handle,8) as token:
-            sid=security.ConvertSidToStringSid(security.GetTokenInformation(token,security.TokenUser)[0])
-            session=security.GetTokenInformation(token,security.TokenSessionId)
-            elevation=security.GetTokenInformation(token,security.TokenElevation)
+        token=_query_process_token(handle)
         first=times[0]
-        if elevation not in (0,1):
-            raise ValueError("native token elevation unavailable")
         return ProcessSnapshot(pid,ancestry[pid],(first.dwHighDateTime<<32)|first.dwLowDateTime,
-                               PureWindowsPath(name.value),(sid,session,bool(elevation)))
+                               PureWindowsPath(name.value),token)
     return kernel,parents,read
 
 
@@ -226,6 +235,12 @@ def _read_held_digest(obj):
 from contextlib import contextmanager, ExitStack
 
 
+class _NativeTransportUnavailable(ValueError):
+    def __init__(self,code):
+        self.code=code
+        super().__init__("native uninstall transport unavailable")
+
+
 @contextmanager
 def hold_native_uninstall_transport():
     """Hold exact current packaged process chain and file handles during review.
@@ -236,15 +251,17 @@ def hold_native_uninstall_transport():
     """
     import os,sys
     if sys.platform!="win32" or getattr(sys,"frozen",False) is not True:
-        raise ValueError("native installed uninstall transport unavailable")
+        raise _NativeTransportUnavailable(21)
     from .windows_uninstall_prompt import _interactive_standard_token
     from .windows_security import (_hold_approved_reset_root,_hold_reset_handle,
                                    _reset_handle_metadata,check_program_acl,current_sid)
     import win32api,win32file
     if not _interactive_standard_token():
-        raise ValueError("interactive standard-user transport required")
+        raise _NativeTransportUnavailable(21)
+    stage=22
     try:
         local,registered=read_registered_member()
+        stage=23
         kernel,parents,read=_native_process_api()
         own=os.getpid()
         with ExitStack() as held:
@@ -270,6 +287,7 @@ def hold_native_uninstall_transport():
             snap=TransportSnapshot(local,registered,original,clone,helper,bootstrap)
             if not matches_uninstall_transport(snap) or helper.token[0]!=current_sid():
                 raise ValueError("unverified native uninstall chain")
+            stage=26
             image_objects={}
             for path in (registered,clone.image,helper.image):
                 # Exact NTFS path, no replaceable ancestors, no write/delete
@@ -282,6 +300,7 @@ def hold_native_uninstall_transport():
                 image_objects[path]=(obj,serial)
             if len({obj.identity for obj,_ in image_objects.values()})!=3:
                 raise ValueError("unverified distinct installed images")
+            stage=27
             first=image_objects[registered][0]
             second=image_objects[clone.image][0]
             digests=(_read_held_digest(first),_read_held_digest(second))
@@ -307,13 +326,62 @@ def hold_native_uninstall_transport():
                     return live()==snap and verify_held_uninstall_transport(live,lambda _:digests,intact)
                 except Exception:
                     return False
+            stage=24
             if not verified():
                 raise ValueError("native uninstall transport attestation failed")
+            def reserve():
+                # Derive the target exclusively from the held real ancestor;
+                # no PID, path, SID or handle is supplied by CLI/Inno.
+                from .windows_uninstall_desktop_fence import _hold_fresh_desktop_fence_handle
+                import ctypes
+                from ctypes import wintypes as w
+                if not verified():
+                    return False
+                process=kernel.OpenProcess(0x100000|0x1000|0x40,False,clone.pid)
+                if not process:
+                    return False
+                try:
+                    if read(process,clone.pid,parents())!=clone:
+                        return False
+                    kernel.GetCurrentProcess.argtypes=()
+                    kernel.GetCurrentProcess.restype=w.HANDLE
+                    kernel.DuplicateHandle.argtypes=(w.HANDLE,w.HANDLE,w.HANDLE,
+                                  ctypes.POINTER(w.HANDLE),w.DWORD,w.BOOL,w.DWORD)
+                    kernel.DuplicateHandle.restype=w.BOOL
+                    with _hold_fresh_desktop_fence_handle() as (mutex,held_mutex):
+                        if not held_mutex() or not verified() or read(process,clone.pid,parents())!=clone:
+                            return False
+                        remote=w.HANDLE()
+                        # Only the exact live clone owns the returned handle
+                        # value. Never close that value in the helper process.
+                        if not kernel.DuplicateHandle(kernel.GetCurrentProcess(),int(mutex),
+                                      process,ctypes.byref(remote),0,False,2) or not remote.value:
+                            return False
+                        return (held_mutex() and verified()
+                                and read(process,clone.pid,parents())==clone)
+                except Exception:
+                    return False
+                finally:
+                    kernel.CloseHandle(process)
+            verified.reserve_desktop_for_clone=reserve
             try:
                 yield verified
             finally:
                 active=False
-    except (OSError,ValueError,RuntimeError):
+    except _NativeTransportUnavailable:
         raise
     except Exception:
-        raise ValueError("native uninstall transport unavailable") from None
+        raise _NativeTransportUnavailable(stage) from None
+
+
+def probe_current_uninstall_lifetime():
+    """Read-only identity/one mutex lifetime attestation; no reset or removal."""
+    try:
+        with hold_native_uninstall_transport() as checked:
+            if not checked():
+                return 24
+            return 0 if checked.reserve_desktop_for_clone() is True else 25
+    except _NativeTransportUnavailable as exc:
+        return exc.code
+    except Exception:
+        return 25
