@@ -381,3 +381,64 @@ class RawCoordinatorTests(TestCase):
         for day in (*days,kept):
             with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(day==kept),))
+
+    @skipUnless(sys.platform=="win32","requires actual native protected recovery")
+    def test_native_startup_prompt_cancel_then_explicit_recovery_without_second_delete(self):
+        from awqm import windows_raw_coordinator as coordinator
+        from awqm.raw_recovery_startup import native_startup_raw_recovery
+        from awqm.windows_security import current_sid
+        from awqm.manual_history_raw_candidate import _storage_mode
+        import win32con as c
+        for after_commit in (False,True):
+            with self.subTest(after_commit=after_commit), TemporaryDirectory() as temporary:
+                root,data,backup,days,kept,now=self.fixture(temporary,native=True)
+                self.dependencies(root,data,now)
+                original={p.name:p.read_bytes() for p in backup.iterdir()}
+                paths=tuple(data/name for name in ("core.db",*(f"radio_{d}.db" for d in days)))
+                modes=tuple(_storage_mode(p) for p in paths)
+                owner=lambda:"native fixture"
+                allowed=[True]; quiescent=lambda:allowed[0]
+                planner=ManualHistoryPlanner(data,wall_clock=lambda:now)
+                rec=planner.preview(days,("raw",),owner=owner,quiescent=quiescent)
+                execute=coordinator.execute_raw_delete_candidate
+                def interrupt(live,intent,**kwargs):
+                    if not after_commit:
+                        allowed[0]=False
+                    result=execute(live,intent,**kwargs)
+                    allowed[0]=False
+                    return result
+                with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+                      patch("awqm.collection_owner.NAME","Global\\AWQM-raw-startup-"+uuid4().hex),
+                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch.object(coordinator,"execute_raw_delete_candidate",side_effect=interrupt)):
+                    with self.assertRaises(PlanRejected):
+                        coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
+                            expected_sid=current_sid(),owner=owner,quiescent=quiescent,approved=True,operation="f"*32)
+                allowed[0]=True
+                with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
+                      patch("awqm.collection_owner.NAME","Global\\AWQM-raw-startup-"+uuid4().hex),
+                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch.object(coordinator,"execute_raw_delete_candidate") as again,
+                      patch("win32gui.MessageBox",side_effect=[c.IDYES,c.IDNO]) as dialog):
+                    self.assertFalse(native_startup_raw_recovery(root))
+                    with self.assertRaises(PlanRejected):
+                        require_raw_candidate_startup_clear(root)
+                    self.assertEqual(dialog.call_count,2)
+                    for call in dialog.call_args_list:
+                        self.assertTrue(call.args[3]&c.MB_DEFBUTTON2)
+                    dialog.reset_mock(side_effect=True)
+                    dialog.side_effect=[c.IDYES,c.IDYES,c.IDOK]
+                    self.assertTrue(native_startup_raw_recovery(root))
+                    self.assertEqual(dialog.call_count,3)
+                    message=dialog.call_args_list[1].args[1]
+                    self.assertIn("2026-11-30",message)
+                    self.assertIn("2026-12-01",message)
+                    self.assertNotIn(str(root),message)
+                    self.assertIn("삭제를 다시 실행하지",message)
+                    again.assert_not_called()
+                require_raw_candidate_startup_clear(root)
+                self.assertEqual(tuple(_storage_mode(p) for p in paths),modes)
+                self.assertEqual({p.name:p.read_bytes() for p in backup.iterdir()},original)
+                for day in (*days,kept):
+                    with closing(sqlite3.connect(data/f"radio_{day}.db")) as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_raw").fetchone(),(int(not after_commit or day==kept),))

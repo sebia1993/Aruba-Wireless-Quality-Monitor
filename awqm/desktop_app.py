@@ -1288,7 +1288,14 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             return
         from .device_profiles import Profiles
         try:
-            with install_runtime_crash_guards(Profiles().root / "logs"), Dashboard() as dashboard:
+            # The single-instance mutex is held and no DeviceWeb/storage
+            # writer has been constructed. A pending protected history
+            # intent can only be reconciled through new native consent.
+            from .raw_recovery_startup import native_startup_raw_recovery
+            profiles = Profiles()
+            if not native_startup_raw_recovery(profiles.root):
+                return
+            with install_runtime_crash_guards(profiles.root / "logs"), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=installed_program(portable))
                 try:
                     window.run(start_in_tray=start_in_tray, show_log=show_log)
