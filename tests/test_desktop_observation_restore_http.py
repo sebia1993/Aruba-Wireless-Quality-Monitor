@@ -33,7 +33,6 @@ class DesktopObservationRestoreHTTP(TestCase):
         self.data=self.state/"data"
         self.backup=self.state/"backup"
         self.target=root/"restore point location"
-        self.backup.mkdir(parents=True)
         if sys.platform=="win32":
             import pywintypes
             import win32api
@@ -49,9 +48,15 @@ class DesktopObservationRestoreHTTP(TestCase):
             attrs.SECURITY_DESCRIPTOR=win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
                 f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
                 win32security.SDDL_REVISION_1)
+            # The retained original must have the same private owner ACL as
+            # a real admitted Desktop data root. The hosted Temp parent may
+            # grant other principals; do not weaken production _pin_root.
+            win32file.CreateDirectory(str(self.state),attrs)
             win32file.CreateDirectory(str(self.target),attrs)
         else:
+            self.state.mkdir()
             self.target.mkdir()
+        self.backup.mkdir()
         self.available=120*10**9
         self.usage=lambda _:SimpleNamespace(total=10**12,free=self.available)
         self.legacy=self.backup/("manual-"+"0"*32)
@@ -174,6 +179,8 @@ class DesktopObservationRestoreHTTP(TestCase):
             self.web.operations.diagnostics.open_writer(profile())
         fresh=DeviceWeb(Profiles(self.state),core_only=True)
         self.addCleanup(fresh.close)
+        # No monitor owner was acquired for this directly opened writer.
+        self.addCleanup(fresh.operations.diagnostics.close_writer)
         fresh.operations.diagnostics.open_writer(profile())
         self.assertEqual(fresh.operations.diagnostics._runtime.engine.store.root,target)
         self.assertEqual(fresh.operations.focus.locations()["a"*64],"synthetic current location")

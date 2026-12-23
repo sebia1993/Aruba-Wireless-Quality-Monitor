@@ -185,6 +185,9 @@ class DesktopBackupLocationTest(TestCase):
         self.assertEqual(original,{n:(alternate/n).read_bytes() for n in original})
         after=DeviceWeb(Profiles(self.state),core_only=True)
         self.addCleanup(after.close)
+        # The fixture opens the writer directly, without a DeviceMonitor
+        # owner lease. Close that exact writer before temporary-root cleanup.
+        self.addCleanup(after.operations.diagnostics.close_writer)
         after.operations.diagnostics.open_writer(profile())
         self.assertEqual(after.operations.diagnostics._runtime.engine.store.root,alternate)
         self.assertEqual(after.operations._metadata_path("data/ap-focus.db"),alternate/"ap-focus.db")

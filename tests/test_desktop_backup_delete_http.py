@@ -166,8 +166,31 @@ class DesktopBackupDeleteHttp(unittest.TestCase):
         self.assertTrue(legacy.is_dir() and foreign.is_dir())
 
     def test_quarantine_substitution_never_unlinks_replacement_or_original(self):
-        from awqm.desktop_backup_delete import publish_new_directory
+        from awqm.desktop_backup_delete import publish_new_directory,_rename_to_held_parent
         offered=self.receipt()
+        if sys.platform=="win32":
+            # Native rename is handle-relative; the POSIX path hook is not
+            # called. Attempt replacement at the actual post-rename boundary.
+            # The open directory handle must refuse the path rename, even
+            # before _delete revalidates the quarantine identity.
+            exercised=[]
+            def attempt_swap(handle,parent,leaf):
+                _rename_to_held_parent(handle,parent,leaf)
+                target=self.backup/leaf
+                self.assertTrue((target/"core.db").is_file())
+                with self.assertRaises(OSError):
+                    target.rename(self.backup/"protected_original_fixture")
+                exercised.append(leaf)
+                # Model an interruption before any approved payload disposal.
+                raise ValueError("synthetic interrupted native quarantine")
+            with patch("awqm.desktop_backup_delete._rename_to_held_parent",
+                       side_effect=attempt_swap):
+                self.assertEqual(self.request("confirm",receipt=offered,approved=True),
+                                 (409,{"state":"deletion_interrupted"}))
+            self.assertEqual(len(exercised),1)
+            self.assertTrue((self.backup/exercised[0]/"core.db").is_file())
+            self.assertFalse((self.backup/"protected_original_fixture").exists())
+            return
         def swap(source,target):
             publish_new_directory(source,target)
             target.rename(self.backup/"protected_original_fixture")
