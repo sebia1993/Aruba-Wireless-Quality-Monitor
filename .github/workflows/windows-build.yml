@@ -1,17 +1,17 @@
-name: Service Inno recovery and backup verification only - NOT RELEASE
+name: Service manager registered reset verification only - NOT RELEASE
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  service-bc-verify:
-    if: github.ref == 'refs/heads/verify/awqm-service-recovery-backup'
+  service-manager-verify:
+    if: github.ref == 'refs/heads/verify/awqm-service-manager-reset'
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        case: [recovery-commit-B, recovery-rollback-C, backed-B, backed-C]
+        case: [B, C]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,15 +66,15 @@ jobs:
             if ($proc.ExitCode -ne 0) { throw 'Compiler installation failed' }
           }
           ./tools/build-installer.ps1 -Payload dist/AWQM -OutputDirectory verification-only
-      - name: Actual elevated separate final cancel then affirmative synthetic Service scope
+      - name: Actual installed elevated manager cancel then affirmative registered reset
         shell: pwsh
         run: |
-          python -m tools.hosted_service_inno_bc verification-only/AWQM.exe service-bc-evidence.json '${{ matrix.case }}'
+          python -m tools.hosted_service_manager_reset verification-only/AWQM.exe service-manager-evidence.json '${{ matrix.case }}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: SERVICE-VERIFICATION-ONLY-${{ matrix.case }}-NO-RELEASE
-          path: service-bc-evidence.json
+          path: service-manager-evidence.json
           if-no-files-found: warn
           retention-days: 3

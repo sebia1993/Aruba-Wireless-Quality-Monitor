@@ -33,9 +33,9 @@ _KNOWN="secrets/known_hosts"
 _AGGREGATE="data/radio_5m_202612.db"
 _MIXED="devices.sqlite3"
 _UNKNOWN="fixture-unclassified-preserve.txt"
-_SITE="hosted-bc-verification"
-_REF="refs/heads/verify/awqm-service-recovery-backup"
-_JOB="service-bc-verify"
+_SITE="hosted-manager-verification"
+_REF="refs/heads/verify/awqm-service-manager-reset"
+_JOB="service-manager-verify"
 
 
 def require_qualification_host():
@@ -59,10 +59,16 @@ class QualificationFixture:
     target_counts: dict
     external: Path=field(repr=False)
     external_digest: str=field(repr=False)
+    registration: object=field(repr=False,default=None)
 
     def _scope(self,*,pending=False):
         require_qualification_host()
-        require_absent_service()
+        if self.registration is None:require_absent_service()
+        else:
+            from awqm.service_reset_seal import read_registration
+            from awqm.service_reset_transaction import _native_installed
+            require(read_registration("AWQM",_native_installed(),self.service_sid,
+                       expected_state="stopped")==self.registration,"Synthetic registered Service changed")
         require(self.root==_native_service_root() and self.root.resolve(strict=True)==self.root
                 and re.fullmatch(r"AwqmBc[0-9a-f]{12}",self.account),
                 "Verification Service fixture scope changed")
@@ -108,8 +114,8 @@ class QualificationFixture:
                 match[1],"AWQM",disposition)
             proof=closeout.terminal.manifest.prepared.proof
             require(proof.seal.service_sid==self.service_sid
-                and proof.seal.registration.state=="missing"
-                and proof.seal.operation==Operation.UNINSTALL.value
+                and proof.seal.registration.state==("stopped" if self.registration else "missing")
+                and proof.seal.operation==(Operation.RESET.value if self.registration else Operation.UNINSTALL.value)
                 and proof.intent.mode is (Mode.HISTORY if choice=="B" else Mode.FULL)
                 and proof.intent.backup is backup and closeout.terminal.disposition==disposition,
                 "Retained Service terminal proof differs from exact synthetic choice")
@@ -157,7 +163,7 @@ class QualificationFixture:
                 "External snapshot missing or foreign file")
 
 
-def seed_fixture(root,account,sid):
+def seed_fixture(root,account,sid,*,registration=None):
     from awqm.storage import AGG_SCHEMA,AGG_COLUMNS
     require_qualification_host()
     require(root==_native_service_root() and not root.exists(),"Fresh fixed Service data scope required")
@@ -192,8 +198,8 @@ def seed_fixture(root,account,sid):
               "C":((tuple(sorted((_CONFIG,_KNOWN,_CREDENTIAL,_AGGREGATE,_MIXED))),()),Mode.FULL)}
     counts={}
     for choice,(targets,mode) in expected.items():
-        proof=review_host_admin_service_transaction(Operation.UNINSTALL,mode,authorized=lambda:True)
-        require(proof.plan.root==root and proof.seal.service_sid==sid and proof.seal.registration.state=="missing"
+        proof=review_host_admin_service_transaction(Operation.RESET if registration else Operation.UNINSTALL,mode,authorized=lambda:True)
+        require(proof.plan.root==root and proof.seal.service_sid==sid and proof.seal.registration.state==("stopped" if registration else "missing")
                 and tuple(sorted(proof.plan.purge_files))==targets[0]
                 and tuple(sorted(proof.plan.mixed_databases))==targets[1],"Fixture exact native plan mismatch")
         counts[choice]=(len(proof.plan.purge_files),len(proof.plan.mixed_databases))
@@ -201,7 +207,7 @@ def seed_fixture(root,account,sid):
     with external.open("xb") as stream:stream.write(b"outside exact synthetic preservation")
     fixture=QualificationFixture(root,sid,account,proof.intent.root_identity,proof.seal.administrator_sid,
         {name:_fixture_digest(root/name) for name in names},
-        {name:_acl_proof(root/name,sid) for name in names},counts,external,_fixture_digest(external))
+        {name:_acl_proof(root/name,sid) for name in names},counts,external,_fixture_digest(external),registration)
     fixture.assert_before()
     return fixture
 
