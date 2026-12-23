@@ -92,7 +92,8 @@ class ServiceClosedScopeTests(TestCase):
             choose=StoppedServiceStorage(state,authority=authority,target_hold=target_hold,usage=usage)
             auth=lambda:True
             offer=choose.preview(target,"collection",operator="admin-session",authorized=auth)
-            with self.assertRaises(PermissionError):
+            with patch("awqm.service_storage_topology.SERVICE_STORAGE_SELECTION_ENABLED",False), \
+                    self.assertRaises(PermissionError):
                 choose.apply(offer,operator="admin-session",approved=True,authorized=auth)
             self.assertFalse((state/"config/storage-locations.json").exists())
             original_binding=LocationSelectionStore._binding

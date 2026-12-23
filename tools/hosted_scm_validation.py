@@ -251,7 +251,7 @@ def verify_coexistence(service_user, service_password, expected_service_sid, sto
             "different_windows_sids":True,"desktop_is_standard_user":True}
 
 
-def verify_native_storage_review(root, installed, service_sid):
+def verify_native_storage_review(root, installed, service_sid, *, qualified=False):
     """Native installed Manager read-only preview: no storage publication.
 
     The existing run has already verified this disposable SCM registration
@@ -288,7 +288,7 @@ def verify_native_storage_review(root, installed, service_sid):
                     and Path(receipt["destination_parent"])==target
                     and type(receipt["bytes_to_copy"]) is int and receipt["bytes_to_copy"]>=0
                     and receipt["original_retained"] is True
-                    and receipt["can_apply"] is False,"Unexpected native Service review receipt")
+                    and receipt["can_apply"] is qualified,"Unexpected native Service review receipt")
             refused=subprocess.run([*command,"--confirm"],check=False,capture_output=True,
                                    timeout=150,stdin=subprocess.DEVNULL)
             require(refused.returncode!=0,"Unqualified/noninteractive apply was not refused")
@@ -304,6 +304,206 @@ def verify_native_storage_review(root, installed, service_sid):
             if target.is_dir() and not list(target.iterdir()):
                 target.rmdir()
     return result
+
+
+def interactive_storage_selection(argv, *, approve, timeout=180):
+    """Real console approval of the frozen manager, not a command-line bypass."""
+    from winpty import PtyProcess
+    proc=PtyProcess.spawn(argv)
+    deadline=time.monotonic()+timeout
+    phrase="서비스 저장 위치 전환"
+    try:
+        output=""
+        while phrase not in output:
+            remaining=deadline-time.monotonic()
+            require(remaining>0,"Storage confirmation prompt unavailable")
+            proc.fileobj.settimeout(remaining)
+            try:
+                output=(output+proc.read())[-4096:]
+            except (TimeoutError,EOFError) as exc:
+                raise RuntimeError("Storage confirmation prompt unavailable: "+type(exc).__name__) from None
+        proc.write((phrase if approve else "cancel synthetic storage trial")+"\r")
+        wait_for("storage manager confirmation to exit",lambda:not proc.isalive(),deadline-time.monotonic())
+        require(proc.exitstatus==0,"Frozen interactive storage selection failed or cancellation was not clean")
+    finally:
+        proc.close(force=True)
+
+
+def _fixture_due_policy(now):
+    """Explicit fixture opt-in, newest due slot exactly at the minute boundary."""
+    from awqm.backup_schedule import BackupSchedule,schedule_window
+    local_minute=((now+9*3600)%86400)//60
+    policy=BackupSchedule(enabled=True,hours=1,anchor_minutes=local_minute,enabled_at=now-120)
+    due,_=schedule_window(policy,now)
+    require(due is not None and due==now-now%60,"Synthetic Service backup did not have a due slot")
+    return policy
+
+
+def verify_native_storage_selection(root,installed,candidate,service_sid,args,start,stop,manager_run,evidence):
+    """Actual dedicated SCM service, frozen Manager, protected NTFS destinations.
+
+    Run only on a newly staged qualification candidate with selection enabled,
+    in the disposable hosted job after the ordinary fixed-root rollback test.
+    Never repair an activated selection or remove either observation original.
+    """
+    require_hosted()
+    import sqlite3
+    from contextlib import closing
+    from awqm.backup_schedule import BackupScheduleStore
+    from awqm.maintenance import verified_backup,verify
+    from awqm.model import Radio
+    from awqm.storage import Store
+    from awqm.storage_locations import _collection_leaf
+    from awqm.windows_security import check_acl
+    from awqm.service_storage_topology import service_backup_binding
+    record=root/"config/storage-locations.json"
+    original_data=root/"data"; original_backup=root/"backup"
+    require(not record.exists(),"Storage qualification must start unselected")
+    evidence["dedicated_frozen_scm"]=True
+
+    def selected_files(folder):
+        return {p.name:digest(p) for p in folder.iterdir() if p.is_file() and _collection_leaf(p.name)}
+
+    def snapshot_bytes(folder):
+        return {p.relative_to(folder).as_posix():digest(p) for p in folder.rglob("*") if p.is_file()}
+
+    def new_target(kind):
+        target=root.parent/("AWQM-storage-"+kind+"-"+secrets.token_hex(8))
+        target.mkdir()
+        subprocess.run(["icacls",str(target),"/inheritance:r","/grant:r","*S-1-5-18:(OI)(CI)F",
+                        "*S-1-5-32-544:(OI)(CI)F","*"+service_sid+":(OI)(CI)F"],
+                       check=True,capture_output=True)
+        subprocess.run(["icacls",str(target),"/setowner","*S-1-5-32-544"],check=True,capture_output=True)
+        check_acl(target,service_sid)
+        return target
+
+    def manager_select(kind,target,*,approve):
+        require(scm_info()[1]==1,"Service must be stopped before storage approval")
+        command=[str(installed/"AWQM.exe"),"--manager","storage-review","--kind",kind,
+                 "--target",str(target),"--confirm"]
+        interactive_storage_selection(command,approve=approve)
+
+    # Synthetic observation only. Seed a verified old backup while fixed,
+    # then stage exact byte copies. Nothing in secrets/config is read into the report.
+    stamp=int(time.time())-120
+    # Keep both synthetic observations in the same KST date so the second
+    # selected-store write opens an existing data member instead of creating
+    # a fixture-owned extra file after selection.
+    from awqm.storage import day_for,day_start
+    stamp=day_start(day_for(stamp-86400))+3600
+    def radio(t):
+        return Radio("fixture-selection:0","fixture-selection","SYNTHETIC-AP","fixture",
+                     "5GHz",44,t,25,2,-94,source="aos8-cli-unvalidated")
+    old_point=original_backup/("manual-"+secrets.token_hex(16))
+    with Store(original_data,mode="diagnostic") as store:
+        store.save(radio(stamp))
+        verified_backup(store,old_point,include_raw=True,include_aggregates=True)
+    # Ownership of files generated by the elevated *fixture* is normalized
+    # only before the test, just as provision_fixture creates its synthetic
+    # root. No destination ACL is repaired after Manager publication.
+    subprocess.run(["icacls",str(original_data),"/setowner","*S-1-5-32-544","/T"],
+                   check=True,capture_output=True)
+    subprocess.run(["icacls",str(old_point),"/setowner","*S-1-5-32-544","/T"],
+                   check=True,capture_output=True)
+    data_before=selected_files(original_data)
+    point_before=snapshot_bytes(old_point)
+    updates=original_backup/"updates"
+    require(updates.is_dir(),"Fixed update archive fixture missing")
+    updates_id=(updates.stat().st_dev,updates.stat().st_ino)
+    collection_target=new_target("collection")
+    backup_target=new_target("backup")
+    manager_select("collection",collection_target,approve=False)
+    require(not record.exists() and not list(collection_target.iterdir()),"Cancelled storage approval changed state")
+    evidence["cancel_no_mutation"]=True
+    manager_select("collection",collection_target,approve=True)
+    selected_data=collection_target/"AWQM-data"
+    first=json.loads(record.read_text("utf-8"))
+    require(first["version"]==2 and first["revision"]==1 and first["binding"][:2]==["service",service_sid]
+            and Path(first["collection"])==selected_data and Path(first["backup"])==original_backup,
+            "Collection selection was not bound to the dedicated Service principal")
+    require(selected_files(selected_data)==data_before and selected_files(original_data)==data_before,
+            "Collection original or exact copy changed")
+    evidence["collection_exact_copy"]=True
+    manager_select("backup",backup_target,approve=True)
+    selected_backup=backup_target/"AWQM-backup"
+    second=json.loads(record.read_text("utf-8"))
+    require(second["revision"]==2 and second["binding"]==first["binding"]
+            and Path(second["collection"])==selected_data and Path(second["backup"])==selected_backup,
+            "Independent backup selection did not preserve the active collection selection")
+    copied=selected_backup/old_point.name
+    require(snapshot_bytes(copied)==point_before and snapshot_bytes(old_point)==point_before
+            and not (selected_backup/"updates").exists() and updates.is_dir()
+            and (updates.stat().st_dev,updates.stat().st_ino)==updates_id,
+            "Backup copy or fixed update custody changed")
+    evidence["backup_exact_copy"]=True
+    evidence["fixed_update_archive_retained"]=True
+    for path in (record,selected_data,selected_backup,*selected_data.rglob("*"),*selected_backup.rglob("*")):
+        check_acl(path,service_sid)
+    evidence["owner_acl_verified"]=True
+
+    # Inject a new synthetic observation only into the selected fixture
+    # while the dedicated Service is demonstrably stopped. The subsequent
+    # real scheduler must back up this later timestamp, never the original.
+    with Store(selected_data,mode="diagnostic") as store:
+        store.save(radio(stamp+60))
+    for path in (selected_data,*selected_data.rglob("*")):
+        check_acl(path,service_sid)
+    require(selected_files(original_data)==data_before,"Retained collection changed before runtime start")
+    schedule=BackupScheduleStore(root)
+    require(not schedule.read().policy.enabled,"Fixture schedule unexpectedly enabled")
+    schedule.configure(schedule.read(),_fixture_due_policy(int(time.time())),authorized=lambda:scm_info()[1]==1)
+    subprocess.run(["icacls",str(root/"config/backup-schedule.json"),"/setowner","*S-1-5-32-544"],
+                   check=True,capture_output=True)
+    check_acl(root/"config/backup-schedule.json",service_sid)
+
+    manager_run("enable-manual")
+    start("selected Service running with collection paused")
+    schedule_points=lambda:list(selected_backup.glob("scheduled-*"))
+    wait_for("actual selected Service scheduled backup",lambda:len(schedule_points())==1,120)
+    stop()
+    manager_run("disable-startup")
+    scheduled,=schedule_points()
+    require(not list(original_backup.glob("scheduled-*")),"Service wrote the obsolete backup location")
+    for path in (scheduled,*scheduled.rglob("*")):
+        check_acl(path,service_sid)
+    evidence["scheduled_backup_written_selected_location"]=True
+    manifest=verify(scheduled)
+    binding=(second["binding"][0],second["binding"][1],tuple(tuple(pair) for pair in second["binding"][2]))
+    require(manifest["service_binding"]==service_backup_binding(binding),"Actual scheduled backup not bound to Service")
+    with closing(sqlite3.connect((scheduled/"core.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        require(db.execute("SELECT max(observed_at) FROM latest WHERE radio_id='fixture-selection:0'").fetchone()==(stamp+60,),
+                "Scheduled backup did not read the selected collection data")
+    evidence["scheduled_backup_read_selected_collection"]=True
+    require(selected_files(original_data)==data_before and snapshot_bytes(old_point)==point_before
+            and snapshot_bytes(copied)==point_before,"Runtime changed retained observation or original backup")
+    pointer_hash=digest(record)
+    before_rejected={path.name:snapshot_bytes(path) for path in (selected_data,selected_backup)}
+    # The current update contract is deliberately fixed-root only. All
+    # mutating legacy paths must refuse the selected topology, not downgrade
+    # or displace either root. The existing fixed-root lifecycle already
+    # exercised a successful upgrade and rollback independently.
+    base=[str(candidate/"AWQM.exe"),"--manager"]
+    bundle=["--id","fixture-upgrade"]
+    archive=["--archive",str(args.archive),"--sha256",args.sha256]
+    for argv in (["prepare-update",*bundle,*archive],["switch-program",*bundle,*archive],
+                 ["switch-status",*bundle],["reverse-program",*bundle],
+                 ["rollback-data",*bundle,"--acknowledge-data-displacement","--include-association-history"]):
+        refusal=subprocess.run([*base,*argv],capture_output=True,stdin=subprocess.DEVNULL,timeout=150)
+        require(refusal.returncode==2 and b"AWQM manager operation failed: ValueError" in refusal.stderr,
+                "Legacy selected-topology command did not reach expected refusal: "+argv[0])
+    require(digest(record)==pointer_hash and selected_files(original_data)==data_before
+            and snapshot_bytes(old_point)==point_before and
+            {path.name:snapshot_bytes(path) for path in (selected_data,selected_backup)}==before_rejected,
+            "Refused legacy update modified a storage original or selection")
+    evidence["legacy_update_and_rollback_fail_closed"]=True
+    manager_run("enable-manual")
+    start("selected Service restarted with durable backup schedule receipt")
+    stop()
+    manager_run("disable-startup")
+    require(len(schedule_points())==1 and digest(record)==pointer_hash and
+            selected_files(original_data)==data_before and snapshot_bytes(old_point)==point_before,
+            "Selected Service restart duplicated the scheduled point or modified retained data")
+    evidence.update(restart_selected_no_duplicate=True,originals_retained=True,operating_network=False,state="verified")
 
 
 def run(args, report):
@@ -446,7 +646,10 @@ def run(args, report):
         phases.append("automatic_failure_recovery")
         manager_run("disable-startup")
         report["phase"] = "native Service storage review"
-        report["native_storage_review"] = verify_native_storage_review(root,installed,sid)
+        from awqm.service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED
+        qualified=SERVICE_STORAGE_SELECTION_ENABLED is True
+        report["native_storage_review"] = verify_native_storage_review(root,installed,sid,qualified=qualified)
+        report["service_storage_selection_gate"]=qualified
         phases.append("native_service_storage_read_only_review")
         report["phase"] = "post-start rollback"
         # The old service had no association ledger. Preserve the candidate's
@@ -469,6 +672,31 @@ def run(args, report):
         manager_run("remove")
         wait_for("final removal", lambda: scm_info() is None)
         phases.extend(["post_start_rollback", "restored_service_started_stopped_removed"])
+        if qualified:
+            # Start a second candidate lifecycle only after the prior version
+            # has been restored, exercised and unregistered. Retain baseline
+            # program and its existing fixed data; never reset a selected pointer.
+            report["phase"]="qualified external Service storage selection"
+            baseline_held=programs/"AWQM-Qualification-Baseline-Retained"
+            require(scm_info() is None and not baseline_held.exists(),"Unexpected prior program state")
+            installed.rename(baseline_held)
+            stage(args.archive,args.sha256,installed)
+            require((installed/"VERSION.txt").read_text("utf-8").strip()==receipt["version"],"Unexpected second candidate")
+            interactive_install([*manager_command(installed),"install"],password)
+            verify_registered_image("AWQM.exe",unified=True)
+            manager_run("enable-manual")
+            start("fresh qualification candidate running with collection paused")
+            stop()
+            manager_run("disable-startup")
+            report["native_storage_selection"]={"state":"incomplete"}
+            verify_native_storage_selection(root,installed,candidate,sid,args,start,stop,manager_run,
+                                            report["native_storage_selection"])
+            manager_run("remove")
+            wait_for("final selected Service removal",lambda:scm_info() is None)
+            require(baseline_held.is_dir(),"Baseline executable custody lost")
+            phases.append("native_service_storage_selected_restarted_and_originals_preserved")
+        else:
+            report["native_storage_selection"]={"state":"not_qualified_gate_false","production_selection_enabled":False}
     finally:
         # Fixture paths and partial services belong to the short-lived hosted VM.
         # Never remove or stop a service that wasn't successfully identified above.
