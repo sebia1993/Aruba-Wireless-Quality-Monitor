@@ -401,11 +401,23 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 separate=wait_for("Explicit separate backup creation approval unavailable",backup_confirmation,timeout=30)
                 require(not list(destination.iterdir()) and backup_confirmation()==separate
                         and user.PostMessageW(separate[1],0x00F5,0,0),"Cannot separately approve synthetic backup")
+            final_observations=[]
             def final_confirmation():
                 h=service_dialog()
                 if not h:return None
                 rows=children(h);labels=" ".join(text for _,_,_,text,_ in rows)
                 expected="서비스 수집 이력 초기화" if data_choice=="B" else "서비스 전체 초기화"
+                import re
+                diag=re.search(r"\[fixture-stage:([a-z-]+);native-stage:([a-z-]+);error:([A-Za-z]+);shape:([01])\]",labels)
+                observation={"mode":expected in labels,"destination":f"검증된 외부 백업 위치: {destination}" in labels,
+                    "files":f"삭제 파일: {fixture.target_counts[data_choice][0]}개" in labels,
+                    "mixed":f"혼합 DB 일부 기록: {fixture.target_counts[data_choice][1]}개" in labels,
+                    "final_prompt":"선택한 백업 방식" in labels,"blocked":"서비스 데이터 범위 또는 보호된 작업 완료를 확인하지 못했습니다." in labels}
+                if diag:observation["diagnostic"]={"stage":diag[1],"native_stage":diag[2],"error":diag[3],"selected_fixture_shape":diag[4]=="1"}
+                if final_observations!=[observation]:
+                    final_observations[:]=[observation]
+                    print(json.dumps({"final_approval_controls":observation},sort_keys=True),flush=True)
+                if observation["blocked"]:raise RuntimeError("Native backup or final review blocked; no deletion approved")
                 if (expected not in labels or "%ProgramData%" not in labels or ("검증된 외부 부분 백업을 사용합니다." if backed else "백업 없이 진행합니다.") not in labels
                         or backed and f"검증된 외부 백업 위치: {destination}" not in labels
                         or "삭제 파일:" not in labels or "선택한 백업 방식" not in labels
@@ -417,7 +429,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
                 return h,buttons[6 if affirm_data else 2][0][0]
             final=wait_for("Exact Service mode/counts separate confirmation unavailable",final_confirmation,timeout=55)
             fixture.assert_before()
-            if backed:fixture.verify_snapshot(destination)
+            if backed:fixture.verify_snapshot(destination,data_choice)
             require(final_confirmation()==final and user.PostMessageW(final[1],0x00F5,0,0),"Could not confirm/cancel exact fixture")
             if affirm_data:
                 def data_success():
@@ -434,7 +446,7 @@ def probe_selector(uninstaller,app,*,affirm_a,data_choice=None,affirm_data=False
             else:
                 tree.wait(timeout=30)
                 fixture.assert_before()
-                if backed:fixture.verify_snapshot(destination)
+                if backed:fixture.verify_snapshot(destination,data_choice)
                 require(app.is_file() and _fixture_digest(app)==original_hash and registration_exists(),
                     "Service final Cancel modified installed program")
                 return {"mode":data_choice,"b_c_enabled":[True,True],"default_action":"Cancel",
