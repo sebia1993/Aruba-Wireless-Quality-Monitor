@@ -248,6 +248,53 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             logging.getLogger(__name__).warning("verified backup audit unavailable")
     return dst
 
+def _closed_core_authority(db,allowed):
+    """A selectable observation point must not include a pending execution.
+
+    Protected-job receipts are local idempotency/operator authority, not
+    disposable historic observations. This check does not read or export
+    command targets; active or unrecognized journal state blocks the point.
+    """
+    from .jobs import TERMINAL
+    if allowed() is not True:raise PermissionError("observation point owner changed")
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    selected={"selected_detail_receipts","selected_detail_pending"}
+    if tables & selected:
+        if not selected<=tables:raise ValueError("selected detail receipt schema incomplete")
+        expected=("receipt_id","controller","command","received_at","payload","payload_bytes")
+        for table,fields in (("selected_detail_receipts",expected),
+                             ("selected_detail_pending",("controller","receipt_id",*expected[2:]))):
+            if tuple(row[1] for row in db.execute("PRAGMA table_xinfo("+table+")"))!=fields:
+                raise ValueError("selected detail receipt schema unverified")
+        if db.execute("SELECT 1 FROM selected_detail_pending LIMIT 1").fetchone():
+            raise ValueError("selected detail receipt pending or unverified")
+    jobs={"protected_jobs","protected_job_requests"}
+    key=db.execute("SELECT value FROM metadata WHERE key='protected_job_key'").fetchall()
+    if tables & jobs or key:
+        import re
+        if (not jobs<=tables or len(key)!=1 or type(key[0][0]) is not str
+                or not re.fullmatch(r"[a-f0-9]{64}",key[0][0])):
+            raise ValueError("protected job authority is not verifiable")
+        expected={"protected_jobs":("scope","id","record"),"protected_job_requests":("scope","request","job","receipt")}
+        for table,fields in expected.items():
+            if tuple(row[1] for row in db.execute("PRAGMA table_xinfo("+table+")"))!=fields:
+                raise ValueError("unknown protected job authority schema")
+        if db.execute("SELECT 1 FROM protected_job_requests WHERE length(receipt)>65536 LIMIT 1").fetchone():
+            raise ValueError("protected job receipt exceeds proof limit")
+        if db.execute("""SELECT 1 FROM protected_job_requests r LEFT JOIN protected_jobs j
+                       ON j.scope=r.scope AND j.id=r.job WHERE j.id IS NULL LIMIT 1""").fetchone():
+            raise ValueError("protected job request relationship invalid")
+        for count,(record,) in enumerate(db.execute(
+                "SELECT CASE WHEN length(record)<=65536 THEN record END FROM protected_jobs"),1):
+            if allowed() is not True or count>100000 or type(record) is not str:
+                raise ValueError("protected job authority exceeds proof limits")
+            value=json.loads(record)
+            if type(value) is not dict or value.get("status") not in TERMINAL:
+                raise ValueError("active or unknown protected job blocks observation point")
+    if allowed() is not True:raise PermissionError("observation point owner changed")
+    return tuple(key)
+
+
 def verify(source,*,authorized=None,file_proofs=None):
     root=Path(source).resolve()
     with (root/"manifest.json").open("rb") as stream:
@@ -334,6 +381,8 @@ def verify(source,*,authorized=None,file_proofs=None):
                     raise ValueError("backup mode mismatch")
                 if c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]:
                     raise ValueError("backup contains incomplete writes")
+                if "desktop_binding" in m or "service_binding" in m:
+                    _closed_core_authority(c,authorized or (lambda:True))
         finally:c.close()
         if expected is not None and _data_stat(path.lstat())!=(expected.identity,expected.size,expected.modified_ns):
             raise ValueError("backup member changed during SQLite verification")

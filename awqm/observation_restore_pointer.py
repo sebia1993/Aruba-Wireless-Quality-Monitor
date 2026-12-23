@@ -86,7 +86,12 @@ def _require_same_core_operator_records(current,backup,allowed):
     sentinel=object()
     with (closing(sqlite3.connect(current.as_uri()+"?mode=ro&immutable=1",uri=True)) as a,
           closing(sqlite3.connect(backup.as_uri()+"?mode=ro&immutable=1",uri=True)) as b):
-        for table in ("rf_incident_reviews","hang_operator_actions"):
+        from .maintenance import _closed_core_authority
+        for db in (a,b):
+            db.set_progress_handler(lambda:0 if allowed() is True else 1,65536)
+        if _closed_core_authority(a,allowed)!=_closed_core_authority(b,allowed):
+            raise RestoreOperatorRecordsChanged("backup would displace protected job owner authority")
+        for table in ("rf_incident_reviews","hang_operator_actions","protected_jobs","protected_job_requests"):
             def rows(db):
                 fields=db.execute("PRAGMA table_info("+table+")").fetchall()
                 if not fields:return (),iter(())
@@ -242,6 +247,8 @@ def _verify_restorable(directory,files,*,allowed=None):
         if (db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]
                 or db.execute("SELECT COUNT(*) FROM pending").fetchone()!=(0,)):
             raise ValueError("restored observation data failed integrity checks")
+        from .maintenance import _closed_core_authority
+        _closed_core_authority(db,allowed or (lambda:True))
         # This bounded exact-copy backend does not manufacture state for
         # legacy incomplete raw backups. Never silently repair/recreate it.
         for day, in db.execute("SELECT day FROM aggregate_manifest WHERE retired=0"):
