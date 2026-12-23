@@ -36,7 +36,7 @@ class ResetWindowsAcl(unittest.TestCase):
         self.check([((0,0),0x1f01ff,OWNER), ((0,0),0x1f01ff,SYSTEM)])
         self.check([((0,16),0x1f01ff,OWNER)], protected=False, required=False)
 
-    def test_only_inherited_owner_rights_alias_for_exact_existing_file(self):
+    def test_only_observed_owner_rights_alias_forms_for_exact_existing_file(self):
         owner_rights="S-1-3-4"
         self.check([((0,16),0x1f01ff,owner_rights),((0,16),0x1f01ff,SYSTEM)],
                    protected=False,required=False)
@@ -44,8 +44,16 @@ class ResetWindowsAcl(unittest.TestCase):
                        {"required":True}, {"protected":False,"required":True}):
             with self.assertRaises(ValueError):
                 self.check([((0,16),0x1f01ff,owner_rights)],**kwargs)
-        with self.assertRaises(ValueError):
-            self.check([((0,0),0x1f01ff,owner_rights)],protected=False,required=False)
+        # Native standard-user full custody #732 retained this owner-only
+        # ACE with flags 0 after moving the original into protected staging.
+        self.check([((0,0),0x1f01ff,owner_rights)],protected=False,required=False)
+        for flags in (1,2,3,4,8,17,255):
+            with self.assertRaises(ValueError):
+                self.check([((0,flags),0x1f01ff,owner_rights)],protected=False,required=False)
+        for kwargs in ({"owner":EVERYONE,"protected":False,"required":False},
+                       {"required":True}):
+            with self.assertRaises(ValueError):
+                self.check([((0,0),0x1f01ff,owner_rights)],**kwargs)
         for principal in (EVERYONE,"S-1-5-32-545","S-1-5-11","S-1-5-21-123-456-789-1002"):
             with self.assertRaises(ValueError):
                 self.check([((0,16),0x1f01ff,owner_rights),((0,16),0x1f01ff,principal)],
@@ -79,7 +87,7 @@ class ResetWindowsAcl(unittest.TestCase):
             volume=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
             # The actual descriptor decides whether the *unchanged* gate
             # admits this file. No owner mutation, no grant relaxation.
-            permitted=all(sid!="S-1-3-4" or flags==0x10 for flags,sid in grants)
+            permitted=all(sid!="S-1-3-4" or flags in (0,0x10) for flags,sid in grants)
             if permitted:
                 with windows_security.hold_reset_stage_object(path,owner,directory=False,volume=volume):
                     pass
@@ -91,6 +99,28 @@ class ResetWindowsAcl(unittest.TestCase):
                 with windows_security.hold_reset_stage_object(path,"S-1-1-0",directory=False,volume=volume):
                     pass
             self.assertEqual(path.read_bytes(),b"synthetic")
+
+    @unittest.skipUnless(sys.platform=="win32","native Windows custody ACL")
+    def test_native_existing_file_owner_rights_after_same_volume_move(self):
+        import win32api, win32security as sec
+        with TemporaryDirectory() as directory:
+            root=Path(directory); parent=root/"private"; parent.mkdir(mode=0o700)
+            held=root/"custody"; held.mkdir(mode=0o700)
+            path=parent/"fixture.db"; path.write_bytes(b"synthetic")
+            info=sec.OWNER_SECURITY_INFORMATION|sec.DACL_SECURITY_INFORMATION
+            sd=sec.GetNamedSecurityInfo(str(path),sec.SE_FILE_OBJECT,info)
+            owner=sec.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())
+            volume=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
+            # Pin the exact original identity before and after the test move.
+            with windows_security.hold_reset_stage_object(path,owner,directory=False,volume=volume) as original:
+                identity=original.identity
+            target=held/path.name; path.rename(target)
+            with windows_security.hold_reset_stage_object(target,owner,directory=False,volume=volume) as moved:
+                self.assertEqual(moved.identity,identity)
+            self.assertEqual(target.read_bytes(),b"synthetic")
+            with self.assertRaises(ValueError):
+                with windows_security.hold_reset_stage_object(target,EVERYONE,directory=False,volume=volume):
+                    pass
 
     def test_rejected_grant_names_only_bounded_alias_and_flags(self):
         with self.assertRaisesRegex(ValueError,"unexpected reset stage ACL grant") as caught:

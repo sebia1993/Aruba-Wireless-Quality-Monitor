@@ -160,10 +160,13 @@ def check_reset_stage_handle_acl(handle, owner_sid, *, require_protected=True):
             # CPython's private mkdir(0700) on Windows creates inheritable
             # OWNER RIGHTS, SYSTEM and Administrators entries. OWNER RIGHTS
             # denotes the exact owner we already verified above, not another
-            # user or group. Admit only the inherited existing-file form;
-            # newly protected staging directories still need explicit grants.
+            # user or group. NTFS can retain the same ACE without its
+            # inherited flag after the original enters protected custody
+            # (observed under the actual disposable standard user).
+            # Admit only those two existing-file forms. Protected staging
+            # directories and evidence still require explicit known grants.
             if (not require_protected and principal=="S-1-3-4"
-                    and ace[0][1]==0x10):
+                    and ace[0][1] in (0,0x10)):
                 continue
             error=ValueError("unexpected reset stage ACL grant")
             kind={"S-1-3-4":"owner_rights","S-1-3-0":"creator_owner","S-1-1-0":"everyone",
