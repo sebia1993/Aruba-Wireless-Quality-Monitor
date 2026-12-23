@@ -279,3 +279,17 @@ class UninstallTransportEvidenceTests(unittest.TestCase):
         self.assertRegex(_reset_notice_code(title), r"^support\.fence\.[0-9]{1,4}$")
         self.assertNotIn("fixture", title)
         self.assertIsNone(_reset_notice_code(title.replace("fence", "private")))
+
+class ResetReconfirmationFixtureTests(unittest.TestCase):
+    def test_fixture_only_accepts_fixed_explicit_full_title_and_preview_message(self):
+        from tools.installed_app_validation import _matches_reset_reconfirmation
+        title="AWQM 초기화 범위 재확인"
+        body=("수집 종료 후 초기화 대상이 변경되었습니다. 아직 삭제하지 않았습니다.\n"
+              "현재 Windows 사용자 · 전체 초기화 · 백업 없이\n"
+              "대상 파일: 3개 → 2개\n예정 용량: 1,024 → 512바이트\n"
+              "공유 DB: 0개 → 0개\n미분류 보존: 1개\n\n변경된 범위로 초기화를 진행할까요?")
+        self.assertTrue(_matches_reset_reconfirmation(title,body))
+        for t,b in ((title+" (다른 창)",body),(title,body.replace("전체 초기화","수집 이력 초기화")),
+                    (title,body.replace("아직 삭제하지 않았습니다.","이미 삭제했습니다.")),
+                    (title,body+"\n추가 요청"),(title,"다른 확인")):
+            self.assertFalse(_matches_reset_reconfirmation(t,b))

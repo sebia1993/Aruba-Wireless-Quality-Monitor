@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 from threading import Lock
 from time import monotonic
 
-from .data_reset import Mode, ResetPlan, StalePlan
+from .data_reset import Mode, ResetPlan, StalePlan, preview
 from .collection_owner import CollectionBusy
-from .data_reset_fence import RecoveryRequired
+from .data_reset_fence import RecoveryRequired, ResetAdmissionFailure, require_startup_clear
 from .windows_security import current_sid
 
 RESET_CONFIRMATION = {Mode.HISTORY: "수집 이력 초기화", Mode.FULL: "전체 초기화"}
@@ -105,7 +105,7 @@ class DesktopResetHandoff:
         with self._lock:
             return bool(self._explicit_exit and self._ticket)
 
-    def finish(self, *, drained):
+    def finish(self, *, drained, reconfirm=None):
         with self._lock:
             ticket, self._ticket = self._ticket, None
             if ticket is None:
@@ -127,12 +127,58 @@ class DesktopResetHandoff:
                     from .windows_full_reset import run_windows_desktop_backed_full_reset as run
                 return "completed" if run(ticket.plan,ticket.backup_evidence,
                                           authorized=authorized).status == "completed" else "unconfirmed"
-            if ticket.plan.mode is Mode.HISTORY:
+            # Shutdown may flush SQLite or retire WAL sidecars. The old
+            # consent cannot authorize a different inventory. At most one
+            # native re-review; no marker may exist during a fresh review.
+            plan=ticket.plan
+            reviewed_again=False
+            guard_failed=False
+            if plan.mode is Mode.HISTORY:
                 from .windows_history_reset import run_windows_desktop_history_reset as run
             else:
                 from .windows_full_reset import run_windows_desktop_full_reset as run
-            return "completed" if run(ticket.plan, backup=False,
-                                      authorized=authorized).status == "completed" else "unconfirmed"
+            for _ in range(2):
+                require_startup_clear(plan.root)
+                current=preview(plan.root,plan.scope,plan.mode)
+                if current!=plan:
+                    if reviewed_again or not callable(reconfirm):
+                        return "not_started"
+                    from .data_reset_quiescence import _native_scope_root, _desktop_scm_state
+                    def current_owner():
+                        return (authorized() and _native_scope_root("desktop")==plan.root
+                                and _desktop_scm_state() in ("stopped","missing"))
+                    if not current_owner():
+                        return "not_started"
+                    try:
+                        validate_reset_plan_support(current,backup=False)
+                    except RecoveryRequired:
+                        return "not_started"
+                    deadline=self._clock()+_HANDOFF_LIFETIME
+                    reviewed_again=True
+                    if reconfirm(plan,current) is not True or self._clock()>=deadline or not current_owner():
+                        return "not_started"
+                    require_startup_clear(plan.root)
+                    if preview(plan.root,plan.scope,plan.mode)!=current:
+                        return "not_started"
+                    plan=current
+                elif guard_failed:
+                    # The guard reported changed data that cannot be
+                    # independently identified outside it; never blindly repeat.
+                    return "not_started"
+                try:
+                    return "completed" if run(plan,backup=False,
+                                              authorized=authorized).status=="completed" else "unconfirmed"
+                except ResetAdmissionFailure as exc:
+                    # Only these exact pre-marker categories allow another
+                    # review, and only if the prior consent is visibly stale.
+                    if exc.diagnostic not in ("guard_acquire.stale_inventory",
+                                              "guard_revalidate.stale_inventory"):
+                        raise
+                    require_startup_clear(plan.root)
+                    if reviewed_again:
+                        return "not_started"
+                    guard_failed=True
+            return "not_started"
         except (StalePlan, CollectionBusy):
             return "not_started"
         finally:

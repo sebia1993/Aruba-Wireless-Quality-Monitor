@@ -914,6 +914,69 @@ def _owned_reset_windows(owner):
     return rows
 
 
+def _matches_reset_reconfirmation(caption,body):
+    """Bound the only affirmative native action to the exact FULL fixture prompt."""
+    return (caption=="AWQM 초기화 범위 재확인" and isinstance(body,str) and
+            re.fullmatch(
+                r"수집 종료 후 초기화 대상이 변경되었습니다\. 아직 삭제하지 않았습니다\.\n"
+                r"현재 Windows 사용자 · 전체 초기화 · 백업 없이\n"
+                r"대상 파일: [0-9]+개 → [0-9]+개\n"
+                r"예정 용량: [0-9,]+ → [0-9,]+바이트\n"
+                r"공유 DB: [0-9]+개 → [0-9]+개\n"
+                r"미분류 보존: [0-9]+개\n\n변경된 범위로 초기화를 진행할까요\?",
+                body.replace("\r\n","\n")) is not None)
+
+
+def _approve_disposable_reset_reconfirmation(owner,root,username):
+    """Hosted synthetic standard-user fixture only; never a product route."""
+    if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}",username,re.I):
+        raise RuntimeError("Reset reconfirmation requires a disposable standard-user scope")
+    user=ctypes.WinDLL("user32",use_last_error=True)
+    user.FindWindowW.argtypes=(wintypes.LPCWSTR,wintypes.LPCWSTR)
+    user.FindWindowW.restype=wintypes.HWND
+    user.GetWindowThreadProcessId.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.DWORD))
+    user.GetClassNameW.argtypes=(wintypes.HWND,wintypes.LPWSTR,ctypes.c_int)
+    user.GetDlgItem.argtypes=(wintypes.HWND,ctypes.c_int)
+    user.GetDlgItem.restype=wintypes.HWND
+    user.IsWindowVisible.argtypes=(wintypes.HWND,)
+    user.SendMessageTimeoutW.argtypes=(wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM,
+        wintypes.UINT,wintypes.UINT,ctypes.POINTER(ctypes.c_size_t))
+    user.SendMessageTimeoutW.restype=wintypes.LPARAM
+    user.PostMessageW.argtypes=(wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM)
+    visitor=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+    user.EnumChildWindows.argtypes=(wintypes.HWND,visitor,wintypes.LPARAM)
+    title="AWQM 초기화 범위 재확인"
+    dialog=user.FindWindowW("#32770",title)
+    if not dialog or not user.IsWindowVisible(dialog):
+        return False
+    def owned(handle,kind):
+        pid=wintypes.DWORD();name=ctypes.create_unicode_buffer(64)
+        return bool(handle and user.GetWindowThreadProcessId(handle,ctypes.byref(pid))
+            and pid.value==owner and user.GetClassNameW(handle,name,len(name)) and name.value==kind)
+    if not owned(dialog,"#32770"):
+        return False
+    if os.path.lexists(root/".awqm-reset-pending.json"):
+        raise RuntimeError("Reset reconfirmation appeared after the startup fence")
+    matched=[]
+    @visitor
+    def child(handle,_):
+        if owned(handle,"Static"):
+            buf=ctypes.create_unicode_buffer(1024);count=ctypes.c_size_t()
+            if user.SendMessageTimeoutW(handle,0x000D,len(buf),ctypes.addressof(buf),
+                    0x0002,60,ctypes.byref(count)) and _matches_reset_reconfirmation(title,buf.value):
+                matched.append(handle)
+        return True
+    user.EnumChildWindows(dialog,child,0)
+    yes=user.GetDlgItem(dialog,6)  # IDYES, not a guessed key/default.
+    if (len(matched)!=1 or not owned(yes,"Button") or not owned(dialog,"#32770")
+            or user.FindWindowW("#32770",title)!=dialog
+            or os.path.lexists(root/".awqm-reset-pending.json")):
+        raise RuntimeError("Unrecognized or changed disposable reset scope review")
+    if not user.PostMessageW(yes,0x00F5,0,0): # BM_CLICK exact Yes button
+        raise RuntimeError("Could not explicitly approve disposable FULL review")
+    return True
+
+
 def verify_packaged_reset_restart(app, local, username, progress):
     """Exercise FULL only in the hosted disposable standard user's AWQM profile."""
     if not re.fullmatch(r"AwqmDesk[0-9a-f]{8}", username, re.IGNORECASE):
@@ -967,7 +1030,16 @@ def verify_packaged_reset_restart(app, local, username, progress):
             raise RuntimeError("Could not ask the exact old Desktop to exit")
         new_handle = None
         try:
-            wait_status = kernel.WaitForSingleObject(wintypes.HANDLE(process), 60000)
+            deadline=time.monotonic()+60
+            reconfirmed=False
+            wait_status=258
+            while time.monotonic()<deadline:
+                wait_status=kernel.WaitForSingleObject(wintypes.HANDLE(process),150)
+                if wait_status!=258:
+                    break
+                if not reconfirmed and _approve_disposable_reset_reconfirmation(old_pid,root,username):
+                    reconfirmed=True
+                    progress("packaged FULL exact changed post-drain scope explicitly reapproved")
             if wait_status != 0:
                 try:
                     evidence = packaged_reset_exit_evidence(root, _owned_reset_windows(old_pid), old_pid)
@@ -1007,7 +1079,8 @@ def verify_packaged_reset_restart(app, local, username, progress):
             if get_window() != (new_hwnd,new_pid):
                 raise RuntimeError("The restarted Desktop instance was not stable")
             return {"old_pid": old_pid, "new_pid": new_pid, "first_run": True,
-                    "collection_idle": True, "marker_retired": True, "exe_unchanged": True}
+                    "collection_idle": True, "marker_retired": True, "exe_unchanged": True,
+                    "post_drain_reconfirmed":reconfirmed}
         finally:
             if new_handle:
                 if get_window() == (new_hwnd,new_pid):

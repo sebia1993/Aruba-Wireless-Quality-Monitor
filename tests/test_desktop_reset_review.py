@@ -294,3 +294,98 @@ class DesktopReview(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
         self.assertEqual(core.read_bytes(),before)
+
+class PostDrainResetReview(unittest.TestCase):
+    def setUp(self):
+        from awqm.desktop_reset_handoff import DesktopResetHandoff
+        from awqm.data_reset import preview,Mode
+        self.root=Path(self.enterContext(TemporaryDirectory()))/"AWQM"/"desktop"
+        (self.root/"data").mkdir(parents=True)
+        self.file=self.root/"data"/"association.db"
+        self.file.write_bytes(b"original")
+        self.sid="S-1-5-21-1"
+        self.clock=[0.0]
+        self.enterContext(patch("awqm.desktop_reset_handoff.current_sid",side_effect=lambda:self.sid))
+        self.enterContext(patch("awqm.data_reset_quiescence._native_scope_root",return_value=self.root))
+        self.enterContext(patch("awqm.data_reset_quiescence._desktop_scm_state",return_value="missing"))
+        self.handoff=DesktopResetHandoff(clock=lambda:self.clock[0])
+        self.before=preview(self.root,"desktop",Mode.FULL)
+        self.assertTrue(self.handoff.queue(self.before,session="fixture",receipt="r"*32))
+        self.handoff.explicit_exit()
+
+    def test_post_drain_changed_inventory_requires_fresh_exact_confirmation(self):
+        from awqm.data_reset import preview,Mode
+        self.file.write_bytes(b"changed when fixture writer closed")
+        fresh=preview(self.root,"desktop",Mode.FULL)
+        approved=[]
+        def reconfirm(old,new):
+            approved.append((old,new))
+            self.assertEqual(self.file.read_bytes(),b"changed when fixture writer closed")
+            return True
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset",return_value=Mock(status="completed")) as run:
+            self.assertEqual(self.handoff.finish(drained=True,reconfirm=reconfirm),"completed")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0],fresh)
+        self.assertEqual(approved,[(self.before,fresh)])
+        self.assertIsNone(self.handoff.finish(drained=True,reconfirm=reconfirm))
+
+    def test_post_drain_cancel_preserves_changed_original(self):
+        self.file.write_bytes(b"new synthetic state")
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset") as run:
+            self.assertEqual(self.handoff.finish(drained=True,reconfirm=lambda *_:False),"not_started")
+            run.assert_not_called()
+        self.assertEqual(self.file.read_bytes(),b"new synthetic state")
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())
+
+    def test_change_during_reconfirmation_is_never_retried_or_deleted(self):
+        self.file.write_bytes(b"changed before dialog")
+        def reconfirm(*_):
+            self.file.write_bytes(b"changed while dialog open")
+            return True
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset") as run:
+            self.assertEqual(self.handoff.finish(drained=True,reconfirm=reconfirm),"not_started")
+            run.assert_not_called()
+        self.assertEqual(self.file.read_bytes(),b"changed while dialog open")
+
+    def test_existing_interrupted_marker_stops_without_reconfirmation(self):
+        from awqm.data_reset_fence import RecoveryRequired
+        marker=self.root/".awqm-reset-pending.json"
+        marker.write_bytes(b"untrusted marker")
+        confirmation=Mock(return_value=True)
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset") as run:
+            with self.assertRaises(RecoveryRequired):
+                self.handoff.finish(drained=True,reconfirm=confirmation)
+            confirmation.assert_not_called()
+            run.assert_not_called()
+        self.assertEqual(marker.read_bytes(),b"untrusted marker")
+
+    def test_guard_drift_before_any_marker_can_offer_one_new_review(self):
+        from awqm.data_reset import preview,Mode
+        from awqm.data_reset_fence import ResetAdmissionFailure
+        approvals=[];calls=[]
+        def native(plan,*,backup,authorized):
+            calls.append(plan)
+            if len(calls)==1:
+                self.file.write_bytes(b"late fixture drift under owner guard")
+                raise ResetAdmissionFailure("guard_acquire","stale_inventory")
+            self.assertEqual(plan,preview(self.root,"desktop",Mode.FULL))
+            return Mock(status="completed")
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset",side_effect=native):
+            self.assertEqual(self.handoff.finish(drained=True,reconfirm=lambda old,new:
+                approvals.append((old,new)) or True),"completed")
+        self.assertEqual(len(calls),2)
+        self.assertEqual(approvals,[(calls[0],calls[1])])
+
+    def test_repeated_guard_drift_never_offers_multiple_dialogs(self):
+        from awqm.data_reset_fence import ResetAdmissionFailure
+        confirmations=[];attempts=[]
+        def native(plan,*,backup,authorized):
+            attempts.append(plan)
+            self.file.write_bytes(b"late drift"*len(attempts))
+            raise ResetAdmissionFailure("guard_acquire","stale_inventory")
+        with patch("awqm.windows_full_reset.run_windows_desktop_full_reset",side_effect=native):
+            self.assertEqual(self.handoff.finish(drained=True,reconfirm=lambda *args:
+                confirmations.append(args) or True),"not_started")
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(len(confirmations),1)
+        self.assertFalse((self.root/".awqm-reset-pending.json").exists())

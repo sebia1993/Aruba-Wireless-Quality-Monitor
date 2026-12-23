@@ -83,8 +83,8 @@ class Dashboard:
     def abandon_pending_reset(self):
         self._reset_handoff.abandon()
 
-    def finish_pending_reset(self):
-        return self._reset_handoff.finish(drained=self._reset_drained)
+    def finish_pending_reset(self, *, reconfirm=None):
+        return self._reset_handoff.finish(drained=self._reset_drained,reconfirm=reconfirm)
 
     def lifecycle(self):
         with self._close_lock:
@@ -1285,6 +1285,34 @@ class DesktopWindow:
             self._shutdown.wait(timeout=SHUTDOWN_JOIN_TIMEOUT)
 
 
+RESET_RECONFIRM_TITLE = "AWQM 초기화 범위 재확인"
+
+
+def confirm_drained_reset_plan(previous,current):
+    """Native one-time review only after the Desktop's explicit drained exit."""
+    from .data_reset import Mode, ResetPlan
+    if (type(previous) is not ResetPlan or type(current) is not ResetPlan
+            or current.scope!="desktop" or previous.scope!=current.scope
+            or current.root!=previous.root or current.mode is not previous.mode
+            or previous==current):
+        return False
+    import win32gui as g
+    import win32con as c
+    old,new=previous.public(),current.public()
+    label="전체 초기화" if current.mode is Mode.FULL else "수집 이력 초기화"
+    # Counts only; path remains bound to the same current Windows user and
+    # verified root. Never use a prior approval for a newly observed plan.
+    message=("수집 종료 후 초기화 대상이 변경되었습니다. 아직 삭제하지 않았습니다.\n"
+             f"현재 Windows 사용자 · {label} · 백업 없이\n"
+             f"대상 파일: {old['file_count']}개 → {new['file_count']}개\n"
+             f"예정 용량: {old['reclaim_bytes']:,} → {new['reclaim_bytes']:,}바이트\n"
+             f"공유 DB: {old['mixed_database_count']}개 → {new['mixed_database_count']}개\n"
+             f"미분류 보존: {new['unclassified_count']}개\n\n"
+             "변경된 범위로 초기화를 진행할까요?")
+    return g.MessageBox(0,message,RESET_RECONFIRM_TITLE,
+                        c.MB_YESNO|c.MB_DEFBUTTON2|c.MB_ICONWARNING)==c.IDYES
+
+
 def run_desktop(portable, *, start_in_tray=False, show_log=False):
     import ctypes
     import time
@@ -1336,7 +1364,7 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
                     window.close()
             # Native user exit and all application-owned resources are closed.
             # Keep the Desktop singleton through the reset and final notice.
-            status = dashboard.finish_pending_reset()
+            status = dashboard.finish_pending_reset(reconfirm=confirm_drained_reset_plan)
             if status == "completed":
                 restart_status = status
             elif status in ("not_started", "unconfirmed"):
