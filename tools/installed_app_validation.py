@@ -1831,7 +1831,7 @@ def _import_hosted_rich_fixture(local,username):
     return manifest
 
 
-def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None, rich_manifest=None):
+def verify_packaged_reset_restart(app, local, username, progress, *, history_fixture=None, rich_manifest=None, backed=False):
     """Exercise the requested reset only in a disposable hosted user's profile."""
     mode="history" if history_fixture is not None else "full"
     label="수집 이력 초기화" if mode=="history" else "전체 초기화"
@@ -1875,8 +1875,12 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
             body = {"source": "/api/operations/data-reset-review", "fields": {"payload": json.dumps(fields)}}
             req = Request(base + "/api/desktop/analysis", data=json.dumps(body).encode(), method="POST",
                           headers={"Origin": base, "X-AWQM-Settings": token, "Content-Type": "application/json"})
-            with opener.open(req, timeout=10) as reply:
-                return reply.status, json.load(reply)
+            try:
+                with opener.open(req, timeout=10) as reply:
+                    return reply.status, json.load(reply)
+            except HTTPError as error:
+                with error:
+                    return error.code,json.load(error)
 
         # Read the original actual standard-user profile before any reset
         # changes its objects. The bounded categorical evidence is useful
@@ -1884,11 +1888,77 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
         progress("packaged "+mode+" original ACL categories " +
                  json.dumps(_disposable_reset_acl_evidence(root,username),sort_keys=True))
         progress("packaged "+mode+" requesting exact preview")
-        code, preview = request({"action": "preview", "mode": mode, "backup": False})
-        if code != 200 or preview.get("can_queue") is not True or not Path(preview["local_folder"]).samefile(root):
-            raise RuntimeError("Packaged reset not admitted for the synthetic standard-user data")
-        code, queued = request({"action": "execute", "mode": mode, "backup": False,
-                                "receipt": preview["receipt"], "confirmation": label})
+        backup_proofs=[]
+        if backed:
+            # This fixture can only run in the unique hosted standard-user
+            # profile provisioned by the existing sealed test transport.
+            if not re.fullmatch(r"AWQM-CI-[0-9a-f]{32}",Path(__file__).resolve().parent.name,re.I):
+                raise RuntimeError("Backed reset requires hosted fixture")
+            external=local/("AWQM-CI-Backup-"+uuid.uuid4().hex)/"approved"
+            external.mkdir(parents=True,exist_ok=False)
+            who=subprocess.check_output(["whoami.exe","/user","/fo","csv","/nh"])
+            sids=re.findall(rb"S-1-5-21-[0-9-]+",who)
+            if len(sids)!=1:raise RuntimeError("Disposable standard user SID unavailable")
+            sid=sids[0].decode("ascii")
+            subprocess.run(["icacls.exe",str(external),"/inheritance:r","/grant:r","*"+sid+":(OI)(CI)F","*S-1-5-18:(OI)(CI)F","*S-1-5-32-544:(OI)(CI)F"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            members=tuple(p for p in root.rglob("radio_5m_*.db") if p.is_file())
+            if not members:raise RuntimeError("Actual synthetic aggregate missing")
+            original={p:_fixture_digest(p) for p in members}
+            def unchanged():
+                return all(p.is_file() and _fixture_digest(p)==digest for p,digest in original.items()) and not marker.exists()
+            def create_and_review():
+                status, preview=request({"action":"preview","mode":mode,"backup":True})
+                cov=preview.get("backup_coverage",{})
+                count=sum(cov.get(k,0) for k in ("excluded_credentials","excluded_unsupported","review_only_projections"))
+                if status!=200 or preview.get("can_queue_verified_partial_backup") is not True or preview.get("can_queue_verified_backup") is True or count<1:
+                    raise RuntimeError("Packaged backed partial preview not admitted: "+json.dumps({"status":status,"partial":preview.get("can_queue_verified_partial_backup"),"complete":preview.get("can_queue_verified_backup"),"omissions":count}))
+                if not Path(preview["local_folder"]).samefile(root):raise RuntimeError("Wrong scope")
+                common={"mode":mode,"receipt":preview["receipt"]}
+                old=set(external.iterdir())
+                review={**common,"action":"backup_destination_review","destination":str(external)}
+                if request(review)[1].get("destination_verified") is not False:raise RuntimeError("Partial silently downgraded")
+                code,dst=request({**review,"partial":True})
+                if code!=200 or dst.get("destination_verified") is not True or set(external.iterdir())!=old or not unchanged():
+                    raise RuntimeError("Native destination review failed without copy: "+json.dumps({"status":code,"verified":dst.get("destination_verified"),"error":dst.get("error")}))
+                create={**common,"action":"backup_create_only","backup_receipt":dst["backup_receipt"],"acknowledged":True}
+                if request(create)[0]!=409 or set(external.iterdir())!=old:raise RuntimeError("Missing omission consent accepted")
+                code,job=request({**create,"partial_acknowledged":True})
+                if code!=202 or job.get("reset_queued") is not False:raise RuntimeError("Native backup job denied")
+                def terminal():
+                    status,result=request({"action":"backup_only_status","job":job["job"]})
+                    if status!=200:raise RuntimeError("Backup status unavailable")
+                    return result if result.get("state")!="running" else None
+                result=wait_for("Native backup did not finish",terminal,timeout=60)
+                if result.get("state")!="verified_partial" or result.get("reset_queued") is not False or not unchanged():raise RuntimeError("Backup copy unverified or original changed: "+str(result.get("state")))
+                name=result.get("snapshot_folder","")
+                if not re.fullmatch(r"AWQM-reset-[0-9a-f]{32}",name):raise RuntimeError("Wrong synthetic backup directory")
+                folder=external/name
+                if set(external.iterdir())-old!={folder}:raise RuntimeError("Unreviewed backup output")
+                manifest=json.loads((folder/"snapshot.json").read_bytes())
+                if manifest.get("format")!="awqm-reset-logical-partial-snapshot-1" or not manifest.get("files"):raise RuntimeError("Unexpected manifest format")
+                hashes={"snapshot.json":_fixture_digest(folder/"snapshot.json")}
+                for row in manifest["files"]:
+                    leaf=row[1]
+                    if not re.fullmatch(r"[0-9]{4}\.(?:db|policy.json|continuity.json|focus.json|core-timing.json|hang-timing.json)",leaf):raise RuntimeError("Unexpected snapshot member")
+                    if _fixture_digest(folder/leaf)!=row[5]:raise RuntimeError("Backup digest mismatch")
+                    hashes[leaf]=row[5]
+                if {p.name for p in folder.iterdir()}!=set(hashes):raise RuntimeError("Unexpected external backup files")
+                backup_proofs.append((folder,hashes))
+                final={**common,"action":"execute_partial","backup_job":job["job"],"confirmation":label,"final_omissions_confirmed":True,"omitted_count":count}
+                if request({**final,"final_omissions_confirmed":False})[0]!=400 or request({**final,"omitted_count":count+1})[0]!=409 or not unchanged():raise RuntimeError("Invalid final consent accepted")
+                return final
+            final=create_and_review()
+            code,queued=request(final)
+            if code!=202 or request({"action":"cancel_pending","receipt":final["receipt"]})[0]!=200 or not unchanged():raise RuntimeError("Backed reset cancellation failed")
+            if request(final)[0]!=409:raise RuntimeError("Cancelled receipt replay accepted")
+            final=create_and_review()
+            code,queued=request(final)
+        else:
+            code, preview = request({"action": "preview", "mode": mode, "backup": False})
+            if code != 200 or preview.get("can_queue") is not True or not Path(preview["local_folder"]).samefile(root):
+                raise RuntimeError("Packaged reset not admitted for the synthetic standard-user data")
+            code, queued = request({"action": "execute", "mode": mode, "backup": False,
+                                    "receipt": preview["receipt"], "confirmation": label})
         if code != 202 or queued.get("status") != "queued_for_explicit_exit":
             raise RuntimeError("Packaged reset did not queue for explicit exit")
         progress("packaged "+mode+" approved and queued; requesting exact old process exit")
@@ -1972,6 +2042,10 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
             closeouts = tuple(set(root.glob(".awqm-reset-closeout-*"))-prior_closeouts)
             if marker.exists() or len(closeouts) != 1 or json.loads(closeouts[0].read_bytes())["disposition"] != "commit":
                 raise RuntimeError("Reset did not retire the marker after a committed closeout")
+            if backed:
+                for folder,hashes in backup_proofs:
+                    if {p.name for p in folder.iterdir()}!=set(hashes) or any(_fixture_digest(folder/leaf)!=digest for leaf,digest in hashes.items()):
+                        raise RuntimeError("External backup changed or removed by reset")
             after_install=_installed_reset_identity(app,local)
             unchanged={key:after_install[key]==value for key,value in before_install.items()}
             if not all(unchanged.values()):
@@ -1984,7 +2058,8 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
                     "collection_idle": True, "marker_retired": True, "exe_unchanged": True,
                     "post_drain_reconfirmed":reconfirmed,"installed_identity_unchanged":unchanged,
                     "remembered_account_preserved":mode=="history","remembered_account_cleared":mode=="full",
-                    "rich_fixture":rich_evidence}
+                    "rich_fixture":rich_evidence,"backed_partial_verified":backed,
+                    "backed_cancellation_unchanged":backed,"external_backups_preserved":len(backup_proofs)}
         finally:
             if new_handle:
                 if get_window() == (new_hwnd,new_pid):
@@ -2127,19 +2202,22 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         progress("application exited cleanly")
         record["first_install"] = True
         if positive_choice is not None:
-            if positive_choice not in ("A","B","C","HISTORY") or full or prior_rc is not None:
+            if positive_choice not in ("A","B","C","HISTORY","BACKED_HISTORY","BACKED_FULL") or full or prior_rc is not None:
                 raise RuntimeError("Invalid positive hosted uninstall trial")
             record["desktop_shortcut_icon"]=verify_desktop_shortcut(desktop,app,source_icon)
             # The real prior FULL trial supplies a clean disposable app data
             # root and closes all resources before seeding a known raw shard.
             rich=_import_hosted_rich_fixture(local,username)
-            record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,rich_manifest=rich)
+            record["packaged_full_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,rich_manifest=rich,backed=positive_choice=="BACKED_FULL")
+            if positive_choice=="BACKED_FULL":
+                record.update(installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest(),passed=True)
+                return
             progress("seeding exact disposable positive history and preservation fixtures")
             expected=seed_disposable_uninstall_preview(local,username,positive=True)
             rich=_import_hosted_rich_fixture(local,username)
-            if positive_choice=="HISTORY":
+            if positive_choice in ("HISTORY","BACKED_HISTORY"):
                 progress("qualifying actual packaged HISTORY reset and preserved registration")
-                record["packaged_history_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,history_fixture=expected,rich_manifest=rich)
+                record["packaged_history_reset_restart"]=verify_packaged_reset_restart(app,local,username,progress,history_fixture=expected,rich_manifest=rich,backed=positive_choice=="BACKED_HISTORY")
                 uninstall_current_user(app,local,programs/"Aruba Wireless Quality Monitor.lnk")
             else:
                 progress("registering one exact synthetic unstarted device before uninstall")

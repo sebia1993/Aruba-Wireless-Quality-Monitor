@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [switch]$FieldRC,
       [switch]$UnresponsiveDesktop,
       [string]$OperationsManifest,
-      [ValidateSet('A','B','C','HISTORY')][string]$DataUninstallChoice,
+      [ValidateSet('A','B','C','HISTORY','BACKED_HISTORY','BACKED_FULL')][string]$DataUninstallChoice,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -145,12 +145,16 @@ try {
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($DataUninstallChoice -eq 'HISTORY') {
+    if ($DataUninstallChoice -eq 'BACKED_FULL') {
+        $proof = $result.packaged_full_reset_restart
+        $qualified = $result.first_install -and $proof.first_run -and $proof.marker_retired -and $proof.collection_idle -and $proof.exe_unchanged -and $proof.backed_partial_verified -and $proof.backed_cancellation_unchanged -and $proof.external_backups_preserved -eq 2 -and $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_removed -and $proof.rich_fixture.internal_backup_removed
+    } elseif ($DataUninstallChoice -in @('HISTORY','BACKED_HISTORY')) {
         $proof = $result.packaged_history_reset_restart
         $qualified = $result.first_install -and $proof.history_removed -and $proof.registered_devices_preserved -and
             $proof.settings_preserved -and $proof.collection_idle -and $proof.marker_retired -and $proof.exe_unchanged -and
             $proof.old_pid -gt 0 -and $proof.new_pid -gt 0 -and $proof.old_pid -ne $proof.new_pid -and
             $proof.rich_fixture.automatic_events_removed -and $proof.rich_fixture.manual_records_preserved -and $proof.rich_fixture.internal_backup_preserved
+        if ($DataUninstallChoice -eq 'BACKED_HISTORY') { $qualified = $qualified -and $proof.backed_partial_verified -and $proof.backed_cancellation_unchanged -and $proof.external_backups_preserved -eq 2 }
     } elseif ($DataUninstallChoice) {
         $proof = $result.native_data_uninstall
         $qualified = $result.first_install -and $proof.choice -eq $DataUninstallChoice -and

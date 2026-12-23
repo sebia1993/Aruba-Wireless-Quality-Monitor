@@ -86,7 +86,7 @@ class DesktopResetBackupReview:
             if self._pending_proof is not None and self._pending_proof[0]==owner:
                 self._pending_proof=None
             result={"coverage":coverage.public(),"destination_verified":False,"can_queue":False}
-            excluded = bool(coverage.credentials or coverage.unsupported)
+            excluded = bool(coverage.omissions)
             if type(partial) is not bool or not coverage.selected or partial != excluded:
                 return {**result,"backup_hold":"unsupported_coverage"}
             options = {"partial_coverage":coverage} if partial else {}
@@ -195,7 +195,7 @@ class DesktopResetBackupReview:
                 raise StalePlan("verified reset backup no longer applies")
             self._verified=None  # Even a failed recheck must spend the exact proof.
         coverage=review_reset_backup_coverage(plan)
-        if (not coverage.selected or coverage.credentials or coverage.unsupported
+        if (not coverage.selected or coverage.omissions
                 or proof.receipt.review!=proof.offer.native
                 or len(proof.receipt.rows)!=len(coverage.selected) or authorized() is not True):
             raise RecoveryRequired()
@@ -238,7 +238,7 @@ class DesktopResetBackupReview:
         coverage=review_reset_backup_coverage(plan)
         if (proof.receipt.review!=proof.offer.native
                 or proof.receipt.review.partial_coverage!=coverage or not coverage.selected
-                or not (coverage.credentials or coverage.unsupported)
+                or not (coverage.omissions)
                 or len(proof.receipt.rows)!=len(coverage.selected)
                 or authorized() is not True):
             raise RecoveryRequired()

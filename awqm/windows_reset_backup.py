@@ -72,7 +72,7 @@ def _approved_sources(plan, *, allow_registry_projection=False, partial_coverage
     if partial_coverage is not None:
         coverage = review_reset_backup_coverage(plan)
         if (type(partial_coverage) is not ResetBackupCoverage or partial_coverage != coverage
-                or not coverage.selected or not (coverage.credentials or coverage.unsupported)):
+                or not coverage.selected or not (coverage.omissions)):
             raise RecoveryRequired()
         # This does not alter the ResetPlan or authorize partial custody.
         paths = coverage.selected
@@ -475,7 +475,7 @@ def create_consented_windows_desktop_reset_backup(plan, review, coverage, consen
     selected = _admit(plan, review, authorized)
     if (type(consents) is not ResetBackupConsents
             or type(coverage) is not ResetBackupCoverage
-            or coverage.credentials or coverage.unsupported
+            or coverage.omissions
             or coverage.selected != tuple(name for name, _ in selected)):
         raise RecoveryRequired()
     consents.consume(owner_session, token, plan, coverage, review.destination_identity)
