@@ -159,7 +159,13 @@ def _operator_dependencies(db,name,tables):
     _empty(db,tables)
 
 
-def _ledger_evidence(state,live,authorized,*,days=()):
+def _ledger_evidence(state,live,authorized,*,days=(),modern_target=None):
+    if modern_target is not None:
+        from .manual_history_modern_evidence import BoundModernEvidence
+        if (type(modern_target) is not BoundModernEvidence or modern_target.state!=state
+                or modern_target.live!=live or modern_target.selection.days!=days
+                or modern_target.selection.live_stamp!=_closed_file(live/"hourly-rf-v2.db")):
+            raise PlanRejected("modern target evidence mismatch")
     deadline=monotonic()+3
     children=tuple(sorted(p.name for p in live.iterdir()))
     if len(children)>10000:
@@ -225,7 +231,13 @@ def _ledger_evidence(state,live,authorized,*,days=()):
         before=_closed_file(path)
         if before is None:
             raise PlanRejected("independent metadata missing")
-        _independent_metadata(path,before,deadline=deadline,authorized=authorized,days=days)
+        if name=="hourly-rf-v2.db" and modern_target is not None:
+            from .manual_history_modern_evidence import _schema,_windows,_validate_boundaries
+            with _read(path,deadline,authorized) as db:
+                _schema(db)
+                _validate_boundaries(db,_windows(days))
+        else:
+            _independent_metadata(path,before,deadline=deadline,authorized=authorized,days=days)
         observations.append((name,before))
     if control_fact:
         observations.append(control_fact)

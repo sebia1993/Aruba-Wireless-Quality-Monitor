@@ -277,3 +277,53 @@ def windows_desktop_raw_lease(state,collection,expected_sid,*,days,authorized,qu
         if not isinstance(exc,(OSError,ValueError,RuntimeError,sqlite3.Error)) and type(getattr(exc,"winerror",None)) is not int:
             raise
         raise PlanRejected("native raw Desktop writer unavailable") from None
+
+@contextmanager
+def windows_desktop_modern_rf_lease(state,collection,expected_sid,*,authorized,quiescent):
+    """Exact single modern RF candidate; never accepts an arbitrary basename."""
+    if (sys.platform!="win32" or not callable(authorized) or not callable(quiescent)
+            or type(expected_sid) is not str or current_sid()!=expected_sid):
+        raise PlanRejected("native modern RF writer unavailable")
+    from .manual_history_modern_evidence import _FILE
+    try:
+        state,identity=_canonical_root(Path(state))
+        collection,collection_id=_canonical_root(Path(collection))
+        if _canonical_root(_native_desktop_state())!=(state,identity):
+            raise PlanRejected("not the current native Desktop state root")
+        with local_collection_lease(),settings_restore_guard(state,strict_global=True):
+            def allowed():
+                if authorized() is not True or quiescent() is not True or current_sid()!=expected_sid:
+                    return False
+                from .desktop_app import service_state
+                current=resolve_runtime_storage_locations(state,owner="desktop")
+                return (service_state() in ("stopped","missing") and current.revision==0
+                        and _canonical_root(state)==(state,identity)
+                        and _canonical_root(current.collection)==(collection,collection_id))
+            with _pin_native_members(collection,(_FILE,),allowed,acl_owner=expected_sid) as pinned:
+                path=collection/_FILE
+                @contextmanager
+                def connect():
+                    from .manual_history_evidence import _closed_file
+                    if pinned.active() is not True or _closed_file(path) is None or pinned._busy:
+                        raise PlanRejected("modern RF writer no longer exclusively pinned")
+                    pinned._busy=True
+                    try:
+                        with closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True,timeout=0)) as db:
+                            if pinned.active() is not True:
+                                raise PlanRejected("modern RF writer identity changed")
+                            main=db.execute("PRAGMA database_list").fetchall()
+                            if len(main)!=1 or main[0][1]!="main" or Path(main[0][2]).resolve(strict=True)!=path:
+                                raise PlanRejected("modern RF writer is outside exact slot")
+                            yield db
+                            if pinned.active() is not True:
+                                raise PlanRejected("modern RF writer no longer pinned")
+                    finally:
+                        pinned._busy=False
+                yield type("ModernNativeLease",(),{"active":staticmethod(pinned.active),
+                                                    "connect":staticmethod(connect)})()
+    except PlanRejected:
+        raise
+    except Exception as exc:
+        if not isinstance(exc,(OSError,ValueError,RuntimeError,sqlite3.Error)) and type(getattr(exc,"winerror",None)) is not int:
+            raise
+        raise PlanRejected("native modern RF writer unavailable") from None
