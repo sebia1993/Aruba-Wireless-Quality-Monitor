@@ -273,19 +273,23 @@ def inspect_raw_terminal_candidate(root,intent,*,held):
 
 
 _FENCE=".awqm-raw-retirement-qualification"
+_CLOSEOUT=".awqm-raw-retirement-closeout"
 _CHAIN={"prepared":("delete_mode_verified","rolled_back"),
         "delete_mode_verified":("committed","rolled_back"),
         "committed":("modes_restored",),"rolled_back":("modes_restored",)}
 
 
 def require_raw_candidate_startup_clear(root):
-    try:
-        (Path(root)/_FENCE).lstat()
-    except FileNotFoundError:
-        return
-    except OSError:
-        pass
-    raise PlanRejected("raw retirement phase is not cleared")
+    # A separate protected closeout fence must retain the startup block
+    # while a terminal phase directory is archived and re-attested.
+    for marker in (_FENCE,_CLOSEOUT):
+        try:
+            (Path(root)/marker).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        raise PlanRejected("raw retirement phase is not cleared")
 
 
 class DisposableRawPhaseStore:
@@ -316,6 +320,7 @@ class DisposableRawPhaseStore:
     def begin(self,intent):
         if _canonical_root(self.root)!=(self.root,self.identity):
             raise PlanRejected("disposable phase root changed")
+        require_raw_candidate_startup_clear(self.root)
         self.folder.mkdir(mode=0o700)
         self._flushdir(self.root)
         self._write(intent,"prepared")

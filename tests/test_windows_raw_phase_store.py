@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 
 from awqm.manual_history_plan import PlanRejected, _canonical_root, _stamp
-from awqm.manual_history_raw_candidate import RawIntent, RawTarget, encode_raw_phase, require_raw_candidate_startup_clear
+from awqm.manual_history_raw_candidate import RawIntent, RawTarget, encode_raw_phase, require_raw_candidate_startup_clear, decode_raw_phase, _FENCE, _CLOSEOUT
 from awqm.windows_raw_phase_store import WindowsRawPhaseCandidateStore, _checked_chain, _checked_terminal_outcome
 
 
@@ -44,6 +44,16 @@ class NativePhaseCodec(TestCase):
             with self.assertRaises(PlanRejected):
                 _checked_terminal_outcome(chain,intent)
 
+    def test_closeout_guard_blocks_startup_even_after_phase_folder_moves(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            (root/_FENCE).mkdir()
+            guard=root/_CLOSEOUT
+            guard.mkdir()
+            (root/_FENCE).rename(root/".awqm-raw-retirement-receipt-fixture")
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+
     @skipUnless(sys.platform!="win32","portable denial")
     def test_non_windows_never_creates_native_fence(self):
         with TemporaryDirectory() as tmp:
@@ -71,6 +81,9 @@ class NativePhaseCodec(TestCase):
             p.begin(intent)
             self.assertEqual(p.read(),(intent,"prepared"))
             with self.assertRaises(PlanRejected):
+                p.prepare_closeout(intent)
+            self.assertFalse(p.closeout.exists())
+            with self.assertRaises(PlanRejected):
                 p.advance(intent,"committed")
             p.advance(intent,"delete_mode_verified")
             allow[0]=False
@@ -81,6 +94,21 @@ class NativePhaseCodec(TestCase):
             p.advance(intent,"modes_restored")
             self.assertEqual(p.read(),(intent,"modes_restored"))
             self.assertEqual(p.terminal_outcome(intent),"rolled_back")
+            allow[0]=False
+            with self.assertRaises(PlanRejected):
+                p.prepare_closeout(intent)
+            self.assertFalse(p.closeout.exists())
+            allow[0]=True
+            archive=root/(".awqm-raw-retirement-receipt-"+intent.operation)
+            archive.mkdir()
+            with self.assertRaises(PlanRejected):
+                p.prepare_closeout(intent)
+            self.assertFalse(p.closeout.exists())
+            archive.rmdir()
+            self.assertEqual(p.prepare_closeout(intent),"rolled_back")
+            self.assertEqual(decode_raw_phase((p.closeout/"00.json").read_bytes()),(intent,"rolled_back"))
+            with self.assertRaises(PlanRejected):
+                p.prepare_closeout(intent)
             with self.assertRaises(PlanRejected):
                 p.finish(intent)
             with self.assertRaises(PlanRejected):
@@ -94,3 +122,12 @@ class NativePhaseCodec(TestCase):
                 p.read()
             with self.assertRaises(PlanRejected):
                 require_raw_candidate_startup_clear(root)
+            (p.folder/"unexpected.json").unlink()
+            # Synthetic interruption after moving the directory only: even
+            # absence of the old name cannot release the startup guard.
+            p.folder.rename(archive)
+            with self.assertRaises(PlanRejected):
+                require_raw_candidate_startup_clear(root)
+            with self.assertRaises(PlanRejected):
+                p.begin(intent)
+            self.assertEqual(decode_raw_phase((p.closeout/"00.json").read_bytes()),(intent,"rolled_back"))

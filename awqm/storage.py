@@ -769,13 +769,18 @@ class Store:
         for p,s,hint in data:
             row=Radio(**json.loads(p))
             if row.source=="aos8-cli-unvalidated":
-                if radio_hashes_for and row.radio_id in radio_hashes_for:
-                    radio_hashes[row.radio_id] = sha256(p.encode("utf-8")).digest()
+                wanted = radio_hashes_for and row.radio_id in radio_hashes_for
+                digest = sha256(p.encode("utf-8")).digest() if wanted or hint is not None else None
+                if wanted:
+                    radio_hashes[row.radio_id] = digest
                 basis = None if hint is None else (
-                    "active_fallback" if hint == sha256(p.encode("utf-8")).hexdigest() else
-                    "provenance_unavailable"
+                    "active_fallback" if hint == digest.hex() else "provenance_unavailable"
                 )
-                rows.append({**asdict(row),"score":None,**json.loads(s),"client_count_basis":basis})
+                # Each row is born from a fresh json.loads above; no object
+                # or nested value is shared with the DB, another snapshot or
+                # another caller. The unpack retains Radio defaults while
+                # avoiding a recursive deepcopy of all 4,000 Radio rows.
+                rows.append({**vars(row),"score":None,**json.loads(s),"client_count_basis":basis})
         # Diagnostic incident events are recorded by QualityLedger. Legacy
         # fixture transition tables have no diagnostic provenance.
         snapshot = {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}

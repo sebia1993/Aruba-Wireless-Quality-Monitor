@@ -10,7 +10,8 @@ import sys
 
 from .manual_history_plan import PlanRejected, _canonical_root, _stamp
 from .manual_history_raw_candidate import (
-    _CHAIN, _FENCE, _LIMIT, RawIntent, decode_raw_phase, encode_raw_phase,
+    _CHAIN, _FENCE, _CLOSEOUT, _LIMIT, RawIntent, decode_raw_phase, encode_raw_phase,
+    require_raw_candidate_startup_clear,
 )
 from .windows_manual_history_lease import _handle_acl, _handle_id, _pin
 from .windows_security import current_sid
@@ -77,6 +78,7 @@ class WindowsRawPhaseCandidateStore:
         self.root, self.identity = _canonical_root(Path(state))
         self.collection, self.collection_identity = _canonical_root(self.root / "data")
         self.folder = self.root / _FENCE
+        self.closeout = self.root / _CLOSEOUT
         self.sid, self.owner_tag, self.active = expected_sid, owner_tag, active
         self.folder_identity = None
 
@@ -180,10 +182,11 @@ class WindowsRawPhaseCandidateStore:
             return result, len(names)
 
     def _append(self, intent, phase, index, volume, verify):
+        self._write_new(self.folder / f"{index:02d}.json", encode_raw_phase(intent, phase), volume, verify)
+
+    def _write_new(self, path, payload, volume, verify):
         import win32con, win32file
-        payload = encode_raw_phase(intent, phase)
         verify()
-        path = self.folder / f"{index:02d}.json"
         handle = win32file.CreateFile(
             str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE | win32con.READ_CONTROL,
             0, _security(self.sid), win32con.CREATE_NEW,
@@ -210,6 +213,7 @@ class WindowsRawPhaseCandidateStore:
         with self._owner_root() as (volume, still):
             # Exclusive creation only. Even an empty or malformed fence stops
             # future startup; there is no cleanup on failure.
+            require_raw_candidate_startup_clear(self.root)
             _mkdir_storage_stage(self.folder, desktop_private=True)
             with self._phase_dir(volume, still) as verify:
                 self._append(intent, "prepared", 0, volume, verify)
@@ -234,6 +238,45 @@ class WindowsRawPhaseCandidateStore:
         self._check(intent)
         with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
             return self._read(volume, verify, terminal_for=intent)[0]
+
+    def prepare_closeout(self, intent):
+        """Create an independent protected fence before any terminal rename.
+
+        This candidate is never called by the production reset or retention
+        routes. Both fences remain; neither object can be replaced or cleared
+        here. A separate, qualified terminal archive operation must verify
+        the saved point, actual restored modes and data before release.
+        """
+        from .storage_locations import _mkdir_storage_stage
+        self._check(intent)
+        with self._owner_root() as (volume, still), self._phase_dir(volume, still) as verify:
+            outcome, _ = self._read(volume, verify, terminal_for=intent)
+            payload = encode_raw_phase(intent, outcome)
+            archive=self.root/(".awqm-raw-retirement-receipt-"+intent.operation)
+            if _stamp(archive, directory=True) is not None or archive.is_symlink():
+                raise PlanRejected("raw terminal receipt already exists")
+            if _stamp(self.closeout, directory=True) is not None:
+                raise PlanRejected("native raw closeout already exists")
+            _mkdir_storage_stage(self.closeout, desktop_private=True)
+            before=_stamp(self.closeout,directory=True)
+            with _pin(self.closeout,directory=True,volume=volume,owner=self.sid) as (handle,identity):
+                _private_acl(handle,self.sid)
+                if before is None or identity[1]!=before[1]:
+                    raise PlanRejected("native raw closeout changed")
+                def guard():
+                    verify()
+                    _private_acl(handle,self.sid)
+                    if (_handle_id(handle,directory=True,volume=volume)!=identity
+                            or _stamp(self.closeout,directory=True)[:2]!=before[:2]):
+                        raise PlanRejected("native raw closeout changed")
+                path=self.closeout/"00.json"
+                self._write_new(path,payload,volume,guard)
+                if tuple(p.name for p in self.closeout.iterdir())!=("00.json",):
+                    raise PlanRejected("native raw closeout membership changed")
+                if self._read(volume,verify,terminal_for=intent)[0]!=outcome:
+                    raise PlanRejected("native raw terminal outcome changed")
+                guard()
+                return outcome
 
     def finish(self, intent):
         # A separately-qualified protected terminal rename and re-attestation
