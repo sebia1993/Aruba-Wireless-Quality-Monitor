@@ -360,3 +360,22 @@ class DisposablePositiveUninstallProofTests(unittest.TestCase):
                 external.write_bytes(b"changed")
                 with self.assertRaises(RuntimeError):
                     verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
+
+    def test_positive_lifecycle_requires_actual_confirmation_and_waits_for_real_fence_release(self):
+        from tools.installed_app_validation import _verify_positive_lifecycle
+        for state in (False,True,None):
+            with self.subTest(state=state):
+                observed=(True,True,True,True,True)
+                checks=iter([state,False])
+                _verify_positive_lifecycle(observed,False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"},"B",
+                     lambda:next(checks),wait=lambda message,probe,timeout: probe() or probe())
+        for observed,before,actual in (
+            ((True,True,True,True,False),False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"}),
+            ((True,True,True,True,True),True,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"}),
+            ((True,True,True,True,True),False,{"data_preview_confirmed":"C","status":"relaunch_blocked_during_verified_helper"})):
+            with self.assertRaises(RuntimeError):
+                _verify_positive_lifecycle(observed,before,actual,"B",lambda:False,
+                                           wait=lambda *args,**kwargs: self.fail("bad initial proof"))
+        with self.assertRaises(RuntimeError):
+            _verify_positive_lifecycle((True,True,True,True,True),False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"},"B",
+                     lambda:None,wait=lambda message,probe,timeout:probe())

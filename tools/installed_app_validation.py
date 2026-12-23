@@ -677,6 +677,30 @@ def verify_positive_uninstall_fixture(proof,choice,*,program_removed,registratio
                 program_removed=True,registration_removed=True)
 
 
+def _verify_positive_lifecycle(observed,before,actual,choice,fence_visible,*,wait=wait_for):
+    # The verified Inno clone holds the transferred singleton through
+    # program removal. Self-removal can precede final native handle teardown.
+    # Never accept an unknown or present mutex, or synthesize a confirmation.
+    evidence={"exact_chain":all(value is True for value in observed[:4]),
+              "fence_absent_before":before is False,
+              "fence_present_during":observed[4] is True,
+              "exact_choice_confirmed":actual.get("data_preview_confirmed")==choice,
+              "relaunch_blocked":actual.get("status")=="relaunch_blocked_during_verified_helper"}
+    if not all(evidence.values()):
+        raise RuntimeError("Native positive current-user lifecycle unavailable: "+json.dumps(evidence,sort_keys=True))
+    final={"fence_after":"unknown"}
+    def released():
+        state=fence_visible()
+        final["fence_after"]={True:"present",False:"absent",None:"unknown"}[state]
+        return state is False
+    try:
+        result=wait("Native clone lifetime did not release the Desktop singleton",released,timeout=20)
+    except TimeoutError:
+        result=False
+    if result is not True:
+        raise RuntimeError("Native positive current-user lifecycle unavailable: "+json.dumps({**evidence,**final},sort_keys=True))
+
+
 def seed_disposable_uninstall_preview(local, username, *, positive=False):
     """Create only new, valid synthetic history and configuration in the hosted user."""
     import stat
@@ -1173,9 +1197,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
         except FileNotFoundError:pass
         wait_for("Uninstaller self-removal not verified",
                  lambda:not uninstaller.exists() and not uninstaller.with_suffix(".dat").exists(),timeout=30)
-        if (not all(observed[:4]) or before is not False or observed[4] is not True
-                or fence_visible() is not False or actual.get("data_preview_confirmed")!=data_choice):
-            raise RuntimeError("Native positive current-user lifecycle unavailable")
+        _verify_positive_lifecycle(observed,before,actual,data_choice,fence_visible)
         return verify_positive_uninstall_fixture(positive_fixture,data_choice,
                    program_removed=True,registration_removed=True)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registration):
