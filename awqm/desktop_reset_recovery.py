@@ -183,12 +183,12 @@ def offer_native_reset_recovery(*, background=False):
     title = "AWQM 초기화 복구"
     warning = c.MB_OK | c.MB_ICONWARNING
     try:
-        from .desktop_reset_handoff import BACKED_RESET_NATIVE_QUALIFIED, PARTIAL_RESET_NATIVE_QUALIFIED
+        from .desktop_reset_handoff import BACKED_RESET_NATIVE_QUALIFIED, PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED
         capability = ({"allow_backed_history":True,"allow_backed_full":True}
                       if BACKED_RESET_NATIVE_QUALIFIED else {})
-        if PARTIAL_RESET_NATIVE_QUALIFIED:capability["allow_partial"]=True
+        if PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED:capability["allow_partial"]=True
         candidate = inspect_finalizing_reset(**capability)
-        if candidate.partial and not PARTIAL_RESET_NATIVE_QUALIFIED:raise RecoveryRequired()
+        if candidate.partial and not PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED:raise RecoveryRequired()
     except RecoveryRequired:
         g.MessageBox(0, "중단된 초기화의 마지막 검증 기록을 확인할 수 없습니다. "
                      "이번 확인에서는 수집을 시작하거나 데이터를 변경하지 않았습니다. "
@@ -207,7 +207,7 @@ def offer_native_reset_recovery(*, background=False):
         return (id_, phase, disposition) == (candidate.operation_id, candidate.phase, candidate.disposition)
     try:
         if candidate.partial:
-            if not PARTIAL_RESET_NATIVE_QUALIFIED:raise RecoveryRequired()
+            if not PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED:raise RecoveryRequired()
             if candidate.phase=="pre_custody" and candidate.disposition=="disarm":
                 from .windows_partial_reset_disarm import disarm_partial_reset_candidate
                 if disarm_partial_reset_candidate(operation_id=candidate.operation_id,authorize=approved,finish=True)!="disarmed":

@@ -64,12 +64,15 @@ class DesktopResetRecovery(unittest.TestCase):
         self.assertIn("확인하지 못했습니다", self.box.call_args.args[1])
 
     def test_partial_gate_decline_and_bound_native_dispositions(self):
-        from awqm.desktop_reset_handoff import PARTIAL_RESET_NATIVE_QUALIFIED
-        self.assertFalse(PARTIAL_RESET_NATIVE_QUALIFIED)
+        from awqm.desktop_reset_handoff import PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED
+        self.assertFalse(PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED)
+        from awqm.desktop_reset_handoff import PARTIAL_RESET_NATIVE_QUALIFIED, BACKED_RESET_NATIVE_QUALIFIED
+        self.assertTrue(PARTIAL_RESET_NATIVE_QUALIFIED)
+        self.assertFalse(BACKED_RESET_NATIVE_QUALIFIED)
         self.inspect.return_value=FinalizingReset("a"*32,Mode.FULL,"rollback",phase="sealed",partial=True)
         with patch("awqm.windows_partial_reset_coordinator.resume_partial_reset_candidate") as resume:
             self.assertFalse(offer_native_reset_recovery());resume.assert_not_called()
-            with patch("awqm.desktop_reset_handoff.PARTIAL_RESET_NATIVE_QUALIFIED",True):
+            with patch("awqm.desktop_reset_handoff.PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED",True):
                 self.box.return_value=self.constants.IDNO
                 self.assertFalse(offer_native_reset_recovery());resume.assert_not_called()
                 self.box.return_value=self.constants.IDYES

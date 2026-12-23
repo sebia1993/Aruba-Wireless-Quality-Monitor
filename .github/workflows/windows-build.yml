@@ -1,16 +1,16 @@
-name: VERIFY ONLY - Desktop partial backed native packaged reset
+name: VERIFY ONLY - native partial Desktop recovery prompt and exact NTFS dispositions
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  desktop-backed:
-    if: github.ref == 'refs/heads/verify/awqm-desktop-backed-reset'
+  partial-recovery:
+    if: github.ref == 'refs/heads/verify/awqm-desktop-partial-recovery'
+    runs-on: windows-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        choice: [BACKED_HISTORY, BACKED_FULL]
-    runs-on: windows-latest
-    timeout-minutes: 30
+        test: [full_pre_custody, history_pre_custody, full_sealed_rollback, history_sealed_rollback, full_terminal_commit, history_terminal_commit, full_closeout_commit, history_closeout_commit]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,58 +31,11 @@ jobs:
         run: python -m pip install -r requirements-build.txt
       - name: Check installed dependency consistency
         run: python -m pip check
-      - name: Enable exact partial handoff only in disposable verifier package
-        shell: pwsh
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/verify/awqm-desktop-backed-reset') { throw 'Verifier scope mismatch' }
-          python -c "from pathlib import Path; p=Path('awqm/desktop_reset_handoff.py'); s=p.read_text(encoding='utf-8'); assert s.count('PARTIAL_RESET_NATIVE_QUALIFIED = False') == 1 and s.count('BACKED_RESET_NATIVE_QUALIFIED = False') == 1; p.write_text(s.replace('PARTIAL_RESET_NATIVE_QUALIFIED = False','PARTIAL_RESET_NATIVE_QUALIFIED = True'),encoding='utf-8')"
-      - name: Build Windows folder EXE
-        run: python -m PyInstaller --noconfirm --clean --hide-console hide-early --hidden-import win32timezone --onedir --name AWQM --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" --add-data "awqm/assets/app.ico;awqm/assets" --icon "awqm/assets/app.ico" launcher.py
-      - name: Prepare exact verifier offline installer payload
-        shell: pwsh
-        run: |
-          python tools/windows_runtime.py verify dist/AWQM/AWQM.exe native-runtime.json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = (Get-Content VERSION.txt -Raw).Trim()
-          $zip = "AWQM_${version}_Win11_x64.zip"
-          Copy-Item README.md,VERSION.txt,native-runtime.json -Destination dist/AWQM
-          python -m pip freeze | Set-Content -Encoding utf8 dist/AWQM/BUILD-DEPENDENCIES.txt
-          python tools/windows_runtime.py stage-docs dist/AWQM
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist/AWQM -DestinationPath $zip
-          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  $zip" | Set-Content -Encoding ascii SHA256SUMS.txt
-      - name: Prepare Inno Setup 6 compiler
-        shell: pwsh
-        run: |
-          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (!(Test-Path -LiteralPath $compiler)) {
-            $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
-            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
-            if ((Get-FileHash -LiteralPath $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno Setup installer digest mismatch' }
-            $proc = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS' -WindowStyle Hidden -Wait -PassThru
-            if ($proc.ExitCode -ne 0) { throw "Inno Setup installation failed: $($proc.ExitCode)" }
-          }
-          if (!(Test-Path -LiteralPath $compiler)) { throw 'Inno Setup 6 compiler missing' }
-      - name: Build the single offline installer
-        shell: pwsh
-        run: |
-          ./tools/build-installer.ps1 -Payload dist/AWQM -OutputDirectory installer-output
-          $files = @(Get-ChildItem installer-output -Force)
-          if ($files.Count -ne 1 -or $files[0].Name -cne 'AWQM.exe' -or $files[0].PSIsContainer) { throw 'Unexpected delivery layout' }
-      - name: Actual backed Desktop and separate cancel in disposable profile
+      - name: Actual native recovery prompt, decline, reaffirm, terminal proof
         shell: pwsh
         env:
-          CHOICE: ${{ matrix.choice }}
+          CASE: ${{ matrix.test }}
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
-          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v0.47.0/AWQM-Setup.exe' -OutFile $baseline
-          if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ine '15732fb9827aa7ebae58d36f26d545ca257fa5a9e99ea6974d3ecb100afe75ec') { throw 'Baseline SHA-256 mismatch' }
-          ./tools/hosted_standard_user_validation.ps1 -Installer installer-output/AWQM.exe -Previous $baseline -DataUninstallChoice $env:CHOICE -Output backed-proof.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: desktop-backed-${{ matrix.choice }}
-          path: backed-proof.json
-          if-no-files-found: warn
-          retention-days: 3
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/verify/awqm-desktop-partial-recovery') { throw 'Verifier scope mismatch' }
+          python -m unittest "tests.test_windows_partial_reset_lifecycle.PartialNativeLifecycle.test_native_recovery_prompt_$env:CASE" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

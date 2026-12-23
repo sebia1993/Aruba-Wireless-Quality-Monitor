@@ -14,8 +14,11 @@ _HANDOFF_LIFETIME = 180
 # Keep the shipped route fail-closed until the exact hosted NTFS candidate
 # verifies both backed dispositions and the post-drain handoff.
 BACKED_RESET_NATIVE_QUALIFIED = False
-# V3 partial custody and startup recovery require their own native proof.
-PARTIAL_RESET_NATIVE_QUALIFIED = False
+# Fresh partial V3 handoff qualified through actual installed standard-user
+# HISTORY and FULL with separate consent, cancellation, and external readback.
+PARTIAL_RESET_NATIVE_QUALIFIED = True
+# The interrupted startup prompt is a separate native qualification boundary.
+PARTIAL_RESET_RECOVERY_NATIVE_QUALIFIED = False
 
 
 def validate_reset_plan_support(plan, *, backup, partial=False):
