@@ -127,6 +127,7 @@ def exercise(pw, root, desktop):
                   && title.backgroundColor!==card.backgroundColor && title.borderBottomStyle==='solid';
             }""")
         page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
+        page.get_by_role("button",name="전체 AP",exact=True).click()
         size = page.locator("#obs-ap-page-size")
         names = page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")
         expect(size).to_have_value("25")
@@ -218,6 +219,10 @@ def exercise(pw, root, desktop):
         page.locator("#noc-mode").click()
         root_noc = board.locator(".operator-noc")
         expect(root_noc).to_be_visible()
+        # The minimal Service fixture has no shared incident projection;
+        # the legacy evidence list is already the active list in that case.
+        if root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).count():
+            root_noc.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True).click()
         cycle = root_noc.locator("[data-focus-key=noc-auto-turn]")
         expect(cycle).to_have_attribute("aria-pressed", "false")
         expect(root_noc.locator(".operator-noc-card")).to_have_count(12)
@@ -264,10 +269,25 @@ def exercise(pw, root, desktop):
         page.locator("#noc-mode").click()
         publish({f"LAB-AP-{n:03d}": 40 for n in range(1, 17)})
         page.locator("#nav [data-view=observations]").click()
+        page.get_by_role("button",name="전체 AP",exact=True).click()
         page.set_viewport_size({"width": 390, "height": 540})
         expect(names).to_have_count(25)
-        assert page.locator('table[data-column-schema=obs-ap] tbody').evaluate(
-            "body=>getComputedStyle(body).display")== "grid"
+        # The row count can already match before Chromium finishes applying
+        # the viewport media query. Assert the exact same grid layout as a
+        # browser condition rather than a single immediate style snapshot.
+        body=page.locator('table[data-column-schema=obs-ap] tbody')
+        try:
+            expect(body).to_have_css("display","grid")
+        except AssertionError:
+            # Bounded structural timing evidence; no AP names or values.
+            print("OBS_NARROW_LAYOUT",page.evaluate("""() => {
+                const b=document.querySelector('table[data-column-schema=obs-ap] tbody');
+                return {width:innerWidth,media:matchMedia('(max-width:820px)').matches,
+                    display:b?getComputedStyle(b).display:null,
+                    adaptive:!!b?.closest('.obs-adaptive-table'),
+                    rowCount:b?.rows.length??null,screen:document.body.dataset.screen};
+            }"""),flush=True)
+            raise
         # Mobile cards wrap instead of requiring horizontal scrolling. Check
         # stable scroll coordinates on the desktop table immediately above
         # the responsive breakpoint.
@@ -355,6 +375,7 @@ def exercise(pw, root, desktop):
         expect(names).to_have_count(100)
         page.reload()
         page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
+        page.get_by_role("button",name="전체 AP",exact=True).click()
         expect(size).to_have_value("100")
         expect(names).to_have_count(100)
         # An AP-only quick filter must not leak into the Radio query.

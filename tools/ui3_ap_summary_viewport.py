@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit, parse_qs
 from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
 
@@ -44,7 +45,25 @@ def main():
                     page=b.new_page(viewport={"width":1366,"height":768})
                     page.clock.install(time=datetime.fromtimestamp(2002, tz=timezone.utc))
                     page.goto(url+"#settings="+key)
-                    page.locator("#nav [data-view=observations]").click()
+                    def first_review(response):
+                        request=response.request
+                        if request.method!="POST" or urlsplit(request.url).path!="/api/desktop/analysis":
+                            return False
+                        source=urlsplit(request.post_data_json.get("source",""))
+                        return source.path=="/api/observations/aps" and parse_qs(source.query).get("review")==["review"]
+                    # Navigation, backend proof, and DOM commit are distinct
+                    # stages. A cold Windows worker can take >5 seconds to
+                    # deliver the first valid AP query. Keep the one-row
+                    # assertion strict after observing its real response.
+                    with page.expect_response(first_review,timeout=20000) as pending:
+                        page.locator("#nav [data-view=observations]").click()
+                    response=pending.value
+                    assert response.status==200, f"C01 initial AP review HTTP {response.status}"
+                    initial=response.json()
+                    assert initial.get("available") is True and initial.get("total")==1 and len(initial.get("rows",[]))==1, (
+                        f"C01 initial review proof: available={initial.get('available')}, total={initial.get('total')}, rows={len(initial.get('rows',[]))}")
+                    body=page.locator("#obs-hub .obs-hub-body")
+                    expect(body).to_have_attribute("aria-busy","false")
                     row=page.locator('table[data-column-schema="obs-ap"] tbody tr')
                     expect(row).to_have_count(1)
                     expect(row).to_contain_text("16대")
@@ -56,7 +75,11 @@ def main():
                     total=page.locator(".ap-summary-total")
                     expect(total).to_contain_text("16대")
                     expect(total).to_be_in_viewport(ratio=1)
-                    expect(page.locator("#detailBody h4").filter(has_text="Radio · RF 관측")).to_be_in_viewport()
+                    expect(page.locator(".ap-incident-summary h4")).to_be_in_viewport()
+                    expect(page.locator(".ap-incident-summary").get_by_text("다음 확인:",exact=False)).to_be_in_viewport()
+                    rf_heading=page.locator("#detailBody h4").filter(has_text="Radio · RF 관측")
+                    rf_heading.scroll_into_view_if_needed()
+                    expect(rf_heading).to_be_in_viewport()
                     assert page.locator(".ap-summary-radio .table-wrap").evaluate(
                         "box => box.scrollWidth <= box.clientWidth + 1"), "AP Radio evidence requires horizontal scrolling"
                     equipment=page.locator(".ap-summary-equipment")
@@ -64,7 +87,9 @@ def main():
                     expect(page.locator(".operator-ap-note-editor")).to_be_hidden()
                     if screenshot := os.environ.get("AWQM_AP_SUMMARY_SCREENSHOT"):
                         page.screenshot(path=screenshot)
-                    expect(page.locator("#detailBody h4").filter(has_text="SSID별 연결")).to_be_in_viewport()
+                    ssid_heading=page.locator("#detailBody h4").filter(has_text="SSID별 연결")
+                    ssid_heading.scroll_into_view_if_needed()
+                    expect(ssid_heading).to_be_in_viewport()
                     equipment.get_by_text("장비·메모", exact=True).press("Enter")
                     expect(page.locator(".operator-ap-note-editor")).to_be_visible()
                     equipment.get_by_text("장비·메모", exact=True).press("Enter")

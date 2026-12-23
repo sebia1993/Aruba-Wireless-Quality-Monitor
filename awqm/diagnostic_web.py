@@ -576,6 +576,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             result.update(hang_web.noc_current(active_view, service_config.root, filters,
                                 base=service_config.hang_detection, admin=s.role=="admin",
                                 owners={t.id:t.ip for t in service_targets or ()}))
+                            from .ap_incident_review import noc_review_frame
+                            try:
+                                result["incident_review"]=noc_review_frame(active_view,{
+                                    "root":service_config.root,"admin":s.role=="admin","owner":True,
+                                    "registered":tuple(t.id for t in service_targets or ()),
+                                    "owners":{t.ip:t.id for t in service_config.targets}
+                                },filters,source="service",rf_list_reference=_v15().ap_rf_list_reference())
+                            except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError):
+                                result["incident_review"]={"schema":1,"state":"unavailable"}
                         if getattr(active_view, "observation_scope", None) is not None:
                             if service_config is not None and s.role in ("operator", "admin"):
                                 result.update(hang_web.overview(active_view, service_config.root,
@@ -632,7 +641,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                                   "owners": {t.ip:t.id for t in (
                                                       service_config.targets if service_config else service_targets or ()
                                                   ) if getattr(t, "ip", None)}
-                                              } if path.path in ("/api/incidents/cases","/api/incidents/targets") else None,
+                                              } if path.path in ("/api/incidents/cases","/api/incidents/targets","/api/observations/aps","/api/observations/ap") else None,
                                               source="service", role=s.role, desktop_cache=None, wlc_note_ids=wlc_note_ids, ap_note_ref=ap_note_ref,
                                               service_ap_alias_search=private_ap_alias_search if
                                               path.path=="/api/observations/aps" and expected and interests is not None
@@ -641,7 +650,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               rf_context=rf_ctx,
                                               command_periods=command_periods,
                                               ap_rf_list_reference=(lambda: _v15().ap_rf_list_reference())
-                                              if path.path == "/api/observations/aps" else None,
+                                              if path.path in ("/api/observations/aps","/api/observations/ap","/api/incidents/cases") else None,
                                               ap_client_surge=ap_client_surge if path.path in (
                                                   "/api/observations/aps", "/api/observations/ap",
                                               ) else None,

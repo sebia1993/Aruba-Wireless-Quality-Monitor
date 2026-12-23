@@ -223,6 +223,7 @@ window.AwqmUnified = (() => {
         radio&&tab==="ap"&&state.quick==="factory_name"))p.set("quick",state.quick);
     if(view==="observations"&&tab==="ap"&&state.area===true)p.set("area","1");
     if(radio&&(["severity","name",...metricSorts].includes(state.sort)||tab==="ap"&&apOnlySorts.includes(state.sort)))p.set("sort",state.sort);
+    if(view==="observations"&&tab==="ap"&&["all","confirmed","unknown"].includes(state.review))p.set("review",state.review);
     return p.toString();
   }
   function operatorReadShare(hash){
@@ -234,6 +235,7 @@ window.AwqmUnified = (() => {
     if(p.has("quick"))result.quick=p.get("quick");
     if(p.has("area"))result.area=p.get("area")==="1";
     if(p.has("sort"))result.sort=p.get("sort");
+    if(p.has("review"))result.review=p.get("review");
     const encoded=operatorShareFragment(result);
     if(!encoded)return null;
     const accepted=new URLSearchParams(encoded);
@@ -3137,11 +3139,28 @@ window.AwqmUnified = (() => {
     return merged.sort((a,b)=>weight(a)-weight(b));
   }
 
-  function operatorNocFrame(data, limited, page=0, now=Date.now()/1000) {
+  function operatorNocFrame(data, limited, page=0, now=Date.now()/1000, evidenceMode=false) {
     const PAGE_SIZE = 12;
     const source = data?.operator_noc, at = data?.published_at;
     const counts=operatorNocCounts(data,limited,now);
     const blank = (state, stamp=null) => ({state,page:0,pages:1,items:[],total:null,danger:null,watch:null,coverage:null,at:stamp,summary:counts});
+    const review=data?.incident_review;
+    if(review?.schema===1){
+      // Keep the same verified operational summary when reviewing the
+      // legacy source evidence. Show only one list at a time, not duplicates.
+      const legacy=operatorNocFrame({...data,incident_review:null},limited,evidenceMode?page:0,now);
+      const current=Number.isFinite(review.generated_at)&&review.generated_at<=now&&now-review.generated_at<180&&!data.paused;
+      if(evidenceMode)return {...legacy,review,current,evidenceMode:true};
+      if(review.state==="unavailable"||!review.summary||!Array.isArray(review.rows))
+        return {...blank("partial",at??null),summary:legacy.summary,review,current,evidenceMode:false};
+      const items=current?review.rows:[];
+      const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
+      page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
+      return {state:items.length?"candidates":current&&review.summary.complete&&review.summary.review===0&&review.summary.unknown===0?"clear":"partial",
+        page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),listed:items.length,
+        at:review.at,total:review.summary.review,summary:legacy.summary,review,current,evidenceMode:false,
+        danger:0,watch:0,coverage:review.summary.complete?"full":"partial"};
+    }
     if (!data?.available || data.paused || !Number.isFinite(at) || at<=0 || at>now || !source) return blank("unknown");
     if (now-at>=180) return blank("stale",at);
     const total = source.candidate_total, summary = operatorOverview(data, limited);
@@ -3175,9 +3194,10 @@ window.AwqmUnified = (() => {
       observed:summary.observed,expected:summary.expected,summary:{...counts,rf:(rfItems.length||rfClear)?rfItems.length:null}};
   }
   function operatorNocPanel(data, actions) {
-    const f=operatorNocFrame(data,actions.limited,actions.nocPage());
+    const f=operatorNocFrame(data,actions.limited,actions.nocPage(),Date.now()/1000,actions.nocEvidenceMode?.()===true);
     const root=node("section",null,"operator-noc");
     root.dataset.frame=f.state;
+    root.dataset.evidenceMode=String(f.evidenceMode===true);
     root.dataset.pages=f.pages;
     root.dataset.page=f.page;
     root.dataset.listed=f.listed||0;
@@ -3218,6 +3238,60 @@ window.AwqmUnified = (() => {
     if(meta)signal.append(node("p",meta));
     signal.append(node("small","출처별 AP 수는 중복될 수 있습니다. RF 후보는 실제 장애 판정이 아닙니다."));
     root.append(signal);
+    if(f.review){
+      const review=f.review, confirmed=node("section",null,"operator-noc-confirmed-summary");
+      confirmed.setAttribute("aria-label","서비스 영향 확인 장애");
+      const known=review.cases?.impact_confirmed;
+      const caseComplete=f.current&&review.cases?.complete===true;
+      const knownText=(Number.isSafeInteger(known)&&caseComplete)?known+"건":
+        Number.isSafeInteger(known)&&known>0?"확인 "+known+"건 · 전체 미확인":"미확인";
+      confirmed.append(node("h3","서비스 영향 확인 장애 · "+knownText));
+      if(!caseComplete)confirmed.append(node("p","최근 확인 결과 · 일부 범위 또는 근거 미확인"));
+      const allConfirmed=Array.isArray(review.confirmed_cases)?review.confirmed_cases:[];
+      const stageName={action_needed:"조치 필요",working:"조치 중",recovery_pending:"복구 확인 대기",held:"보류·예외"};
+      const caseElapsed=event=>Number.isFinite(event.started)&&Number.isSafeInteger(review.generated_at)&&
+        0<=event.started&&event.started<=review.generated_at?
+          " · 사건 경과 "+measure(Math.floor((review.generated_at-event.started)/60),"분")+" (조회 시점 기준)":" · 사건 경과 미확인";
+      for(const event of allConfirmed.slice(0,5)){
+        const line=node("div",null,"operator-noc-confirmed-case");
+        line.append(node("strong",(event.name||"AP 식별 미확인")+" · "+(event.controller||"소속 미확인")),
+          node("span",(event.id||"사건 번호 미확인")+" · "+(event.reason||"증상 미확인")),
+          node("small","시작 "+time(event.started)+" · 영향 확인 "+time(event.impact_at)+" · 최근 확인 "+time(event.updated)+caseElapsed(event)),
+          node("small",(stageName[event.workflow?.stage]||"상태 미확인")+" · "+
+            (event.assignee||(event.workflow?.assignee_state==="unassigned"?"미배정":"담당 미확인"))));
+        if(actions.openNocCase)line.append(button("사건 원본 보기",ev=>actions.openNocCase(event,ev.currentTarget),"noc-case:"+event.source+":"+event.id));
+        confirmed.append(line);
+      }
+      if(allConfirmed.length>5)confirmed.append(node("p","추가 영향 확인 사건 "+(allConfirmed.length-5)+"건"));
+      if(actions.openNocWorkflow)confirmed.append(button("영향 확인 사건 전체",ev=>actions.openNocWorkflow("impact",ev.currentTarget),"noc-cases-impact"));
+      root.prepend(confirmed);
+      const stages=node("dl",null,"operator-noc-counts");stages.setAttribute("aria-label","장애 처리 현황 집계");
+      const caseValues=review.cases||{}, apValues=review.summary||{};
+      const display=(n,unit,complete)=>Number.isSafeInteger(n)&&f.current&&complete?n+unit:
+        Number.isSafeInteger(n)&&n>0?"확인 "+n+unit+" · 전체 미확인":"미확인";
+      for(const [name,value,key,open] of [["확인 필요 AP",display(apValues.review,"대",apValues.complete===true),"review",actions.openNocReview],
+        ["현재 사건",display(caseValues.total,"건",caseValues.complete===true),"all",actions.openNocWorkflow],
+        ["조치 필요",display(caseValues.action_needed,"건",caseValues.complete===true),"action_needed",actions.openNocWorkflow],
+        ["조치 중",display(caseValues.working,"건",caseValues.complete===true),"working",actions.openNocWorkflow],
+        ["복구 확인 대기",display(caseValues.recovery_pending,"건",caseValues.complete===true),"recovery_pending",actions.openNocWorkflow],
+        ["보류·예외",display(caseValues.held,"건",caseValues.complete===true),"held",actions.openNocWorkflow],
+        ["수집 미확인",display(apValues.unknown,"대",apValues.complete===true),"unknown",actions.openNocReview]]){
+        const item=node("div");item.append(node("dt",name),node("dd",value));
+        if(open)item.append(button(name+" 보기",ev=>open(key,ev.currentTarget),"noc-view:"+key));
+        stages.append(item);
+      }
+      root.insertBefore(stages,signal);
+      if(actions.toggleNocEvidence){
+        const switcher=button(f.evidenceMode?"확인 필요 AP 목록으로":"RF·연결 전체 근거 보기",
+          ()=>actions.toggleNocEvidence(),"noc-evidence-mode");
+        switcher.setAttribute("aria-pressed",String(f.evidenceMode===true));
+        const secondary=node("div",null,"operator-noc-footer");
+        secondary.append(switcher,node("small",f.evidenceMode?
+          "원본 RF·연결·Hang 후보입니다. 실제 장애로 집계하지 않습니다.":
+          "연결 확인 불가·단발 RF 주의 등 전체 관측 근거는 보조 화면에서 확인할 수 있습니다."));
+        root.append(secondary);
+      }
+    }
     if(f.items.length){
       const list=node("ul",null,"operator-noc-cards");
       if(f.items.length<=4&&f.pages===1){
@@ -3234,6 +3308,41 @@ window.AwqmUnified = (() => {
         const observed=compact?node("div",null,"operator-noc-row-observed"):card;
         const nextSteps=compact?node("div",null,"operator-noc-row-next"):card;
         if(compact)card.append(observed,nextSteps);
+        if(row.review){
+          const labels={impact:"서비스 영향 확인",down:"AP 끊김",hang:"Hang 의심",repeat:"반복 연결",rf_danger:"RF 위험",rf_watch:"RF 연속 주의"};
+          const next={impact:"현장 조치 확인",down:"AP 전원과 포트 확인",hang:"서비스 영향 확인",repeat:"최근 연결 이력 확인",rf_danger:"RF 근거 검토",rf_watch:"추가 관측 확인"};
+          const kind=row.review.representative;
+          if(["impact","down","rf_danger"].includes(kind))card.dataset.tone="bad";
+          observed.append(node("span",(row.controller||"WLC 미확인")+" · "+row.review.reasons.map(reason=>labels[reason.kind]).filter(Boolean).join(" · ")));
+          for(const reason of row.review.reasons){
+            const name=labels[reason.kind]||"근거";
+            if(reason.kind==="impact"){
+              observed.append(node("small",name+" · 영향 확인 "+time(reason.impact_at)));
+            }else if(Number.isSafeInteger(reason.first_at)||Number.isSafeInteger(reason.last_at)){
+              const elapsed=Number.isSafeInteger(reason.observed_seconds)&&reason.observed_seconds>=0?
+                (reason.onset_unconfirmed===true?" · 최소 관측 경과 ":" · 관측 경과 ")+measure(Math.floor(reason.observed_seconds/60),"분")+" "+measure(reason.observed_seconds%60,"초"):
+                " · 관측 기간 미확인";
+              observed.append(node("small",name+" · 최초 "+time(reason.first_at)+" · 최근 "+time(reason.last_at)+elapsed));
+            }
+          }
+          const client=row.operator_reading;
+          observed.append(node("span","연결 단말 수 "+(Number.isSafeInteger(client?.total_clients)?client.total_clients+"대":"미측정")));
+          nextSteps.append(node("span","다음 점검: "+(next[kind]||"근거 확인")));
+          for(const event of row.cases||[])nextSteps.append(node("small",(event.id||"사건 번호 미확인")+" · "+
+            ({action_needed:"조치 필요",working:"조치 중",recovery_pending:"복구 확인 대기",held:"보류"}[event.workflow?.stage]||"상태 미확인")+
+            " · "+(event.assignee||(event.workflow?.assignee_state==="unassigned"?"미배정":"담당 미확인"))));
+          if(actions.openNocCase)for(const event of row.cases||[])
+            nextSteps.append(button("사건 원본 보기",ev=>actions.openNocCase(event,ev.currentTarget),"noc-row-case:"+event.source+":"+event.id));
+          if(!row.cases?.length)nextSteps.append(node("small","사건 미등록"));
+          if(!row.ledger_only&&actions.openNocAp&&operatorApToken(row.id))
+            nextSteps.append(button("AP 요약 보기",event=>actions.openNocAp({id:row.id,controller:row.controller},event.currentTarget),"noc-review:"+row.id));
+          const connectionRef=row.ledger_ref||row.review_connection_ref;
+          if(connectionRef&&actions.loadNocConnection){
+            const detail=node("details"),pane=node("div");detail.append(node("summary","최근 24시간 연결 이력"),pane);
+            detail.addEventListener("toggle",()=>{if(detail.open&&!pane.dataset.loaded)actions.loadNocConnection(pane,{ref:connectionRef,controller:row.controller});});
+            card.append(detail);
+          }
+        }
         if(link){
           const labels={disconnected:"AP 끊김",checking:"연결 확인 중",unavailable:"연결 확인 불가",connected:"최근 반복 연결"};
           const next={disconnected:"AP 전원과 포트 확인",checking:"다음 수집 결과 확인",

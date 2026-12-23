@@ -1,4 +1,5 @@
 """Exercise the unified desktop HTTP shell at physical Windows display sizes using synthetic stores."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode, open_interest
 from tools.ui3_routes import open_secondary, open_settings_category, expand_incident_tools
 import argparse
@@ -102,6 +103,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.get_by_role("heading",name="대역별 Radio 분포",exact=True)).to_be_visible()
                 expect(page.get_by_role("heading",name="채널별 Radio 분포",exact=True)).to_be_visible()
             if view == "observations":
+                open_all_ap(page)
                 expect(page.locator('table[data-column-schema="obs-ap"] tbody tr').first).to_be_visible()
                 expect(page.locator('#obs-hub .ap-mode-actions [data-ap-subview]')).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
             if view == "incidents":

@@ -18,6 +18,7 @@ from awqm.model import Radio
 from awqm.radio_observation_status import RADIO_COMMAND
 from awqm.search_filters import maintenance_id
 from awqm.storage import Store
+from tools.ui3_routes import open_all_ap
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
@@ -142,7 +143,8 @@ def main():
                 tokens=[view.token("obs-ap\0"+p) for p in (AP,PEER)]
                 with surface(browser,folder/"first",view,service=service) as page:
                     page.locator("#nav [data-view=observations]").click()
-                    open_ap_mode(page,"ap")
+                    open_ap_mode(page, "ap")
+                    open_all_ap(page)
                     for token in tokens:
                         expect(page.locator(f'[data-physical-ap="{token}"]')).to_have_text(SHARED_NAME)
                     first=collection(page,tokens)

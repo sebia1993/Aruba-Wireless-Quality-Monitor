@@ -1,6 +1,6 @@
 """Desktop scoped search and private, explicit Service AP alias editing."""
 from tools.ui3_routes import open_ap_equipment
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, open_all_ap
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +19,9 @@ def open_ap(page):
     page.set_default_timeout(6500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    # Alias and summary journeys require the full physical inventory, not
+    # the intentionally narrower default AP confirmation-needed cohort.
+    open_all_ap(page)
     return page.locator('table[data-column-schema="obs-ap"] tbody tr')
 
 

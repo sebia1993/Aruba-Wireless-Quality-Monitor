@@ -19,7 +19,7 @@ from tools.desktop_http_fixture import server
 from tools.ui3_noc_pager import publish_exact_demo_case
 
 
-def exercise(page, url, key, stamp, *, touch, delay_cases=False):
+def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=False):
     page.set_default_timeout(6500)
     page.clock.install(time=datetime.fromtimestamp(stamp + 1, tz=timezone.utc))
     errors = []
@@ -79,9 +79,12 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
     for name in ("AP 목록", "장애 관리"):
         reachable(quality.get_by_role("button", name=name, exact=True))
     controls = page.get_by_role("group", name="AP 상태별 조회")
-    for name in ("이상 의심 AP", "장애 AP"):
+    for name in ("확인 필요 AP", "장애 확정 AP", "전체 AP"):
         reachable(controls.get_by_role("button", name=name, exact=True))
     no_page_overflow()
+    activate(controls.get_by_role("button", name="전체 AP", exact=True))
+    expect(page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")).to_have_count(25)
+    expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
 
     row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="TEST-AP-02")
     activate(row.locator("[data-physical-ap]"))
@@ -111,6 +114,18 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
         assert held,"case route not captured"
         geometry="""node=>{const r=node.getBoundingClientRect();return {
           top:r.top,bottom:r.bottom,viewport:innerHeight,scrollY:window.scrollY}}"""
+        original_size=page.viewport_size
+        if delay_at_top:
+            # Deterministic extra case: the actual control is visible at the
+            # lower edge while the page has never been scrolled. Adapt only
+            # viewport height, not content or measurements; restore it after
+            # the asynchronous layout assertion.
+            page.evaluate("() => window.scrollTo(0,0)")
+            bottom=summary.evaluate("n=>n.getBoundingClientRect().bottom")
+            page.set_viewport_size({"width":original_size["width"],"height":max(300,int(bottom)+2)})
+            page.evaluate("() => window.scrollTo(0,0)")
+            assert abs(page.evaluate("window.scrollY"))<=1
+            assert summary.evaluate("n=>{let r=n.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1}")
         before=summary.evaluate(geometry)
         with page.expect_response(lambda r:r.request.post_data_json and str(r.request.post_data_json.get("source","")).startswith("/api/incidents/cases?")):
             held[0].continue_()
@@ -118,6 +133,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
         after=summary.evaluate(geometry)
         print("X02_DELAYED_CASE_GEOMETRY",json.dumps({"before":before,"after":after}),flush=True)
         assert abs(after["top"]-before["top"])<=2, "visible investigation control shifted after async index response"
+        if delay_at_top:page.set_viewport_size(original_size)
         page.unroute("**/api/desktop/analysis",delay_case)
     activate(summary)
     action = page.locator("#inc-current-formal").get_by_role("button", name="TEST-AP-02", exact=True)
@@ -130,9 +146,11 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False):
     activate(page.locator("#nav [data-view=overview]"))
     activate(page.locator("#noc-mode"))
     page.evaluate("() => window.awqmRefreshOverview()")
+    activate(page.get_by_role("button",name="RF·연결 전체 근거 보기",exact=True))
+    expect(page.locator(".operator-noc")).to_have_attribute("data-evidence-mode","true")
     cards = page.locator(".operator-noc-card")
     expect(cards).to_have_count(4)
-    expect(page.locator(".operator-noc-counts dd")).to_have_text(
+    expect(page.locator('[aria-label="관제 현황 집계"] dd')).to_have_text(
         ["4 / 4대", "126 / 128대", "1대", "1대", "1대", "1대"])
     activate(cards.first.get_by_text("최근 24시간 연결 이력", exact=True))
     expect(cards.first.get_by_role("cell", name="끊김 확인")).to_be_visible()
@@ -146,6 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", type=int, choices=range(14), help="Run one numbered diagnostic case.")
     parser.add_argument("--evidence", type=Path, help="Directory for screenshots of layout failures.")
+    parser.add_argument("--top-only", action="store_true", help="Run only the extra zero-scroll delayed index case.")
     args = parser.parse_args()
     if args.evidence:
         args.evidence.mkdir(parents=True, exist_ok=True)
@@ -170,7 +189,7 @@ def main():
             with ledger.transaction() as db:
                 ledger.observe(db, radio, "fixture", SimpleNamespace(status="DETECTED"), 50)
             with patch.object(devices.operations.diagnostics, "view", return_value=view):
-                for width, height, dpr, touch, forced in cases:
+                for width, height, dpr, touch, forced in ([] if args.top_only else cases):
                     page = browser.new_page(
                         viewport={"width": int(width/dpr), "height": int(height/dpr)},
                         device_scale_factor=dpr, has_touch=touch,
@@ -178,7 +197,7 @@ def main():
                     try:
                         assert page.evaluate("matchMedia('(forced-colors: active)').matches") == forced
                         exercise(page, url, key, stamp, touch=touch,
-                                 delay_cases=(width,height,dpr)==(1366,768,1.5) and not forced)
+                                 delay_cases=((width,height,dpr)==(1366,768,1.5) and not forced) or ((width,height,dpr)==(1366,768,1) and forced))
                     except Exception:
                         if args.evidence:
                             filename = f"x02-{width}x{height}-{dpr}-touch{touch}-forced{forced}.png"
@@ -189,6 +208,11 @@ def main():
                     print(json.dumps({"size": [width, height], "scale": dpr,
                                       "touch": touch, "forced_colors": forced, "screens": 4}),
                           flush=True)
+                if args.case is None or args.top_only:
+                    page=browser.new_page(viewport={"width":1366,"height":768},forced_colors="active")
+                    try:exercise(page,url,key,stamp,touch=False,delay_cases=True,delay_at_top=True)
+                    finally:page.close()
+                    print("X02 extra zero-scroll delayed case passed",flush=True)
             assert not devices.monitor.requests
     print("X02 synthetic Desktop: four screens, zero collector requests; native Windows DPI not tested.")
 

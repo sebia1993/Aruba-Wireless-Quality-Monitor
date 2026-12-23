@@ -158,6 +158,26 @@ class AvailabilityTests(unittest.TestCase):
         self.assertNotIn("private-episode", serialized)
         self.assertNotIn("sample-ap-", serialized)
 
+    def test_internal_review_reads_all_attention_without_changing_public_cap(self):
+        scope=dict(site="site",scope="east",controllers=["ctrl"],skew=30,uptime_verified=False)
+        self.s.configure({"scopes":[scope]},version=1,actor="admin",now=NOW,reason="test")
+        with self.s.write() as tx:
+            for row in tx.rows("watermarks"):
+                tx.db.execute("DELETE FROM ap_stability_watermarks WHERE key=?",(row["uid"],))
+            for i in range(40):
+                uid=f"site:02:00:00:00:00:{i:02x}"
+                tx.put("watermarks",uid,dict(uid=uid,at=NOW,deadline=NOW+660,
+                    controller="ctrl",scope="east",name="same",state="DOWN",
+                    severity="warning",risk="R0",last_valid=NOW,metrics={}))
+            tx.put("peers","east",dict(at=NOW,state="success",scope="east"))
+        public=self.read(admin=False,view="overview")["connection"]
+        internal=api.query(self.s,{"view":"overview"},admin=False,now=NOW,
+                           allowed_slots={"ctrl"},all_attention=True)["connection"]
+        self.assertEqual((public["attention_total"],len(public["rows"])),(40,25))
+        self.assertEqual((internal["attention_total"],len(internal["rows"])),(40,40))
+        self.assertEqual(len({r["ref"] for r in internal["rows"]}),40)
+        self.assertNotIn("site:02:",json.dumps(internal))
+
     def test_overview_enriches_only_scoped_connection_rows_without_raw_identifiers(self):
         from awqm.diagnostic_view import DiagnosticView
         from awqm.model import Radio

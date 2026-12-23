@@ -406,7 +406,7 @@ def _export(rows, window, at, fmt):
 
 
 
-def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None):
+def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None, raw_starts=None, all_attention=False, review_inventory=False):
     scopes = {item["scope"]: item for item in settings["scopes"]
               if access.slots is None or access.slots.intersection(item["controllers"])}
     base = dict(coverage="unconfigured", counts=None, attention_total=0,
@@ -443,7 +443,7 @@ def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None
         else:
             valid_at = None
         repeat = "repeat" in _groups(row, task)
-        if state == "connected" and not repeat:
+        if state == "connected" and not repeat and not review_inventory:
             continue
         ref = _ref(row["uid"])
         down_since = row.get("first_down")
@@ -452,18 +452,31 @@ def _connection_overview(tx, settings, rows, access, *, admin, now, problem=None
                 or not 0 < started <= down_since or not access.allows(row["controller"], down_since)
                 or down_since != (raw_starts or {}).get(row["uid"])):
             down_since = None
+        # A private inventory proof is available only from the same
+        # configured service-AP watermark. No raw identity leaves the API
+        # adapter unless an explicit internal caller requests it.
+        uid=row["uid"]
+        configured=scopes.get(row.get("scope"),{})
+        identity=(review_inventory and row.get("service")=="service"
+            and row.get("site")==configured.get("site")
+            and row["controller"] in configured.get("controllers",())
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",uid)
+            and uid.partition(":")[2]!="00:00:00:00:00:00"
+            and not int(uid.partition(":")[2][:2],16)&1
+            and row.get("reason") not in ("IDENTITY_UNRESOLVED","OWNER_CONFLICT","OWNER_UNCONFIRMED","SCOPE_CONFLICT","ACTIVE_CONFLICT"))
         attention.append(dict(ref=ref, name=(row.get("name") if admin else None) or "AP-" + ref[:8],
                               state=state, controller=row["controller"], scope=_scope(row["scope"], admin),
                               last_valid=valid_at, down_since=down_since,
                               occurrences=row.get("metrics", {}).get("24h", {}).get("occurrences") if repeat else None,
-                              reason="ACTIVE_CONFIRMATION_EXPIRED" if edge.get("expired") else row.get("reason")))
+                              reason="ACTIVE_CONFIRMATION_EXPIRED" if edge.get("expired") else row.get("reason"),
+                              **({"_review_uid":uid} if identity else {})))
     missing_scopes = set(scopes) - {row["scope"] for row, _ in allowed}
     bad_peers = any(tx.get("peers", name, {}).get("state") != "success" for name in scopes)
     attention.sort(key=lambda r: (rank[r["state"]], r["scope"], r["name"], r["ref"]))
     return dict(base, coverage="partial" if missing_scopes or bad_peers or counts["unavailable"] else "observed",
-                counts=counts, attention_total=len(attention), rows=attention[:25], last_valid=last_valid)
+                counts=counts, attention_total=(sum(r["state"]!="connected" or r["occurrences"] is not None for r in attention) if review_inventory else len(attention)), rows=attention if all_attention or review_inventory else attention[:25], last_valid=last_valid)
 
-def _listing(tx, params, settings, admin, token, now, access):
+def _listing(tx, params, settings, admin, token, now, access, *, all_attention=False, review_inventory=False):
     selected = params.get("filter", "all")
     if selected not in (*FILTERS, "all"):
         raise ValueError("invalid filter")
@@ -494,7 +507,7 @@ def _listing(tx, params, settings, admin, token, now, access):
         raise RuntimeError("snapshot changed")
     result = dict(counts=counts, top=top, snapshot=snapshot, at=at, total=len(selected_rows))
     if params.get("view") == "overview":
-        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts)
+        result["connection"] = _connection_overview(tx, settings, rows, access, admin=admin, now=now, raw_starts=raw_starts, all_attention=all_attention, review_inventory=review_inventory)
         alerts = tx.rows(
             "notifications",
             until=now,
@@ -542,7 +555,7 @@ def _quick_controls(settings, *, problem, admin, controllers, writable, tray_con
 
 
 def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slots=None,
-          history_windows=None, quick_context=None):
+          history_windows=None, quick_context=None, all_attention=False, review_inventory=False):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
@@ -608,7 +621,7 @@ def query(stability, params, *, admin, now, token=None, rf_pairs=(), allowed_slo
             if view == "overview" and (not settings["enabled"] or stability.problem):
                 return {**base, "connection": _connection_overview(
                     tx, settings, (), access, admin=admin, now=now, problem=stability.problem)}
-            return {**base, **_listing(tx, params, settings, admin, token, now, access)}
+            return {**base, **_listing(tx, params, settings, admin, token, now, access, all_attention=all_attention, review_inventory=review_inventory)}
         else:
             raise ValueError("invalid view")
     if admin:

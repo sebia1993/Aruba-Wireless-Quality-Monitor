@@ -80,6 +80,16 @@ class HangStorageTests(unittest.TestCase):
         self.assertIsNone(reader.noc_current_rows(now=120,owner_windows=[]))
         self.assertEqual(reader.noc_current_rows(now=761,owner_windows=[("192.0.2.4",0,1000)]),[])
 
+    def test_review_interval_requires_exact_open_incident_and_authorized_first_observation(self):
+        self.ledger.record_observation(sample(at=100,stage="SUSPECTED",entry_reason="H01_AP_MISSING"))
+        self.now=760
+        self.ledger.record_observation(sample(run="next",at=760,stage="SUSTAINED",entry_reason="H01_AP_MISSING"))
+        reader=HangStore(self.base,readonly=True)
+        self.assertEqual(reader.noc_current_rows(now=760,owner_windows=[("192.0.2.4",100,761)],review=True)[0]
+                         ["first_observed_utc"],100)
+        self.assertIsNone(reader.noc_current_rows(now=760,owner_windows=[("192.0.2.4",101,761)],review=True)[0]
+                          ["first_observed_utc"])
+
     def test_partial_results_and_ambiguous_owner_windows_are_not_current_counts(self):
         for n in range(129):
             ap=f"lab:02:00:00:00:00:{n:02x}"
