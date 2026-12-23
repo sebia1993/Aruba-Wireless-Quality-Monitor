@@ -20,6 +20,17 @@ def exercise(mode):
             core=root/"data/core.db";core.write_bytes(b"not exported")
             secret=root/"secrets/control-cred-desktop.json";secret.write_bytes(b"synthetic secret")
             original={p:p.read_bytes() for p in (radio,core,secret)}
+            from awqm.uninstall_scope import plan_owned_files
+            original_inventory=plan_owned_files(root,"desktop")
+            assert set(original_inventory.owned)=={p.relative_to(root).as_posix() for p in original}
+            # Only the reset fixture scope uses this snapshot. Keep ordinary
+            # Web audit/control reads and their ephemeral SQLite sidecars in
+            # the running synthetic profile; the candidate test intentionally
+            # reviews a frozen inventory, not that live application root.
+            from awqm.data_reset_journal import _root as checked_root
+            live_root=ops.root
+            def fixture_reset_root(candidate,scope):
+                return checked_root(root if candidate==live_root and scope=="desktop" else candidate,scope)
             def probe(plan,destination,*,authorized,partial_coverage=None):
                 assert authorized() and partial_coverage is not None
                 return WindowsResetBackupReview(plan.signature,"S-1-5-21-1",(1,2),destination,(3,4),"f"*32,partial_coverage)
@@ -28,7 +39,8 @@ def exercise(mode):
                 return WindowsResetBackupReceipt(review,(3,5),(3,6),tuple(("fixture",) for _ in review.partial_coverage.selected))
             controller=DesktopResetBackupReview(probe=probe,writer=writer,verify=lambda plan,review,receipt,**kw:receipt)
             handoff=DesktopResetHandoff(partial_enabled=True)
-            with (patch.object(ops,"root",root),patch.object(ops,"_reset_backup_review",controller),
+            with (patch("awqm.data_reset_journal._root",side_effect=fixture_reset_root),
+                  patch.object(ops,"_reset_backup_review",controller),
                   patch.object(ops,"reset_handoff",handoff),patch.object(ops,"_reset_runtime_idle",return_value=True),
                   patch("awqm.data_reset_quiescence._is_windows",return_value=True),
                   patch("awqm.data_reset_quiescence._native_scope_root",return_value=root),
@@ -42,6 +54,7 @@ def exercise(mode):
                 dialog=page.get_by_role("dialog",name="초기화 범위 확인")
                 from awqm.data_reset import preview
                 from awqm.reset_backup_logical import review_reset_backup_coverage
+                assert plan_owned_files(root,"desktop")==original_inventory, "Reset snapshot was changed by unrelated fixture requests"
                 coverage=review_reset_backup_coverage(preview(root,"desktop",mode))
                 omitted=coverage.omissions
                 if mode.value=="history":
@@ -77,6 +90,7 @@ def exercise(mode):
                 panel.get_by_role("button",name="초기화 예약 취소").click()
                 expect(panel).to_contain_text("초기화 예약 취소 · 데이터 변경 없음")
                 handoff.explicit_exit();assert handoff.finish(drained=True) is None;runner.assert_not_called()
+                assert plan_owned_files(root,"desktop")==original_inventory, "Reset snapshot inventory changed during UI-only review"
                 assert {p:p.read_bytes() for p in original}==original
                 assert not (root/".awqm-reset-pending.json").exists()
     print(f"Partial V3 {mode.value} candidate browser: omitted counts, independent first/final consent, queue/revoke; original bytes unchanged")
