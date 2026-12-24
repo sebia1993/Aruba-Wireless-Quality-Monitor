@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from time import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -30,9 +31,38 @@ def verify(page, *, service):
     # The login form can return before the asynchronous startup route is
     # applied. Wait for the initial dashboard to mount before navigating.
     expect(page.locator("#content .ui-kpi")).to_have_count(5)
-    page.locator("#nav [data-view=observations]").click()
-    expect(page.locator("body")).to_have_attribute("data-screen", "observations")
-    open_all_ap(page)
+    if service:
+        # Hold the genuine initial review request. The selected status must
+        # reflect actual review mode even before the inventory arrives.
+        held = []
+        def initial_review(url):
+            parts = urlsplit(url)
+            return parts.path == "/api/observations/aps" and parse_qs(parts.query).get("review") == ["review"]
+        page.route(initial_review, lambda route: held.append(route), times=1)
+        try:
+            with page.expect_request(lambda request: initial_review(request.url)):
+                page.locator("#nav [data-view=observations]").click()
+            expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+            expect(page.locator('#obs-hub [data-ap-review-mode="review"]')).to_have_attribute("aria-pressed","true")
+            card=page.locator('#obs-hub [data-ap-review-mode="all"]')
+            expect(card).to_be_visible()
+            assert held, "initial genuine review request not held"
+            assert card.get_attribute("aria-pressed")=="false", "all card announced selected during review request"
+        finally:
+            for route in held:
+                route.continue_()
+        def all_response(response):
+            parts=urlsplit(response.url)
+            return parts.path=="/api/observations/aps" and parse_qs(parts.query).get("review")==["all"]
+        with page.expect_response(all_response) as response:
+            open_all_ap(page)
+        assert response.value.status==200
+        assert response.value.json()["total"]==8
+        expect(card).to_have_attribute("aria-pressed","true")
+    else:
+        page.locator("#nav [data-view=observations]").click()
+        expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+        open_all_ap(page)
     primary = page.locator("#obs-hub-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(primary).to_be_visible()
@@ -98,6 +128,7 @@ def verify(page, *, service):
     query = page.locator("#obs-hub-query")
     query.fill("same")
     expect(table).to_have_count(1)
+    expect(page.locator('#obs-hub [data-ap-review-mode="all"]')).to_have_attribute("aria-pressed","true")
     down = page.locator("#obs-open-down")
     expand_ap_secondary(page)
     down.click()
