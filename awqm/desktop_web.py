@@ -190,9 +190,13 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return {**header, "hosts": hosts}
 
     def do_POST(self):
+        # This authenticated, read-only route reports progress while admitted
+        # writes drain. It cannot enqueue device or settings work.
+        if self.path == "/api/desktop/lifecycle":
+            return self._handle_post()
         with self.server.post_gate.enter() as accepted:
             if not accepted:
-                return self._json(503, {"error": "desktop_shutdown"})
+                return self._json(503, {"reason": "desktop_shutdown", "error": "AWQM 종료 요청을 받았습니다."})
             return self._handle_post()
 
     def _handle_post(self):

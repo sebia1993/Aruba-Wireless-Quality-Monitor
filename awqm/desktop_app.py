@@ -186,14 +186,21 @@ class Dashboard:
                                 post_drained and (background is None or not background.is_alive()))
                         elif self.lifecycle() == "shutdown_requested":
                             # Keep the authenticated listener usable during explicit drain.
+                            # Closing the owner while an admitted save/readback
+                            # runs on a daemon HTTP thread can report successful
+                            # shutdown before the durable response. The native
+                            # coordinator still has its unchanged bounded grace.
                             try:
+                                server.post_gate.drain(timeout=None)
                                 self._close_devices()
                             finally:
                                 stop_listener()
                         else:
-                            # OS shutdown and ordinary context exit retain listener-first cleanup.
+                            # Stop new work before releasing the owner. The
+                            # cleanup worker may outlive the session grace.
                             try:
                                 stop_listener()
+                                server.post_gate.drain(timeout=None)
                             finally:
                                 self._close_devices()
 
