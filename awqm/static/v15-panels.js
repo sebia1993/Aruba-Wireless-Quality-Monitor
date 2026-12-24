@@ -1018,8 +1018,12 @@ window.AwqmV15Panels = (() => {
       closeHeaderPopover();
       return;
     }
-    if(desktopHost)syncStartup(host,opts);
     const hc = opts.headerControl;
+    // The header state comes from the authenticated device snapshot. A bare
+    // desktop URL has never had a grant: do not turn its reopening guidance
+    // into a manufactured session expiry by polling the startup endpoint.
+    if(desktopHost&&hc)syncStartup(host,opts);
+    else if(desktopHost){startupOpts={...opts,hidden:true};++startupEpoch;if(startupHost)startupHost.hidden=true;}
     const state = hc?.state;
     const key = desktopHost ? JSON.stringify(hc) : "service-admin";
     host.hidden = false;

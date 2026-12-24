@@ -8,7 +8,49 @@ from tests.test_startup_recovery import StartupRecoveryTests,until
 from tests.test_startup_recovery_cohort import exercise_cohort
 
 
+
+def verify_startup_capability(browser):
+    # A bare desktop URL never held a capability. Preserve the reopening
+    # guidance, rather than manufacturing a session expiry from startup poll.
+    test=StartupRecoveryTests();test.setUp()
+    try:
+        base=f'http://127.0.0.1:{test.port}/'
+        page=browser.new_page()
+        try:
+            page.goto(base+'devices')
+            expect(page.locator('#notice')).to_contain_text('Windows AWQM')
+            page.wait_for_timeout(1450)  # two ordinary startup poll intervals
+            expect(page.locator('#notice')).to_contain_text('Windows AWQM')
+            expect(page.locator('#startup-recovery-panel')).to_have_count(0)
+            assert not test.logins
+        finally:page.close()
+        page=browser.new_page()
+        try:
+            page.goto(base+'#settings='+test.token)
+            panel=page.locator('#startup-recovery-panel')
+            expect(panel).to_contain_text('점검 준비 완료')
+            # Send the next real status request with a revoked grant. The
+            # unchanged HTTP auth policy must return 403 and retire the panel.
+            def revoke(route):
+                data=route.request.post_data_json if route.request.method=='POST' else None
+                if isinstance(data,dict) and data.get('action')=='startup_status':
+                    route.continue_(headers={**route.request.headers,'x-awqm-settings':'revoked-fixture'})
+                else:route.continue_()
+            page.route('**/api/desktop/devices',revoke)
+            with page.expect_response(lambda r:r.status==403 and r.url.endswith('/api/desktop/devices')) as denied:
+                expect(page.locator('#notice')).to_contain_text('인증 세션 만료')
+            assert denied.value.status==403
+            expect(panel).to_be_hidden()
+            page.wait_for_timeout(850)
+            expect(panel).to_be_hidden()
+            assert not test.logins
+        finally:page.close()
+    finally:test.doCleanups()
+    print('Startup capability browser PASS: bare URL guidance, valid capability, real 403 expiry, zero SSH')
+
+
 def verify(browser,output=None):
+    verify_startup_capability(browser)
     test=StartupRecoveryTests();test.setUp()
     def capture(page,name):
         if output:page.screenshot(path=output/(name+'.png'))
