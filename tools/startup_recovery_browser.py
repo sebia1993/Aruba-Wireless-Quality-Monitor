@@ -77,9 +77,64 @@ def verify_unknown_service(browser):
     print('Startup service readiness browser PASS: unknown service not ready, actual start blocked, zero SSH')
 
 
+def verify_polling_cadence(browser):
+    # Two authenticated tabs share the same backend request. Keep the real
+    # idle request budget and prove passive discovery without changing the
+    # existing active/cancel semantics or issuing extra device logins.
+    import time
+    test=StartupRecoveryTests();test.setUp()
+    pages=[browser.new_page(),browser.new_page()]
+    seen=[[],[]]
+    try:
+        for page,records in zip(pages,seen):
+            def observe(req,records=records):
+                if req.method=='POST' and req.url.endswith('/api/desktop/devices') and req.post_data_json=={'action':'startup_status'}:
+                    records.append(time.monotonic())
+            page.on('request',observe)
+            page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
+            expect(page.locator('#startup-recovery-panel')).to_contain_text('점검 준비 완료')
+        first,other=pages
+        panel=other.locator('#startup-recovery-panel')
+        # Warm, identical 4.3s real-time windows: at most three idle reads,
+        # but at least one (passive cross-tab discovery remains enabled).
+        count=len(seen[1]);other.wait_for_timeout(4300)
+        idle=len(seen[1])-count
+        assert 1<=idle<=3,('idle startup polling',idle)
+        with closing(sqlite3.connect(test.core)) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            started=time.monotonic()
+            first.locator('#header-collection-action').click()
+            expect(panel).to_contain_text('자동 복구 중',timeout=5000)
+            assert time.monotonic()-started<5
+            count=len(seen[1])
+            # During the actual held retry, read-only status advances rapidly.
+            other.wait_for_timeout(1450)
+            active=len(seen[1])-count
+            assert active>=1,('active startup polling',active)
+            panel.get_by_role('button',name='자동 복구 취소').click()
+            expect(panel).to_contain_text('점검 시작 취소')
+            expect(first.locator('#startup-recovery-panel')).to_contain_text('점검 시작 취소')
+            assert not test.logins
+            writer.rollback()
+        count=len(seen[1]);other.wait_for_timeout(4300)
+        terminal=len(seen[1])-count
+        assert 1<=terminal<=3,('terminal startup polling',terminal)
+        other.locator('#noc-mode').click();expect(panel).to_be_hidden()
+        count=len(seen[1]);other.wait_for_timeout(2300)
+        assert len(seen[1])==count
+        other.keyboard.press('Escape');expect(panel).to_be_visible()
+        assert not test.logins
+        test._assert_preserved()
+        print(f'Startup polling browser PASS: idle {idle}/4.3s, active {active}/1.45s, terminal {terminal}/4.3s, NOC zero, cross-tab cancel, SSH zero')
+    finally:
+        for page in pages:page.close()
+        test.doCleanups()
+
+
 def verify(browser,output=None):
     verify_startup_capability(browser)
     verify_unknown_service(browser)
+    verify_polling_cadence(browser)
     test=StartupRecoveryTests();test.setUp()
     def capture(page,name):
         if output:page.screenshot(path=output/(name+'.png'))

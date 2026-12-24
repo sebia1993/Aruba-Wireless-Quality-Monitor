@@ -912,7 +912,7 @@ window.AwqmV15Panels = (() => {
       if(data.action==="startup_begin"&&result?.startup){startupReceipt=result.startup;paintStartup();}
       return result;
     } finally {
-      try { if(data.action==="startup_begin")void window.awqmRefreshDevices();else await window.awqmRefreshDevices(); }
+      try { if(data.action==="startup_begin")void window.awqmRefreshDevices();else {await window.awqmRefreshDevices();void pollStartup(true);} }
       catch { /* keep the original action result; refresh never repeats the command */ }
       finally { headerPending = false; }
     }
@@ -942,18 +942,32 @@ window.AwqmV15Panels = (() => {
     profile_db_unavailable:"장비 설정 DB 접근을 확인하세요.",registration_review_pending:"등록 장비의 연결 및 장비 유형 확인을 먼저 진행하세요.",start_unavailable:"등록 정보와 수집 권한, 저장소 상태를 확인하세요."};
   const startupRows={waiting:"연결 대기",authenticating:"인증 중",collecting:"첫 수집 중",waiting_result:"첫 결과 미확인 · 다음 관측 대기",complete:"수집 완료",reconnecting:"첫 결과 확인 · 재접속 대기",failed:"실패",held:"보류"};
   const startupRowReasons={auth_failed:"공통 계정 인증 거부 · 계정 확인",auth_blocked:"공통 계정 확인 대기",key_changed:"SSH 키 불일치 · 관리자 확인",role_held:"장비 역할 확인 필요",skipped:"앞선 연결 결과에 따라 보류",user_stopped:"사용자가 중지한 장비",close_failed:"SSH 종료 확인 필요",storage_error:"저장소 확인 필요",first_result_unconfirmed:"첫 명령 결과 미확인 · 기존 수집 주기에 따라 다음 관측 확인",unreachable:"연결 실패",failed:"수집 실패"};
-  let startupReceipt=null,startupHost=null,startupOpts=null,startupTimer=null,startupPolling=false,startupPaintKey="",startupEpoch=0;
+  let startupReceipt=null,startupHost=null,startupOpts=null,startupTimer=null,startupPolling=false,startupPaintKey="",startupEpoch=0,startupPollAt=-Infinity;
   function startupActive(){return startupReceipt&&!["checking","ready","blocked","complete","cancelled","unchanged"].includes(startupReceipt.phase);}
+  function startupUnavailable(opts){
+    return !opts||opts.expired||opts.hidden||opts.kioskActive||opts.view==="noc";
+  }
   function syncStartup(host,opts){
+    const wasUnavailable=startupUnavailable(startupOpts);
     startupOpts=opts;
     if(!startupHost){startupHost=el("section",null,"startup-recovery-panel");startupHost.id="startup-recovery-panel";startupHost.setAttribute("aria-label","점검 시작 상태");host.closest(".workspace-heading")?.after(startupHost);}
-    startupHost.hidden=opts.expired||opts.kioskActive||opts.view==="noc";
-    if(!startupTimer){startupTimer=setInterval(pollStartup,700);void pollStartup();}
+    startupHost.hidden=startupUnavailable(opts);
+    if(!startupTimer){
+      startupTimer=setInterval(pollStartup,700);
+      document.addEventListener("visibilitychange",()=>{if(!document.hidden)void pollStartup(true);});
+      void pollStartup(true);
+    }else if(wasUnavailable&&!startupUnavailable(opts))void pollStartup(true);
     paintStartup();
   }
-  async function pollStartup(){
-    if(startupPolling||!startupHost||startupOpts?.expired||startupOpts?.hidden||startupOpts?.kioskActive||startupOpts?.view==="noc"||document.hidden||!window.awqmDeviceApi)return;
-    startupPolling=true;const epoch=startupEpoch;
+  async function pollStartup(force=false){
+    if(force===true)startupPollAt=-Infinity;
+    if(startupPolling||!startupHost||startupUnavailable(startupOpts)||document.hidden||!window.awqmDeviceApi)return;
+    const now=performance.now(),fast=!startupReceipt||startupReceipt.phase==="checking"||startupActive();
+    // One timer, fast updates only during a real startup/check. Ordinary
+    // readiness and terminal receipts remain discoverable across tabs, but
+    // need at most one background read in roughly three timer ticks.
+    if(!fast&&now-startupPollAt<2000)return;
+    startupPolling=true;startupPollAt=now;const epoch=startupEpoch;
     try{const result=await window.awqmDeviceApi({action:"startup_status"});if(epoch===startupEpoch){startupReceipt=result.startup;paintStartup();}}
     catch{/* existing capability/session handling; no repeated mutation */}
     finally{startupPolling=false;}
@@ -978,7 +992,7 @@ window.AwqmV15Panels = (() => {
     const children=[headline];
     if(["checking","ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"} · Windows 서비스 ${["missing","stopped","not_applicable"].includes(p.service)?"충돌 없음":"확인 필요"}`));
     if(startupActive()){
-      const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup();});cancel.disabled=phase==="cancelling";headline.append(cancel);
+      const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup(true);});cancel.disabled=phase==="cancelling";headline.append(cancel);
       const e=el("span",`경과 ${r.elapsed||0}초`);e.dataset.startupElapsed="";headline.append(e);
       const phases=["preflight","ownership","database","authentication","first_collection"];
       const labels=["사전 확인","수집 권한","DB 무결성 검사","장비 인증","첫 수집"];
