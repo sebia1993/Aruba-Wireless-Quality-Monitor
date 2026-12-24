@@ -54,6 +54,21 @@ def exercise(page, *, blocked=False):
         out[label]=dict(api=payload["hours"][hour],ratio=ratio,count=count,drill=drill)
     return out
 
+def assert_contract(out):
+    unknown, zero, risk, held = [out[f"RF-{n}"] for n in range(1,5)]
+    assert unknown["api"]["state"] == "in_progress" and unknown["api"]["zone"] is None
+    assert unknown["ratio"] == unknown["count"] == "미측정", unknown
+    for item, rounded, numerator in ((zero, "0%", 0),(risk,"3.3%",5)):
+        api=item["api"]; peak=api["simultaneous_peak"]
+        assert api["zone"]["N"] == api["zone"]["V"] == 150
+        assert peak["status"] == "ok" and peak["risky_aps"] == numerator and peak["evaluable_aps"] == 150
+        assert abs(peak["ratio_pct"]-100*numerator/150)<1e-9
+        assert abs(api["cumulative_risk_ratio"]-100*numerator/150)<1e-9
+        assert f"누적 위험률 {rounded}" in item["drill"], item
+        assert f"동시 최대 위험 비율\t{rounded} (프레임 유효율 100%)" in item["drill"], item
+    assert zero["ratio"] == "위험 0%" and zero["count"] == "위험 0대"
+    assert not held["api"]["available"] and held["cells"] == 0 and "확인할 수 없습니다" in held["status"]
+
 def main():
     p=argparse.ArgumentParser();p.add_argument("--output",type=Path,required=True)
     p.add_argument("--chromium",default=None)
@@ -78,6 +93,7 @@ def main():
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(out,ensure_ascii=False,indent=2),encoding="utf-8")
     print(json.dumps(out,ensure_ascii=False,indent=2))
+    assert_contract(out)
 
 if __name__=="__main__":
     main()
