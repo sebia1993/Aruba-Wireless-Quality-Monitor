@@ -1,9 +1,9 @@
 """06-A/B: actual due six-hour scheduled point and concurrent synthetic collection."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -46,6 +46,17 @@ class ScheduledBackupRaceTests(unittest.TestCase):
                                authorized=owner)
             real=store.backup
             reached,release=Event(),Event()
+            raw_locked,release_locked=Event(),Event()
+            copy_thread=[None]
+            real_read=store._read_db
+            @contextmanager
+            def controlled_read(*a,**kw):
+                with real_read(*a,**kw) as db:
+                    if mode=="concurrent" and get_ident()==copy_thread[0] and not raw_locked.is_set():
+                        # Existing Store.backup lock is held at this actual raw read.
+                        raw_locked.set()
+                        if not release_locked.wait(5): raise RuntimeError("fixture release missing")
+                    yield db
             if mode=="slow":
                 # Simulated slow media, after actual raw stage, with duration recorded.
                 slowdown=.15
@@ -53,23 +64,38 @@ class ScheduledBackupRaceTests(unittest.TestCase):
             def slow(*a,**kw):
                 # Pause immediately after immutable raw/core staging, before the
                 # modern RF copy. This is an actual scheduled backup, not a fake return.
+                copy_thread[0]=get_ident()
                 result=real(*a,**kw)
                 reached.set()
                 if not release.wait(5): raise RuntimeError("fixture release missing")
                 if slowdown: sleep(slowdown)
                 if mode=="disk": low[0]=True
                 return result
-            with ThreadPoolExecutor(max_workers=2) as executor,patch.object(store,"backup",side_effect=slow) as copy:
+            with ThreadPoolExecutor(max_workers=2) as executor,patch.object(store,"backup",side_effect=slow) as copy,patch.object(store,"_read_db",side_effect=controlled_read):
                 start=monotonic()
                 work=executor.submit(m.tick,True)
                 try:
+                    if mode=="concurrent":
+                        self.assertTrue(raw_locked.wait(5))
+                        write_begin=Event()
+                        def concurrent_collect():
+                            write_begin.set()
+                            return collect(due)
+                        writer=executor.submit(concurrent_collect)
+                        self.assertTrue(write_begin.wait(2))
+                        wait_start=monotonic();sleep(.15)
+                        self.assertFalse(writer.done(),"collection passed the existing raw snapshot lock")
+                        release_locked.set()
+                        self.assertEqual(writer.result(4),1)
+                        print("BACKUP-WRITER-WAIT",round(monotonic()-wait_start,3),flush=True)
                     self.assertTrue(reached.wait(5))
                     snapshot_staged=monotonic()
                     if mode=="concurrent":
-                        self.assertEqual(executor.submit(collect,due).result(4),1)
+                        self.assertTrue(writer.done())
                     elif mode=="shutdown":
                         m.stop_requested.set()
                 finally:
+                    release_locked.set()
                     release.set()
                 state=work.result(5)
                 end=monotonic()
