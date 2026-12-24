@@ -1,5 +1,6 @@
 """REQ-11/15. Drive Desktop and authenticated Service with synthetic local publications only."""
 from tools.ui3_routes import expand_ap_secondary, open_all_ap
+from tools.ui3_ap_failure_diagnostics import ap_failure_diagnostics
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -401,8 +402,9 @@ def main():
             with pw.chromium.launch() as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
                 page.goto(url + "#settings=" + token)
-                verify(page, service=False)
-                verify_private_scope(page, False)
+                with ap_failure_diagnostics(page, "observation-scope", False):
+                    verify(page, service=False)
+                    verify_private_scope(page, False)
             assert not devices.monitor.requests
         targets = tuple(SimpleNamespace(id=s, ip=h) for s, h in zip(slots, hosts))
         fixture = partial(handler_for, display_groups=index_groups(groups, set(slots)))
@@ -411,10 +413,11 @@ def main():
                 wlc_note_proofs={"WLC-2":"synthetic-key"}) as (url, cert):
             with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]) as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
-                login(page, url, "operator")
-                verify(page, service=True)
-                verify_private_scope(page, True)
-                verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
+                with ap_failure_diagnostics(page, "observation-scope", True):
+                    login(page, url, "operator")
+                    verify(page, service=True)
+                    verify_private_scope(page, True)
+                    verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
         store.close()
         print("PASS Desktop and Service observation scope, strict intersection, history navigation, SSH=0")
 
