@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -142,60 +142,84 @@ class LocalDiagnosticsTests(unittest.TestCase):
                     db.execute("INSERT INTO pending VALUES(?,?,?,?)", store._encode(sample))
                 lock = sqlite3.connect(store.root / "core.db", check_same_thread=False)
                 lock.execute("BEGIN IMMEDIATE")
-                stages=[]
-                origin=time.monotonic()
+                # Positive case uses the real production budget. A release
+                # after 100ms was only a wall-clock guess and the old 500ms
+                # budget also included every unrelated filesystem operation.
+                # Signal only when SQLite attempts the actual pending replay
+                # write, keeping the other connection's real IMMEDIATE lock.
+                from awqm.local_diagnostics import _SHUTDOWN_DB_BUDGET_SECONDS
+                production_budget = _SHUTDOWN_DB_BUDGET_SECONDS
+                requested = threading.Event()
+                released = threading.Event()
+                abandoned = threading.Event()
+                release_errors = []
+                stages = []
+                origin = time.monotonic()
+
                 def stage(name):
-                    stages.append((name,round(time.monotonic()-origin,6)))
+                    stages.append((name, round(time.monotonic() - origin, 6)))
+
                 def release_lock():
-                    stage("fixture_release_enter")
-                    lock.rollback()
-                    stage("fixture_release_exit")
-                timer = threading.Timer(0.10, release_lock)
-                recover, pending, database = store.recover, store.pending_count, store._db
-                def trace_recover(*args,**kwargs):
-                    stage("recover_enter")
-                    try:return recover(*args,**kwargs)
-                    finally:stage("recover_exit")
-                def trace_pending(*args,**kwargs):
-                    stage("pending_enter")
-                    try:return pending(*args,**kwargs)
-                    finally:stage("pending_exit")
-                from contextlib import contextmanager
-                @contextmanager
-                def trace_db(path,**kwargs):
-                    final=kwargs.get("full_sync") is True and kwargs.get("deadline") is not None
-                    if final:stage("final_checkpoint_open")
+                    if not requested.wait(production_budget + 2) or abandoned.is_set():
+                        return
                     try:
-                        with database(path,**kwargs) as connection:
-                            if final:stage("final_checkpoint_enter")
-                            yield connection
-                    finally:
-                        if final:stage("final_checkpoint_exit")
+                        stage("fixture_release_enter")
+                        lock.rollback()
+                        stage("fixture_release_exit")
+                        released.set()
+                    except Exception as exc:
+                        release_errors.append(type(exc).__name__)
+
+                recovery_db = store._db
+
+                @contextmanager
+                def traced_db(path, **kwargs):
+                    with recovery_db(path, **kwargs) as connection:
+                        if release_during_close and Path(path).name == "core.db" and kwargs.get("deadline") is not None:
+                            def trace(statement):
+                                if statement.lstrip().upper().startswith("INSERT INTO LATEST"):
+                                    stage("replay_write_attempt")
+                                    requested.set()
+                            connection.set_trace_callback(trace)
+                        yield connection
+
+                worker = None
                 if release_during_close:
-                    timer.start()
+                    worker = threading.Thread(target=release_lock, name="synthetic-sqlite-lock-release")
+                    worker.start()
+                budget = nullcontext() if release_during_close else patch(
+                    "awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5)
                 try:
                     start = time.monotonic()
-                    with patch("awqm.local_diagnostics._SHUTDOWN_DB_BUDGET_SECONDS", 0.5), \
-                         patch.object(store,"recover",side_effect=trace_recover), \
-                         patch.object(store,"pending_count",side_effect=trace_pending), \
-                         patch.object(store,"_db",side_effect=trace_db):
+                    with budget, patch.object(store, "_db", side_effect=traced_db):
                         if release_during_close:
-                            try:self.diag.close_writer()
-                            except (sqlite3.Error,TimeoutError):
-                                print("Shutdown fixture stage timing:",{"elapsed":time.monotonic()-start,
-                                    "stages":stages[:64]},flush=True)
+                            try:
+                                self.diag.close_writer()
+                            except (sqlite3.Error, TimeoutError):
+                                print("Shutdown fixture stage timing:", {
+                                    "elapsed": time.monotonic() - start,
+                                    "stages": stages[:64], "release_errors": release_errors}, flush=True)
                                 raise
+                            self.assertTrue(requested.is_set(), "SQLite replay did not attempt the locked write")
+                            self.assertTrue(released.wait(1), "synthetic lock did not release")
+                            self.assertFalse(release_errors)
+                            self.assertLess(time.monotonic() - start, production_budget + 2)
                         else:
+                            # Keep the original strict deadline and actual
+                            # unreleased SQLite write lock; no retry or relaxed
+                            # failure/rollback assertions.
                             with self.assertRaises((sqlite3.OperationalError, TimeoutError)):
                                 self.diag.close_writer()
                             self.assertTrue(self.diag.status()["storage_error"])
-                    self.assertLess(time.monotonic() - start, 2)
+                            self.assertLess(time.monotonic() - start, 2)
                     with closing(sqlite3.connect(store.root / "core.db")) as read:
                         self.assertEqual(read.execute("SELECT COUNT(*) FROM pending").fetchone()[0],
                                          int(not release_during_close))
                 finally:
-                    if release_during_close:
-                        timer.join()
+                    if worker is not None:
+                        abandoned.set()
+                        requested.set()
+                        worker.join()
                     lock.close()
                 with Store(store.root) as recovered:
                     self.assertEqual(recovered.pending_count(), 0)

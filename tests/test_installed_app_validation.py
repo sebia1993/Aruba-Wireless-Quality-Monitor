@@ -10,6 +10,33 @@ from tools.installed_app_validation import verified_uninstaller
 
 
 class ImmediatePriorUpgradeTests(unittest.TestCase):
+    def test_pinned_ui3_upgrader_diagnostic_distinguishes_seed_timeout_without_payload(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        phases=[];calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["progress"]("browser dashboard response verified; checking installed callback")
+            kwargs["check_dashboard"](None,"unused","test-secret-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            if body["action"]=="set_display_groups":raise TimeoutError("timed out")
+            if body["action"]=="display_groups":return {"revision":"fixture"}
+            return {}
+        with tempfile.TemporaryDirectory() as tmp,patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb")),patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate),patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                           "1.0.66",phases.append,root)
+        self.assertEqual(calls,["configure","interval","alerts","display_groups","set_display_groups"])
+        self.assertEqual(phases[-1],"prior 1.0.29 settings set_display_groups requested")
+        self.assertIn("prior 1.0.29: browser dashboard response verified; checking installed callback",phases)
+        for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade","Preview HA"):
+            self.assertNotIn(sensitive," ".join(phases))
+
     def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
         digest="aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91"
@@ -197,6 +224,20 @@ class RegisteredUninstallerTests(unittest.TestCase):
                 runner.assert_not_called()
                 self.assertFalse((root/"evidence").exists())
 
+    def test_review_rejection_resolves_only_exact_clone_error_and_single_ok(self):
+        from tools.installed_app_validation import _review_rejection_control
+        text="데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]"
+        evidence=[(1,200,"static",text),(2,1,"button","&OK")]
+        self.assertEqual(_review_rejection_control(evidence),(14,2))
+        self.assertEqual(_review_rejection_control([(1,200,"static",text+"\r\n"),(3,2,"button","확인")]),(14,3))
+        for rows in (evidence+[(4,1,"button","OK")],
+                     [(1,200,"static","other [AWQM review: 14]"),(2,1,"button","OK")],
+                     [(1,200,"static",text),(2,1,"static","OK")],
+                     [(1,200,"static",text),(2,6,"button","Yes")],
+                     evidence+[(9,7,"button","No")]):
+            with self.subTest(rows=rows):
+                self.assertIsNone(_review_rejection_control(rows))
+
     def test_numbered_uninstaller_requires_existing_file_in_expected_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             local = Path(directory)
@@ -218,3 +259,308 @@ class RegisteredUninstallerTests(unittest.TestCase):
                     verified_uninstaller(app.parent, entry, app, local)
             with self.assertRaises(RuntimeError):
                 verified_uninstaller(target, target / "unins001.exe", app, local)
+
+    def test_standard_user_close_rebinds_stale_handle_without_foreign_post(self):
+        from tools.installed_app_validation import close_validated_desktop
+        class InvalidWindow(OSError):
+            winerror=1400
+        handles=iter((101,102,103))
+        owners={101:44,102:99,103:44}
+        events=[]
+        def post(handle):
+            events.append(handle)
+            return handle==103
+        def wait(ms):
+            return 0 if ms else 0x102
+        close_validated_desktop(lambda:next(handles),owners.get,post,wait,owner=44,
+                               callback_can_exit=False,window_error=InvalidWindow)
+        self.assertEqual(events,[101,103])
+
+    def test_standard_user_close_process_exit_only_allowed_if_callback_validates_it(self):
+        from tools.installed_app_validation import close_validated_desktop
+        def unexpected(*args):self.fail("already retired process received native window probe")
+        for handling in (True,False):
+            def close():
+                close_validated_desktop(unexpected,unexpected,unexpected,lambda _:0,owner=44,
+                                        callback_can_exit=handling,window_error=unexpected)
+            if handling:close()
+            else:
+                with self.assertRaisesRegex(RuntimeError,"before the explicit close check"):close()
+
+class PackagedResetExitEvidenceTests(unittest.TestCase):
+    def test_pre_marker_full_guard_diagnostic_is_bounded(self):
+        from tools.installed_app_validation import _reset_notice_code
+        message = "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다."
+        self.assertEqual(_reset_notice_code(message + "\n[AWQM reset: guard_acquire.stale_inventory]"),
+                         "guard_acquire.stale_inventory")
+        self.assertIsNone(_reset_notice_code(message + "\n[AWQM reset: guard_acquire.private_path]"))
+
+    def test_timeout_evidence_keeps_only_exact_owned_categories(self):
+        from tools.installed_app_validation import packaged_reset_exit_evidence
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / ".awqm-reset-pending.json").write_text("never inspect")
+            (root / (".awqm-reset-full-purge-" + "e" * 32)).write_text("never inspect receipts")
+            (root / (".awqm-reset-full-custody-" + "e" * 32 + ".bak")).write_text("not a proof")
+            result = packaged_reset_exit_evidence(root, (
+                (41, "AWQM.Desktop", ()),
+                (99, "#32770", ("초기화 결과를 확인하지 못했습니다.",)),
+                (41, "#32770", ("random private string", "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.")),
+            ), 41)
+            self.assertEqual(result, {"main_window": True, "notices": ["recovery_required"],
+                                     "pending": True, "proofs": ["full_purge"]})
+            self.assertNotIn("random private string", repr(result))
+
+    def test_timeout_unknown_dialog_distinct_from_no_window(self):
+        from tools.installed_app_validation import packaged_reset_exit_evidence
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(packaged_reset_exit_evidence(root, ((42, "#32770", ("foreign",)),), 41)["notices"], [])
+            self.assertEqual(packaged_reset_exit_evidence(root, ((41, "#32770", ("not allowlisted",)),),
+                                                           41)["notices"], ["other_dialog"])
+
+class ResetAclDiagnosticEvidenceTests(unittest.TestCase):
+    def test_only_fixed_acl_categories_are_returned(self):
+        from tools.installed_app_validation import _bounded_reset_acl_evidence
+        valid = {"group": "control", "owner": "current", "principal": "builtin_users",
+                 "origin": "inherited", "rights": "read_or_metadata"}
+        result = _bounded_reset_acl_evidence([valid, valid])
+        self.assertEqual(result, [valid])
+
+    def test_raw_identifiers_and_unknown_fields_are_never_returned(self):
+        from tools.installed_app_validation import _bounded_reset_acl_evidence
+        valid = {"group": "control", "owner": "current", "principal": "authenticated_users",
+                 "origin": "explicit", "rights": "write_or_control"}
+        for key, value in (("principal", "S-1-5-21-private"), ("group", "private/path"),
+                           ("owner", "secret"), ("rights", "0x1f01ff"), ("origin", "actual name")):
+            with self.subTest(key=key):
+                self.assertEqual(_bounded_reset_acl_evidence([{**valid, key: value}]), [])
+        self.assertEqual(_bounded_reset_acl_evidence([{**valid, "path": "private"}]), [])
+        self.assertEqual(_bounded_reset_acl_evidence([valid]*129), [])
+
+
+class UninstallTransportEvidenceTests(unittest.TestCase):
+    def test_reports_only_fixed_native_evidence_and_never_grants_permission(self):
+        from tools.installed_app_validation import uninstall_transport_evidence
+
+        result = uninstall_transport_evidence(
+            original_registered=True, clone_parent=True, same_token=True, clone_temporary=True,
+            clone_content_matches=True, desktop_fence_before=False, desktop_fence_during=False,
+            desktop_fence_after=False, cancelled_without_removal=True)
+        self.assertEqual(result["clone_chain"], "matched")
+        self.assertEqual(result["desktop_fence"], "missing_during_confirmation")
+        self.assertEqual(result["current_user_token"], "matched")
+        self.assertEqual(result["b_c_activation"], "disabled")
+        for key in ("clone_content_matches", "clone_parent", "clone_temporary", "same_token"):
+            source = dict(original_registered=True, clone_parent=True, same_token=True,
+                          clone_temporary=True, clone_content_matches=True, desktop_fence_before=False,
+                          desktop_fence_during=True, desktop_fence_after=False, cancelled_without_removal=True)
+            source[key] = False
+            evidence = uninstall_transport_evidence(**source)
+            self.assertEqual(evidence["b_c_activation"], "disabled")
+            self.assertTrue(evidence["clone_chain"] != "matched"
+                            or evidence["current_user_token"] != "matched")
+
+    def test_full_pre_marker_diagnostic_only_exposes_allowlisted_category(self):
+        from tools.installed_app_validation import _reset_notice_code
+        prefix = "이전 초기화의 완료를 확인할 수 없습니다. 수집을 시작하지 않았습니다.\r\n"
+        self.assertEqual(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]"),
+                         "capture_file.access_denied")
+        self.assertEqual(_reset_notice_code(prefix + "[AWQM reset: capture_file.acl_grant.control]"),
+                         "capture_file.acl_grant.control")
+        self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.acl_grant.private_path]"))
+        self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.C:\\private]"))
+        self.assertIsNone(_reset_notice_code(prefix + "[AWQM reset: capture_file.access_denied]\nextra"))
+
+    def test_redacted_native_caption_identifies_untagged_admission_catch(self):
+        from awqm.data_reset_fence import RecoveryRequired, require_startup_clear, reset_failure_dialog_title
+        from tools.installed_app_validation import _reset_notice_code
+        try:
+            with patch("pathlib.Path.lstat", side_effect=PermissionError("fixture/private/path")):
+                require_startup_clear(Path("/fixture"))
+        except RecoveryRequired as exc:
+            title = reset_failure_dialog_title(exc)
+        else:
+            self.fail("expected recovery failure")
+        self.assertRegex(title, r"^AWQM 초기화 \[fence:[0-9]{1,4}\]$")
+        self.assertRegex(_reset_notice_code(title), r"^support\.fence\.[0-9]{1,4}$")
+        self.assertNotIn("fixture", title)
+        self.assertIsNone(_reset_notice_code(title.replace("fence", "private")))
+
+        self.assertEqual(_reset_notice_code("AWQM 초기화 [native:968:ntstatus-c0000022]"),
+                         "support.native.968.ntstatus-c0000022")
+        self.assertEqual(_reset_notice_code("AWQM 초기화 [native:968:sharing]"),
+                         "support.native.968.sharing")
+        self.assertIsNone(_reset_notice_code("AWQM 초기화 [native:968:private-path]"))
+        self.assertEqual(_reset_notice_code("AWQM 초기화 [native:168:acl-owner_rights-08-existing-held_file]"),
+                         "support.native.168.acl-owner_rights-08-existing-held_file")
+        self.assertIsNone(_reset_notice_code("AWQM 초기화 [native:168:acl-S-1-5-21-08-existing-held_file]"))
+
+class ResetReconfirmationFixtureTests(unittest.TestCase):
+    def test_fixture_only_accepts_fixed_explicit_full_title_and_preview_message(self):
+        from tools.installed_app_validation import _matches_reset_reconfirmation
+        title="AWQM 초기화 범위 재확인"
+        body=("수집 종료 후 초기화 대상이 변경되었습니다. 아직 삭제하지 않았습니다.\n"
+              "현재 Windows 사용자 · 전체 초기화 · 백업 없이\n"
+              "대상 파일: 3개 → 2개\n예정 용량: 1,024 → 512바이트\n"
+              "공유 DB: 0개 → 0개\n미분류 보존: 1개\n\n변경된 범위로 초기화를 진행할까요?")
+        self.assertTrue(_matches_reset_reconfirmation(title,body))
+        for t,b in ((title+" (다른 창)",body),(title,body.replace("전체 초기화","수집 이력 초기화")),
+                    (title,body.replace("아직 삭제하지 않았습니다.","이미 삭제했습니다.")),
+                    (title,body+"\n추가 요청"),(title,"다른 확인")):
+            self.assertFalse(_matches_reset_reconfirmation(t,b))
+
+    def test_history_scope_reconfirmation_never_accepts_full(self):
+        from tools.installed_app_validation import _matches_reset_reconfirmation
+        title = "AWQM 초기화 범위 재확인"
+        history = ("수집 종료 후 초기화 대상이 변경되었습니다. 아직 삭제하지 않았습니다.\n"
+                   "현재 Windows 사용자 · 수집 이력 초기화 · 백업 없이\n"
+                   "대상 파일: 3개 → 2개\n예정 용량: 1,024 → 512바이트\n"
+                   "공유 DB: 0개 → 0개\n미분류 보존: 1개\n\n변경된 범위로 초기화를 진행할까요?")
+        self.assertTrue(_matches_reset_reconfirmation(title, history, mode="history"))
+        self.assertFalse(_matches_reset_reconfirmation(title, history, mode="full"))
+        self.assertFalse(_matches_reset_reconfirmation(title, history.replace("수집 이력 초기화", "전체 초기화"), mode="history"))
+
+    def test_expected_reset_route_matches_preserved_registration(self):
+        from tools.installed_app_validation import _validated_reset_entry
+        base = "http://127.0.0.1:9876"
+        self.assertEqual(_validated_reset_entry(base + "/#settings=token", "history"), (base, "/", "token"))
+        self.assertEqual(_validated_reset_entry(base + "/devices#settings=token", "full"), (base, "/devices", "token"))
+        self.assertEqual(_validated_reset_entry(base + "/devices#settings=token&awqm_window=abcdef012345", "full"), (base, "/devices", "token"))
+        self.assertEqual(_validated_reset_entry(base + "/#settings=token&awqm_window=abcdef012345", "history"), (base, "/", "token"))
+        for address, mode in ((base + "/devices#settings=token", "history"),
+                              (base + "/#settings=token", "full"),
+                              ("http://example.test:9876/#settings=token", "history"),
+                              (base + "/#settings=token&settings=duplicate", "history"),
+                              (base + "/#settings=token&other=1", "history"),
+                              (base + "/#settings=token&awqm_window=bad", "history"),
+                              (base + "/#settings=token&awqm_window=abcdef012345&awqm_window=abcdef012346", "history")):
+            with self.subTest(address=address, mode=mode), self.assertRaises(RuntimeError):
+                _validated_reset_entry(address, mode)
+
+    def test_real_desktop_browser_marks_both_reset_entries(self):
+        from unittest.mock import patch
+        from awqm.desktop_browser import DesktopBrowser
+        from tools.installed_app_validation import _validated_reset_entry
+        base = "http://127.0.0.1:9876"
+        for mode,path in (("history","/"),("full","/devices")):
+            browser=DesktopBrowser()
+            with patch("awqm.desktop_browser.webbrowser.open",return_value=True) as open_url, patch("awqm.desktop_browser.sys.platform","linux"):
+                self.assertTrue(browser.open(base+path+"#settings=token"))
+            captured=open_url.call_args.args[0]
+            self.assertTrue(captured.endswith("&awqm_window="+browser.marker))
+            self.assertEqual(_validated_reset_entry(captured,mode),(base,path,"token"))
+
+class DisposablePositiveUninstallProofTests(unittest.TestCase):
+    def test_positive_proof_separates_B_and_C_and_rejects_external_or_unconfirmed(self):
+        from tools.installed_app_validation import DisposableUninstallProof,verify_positive_uninstall_fixture
+        for mode in ("A","B","C"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                local=Path(tmp);root=local/"AWQM"/"desktop";(root/"config").mkdir(parents=True)
+                external=local/"awqm-fixture-external-preserve.txt"
+                unknown=root/"fixture-unclassified-preserve.txt";settings=root/"config/collection.json"
+                for f in (external,unknown):f.write_bytes(b"keep")
+                if mode in ("A","B"):settings.write_bytes(b"{}")
+                history=root/"data/radio_20000101.db"
+                if mode=="A":
+                    history.parent.mkdir();history.write_bytes(b"keep")
+                keep=hashlib.sha256(b"keep").hexdigest()
+                proof=DisposableUninstallProof(root,external,hashlib.sha256(b"keep").hexdigest(),hashlib.sha256(b"{}").hexdigest(),keep,keep)
+                result=verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
+                self.assertEqual(result["settings_removed"],mode=="C")
+                self.assertEqual(result["history_preserved"],mode=="A")
+                self.assertEqual(result["history_removed"],mode!="A")
+                if mode=="A":
+                    history.write_bytes(b"changed")
+                    with self.assertRaises(RuntimeError):
+                        verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
+                    history.write_bytes(b"keep")
+                self.assertTrue(result["unknown_preserved"] and result["outside_preserved"])
+                with self.assertRaises(RuntimeError):
+                    verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=False)
+                external.write_bytes(b"changed")
+                with self.assertRaises(RuntimeError):
+                    verify_positive_uninstall_fixture(proof,mode,program_removed=True,registration_removed=True)
+
+    def test_native_launcher_exit_alone_does_not_qualify_clone_or_helper(self):
+        from tools.installed_app_validation import _native_uninstall_exit_ready
+        self.assertTrue(_native_uninstall_exit_ready(True,0,0))
+        for original,clone,helper in ((True,258,0),(True,0,258),(True,0xffffffff,0),(False,0,0)):
+            self.assertFalse(_native_uninstall_exit_ready(original,clone,helper))
+
+    def test_positive_lifecycle_requires_actual_confirmation_and_waits_for_real_fence_release(self):
+        from tools.installed_app_validation import _verify_positive_lifecycle
+        for state in (False,True,None):
+            with self.subTest(state=state):
+                observed=(True,True,True,True,True)
+                checks=iter([state,False])
+                _verify_positive_lifecycle(observed,False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"},"B",
+                     lambda:next(checks),wait=lambda message,probe,timeout: probe() or probe())
+        for observed,before,actual in (
+            ((True,True,True,True,False),False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"}),
+            ((True,True,True,True,True),True,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"}),
+            ((True,True,True,True,True),False,{"data_preview_confirmed":"C","status":"relaunch_blocked_during_verified_helper"})):
+            with self.assertRaises(RuntimeError):
+                _verify_positive_lifecycle(observed,before,actual,"B",lambda:False,
+                                           wait=lambda *args,**kwargs: self.fail("bad initial proof"))
+        with self.assertRaises(RuntimeError):
+            _verify_positive_lifecycle((True,True,True,True,True),False,{"data_preview_confirmed":"B","status":"relaunch_blocked_during_verified_helper"},"B",
+                     lambda:None,wait=lambda message,probe,timeout:probe())
+
+class ReinstallScopeTests(unittest.TestCase):
+    def test_persisted_fixture_snapshot_detects_credential_revision_or_missing_trust(self):
+        from tools.installed_app_validation import _synthetic_registration_snapshot
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve(strict=True)
+            with closing(sqlite3.connect(root/"devices.sqlite3")) as db,db:
+                db.executescript("""CREATE TABLE profiles(id TEXT,host TEXT);
+                    CREATE TABLE ssh_host_keys(host TEXT,port INTEGER,fingerprint TEXT);
+                    CREATE TABLE shared_account(id INTEGER,revision BLOB,credential BLOB);
+                    INSERT INTO profiles VALUES('WLC-1','192.0.2.11');
+                    INSERT INTO shared_account VALUES(1,X'01',X'02');""")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("SELECT 1")
+            before=_synthetic_registration_snapshot(root,seed_pin=True)
+            self.assertEqual(before,_synthetic_registration_snapshot(root))
+            with closing(sqlite3.connect(root/"devices.sqlite3")) as db,db:
+                db.execute("UPDATE shared_account SET revision=X'03'")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("SELECT 1")
+            self.assertNotEqual(before,_synthetic_registration_snapshot(root))
+            with closing(sqlite3.connect(root/"devices.sqlite3")) as db,db:
+                db.execute("DELETE FROM ssh_host_keys")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("SELECT 1")
+            with self.assertRaises(RuntimeError): _synthetic_registration_snapshot(root)
+
+    def test_reinstall_exact_b_retains_and_c_fresh_only(self):
+        from tools.installed_app_validation import _reinstall_expected_profile
+        profile={"id":"WLC-1","host":"192.0.2.11"}
+        self.assertEqual(_reinstall_expected_profile("B",profile),profile)
+        self.assertIsNot(_reinstall_expected_profile("B",profile),profile)
+        self.assertIsNone(_reinstall_expected_profile("C",profile))
+        self.assertEqual(_reinstall_expected_profile("A",profile),profile)
+        for choice,fixture in (("D",profile),("B",{"id":"WLC-1","host":"192.0.2.12"}),
+                               ("C",{"id":"unknown","host":"192.0.2.11"}),
+                               ("C",{**profile,"other_device":"unexpected"})):
+            with self.assertRaises(RuntimeError):_reinstall_expected_profile(choice,fixture)
+
+class KnownSuccessCompletionTests(unittest.TestCase):
+    def test_exact_success_dialog_sole_native_ok_controls_not_id_guess(self):
+        from tools.installed_app_validation import _uninstall_success_control
+        rows=[(1,0,"static","Aruba Wireless Quality Monitor was successfully removed from your computer."),
+              (7,2,"button","OK")]
+        self.assertEqual(_uninstall_success_control("Aruba Wireless Quality Monitor",rows),7)
+        self.assertEqual(_uninstall_success_control("Aruba Wireless Quality Monitor",[
+            (1,0,"static","Aruba Wireless Quality Monitor가 성공적으로 제거되었습니다."),
+            (8,43,"button","확인")]),8)
+        for title,controls in (
+            ("Other",[(1,0,"static","Other was successfully removed"),(7,2,"button","OK")]),
+            ("Aruba Wireless Quality Monitor",rows+[(8,6,"button","Yes")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static","Confirm deletion?"),(7,2,"button","OK")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static",rows[0][3]),(7,2,"static","OK")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static",rows[0][3]),(7,2,"button","Continue")]),
+            ("Aruba Wireless Quality Monitor",[(1,0,"static",rows[0][3]),(7,2,"button","OK"),(8,0,"static","Restart now?")])):
+            with self.subTest(title=title,controls=controls):
+                self.assertIsNone(_uninstall_success_control(title,controls))

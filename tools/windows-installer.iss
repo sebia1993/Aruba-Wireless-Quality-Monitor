@@ -130,17 +130,153 @@ begin
       mbInformation, MB_OK);
 end;
 
+function ConfirmProgramOnlyUninstall: Boolean;
+var
+  Choice: TSetupForm;
+  ScopeText, HoldText: TNewStaticText;
+  ModeA, ModeB, ModeC: TNewRadioButton;
+  ContinueButton, CancelButton: TNewButton;
+  ScopeLabel: String;
+begin
+  Result := False;
+  Choice := CreateCustomForm(440, 245, False, False);
+  try
+    Choice.Caption := '어디까지 제거할까요?';
+    Choice.Position := poScreenCenter;
+    if IsAdminInstallMode then ScopeLabel := '서비스 설치 범위'
+    else ScopeLabel := '현재 사용자 설치 범위';
+
+    ScopeText := TNewStaticText.Create(Choice);
+    ScopeText.Parent := Choice;
+    ScopeText.SetBounds(ScaleX(16), ScaleY(14), Choice.ClientWidth - ScaleX(32), ScaleY(45));
+    ScopeText.AutoSize := False;
+    ScopeText.WordWrap := True;
+    ScopeText.Caption := ScopeLabel + #13#10 + '프로그램 폴더: ' + ExpandConstant('{app}');
+
+    ModeA := TNewRadioButton.Create(Choice);
+    ModeA.Parent := Choice;
+    ModeA.SetBounds(ScaleX(16), ScaleY(66), Choice.ClientWidth - ScaleX(32), ScaleY(22));
+    ModeA.Caption := 'A. 프로그램만 제거 (장비, 설정 및 수집 이력 보존)';
+    ModeA.Checked := True;
+
+    ModeB := TNewRadioButton.Create(Choice);
+    ModeB.Parent := Choice;
+    ModeB.SetBounds(ScaleX(16), ScaleY(93), Choice.ClientWidth - ScaleX(32), ScaleY(22));
+    ModeB.Caption := 'B. 수집 이력 삭제 후 제거 (현재 사용할 수 없음)';
+    ModeB.Enabled := False;
+
+    ModeC := TNewRadioButton.Create(Choice);
+    ModeC.Parent := Choice;
+    ModeC.SetBounds(ScaleX(16), ScaleY(120), Choice.ClientWidth - ScaleX(32), ScaleY(22));
+    ModeC.Caption := 'C. 모든 데이터 삭제 후 제거 (현재 사용할 수 없음)';
+    ModeC.Enabled := False;
+
+    HoldText := TNewStaticText.Create(Choice);
+    HoldText.Parent := Choice;
+    HoldText.SetBounds(ScaleX(16), ScaleY(153), Choice.ClientWidth - ScaleX(32), ScaleY(38));
+    HoldText.AutoSize := False;
+    HoldText.WordWrap := True;
+    HoldText.Caption := '서비스·관리자 설치에서는 데이터 삭제형 제거를 사용할 수 없습니다.';
+
+    ContinueButton := TNewButton.Create(Choice);
+    ContinueButton.Parent := Choice;
+    ContinueButton.SetBounds(Choice.ClientWidth - ScaleX(219), Choice.ClientHeight - ScaleY(44), ScaleX(112), ScaleY(27));
+    ContinueButton.Caption := '프로그램만 제거';
+    ContinueButton.ModalResult := mrOk;
+
+    CancelButton := TNewButton.Create(Choice);
+    CancelButton.Parent := Choice;
+    CancelButton.SetBounds(Choice.ClientWidth - ScaleX(98), Choice.ClientHeight - ScaleY(44), ScaleX(82), ScaleY(27));
+    CancelButton.Caption := '취소';
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+    CancelButton.Default := True;
+    Choice.ActiveControl := CancelButton;
+    Result := (Choice.ShowModal = mrOk) and ModeA.Checked and not ModeB.Checked and not ModeC.Checked;
+  finally
+    Choice.Free;
+  end;
+end;
+
+function ServiceRegistrationAbsent: Boolean;
+var
+  ScmCode: Integer;
+begin
+  { Both the exact machine registry and SCM must confirm absence. A failed
+    query, pending registration deletion or inaccessible service blocks. }
+  Result := False;
+  if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AWQM') then Exit;
+  ScmCode := 0;
+  if Exec(ExpandConstant('{sys}\sc.exe'), 'query "AWQM"', '', SW_HIDE,
+      ewWaitUntilTerminated, ScmCode) then
+    Result := ScmCode = 1060;
+end;
+
+function ServiceRecoveryMarkerPresent: Boolean;
+var
+  Marker: String;
+begin
+  Marker := ExpandConstant('{commonappdata}\AWQM\.awqm-reset-pending.json');
+  Result := FileExists(Marker) or DirExists(Marker);
+end;
+
 function InitializeUninstall: Boolean;
 begin
-  Result := not ((CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) and RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AWQM'));
-  if not Result and not UninstallSilent then
-    MsgBox('서비스를 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
+  Result := True;
+  if IsAdminInstallMode or
+      (CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) then
+    Result := IsAdminInstallMode and
+      (CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf}\AWQM')) = 0) and
+      ServiceRegistrationAbsent;
+  if not Result then begin
+    if not UninstallSilent then
+      MsgBox('서비스를 정상 중지하고 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
+    Exit;
+  end;
+  { No data operation or separate choice occurs before Inno's startup confirmation. }
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunKey, Saved: String;
+  ReviewCode: Integer;
+  ReviewArgument: String;
 begin
+  { Run the native selector only at the documented pre-uninstall step,
+    after the ordinary uninstall startup confirmation. The same helper
+    keeps live transport custody through selection and data confirmation.
+    Abort before program removal on every result except verified A/B/C. }
+  if (CurUninstallStep = usUninstall) and IsAdminInstallMode and not ServiceRegistrationAbsent then
+    Abort;
+  if (CurUninstallStep = usUninstall) and IsAdminInstallMode and
+      UninstallSilent and ServiceRecoveryMarkerPresent then Abort;
+  if (CurUninstallStep = usUninstall) and (not UninstallSilent) then begin
+    ReviewCode := 12;
+    if IsAdminInstallMode then ReviewArgument := '--internal-service-uninstall-review'
+    else ReviewArgument := '--internal-uninstall-review';
+    if not Exec(ExpandConstant('{app}\AWQM.exe'), ReviewArgument,
+        ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode) then
+      ReviewCode := 12;
+    { Only explicit early transport unavailability (no native selector was
+      shown) may offer a fresh A-only decision. Never downgrade a selected
+      or failed B/C review to program-only removal. }
+    if IsAdminInstallMode and (ReviewCode = 13) then begin
+      if not ServiceRecoveryMarkerPresent and ServiceRegistrationAbsent and ConfirmProgramOnlyUninstall then ReviewCode := 0
+      else ReviewCode := 11;
+    end;
+    if IsAdminInstallMode and not ServiceRegistrationAbsent then Abort;
+    { Even program-only fallback cannot strand protected recovery evidence. }
+    if IsAdminInstallMode and ServiceRecoveryMarkerPresent then Abort;
+    if (ReviewCode <> 0) and (ReviewCode <> 10) then begin
+      if ReviewCode = 14 then
+        MsgBox('데이터 삭제 범위를 검토하지 못했습니다. 삭제를 시작하지 않았으며 프로그램은 유지합니다. [AWQM review: 14]', mbError, MB_OK)
+      else if ReviewCode = 13 then
+        MsgBox('현재 사용자 확인 또는 제거 권한을 검증하지 못했습니다. 프로그램 제거를 중단합니다. [AWQM review: 13]', mbError, MB_OK)
+      else if ReviewCode <> 11 then
+        MsgBox('제거 범위 또는 안전 조건을 확인하지 못했습니다. 프로그램 제거를 중단합니다. [AWQM review: 12]', mbError, MB_OK);
+      Abort;
+    end;
+  end;
   if CurUninstallStep <> usPostUninstall then Exit;
   RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
   if RegQueryStringValue(HKCU, RunKey, 'AWQM Desktop', Saved) and

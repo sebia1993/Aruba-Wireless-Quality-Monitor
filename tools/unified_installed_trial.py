@@ -4,9 +4,62 @@ import os
 from pathlib import Path
 import hashlib
 import secrets
+import shutil
 import subprocess
 import time
+from urllib.error import HTTPError
 from urllib.request import Request
+
+
+# Fixed categories from the installed Desktop HTTP boundary. Never retain
+# its free-form error text, URL, request body, credentials or local paths.
+_REGISTRATION_REASONS = frozenset({
+    "desktop_shutdown", "session_closed", "observation_integrity_failed",
+    "disk_protection", "dpapi_unavailable", "profile_db_unavailable",
+    "desktop_operation_unavailable", "storage_open_failed", "storage_io_error",
+    "storage_cluster_aliases_invalid", "storage_check_timeout",
+    "storage_recovery_conflict", "storage_locked", "storage_permission_denied",
+    "storage_sqlite_error", "storage_path_rejected", "storage_config_invalid",
+    "database_integrity_failed", "future_database_schema", "service_owner_required",
+    "settings_restore_control_busy", "access_denied", "invalid_lifecycle_request",
+})
+_REGISTRATION_ACTIONS = ("interval", "quiet_collection", "read", "configure_start")
+
+
+def registration_step(devices, data, profile):
+    """Preserve the exact single request and fail immediately with safe evidence."""
+    action = data["action"]
+    if action not in _REGISTRATION_ACTIONS:
+        raise ValueError("Unexpected synthetic registration action")
+    try:
+        return devices(data)
+    except HTTPError as error:
+        reasons = {}
+        # The body is not written to logs, even if arbitrary strings are sent
+        # by the application or a proxy. Bound reading to 4 KiB.
+        try:
+            with error:
+                raw = error.read(4097)
+            payload = json.loads(raw) if len(raw) <= 4096 else None
+            if isinstance(payload, dict):
+                for key in ("reason", "error"):
+                    value = payload.get(key)
+                    if isinstance(value, str) and value in _REGISTRATION_REASONS:
+                        reasons[key] = value
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
+        disk = None
+        try:
+            usage = shutil.disk_usage(profile)
+            # Bounded MiB counts, no mount names or identifiers.
+            disk = {"free_mib": min(max(usage.free // 1048576, 0), 2**40),
+                    "total_mib": min(max(usage.total // 1048576, 0), 2**40)}
+        except (OSError, ValueError):
+            pass
+        detail = {"action": action, "status": error.code, "categories": reasons,
+                  "disk": disk}
+        raise RuntimeError("Synthetic registration HTTP failure: " +
+                           json.dumps(detail, sort_keys=True)) from None
 
 
 def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback=None):
@@ -50,15 +103,15 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
 
         if not restarted:
             progress("registering synthetic controller in installed candidate")
-            devices({"action":"interval", "seconds":60})
+            registration_step(devices, {"action":"interval", "seconds":60}, profile)
             # The attested Radio sample must follow the fixture's version observation.
             # Keep the installed trial on its requested cadence even after 17:00 KST.
-            devices({"action":"quiet_collection", "enabled":False})
-            state = devices({"action":"read", "id":None, "table":"Radio", "page":0})
+            registration_step(devices, {"action":"quiet_collection", "enabled":False}, profile)
+            state = registration_step(devices, {"action":"read", "id":None, "table":"Radio", "page":0}, profile)
             if state["quiet_collection"]["effective_seconds"] != 60:
                 raise RuntimeError("Expected a 60-second synthetic collection interval")
-            devices({"action":"configure_start", "username":"fixture-operator", "password":"fixture-only",
-                     "remember":True, "hosts":["127.0.0.22"]})
+            registration_step(devices, {"action":"configure_start", "username":"fixture-operator", "password":"fixture-only",
+                     "remember":True, "hosts":["127.0.0.22"]}, profile)
         else:
             state = devices({"action":"read", "id":"WLC-1", "table":"Radio", "page":0})
             if len(state["slots"]) != 1 or state["slots"][0]["running"] or state["local_ownership"] != "idle":

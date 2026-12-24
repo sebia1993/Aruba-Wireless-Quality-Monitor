@@ -5764,6 +5764,11 @@ async function renderObservationsHub(parent){
     select.value=String(uiViewPrefs.apPageSize||25);
     select.onchange=async()=>{
       const apPageSize=Number(select.value);
+      // An explicit page-size action commits the current query draft just
+      // like other filter controls. Do not let a pending input debounce
+      // silently ignore the user's selection or leave the old page visible.
+      if(obsHubState.debounceTimer){clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;}
+      readHubControls();
       obsHubState.page=1;
       void loadObsTab();
       await saveDisplay("apPageSize",apPageSize);
@@ -5908,7 +5913,9 @@ async function renderObservationsHub(parent){
   } else filterForm.append(applyBtn,clearBtn);
   function updateQuickControls(){
     if(!details)return;
-    if(allCard)allCard.setAttribute("aria-pressed",String(!obsHubState.pinsOnly&&!obsHubState.quickRadio&&!obsHubState.freshness&&!obsHubState.risk_status));
+    // The status card describes the selected review cohort, not absence
+    // of secondary filters. Keep it consistent while responses are pending.
+    if(allCard)allCard.setAttribute("aria-pressed",String(obsHubState.reviewMode==="all"));
     const inventoryMode=obsHubState.quickRadio==="long_down";
     for(const selector of [bandSel,freshSel,riskSel,radioSort])if(selector)selector.disabled=inventoryMode;
     bandsBar.hidden=inventoryMode;
@@ -7857,8 +7864,10 @@ async function focusWrite(action,fields){
 const focusImpactLabels={unknown:"서비스 영향 미확인",affected:"영향 확인",resolved:"증상 해소 확인"};
 const focusPaneState={page:1,query:"",impact:"",episode:null,revision:0};
 async function renderFocusHub(body,ended){
-  const filters=el("form",null,"obs-hub-filters"), status=el("p"), tableHost=el("div"), detailHost=el("div");
+  const filters=el("form",null,"obs-hub-filters"), status=el("p"), actionStatus=el("p"), tableHost=el("div"), detailHost=el("div");
   status.setAttribute("role","status");
+  // Action receipts are independent of the automatically refreshed list.
+  actionStatus.setAttribute("role","status");
   const q=el("input");q.type="search";q.maxLength=128;q.value=ended?focusPaneState.query:"";
   const impact=el("select");impact.append(new Option("모든 영향 상태",""),
     ...Object.entries(focusImpactLabels).map(([value,label])=>new Option(label,value)));
@@ -7870,23 +7879,23 @@ async function renderFocusHub(body,ended){
   resetBtn.onclick=()=>{
     q.value="";impact.value="";
     focusPaneState.query="";focusPaneState.impact="";focusPaneState.page=1;
-    focusPaneState.revision++;detailHost.replaceChildren();load();
+    focusPaneState.revision++;actionStatus.textContent="";detailHost.replaceChildren();load();
   };
   impact.addEventListener("change",()=>{
     focusPaneState.query=q.value.trim();focusPaneState.impact=impact.value;
-    focusPaneState.page=1;focusPaneState.revision++;detailHost.replaceChildren();load();
+    focusPaneState.page=1;focusPaneState.revision++;actionStatus.textContent="";detailHost.replaceChildren();load();
   });
   filters.append(searchLabel,impactLabel,search,resetBtn);
   filters.hidden=!ended;
   body.append(el("p",ended?"종료한 집중 관측과 증상·조치 기록입니다.":
     "AP 상세에서 집중 관측을 시작하세요. 연결이나 최근 관측을 확인할 수 없으면 기록만 남습니다.","obs-legacy-note"),
-    filters,status,tableHost,detailHost);
+    filters,status,actionStatus,tableHost,detailHost);
 
   async function openEpisode(id, keep=false){
     if(expired||!body.isConnected)return;
     const rev=++focusPaneState.revision;
     focusPaneState.episode=id;
-    if(!keep)detailHost.replaceChildren(el("p","집중 관측 기록을 불러오는 중…"));
+    if(!keep){actionStatus.textContent="";detailHost.replaceChildren(el("p","집중 관측 기록을 불러오는 중…"));}
     try{
       const d=await request("/api/ap-focus/detail?id="+encodeURIComponent(id));
       if(expired||!body.isConnected||rev!==focusPaneState.revision)return;
@@ -7924,27 +7933,37 @@ async function renderFocusHub(body,ended){
         edit.onclick=()=>{noteId=n.id;textBox.value=n.text;impactSel.value=n.impact||"";save.textContent="수정 저장";clear.hidden=false;textBox.focus();};
         notes.append(li);
       }
+      // A write may complete after the operator opens another episode.
+      // Only its owning card can change the current detail or action receipt.
+      const currentEpisode=()=>!expired&&body.isConnected&&card.isConnected&&
+        rev===focusPaneState.revision&&focusPaneState.episode===id;
       editor.onsubmit=async ev=>{
-        ev.preventDefault();save.disabled=true;
+        ev.preventDefault();
+        if(!currentEpisode())return;
+        save.disabled=true;actionStatus.textContent="";
         try{
           await focusWrite("note",{id,text:textBox.value,impact:impactSel.value||null,note:noteId});
-          await openEpisode(id,true);
-        }catch{status.textContent="메모를 저장하지 못했습니다. 작성 내용은 유지했습니다.";}
+          if(currentEpisode())await openEpisode(id,true);
+          else if(!expired&&body.isConnected)void load();
+        }catch{if(currentEpisode())actionStatus.textContent="메모를 저장하지 못했습니다. 작성 내용은 유지했습니다.";}
         finally{save.disabled=false;}
       };
       card.append(el("h5","신고·조치 메모"),notes,editor);
       if(!ended){
         const close=el("button","집중 관측 종료");close.type="button";
         close.onclick=async()=>{
+          if(!currentEpisode())return;
           if(textBox.value.trim() && !confirm("작성 중인 메모를 저장하지 않고 종료할까요?"))return;
-          close.disabled=true;
+          close.disabled=true;actionStatus.textContent="";
           try{
             await focusWrite("end",{id});
-            focusPaneState.episode=null;
-            detailHost.replaceChildren();
-            await load();
-            status.textContent="종료 이력에 남겼습니다.";
-          }catch{close.disabled=false;status.textContent="종료 여부를 확인할 수 없습니다.";}
+            if(currentEpisode()){
+              focusPaneState.episode=null;
+              detailHost.replaceChildren();
+              actionStatus.textContent="종료 이력에 남겼습니다.";
+            }
+            if(!expired&&body.isConnected)await load();
+          }catch{close.disabled=false;if(currentEpisode())actionStatus.textContent="종료 여부를 확인할 수 없습니다.";}
         };
         card.append(close);
       }
@@ -7992,7 +8011,7 @@ async function renderFocusHub(body,ended){
   }
   filters.onsubmit=ev=>{
     ev.preventDefault();focusPaneState.query=q.value.trim();focusPaneState.impact=impact.value;
-    focusPaneState.page=1;focusPaneState.revision++;detailHost.replaceChildren();load();
+    focusPaneState.page=1;focusPaneState.revision++;actionStatus.textContent="";detailHost.replaceChildren();load();
   };
   incidentsHubState.reload=load; // updating rows does not replace a note draft or observation band.
   return load();
@@ -11015,6 +11034,307 @@ function openSettingsShortcut(target,focus){
   else {panel.tabIndex=-1;panel.focus();}
 }
 
+function serviceResetScopePanel(){
+  const panel=el("section");panel.id="service-reset-scope";
+  panel.append(el("h3","초기화"),el("p","서비스의 공유 데이터는 모든 사용자에게 영향을 줍니다. Windows 서비스 등록·실행 계정과 접근 권한은 별도로 보호합니다.","obs-note"));
+  const review=el("button","공유 범위 및 권한 확인");review.type="button";
+  const status=el("p");status.setAttribute("role","status");
+  panel.append(review,status);
+  const epoch=sessionGeneration;
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  review.addEventListener("click",async()=>{
+    if(!active()||review.disabled)return;
+    review.disabled=true;
+    status.textContent="서비스 초기화 권한 확인 중";
+    try{
+      const data=await request("/api/admin/service-data-reset");
+      if(!active())return;
+      if(data.scope!=="service"||data.shared!==true||data.host_admin_required!==true||data.remote_execute!==false)throw Error("service_scope_unavailable");
+      status.textContent="호스트의 Windows 관리자 권한 및 서비스 수집 중지 확인이 필요합니다. 이 원격 화면에서는 데이터를 삭제하지 않습니다. 현재 서비스 초기화 실행은 검증 중이므로 사용할 수 없습니다.";
+    }catch{if(active())status.textContent="서비스 관리자 권한 또는 공유 범위를 확인하지 못했습니다. 데이터를 변경하지 않습니다.";}
+    finally{if(active())review.disabled=false;}
+  });
+  return panel;
+}
+
+function desktopResetReviewPanel(){
+  const panel=el("section");panel.id="desktop-reset-review";
+  panel.append(el("h3","초기화"),el("p","초기화 범위와 백업 선택을 먼저 확인합니다. 미리보기는 데이터를 변경하지 않습니다.","obs-note"));
+  const action=el("select"),backup=el("select"),preview=el("button","초기화 미리보기"),status=el("p");
+  status.setAttribute("role","status");
+  for(const [value,label] of [["","초기화 범위 선택"],["history","수집 이력 초기화"],["full","전체 초기화"]]){
+    const option=el("option",label);option.value=value;action.append(option);
+  }
+  for(const [value,label] of [["","백업 여부 선택"],["yes","백업 후 초기화"],["no","백업 없이 초기화"]]){
+    const option=el("option",label);option.value=value;backup.append(option);
+  }
+  const label=(name,node)=>{const item=el("label",name+" ");item.append(node);return item;};
+  panel.append(label("초기화 범위",action),label("백업 여부",backup),preview,status);
+  const route="/api/operations/data-reset-review",epoch=sessionGeneration;
+  const active=()=>panel.isConnected&&!expired&&view==="settings"&&settingsTab==="data"&&epoch===sessionGeneration;
+  const post=async payload=>{
+    const response=await hostFetch(route,{method:"POST",body:new URLSearchParams({payload:JSON.stringify(payload)})});
+    const result=await response.json();
+    if(!response.ok)throw Error(String(result?.error || "reset_review_unavailable"));
+    return result;
+  };
+  const retained=el("details");
+  retained.append(el("summary","초기화 이후 보존된 기록"),
+    el("p","수집을 중지한 상태에서 보존된 조치 유형과 기록 시각을 확인합니다. 메모 원문은 이 화면에 표시하지 않습니다.","obs-note"));
+  const retainedButton=el("button","보존된 조치 기록 보기");
+  retainedButton.type="button";
+  const retainedOutput=el("div");
+  retainedOutput.dataset.retainedOperatorRecords="";
+  retainedOutput.setAttribute("role","status");
+  retained.append(retainedButton,retainedOutput);
+  panel.append(retained);
+  const retainedKind={hang_action:"Hang 운영자 조치",rf_review:"RF 운영자 검토"};
+  const retainedCategory={REPORT:"신고",CONFIRM_IMPACT:"영향 확인",MITIGATION:"완화 조치",RETEST:"재검사",CLOSE:"종료",
+    supported:"근거 확인",not_supported:"근거 부족",inconclusive:"판정 보류"};
+  let retainedRequest=0;
+  retainedButton.addEventListener("click",async()=>{
+    if(!active()||retainedButton.disabled)return;
+    retained.open=true;
+    const request=++retainedRequest;
+    retainedButton.disabled=true;
+    retainedOutput.replaceChildren(el("p","보존 기록 조회 중"));
+    try{
+      const answer=await post({action:"retained_operator_records",group:"actions"});
+      if(!active()||request!==retainedRequest)return;
+      const records=Array.isArray(answer.records)?answer.records.slice(0,50):[];
+      const rows=records.filter(row=>row&&Object.hasOwn(retainedKind,row.kind)).map(row=>[
+        retainedKind[row.kind],Object.hasOwn(retainedCategory,row.category)?retainedCategory[row.category]:"미분류",
+        Number.isSafeInteger(row.at)&&row.at>0?kst(row.at):"미확인"]);
+      retainedOutput.replaceChildren(rows.length?table(["유형","조치","기록 시각 (KST)"],rows):el("p","보존된 조치 기록이 없습니다."));
+      if(answer.more===true)retainedOutput.append(el("p","최근 50개만 표시합니다.","obs-note"));
+    }catch{
+      if(active()&&request===retainedRequest)retainedOutput.replaceChildren(el("p","현재 보존 기록을 조회할 수 없습니다. 수집 중지와 초기화 완료 상태를 확인해 주세요."));
+    }finally{
+      if(active()&&request===retainedRequest)retainedButton.disabled=false;
+    }
+  });
+  let busy=false;
+  const controls=()=>{
+    preview.disabled=busy||!action.value||!backup.value;
+    action.disabled=backup.disabled=busy;
+  };
+  async function cancel(receipt){if(receipt)try{await post({action:"cancel",receipt});}catch{}}
+  action.addEventListener("change",controls);backup.addEventListener("change",controls);
+  preview.addEventListener("click",async()=>{
+    if(!active()||busy||!action.value||!backup.value)return;
+    busy=true;controls();status.textContent="초기화 대상 확인 중";
+    let review=null;
+    try{
+      review=await post({action:"preview",mode:action.value,backup:backup.value==="yes"});
+      if(!active()){await cancel(review.receipt);return;}
+      const plan=review.plan,dialog=el("dialog");dialog.setAttribute("aria-label","초기화 범위 확인");
+      const title=el("h3",plan.mode==="history"?"수집 이력 초기화":"전체 초기화");
+      const scope=el("p","현재 Windows 사용자의 Desktop 전용 저장 범위 · "+review.local_folder);
+      const counts=el("p","삭제 대상 파일 "+plan.file_count+"개 · 일부 행 초기화 DB "+plan.mixed_database_count+"개");
+      const capacity=el("p","파일 기준 예상 확보 용량 "+plan.reclaim_bytes.toLocaleString("ko-KR")+" 바이트"+
+        (plan.mixed_reclaim_unknown?" · DB 일부 행 확보 용량 산정 불가":""));
+      const keep=el("p","보존: "+plan.retain.join(" · "));
+      const consent=el("p",review.backup?"백업 후 초기화 선택 · 일반 백업은 저장 비밀번호와 개인 키를 보존하지 않습니다.":"백업 없이 초기화 선택");
+      const exit=el("button","취소");exit.type="button";exit.autofocus=true;
+      let queued=false,submitting=false,failed=false,verifiedBackupJob=null;
+      const partialResetAvailable=review.can_queue_verified_partial_backup===true;
+      const omittedCount=partialResetAvailable?(review.backup_coverage.excluded_credentials+review.backup_coverage.excluded_unsupported+(review.backup_coverage.review_only_projections||0)):0;
+      let updateResetQueue=()=>{};
+      dialog.append(title,scope,counts,capacity,keep,consent);
+      if(review.backup){
+        const coverage=review.backup_coverage||{};
+        const labelCount=key=>Number.isSafeInteger(coverage[key])&&coverage[key]>=0?coverage[key].toLocaleString("ko-KR"):"미확인";
+        const managementCapsule=coverage.included_management_continuity===1
+          &&coverage.management_continuity_restore==="offline_review_only"
+          &&coverage.management_continuity_excludes_registry===true;
+        const focusCapsule=coverage.included_focus_observations===1
+          &&coverage.focus_observations_restore==="offline_review_only"
+          &&coverage.focus_observations_exclude_notes===true;
+        const coreTimingCapsule=coverage.included_core_radio_timing_review_only===1;
+        const hangTimingCapsule=coverage.included_hang_timing_relations_review_only===1;
+        const knownExclusions=["excluded_credentials","excluded_unsupported"].every(k=>Number.isSafeInteger(coverage[k])&&coverage[k]>=0);
+        const reviewOnly=coverage.review_only_projections??0;
+        const partial=knownExclusions&&(coverage.excluded_unsupported>0||coverage.excluded_credentials>0||reviewOnly>0);
+        const unsupported=!knownExclusions||!Number.isSafeInteger(reviewOnly)||reviewOnly<0
+          ||!(coverage.included_radio>0||coverage.included_collection_policy>0||managementCapsule||focusCapsule||coreTimingCapsule||hangTimingCapsule);
+        if(partial)dialog.append(el("p","일부 항목만 별도로 백업할 수 있습니다. 이 백업은 전체 복구 수단이 아니며 초기화를 예약하거나 실행하지 않습니다.","obs-note"));
+        dialog.append(el("p",
+          "백업 범위: 월별 Radio 집계 "+labelCount("included_radio")+"개 · 가져올 수 있는 수집 정책 "+labelCount("included_collection_policy")+
+          "개 · 자격 증명 포함 가능으로 제외 "+labelCount("excluded_credentials")+"개 · 복구 미지원 "+labelCount("excluded_unsupported")+
+          "개 · 원본 복원 불가 검토용 요약 "+reviewOnly+"개 · 초기화에서 보존 "+labelCount("kept_by_reset")+"개. 수집 정책 백업만으로 수집 이력은 복구되지 않습니다.","obs-note"));
+        if(managementCapsule){
+          dialog.append(el("p","관리 영역 관측 구간은 익명 검토용입니다. 장비 주소·등록 정보·계정·SSH 신뢰 정보는 내보내지 않으며, 이 파일을 AWQM에 다시 불러올 수 없습니다.","obs-note"));
+        }
+        if(focusCapsule){
+          dialog.append(el("p","집중 AP 관측은 검토용이며 저장된 메모·위치·장비 식별자를 내보내지 않습니다. 이 파일을 AWQM에 다시 불러올 수 없습니다.","obs-note"));
+        }
+        if(coreTimingCapsule){
+          dialog.append(el("p","Core DB에서는 최신·대기 Radio 관측 시각과 임시 번호만 백업합니다. 원시 수집값, 품질·장애 이력, 설정 및 운영자 기록은 포함되지 않으며 AWQM으로 복구할 수 없습니다.","obs-note"));
+        }
+        if(hangTimingCapsule){
+          dialog.append(el("p","Hang DB에서는 자동 관측 시각과 조사 시작·종료 시각, 임시 번호 연결만 백업합니다. 수집 원문, 판정, 운영자 메모, 실행 명령 및 조사 결과는 포함되지 않으며 AWQM으로 복구할 수 없습니다.","obs-note"));
+        }
+        if(!unsupported){
+          const destination=el("input");destination.type="text";destination.maxLength=260;destination.autocomplete="off";
+          const verify=el("button","선택한 저장 위치 확인");verify.type="button";verify.disabled=true;
+          const consentBox=el("input");consentBox.type="checkbox";consentBox.disabled=true;
+          const partialConsent=el("input");partialConsent.type="checkbox";partialConsent.disabled=true;
+          const acknowledge=el("button",partial?"선택된 일부 백업 파일만 만들기":"백업 파일만 만들기");acknowledge.type="button";acknowledge.disabled=true;
+          const result=el("p","초기화 범위 밖의 기존 전용 폴더만 입력하세요. 이 단계에서는 파일을 만들지 않습니다.");
+          result.setAttribute("role","status");
+          let backupReceipt=null,pathVersion=0,jobStarted=false;
+          const updateBackup=()=>{
+            verify.disabled=submitting||jobStarted||!destination.value||Boolean(backupReceipt);
+            consentBox.disabled=submitting||!backupReceipt;
+            partialConsent.disabled=submitting||!backupReceipt;
+            acknowledge.disabled=submitting||jobStarted||!backupReceipt||!consentBox.checked||(partial&&!partialConsent.checked);
+            destination.disabled=jobStarted;
+          };
+          dialog.append(label("사용자가 선택한 백업 폴더",destination),verify,
+            label("이 위치와 표시된 백업 범위를 확인했습니다",consentBox));
+          if(partial)dialog.append(label(reviewOnly>0?
+            "제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다":
+            "제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다",partialConsent));
+          dialog.append(acknowledge,result);
+          destination.addEventListener("input",()=>{
+            pathVersion++;backupReceipt=null;consentBox.checked=false;partialConsent.checked=false;
+            result.textContent="저장 위치가 변경되었습니다. 파일이 생성되지 않았습니다.";
+            updateBackup();
+          });
+          consentBox.addEventListener("change",updateBackup);
+          partialConsent.addEventListener("change",updateBackup);
+          verify.addEventListener("click",async()=>{
+            if(!active()||submitting||!destination.value||!dialog.open)return;
+            const version=pathVersion;
+            submitting=true;updateBackup();
+            try{
+              const checked=await post({action:"backup_destination_review",receipt:review.receipt,
+                mode:plan.mode,destination:destination.value,...(partial?{partial:true}:{})});
+              if(!dialog.open||version!==pathVersion||!active())return;
+              if(checked.destination_verified!==true||typeof checked.backup_receipt!=="string")throw Error("unavailable");
+              backupReceipt=checked.backup_receipt;consentBox.checked=false;partialConsent.checked=false;
+              result.textContent="로컬 전용 백업 폴더를 확인했습니다. 아직 백업과 초기화는 실행되지 않았습니다.";
+            }catch{if(dialog.open&&version===pathVersion)result.textContent="이 백업 위치를 검증할 수 없습니다. 위치, 소유권, 수집 중지 상태를 확인해 주세요.";}
+            finally{submitting=false;updateBackup();}
+          });
+          async function loadBackupOnly(job, attempts=0){
+            if(!active()||attempts>=1200)return;
+            try{
+              const state=await post({action:"backup_only_status",job});
+              if(!active())return;
+              const text=state.state==="verified_partial"?
+                "일부 백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · "+(reviewOnly>0?
+                  "제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 복구되지 않으며 초기화하지 않았습니다.":
+                  "제외 항목은 복구되지 않으며 초기화하지 않았습니다."):
+                state.state==="verified"?
+                "백업 검증 완료 · 선택한 폴더 안의 "+state.snapshot_folder+" · 초기화하거나 삭제하지 않았습니다.":
+                state.state==="running"?"백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.":
+                "백업을 검증하지 못했습니다. 원본은 보존됐습니다. 선택 폴더의 미검증 사본은 복원에 사용하지 마세요.";
+              status.textContent=text;
+              if(dialog.open)result.textContent=text;
+              if(state.state==="running")setTimeout(()=>loadBackupOnly(job,attempts+1),1000);
+              else if(dialog.open){
+                if((state.state==="verified"&&review.can_queue_verified_backup===true)||(state.state==="verified_partial"&&partialResetAvailable)){
+                  verifiedBackupJob=job;updateResetQueue();
+                }else jobStarted=false;
+                updateBackup();
+              }
+            }catch{
+              if(active())status.textContent="백업 결과 미확인 · 초기화는 예약하지 않았습니다.";
+            }
+          }
+          acknowledge.addEventListener("click",async()=>{
+            if(!active()||submitting||!backupReceipt||!consentBox.checked||(partial&&!partialConsent.checked)||!dialog.open)return;
+            const token=backupReceipt;
+            backupReceipt=null;submitting=true;updateBackup();
+            try{
+              const approved=await post({action:"backup_create_only",receipt:review.receipt,mode:plan.mode,
+                backup_receipt:token,acknowledged:true,...(partial?{partial_acknowledged:true}:{})});
+              if(approved.state!=="running"||typeof approved.job!=="string")throw Error("unavailable");
+              jobStarted=true;
+              if(dialog.open)result.textContent="백업 파일만 생성·검증 중입니다. 초기화는 예약하지 않았습니다.";
+              if(active())loadBackupOnly(approved.job);
+            }catch{if(dialog.open)result.textContent="확인이 만료됐거나 대상이 변경됐습니다. 위치를 다시 확인해 주세요.";}
+            finally{submitting=false;updateBackup();}
+          });
+        }
+      }
+      if(review.can_queue||review.can_queue_verified_backup===true||partialResetAvailable){
+        const phrase=plan.mode==="full"?"전체 초기화":"수집 이력 초기화";
+        const input=el("input");input.type="text";input.autocomplete="off";
+        const queue=el("button","종료 시 초기화 예약");queue.type="button";queue.disabled=true;
+        const feedback=el("p");feedback.setAttribute("role","status");
+        const finalOmissions=el("input");finalOmissions.type="checkbox";finalOmissions.disabled=true;
+        if(partialResetAvailable)dialog.append(el("p","최종 확인: 제외되거나 검토용 요약만 제공되는 "+omittedCount+"개 항목의 삭제되는 원본은 이 외부 백업에서 복원할 수 없습니다. 백업 파일만 생성한 승인과 별개로 확인해야 합니다.","obs-note"),
+          label("별도 최종 승인: "+((review.backup_coverage?.review_only_projections||0)>0?
+            "제외 또는 요약된 "+omittedCount+"개 항목의 삭제되는 원본은 이 백업에서 복원할 수 없음을 확인합니다":
+            "제외된 "+omittedCount+"개 항목은 이 백업에서 복원할 수 없음을 확인합니다"),finalOmissions));
+        dialog.append(el("p","예약 후 3분 안에 트레이에서 AWQM 종료를 선택하면 앱이 모든 수집·저장 작업을 닫은 뒤 초기화합니다. 브라우저를 닫거나 Windows를 종료하는 경우에는 실행하지 않습니다.","obs-note"),
+          label("확인 문구 입력: "+phrase,input),queue,feedback);
+        updateResetQueue=()=>{
+          finalOmissions.disabled=submitting||!verifiedBackupJob;
+          queue.disabled=submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob)||(partialResetAvailable&&!finalOmissions.checked);
+        };
+        input.addEventListener("input",updateResetQueue);finalOmissions.addEventListener("change",updateResetQueue);
+        dialog.addEventListener("cancel",event=>{if(submitting)event.preventDefault();});
+        queue.addEventListener("click",async()=>{
+          if(!active()||submitting||input.value!==phrase||(review.backup&&!verifiedBackupJob)||(partialResetAvailable&&!finalOmissions.checked))return;
+          submitting=true;queue.disabled=exit.disabled=input.disabled=finalOmissions.disabled=true;
+          try{
+            const answer=await post(partialResetAvailable?
+              {action:"execute_partial",receipt:review.receipt,mode:plan.mode,confirmation:input.value,
+                backup_job:verifiedBackupJob,final_omissions_confirmed:true,omitted_count:omittedCount}:
+              {action:"execute",receipt:review.receipt,mode:plan.mode,backup:review.backup,confirmation:input.value,
+                ...(review.backup?{backup_job:verifiedBackupJob}:{})});
+            if(answer.status!=="queued_for_explicit_exit")throw Error("reset_review_unavailable");
+            queued=true;
+            if(!active()){
+              try{await post({action:"cancel_pending",receipt:review.receipt});}catch{}
+              dialog.close();return;
+            }
+            status.textContent="초기화 예약 완료 · 3분 안에 트레이에서 AWQM 종료를 선택하세요.";
+            const undo=el("button","초기화 예약 취소");undo.type="button";
+            undo.addEventListener("click",async()=>{
+              if(!active())return;
+              undo.disabled=true;
+              try{
+                await post({action:"cancel_pending",receipt:review.receipt});
+                status.textContent="초기화 예약 취소 · 데이터 변경 없음";
+                undo.remove();
+              }catch{status.textContent="예약을 취소하지 못했거나 이미 만료됐습니다.";undo.disabled=false;}
+            });
+            status.after(undo);dialog.close();
+          }catch(error){
+            failed=true;
+            feedback.textContent=error.message==="reset_preview_changed"?
+              "대상이 변경됐습니다. 취소 후 다시 미리보기를 확인하세요.":
+              "초기화 예약을 확인하지 못했습니다. 예약이 불확실하면 AWQM 종료를 선택하지 말고 3분 뒤 다시 확인하세요.";
+            exit.disabled=false;submitting=false;
+          }
+        });
+      }else{
+        dialog.append(el("p",review.backup?"검증된 백업을 초기화에 연결하기 전에는 이 선택으로 초기화할 수 없습니다.":
+          "현재는 실행을 예약할 수 없습니다. 로컬 Windows 앱과 수집·서비스 상태를 확인하세요.","obs-note"));
+      }
+      dialog.append(exit);
+      dialog.addEventListener("close",()=>{
+        dialog.remove();
+        if(!queued){
+          cancel(review.receipt);
+          if(active())status.textContent=failed?"예약을 확인하지 못했습니다. 불확실하면 3분 동안 종료하지 마세요.":
+            "미리보기 취소 · 데이터 변경 없음";
+        }
+        if(active())preview.focus({preventScroll:true});
+      },{once:true});
+      exit.addEventListener("click",()=>dialog.close());
+      document.body.append(dialog);dialog.showModal();exit.focus();
+      status.textContent="미리보기 확인 완료";
+    }catch{if(review?.receipt)await cancel(review.receipt);if(active())status.textContent="초기화 범위를 확인할 수 없습니다. 수집 및 서비스 상태를 확인하세요.";}
+    finally{busy=false;if(active())controls();}
+  });
+  controls();return panel;
+}
+
 function showSettings(c){
   const admin=$("role")?.textContent.trim()==="권한: admin";
   const tab=normalizeSettingsTab(settingsTab)||"devices";
@@ -11129,10 +11449,13 @@ function showSettings(c){
 
   if(tab==="data"){
     if(desktopHost){
+      c.append(desktopResetReviewPanel());
       const receipt=el("p");receipt.id="retention-save-receipt";receipt.setAttribute("role","status");
       receipt.setAttribute("aria-label","보관 정책 저장 결과");
       for(const part of ["radio","ap"]){const line=el("span");line.dataset.retentionPart=part;receipt.append(line,el("br"));}
       c.append(receipt);renderRetentionReceipts();
+    }else if(admin){
+      c.append(serviceResetScopePanel());
     }
     if(availability?.retentionSettings)c.append(availability.retentionSettings());
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){
@@ -11891,7 +12214,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
       const key=JSON.stringify([sparkScope,row.controller,row.id]);
       const currentStatus=overviewData.radio_observation?.controllers?.items?.find(item=>item.controller===row.controller);
       const observed={...row,controller_radio_status:currentStatus};
-      const pane=previousSparklines.get(key)||operatorMiniTrend(observed,{row:true,
+      const pane=previousSparklines.get(key)||operatorMiniTrend(observed,{row:true,preserveOverviewFocus:true,
         valid:()=>overviewSparklines.has(key)});
       pane.awqmRowKey=key;pane.awqmLiveHost=true;
       pane._updateTarget(observed);

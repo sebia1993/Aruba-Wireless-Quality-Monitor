@@ -1,11 +1,13 @@
 """REQ-11/15. Drive Desktop and authenticated Service with synthetic local publications only."""
 from tools.ui3_routes import expand_ap_secondary, open_all_ap
+from tools.ui3_ap_failure_diagnostics import ap_failure_diagnostics
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -29,9 +31,38 @@ def verify(page, *, service):
     # The login form can return before the asynchronous startup route is
     # applied. Wait for the initial dashboard to mount before navigating.
     expect(page.locator("#content .ui-kpi")).to_have_count(5)
-    page.locator("#nav [data-view=observations]").click()
-    expect(page.locator("body")).to_have_attribute("data-screen", "observations")
-    open_all_ap(page)
+    if service:
+        # Hold the genuine initial review request. The selected status must
+        # reflect actual review mode even before the inventory arrives.
+        held = []
+        def initial_review(url):
+            parts = urlsplit(url)
+            return parts.path == "/api/observations/aps" and parse_qs(parts.query).get("review") == ["review"]
+        page.route(initial_review, lambda route: held.append(route), times=1)
+        try:
+            with page.expect_request(lambda request: initial_review(request.url)):
+                page.locator("#nav [data-view=observations]").click()
+            expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+            expect(page.locator('#obs-hub [data-ap-review-mode="review"]')).to_have_attribute("aria-pressed","true")
+            card=page.locator('#obs-hub [data-ap-review-mode="all"]')
+            expect(card).to_be_visible()
+            assert held, "initial genuine review request not held"
+            assert card.get_attribute("aria-pressed")=="false", "all card announced selected during review request"
+        finally:
+            for route in held:
+                route.continue_()
+        def all_response(response):
+            parts=urlsplit(response.url)
+            return parts.path=="/api/observations/aps" and parse_qs(parts.query).get("review")==["all"]
+        with page.expect_response(all_response) as response:
+            open_all_ap(page)
+        assert response.value.status==200
+        assert response.value.json()["total"]==8
+        expect(card).to_have_attribute("aria-pressed","true")
+    else:
+        page.locator("#nav [data-view=observations]").click()
+        expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+        open_all_ap(page)
     primary = page.locator("#obs-hub-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(primary).to_be_visible()
@@ -97,6 +128,7 @@ def verify(page, *, service):
     query = page.locator("#obs-hub-query")
     query.fill("same")
     expect(table).to_have_count(1)
+    expect(page.locator('#obs-hub [data-ap-review-mode="all"]')).to_have_attribute("aria-pressed","true")
     down = page.locator("#obs-open-down")
     expand_ap_secondary(page)
     down.click()
@@ -401,8 +433,9 @@ def main():
             with pw.chromium.launch() as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
                 page.goto(url + "#settings=" + token)
-                verify(page, service=False)
-                verify_private_scope(page, False)
+                with ap_failure_diagnostics(page, "observation-scope", False):
+                    verify(page, service=False)
+                    verify_private_scope(page, False)
             assert not devices.monitor.requests
         targets = tuple(SimpleNamespace(id=s, ip=h) for s, h in zip(slots, hosts))
         fixture = partial(handler_for, display_groups=index_groups(groups, set(slots)))
@@ -411,10 +444,11 @@ def main():
                 wlc_note_proofs={"WLC-2":"synthetic-key"}) as (url, cert):
             with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]) as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
-                login(page, url, "operator")
-                verify(page, service=True)
-                verify_private_scope(page, True)
-                verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
+                with ap_failure_diagnostics(page, "observation-scope", True):
+                    login(page, url, "operator")
+                    verify(page, service=True)
+                    verify_private_scope(page, True)
+                    verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
         store.close()
         print("PASS Desktop and Service observation scope, strict intersection, history navigation, SSH=0")
 

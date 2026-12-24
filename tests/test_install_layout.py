@@ -48,3 +48,57 @@ class InstallLayoutTests(unittest.TestCase):
                   patch.object(manager, "prompt", side_effect=AssertionError("unexpected password prompt"))):
                 with self.assertRaisesRegex(ValueError, "unprotected fixture library"):
                     manager.install(SimpleNamespace(account="fixture"))
+
+
+class UninstallEntrySourceTests(unittest.TestCase):
+    """Source contract only; interactive Inno execution is a separate check."""
+
+    @classmethod
+    def setUpClass(cls):
+        src=Path(__file__).resolve().parents[1]/"tools/windows-installer.iss"
+        code=src.read_text(encoding="utf-8-sig")
+        cls.dialog,remaining=code.split("function ConfirmProgramOnlyUninstall: Boolean;",1)[1].split(
+            "function ServiceRegistrationAbsent: Boolean;",1)
+        cls.entry,cls.pre_remove=remaining.split("procedure CurUninstallStepChanged",1)
+
+    def test_interactive_cancel_and_unsupported_modes_fail_closed(self):
+        for expected in (
+            "Result := False", "ModeA.Checked := True", "ModeB.Enabled := False",
+            "ModeC.Enabled := False", "CancelButton.ModalResult := mrCancel",
+            "CancelButton.Cancel := True", "CancelButton.Default := True",
+            "Choice.ActiveControl := CancelButton",
+            "(Choice.ShowModal = mrOk) and ModeA.Checked and not ModeB.Checked and not ModeC.Checked",
+        ):
+            self.assertIn(expected,self.dialog)
+        # The administrator-only fallback never launches a data worker.
+        self.assertNotRegex(self.dialog,r"(?i)\b(exec|shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+
+    def test_exact_pre_uninstall_native_selector_and_fail_closed_outcomes(self):
+        for expected in (
+            "CurUninstallStep = usUninstall", "(not UninstallSilent)",
+            "'--internal-uninstall-review'", "'--internal-service-uninstall-review'",
+            "SW_SHOWNORMAL, ewWaitUntilTerminated, ReviewCode",
+            "IsAdminInstallMode and (ReviewCode = 13)", "ServiceRegistrationAbsent and ConfirmProgramOnlyUninstall",
+            "(ReviewCode <> 0) and (ReviewCode <> 10)", "Abort;",
+        ):
+            self.assertIn(expected,self.pre_remove)
+        self.assertEqual(self.pre_remove.count("Exec("),1)
+        self.assertLess(self.pre_remove.index("Abort;"),self.pre_remove.index("usPostUninstall"))
+        self.assertNotIn("--internal-uninstall-attestation",self.pre_remove)
+
+    def test_silent_path_retains_service_guard_without_dialog_or_data_reset(self):
+        self.assertIn("RegKeyExists(HKLM, 'SYSTEM\\CurrentControlSet\\Services\\AWQM')",self.entry)
+        self.assertIn("ExpandConstant('{sys}\\sc.exe')",self.entry)
+        self.assertIn("'query \"AWQM\"'",self.entry)
+        self.assertIn("ScmCode = 1060",self.entry)
+        self.assertNotIn("ConfirmProgramOnlyUninstall",self.entry)
+        self.assertEqual(self.entry.count("Exec("),1)
+        self.assertNotRegex(self.entry,r"(?i)\b(shellexec|deletefile|deltree|regdeletevalue)\s*\(")
+
+
+    def test_pending_service_recovery_preserves_program_on_fallback_and_silent(self):
+        self.assertIn("function ServiceRecoveryMarkerPresent: Boolean;",self.entry)
+        self.assertIn(r"{commonappdata}\AWQM\.awqm-reset-pending.json",self.entry)
+        self.assertIn("UninstallSilent and ServiceRecoveryMarkerPresent",self.pre_remove)
+        self.assertIn("not ServiceRecoveryMarkerPresent",self.pre_remove)
+        self.assertIn("if IsAdminInstallMode and ServiceRecoveryMarkerPresent then Abort;",self.pre_remove)
