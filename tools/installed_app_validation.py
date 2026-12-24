@@ -44,11 +44,12 @@ def desktop_api(opener, base, token):
     return call
 
 
-def check_live_dashboard(opener, base, token, expected_profile):
+def check_live_dashboard(opener, base, token, expected_profile, *, progress=lambda _phase: None):
     call = desktop_api(opener, base, token)
     for path, method in (("/api/snapshot", "GET"), ("/api/history", "GET"),
                          ("/api/history.csv", "GET"), ("/api/history.html", "GET"),
                          ("/api/demo/jobs", "POST"), ("/api/demo/jobs/cancel", "POST")):
+        progress("dashboard checking retired route "+path)
         request = Request(base + path, method=method, headers={"Origin": base})
         try:
             with opener.open(request, timeout=5):
@@ -57,6 +58,7 @@ def check_live_dashboard(opener, base, token, expected_profile):
             with exc:
                 if exc.code != 404:
                     raise RuntimeError("Unexpected status for retired sample route: " + path) from None
+    progress("dashboard checking initial device state")
     state = call({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
     if state["table"]["total"] or any(s["running"] or s["observed_at"] is not None for s in state["slots"]):
         raise RuntimeError("Unstarted dashboard presented observations")
@@ -237,12 +239,14 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                 if url.path not in ("/", "/devices"):
                     raise RuntimeError("Unexpected local dashboard entry")
                 progress("local dashboard document requested")
+                progress("browser dashboard GET and body")
                 with local.open(base + url.path, timeout=5) as page:
                     if page.status != 200 or "AWQM" not in page.read().decode("utf-8"):
                         raise RuntimeError("Dashboard page not available")
                 progress("local dashboard document verified")
                 if not legacy_baseline:
                     token = parse_qs(url.fragment)["settings"][0]
+                    progress("browser dashboard response verified; checking installed callback")
                     check_dashboard(local, base, token, expected_profile)
                     progress("installed dashboard checks passed")
                     if not user32.IsWindowVisible(hwnd):
@@ -2019,15 +2023,19 @@ def verify_packaged_reset_restart(app, local, username, progress, *, history_fix
     prior_closeouts=set(root.glob(".awqm-reset-closeout-*"))
 
     def check(opener, base, token, _):
-        check_live_dashboard(opener, base, token, None)
+        progress("packaged "+mode+" initial dashboard checks")
+        check_live_dashboard(opener, base, token, None, progress=lambda phase: progress("packaged "+mode+" "+phase))
+        progress("packaged "+mode+" synthetic configuration request")
         desktop_api(opener, base, token)({"action": "configure", "username": "ci-reset-only",
             "password": secrets.token_urlsafe(18), "remember": True, "hosts": ["192.0.2.11"]})
+        progress("packaged "+mode+" synthetic registration readback")
         selected=desktop_api(opener,base,token)({"action":"read","id":"WLC-1","table":"AP","page":0})
         saved=[s["profile"] for s in selected["slots"] if s["profile"]]
         if len(saved)!=1 or saved[0]["host"]!="192.0.2.11":
             raise RuntimeError("Disposable configured device missing before reset")
         if selected["account"]!={"username":"ci-reset-only","remember":True,"has_password":True}:
             raise RuntimeError("Synthetic native reset remembered account unavailable")
+        progress("packaged "+mode+" native registration and trust evidence")
         proof.update(opener=opener, base=base, token=token,configured_id=saved[0]["id"],
                      registration=_synthetic_registration_snapshot(root,seed_pin=True))
 
