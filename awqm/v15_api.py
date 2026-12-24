@@ -363,6 +363,7 @@ class V15Services:
         cpol = self.collection_policy()
         rpol = self.rf_policy()
         astore = self.area_store
+        maintenance_entries = {}
         samples = []
         for item in radios:
             if isinstance(item, dict):
@@ -394,8 +395,13 @@ class V15Services:
             planned_maint = False
             if maintenance_store is not None and ctrl:
                 try:
-                    st = maintenance_store.status_at(ctrl, now_utc=obs_at)
-                    planned_maint = bool(st.get("active"))
+                    if ctrl not in maintenance_entries:
+                        maintenance_entries[ctrl] = maintenance_store.load_entry(ctrl)
+                    entry, corrupted = maintenance_entries[ctrl]
+                    if not corrupted and entry:
+                        start, end = entry.get("start_utc"), entry.get("end_utc")
+                        planned_maint = (type(start) is int and type(end) is int
+                                         and start <= obs_at < end)
                 except Exception:
                     planned_maint = False
             samples.append({
