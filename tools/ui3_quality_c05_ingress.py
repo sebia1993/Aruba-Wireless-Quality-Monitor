@@ -1,12 +1,14 @@
 """C05 receipt rejection at the real parser, capture, Desktop writer and web read boundary."""
 import argparse
 import base64
-from contextlib import contextmanager
+from collections import deque
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
 import os
 import re
 import ssl
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -14,7 +16,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPSHandler, HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
 from playwright.sync_api import expect, sync_playwright
@@ -249,6 +251,88 @@ def check_unidentified(get):
         assert "operator_reading" not in row
 
 
+@contextmanager
+def c05_unidentified_timing(page, case, devices=None):
+    """Failure-only bounds, with no credentials, request bodies or host values."""
+    began=time.monotonic()
+    events=deque(maxlen=80)
+    active={}
+    analysis_routes={"/api/observations/aps", "/api/operations/overview", "/api/snapshot",
+                     "/api/observations/scope", "/api/ui-session"}
+    actions={"read", "display_preferences", "dashboard_release_notice", "read_raw_history_days"}
+    def classify(path, data):
+        if path=="/api/desktop/analysis" and isinstance(data,dict):
+            endpoint=urlsplit(str(data.get("source", ""))).path
+            return endpoint if endpoint in analysis_routes else "analysis_other"
+        if path=="/api/desktop/devices" and isinstance(data,dict):
+            action=data.get("action")
+            return action if action in actions else "devices_other"
+        if path in analysis_routes or path in ("/auth/login", "/diagnostic.js"):
+            return path
+        return None
+    def mark(label, phase, status=None):
+        events.append((label,phase,round((time.monotonic()-began)*1000),status))
+    def request_started(request):
+        path=urlsplit(request.url).path
+        try:data=request.post_data_json if path in ("/api/desktop/analysis","/api/desktop/devices") else None
+        except Exception:data=None
+        label=classify(path,data)
+        if label:
+            active[request]=label
+            mark(label,"browser_request")
+    def response_received(response):
+        label=active.get(response.request)
+        if label:mark(label,"browser_headers",response.status)
+    def finish(request,phase):
+        label=active.pop(request,None)
+        if label:mark(label,phase)
+    callbacks=(("request",request_started),("response",response_received),
+               ("requestfinished",lambda request:finish(request,"browser_finished")),
+               ("requestfailed",lambda request:finish(request,"browser_failed")))
+    def wrap(owner, path):
+        method=owner.dispatch
+        def timed(data,*args,**kwargs):
+            label=classify(path,data)
+            if label:mark(label,"server_enter")
+            try:
+                result=method(data,*args,**kwargs)
+            except Exception:
+                if label:mark(label,"server_failed")
+                raise
+            if label:mark(label,"server_return",result[0] if path=="/api/desktop/analysis" and isinstance(result,tuple) and type(result[0]) is int else None)
+            return result
+        return patch.object(owner,"dispatch",timed)
+    def stacks():
+        root=Path(__file__).resolve().parent.parent
+        result=[]
+        for frame in sys._current_frames().values():
+            chain=[];relevant=False
+            while frame is not None and len(chain)<20:
+                code=frame.f_code
+                try:relative=Path(os.path.abspath(code.co_filename)).relative_to(root)
+                except (ValueError,OSError):relative=None
+                if relative is not None and relative.parts[0] in ("awqm","tools"):
+                    name=relative.as_posix();relevant=True
+                else:name="external"
+                chain.append((name,code.co_name,frame.f_lineno))
+                frame=frame.f_back
+            if relevant and len(result)<32:result.append(chain)
+        return result
+    for event,callback in callbacks:page.on(event,callback)
+    try:
+        with ExitStack() as trace:
+            if devices is not None:
+                trace.enter_context(wrap(devices,"/api/desktop/devices"))
+                trace.enter_context(wrap(devices.operations,"/api/desktop/analysis"))
+            try:yield
+            except Exception:
+                snapshot=stacks()
+                print("C05_UNIDENTIFIED_TIMING",json.dumps({"case":case,"events":list(events),"server_stacks":snapshot}),flush=True)
+                raise
+    finally:
+        for event,callback in callbacks:page.remove_listener(event,callback)
+
+
 def check_unidentified_ui(page):
     page.locator("#nav [data-view=observations]").click()
     expect(page.get_by_text("현재 조건에 해당하는 AP가 없습니다.", exact=True)).to_be_visible()
@@ -298,19 +382,21 @@ def matrix(root, browser=None, *, selected=None):
                         check_unidentified(desktop_reader(url,key))
                         if browser:
                             page=browser.new_page()
-                            page.goto(url+"#settings="+key)
-                            check_unidentified_ui(page)
+                            with c05_unidentified_timing(page, f"desktop-{mode}-direct={direct}", devices):
+                                page.goto(url+"#settings="+key)
+                                check_unidentified_ui(page)
                             page.close()
                         assert not devices.monitor.requests
                     with service_fixture(case/"service",view,service_targets=[SimpleNamespace(id=SLOT,ip=HOST)]) as (url,cert):
                         check_unidentified(service_reader(url,cert))
                         if browser:
                             page=browser.new_page(ignore_https_errors=True)
-                            if direct:
-                                login_cold_service(page,url)
-                            else:
-                                login(page,url,"operator")
-                            check_unidentified_ui(page)
+                            with c05_unidentified_timing(page, f"service-{mode}-direct={direct}"):
+                                if direct:
+                                    login_cold_service(page,url)
+                                else:
+                                    login(page,url,"operator")
+                                check_unidentified_ui(page)
                             page.close()
                     print(f"C05 {mode}, direct={direct}: stale Active reason in separate raw references; no physical AP or inferred count")
                     continue

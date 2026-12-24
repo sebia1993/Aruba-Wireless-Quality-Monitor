@@ -445,12 +445,27 @@ def exercise(pw, root, desktop):
                   [...t.tHead.rows[0].cells].map(c=>[c.textContent,c.hidden]),innerWidth];
         }"""))
         for tick in range(1, 6):
+            # Desktop's ordinary 10s passive timer intentionally skips a
+            # still-running read. Playwright fast_forward delivers that timer
+            # once, not every interval while the browser clock jumps.
+            # Start the synthetic publication from a settled AP read; if an
+            # already scheduled read begins during the DB commit, let it
+            # drain before advancing the one simulated timer. Do not trigger
+            # a manual refresh or change the five-second latest-value check.
+            ap_body=page.locator(".obs-hub-body")
+            if desktop:
+                expect(ap_body).to_have_attribute("aria-busy","false")
             before_passive = passive_state()
+            publish_started_ms=round((monotonic()-trace_start)*1000)
             publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
+            publish_committed_ms=round((monotonic()-trace_start)*1000)
             published_fixture_at = now
             if desktop:
+                expect(ap_body).to_have_attribute("aria-busy","false")
+                tick_ready=passive_state()
                 page.clock.fast_forward(10500)
             else:
+                tick_ready=passive_state()
                 target_pct = str(40 + tick) + "%"
                 stepped = 0
                 for _ in range(20):
@@ -482,7 +497,8 @@ def exercise(pw, root, desktop):
                     phases.append(summary)
                 print("OBS_PASSIVE_FAILURE", {"host":"desktop" if desktop else "service", "tick":tick,
                       "expected_utilization":40+tick, "published_fixture_at":published_fixture_at,
-                      "before":before_passive, "after":passive_state(), "reads":phases,
+                      "publish_started_ms":publish_started_ms, "publish_committed_ms":publish_committed_ms,
+                      "before":before_passive, "tick_ready":tick_ready, "after":passive_state(), "reads":phases,
                       "page_errors":len(errors)}, flush=True)
                 raise
             expect(query).to_be_focused()
