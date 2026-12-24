@@ -12,13 +12,15 @@ jobs:
       EXPECTED_SHA: 0645d699e3b95b004d7efa7a9918ef4aed87181e
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONOPTIMIZE: '0'
-      EVIDENCE: ${{ runner.temp }}\awqm-short-soak-evidence
-      SYNTHETIC_TMP: ${{ runner.temp }}\awqm-short-soak-fixture
     steps:
       - name: Validate pinned source input and prepare private synthetic directories
         shell: pwsh
         run: |
           if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected exact commit SHA' }
+          $env:EVIDENCE = Join-Path $env:RUNNER_TEMP 'awqm-short-soak-evidence'
+          $env:SYNTHETIC_TMP = Join-Path $env:RUNNER_TEMP 'awqm-short-soak-fixture'
+          "EVIDENCE=$env:EVIDENCE" >> $env:GITHUB_ENV
+          "SYNTHETIC_TMP=$env:SYNTHETIC_TMP" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Path $env:EVIDENCE,$env:SYNTHETIC_TMP -ErrorAction Stop | Out-Null
       - uses: actions/checkout@v4
         with:
