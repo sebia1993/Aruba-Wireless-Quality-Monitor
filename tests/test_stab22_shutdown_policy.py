@@ -49,8 +49,24 @@ class ShutdownPolicyRaceTests(unittest.TestCase):
                 if not release.wait(8): raise RuntimeError("fixture release missing")
                 if boundary=="before": result=original(*args,**kw)
                 return result
-            with ThreadPoolExecutor(max_workers=1) as executor,patch.object(v15_api,"save_rf_quality_policy",side_effect=blocked):
-                future=executor.submit(request,url,token,"/api/v15/rf-policy",payload)
+            if boundary=="readback":
+                status,data=request(url,token,"/api/v15/rf-policy",payload)
+                self.assertEqual(status,200)
+                self.assertEqual(load_rf_quality_policy(root).util_watch,55)
+                svc=dashboard.devices.operations.v15
+                read=svc.rf_policy_snapshot
+                def blocked_read():
+                    calls.append(boundary)
+                    entered.set()
+                    if not release.wait(8): raise RuntimeError("fixture release missing")
+                    return read()
+                barrier=patch.object(svc,"rf_policy_snapshot",side_effect=blocked_read)
+                submitted=None
+            else:
+                barrier=patch.object(v15_api,"save_rf_quality_policy",side_effect=blocked)
+                submitted=payload
+            with ThreadPoolExecutor(max_workers=1) as executor,barrier:
+                future=executor.submit(request,url,token,"/api/v15/rf-policy",submitted)
                 try:
                     self.assertTrue(entered.wait(3))
                     if mode=="explicit": dashboard.request_shutdown()
@@ -82,5 +98,5 @@ class ShutdownPolicyRaceTests(unittest.TestCase):
 
     def test_policy_race(self):
         for mode in ("explicit","session"):
-            for boundary in ("before","after"):
+            for boundary in ("before","after","readback"):
                 with self.subTest(mode=mode,boundary=boundary): self.case(mode,boundary)
