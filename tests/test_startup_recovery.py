@@ -88,6 +88,65 @@ class StartupRecoveryTests(unittest.TestCase):
         result=self._status();self.assertEqual(result['authenticated'],1);self.assertEqual(result['first_results'],1)
         self.assertEqual(len(self.logins),1);self._assert_preserved()
 
+    def test_retry_status_remains_visible_while_database_retry_runs(self):
+        from threading import Event
+        from unittest.mock import patch
+        from awqm import local_diagnostics
+        original=local_diagnostics._LocalStore
+        second_entered=Event();release=Event();calls=[]
+        def gated(*args,**kwargs):
+            calls.append(time.monotonic())
+            if len(calls)==2:
+                second_entered.set()
+                if not release.wait(10):raise AssertionError('retry gate not released')
+            return original(*args,**kwargs)
+        with patch.object(local_diagnostics,'_LocalStore',gated):
+            with closing(sqlite3.connect(self.core)) as writer:
+                writer.execute('BEGIN IMMEDIATE')
+                try:
+                    self.assertEqual(self._begin()[0],200)
+                    self.assertTrue(second_entered.wait(10))
+                    receipt=self._status()
+                    self.assertEqual(receipt['retry'],1)
+                    self.assertEqual(receipt['phase'],'recovering')
+                    self.assertEqual(receipt['reason'],'storage_locked')
+                    self.assertFalse(self.logins)
+                finally:
+                    writer.rollback();release.set()
+            until(lambda:self._status()['phase']=='complete',timeout=15)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(len(self.logins),1)
+        self._assert_preserved()
+
+    def test_cancel_during_actual_database_retry_drains_without_login(self):
+        from threading import Event
+        from unittest.mock import patch
+        from awqm import local_diagnostics
+        original=local_diagnostics._LocalStore
+        second_entered=Event();release=Event();calls=[]
+        def gated(*args,**kwargs):
+            calls.append(time.monotonic())
+            if len(calls)==2:
+                second_entered.set()
+                if not release.wait(10):raise AssertionError('retry gate not released')
+            return original(*args,**kwargs)
+        with patch.object(local_diagnostics,'_LocalStore',gated):
+            with closing(sqlite3.connect(self.core)) as writer:
+                writer.execute('BEGIN IMMEDIATE')
+                try:
+                    self.assertEqual(self._begin()[0],200)
+                    self.assertTrue(second_entered.wait(10))
+                    receipt=self._status()
+                    self.assertEqual(receipt['phase'],'recovering')
+                    self.assertEqual(self._api('startup_cancel',request_id=receipt['id'])[0],200)
+                finally:
+                    writer.rollback();release.set()
+            until(lambda:self._status()['phase']=='cancelled')
+            until(lambda:self.monitor.ownership_state()=='idle')
+        self.assertEqual(len(calls),2)
+        self.assertFalse(self.logins)
+        self._assert_preserved()
+
     def test_persistent_lock_bounded_and_manual_restart_preserved(self):
         with closing(sqlite3.connect(self.core)) as writer:
             writer.execute('BEGIN IMMEDIATE'); started=time.monotonic()

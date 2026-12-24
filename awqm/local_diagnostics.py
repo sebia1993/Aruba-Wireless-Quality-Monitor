@@ -774,7 +774,12 @@ class LocalDiagnostics:
         from .startup_recovery import CURRENT, STORAGE_CURRENT, RETRIES, BACKOFF_SECONDS
         startup=CURRENT.get()
         for attempt in range(RETRIES+1 if startup else 2):
-            if startup:startup.recheck_owner();startup.event('database')
+            if startup:
+                startup.recheck_owner()
+                # Recovery remains active during the actual bounded DB retry,
+                # not just its short backoff. A polling UI can otherwise miss
+                # both legitimate recovery attempts entirely.
+                if attempt==0:startup.event('database')
             try:
                 with ExitStack() as resources:
                     storage_context=STORAGE_CURRENT.set(startup)
