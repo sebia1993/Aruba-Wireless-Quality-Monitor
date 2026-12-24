@@ -115,18 +115,47 @@ class OwnershipTests(unittest.TestCase):
         monitor = DeviceMonitor(factory, owner_factory=guard.lease)
         self.addCleanup(monitor.close)
         monitor.start(profile(1), "fixture", once=True)
-        until(lambda: monitor.state("WLC-1")["status"] == "SSH 종료 확인 실패")
+        until(lambda: monitor.state("WLC-1")["status"] == "SSH 종료 확인 실패"
+              and monitor.ownership_state() == "close_unconfirmed")
         self.assertTrue(guard.lock.locked())
         self.assertEqual(monitor.ownership_state(), "close_unconfirmed")
         self.assertTrue(monitor.state("WLC-1")["isolated"])
         self.assertEqual(monitor.state("WLC-1")["isolation_reason"], "close_failed")
         self.assertFalse(monitor.state("WLC-1")["running"])
         # Per-device fault isolation: another healthy WLC can still start and collect.
-        self.assertEqual(monitor.start(profile(2), "fixture", once=True).result(3), "success")
-        until(lambda: monitor.state("WLC-2")["observed_at"] is not None and not monitor.state("WLC-2")["running"])
-        # Machine guard remains held while WLC-1's unconfirmed close stays isolated.
+        # Its public final observation is published before the owning worker
+        # retires the slot. Hold that exact boundary to test both states.
+        published, release = Event(), Event()
+        real_request = monitor._monitor_request
+
+        def hold_before_retirement(slot, stopped, device, *args, **kwargs):
+            real_request(slot, stopped, device, *args, **kwargs)
+            if device.id == "WLC-2":
+                published.set()
+                if not release.wait(4):
+                    raise AssertionError("fixture retirement was not released")
+
+        with patch.object(monitor, "_monitor_request", side_effect=hold_before_retirement):
+            try:
+                self.assertEqual(monitor.start(profile(2), "fixture", once=True).result(3), "success")
+                self.assertTrue(published.wait(2))
+                self.assertIsNotNone(monitor.state("WLC-2")["observed_at"])
+                self.assertFalse(monitor.state("WLC-2")["running"])
+                self.assertEqual(monitor.state("WLC-2")["last_ssh_close"], "closed")
+                self.assertEqual(monitor.ownership_state(), "active")
+                self.assertTrue(guard.lock.locked())
+                with self.assertRaises(CollectionBusy), guard.lease():
+                    pass
+            finally:
+                release.set()
+            until(lambda: monitor.ownership_state() == "close_unconfirmed")
+        # Machine guard remains held after healthy worker retirement while
+        # WLC-1's unconfirmed close stays isolated.
         self.assertTrue(guard.lock.locked())
         self.assertEqual(monitor.ownership_state(), "close_unconfirmed")
+        self.assertTrue(monitor.state("WLC-1")["isolated"])
+        with self.assertRaises(CollectionBusy), guard.lease():
+            pass
 
     def test_channel_close_error_still_closes_transport(self):
         closed = Event()

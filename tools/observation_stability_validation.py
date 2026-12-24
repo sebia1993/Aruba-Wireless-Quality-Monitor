@@ -19,6 +19,7 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_routes import open_secondary
+from tools.overview_anchor_geometry import assert_overview_anchors
 
 
 def verify_name_search(query, names):
@@ -151,7 +152,16 @@ def exercise(pw, root, desktop):
         board.locator(".wlc-coverage-detail > summary").click()
         mini = board.locator(".operator-mini-trend").first
         expect(mini).to_be_visible()
+        delayed_history=[]
+        def defer_mini_history(route):
+            if not delayed_history and ("/api/history?" in route.request.url
+                    or "/api/history?" in (route.request.post_data or "")):
+                delayed_history.append(route)
+            else:
+                route.continue_()
+        page.route("**/api/**",defer_mini_history)
         mini.locator("summary").click()
+        expect(mini.get_by_text("저장 RF 지표 조회 중",exact=True)).to_be_visible()
         hourly_reads=[]
         page.on("request",lambda r: hourly_reads.append(r.url) if
                 "/api/rf/hourly" in r.url or "/api/rf/hourly" in (r.post_data or "") else None)
@@ -170,6 +180,28 @@ def exercise(pw, root, desktop):
             return scrollY;
         }""")
         assert overview_scroll>0, overview_scroll
+        def overview_geometry():
+            return page.evaluate("""() => {
+              const nodes=[fixtureBoard[0],fixtureBoard[1],fixtureBoard[2],fixtureHistory];
+              const box=node=>{const r=node.getBoundingClientRect();return [r.top,r.height];};
+              return {scroll:scrollY, viewport:innerHeight,
+                      documentHeight:document.documentElement.scrollHeight,
+                      elements:nodes.map(box),
+                      anchors:[fixtureBoard[2],fixtureHistory.querySelector(':scope > summary')].map(box)};
+            }""")
+        initial_geometry=overview_geometry()
+        assert len(delayed_history)==1
+        delayed_history[0].continue_()
+        page.unroute("**/api/**",defer_mini_history)
+        expect(mini.locator(".operator-rf-sparkline")).to_be_visible()
+        page.clock.run_for(100)
+        settled_geometry=overview_geometry()
+        assert settled_geometry["documentHeight"]>initial_geometry["documentHeight"], (
+            "deferred real history did not expand the fixture",initial_geometry,settled_geometry)
+        assert_overview_anchors(initial_geometry,settled_geometry)
+        print("controlled late mini trend geometry",{"before":initial_geometry,"after":settled_geometry},flush=True)
+        previous_geometry=settled_geometry
+
         def board_publication(tick):
             before = page.locator("#last-published").text_content()
             assert now + 10 <= page.evaluate("Date.now()/1000"), "future board fixture"
@@ -204,12 +236,31 @@ def exercise(pw, root, desktop):
                 expect(page.locator("#notice")).to_have_css("margin-bottom", "52px")
             page.clock.run_for(100)
             actual=page.evaluate("""() => [fixtureBoard.map(n=>n.isConnected),
-              fixtureBoard[1].open,document.activeElement===fixtureBoard[2],scrollY]""")
-            assert actual==[[True,True,True],True,True,overview_scroll],(tick,actual,hourly_reads,page.evaluate("""()=>{
+              fixtureBoard[1].open,document.activeElement===fixtureBoard[2],
+              fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
+              fixtureBoard[2].closest('.operator-hourly-strip')===fixtureHourly]""")
+            after_geometry=overview_geometry()
+            assert actual==[[True,True,True],True,True,True,True,True,True],(
+                tick,actual,{"before":initial_geometry,"after":after_geometry},
+                hourly_reads,page.evaluate("""()=>{
               const newest=document.querySelector('.operator-hourly-strip button:not(:disabled)');
               return [fixtureHistory.isConnected,fixtureHistory.open,fixtureHourly.isConnected,
                       fixtureBoard[2].outerHTML,newest?.outerHTML,document.activeElement?.outerHTML.slice(0,180)];
             }"""))
+            if tick==3:
+                # Retain H's original absolute-scroll acceptance for its
+                # deliberately injected notice margin mutation, not a real
+                # async chart publication. Prove this exact synthetic layout
+                # shift actually occurred and did not move physical scroll.
+                synthetic_delta=after_geometry["documentHeight"]-previous_geometry["documentHeight"]
+                assert synthetic_delta>0 and after_geometry["scroll"]==previous_geometry["scroll"], (
+                    previous_geometry,after_geometry)
+                for (top0,h0),(top1,h1) in zip(previous_geometry["anchors"],after_geometry["anchors"],strict=True):
+                    assert abs(h1-h0)<=1 and abs((top1-top0)-synthetic_delta)<=1, (
+                        previous_geometry,after_geometry)
+            else:
+                assert_overview_anchors(previous_geometry,after_geometry)
+            previous_geometry=after_geometry
         assert len(hourly_reads)==1, hourly_reads
         page.locator("#notice").evaluate("node=>node.style.removeProperty('margin-bottom')")
         # Also preserve focus inside the async-owned disclosure itself.
@@ -292,9 +343,42 @@ def exercise(pw, root, desktop):
         # stable scroll coordinates on the desktop table immediately above
         # the responsive breakpoint.
         page.set_viewport_size({"width": 830, "height": 540})
-        for count in (50, 100, 200, 25):
-            size.select_option(str(count))
-            expect(names).to_have_count(count)
+        # A deliberate page-size action must commit a pending query draft
+        # immediately, just like a band/controller filter. Dispatch both
+        # actual DOM events in one task to reproduce a pending debounce.
+        expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy","false")
+        immediate=page.evaluate("""() => {
+          const q=document.querySelector('#obs-hub-query'),size=document.querySelector('#obs-ap-page-size');
+          q.dispatchEvent(new Event('input',{bubbles:true}));
+          size.value='50';size.dispatchEvent(new Event('change',{bubbles:true}));
+          return [size.value,document.querySelector('.obs-hub-body').getAttribute('aria-busy')];
+        }""")
+        assert immediate==["50","true"],("explicit page size lost behind pending query",immediate)
+        expect(names).to_have_count(50)
+        size.select_option("25")
+        expect(names).to_have_count(25)
+        # Original ordinary native selection loop still runs unchanged, and
+        # failures report only finite fixture page-size/status facts.
+        from urllib.parse import urlsplit,parse_qs
+        page_size_requests=[]
+        def remember_ap_response(response):
+            url=urlsplit(response.url)
+            if url.path=="/api/observations/aps":
+                value=parse_qs(url.query).get("size",[""])[0]
+                if value in ("25","50","100","200"):
+                    page_size_requests.append((value,response.status))
+        page.on("response",remember_ap_response)
+        try:
+            for count in (50, 100, 200, 25):
+                size.select_option(str(count))
+                expect(size).to_have_value(str(count))
+                expect(names).to_have_count(count)
+        except AssertionError:
+            print("fixture page size diagnostics",{"responses":page_size_requests[-12:],
+                "selected_size":size.input_value(),"busy":page.locator(".obs-hub-body").get_attribute("aria-busy"),
+                "rows":names.count()},flush=True)
+            raise
+        finally:page.remove_listener("response",remember_ap_response)
         query = page.locator("#obs-hub-query")
         first_row = page.locator("tr").filter(has=page.locator("[data-physical-ap]", has_text="LAB-AP-001"))
         all_names = names.all_text_contents()
@@ -323,8 +407,19 @@ def exercise(pw, root, desktop):
                   [...t.tHead.rows[0].cells].map(c=>[c.textContent,c.hidden]),innerWidth];
         }"""))
         for tick in range(1, 6):
+            # Desktop's ordinary 10s passive timer intentionally skips a
+            # still-running read. Playwright fast_forward delivers that timer
+            # once, not every interval while the browser clock jumps.
+            # Start the synthetic publication from a settled AP read; if an
+            # already scheduled read begins during the DB commit, let it
+            # drain before advancing the one simulated timer. Do not trigger
+            # a manual refresh or change the five-second latest-value check.
+            ap_body=page.locator(".obs-hub-body")
+            if desktop:
+                expect(ap_body).to_have_attribute("aria-busy","false")
             publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
             if desktop:
+                expect(ap_body).to_have_attribute("aria-busy","false")
                 page.clock.fast_forward(10500)
             else:
                 target_pct = str(40 + tick) + "%"

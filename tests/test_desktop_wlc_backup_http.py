@@ -73,7 +73,9 @@ class DesktopWlcBackupHttpTests(unittest.TestCase):
         self.assertEqual(status, 200, preview_site)
         self.assertEqual(preview_site["changes"],[{"before":None,"after":"시험 동관"}])
         self.assertEqual(store.wlc_sites()["group_names"],{})
-        self.assertEqual(post({**site_req,"action":"apply","receipt":preview_site["receipt"]})[1]["changed"],1)
+        status, applied_site = post({**site_req,"action":"apply","receipt":preview_site["receipt"]})
+        self.assertEqual(status, 200, applied_site)
+        self.assertEqual(applied_site["changed"],1)
         self.assertEqual(store.wlc_sites()["group_names"],{device.id:"시험 동관"})
         store.set_wan_slow_link(device, False)
         req = {"action":"preview", "kind":"links", "file":body["file"], "mode":"replace"}
@@ -85,7 +87,9 @@ class DesktopWlcBackupHttpTests(unittest.TestCase):
         self.assertEqual(post({**apply, "file":body["file"]+" "})[0], 400)
         self.assertEqual(post({**apply, "mode":"merge"})[0], 400)
         self.assertFalse(store.wan_slow_link(device))
-        self.assertEqual(post(apply)[1]["changed"], 1)
+        status, applied_links = post(apply)
+        self.assertEqual(status, 200, applied_links)
+        self.assertEqual(applied_links["changed"], 1)
         self.assertTrue(store.wan_slow_link(device))
         self.assertEqual(post(apply)[0], 400)
         self.assertEqual([event["event"] for event in web.operations.audit_log().recent_settings()],
