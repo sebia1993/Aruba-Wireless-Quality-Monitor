@@ -1129,16 +1129,34 @@ class Engine:
             self.closed=True
         self._wake.set()
         self.pool.shutdown(wait=True,cancel_futures=True)
+        primary = None
         try:
             if self.selected_history:
                 self._drain_selected_on_close()
+        except Exception as exc:
+            primary = exc
         finally:
-            for w in self.workers.values():w.close()
+            # A failed transport close must not prevent another worker or
+            # the passive detector from being shut down. Preserve the first
+            # failure and report any secondary failure only categorically.
+            def cleanup(action, category):
+                nonlocal primary
+                try:
+                    action()
+                except Exception as exc:
+                    if primary is None:
+                        primary = exc
+                    else:
+                        record_suppressed_exception(category, exc)
+            for w in self.workers.values():
+                cleanup(w.close, "engine.shutdown_worker")
             for w in self.workers.values():
                 w.identity_peers=()
                 w.retain_selected_history=False
             if self.hang_detector:
-                self.hang_detector.suspend()
+                cleanup(self.hang_detector.suspend, "engine.shutdown_hang")
+        if primary is not None:
+            raise primary
     def wait_for_work(self,stop,interval):
         """Wait until worker completion/receipt handoff, stop signal, or interval expiry."""
         if self._wake.is_set() or stop.is_set():
