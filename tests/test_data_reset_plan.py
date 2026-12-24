@@ -72,6 +72,12 @@ class ResetPlanTests(unittest.TestCase):
         disguised=self.file("config/investigation-history-v1.db",b"wrong directory")
         objects=(local,sidecar,authority,controls,ordinary,pointer,external,backup,original_backup,other_user,unrelated,disguised)
         before={p:p.read_bytes() for p in objects}
+        # A fixed-root reset must not advertise complete scope when either
+        # externally selected storage or an unfinished restoration exists.
+        for mode in (Mode.HISTORY,Mode.FULL):
+            with self.assertRaises(StalePlan):preview(self.desktop,"desktop",mode)
+        self.assertEqual({p:p.read_bytes() for p in objects},before)
+        pointer.unlink()  # Remove only this synthetic selection fixture.
         history=preview(self.desktop,"desktop",Mode.HISTORY)
         self.assertIn(archive,dict(history.identities))
         self.assertIn(archive+"-wal",dict(history.identities))
@@ -88,6 +94,7 @@ class ResetPlanTests(unittest.TestCase):
         self.assertNotIn("backup/operator-copy/investigation-history-v1.db",full.purge_files)
         self.assertNotIn("data/investigation-history-v2.db",full.purge_files)
         self.assertNotIn("config/investigation-history-v1.db",full.purge_files)
+        pointer.write_bytes(before[pointer])
         self.assertIn(archive,review_reset_backup_coverage(full).unsupported)
         self.assertNotIn(archive,review_reset_backup_coverage(full).selected)
         self.assertEqual({p:p.read_bytes() for p in objects},before)

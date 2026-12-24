@@ -145,19 +145,84 @@ def serve_inventory(root, store, capacity, report):
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, roles, cert_expiry(cert, "127.0.0.1"))))
     stop = threading.Event()
 
+    # Diagnostic-only bounded times for the active Radio HTTPS path.
+    # No URLs, queries, scopes, account IDs or payloads are retained.
+    request_timing=threading.local()
+    timing_lock=threading.Lock()
+    page_impl=DiagnosticView.page
+    def traced_page(self,*args,**kwargs):
+        data=getattr(request_timing,"data",None)
+        if data is None:
+            return page_impl(self,*args,**kwargs)
+        entered=time.perf_counter()
+        data["before_page_seconds"]=entered-data["start"]
+        try:
+            return page_impl(self,*args,**kwargs)
+        finally:
+            data["page_seconds"]=time.perf_counter()-entered
+            data["page_end"]=time.perf_counter()
+
     class ObservedHandler(handler_for(view, auth, audit, cfg, stop=stop)):
+        def do_GET(self):
+            if (urlsplit(self.path).path!="/api/radios" or
+                    report.get("phase")!="active_collection_with_ten_browsers"):
+                return super().do_GET()
+            record={"start":time.perf_counter()}
+            request_timing.data=record
+            try:
+                return super().do_GET()
+            finally:
+                total=time.perf_counter()-record["start"]
+                record["total_seconds"]=total
+                record.pop("start",None);record.pop("page_end",None)
+                with timing_lock:
+                    entries=report.setdefault("slow_active_server_radios",[])
+                    entries.append({k:round(v,6) if type(v) is float else v for k,v in record.items()})
+                    entries[:]=sorted(entries,key=lambda row:row["total_seconds"],reverse=True)[:16]
+                request_timing.data=None
+
         def _send(self, status, *args, **kwargs):
             if (status != 200 and report.get("phase") != "session_revocation"
                     and urlsplit(self.path).path == "/api/radios"):
                 report.setdefault("first_radio_error",radio_error(status,sys.exception()))
-            return super()._send(status,*args,**kwargs)
+            record=getattr(request_timing,"data",None)
+            if record is None:
+                return super()._send(status,*args,**kwargs)
+            started=time.perf_counter()
+            if "page_end" in record:
+                record["after_page_before_send_seconds"]=started-record["page_end"]
+            record["status"]=status
+            try:
+                return super()._send(status,*args,**kwargs)
+            finally:
+                record["send_seconds"]=time.perf_counter()-started
 
     server = RestrictedTLS(cfg, ObservedHandler, tls_context(cert, key))
+    dispatcher=server.wsgi_dispatcher
+    if dispatcher is not None:
+        dispatch_impl=dispatcher.run
+        def traced_dispatch(route,*args,**kwargs):
+            data=getattr(request_timing,"data",None)
+            if data is None:
+                return dispatch_impl(route,*args,**kwargs)
+            queued_at=time.perf_counter()
+            def traced_route():
+                previous=getattr(request_timing,"data",None)
+                request_timing.data=data
+                data["worker_queue_seconds"]=time.perf_counter()-queued_at
+                try:
+                    return route()
+                finally:
+                    data["worker_seconds"]=time.perf_counter()-queued_at-data["worker_queue_seconds"]
+                    request_timing.data=previous
+            return dispatch_impl(traced_route,*args,**kwargs)
+        dispatcher.run=traced_dispatch
     cfg.authority = f"127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield "https://" + cfg.authority, cert, auth, view, publish
+        with patch.object(DiagnosticView,"page",traced_page):
+            yield "https://" + cfg.authority, cert, auth, view, publish
     finally:
         stop.set()
         server.shutdown()
@@ -226,7 +291,7 @@ class RadioSearchError(RuntimeError):
         super().__init__("dashboard search failed")
 
 
-async def render_read(page, url, query):
+async def render_read(page, url, query, *, timing=None):
     def target(response):
         location = urlsplit(response.url)
         return (location.netloc == urlsplit(url).netloc and location.path == "/api/radios"
@@ -235,9 +300,12 @@ async def render_read(page, url, query):
                     "service_scope": ["all"]})
     start = time.perf_counter()
     await page.locator("#obs-hub-query").fill(query)
+    filled=time.perf_counter()
     async with page.expect_response(target) as pending:
         await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+    clicked=time.perf_counter()
     status = (await pending.value).status
+    received=time.perf_counter()
     if status != 200:
         raise RadioSearchError(status)
     try:
@@ -258,8 +326,13 @@ async def render_read(page, url, query):
             pass
         raise
     # Include a rendering opportunity after the correct DOM was observed.
+    dom=time.perf_counter()
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    return start, time.perf_counter()
+    paint=time.perf_counter()
+    if timing is not None:
+        timing.update(kind="search" if query else "full",fill=filled-start,clicked=clicked-start,
+                      response=received-start,dom=dom-start,paint=paint-start)
+    return start,paint
 
 
 async def publication_during_read(page, signal, url, view, publish):
@@ -368,15 +441,26 @@ async def active_collection(pages, signals, url, view, report):
         while not finished.is_set():
             cycle = metrics["read_rounds"]
             queries = ["" if (n + cycle) % 2 == 0 else f"DEMO-AP-{n*199+11+cycle%4:04d}" for n in range(USERS)]
+            stages=[{} for _ in pages]
             async with operator_actions:
                 reader_round=(cycle,time.perf_counter())
                 try:
-                    intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+                    intervals = await asyncio.gather(*(render_read(page,url,query,timing=stage)
+                                                     for page,query,stage in zip(pages,queries,stages)))
                 finally:
                     last_reader_round=(*reader_round,time.perf_counter())
                     reader_round=None
             require(max(a for a, b in intervals) < min(b for a, b in intervals), "operator reads did not overlap")
             samples.extend(b-a for a, b in intervals)
+            slow=metrics.setdefault("slow_active_reads",[])
+            for index,((a,b),stage) in enumerate(zip(intervals,stages,strict=True)):
+                requests=[{key: (round(value-(a-boundary_start),6) if key!="status" else value)
+                           for key,value in item.items()}
+                          for item in browser_per_page[index]
+                          if a-boundary_start<=item["request"]<=b-boundary_start]
+                slow.append({"round":cycle,"session":index,**{k:round(v,6) if type(v) is float else v for k,v in stage.items()},
+                             "radio_requests":requests[-4:]})
+            slow[:]=sorted(slow,key=lambda item:item["paint"],reverse=True)[:16]
             metrics["read_rounds"] += 1
             await asyncio.sleep(0.75)
 

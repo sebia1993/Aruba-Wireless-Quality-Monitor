@@ -97,8 +97,8 @@ def main():
                 retention.locator('[data-settings-tab="data"]').click()
                 data_panel=retention.locator("#availability-retention")
                 expect(data_panel.get_by_label("장애 이력 보존일")).to_have_value("90")
-                data_panel.get_by_label("장애 이력 보존일").fill("100")
-                data_panel.get_by_label("변경 사유").fill("synthetic concurrent change")
+                expect(data_panel.get_by_label("장애 이력 보존일")).to_be_disabled()
+                expect(data_panel.get_by_role("button",name="AP 보관 정책 저장")).to_have_count(0)
                 before=snapshot()
                 requests=[]
                 page.on("request",lambda r:requests.append(json.loads(r.post_data_json["fields"]["payload"]))
@@ -123,11 +123,13 @@ def main():
                 other.get_by_label("가용성 감시",exact=True).uncheck()
                 other.get_by_role("button",name="AP 설정 저장").click()
                 expect(other.get_by_role("status")).to_contain_text("대상이나 설정이 변경되었습니다")
-                with retention.expect_response(lambda response: response.url.endswith("/api/desktop/analysis")
-                        and response.request.method=="POST" and bool((response.request.post_data_json or {}).get("fields"))) as rejected:
-                    data_panel.get_by_role("button",name="AP 보관 정책 저장").click()
-                assert rejected.value.status==409
-                expect(data_panel.get_by_role("status")).to_contain_text("저장을 확인하지 못했습니다")
+                # A stale legacy client still cannot overwrite the changed
+                # AP watch version. It no longer has a retention save control.
+                stale=send({**payload,"request_id":uuid4().hex,
+                            "changes":{"history_days":100}})
+                assert stale.status==409
+                expect(data_panel.get_by_label("장애 이력 보존일")).to_have_value("90")
+                expect(data_panel).to_contain_text("자동 정리하지 않습니다")
                 assert snapshot()==after
                 assert not devices.monitor.requests
                 with policy.read() as tx:

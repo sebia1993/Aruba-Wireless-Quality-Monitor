@@ -152,27 +152,15 @@ def verify(browser):
             open_settings_category(page, "데이터 관리")
 
         open_retention()
-        days = page.get_by_role("group", name="로컬 Radio 원시 이력 보관 기간", exact=True)
-        save_days = page.get_by_role("button", name="보관 기간 저장", exact=True)
-        default_days = days.get_by_role("button", name="기존 정책 유지", exact=True)
-        expect(default_days).to_have_attribute("aria-pressed", "true")
-        expect(save_days).to_be_disabled()
+        reference=page.locator("#raw-history-policy-reference")
+        expect(reference).to_contain_text("자동 정리하지 않습니다")
+        for ident in ("raw-history-options","raw-history-days","save-raw-history-days","cancel-raw-history-days"):
+            expect(page.locator("#"+ident)).to_have_count(0)
         assert devices.raw_history_choice.get() is None
-        for choice in (7, 14, 30, None):
-            previous = devices.raw_history_choice.get()
-            selected = days.get_by_role("button", name=f"{choice}일", exact=True) if choice else default_days
-            selected.click()
-            expect(selected).to_have_attribute("aria-pressed", "true")
-            assert devices.raw_history_choice.get() == previous
-            with page.expect_response(lambda response:
-                    response.url.endswith("/api/desktop/devices") and response.request.method == "POST"
-                    and response.request.post_data_json.get("action") == "raw_history_days") as saved:
-                save_days.click()
-            assert saved.value.ok and devices.raw_history_choice.get() == choice
-            page.reload()
-            open_retention()
-            expect(selected).to_have_attribute("aria-pressed", "true")
-            expect(save_days).to_be_disabled()
+        page.reload()
+        open_retention()
+        expect(reference).to_contain_text("별도 설정 없음")
+        assert devices.raw_history_choice.get() is None
         assert not devices.monitor.requests
         page.locator("#nav [data-view=observations]").click()
         expand_ap_secondary(page)

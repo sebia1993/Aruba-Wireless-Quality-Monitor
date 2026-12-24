@@ -473,7 +473,7 @@ jobs:
       contents: read
       actions: read
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -734,8 +734,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise stable live observations in Desktop and authenticated Service
         run: python -m tools.observation_stability_validation
-      - name: Verify saved cadence, raw retention and the upgrade notice
+      - name: Verify saved cadence, historical policy and the upgrade notice
         run: python -m tools.ui3_settings_draft
+      - name: Verify manual-only collection history policy and AP permissions
+        run: |
+          python -m tools.storage_manual_only_policy_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_retention_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_watch_mutation_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify explicit manual and scheduled backup paths
+        run: |
+          python -m tools.manual_backup_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.backup_schedule_settings_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_backup_status_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_backup_location_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_storage_capacity_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_restore_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify explicit dated history backup review and final approval
+        run: |
+          python -m tools.manual_history_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.manual_history_raw_selection_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify AP availability settings, permissions, workflow and exports
         run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json
       - name: Verify the four quality and NOC screens add no scheduled collector commands

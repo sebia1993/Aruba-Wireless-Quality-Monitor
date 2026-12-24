@@ -360,6 +360,44 @@ def exercise(pw, root, desktop):
         # Original ordinary native selection loop still runs unchanged, and
         # failures report only finite fixture page-size/status facts.
         from urllib.parse import urlsplit,parse_qs
+        # Capture a bounded passive-refresh timeline without changing the clock,
+        # request path, or five-second locator acceptance. Keep response bodies
+        # unread until a failure so successful measurements are not serialized.
+        import json
+        from collections import deque
+        from time import monotonic
+        trace_start = monotonic()
+        ap_reads = deque(maxlen=24)
+        def ap_read(request):
+            path = urlsplit(request.url).path
+            if path == "/api/desktop/analysis":
+                try:
+                    path = urlsplit(json.loads(request.post_data or "{}").get("source", "")).path
+                except (AttributeError, TypeError, ValueError):
+                    return
+            if path == "/api/observations/aps":
+                ap_reads.append({"request": request, "start_ms": round((monotonic()-trace_start)*1000)})
+        def ap_phase(request, phase, response=None):
+            for item in reversed(ap_reads):
+                if item["request"] == request:
+                    item[phase+"_ms"] = round((monotonic()-trace_start)*1000)
+                    if response is not None:
+                        item["response"] = response
+                        item["status"] = response.status
+                    break
+        page.on("request", ap_read)
+        page.on("response", lambda response: ap_phase(response.request, "headers", response))
+        page.on("requestfinished", lambda request: ap_phase(request, "finished"))
+        page.on("requestfailed", lambda request: ap_phase(request, "failed"))
+        def passive_state():
+            return page.evaluate("""() => ({clock:Date.now(), performanceMs:Math.round(performance.now()),
+              screen:document.body.dataset.screen,hidden:document.hidden,
+              contentBusy:document.querySelector('#content')?.getAttribute('aria-busy'),
+              apBusy:document.querySelector('.obs-hub-body')?.getAttribute('aria-busy'),
+              apRefreshing:!!document.querySelector('.obs-hub-body[data-operator-refreshing]'),
+              selectionDialog:!!document.querySelector('[data-ap-selection] dialog[open]'),
+              staleWarning:!document.querySelector('#operator-display-stale')?.hidden,
+              focusQuery:document.activeElement?.id==='obs-hub-query'})""")
         page_size_requests=[]
         def remember_ap_response(response):
             url=urlsplit(response.url)
@@ -417,11 +455,17 @@ def exercise(pw, root, desktop):
             ap_body=page.locator(".obs-hub-body")
             if desktop:
                 expect(ap_body).to_have_attribute("aria-busy","false")
+            before_passive = passive_state()
+            publish_started_ms=round((monotonic()-trace_start)*1000)
             publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
+            publish_committed_ms=round((monotonic()-trace_start)*1000)
+            published_fixture_at = now
             if desktop:
                 expect(ap_body).to_have_attribute("aria-busy","false")
+                tick_ready=passive_state()
                 page.clock.fast_forward(10500)
             else:
+                tick_ready=passive_state()
                 target_pct = str(40 + tick) + "%"
                 stepped = 0
                 for _ in range(20):
@@ -432,7 +476,31 @@ def exercise(pw, root, desktop):
                     sleep(0.03)
                 if stepped < 10500:
                     page.clock.fast_forward(10500 - stepped)
-            expect(first_row).to_contain_text(str(40 + tick) + "%")
+            try:
+                expect(first_row).to_contain_text(str(40 + tick) + "%")
+            except AssertionError:
+                phases = []
+                for item in list(ap_reads):
+                    summary = {k: v for k, v in item.items() if k not in ("request", "response")}
+                    if "finished_ms" in item and "response" in item:
+                        try:
+                            data = item["response"].json()
+                            summary.update(published_at=data.get("published_at"), available=data.get("available"),
+                                           total=data.get("total"))
+                            row = next((r for r in data.get("rows", []) if r.get("ap_name")=="LAB-AP-001"), {})
+                            op = row.get("operator_reading", {})
+                            summary["fixture_ap_present"] = bool(row)
+                            summary["fixture_utilization"] = op.get("utilization")
+                            summary["fixture_observed_at"] = op.get("oldest_observed_at")
+                        except Exception as exc:
+                            summary["decode_error"] = type(exc).__name__
+                    phases.append(summary)
+                print("OBS_PASSIVE_FAILURE", {"host":"desktop" if desktop else "service", "tick":tick,
+                      "expected_utilization":40+tick, "published_fixture_at":published_fixture_at,
+                      "publish_started_ms":publish_started_ms, "publish_committed_ms":publish_committed_ms,
+                      "before":before_passive, "tick_ready":tick_ready, "after":passive_state(), "reads":phases,
+                      "page_errors":len(errors)}, flush=True)
+                raise
             expect(query).to_be_focused()
             expect(details).to_have_attribute("open", "")
             assert names.all_text_contents() == all_names

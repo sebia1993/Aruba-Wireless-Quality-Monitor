@@ -12,10 +12,12 @@ from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 from tools.ui3_overview_history_lazy import path_of
+from tools.read_startup_thread_frames import startup_thread_frames
 
 from tools.ui2_local_scale import local_server, paint, wait_for_desktop_collection, wire_counts
 
@@ -48,6 +50,36 @@ def verify():
         before = wire_counts(wires)
         assert before["sessions"] == 4 and before["commands"] > 0
         errors, downloads = [], {}
+        # Desktop tunnels all read requests through one POST URL. Record
+        # only bounded route labels, never JSON bodies, tokens, or fields.
+        startup_epoch = time.monotonic()
+        server_events = []
+        def elapsed():
+            return round((time.monotonic()-startup_epoch)*1000)
+        def route_label(value):
+            raw = urlsplit(value).path if isinstance(value,str) else ""
+            return raw if raw in ("/api/operations/overview","/api/publication",
+                "/api/observations/diagnostics","/api/dashboard-release-notice",
+                "/api/ap-availability","/api/display-preferences") else "other"
+        def device_label(value):
+            action=value.get("action") if isinstance(value,dict) else None
+            return action if action in ("read","display_preferences","dashboard_release_notice") else "other"
+        def bounded_event(event):
+            if len(server_events)<64:server_events.append((elapsed(),*event))
+        original_analysis = devices.operations.dispatch
+        original_devices = devices.dispatch
+        def traced_analysis(request, **kwargs):
+            label=route_label(request.get("source")) if isinstance(request,dict) else "other"
+            bounded_event(("analysis",label,"enter"))
+            try:return original_analysis(request,**kwargs)
+            finally:bounded_event(("analysis",label,"exit"))
+        def traced_devices(request):
+            label=device_label(request)
+            bounded_event(("devices",label,"enter"))
+            try:return original_devices(request)
+            finally:bounded_event(("devices",label,"exit"))
+        devices.operations.dispatch=traced_analysis
+        devices.dispatch=traced_devices
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
             try:
@@ -66,35 +98,46 @@ def verify():
                 startup_started = time.monotonic()
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
                            "js_errors": 0, "asset_failures": 0, "device_failures": 0,
-                           "overview_requests": 0, "overview_failures": 0, "requests": {}, "finished": {}}
-                overview_path = "/api/operations/overview"
-                def observe_request(request):
-                    path = path_of(request)
-                    if path == overview_path:
-                        startup["overview_requests"] += 1
-                    if path in ("/api/desktop/devices", "/api/overview", overview_path,
-                                "/static/diagnostic.js", "/static/unified.js") and path not in startup["requests"]:
-                        startup["requests"][path] = round((time.monotonic()-startup_started)*1000)
-
+                           "script_http": [], "script_failed": [], "api_requests": [],
+                           "analysis_http": [], "desktop_tunnel": []}
+                def observe_tunnel(request,stage,status=None):
+                    path=urlsplit(request.url).path
+                    if path not in ("/api/desktop/analysis","/api/desktop/devices") or len(startup["desktop_tunnel"])>=80:
+                        return
+                    try:
+                        body=request.post_data_json
+                        label=(route_label(body.get("source")) if path.endswith("/analysis")
+                               else device_label(body))
+                    except (ValueError,TypeError,AttributeError):
+                        label="other"
+                    startup["desktop_tunnel"].append((elapsed(),path,label,stage,status))
                 def observe_finished(request):
-                    path = path_of(request)
-                    if path in startup["requests"] and path not in startup["finished"]:
-                        startup["finished"][path] = round((time.monotonic()-startup_started)*1000)
+                    observe_tunnel(request,"finished")
                 def observe_response(response):
-                    path = path_of(response.request)
-                    key = {"/api/desktop/devices":"device_http", overview_path:"overview_http"}.get(path)
+                    observe_tunnel(response.request,"response",response.status)
+                    path = urlsplit(response.url).path
+                    key = {"/api/desktop/devices":"device_http", "/api/operations/overview":"overview_http",
+                           "/api/desktop/analysis":"analysis_http"}.get(path)
+                    if path.endswith(".js") and len(startup["script_http"])<30:
+                        startup["script_http"].append((path,response.status))
                     if key and len(startup[key]) < 16:
                         startup[key].append(response.status)
                     if path.startswith("/static/") and response.status >= 400:
                         startup["asset_failures"] += 1
                 def observe_failed(request):
-                    path = path_of(request)
-                    if path == overview_path:
-                        startup["overview_failures"] += 1
-                    elif path == "/api/desktop/devices":
+                    observe_tunnel(request,"failed")
+                    path = urlsplit(request.url).path
+                    if path == "/api/desktop/devices":
                         startup["device_failures"] += 1
-                    elif path.startswith("/static/"):
+                    elif path.startswith("/static/") or path.endswith(".js"):
                         startup["asset_failures"] += 1
+                        if len(startup["script_failed"])<30:
+                            startup["script_failed"].append(path)
+                def observe_request(request):
+                    observe_tunnel(request,"request")
+                    path=urlsplit(request.url).path
+                    if path.startswith("/api/") and len(startup["api_requests"])<30:
+                        startup["api_requests"].append((request.method,path))
                 def observe_error(_):
                     startup["js_errors"] += 1
                 page.on("request", observe_request)
@@ -114,7 +157,11 @@ def verify():
                 cards = page.locator(".controller-card")
                 try:
                     expect(cards).to_have_count(4)
+                    print("Startup fixture timing:", json.dumps({"cards":4,"desktop_tunnel":startup["desktop_tunnel"],"server_events":list(server_events)}),flush=True)
                 except AssertionError:
+                    # Snapshot before any browser calls or fixture shutdown; do not
+                    # acquire application locks in diagnostic collection.
+                    blocked_stacks=startup_thread_frames()
                     init = page.evaluate("""() => ({
                         ready: document.readyState,
                         refresh_devices: typeof window.awqmRefreshDevices === "function",
@@ -122,16 +169,24 @@ def verify():
                         settings_fragment_present: location.hash.startsWith("#settings="),
                     })""")
                     print("Startup fixture evidence:", json.dumps({
-                        **startup, **init, "cards": cards.count(), "content": page.locator("#content").count(),
+                        **startup, "server_events": list(server_events), "server_thread_frames":blocked_stacks, "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
-                        "overview_screen": page.locator('body[data-screen="overview"]').count() == 1,
-                        "visibility": page.evaluate("document.visibilityState"),
-                        "content_busy": page.locator("#content").get_attribute("aria-busy") == "true",
+                        "browser": page.evaluate("""()=>({ready:document.readyState,
+                          unified:!!window.AwqmUnified, refresh:typeof window.awqmRefreshDevices,
+                          diagnosticDom:!!window.AwqmDiagnosticDom,
+                          overview:!!document.querySelector('[data-view="overview"]'),
+                          scripts:[...document.scripts].map(s=>({path:new URL(s.src,location.href).pathname,
+                              type:s.type||"classic",defer:s.defer})),
+                          resources:performance.getEntriesByType("resource").filter(r=>r.initiatorType==="script")
+                            .slice(0,30).map(r=>({path:new URL(r.name).pathname,
+                                duration:Math.round(r.duration),transfer:r.transferSize}))})"""),
                     }), flush=True)
                     raise
                 finally:
                     page.remove_listener("request", observe_request)
                     page.remove_listener("requestfinished", observe_finished)
+                    devices.operations.dispatch=original_analysis
+                    devices.dispatch=original_devices
                     page.remove_listener("response", observe_response)
                     page.remove_listener("requestfailed", observe_failed)
                     page.remove_listener("pageerror", observe_error)

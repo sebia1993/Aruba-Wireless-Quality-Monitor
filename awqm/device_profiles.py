@@ -115,6 +115,7 @@ class Profiles:
         self._transient = {}
         self._exception_session = {}
         self._shared_session = None
+        self._shared_session_epoch = object()
         self._lock = RLock()
 
     @contextmanager
@@ -946,13 +947,50 @@ class Profiles:
             if any(profile.username != username for profile in current.values()):
                 raise ValueError("등록된 장비의 공통 조회 계정을 확인하세요.")
             self._shared_session = (username, account[1], password)
+            self._shared_session_epoch = object()
             return True
 
     def forget_session(self):
         with self._lock:
             self._shared_session = None
+            self._shared_session_epoch = object()
             self._transient.clear()
             self._exception_session.clear()
+
+    def storage_resume_epoch(self):
+        """No password or DPAPI read: eligibility for the current memory-only shared login."""
+        with self._lock:
+            return self._shared_session_epoch if self._shared_session is not None else None
+
+    def storage_resume_identity_current(self, profile, fingerprint, epoch, *, password=None):
+        """Return non-secret registered identity evidence or None if no longer eligible."""
+        with self._lock:
+            session=self._shared_session
+            if (epoch is not self._shared_session_epoch or session is None or session[0]!=profile.username
+                    or (password is not None and password != session[2])):
+                return None
+            try:
+                with closing(sqlite3.connect((self.root/"devices.sqlite3").absolute().as_uri()+"?mode=ro",
+                                             uri=True,timeout=.15)) as db:
+                    db.execute("BEGIN")
+                    account=db.execute("SELECT username,revision,credential IS NULL FROM shared_account WHERE id=1").fetchone()
+                    endpoint=db.execute(f"SELECT {_COLUMNS},revision,credential IS NULL FROM profiles WHERE id=?",(profile.id,)).fetchone()
+                    role=db.execute("SELECT role FROM device_roles WHERE host=?",(profile.host,)).fetchone()
+                    key=db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",(profile.host,)).fetchone()
+                    blocked=db.execute("SELECT 1 FROM paused_collection WHERE host=? UNION ALL "
+                        "SELECT 1 FROM wlc_account_exceptions WHERE id=? LIMIT 1",(profile.host,profile.id)).fetchone()
+                if (account!=(session[0],session[1],1) or endpoint is None or DeviceProfile(*endpoint[:-2])!=profile
+                        or not isinstance(endpoint[-2],bytes) or not endpoint[-2] or endpoint[-1]!=1
+                        or (role is not None and role[0] not in ("wlc","mm"))
+                        or blocked is not None or (key or (profile.fingerprint,))[0]!=fingerprint
+                        or profile.fingerprint not in ("",fingerprint)):
+                    return None
+                keys,revoked=_configured_keys(profile.host,22,fingerprint,profile.known_hosts)
+                if fingerprint in revoked or (keys and not all(k.fingerprint==fingerprint for k in keys)):
+                    return None
+                return endpoint[-2],role[0] if role else "wlc"
+            except (OSError,sqlite3.Error,ValueError,HostKeyUnapproved):
+                return None
 
     def append_shared_devices(self, hosts):
         """Add saved addresses without replacing existing profiles or account material."""
@@ -1081,6 +1119,7 @@ class Profiles:
                 valid={r[0] for r in db.execute("SELECT id FROM wlc_account_exceptions")}
             self._exception_session={k:v for k,v in self._exception_session.items() if k in valid}
             self._shared_session = None if remember else (username, revision, password)
+            self._shared_session_epoch = object()
             self._transient.clear()
             return old_user != username or old_password != password
 
@@ -1466,10 +1505,15 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None,
+                 rejoin_authority=None):
+        if rejoin_authority is not None and (not callable(rejoin_authority) or stopped is None
+                or not profile.fingerprint or role_keys!=(profile.fingerprint,)):
+            raise ValueError("재개 자격 및 기존 SSH 키를 확인하세요.")
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
         self.role_keys = role_keys
+        self._rejoin_authority = rejoin_authority
         self.stopped = stopped
         self._device_socket = None
 
@@ -1500,10 +1544,13 @@ class _DeviceSSH(PinnedSSH):
             key = client.get_transport().get_remote_server_key()
             if self.role_keys is not None and key.fingerprint not in self.role_keys:
                 raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
-            _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
+            if self._rejoin_authority is None:
+                _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
                 raise ConnectionAbortedError("장비 연결을 중지했습니다.")
+            if self._rejoin_authority is not None and (self._rejoin_authority() is not True or self.stopped.is_set()):
+                raise ConnectionAbortedError("저장소 복구 자동 재개 자격이 변경되었습니다.")
             return password
 
         sock = _DeviceSocket(self.host, self.stopped) if self.stopped is not None else None
@@ -1539,12 +1586,14 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None,
+                 rejoin_authority=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys)
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys,
+                           rejoin_authority=rejoin_authority)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

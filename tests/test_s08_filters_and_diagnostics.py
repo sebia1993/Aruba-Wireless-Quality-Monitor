@@ -98,6 +98,11 @@ class S08ShellAndFilterTests(unittest.TestCase):
                 client_enabled=True,
             )
 
+            from unittest.mock import patch
+            full=view.page(sort="name",operator_summary=True)
+            with patch("awqm.diagnostic_view.matches",side_effect=AssertionError("empty scope is a no-op")):
+                self.assertEqual(view.page(sort="name",operator_summary=True),full)
+            self.assertEqual({r["ap_name"] for r in full["rows"]},{"AP-5G","AP-6G","AP-UNK"})
             self.assertEqual([r["ap_name"] for r in view.page(band="6GHz")["rows"]], ["AP-6G"])
             self.assertEqual([r["ap_name"] for r in view.page(band="unknown")["rows"]], ["AP-UNK"])
             self.assertEqual([r["ap_name"] for r in view.clients_page(band="6GHz")["rows"]], ["AP-6G"])

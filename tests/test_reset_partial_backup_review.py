@@ -13,7 +13,7 @@ from awqm.windows_reset_backup import (_approved_sources, _admit, _payload,
 
 class ExplicitPartialBackup(TestCase):
     def setUp(self):
-        self.root=Path(self.enterContext(TemporaryDirectory()))/'AWQM'/'desktop'
+        self.root=Path(self.enterContext(TemporaryDirectory())).resolve()/'AWQM'/'desktop'
         for folder in ('data','secrets'):(self.root/folder).mkdir(parents=True,exist_ok=True)
         (self.root/'data/radio_5m_202612.db').write_bytes(b'fixture')
         (self.root/'data/core.db').write_bytes(b'not-exported')
@@ -75,13 +75,13 @@ class ExplicitPartialBackup(TestCase):
         label='전체 초기화' if mode is Mode.FULL else '수집 이력 초기화'
         import http.client
         import json
-        from threading import Thread
+        from threading import RLock, Thread
         from types import SimpleNamespace
         from unittest.mock import patch
         from awqm.desktop_operations import DesktopOperations
         from awqm.desktop_web import desktop_server
 
-        devices=SimpleNamespace(closed=False,handoff_pending=False,service_status=lambda:"stopped",
+        devices=SimpleNamespace(lock=RLock(),closed=False,handoff_pending=False,service_status=lambda:"stopped",
             profiles=SimpleNamespace(root=self.root),batch=None,_exception_probe=None,_ownership=lambda:"idle")
         ops=devices.operations=DesktopOperations(devices,SimpleNamespace(status=lambda:{"writer_active":False}))
         def probe(plan,destination,*,authorized,partial_coverage=None):

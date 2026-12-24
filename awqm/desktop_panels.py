@@ -237,14 +237,25 @@ def widget_text(pres, snapshot):
     ap = (str(sum(observed)) + "행 (WLC별 합계)" if observed and len(observed) == pres.target_count
           else "미측정")
     issues = str(pres.issue_count) + "대" if pres.issue_count is not None else "미측정"
+    notes=([snapshot.backup_summary] if local and snapshot.backup_summary else [])
+    if local:notes.extend(text for _,text in snapshot.manual_backup_events)
+    backup="".join("\r\n"+note for note in notes)
     return (pres.tooltip + "\r\n등록 WLC " + (str(total) + "대" if total is not None else "미측정")
-            + " · 수집 이상 " + issues + "\r\n활성 AP 관측 " + ap)
+            + " · 수집 이상 " + issues + "\r\n활성 AP 관측 " + ap+backup)
+
+
+def backup_log_sample(snapshot,previous):
+    if snapshot and snapshot.available and not snapshot.closed and type(snapshot.backup_event_at) is int and snapshot.backup_summary:
+        sample=(snapshot.backup_event_at,snapshot.backup_summary)
+        if sample!=previous:
+            return sample
+    return None
 
 
 def panel_frame(kind, work):
     """Fit the popup to its monitor's work area, including negative origins."""
     left, top, right, bottom = work
-    preferred_width, preferred_height = (465, 320) if kind == "widget" else (720, 505)
+    preferred_width, preferred_height = (465, 350) if kind == "widget" else (720, 525)
     width = min(preferred_width, max(1, right - left - 16))
     height = min(preferred_height, max(1, bottom - top - 16))
     return max(left, right - width - 16), max(top, bottom - height - 16), width, height
@@ -262,14 +273,14 @@ def panel_layout(kind, width, height):
 
     if kind == "widget":
         button_y = height - margin - 26
-        header_height = min(68, max(0, button_y - 2 * margin - 24))
+        header_height = min(112, max(0, button_y - 2 * margin - 24))
         return {
             3: (margin, margin, inside, header_height),
             4: (margin, 2 * margin + header_height, inside,
                 max(0, button_y - 3 * margin - header_height)),
             **actions(button_y, (1, 2, 9)),
         }
-    header_height = min(32, max(0, height - 144))
+    header_height = min(48, max(0, height - 26 - 6 * margin - 3 * 45))
     pane_space = max(0, height - header_height - 26 - 6 * margin)
     first, second = pane_space // 3, pane_space // 3
     detail_y = 3 * margin + header_height + first
@@ -282,6 +293,11 @@ def panel_layout(kind, width, height):
         3: (margin, event_y, inside, pane_space - first - second),
         **actions(button_y, (6, 9, 7)),
     }
+
+
+def manual_backup_log_samples(snapshot,previous):
+    if not snapshot or not snapshot.available or snapshot.closed:return ()
+    return tuple(sample for sample in snapshot.manual_backup_events if sample not in previous)
 
 
 class DesktopPanels:
@@ -303,6 +319,8 @@ class DesktopPanels:
         self.summary_caption = ""
         self.show_all_events = False
         self.last_sample = None
+        self.last_backup_sample=None
+        self.last_manual_backup_samples=()
         self.recovery_seq = 0
         self.collection_delays = CollectionDelayEvents()
         self.log = deque(maxlen=200)
@@ -618,6 +636,14 @@ class DesktopPanels:
             if (pres.reason_code != "collection_in_progress"
                     and not (pres.reason_code == "command_stale" and scoped_log and has_scoped_sources)):
                 self.record(pres.tooltip)
+        backup=backup_log_sample(snapshot,self.last_backup_sample)
+        if backup is not None:
+            self.last_backup_sample=backup
+            self.record(backup[1],backup[0])
+        for at,text in manual_backup_log_samples(snapshot,self.last_manual_backup_samples):
+            self.record(text,at)
+        if snapshot and snapshot.available and not snapshot.closed and snapshot.manual_backup_events:
+            self.last_manual_backup_samples=snapshot.manual_backup_events
         model = getattr(self, "device_rows", None)
         if model is not None:
             model.update(snapshot, pres.checked_at)
@@ -629,6 +655,11 @@ class DesktopPanels:
                 if snapshot and snapshot.available and not snapshot.closed else "장비 상태 미확인"
             ) + "\r\n갱신 " + _clock_text(pres.checked_at)
             self.widget_caption = widget_text(pres, snapshot) + "\r\n" + self.summary_caption
+            if snapshot and snapshot.available and not snapshot.closed:
+                if snapshot.backup_summary:
+                    self.summary_caption += "\r\n" + snapshot.backup_summary
+                for _, text in snapshot.manual_backup_events:
+                    self.summary_caption += "\r\n" + text
             for kind, hwnd in self.windows.items():
                 if g.IsWindowVisible(hwnd):
                     key, caption = (("widget", self.widget_caption) if kind == "widget" else

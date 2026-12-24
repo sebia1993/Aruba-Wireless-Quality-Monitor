@@ -183,6 +183,8 @@ class RefreshReplayTests(unittest.TestCase):
         clock = Clock(0)
         panels = object.__new__(DesktopPanels)
         panels.controls, panels.last_sample = {}, None
+        panels.last_backup_sample = None
+        panels.last_manual_backup_samples = ()
         recorded, rounds, attention = [], [], []
         panels.record = recorded.append
         with (patch.object(device_monitor, "time", clock),

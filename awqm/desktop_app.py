@@ -146,6 +146,8 @@ class Dashboard:
                 from .device_web import DeviceWeb
                 profiles = self.profiles
                 require_startup_clear(profiles.root)
+                from .manual_history_raw_candidate import require_raw_candidate_startup_clear
+                require_raw_candidate_startup_clear(profiles.root)
                 port = profiles.dashboard_port()
                 with ExitStack() as startup:
                     server = startup.enter_context(desktop_server(
@@ -1076,6 +1078,10 @@ class DesktopWindow:
             return
         if event.get("kind") == "ap_stability":
             title, text = "AWQM AP 가용성", event["status"]
+        elif event.get("kind") == "storage_warning":
+            title,text = "AWQM 저장 공간 주의",event["status"]
+        elif event.get("kind") == "scheduled_backup":
+            title,text = "AWQM 예약 백업",event["status"]
         else:
             title, text = "AWQM 수집 알림", event["id"] + " · " + event["status"] + " (수집 상태)"
         if self.tray_icon.show_alert(title, text, timeout_ms=10000, info_flags=2) is True:
@@ -1383,6 +1389,9 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
                 # Dashboard in the process that handles recovery consent.
                 if offer_native_reset_recovery(background=start_in_tray):
                     restart_status = "completed"
+                return
+            from .raw_recovery_startup import native_startup_raw_recovery
+            if not native_startup_raw_recovery(root):
                 return
             with install_runtime_crash_guards(root / "logs"), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=installed_program(portable))

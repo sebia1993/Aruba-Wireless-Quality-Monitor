@@ -1,8 +1,10 @@
 """T-01 / T-05. Exercise both Desktop entry points without a device connection."""
+from collections import deque
+from contextlib import ExitStack
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from collections import deque
 from time import monotonic
 from unittest.mock import patch
 
@@ -196,6 +198,108 @@ def _verify_start_failure(browser, server):
             page.close()
 
 
+def _expect_header_start(page, button, devices):
+    """Keep the existing 5s gate; emit bounded stage evidence only on failure."""
+    t0 = monotonic()
+    events = deque(maxlen=32)
+    actions = {"header_start", "read", "search"}
+
+    def event(stage, status=None):
+        events.append((round((monotonic() - t0) * 1000), stage, status))
+
+    def action(request):
+        if request.method == "POST" and request.url.endswith("/api/desktop/devices"):
+            try:
+                name = request.post_data_json.get("action")
+                return name if name in actions else None
+            except (AttributeError, ValueError):
+                return None
+        return None
+
+    def request_seen(request):
+        if name := action(request):
+            event("request:" + name)
+
+    def reply_seen(response):
+        if name := action(response.request):
+            event("headers:" + name, response.status)
+
+    def request_done(request):
+        if name := action(request):
+            event("body:" + name)
+
+    def request_failed(request):
+        if name := action(request):
+            event("failed:" + name)
+
+    def timed(stack, owner, method):
+        original = getattr(owner, method)
+        def wrapped(*args, **kwargs):
+            if method == "dispatch":
+                name = args[0].get("action")
+                if name not in actions:
+                    return original(*args, **kwargs)
+            else:
+                name = method
+            event("server-enter:" + name)
+            try:
+                return original(*args, **kwargs)
+            finally:
+                event("server-exit:" + name)
+        stack.enter_context(patch.object(owner, method, new=wrapped))
+
+    listeners = {"request": request_seen, "response": reply_seen,
+                 "requestfinished": request_done, "requestfailed": request_failed}
+    for name, callback in listeners.items():
+        page.on(name, callback)
+    try:
+        with ExitStack() as stack:
+            for method in ("dispatch", "_begin_sequence", "_record_desktop_audit"):
+                timed(stack, devices, method)
+            timed(stack, devices.monitor, "start")
+            finished=Event()
+            original_finish=devices._finish_sequence
+            def finish(*args,**kwargs):
+                event("server-enter:_finish_sequence")
+                try:return original_finish(*args,**kwargs)
+                finally:
+                    event("server-exit:_finish_sequence");finished.set()
+            stack.enter_context(patch.object(devices,"_finish_sequence",new=finish))
+            event("activate")
+            with page.expect_response(lambda response:action(response.request)=="header_start") as started:
+                button.evaluate("b=>{b.click();b.click();}")
+            assert started.value.ok and started.value.json()["start_state"]=="starting"
+            if not finished.wait(5):
+                raise AssertionError("synthetic device batch did not finish within five seconds")
+            with devices.lock:
+                assert devices.batch is None
+                counts={status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
+            assert counts=={"success":6,"failed":1},counts
+            page.evaluate("awqmRefreshDevices()")
+            expect(button).to_contain_text("점검 중지", timeout=5000)
+    except AssertionError:
+        # Only enum/boolean/count/timings; never include request/response bodies
+        # or arbitrary text from controls, error messages or profiles.
+        try:
+            label = button.text_content(timeout=400) or ""
+            ui_state = next((name for prefix, name in (
+                ("점검 준비 중", "starting"), ("상태 확인 중", "loading"),
+                ("▶ 점검 시작", "start"), ("■ 점검 중지", "stop"))
+                if label.startswith(prefix)), "other")
+            ui_disabled = button.is_disabled(timeout=400)
+        except Exception:
+            ui_state, ui_disabled = "unavailable", None
+        print("header-start-stage-evidence " + json.dumps({
+            "ui": ui_state, "disabled": ui_disabled,
+            "synthetic_monitor_start_calls": len(devices.monitor.requests),
+            "batch_present": devices.batch is not None, "events": list(events),
+        }), flush=True)
+        raise
+    finally:
+        for name, callback in listeners.items():
+            page.remove_listener(name, callback)
+
+
 def verify(browser, server):
     _verify_startup_handoff(browser, server)
     _verify_start_failure(browser, server)
@@ -220,52 +324,7 @@ def verify(browser, server):
             expect(button).to_be_disabled()
             expect(button).to_have_text("상태 확인 중")
             page.evaluate("awqmRefreshDevices()")
-            # Verify the actual header request and synthetic batch separately
-            # from the Settings table's polling phase. "점검 중지" can appear
-            # after the first device, so it is not a completion receipt.
-            finished = Event()
-            finish_sequence = devices._finish_sequence
-            stages=deque(maxlen=48)
-            begin=monotonic()
-            def stamp(stage,event):
-                stages.append((stage,event,round((monotonic()-begin)*1000)))
-            def observe(stage,call):
-                def measured(*args,**kwargs):
-                    stamp(stage,"enter")
-                    try:return call(*args,**kwargs)
-                    finally:stamp(stage,"exit")
-                return measured
-
-            def finish_and_signal(*args):
-                stamp("finish_sequence","enter")
-                try:
-                    return finish_sequence(*args)
-                finally:
-                    stamp("finish_sequence","exit")
-                    finished.set()
-
-            def is_header_start(reply):
-                req = reply.request
-                return (req.method == "POST" and req.url.endswith("/api/desktop/devices")
-                        and req.post_data_json.get("action") == "header_start")
-
-            with patch.object(devices,"_finish_sequence",side_effect=finish_and_signal), \
-                 patch.object(devices,"_save_identity",new=observe("save_identity",devices._save_identity)), \
-                 patch.object(devices,"_next_login",new=observe("next_login",devices._next_login)):
-                with page.expect_response(is_header_start) as started:
-                    button.evaluate("b=>{b.click();b.click();}")
-                assert started.value.ok and started.value.json()["start_state"] == "starting"
-                if not finished.wait(5):
-                    print("SYNTHETIC_BATCH_TIMING",list(stages),flush=True)
-                    raise AssertionError("synthetic device batch did not finish within five seconds")
-            with devices.lock:
-                assert devices.batch is None
-                counts = {status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
-            assert counts == {"success":6,"failed":1}, counts
-            # Read once from the existing UI path after the committed batch;
-            # the rendered values must still come from the real HTTP fixture.
-            page.evaluate("awqmRefreshDevices()")
-            expect(button).to_contain_text("점검 중지")
+            _expect_header_start(page, button, devices)
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             assert devices.monitor.requests == [(f"WLC-{n}", False) for n in range(1, 8)]
             page.goto(base + "devices#settings=" + token)

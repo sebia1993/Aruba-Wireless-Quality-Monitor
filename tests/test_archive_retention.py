@@ -193,19 +193,17 @@ class ArchiveRetentionTests(unittest.TestCase):
         deleted = [self.rotation.run(self.now + 2*86400 + 1)["deleted"] for _ in range(2)]
         self.assertIn(old.name, deleted)
 
-    def test_scheduler_registers_only_while_opted_in(self):
+    def test_legacy_archive_opt_in_no_longer_deletes_periodically(self):
         normal_space = lambda _: SimpleNamespace(free=100*10**9, total=200*10**9)
         now = [self.now]
         def tick(days):
             scheduler = Maintenance(self.store, self.archives, clock=lambda: now[0], usage=normal_space, archive_days=days)
             return scheduler.tick(force=True)
-        legacy = tick(None)["last_backup"]
-        enrolled = []
+        legacy = self.archive("aggregate", 20, register=False)
+        tracked = self.archive("core", 15)
         for week in range(1, 4):
             now[0] = self.now + week*7*86400
             result = tick(2)
             self.assertEqual(result["status"], "ok")
-            enrolled.append(result["last_backup"])
-        self.assertTrue((self.archives / legacy).is_dir())
-        self.assertFalse((self.archives / enrolled[0]).exists())
-        self.assertTrue((self.archives / enrolled[-1]).is_dir())
+            self.assertNotIn("last_backup", result)
+        self.assertEqual({p.resolve() for p in self.archives.iterdir() if p.is_dir()}, {legacy.resolve(), tracked.resolve()})

@@ -53,13 +53,13 @@ def main():
                 page=browser.new_page()
                 page.goto(url+"#settings="+key)
                 data(page)
-                expect(field(page,"core")).to_contain_text("정기 실행 안 함")
+                expect(field(page,"core")).to_contain_text("이전 핵심 DB 백업 기록")
                 expect(field(page,"core")).to_contain_text("기록된 최근 성공")
                 expect(field(page,"aggregate")).to_contain_text("성공 기록 없음")
-                expect(field(page,"protection")).to_contain_text("디스크 보호로 처리 보류")
+                expect(field(page,"protection")).to_contain_text("이전 Radio 보호 백업 기록")
                 expect(field(page,"protection")).to_contain_text("기록된 최근 성공")
                 expect(field(page,"manual")).to_contain_text("실제로 저장됐는지 확인하지 않습니다.")
-                expect(page.get_by_text("자동 DB 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.",
+                expect(page.get_by_text("새 수동·예약 백업은 일별 Radio 원시 이력과 집계 자료를 포함합니다. 메모리에만 있는 CLI 원문은 포함하지 않습니다.",
                                         exact=True)).to_be_visible()
                 assert not devices.monitor.requests
         service=cached(False,{"status":"backup_deferred_disk","last_attempt":NOW,
@@ -73,9 +73,9 @@ def main():
                 login(page,url,"admin")
                 data(page)
                 page.get_by_role("button",name="백업 상태 및 보존 정책 조회").click()
-                expect(field(page,"core")).to_contain_text("1일 목표")
-                expect(field(page,"aggregate")).to_contain_text("성공 기록 없음 · 7일 목표")
-                expect(field(page,"protection")).to_contain_text("현재 모드에서 별도 지원 안 함")
+                expect(field(page,"core")).to_contain_text("기록된 최근 성공")
+                expect(field(page,"aggregate")).to_contain_text("성공 기록 없음")
+                expect(field(page,"scheduled")).to_contain_text("꺼짐 또는 미확인")
                 expect(field(page,"manual")).to_contain_text("사용자가 실행하는 별도 작업")
                 expect(page.get_by_text("디스크 부족으로 백업 보류",exact=False)).to_be_visible()
                 result=page.evaluate("""async () => (await (await fetch("/api/admin/status",

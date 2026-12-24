@@ -121,3 +121,28 @@ def configure_utf8_output(*streams):
             configure(encoding="utf-8", errors="replace")
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             record_suppressed_exception("fs_safe.configure_utf8_output", exc)
+
+
+def publish_new_directory(source,destination):
+    """Publish a new directory atomically without replacing an existing entry."""
+    import sys
+    source,destination=Path(source),Path(destination)
+    if source.is_symlink() or getattr(source,"is_junction",lambda:False)() or not source.is_dir():
+        raise ValueError("unverified staging directory")
+    if sys.platform=="win32":
+        # Windows os.rename fails when destination already exists.
+        os.rename(source,destination)
+        return
+    if sys.platform=="linux":
+        import ctypes,errno
+        libc=ctypes.CDLL(None,use_errno=True)
+        rename=getattr(libc,"renameat2",None)
+        if rename is None:
+            raise OSError(errno.ENOTSUP,"no-replace directory publication unavailable")
+        rename.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint)
+        rename.restype=ctypes.c_int
+        if rename(-100,os.fsencode(source),-100,os.fsencode(destination),1)!=0:
+            error=ctypes.get_errno()
+            raise OSError(error,os.strerror(error),str(destination))
+        return
+    raise OSError("no-replace directory publication unavailable on this host")

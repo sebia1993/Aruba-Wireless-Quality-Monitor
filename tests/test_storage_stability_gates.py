@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from awqm.maintenance import Maintenance, verified_backup
-from awqm.storage import Store
+from awqm.model import Radio
+from awqm.storage import ObservationDiskProtection, Store
 
 
 DiskUsage = namedtuple("DiskUsage", "total used free")
@@ -18,6 +19,20 @@ def space(free):
 
 
 class StorageStabilityGates(unittest.TestCase):
+    def test_unknown_collection_volume_blocks_staging_until_recovery_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            row = Radio("r:0", "r", "DEMO", "w1", "5GHz", 44, 2_000_000_000,
+                        20, 5, -94, 2, source="aos8-cli-unvalidated", epoch=0)
+            with patch("awqm.storage.shutil.disk_usage",
+                       side_effect=[OSError("mount unavailable"), space(10), space(11)]):
+                with self.assertRaisesRegex(ObservationDiskProtection, "disk_protection"):
+                    store.save_batch([row])
+                self.assertEqual(store.pending_count(), 0)
+                self.assertFalse(store.observation_writes_allowed())
+                self.assertEqual(store.save_batch([row]), 1)
+                self.assertEqual(store.pending_count(), 0)
+
     def test_both_backup_entry_points_refuse_before_creating_destination(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)

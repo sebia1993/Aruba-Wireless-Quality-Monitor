@@ -13,7 +13,7 @@ from awqm.windows_reset_backup import WindowsResetBackupReview
 
 class DesktopResetBackupReviewTest(TestCase):
     def setUp(self):
-        self.root=Path(self.enterContext(TemporaryDirectory()))/"AWQM"/"desktop"
+        self.root=Path(self.enterContext(TemporaryDirectory())).resolve()/"AWQM"/"desktop"
         (self.root/"data").mkdir(parents=True)
         (self.root/"data/radio_5m_202612.db").write_bytes(b"fixture-only")
         self.plan=preview(self.root,"desktop",Mode.HISTORY)
@@ -71,13 +71,13 @@ class DesktopResetBackupReviewTest(TestCase):
     def test_actual_loopback_complete_coverage_destination_and_one_use_no_reset(self):
         import http.client
         import json
-        from threading import Thread
+        from threading import RLock, Thread
         from types import SimpleNamespace
         from unittest.mock import patch
         from awqm.desktop_operations import DesktopOperations
         from awqm.desktop_web import desktop_server
 
-        devices=SimpleNamespace(closed=False,handoff_pending=False,service_status=lambda:"stopped",
+        devices=SimpleNamespace(lock=RLock(),closed=False,handoff_pending=False,service_status=lambda:"stopped",
                                 profiles=SimpleNamespace(root=self.root),batch=None,
                                 _exception_probe=None,_ownership=lambda:"idle")
         ops=devices.operations=DesktopOperations(devices,SimpleNamespace(

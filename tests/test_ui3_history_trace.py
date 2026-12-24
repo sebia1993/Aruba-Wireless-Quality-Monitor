@@ -85,6 +85,29 @@ class HistoryTraceTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", json.dumps(rows))
         self.assertIsNone(trace.label("/api/history.csv?id=PRIVATE-ID"))
 
+    def test_overview_nested_timing_identifies_slow_stage_without_private_values(self):
+        from awqm.local_diagnostics import LocalDiagnostics
+        from awqm.operations_capacity import Capacity
+        trace = HistoryTrace(include_overview=True)
+        desktop = object.__new__(DesktopOperations)
+        diagnostics=object.__new__(LocalDiagnostics)
+        capacity=object.__new__(Capacity)
+        def dispatch(obj, request):
+            return obj.overview(None,{})
+        def overview(obj, view, filters):
+            diagnostics.status()
+            return capacity.report("PRIVATE",show_path=True)
+        with (patch.object(DesktopOperations,"dispatch",dispatch),
+              patch.object(DesktopOperations,"overview",overview),
+              patch.object(LocalDiagnostics,"status",return_value={"root":"PRIVATE"}),
+              patch.object(Capacity,"report",return_value={"PRIVATE":"PRIVATE"}),
+              observe_synthetic_history(trace)):
+            desktop.dispatch({"source":"/api/operations/overview?controller=PRIVATE"})
+        rows=trace.snapshot()["recent"]
+        self.assertEqual([r["stage"] for r in rows],[
+            "overview_storage_status","overview_capacity","overview_projection","desktop_dispatch"])
+        self.assertNotIn("PRIVATE",json.dumps(rows))
+
     def test_overview_trace_is_opt_in_and_keeps_parameters_private(self):
         source = "/api/operations/overview?controller=PRIVATE-ID"
         self.assertIsNone(HistoryTrace().label(source))

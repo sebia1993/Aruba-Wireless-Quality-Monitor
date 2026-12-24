@@ -486,6 +486,11 @@ class RuntimeTests(unittest.TestCase):
         web.closed = web.handoff_pending = web.alerts_enabled = False
         web.monitored = set()
         web._stability_notices = deque(maxlen=32)
+        # The bare tray fixture deliberately has no storage worker or events.
+        web._storage_warning_event = lambda: None
+        web._last_storage_warning = None
+        web._scheduled_backup_event = lambda: None
+        web._last_scheduled_backup_event = None
         with patch("sqlite3.connect", side_effect=AssertionError("unexpected DB")):
             self.assertFalse(web._accept_stability_notice("disabled"))
             web.alerts_enabled = True
@@ -504,6 +509,11 @@ class RuntimeTests(unittest.TestCase):
         web.alerts_enabled = True
         web.monitored = set()
         web._stability_notices = deque(maxlen=32)
+        # The bare tray fixture deliberately has no storage worker or events.
+        web._storage_warning_event = lambda: None
+        web._last_storage_warning = None
+        web._scheduled_backup_event = lambda: None
+        web._last_scheduled_backup_event = None
 
         def settings(**changes):
             with self.store.stability.read() as tx:

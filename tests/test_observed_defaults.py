@@ -27,8 +27,11 @@ class DefaultRuntimeTests(unittest.TestCase):
     def runtime(self, *, core_only=False):
         if not core_only:
             (self.config/"runtime-scope.json").write_text('{"version":1,"extended":true}',encoding="utf8")
+        from awqm.storage_locations import resolve_runtime_storage_locations
+        topology=resolve_runtime_storage_locations(self.cfg.root,owner="service")
         return build_diagnostic_runtime(self.cfg, self.stack, lambda _: self.fail("unexpected SSH"),
-                                        threading.Event(), rf_proof_provider=lambda *_: self.key)
+                                        threading.Event(), rf_proof_provider=lambda *_: self.key,
+                                        startup_storage=topology)
 
     def test_initial_runtime_only_schedules_core_and_fences_optional_paths(self):
         runtime=self.runtime(core_only=True)

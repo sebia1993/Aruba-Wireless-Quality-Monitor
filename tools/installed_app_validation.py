@@ -34,13 +34,13 @@ def wait_for(description, probe, timeout=45):
     raise TimeoutError(description)
 
 
-def desktop_api(opener, base, token, *, stage=None):
+def desktop_api(opener, base, token, *, stage=None, timeout=5):
     def call(data):
         request = Request(base + "/api/desktop/devices", method="POST",
                           data=json.dumps(data).encode(),
                           headers={"Origin": base, "X-AWQM-Settings": token, "Content-Type": "application/json"})
         if stage is not None:stage("waiting_headers")
-        with opener.open(request, timeout=5) as response:
+        with opener.open(request, timeout=timeout) as response:
             if stage is not None:stage("waiting_body")
             value=json.load(response)
             if stage is not None:stage("body_received")
@@ -271,10 +271,12 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                 local = build_opener(ProxyHandler({}))
                 if url.path not in ("/", "/devices"):
                     raise RuntimeError("Unexpected local dashboard entry")
+                progress("local dashboard document requested")
                 progress("browser dashboard GET and body")
                 with local.open(base + url.path, timeout=5) as page:
                     if page.status != 200 or "AWQM" not in page.read().decode("utf-8"):
                         raise RuntimeError("Dashboard page not available")
+                progress("local dashboard document verified")
                 if not legacy_baseline:
                     token = parse_qs(url.fragment)["settings"][0]
                     progress("browser dashboard response verified; checking installed callback")
@@ -1476,8 +1478,21 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
             stage="waiting_headers"
             progress(phase + " settings " + data["action"] + " requested")
             started=time.monotonic()
+            old_seed = live_prior and data["action"] == "configure"
             try:
-                result = raw_api(data)
+                # The pinned old browser waits for one save response without a
+                # five-second abort; this fixture is a migration proof, not a
+                # latency gate. The old SQLite busy limit alone is five seconds.
+                # Keep every other call, including candidate calls, at 5 seconds.
+                if old_seed:
+                    result = desktop_api(opener, base, token, stage=record_stage, timeout=15)(data)
+                    if not isinstance(result, dict) or result.get("ok") is not True:
+                        raise RuntimeError("Pinned prior settings seed was not acknowledged")
+                    elapsed=round((time.monotonic()-started)*1000)
+                    if elapsed>5000:
+                        progress(phase+" settings configure slow prior seed elapsed_ms="+str(elapsed))
+                else:
+                    result = raw_api(data)
             except TimeoutError as exc:
                 if live_prior and data["action"] in ("read","configure"):
                     # Snapshot categories immediately, with no wait/retry of

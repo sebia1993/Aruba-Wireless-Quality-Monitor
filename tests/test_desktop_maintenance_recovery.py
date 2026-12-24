@@ -127,5 +127,8 @@ class DesktopMaintenanceRecoveryTests(unittest.TestCase):
         self.path.write_bytes(b'{')
         target = Target("WLC-1", "192.0.2.1", "fixture", self.root / "unused")
         cfg = Config(self.root, "desktop", "desktop", self.root / "unused", (target,))
+        from awqm.storage_locations import resolve_runtime_storage_locations
+        topology=resolve_runtime_storage_locations(cfg.root,owner="service")
         with ExitStack() as stack, self.assertRaises(json.JSONDecodeError):
-            build_diagnostic_runtime(cfg, stack, lambda _: self.fail("unexpected SSH"), Event())
+            build_diagnostic_runtime(cfg, stack, lambda _: self.fail("unexpected SSH"),
+                                     Event(),startup_storage=topology)
