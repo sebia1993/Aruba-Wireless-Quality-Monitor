@@ -73,19 +73,24 @@ def collection_lease():
             _process_guard.release()
 
 
+def validate_local_service():
+    """SCM check only while the caller retains its machine-wide collection lease."""
+    if sys.platform == "win32":
+        from .desktop_app import service_state
+        try:
+            state = service_state()
+        except Exception:
+            raise CollectionBusy("SCM state unavailable", reason="service_unknown") from None
+        if state not in ("missing", "stopped"):
+            reason = "service_unknown" if state == "unknown" else "service_active"
+            raise CollectionBusy("service may be active", reason=reason)
+
+
 @contextmanager
 def local_collection_lease():
     # Take the same kernel guard as the service before checking SCM. This
     # also blocks other desktop accounts and a service startup racing this
     # check. Unknown SCM status is not permission to connect.
     with collection_lease():
-        if sys.platform == "win32":
-            from .desktop_app import service_state
-            try:
-                state = service_state()
-            except Exception:
-                raise CollectionBusy("SCM state unavailable", reason="service_unknown") from None
-            if state not in ("missing", "stopped"):
-                reason = "service_unknown" if state == "unknown" else "service_active"
-                raise CollectionBusy("service may be active", reason=reason)
+        validate_local_service()
         yield

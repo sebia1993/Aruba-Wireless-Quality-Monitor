@@ -196,7 +196,7 @@ def verify(browser, server):
             expect(action).to_contain_text("점검 시작")
             starts = []
             page.on("request", lambda r: starts.append(1) if r.url.endswith("/api/desktop/devices")
-                    and r.post_data_json.get("action") == "header_start" else None)
+                    and r.post_data_json.get("action") == "startup_begin" else None)
             action.evaluate("button => {button.click(); button.click();}")
             expect(action).to_contain_text("점검 중지")
             assert len(starts) == 1, starts

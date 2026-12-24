@@ -667,6 +667,8 @@ jobs:
         run: python -m tools.ui3_kiosk_rotation
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
+      - name: Verify startup recovery through actual synthetic browser
+        run: python -m tools.startup_recovery_browser
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
         run: python -m tools.aos810_replay_validation
       - name: Verify local AP client traffic and RF candidate evidence

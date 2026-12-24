@@ -907,9 +907,12 @@ window.AwqmV15Panels = (() => {
     if (headerPending) throw Error("요청 처리 중입니다.");
     headerPending = true;
     try {
-      return await window.awqmDeviceApi({...data, header_revision:hc.revision});
+      if(data.action==="startup_begin")++startupEpoch;
+      const result=await window.awqmDeviceApi({...data, header_revision:hc.revision});
+      if(data.action==="startup_begin"&&result?.startup){startupReceipt=result.startup;paintStartup();}
+      return result;
     } finally {
-      try { await window.awqmRefreshDevices(); }
+      try { if(data.action==="startup_begin")void window.awqmRefreshDevices();else await window.awqmRefreshDevices(); }
       catch { /* keep the original action result; refresh never repeats the command */ }
       finally { headerPending = false; }
     }
@@ -925,15 +928,97 @@ window.AwqmV15Panels = (() => {
     }
   }
 
+  const startupPhases={checking:"확인 중",ready:"점검 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
+    database:"DB 검사 중",recovering:"자동 복구 중",authentication:"장비 인증 중",first_collection:"첫 수집 진행 중",waiting_result:"첫 수집 결과 확인 대기",
+    cancelling:"시작 취소 처리 중",cancelled:"점검 시작 취소",blocked:"점검 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
+  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝난 뒤 복구 후 다시 시작하세요.",
+    owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"Windows 서비스 상태 미확인. 서비스 관리에서 확인하세요.",
+    close_unconfirmed:"기존 SSH 연결 종료를 확인할 수 없습니다.",handoff_pending:"서비스 전환 대기 중입니다.",storage_check_timeout:"DB 검사 미완료. 손상으로 확인된 것은 아닙니다.",
+    database_integrity_failed:"DB 무결성 검사 실패. 원본을 보존하고 복구 절차를 확인하세요.",disk_protection:"저장 공간 부족. 필요한 공간을 확보하세요. 이력은 자동 삭제하지 않습니다.",
+    partial_collection:"일부 장비의 첫 수집이 완료되지 않았습니다. 각 장비의 원인을 확인하세요.",first_result_unconfirmed:"현재 첫 명령 결과를 확인하지 못했습니다. 기존 수집 주기에 따라 다음 정상 관측을 기다리거나 시작을 취소할 수 있습니다.",collection_reconnect:"첫 결과는 확인했으나 일부 연결을 다시 확인 중입니다.",
+    all_paused:"모든 대상 장비가 일시정지 상태입니다.",already_running:"이미 수집 중인 장비입니다.",already_starting:"기존 순차 시작이 진행 중입니다.",storage_permission_denied:"저장소 접근 권한을 확인하세요. 원본 파일을 보존하세요.",storage_open_failed:"저장 경로와 접근 권한을 확인하세요.",storage_io_error:"저장 장치 상태를 확인하고 기존 파일을 보존하세요.",
+    storage_path_rejected:"지정된 저장 경로를 확인하세요.",storage_config_invalid:"저장소 설정을 확인하세요.",storage_recovery_conflict:"이전 저장 대기 관측 복구가 필요합니다. 기존 DB를 보존하세요.",future_database_schema:"현재 DB와 호환되는 최신 앱으로 실행하세요.",dpapi_unavailable:"Windows 사용자 보호 저장소 접근을 확인하세요.",
+    storage_sqlite_error:"저장소 오류를 확인하세요. 기존 DB를 자동 초기화하지 않습니다.",storage_cluster_aliases_invalid:"등록된 장비와 클러스터 별칭 설정을 확인하세요.",
+    profile_db_unavailable:"장비 설정 DB 접근을 확인하세요.",start_unavailable:"등록 정보와 수집 권한, 저장소 상태를 확인하세요."};
+  const startupRows={waiting:"연결 대기",authenticating:"인증 중",collecting:"첫 수집 중",waiting_result:"첫 결과 미확인 · 다음 관측 대기",complete:"수집 완료",reconnecting:"첫 결과 확인 · 재접속 대기",failed:"실패",held:"보류"};
+  const startupRowReasons={auth_failed:"공통 계정 인증 거부 · 계정 확인",auth_blocked:"공통 계정 확인 대기",key_changed:"SSH 키 불일치 · 관리자 확인",role_held:"장비 역할 확인 필요",skipped:"앞선 연결 결과에 따라 보류",user_stopped:"사용자가 중지한 장비",close_failed:"SSH 종료 확인 필요",storage_error:"저장소 확인 필요",first_result_unconfirmed:"첫 명령 결과 미확인 · 기존 수집 주기에 따라 다음 관측 확인",unreachable:"연결 실패",failed:"수집 실패"};
+  let startupReceipt=null,startupHost=null,startupOpts=null,startupTimer=null,startupPolling=false,startupPaintKey="",startupEpoch=0;
+  function startupActive(){return startupReceipt&&!["checking","ready","blocked","complete","cancelled","unchanged"].includes(startupReceipt.phase);}
+  function syncStartup(host,opts){
+    startupOpts=opts;
+    if(!startupHost){startupHost=el("section",null,"startup-recovery-panel");startupHost.id="startup-recovery-panel";startupHost.setAttribute("aria-label","점검 시작 상태");host.closest(".workspace-heading")?.after(startupHost);}
+    startupHost.hidden=opts.expired||opts.kioskActive||opts.view==="noc";
+    if(!startupTimer){startupTimer=setInterval(pollStartup,700);void pollStartup();}
+    paintStartup();
+  }
+  async function pollStartup(){
+    if(startupPolling||!startupHost||startupOpts?.expired||startupOpts?.hidden||startupOpts?.kioskActive||startupOpts?.view==="noc"||document.hidden||!window.awqmDeviceApi)return;
+    startupPolling=true;const epoch=startupEpoch;
+    try{const result=await window.awqmDeviceApi({action:"startup_status"});if(epoch===startupEpoch){startupReceipt=result.startup;paintStartup();}}
+    catch{/* existing capability/session handling; no repeated mutation */}
+    finally{startupPolling=false;}
+  }
+  function paintStartup(){
+    if(!startupHost||!startupReceipt)return;
+    const r=startupReceipt,p=r.preflight||{},phase=r.phase;
+    const action=document.getElementById("header-collection-action");
+    if(action&&action.textContent.includes("점검 시작"))action.disabled=Boolean(startupActive());
+    startupHost.hidden=Boolean(startupOpts?.expired||startupOpts?.hidden||startupOpts?.kioskActive||startupOpts?.view==="noc"||
+      (startupOpts?.view!=="overview"&&!startupActive()&&phase!=="blocked"));
+    if(startupHost.hidden)return;
+    const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,p,startupOpts?.headerControl?.state]);
+    const elapsed=startupHost.querySelector('[data-startup-elapsed]');if(elapsed)elapsed.textContent=`경과 ${r.elapsed||0}초`;
+    if(key===startupPaintKey)return;
+    startupPaintKey=key;
+    const oldDetails=startupHost.querySelector('details[open]')?.dataset.startupDetails;
+    const previousFocus=startupHost.contains(document.activeElement)?document.activeElement.textContent:null;
+    const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local)||!["missing","stopped","not_applicable"].includes(p.service))?"점검 준비 확인 필요":startupPhases[phase]||"확인 중");
+    startupHost.dataset.phase=phase;
+    const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
+    const children=[headline];
+    if(["checking","ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"} · Windows 서비스 ${["missing","stopped","not_applicable"].includes(p.service)?"충돌 없음":"확인 필요"}`));
+    if(startupActive()){
+      const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup();});cancel.disabled=phase==="cancelling";headline.append(cancel);
+      const e=el("span",`경과 ${r.elapsed||0}초`);e.dataset.startupElapsed="";headline.append(e);
+      const phases=["preflight","ownership","database","authentication","first_collection"];
+      const labels=["사전 확인","수집 권한","DB 무결성 검사","장비 인증","첫 수집"];
+      const steps=el("ol",null,"startup-steps");phases.forEach((x,i)=>{const item=el("li",labels[i]);if(x===phase||(x==="database"&&phase==="recovering")||(x==="first_collection"&&phase==="waiting_result"))item.setAttribute("aria-current","step");steps.append(item);});children.push(steps);
+      if(phase==="database")children.push(el("p","기존 이력 DB를 검사하고 있습니다. 검사가 끝나면 장비 인증을 시작합니다."));
+      if(phase==="recovering")children.push(el("p",`${r.retry} / ${r.max_retries}회 재시도 중 · 잠금 해제 후 DB와 권한을 다시 확인합니다. storage_locked`));
+    }
+    if(r.reason)children.push(el("p",startupReason[r.reason]||"현재 단계와 오류 코드, 저장소 및 수집 상태를 확인하세요."));
+    if(phase==="blocked"){
+      children.push(el("p",`${r.reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
+      const recoverable={storage_locked:"복구 후 다시 시작",storage_check_timeout:"무결성 다시 검사 후 시작",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
+      if(recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
+        if(recoverable[r.reason]==="상태 다시 확인"){
+          ++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_recheck"});startupReceipt=result.startup;paintStartup();
+        }else document.getElementById("header-collection-action")?.click();
+      }));
+    }
+    if(r.targets?.length&&["authentication","first_collection","waiting_result","complete","blocked","cancelling"].includes(phase)){
+      children.push(el("p",`인증 완료 ${r.authenticated}대 · 첫 수집 완료 ${r.first_results}/${r.targets.length}대${r.last_result_at?" · 마지막 첫 결과 "+kstTime(r.last_result_at):""}`));
+      const details=el("details");details.dataset.startupDetails="devices";details.open=oldDetails==="devices"||startupActive();details.append(el("summary","장비별 수집 결과"));
+      const grid=el("div",null,"startup-targets");for(const row of r.targets){const tile=el("div",null,"startup-target");tile.dataset.state=row.state;const name=row.label||row.id,role=row.role==="mm"?"MM":"WLC";tile.append(el("b",name.startsWith(role+"-")?name:`${role} · ${name}`),el("span",startupRows[row.state]||"미확인","startup-target-status"));if(row.reason)tile.append(el("small",startupRowReasons[row.reason]||"확인 필요"));if(row.command)tile.append(el("small",row.command+" · 수집 중"));grid.append(tile);}details.append(grid);children.push(details);
+    }
+    if(r.events?.length&&["blocked","complete","cancelled"].includes(phase)){
+      const d=el("details");d.dataset.startupDetails="diagnostics";d.open=oldDetails==="diagnostics";d.append(el("summary","진단 내역 보기"));const list=el("ol");for(const event of r.events)list.append(el("li",`${kstTime(event.at)} · ${startupPhases[event.phase]||event.phase}${event.reason?" · "+event.reason:""}`));d.append(list);children.push(d);
+    }
+    startupHost.replaceChildren(...children);
+    if(previousFocus){const next=[...startupHost.querySelectorAll("button,summary")].find(n=>n.textContent===previousFocus);next?.focus({preventScroll:true});}
+  }
+
   function renderHeaderCollectionControl(host, opts = {}) {
     if (!host) return;
     if (opts.hidden || opts.view === "noc" || opts.kioskActive || opts.expired || (!desktopHost && !opts.isAdmin)) {
       host.hidden = true;
+      startupOpts=opts;++startupEpoch;if(startupHost)startupHost.hidden=true;
       controlKeys.delete(host);
       if (host.firstChild) host.replaceChildren();
       closeHeaderPopover();
       return;
     }
+    if(desktopHost)syncStartup(host,opts);
     const hc = opts.headerControl;
     const state = hc?.state;
     const key = desktopHost ? JSON.stringify(hc) : "service-admin";
@@ -981,7 +1066,7 @@ window.AwqmV15Panels = (() => {
 
     // Stopped / paused -> [▶ 점검 시작]
     const startBtn = btn("▶ 점검 시작", async () => {
-      if (headerPending) return;
+      if (headerPending || startupActive()) return;
       if (window.awqmHasUnsavedDeviceDraft?.()) {
         opts.onNotify?.("장비 및 계정 탭에 저장하지 않은 편집 초안이 있습니다. 먼저 저장하거나 취소한 뒤 점검을 시작하세요.");
         opts.onOpenDevices?.();
@@ -991,7 +1076,7 @@ window.AwqmV15Panels = (() => {
         startBtn.disabled = true;
         startBtn.textContent = "점검 준비 중…";
         try {
-          const result = await sendHeaderAction(hc, { action: "header_start" });
+          const result = await sendHeaderAction(hc, { action: "startup_begin" });
           opts.onNotify?.(startFeedback(result));
         } catch (err) {
           if (!err?.startReported) opts.onNotify?.(err?.message || "점검 시작에 실패했습니다.");
@@ -1004,6 +1089,7 @@ window.AwqmV15Panels = (() => {
       }
     }, "v15-header-btn primary");
     startBtn.id = "header-collection-action";
+    startBtn.disabled=startupActive();
     host.replaceChildren(startBtn);
   }
 
@@ -1052,7 +1138,7 @@ window.AwqmV15Panels = (() => {
       status.textContent = "순차 점검을 시작하는 중…";
       try {
         const result = await sendHeaderAction(hc, {
-          action: "start_with_session_password",
+          action: "startup_begin",
           password: pw,
           remember: remInput.checked,
         });

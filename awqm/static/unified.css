@@ -1316,3 +1316,11 @@ div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:
 .operator-noc-confirmed-case strong { flex:0 1 auto; }
 .operator-noc-confirmed-case small { color:var(--muted); }
 @media(max-width:600px){ .operator-noc-confirmed-case { align-items:flex-start; flex-direction:column; } }
+
+/* Startup receipt: the same overview region, no modal or simulated actions. */
+.startup-recovery-panel {border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 12px;background:var(--panel);overflow-wrap:anywhere;}
+.startup-recovery-panel[hidden]{display:none!important}.startup-header{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.startup-header strong{margin-right:auto}.startup-steps{display:flex;flex-wrap:wrap;gap:8px 20px;padding-left:20px}.startup-steps [aria-current=step]{font-weight:700;text-decoration:underline}.startup-recovery-panel[data-phase=recovering]{border-color:#d99a40}.startup-recovery-panel[data-phase=blocked]{border-color:#d97575}.startup-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:8px;padding-top:8px}.startup-target{border:1px solid var(--line);border-radius:6px;padding:8px;display:grid;gap:4px}.startup-recovery-panel summary{cursor:pointer;padding:6px 0}.startup-recovery-panel button{white-space:normal;max-width:100%}
+
+@media print{.startup-recovery-panel{display:none!important}}
+
+.startup-target-status::before{content:"○";margin-right:.35em;font-weight:bold}.startup-target[data-state=complete] .startup-target-status::before{content:"✓"}.startup-target[data-state=failed] .startup-target-status::before,.startup-target[data-state=held] .startup-target-status::before{content:"!"}.startup-target[data-state=collecting] .startup-target-status::before,.startup-target[data-state=authenticating] .startup-target-status::before{content:"◔"}

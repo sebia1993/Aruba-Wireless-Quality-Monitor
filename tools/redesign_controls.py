@@ -84,6 +84,7 @@ def _verify_start_failure(browser, server):
         page.set_default_timeout(8000)
         warning = page.locator("#operator-history-storage-warning")
         start = page.locator("#header-collection-action")
+        receipt_panel=page.locator("#startup-recovery-panel")
         errors = []
         page.on("pageerror", lambda error: errors.append(error.name))
         locked = "진단 데이터베이스가 잠겨 있습니다. 잠시 후 다시 시도하세요."
@@ -96,13 +97,13 @@ def _verify_start_failure(browser, server):
                     "storage_locked", locked)) as attempts:
                 held = []
                 def delay_start(route):
-                    if route.request.post_data_json.get("action") == "header_start":
+                    if route.request.post_data_json.get("action") == "startup_begin":
                         held.append(route)
                     else:
                         route.continue_()
                 page.route("**/api/desktop/devices", delay_start)
                 with page.expect_request(lambda r: r.url.endswith("/api/desktop/devices")
-                                         and r.post_data_json.get("action") == "header_start"):
+                                         and r.post_data_json.get("action") == "startup_begin"):
                     start.click()
                 try:
                     expect(start).to_be_disabled()
@@ -111,14 +112,14 @@ def _verify_start_failure(browser, server):
                     for route in held:
                         route.continue_()
                     page.unroute("**/api/desktop/devices", delay_start)
-                expect(warning).to_contain_text("storage_locked")
-                expect(warning).to_contain_text(locked)
+                expect(receipt_panel).to_contain_text("storage_locked")
+                expect(receipt_panel).to_contain_text("진단 DB가 잠겨 있습니다")
                 expect(start).to_be_enabled()
                 expect(page.locator("#notice")).not_to_contain_text("storage_locked")
                 page.evaluate("awqmRefreshDevices()")
                 page.evaluate("awqmRefreshOverview()")
-                expect(warning).to_be_visible()
-                expect(warning).to_contain_text("storage_locked")
+                expect(receipt_panel).to_be_visible()
+                expect(receipt_panel).to_contain_text("storage_locked")
                 assert attempts.call_count == 1
 
                 # A different cause from the latest read must supersede stale text.
@@ -165,9 +166,12 @@ def _verify_start_failure(browser, server):
                 expect(start).to_contain_text("점검 시작")
                 start.click()
                 page.locator("#header-session-password").fill("fixture-only-password")
+                prior=devices.startup.status()["startup"].get("id")
                 page.locator("#header-session-password-popover button[type=submit]").click()
-                expect(warning).to_contain_text("storage_locked")
-                expect(warning).not_to_contain_text("fixture-only-password")
+                with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and r.request.post_data_json.get("action")=="startup_status" and r.json().get("startup",{}).get("id")!=prior):
+                    pass
+                expect(receipt_panel).to_contain_text("storage_locked")
+                expect(receipt_panel).not_to_contain_text("fixture-only-password")
                 expect(page.locator("#header-session-password-popover")).to_be_hidden()
                 assert attempts.call_count == 4
                 assert not devices.monitor.requests
@@ -247,7 +251,7 @@ def verify(browser, server):
             def is_header_start(reply):
                 req = reply.request
                 return (req.method == "POST" and req.url.endswith("/api/desktop/devices")
-                        and req.post_data_json.get("action") == "header_start")
+                        and req.post_data_json.get("action") == "startup_begin")
 
             with patch.object(devices,"_finish_sequence",side_effect=finish_and_signal), \
                  patch.object(devices,"_save_identity",new=observe("save_identity",devices._save_identity)), \

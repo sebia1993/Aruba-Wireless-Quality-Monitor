@@ -89,6 +89,7 @@ class _LoginBatch:
     epoch: float = 0.0
     preflight: bool = False
     retired: set = field(default_factory=set)
+    startup: object = None
 
 
 class DeviceWeb:
@@ -128,6 +129,8 @@ class DeviceWeb:
         self._history_storage = (diagnostics.history_storage
                                  if issubclass(type(diagnostics), LocalDiagnostics) else lambda: None)
         self.lock = RLock()
+        from .startup_recovery import StartupRecovery
+        self.startup = StartupRecovery(self)
         self._wlc_metadata_key = secrets.token_bytes(32)
         self.closed = False
         self.handoff_pending = False
@@ -237,6 +240,7 @@ class DeviceWeb:
         self._ap_detail = host
 
     def close(self):
+        self.startup.cancel_current()
         with self.lock:
             self.closed = True
             self.captures.close()
@@ -475,6 +479,7 @@ class DeviceWeb:
             if not targets:
                 raise ValueError("대시보드에서 연속 수집을 먼저 시작하세요.")
             interrupted = self._running_commands_for(p.id for p in targets)
+            self.startup.invalidate()
             self._paused_targets = targets
             # Do not replay queued Hang notices if collection resumes before
             # the tray timer runs. Legacy AP stability notices are unchanged.
@@ -815,12 +820,14 @@ class DeviceWeb:
                 self.checks[p.id] = "skipped"
 
     def _next_login(self, batch):
+        if batch.startup is not None:batch.startup.check()
         profile = batch.remaining.popleft()
         batch.current = profile.id
         options = ({"start_not_before": batch.epoch + batch.start_offsets[profile.id]}
                    if profile.id in batch.start_offsets else {})
         if batch.preflight:
             options["preflight"]=True
+        if batch.startup is not None:options["startup"]=batch.startup
         override=getattr(self.profiles,"account_override",lambda _:None)(profile)
         if override is not None:
             candidate,password,_=override
@@ -859,7 +866,7 @@ class DeviceWeb:
             with self.lock:
                 if self.batch is not batch:
                     return
-                abort = False
+                abort = batch.startup is not None and batch.startup.cancel.is_set()
                 for dev_id, fut in inflight:
                     if fut not in done:
                         continue
@@ -973,7 +980,8 @@ class DeviceWeb:
             else:
                 self.monitor.reset_login_block()
         max_parallel = getattr(self.monitor, "_max_concurrent_logins", 4)
-        batch = _LoginBatch(deque(targets), probe, max_parallel=max_parallel,preflight=preflight)
+        from .startup_recovery import CURRENT
+        batch = _LoginBatch(deque(targets), probe, max_parallel=max_parallel,preflight=preflight,startup=CURRENT.get())
         if not probe and not single and len(targets)>1 and isinstance(self.monitor, DeviceMonitor):
             window=min(_START_STAGGER_WINDOW_SECONDS, len(targets)*_START_STAGGER_STEP_SECONDS)
             batch.start_offsets=dict(zip((p.id for p in targets),stagger_offsets(len(targets),window)))
@@ -1046,6 +1054,7 @@ class DeviceWeb:
         after = self._saved()
         after_exceptions=getattr(self.profiles,"exception_metadata",lambda:{})()
         if account_changed or before != after:
+            self.startup.retire_scope()
             self._cancel_exception_probe()
             self.observation_scope_revision += 1
             changed_ids = sorted({i for i in set(before) | set(after) if account_changed or before.get(i) != after.get(i)})
@@ -1222,6 +1231,23 @@ class DeviceWeb:
         if type(data) is not dict or not isinstance(data.get("action"), str):
             raise ValueError("요청 형식을 확인하세요.")
         action = data["action"]
+        if action=="startup_status" and set(data)=={"action"}:return self.startup.status()
+        if action=="startup_recheck" and set(data)=={"action"}:return self.startup.recheck()
+        if action=="startup_cancel" and set(data)=={"action","request_id"} and type(data["request_id"]) is str:
+            return self.startup.cancel_request(data["request_id"])
+        if action=="startup_begin":
+            allowed={"action","header_revision"}
+            if "password" in data:allowed|={"password","remember"}
+            if (set(data)!=allowed or type(data.get("header_revision")) is not int
+                    or ("password" in data and (type(data["password"]) is not str or not 1<=len(data["password"])<=1024 or type(data["remember"]) is not bool))):
+                raise ValueError("점검 시작 요청을 확인하세요.")
+            return self.startup.begin(data)
+        from .startup_recovery import CURRENT
+        if action in ("header_start","start_with_session_password","start_all","start_one","configure_start","resume_wlc") and CURRENT.get() is None and self.startup.pending():
+            raise CollectionBusy(reason="owner_active")
+        if action=="prepare_handoff" and set(data)=={"action"}:self.startup.invalidate()
+        if action=="stop_all" and set(data)<={"action","confirm_reboot_observation"} and type(data.get("confirm_reboot_observation",False)) is bool:
+            self.startup.cancel_preparation()
         with self.lock:
             if self.closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
@@ -1479,6 +1505,7 @@ class DeviceWeb:
                         "blocking_reboot_count": len(blocking),
                         "warning": "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 지금 수집을 중지하면 자동 복구 확인이 결과 미확인(전역 재부팅 잠금 유지)으로 남을 수 있습니다.",
                     }
+                self.startup.invalidate()
                 active = set(self.monitored)
                 active.update(p.id for p in self._paused_targets)
                 if self.batch is not None and not self.batch.probe:
@@ -1547,6 +1574,7 @@ class DeviceWeb:
                     self._close_interventions(id, removed=True)
                     self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)
+                self.startup.retire_target(id)
                 return {"ok": True}
             if self.handoff_pending:
                 # In particular, a stale tab must not change saved credentials
@@ -1708,6 +1736,7 @@ class DeviceWeb:
                 if callable(forget_rf):
                     forget_rf(id)
                 self.profiles.set_device_role(profile, role)
+                self.startup.retire_target(id)
                 result = self._saved_settings_result("desktop_device_role_changed", True)
                 return {**result, "id": id, "role": role}
             if action == "memory_collection":

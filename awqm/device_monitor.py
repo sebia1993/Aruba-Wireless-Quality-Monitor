@@ -775,7 +775,7 @@ class DeviceMonitor:
             "next_transition_at": next_transition_at(now_wall, replace(effective_policy, differentiated=True)) if enabled else None,
         }
 
-    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False, start_not_before=None, preflight=False):
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False, start_not_before=None, preflight=False, startup=None):
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
@@ -795,17 +795,36 @@ class DeviceMonitor:
             slot = self._slots.get(profile.id)
             if slot is None and len(self._slots) >= self._max_sessions:
                 raise CollectionBusy("maximum concurrent device sessions reached", reason="session_limit")
+            if startup is not None:startup.check()
             if self._owner is None:
                 lease = self._owner_factory()
                 lease.__enter__()
                 self._owner = lease
+            if startup is not None:
+                def recheck():
+                    startup.check()
+                    if self._owner is None or self._owner_failed:raise CollectionBusy(reason="close_unconfirmed")
+                    if self._owner_factory is local_collection_lease:
+                        from .collection_owner import validate_local_service
+                        validate_local_service()
+                startup.recheck_owner=recheck
             if self.diagnostics is not None and not probe:
                 try:
-                    self.diagnostics.open_writer(profile)
+                    if startup is not None:startup.recheck_owner()
+                    from .startup_recovery import CURRENT
+                    marker=CURRENT.set(startup) if startup is not None else None
+                    try:self.diagnostics.open_writer(profile)
+                    finally:
+                        if marker is not None:CURRENT.reset(marker)
+                    if startup is not None:
+                        startup.recheck_owner()
+                        if startup.phase in ('database','ownership','preflight','recovering'):startup.check_preparation()
                     self._storage_close_failed = False
                 except Exception:
                     self._release_idle_owner()
                     raise
+            if startup is not None and startup.cancel.is_set():
+                self._release_idle_owner();startup.check()
             isolated_entry = self._isolated_slots.get(profile.id)
             if isolated_entry is not None:
                 stale_isolated = isolated_entry.get("session")
@@ -820,13 +839,16 @@ class DeviceMonitor:
                 initial.update(tables=previous["tables"], row_filter_keys=previous["row_filter_keys"],
                                observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
+            if startup is not None:
+                startup.event("authentication")
+                initial.update(_startup_id=startup.id,_startup_authenticated=False,_startup_first_at=None,_startup_round_result=None)
             self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중",
                                             isolated=False, isolation_reason=None, error_code=None)
             if not once and not probe:
                 self._continuous_requests.add((profile.id,profile.host))
             login = Future()
             request_token = secrets.token_hex(16)
-            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account, start_not_before, preflight)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account, start_not_before, preflight, startup)
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
@@ -1133,6 +1155,17 @@ class DeviceMonitor:
         finally:
             self._lock.release()
 
+    def startup_state(self,id):
+        """Current startup markers only; never expose these in ordinary slot data."""
+        with self._lock:
+            row=self._states.get(id,{})
+            command=row.get("current_command")
+            allowed={item[0] for item in COMMANDS} | {MEMORY}
+            slot=self._slots.get(id)
+            drain="unconfirmed" if id in self._isolated_slots or self._owner_failed else "draining" if slot is not None and slot.stopped.is_set() else "released"
+            return {**{k:row.get(k) for k in ("_startup_id","_startup_authenticated","_startup_first_at","_startup_round_result","running","retry_at")},
+                    "current_command":command if command in allowed else None,"drain":drain}
+
     def state(self, id, *, _observation_cache=False):
         with self._lock:
             state = self._states.get(id, _initial()).copy()
@@ -1146,6 +1179,7 @@ class DeviceMonitor:
         at = state["observed_at"]
         if at is not None and time.time() - at > 2 * interval + 30:
             state["stale"] = True
+        for key in ("_startup_id","_startup_authenticated","_startup_first_at","_startup_round_result","_startup_request_token"):state.pop(key,None)
         state.pop("_tray_round_progress", None)
         state.pop("_ap_down_publication", None)
         state.pop("_down_inventory", None)
@@ -1838,6 +1872,14 @@ class DeviceMonitor:
     def _publish(self, id, stopped, **fields):
         with self._lock:
             if not stopped.is_set():
+                if "_startup_marker_token" in fields:
+                    previous=self._states[id]
+                    token=fields.pop("_startup_marker_token")
+                    if not previous.get("_startup_id") or token!=previous.get("_startup_request_token"):
+                        fields.pop("_startup_first_at",None)
+                        fields.pop("_startup_round_result",None)
+                    elif previous.get("_startup_first_at") is not None:
+                        fields.pop("_startup_first_at",None)
                 self._states[id] = dict(self._states[id], **fields)
                 slot = self._slots.get(id)
                 if slot and slot.stopped is stopped and slot.poll_progress is not None:
@@ -1929,6 +1971,8 @@ class DeviceMonitor:
 
     def _resume_stalled_locked(self, dev_id, slot, request):
         """The previous call, including its synchronous SSH and writer cleanup, has returned."""
+        startup=request[13] if len(request)>13 else None
+        if startup is not None and startup.cancel.is_set():slot.recovery_due=None;return
         if slot.recovery_due is None:
             return
         self._changed.wait_for(lambda: slot.recovery_due is None or self._closed,
@@ -1936,7 +1980,7 @@ class DeviceMonitor:
         if slot.recovery_due is None or self._closed:
             return
         def superseded():
-            return slot.recovery_due is None or self._closed or slot.pending is not None
+            return slot.recovery_due is None or self._closed or slot.pending is not None or (startup is not None and startup.cancel.is_set())
 
         try:
             for delay in (*RECOVERY_DRAIN_RECHECKS, None):
@@ -1969,7 +2013,7 @@ class DeviceMonitor:
             self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
             self._states[dev_id] = dict(self._states[dev_id], status="수집 복구 보류 · 소유권 확인 필요")
             return
-        slot.pending = (*request[:7], secrets.token_hex(16), None, request[9], request[10])
+        slot.pending = (*request[:7], secrets.token_hex(16), None, request[9], request[10], None, False, startup)
         self._states[dev_id] = dict(self._states[dev_id], running=True, status="수집 워커 재시작 중")
         self._record_recovery("COLLECTION_RECOVERY_STARTED", slot)
 
@@ -1994,11 +2038,11 @@ class DeviceMonitor:
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
-    def _connect(self, profile, password, stopped, generation, isolated_account=False, *, role_keys=None):
+    def _connect(self, profile, password, stopped, generation, isolated_account=False, *, role_keys=None, startup=None):
         stage_serial = False
         with self._changed:
             while True:
-                if stopped.is_set():
+                if stopped.is_set() or (startup is not None and startup.cancel.is_set()):
                     raise InterruptedError()
                 if not isolated_account and self._login_disallowed(generation):
                     raise _LoginBlocked()
@@ -2016,6 +2060,7 @@ class DeviceMonitor:
                     break
                 self._changed.wait()
         try:
+            if startup is not None and startup.cancel.is_set():raise InterruptedError()
             if role_keys is not None and self._factory is open_session:
                 session = self._factory(profile, password, stopped=stopped, role_keys=role_keys)
             else:
@@ -2114,6 +2159,9 @@ class DeviceMonitor:
                 slot.client_incomplete = False
                 slot.active_token = request[7]
                 stopped = slot.stopped = Event()
+                if len(request)>13 and request[13] is not None:
+                    request[13].register_stop(stopped)
+                    self._states[id]["_startup_request_token"]=request[7]
                 slot.retry_poll = False
                 slot.poll_inflight = True
                 slot.last_retry_poll = None
@@ -2140,7 +2188,7 @@ class DeviceMonitor:
                 self._resume_stalled_locked(id, slot, request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False, startup=None):
         id = profile.id
         # Recheck on the owning worker: a previous attempt can enter isolation
         # after this request was enqueued. Never discard it until close succeeds.
@@ -2174,6 +2222,8 @@ class DeviceMonitor:
             gate = self.role_gate or self.registration_gate
             registered = self._collection_role(profile)
             try:
+                if startup is not None and startup.cancel.is_set():
+                    stopped.set();break
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
                 if gate is not None:
@@ -2182,14 +2232,17 @@ class DeviceMonitor:
                 if ticket is not None and len(ticket.keys) == 1:
                     # Pin the exact saved key before Paramiko can transmit the password.
                     target = replace(profile, fingerprint=ticket.keys[0])
+                if startup is not None and startup.cancel.is_set():
+                    stopped.set();break
                 if ticket is not None:
-                    session = self._connect(target,password,stopped,generation,isolated_account,role_keys=ticket.keys)
+                    session = self._connect(target,password,stopped,generation,isolated_account,role_keys=ticket.keys,**({"startup":startup} if startup is not None else {}))
                 elif isolated_account:
-                    session = self._connect(target,password,stopped,generation,True)
+                    session = self._connect(target,password,stopped,generation,True,**({"startup":startup} if startup is not None else {}))
                 else:
-                    session = self._connect(target,password,stopped,generation)
+                    session = self._connect(target,password,stopped,generation,**({"startup":startup} if startup is not None else {}))
                 if stopped.is_set():
                     break
+                if startup is not None:self._publish(id, stopped, _startup_authenticated=True)
                 if ticket is not None:
                     session = gate.admit(session, ticket)
                 elif gate is not None:
@@ -2272,7 +2325,7 @@ class DeviceMonitor:
                 else:
                     result = "success"
                     self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중",
-                                  retry_at=None,last_transport_failure_at=None)
+                                  retry_at=None,last_transport_failure_at=None,**({"_startup_authenticated":True} if startup is not None else {}))
                     report(result)
                     # Stagger the first collection, not SSH authentication.
                     # Existing bounded login overlap remains available.
@@ -3284,6 +3337,14 @@ class DeviceMonitor:
                                 wlc_backup_deadline = min(inventory[0] + 660, active[0] + 150)
                 if wlc_backup_deadline is not None:
                     fields["_wlc_backup_proof"] = (request_token, key, wlc_backup_deadline, wlc_backup_connection)
+            # The first receipt comes only from the current round's accepted result,
+            # even when a later command closes the transport. Not cached `times`.
+            parsed_current={item["command"] for item in attempted if item.get("status")=="parsed"}
+            current_result_at=max((stamp for command,stamp in at.items() if command!=MEMORY and command in parsed_current),default=None)
+            if attempted:
+                fields["_startup_marker_token"]=request_token
+                fields["_startup_round_result"]="storage_error" if storage_failed else "accepted" if current_result_at is not None else "first_result_unconfirmed"
+                if not storage_failed and current_result_at is not None:fields["_startup_first_at"]=current_result_at
             if terminal:
                 if not once:
                     history.ap_inventory_changes.reset()

@@ -1,0 +1,254 @@
+"""Process-local, capability-scoped collection-start lifecycle.
+
+The worker uses the existing DeviceWeb/DeviceMonitor owner and credential path.
+Status and cancellation never take the device/diagnostics locks. No request,
+password, path or raw native exception is retained in the public receipt.
+"""
+from contextvars import ContextVar
+from collections import deque
+from threading import Event, Lock, RLock, Thread
+import time
+import secrets
+import os
+
+CURRENT = ContextVar('awqm_startup_attempt', default=None)
+STORAGE_CURRENT = ContextVar('awqm_startup_storage_attempt', default=None)
+RETRIES = 2
+LOCK_WAIT_MS = 1500
+BACKOFF_SECONDS = .5
+PREPARATION_SECONDS = 40
+
+class StartupCancelled(RuntimeError):
+    pass
+
+class Attempt:
+    def __init__(self):
+        self.id=secrets.token_hex(16)
+        self.lock=RLock();self.cancel=Event();self.started=time.monotonic()
+        self.phase='preflight';self.reason=None;self.at=int(time.time());self.retry=0;self.blocked_stage=None;self.failure_at=None
+        self.targets={};self.events=deque(maxlen=32);self.preflight={};self.recheck_owner=lambda:None;self.stops=set();self.retired=Event();self.retired_targets=set()
+        self.event('preflight')
+    def event(self,phase,reason=None):
+        with self.lock:
+            if self.cancel.is_set() and phase not in ('cancelled','cancelling'):return
+            if phase=='blocked':self.blocked_stage=self.phase
+            if reason and self.failure_at is None:self.failure_at=int(time.time())
+            self.phase=phase;self.reason=reason; self.at=int(time.time())
+            self.events.append({'at':self.at,'phase':phase,'reason':reason,'retry':self.retry})
+    def check(self):
+        if self.cancel.is_set() or self.retired.is_set():raise StartupCancelled()
+    def check_preparation(self):
+        self.check()
+        if time.monotonic()>=self.started+PREPARATION_SECONDS:
+            from .storage import DatabaseCheckTimeout
+            raise DatabaseCheckTimeout("startup preparation deadline")
+    def register_stop(self,event):
+        with self.lock:
+            self.stops.add(event)
+            if self.cancel.is_set():event.set()
+    def request_cancel(self):
+        with self.lock:
+            self.cancel.set()
+            for event in self.stops:event.set()
+            self.event('cancelling')
+    def snapshot(self):
+        with self.lock:
+            rows=[dict(id=k,**v) for k,v in self.targets.items()]
+            return {'id':self.id,'phase':self.phase,'reason':self.reason,'at':self.at,'blocked_stage':self.blocked_stage,'failure_at':self.failure_at,
+                'elapsed':max(0,int(time.monotonic()-self.started)), 'retry':self.retry,'max_retries':RETRIES,
+                'preflight':dict(self.preflight),'targets':rows,'authenticated':sum(r.get('authenticated',False) for r in rows),
+                'first_results':sum(r.get('first_at') is not None for r in rows),
+                'last_result_at':max((r['first_at'] for r in rows if r.get('first_at') is not None),default=None),
+                'events':list(self.events)}
+    def deadline(self):
+        self.check()
+        return self.started+PREPARATION_SECONDS
+
+class StartupRecovery:
+    def __init__(self,web):
+        self.web=web;self.lock=RLock();self.probe_lock=Lock();self.attempt=None;self.preflight=None;self.preflight_pending=False
+    def _probe(self):
+        with self.probe_lock:return self._probe_once()
+    def _probe_once(self):
+        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown','local':'unknown','service':'unknown'}
+        try:
+            diag=web.operations.diagnostics
+            root=diag.root
+            mount=next(p for p in (root,*root.parents) if p.exists())
+            from .service_config import safe_path
+            if root.exists():safe_path(root,'core.db')
+            usage=diag._usage(mount)
+            access=mount.is_dir() and os.access(mount,os.R_OK|os.W_OK)
+            result.update(storage='accessible' if access else 'unavailable',free_bytes=int(usage.free))
+            from .storage import disk_level_with_recovery
+            result['disk']=disk_level_with_recovery(getattr(diag,'_level','unknown'),usage.free,usage.total)
+        except Exception:result['storage']='unavailable'
+        try:
+            owner=web._ownership()
+            if owner in ('draining','close_unconfirmed'):result['local']='close_unconfirmed'
+            elif web.handoff_pending:result['local']='handoff_pending'
+            elif owner=='active':result['local']='active'
+            else:
+                factory=getattr(web.monitor,'_owner_factory',None)
+                if factory is None:result['local']='unknown'
+                else:
+                    with factory():result['local']='available'
+        except Exception as exc:
+            from .collection_owner import CollectionBusy
+            if isinstance(exc,CollectionBusy):result['local']=exc.reason
+            else:result['local']='owner_unavailable'
+        try:
+            callback=web.service_status
+            state=callback() if callback is not None else ('not_applicable' if __import__('sys').platform!='win32' else 'unknown')
+            result['service']=state if state in ('not_applicable','missing','stopped','starting','running','stopping','other') else 'unknown'
+        except Exception:pass
+        return result
+    def status(self):
+        with self.lock:
+            if self.attempt:return {'startup':self.attempt.snapshot()}
+            if not self.preflight_pending and self.preflight is None:
+                self.preflight_pending=True
+                def probe():
+                    result=self._probe()
+                    with self.lock:self.preflight=result;self.preflight_pending=False
+                Thread(target=probe,daemon=True,name='AWQM-startup-preflight').start()
+            return {'startup':{'phase':'ready' if self.preflight is not None else 'checking','preflight':self.preflight or {}}}
+    def recheck(self):
+        with self.lock:
+            if not self.pending():self.attempt=None;self.preflight=None
+        return self.status()
+    def begin(self,data):
+        with self.lock:
+            if self.attempt and self.attempt.phase not in ('complete','blocked','cancelled','unchanged'):
+                return {'ok':True,'start_state':'already_starting','startup':self.attempt.snapshot()}
+            attempt=Attempt(); self.attempt=attempt
+            Thread(target=self._run,args=(attempt,dict(data)),daemon=True,name='AWQM-startup-recovery').start()
+            return {'ok':True,'start_state':'starting','startup':attempt.snapshot()}
+    def cancel_current(self,request_id=None):
+        with self.lock:
+            a=self.attempt
+            if not a or (request_id is not None and request_id!=a.id) or a.phase in ('complete','blocked','cancelled','unchanged'):return None
+            a.request_cancel()
+            # Keep a draining state until the owned worker has stopped, not a false completed cancellation.
+            return a
+    def retire_scope(self):
+        # The existing configuration path owns its exact cancellation policy.
+        # Stop tracking the old receipt without stopping unaffected peers.
+        with self.lock:
+            if self.attempt:self.attempt.retired.set()
+            self.attempt=None;self.preflight=None
+    def retire_target(self,id):
+        with self.lock:
+            a=self.attempt
+            if a is None:return
+            if not self.pending():self.attempt=None;self.preflight=None;return
+            with a.lock:
+                if id in a.targets:
+                    a.retired_targets.add(id);a.targets[id].update(state='held',reason='user_stopped',command=None)
+    def invalidate(self):
+        with self.lock:
+            if self.pending():self.cancel_current()
+            else:self.attempt=None;self.preflight=None
+    def pending(self):
+        with self.lock:return self.attempt is not None and self.attempt.phase not in ('complete','blocked','cancelled','unchanged')
+    def cancel_preparation(self):
+        with self.lock:
+            if self.attempt and self.attempt.phase in ('preflight','ownership','database','recovering'):
+                self.cancel_current()
+    def cancel_request(self,request_id):
+        self.cancel_current(request_id)
+        return self.status()
+    def _run(self,a,data):
+        from .collection_owner import CollectionBusy
+        from .device_profiles import ProfileStorageUnavailable
+        from .local_diagnostics import DesktopStorageUnavailable
+        from .storage import ObservationDiskProtection,DatabaseCheckTimeout
+        web=self.web; token=CURRENT.set(a)
+        try:
+            preflight=self._probe()
+            with a.lock:a.preflight=preflight
+            a.check();a.event('ownership')
+            with web.lock:
+                if web.closed or web.handoff_pending:raise CollectionBusy(reason='handoff_pending')
+                if web._ownership() in ('draining','close_unconfirmed'):raise CollectionBusy(reason='close_unconfirmed')
+                if data.get('header_revision')!=web.observation_scope_revision:raise ValueError('scope changed')
+                saved=web._saved();paused=web._paused_hosts()
+                roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets and 'password' not in data else tuple(saved.values())
+                roster_identity=tuple(saved.values());scope_revision=web.observation_scope_revision
+                roles=web.profiles.device_roles()
+                names=web.profiles.hostnames()
+                targets={p.id:{'state':'waiting','authenticated':False,'first_at':None,'role':roles.get(p.host,'wlc'),'label':names.get(p.id,(p.id,None))[0]} for p in roster
+                               if p.host not in paused and not web.monitor.state(p.id).get('running')}
+                with a.lock:a.targets=targets
+                a.check()
+                result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})
+                data.clear()
+                if result.get('start_state') in ('all_paused','already_running','already_starting'):
+                    with a.lock:a.targets.clear()
+                    a.event('unchanged',result.get('start_state'));return
+            if a.phase!='authentication':a.event('authentication')
+            while not a.cancel.wait(.1) and not a.retired.is_set():
+                with web.lock:
+                    if web.closed or web.handoff_pending: a.request_cancel();break
+                    if scope_revision!=web.observation_scope_revision:
+                        current=web._saved()
+                        if any(current.get(p.id)!=p for p in roster_identity if p.id not in a.retired_targets):a.request_cancel();break
+                        scope_revision=web.observation_scope_revision
+                    # Never hold the status lock across a monitor or database lock.
+                    with a.lock:ids=tuple(a.targets)
+                    evidence={id:(web.monitor.startup_state(id) if hasattr(web.monitor,'startup_state') else {},web.checks.get(id)) for id in ids}
+                    with a.lock:
+                        for id,row in a.targets.items():
+                            if id in a.retired_targets:continue
+                            st,check=evidence[id]
+                            if st.get('_startup_id')==a.id:
+                                if st.get('_startup_authenticated'):row['authenticated']=True
+                                if st.get('_startup_first_at') is not None:row['first_at']=st['_startup_first_at']
+                                row['command']=st.get('current_command')
+                                row['connection']='reconnecting' if st.get('retry_at') is not None else 'connected' if st.get('running') and row['authenticated'] else 'unknown'
+                                if not st.get('running'):row['state']='failed'
+                                elif row['first_at'] is not None:
+                                    row['state']='reconnecting' if st.get('retry_at') is not None else 'complete'
+                                    if row.get('reason')=='first_result_unconfirmed':row.pop('reason',None)
+                                elif st.get('_startup_round_result') in ('first_result_unconfirmed','storage_error'):
+                                    row['state']='waiting_result' if st['_startup_round_result']=='first_result_unconfirmed' else 'held';row['reason']=st['_startup_round_result']
+                                else:row['state']='collecting' if row['authenticated'] else 'authenticating'
+                            if check in ('auth_failed','auth_blocked','key_changed','role_held','failed','unreachable','skipped','storage_error','close_failed'):
+                                row['state']='held' if check in ('skipped','auth_blocked','role_held') else 'failed';row['reason']=check
+                                if check in ('key_changed','role_held'):row['label']=id
+                        rows=list(a.targets.values())
+                        finished=all(r['state'] in ('complete','reconnecting','failed','held') for r in rows)
+                        auth=any(r['authenticated'] for r in rows)
+                        waiting=any(r['state']=='waiting_result' for r in rows)
+                    if finished:
+                        adequate=all(r['state'] in ('complete','reconnecting') for r in rows)
+                        a.event('complete' if adequate else 'blocked', ('collection_reconnect' if any(r['state']=='reconnecting' for r in rows) else None) if adequate else 'partial_collection');return
+                    if waiting and a.phase!='waiting_result':a.event('waiting_result','first_result_unconfirmed')
+                    elif auth and not waiting and a.phase!='first_collection':a.event('first_collection')
+        except StartupCancelled:pass
+        except CollectionBusy as exc:a.event('blocked',exc.reason)
+        except DesktopStorageUnavailable as exc:a.event('blocked',exc.reason)
+        except ObservationDiskProtection:a.event('blocked','disk_protection')
+        except DatabaseCheckTimeout:a.event('blocked','storage_check_timeout')
+        except ProfileStorageUnavailable:a.event('blocked','profile_db_unavailable')
+        except (ValueError,RuntimeError,OSError):a.event('blocked','start_unavailable')
+        except Exception:a.event('blocked','start_unavailable')
+        finally:
+            data.clear();CURRENT.reset(token)
+            if a.cancel.is_set():
+                with web.lock:
+                    batch=web.batch
+                    if batch is not None and getattr(batch,'startup',None) is a:web._cancel_batch()
+                    for id in a.targets:
+                        st=web.monitor.startup_state(id) if hasattr(web.monitor,'startup_state') else {}
+                        if st.get('_startup_id')==a.id:web.monitor.stop(id)
+                drain_deadline=time.monotonic()+15
+                unresolved=False
+                while True:
+                    states=[web.monitor.startup_state(id) for id in a.targets] if hasattr(web.monitor,'startup_state') else []
+                    owned=[s for s in states if s.get('_startup_id')==a.id]
+                    if any(s.get('drain')=='unconfirmed' for s in owned):unresolved=True;break
+                    if not any(s.get('drain')=='draining' for s in owned):break
+                    if time.monotonic()>=drain_deadline:unresolved=True;break
+                    time.sleep(.1)
+                a.event('cancelled','close_unconfirmed' if unresolved else None)
