@@ -407,8 +407,19 @@ def exercise(pw, root, desktop):
                   [...t.tHead.rows[0].cells].map(c=>[c.textContent,c.hidden]),innerWidth];
         }"""))
         for tick in range(1, 6):
+            # Desktop's ordinary 10s passive timer intentionally skips a
+            # still-running read. Playwright fast_forward delivers that timer
+            # once, not every interval while the browser clock jumps.
+            # Start the synthetic publication from a settled AP read; if an
+            # already scheduled read begins during the DB commit, let it
+            # drain before advancing the one simulated timer. Do not trigger
+            # a manual refresh or change the five-second latest-value check.
+            ap_body=page.locator(".obs-hub-body")
+            if desktop:
+                expect(ap_body).to_have_attribute("aria-busy","false")
             publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
             if desktop:
+                expect(ap_body).to_have_attribute("aria-busy","false")
                 page.clock.fast_forward(10500)
             else:
                 target_pct = str(40 + tick) + "%"
