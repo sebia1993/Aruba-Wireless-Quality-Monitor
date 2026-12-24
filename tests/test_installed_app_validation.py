@@ -10,6 +10,35 @@ from tools.installed_app_validation import verified_uninstaller
 
 
 class ImmediatePriorUpgradeTests(unittest.TestCase):
+    def test_prior_upgrade_timeout_phase_distinguishes_seed_action_without_payload(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        phases=[]
+        calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["progress"]("local dashboard document requested")
+            kwargs["progress"]("local dashboard document verified")
+            kwargs["check_dashboard"](None,"unused","test-secret-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            if body["action"]=="interval":raise TimeoutError("timed out")
+            return {}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")), patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate), patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                           "1.0.67",phases.append,root,unresponsive=True)
+        self.assertEqual(calls,["configure","interval"])
+        self.assertEqual(phases[-1],"prior 1.0.50 settings interval requested")
+        self.assertIn("prior 1.0.50: local dashboard document requested",phases)
+        self.assertNotIn("test-secret-token"," ".join(phases))
+        self.assertNotIn("192.0.2.5"," ".join(phases))
+        self.assertNotIn("fixture-rc-upgrade"," ".join(phases))
+
     def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
         digest="aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91"

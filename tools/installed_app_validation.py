@@ -236,9 +236,11 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                 local = build_opener(ProxyHandler({}))
                 if url.path not in ("/", "/devices"):
                     raise RuntimeError("Unexpected local dashboard entry")
+                progress("local dashboard document requested")
                 with local.open(base + url.path, timeout=5) as page:
                     if page.status != 200 or "AWQM" not in page.read().decode("utf-8"):
                         raise RuntimeError("Dashboard page not available")
+                progress("local dashboard document verified")
                 if not legacy_baseline:
                     token = parse_qs(url.fragment)["settings"][0]
                     check_dashboard(local, base, token, expected_profile)
@@ -1425,7 +1427,15 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
                            {"controller": "WLC-2", "role": "Standby"}]}]
 
     def check_settings(opener, base, token, expected, *, seed=False):
-        api = desktop_api(opener, base, token)
+        raw_api = desktop_api(opener, base, token)
+        # Record only the fixed fixture action, never URL, token, account,
+        # device identity or response. A failed HTTP call retains its phase.
+        phase = "prior " + prior_version if seed else "candidate " + candidate_version
+        def api(data):
+            progress(phase + " settings " + data["action"] + " requested")
+            result = raw_api(data)
+            progress(phase + " settings " + data["action"] + " received")
+            return result
         if seed:
             api({"action": "configure", "username": "fixture-rc-upgrade", "password": secrets.token_urlsafe(24),
                  "remember": True, "hosts": hosts})
@@ -1479,7 +1489,8 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
                            (radio["radio_id"], radio["observed_at"], json.dumps(radio)))
             history_digest = hashlib.sha256(history.read_bytes()).digest()
         progress(f"updating prior release {prior_version} from the downloaded candidate")
-        exit_proof = validate(installer, application, installer=True, expected_profile=profile, progress=progress,
+        exit_proof = validate(installer, application, installer=True, expected_profile=profile,
+                              progress=lambda phase:progress("candidate " + candidate_version + ": " + phase),
                               check_dashboard=check_settings, replacing=replacing, unresponsive=unresponsive)
         if (legacy_rows(db_path) != identity or saved_account() != original_account
                 or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
@@ -1494,7 +1505,8 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
 
     progress(f"opening prior release {prior_version} and saving settings")
     live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63")
-    proof = validate(previous, application, installer=True, expected_profile=profile, progress=progress,
+    proof = validate(previous, application, installer=True, expected_profile=profile,
+                     progress=lambda phase:progress("prior " + prior_version + ": " + phase),
                      check_dashboard=lambda *args: check_settings(*args, seed=True),
                      while_running=upgrade if live else None)
     return proof if live else upgrade()
