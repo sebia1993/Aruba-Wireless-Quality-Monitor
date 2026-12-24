@@ -428,6 +428,7 @@ class V15Services:
             policy=rpol,
             collection_policy=cpol,
             expected_interval_seconds=cadence,
+            preserve_ingested_seen=True,
             now=now_ts,
         )
 

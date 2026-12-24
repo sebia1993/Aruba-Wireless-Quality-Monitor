@@ -215,6 +215,7 @@ class HourlyRFStore:
         collection_policy: CollectionPolicy = DEFAULT_POLICY,
         expected_interval_seconds: int = 60,
         frame_expected_aps: dict | None = None,
+        preserve_ingested_seen: bool = False,
         now: int | None = None,
     ) -> dict:
         """Incrementally ingest a batch of physical Radio observations into hourly & 5m tables.
@@ -229,6 +230,7 @@ class HourlyRFStore:
             return {"accepted": 0, "duplicates": 0, "skipped": 0}
         now_ts = int(self.clock()) if now is None else int(now)
         accepted = duplicates = skipped = 0
+        prune_before = now_ts - 48 * 3600
         # Track frame-level AP states within this batch for simultaneous-peak computation.
         # key: (scope_key, band, hour_start, frame_ts) -> {ap_id: state_flags}
         frame_aps: dict[tuple, dict] = {}
@@ -250,6 +252,11 @@ class HourlyRFStore:
                     if type(obs_at) is not int or obs_at < 0 or obs_at > now_ts + 120:
                         skipped += 1
                         continue
+                    if preserve_ingested_seen:
+                        # A staged, old frame may have to retry after this RF
+                        # commit and before its pending receipt is deleted.
+                        # Keep that timestamp until a later ingest advances.
+                        prune_before = min(prune_before, obs_at)
                     phys_id = str(row.get("physical_ap_id") or "").strip()
                     radio_id = str(row.get("radio_id") or "").strip()
                     if not phys_id or not radio_id:
@@ -618,7 +625,7 @@ class HourlyRFStore:
                     )
 
                 # Prune dedup keys older than 48h to bound DB size.
-                db.execute("DELETE FROM rf_seen_samples_v2 WHERE observed_at < ?", (now_ts - 48 * 3600,))
+                db.execute("DELETE FROM rf_seen_samples_v2 WHERE observed_at < ?", (prune_before,))
                 db.execute("COMMIT")
             except BaseException:
                 if db.in_transaction:

@@ -80,3 +80,28 @@ class ChunkRFTests(unittest.TestCase):
             self.assertIn(("wlc:WLC-1","5GHz",stamp+60,1,1,0,0),frame)
             self.assertIn(("wlc:WLC-1","2.4GHz",stamp,1,1,0,0),frame)
             svc.close();store.close()
+
+    def test_old_pending_retry_after_rf_commit_does_not_double_count(self):
+        """A pending receipt beyond the 48h dedup window is still a receipt."""
+        from contextlib import closing
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); store=Store(root/"data",mode="diagnostic")
+            svc=V15Services(root,store.root,clock=lambda:DAY+4*86400)
+            self.addCleanup(store.close); self.addCleanup(svc.close)
+            ap="fixture:02:00:00:00:00:01"
+            row=Radio(ap+":0",ap,"AP-1","WLC-1","5GHz",44,DAY+60,80,5,-94,10,
+                      source="aos8-cli-unvalidated")
+            def committed_then_interrupted(samples):
+                svc.ingest_radios(samples)
+                raise RuntimeError("synthetic interruption after RF commit")
+            store.on_radio_recovered=committed_then_interrupted
+            with self.assertRaisesRegex(RuntimeError,"synthetic interruption"):
+                store.save_cycle([row])
+            store.on_radio_recovered=svc.ingest_radios
+            self.assertEqual(store.recover(),1)
+            self.assertEqual(store.recover(),0)
+            with closing(sqlite3.connect(store.root/"hourly-rf-v2.db")) as db:
+                for table in ("rf_hourly_v2","rf_5m_v2"):
+                    self.assertEqual(db.execute(f"SELECT SUM(util_count),SUM(util_sum) FROM {table}").fetchone(),(1,80.0))
+            svc.close();store.close()
