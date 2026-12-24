@@ -320,7 +320,6 @@
     entryButton.dataset.openOfflineAnalysis="";
     return entryButton;
   }
-  document.querySelector(".workspace-heading")?.append(entry());
   window.AwqmOfflineAnalysisEntry=entry;
   // A tab-local selection only. Never derive the selection from a full
   // inventory or save device identities in browser storage.

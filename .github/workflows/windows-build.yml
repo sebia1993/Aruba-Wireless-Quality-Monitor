@@ -601,6 +601,8 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') }}
     runs-on: windows-latest
     # Allow the full native setup, scheduled soak and ten-browser load in one job.
+    # With the added settings journeys, the former 30-minute job envelope can
+    # expire during the unchanged 120-cycle/130-second soak before load validation.
     # Their individual performance thresholds and qualification checks are unchanged.
     timeout-minutes: 40
     steps:
@@ -626,6 +628,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.desktop_partial_reset_handoff_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check settings tabs and collection data import placement
+        run: |
+          python -m tools.ui3_settings_three_tabs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_import_placement
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_first_registration_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.offline_analysis_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.offline_create_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: S15 native configured Windows browser DPI evidence and separate CSS emulation
+        run: python -m tools.settings_native_dpi_validation --output browser-unified/settings-native-dpi --channels chrome msedge
+      - name: Verify registration response loss does not repeat a committed append
+        run: python -m tools.settings_append_lost_reply_browser
+      - name: Verify attention recovery preserves the selected row and pending draft
+        run: python -m tools.settings_attention_recovery_browser
+      - name: Verify live refusal priority, separate pause and exact keyboard focus
+        run: python -m tools.settings_attention_live_browser
+      - name: Verify ten-device registration and actual collector handoff with synthetic shells
+        run: python -m tools.settings_ten_device_adoption_browser
+      - name: Verify actual UI refuses reset and dated cleanup across pending recovery
+        run: python -m tools.settings_reset_storage_interlock_browser
       - name: Actual synthetic diagnostic browser validation
         run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Check unified dashboard at two display sizes, scales and themes
@@ -763,6 +789,16 @@ jobs:
           python -m tools.manual_history_review_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.manual_history_raw_selection_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify advanced watch controls, display reset and backup preview
+        run: |
+          python -m tools.settings_hang_advanced_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_watch_mutation_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_display_reset
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_settings_backup_preview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify AP availability settings, permissions, workflow and exports
         run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json

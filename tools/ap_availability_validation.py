@@ -215,8 +215,9 @@ def exercise(page, role):
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()
     open_settings_category(page, "고급 설정")
-    page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
-        "button", name="RF·장애 판정 기준", exact=True).click()
+    if role != "desktop":
+        page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
+            "button", name="RF·장애 판정 기준", exact=True).click()
     settings = page.locator("#availability-settings")
     expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
     if role == "admin":
@@ -276,6 +277,9 @@ def exercise_storage_path_wrapping(page):
     try:
         page.reload()
         open_settings_category(page, "데이터 관리")
+        storage = page.locator("#settings-storage-details")
+        if storage.is_visible() and not storage.evaluate("node => node.open"):
+            storage.locator(":scope > summary").click()
         backup_panel = page.locator("#desktop-backup-location")
         collection_panel = page.locator("#desktop-collection-location")
         collection_panel.locator("summary").click()

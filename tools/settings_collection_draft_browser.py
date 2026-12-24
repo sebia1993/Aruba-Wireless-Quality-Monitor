@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -15,7 +16,10 @@ from tools.ui3_incident_rf_filters import service_fixture
 
 
 def leave(page):
-    page.locator('[data-settings-tab="quality"]').click()
+    # Leave the collection panel through a visible tab in each host.
+    name = "품질 판단 설정" if urlsplit(page.url).scheme == "https" else "장비 및 계정"
+    page.get_by_role("tablist", name="환경 설정 분류").get_by_role(
+        "tab", name=name, exact=True).click()
 
 
 def run(page, root, update):

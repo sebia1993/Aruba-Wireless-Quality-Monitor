@@ -1,9 +1,12 @@
 import json
+from collections import deque
+from contextlib import ExitStack
 from concurrent.futures import Future
 from http.client import HTTPConnection
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import threading
+from time import monotonic
 import unittest
 
 from awqm.local_capture import CaptureStore, RAW_LIMIT, TEXT_LIMIT
@@ -326,10 +329,46 @@ class LocalCaptureHTTPTests(unittest.TestCase):
                 break
             threading.Event().wait(.01)
         snap1_b = self.devices.captures.recent_metadata("WLC-1", RADIO).snapshot_id
-        self.assertEqual(self.request({
-            "action": "configure", "username": "fixture", "password": "new-password",
-            "remember": False, "hosts": ["192.0.2.1"],
-        }, path="/api/desktop/devices")[0], 200)
+        # If the original three-second HTTP deadline trips, locate the
+        # boundary without dumping request contents or changing the deadline.
+        stages = deque(maxlen=16)
+        clock = monotonic()
+        stage_lock = threading.Lock()
+
+        def record(label, phase):
+            with stage_lock:
+                stages.append((label, phase, round(monotonic() - clock, 3)))
+
+        def traced(method, label):
+            def run(*args, **kwargs):
+                record(label, "entered")
+                try:
+                    return method(*args, **kwargs)
+                finally:
+                    record(label, "exited")
+            return run
+
+        with ExitStack() as trace:
+            for obj, name, label in (
+                (self.devices, "dispatch", "dispatch"),
+                (self.devices, "_configure", "configure"),
+                (self.devices.profiles, "configure_shared", "profile_transaction"),
+                (self.devices, "_record_intervention", "record_intervention"),
+                (self.devices.captures, "clear", "clear_captures"),
+                (self.monitor, "stop", "stop_fixture"),
+            ):
+                trace.enter_context(patch.object(obj, name, traced(getattr(obj, name), label)))
+            try:
+                status = self.request({
+                    "action": "configure", "username": "fixture", "password": "new-password",
+                    "remember": False, "hosts": ["192.0.2.1"],
+                }, path="/api/desktop/devices")[0]
+            except TimeoutError:
+                with stage_lock:
+                    progress = tuple(stages)
+                self.fail(f"configure HTTP deadline exceeded; elapsed={monotonic() - clock:.3f}s "
+                          f"stage trace={progress}")
+        self.assertEqual(status, 200)
         res_acct = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_b, "view": "a" * 63 + "5"})[2])
         self.assertFalse(res_acct["granted"])
 

@@ -37,7 +37,9 @@ class FixtureInterface(paramiko.ServerInterface):
         self.shell_requests+=1;self.shell_ready.set();return True
 
 @contextmanager
-def server(key):
+def server(key, *, commands=None, banner=None, setup=None):
+    if commands is None:
+        commands = (("no paging", ""), ("show cpuload", CPU))
     listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
     listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(5)
     interface=FixtureInterface();stop=threading.Event();state={}
@@ -47,6 +49,7 @@ def server(key):
         try:
             conn,_=listener.accept();conn.settimeout(5)
             transport=paramiko.Transport(conn);state["transport"]=transport
+            if banner is not None:transport.local_version=banner
             transport.add_server_key(key)
             transport.start_server(server=interface)
             # An auth-only client never opens a shell. Observe until it closes.
@@ -58,7 +61,7 @@ def server(key):
                 channel.settimeout(5)
                 channel.sendall(PROMPT.encode("ascii"))
                 with channel.makefile("rb") as incoming:
-                    for name, body in (("no paging", ""), ("show cpuload", CPU)):
+                    for name, body in commands:
                         line = incoming.readline(1024)
                         if not line:
                             break
@@ -82,6 +85,13 @@ def server(key):
                     pass
             if transport is not None:transport.close()
             if conn is not None:conn.close()
+    try:
+        # Set up the fixture database before the bounded accept wait begins.
+        if setup is not None:
+            setup(port)
+    except BaseException:
+        listener.close()
+        raise
     thread=threading.Thread(target=run,name="awqm-ssh-fixture",daemon=True);thread.start()
     try:
         yield port,interface,state

@@ -70,9 +70,8 @@ def main():
                 else:
                     route.fulfill(json={"changes":9,"unavailable":1,"revision":ALIAS_PROOF})
             page.goto(url+"#settings="+token)
-            page.locator('#nav [data-view="settings"]').click()
-            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-            page.locator('[data-settings-tab="data"]').click()
+            from tools.ui3_routes import open_settings_backup
+            open_settings_backup(page)
             panel=page.locator("#operator-unified-settings-bundle")
             expect(panel).to_be_visible()
             mode=panel.get_by_label("복원 방식 ")
@@ -116,9 +115,8 @@ def main():
             assert page.evaluate('([k,v]) => Object.keys(localStorage).filter(key=>key.startsWith("awqm_ap_notes_v1-")).some(key=>JSON.parse(localStorage.getItem(key))[k]===v)',[REF,NOTE])
             # An unselected display or note must remain unchanged on a new import.
             if not panel.is_visible():
-                page.locator('#nav [data-view="settings"]').click()
-                page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-                page.locator('[data-settings-tab="data"]').click()
+                from tools.ui3_routes import open_settings_backup
+                open_settings_backup(page)
             panel.locator('input[type=file]').set_input_files({"name":"second.json","mimeType":"application/json",
                 "buffer":raw.replace(NOTE,"선택하지 않은 새 메모").encode()})
             panel.get_by_role("checkbox",name=re.compile("화면 설정")).uncheck()

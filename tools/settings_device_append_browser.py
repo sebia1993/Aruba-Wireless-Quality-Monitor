@@ -48,20 +48,21 @@ def main():
             rows=page.locator("#test-results tr[data-id]")
             expect(rows).to_have_count(6)
             field=page.get_by_label("추가할 관리 IP")
-            add=page.get_by_role("button",name="장비 추가",exact=True)
             result=page.locator("#append-device-result")
             field.fill("192.0.2.7\ninvalid fixture\n192.0.2.2")
-            add.click()
-            expect(result).to_contain_text("2번: 올바른 관리 IP가 아닙니다.")
-            expect(result).to_contain_text("3번: 이미 등록됐거나 입력이 중복됐습니다.")
+            page.locator("#preview-device-batch").click()
+            expect(result).to_contain_text("신규 1대 · 이미 등록 1건")
+            expect(result).to_contain_text("형식 오류 2건")
             assert profiles.list()==original and retained_rows()==retained
-            field.fill("192.0.2.7")
-            with page.expect_request(lambda r:r.url.endswith("/api/desktop/devices")
-                                     and "append_devices" in (r.post_data or "")) as request:
-                add.click()
-            payload=json.loads(request.value.post_data)
-            assert set(payload)=={"action","hosts","revision"}
-            expect(result).to_contain_text("1대 추가 확인")
+            # This retained compatibility API is independent of reviewed
+            # registration in the Desktop UI, exercised by the new scenario.
+            payload={"action":"append_devices","hosts":["192.0.2.7"],
+                     "revision":devices.observation_scope_revision}
+            appended=page.request.post(url.rstrip("/")+"/api/desktop/devices",data=json.dumps(payload),
+                 headers={"Origin":url.rstrip("/"),"X-AWQM-Settings":key,"Content-Type":"application/json"})
+            assert appended.status==200 and appended.json()["added"]==1
+            page.reload()
+            enter(page,url,key)
             expect(rows).to_have_count(7)
             assert profiles.list()[:6]==original
             assert retained_rows()==retained

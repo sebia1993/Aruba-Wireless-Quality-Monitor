@@ -46,6 +46,7 @@ def main():
                   patch("awqm.data_reset_quiescence._native_scope_root",return_value=root),
                   pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
                 page=browser.new_page();page.goto(url+"#settings="+key);data(page)
+                page.locator("#settings-reset-primary > summary").click()
                 panel=page.locator("#desktop-reset-review")
                 panel.get_by_label("초기화 범위").select_option("history")
                 panel.get_by_label("백업 여부").select_option("yes")

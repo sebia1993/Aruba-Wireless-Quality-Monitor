@@ -74,7 +74,8 @@ def main():
                 header.press("Space")
             expect(page.locator("html")).to_have_attribute("data-theme","dark")
             assert header.locator("svg").count()>=1
-            page.locator('[data-settings-tab="data"]').click()
+            from tools.ui3_routes import open_settings_backup
+            open_settings_backup(page)
             backup=page.locator("#operator-backup-preview")
             backup.get_by_label("설정 백업 JSON 파일").set_input_files({"name":"theme.json","mimeType":"application/json",
                 "buffer":b'{"version":1,"settings":{"display":{"theme":"system"}}}'})

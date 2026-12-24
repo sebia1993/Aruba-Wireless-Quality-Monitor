@@ -522,8 +522,18 @@ class LocalDiagnosticsTests(unittest.TestCase):
         shell.responses["show lc-cluster group-membership"] = "Invalid input"
         monitor = DeviceMonitor(lambda *args,**kwargs:shell,diagnostics=self.diag)
         self.addCleanup(monitor.close)
+        started=time.monotonic()
         monitor.start(profile(),"fixture")
-        until(lambda:monitor.state(profile().id)["observed_at"] is not None)
+        try:
+            until(lambda:monitor.state(profile().id)["observed_at"] is not None)
+        except AssertionError:
+            state=monitor.state(profile().id)
+            print("Disconnect fixture timing:",{"elapsed":time.monotonic()-started,
+                "ownership":monitor.ownership_state(),"wire_calls":len(shell.calls),
+                "observed":state.get("observed_at") is not None,
+                "writer_active":self.diag.status().get("writer_active"),
+                "storage_error":self.diag.status().get("storage_error")},flush=True)
+            raise
         worker = self.diag._runtime.engine.workers[profile().id]
         with patch.object(worker,"quiesce_collection",side_effect=sqlite3.OperationalError("synthetic journal error")):
             self.diag.disconnect(profile().id,shell)

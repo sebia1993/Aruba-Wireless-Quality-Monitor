@@ -70,6 +70,7 @@ def run(*, extended=True):
                 expect(page.locator("#detailBody .wlc-peer-detail")).to_contain_text("논리 멤버십")
                 page.keyboard.press("Escape")
                 open_settings_category(page, "모니터링")
+                page.locator("#settings-device-collection-advanced > summary").click()
                 page.locator("#v15-per-wlc-select").select_option("WLC-1")
                 panel=page.locator("#wlc-memory-detail")
                 expect(panel).to_contain_text("1000 Kb")
@@ -92,6 +93,7 @@ def run(*, extended=True):
                 # Reopen from a fresh page and prove the setting was persisted.
                 page.reload()
                 open_settings_category(page, "모니터링")
+                page.locator("#settings-device-collection-advanced > summary").click()
                 page.locator("#v15-per-wlc-select").select_option("WLC-1")
                 expect(link).to_contain_text("저속망 켜짐")
                 link.get_by_role("button",name="저속망 끄기").click()

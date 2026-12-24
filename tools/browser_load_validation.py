@@ -445,8 +445,7 @@ async def active_collection(pages, signals, url, view, report):
             async with operator_actions:
                 reader_round=(cycle,time.perf_counter())
                 try:
-                    intervals = await asyncio.gather(*(render_read(page,url,query,timing=stage)
-                                                     for page,query,stage in zip(pages,queries,stages)))
+                    intervals = await asyncio.gather(*(render_read(page,url,query,timing=stage) for page,query,stage in zip(pages,queries,stages)))
                 finally:
                     last_reader_round=(*reader_round,time.perf_counter())
                     reader_round=None

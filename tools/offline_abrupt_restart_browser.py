@@ -14,6 +14,7 @@ from time import monotonic, sleep
 from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
+from tools.ui3_routes import open_data_management
 
 from awqm.desktop_web import desktop_server
 from awqm.device_profiles import Profiles
@@ -73,7 +74,7 @@ def file_hash(path):
 
 
 def open_package(page, source, password):
-    page.locator(".workspace-heading [data-open-offline-analysis]").click()
+    open_data_management(page).click()
     box=page.get_by_role("dialog",name="오프라인 분석 모드")
     box.locator("input[type=file]").set_input_files(str(source))
     opener=box.get_by_role("button",name="선택한 파일 열기")
@@ -154,7 +155,7 @@ def main():
                 assert first["token"]!=second["token"] and first["port"]==second["port"]
                 page.goto(origin+"#settings="+second["token"],wait_until="domcontentloaded")
                 assert page.evaluate("typeof window.__oldAbruptProofDocument === 'undefined'")
-                expect(page.locator(".workspace-heading [data-open-offline-analysis]")).to_be_visible()
+                expect(open_data_management(page)).to_be_visible()
                 expect(page.get_by_role("dialog",name="오프라인 분석 모드")).not_to_be_visible()
                 persisted=page.evaluate("Object.values({...localStorage,...sessionStorage}).join('\\n')")
                 assert password not in persisted and plaintext not in persisted and old_view not in persisted

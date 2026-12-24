@@ -179,8 +179,11 @@ class ActualHttpRecoveryBoundary(TestCase):
                 def sentinel(*args,**kwargs):
                     callbacks.append(kwargs['quiescent'])
                     return 200,{'boundary':'called'}
-                with patch.object(ops._manual_history,'request',side_effect=sentinel) as backend:
+                with (patch.object(ops._manual_history,'request',side_effect=sentinel) as backend,
+                      patch.object(ops.devices,'_ownership',return_value='idle'),
+                      patch.object(ops.diagnostics,'status',return_value={'writer_active':False})):
                     self.assertEqual(ask(),(200,{'boundary':'called'}))
+                    self.assertTrue(callbacks[0]())
                     marker.write_bytes(b'pending synthetic')
                     self.assertEqual(ask(),(409,{'state':'reset_recovery_pending'}))
                     backend.assert_called_once()

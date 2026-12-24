@@ -2,7 +2,20 @@
 
 
 def open_settings_category(page, label):
-    """Enter through the visible Settings hub, not hidden compatibility tabs."""
+    """Enter through the visible Desktop tabs or the unchanged Service hub."""
+    if page.locator('body[data-host="desktop"]').count():
+        tabs = {"장비 관리":"devices", "모니터링":"collection", "데이터 관리":"data", "고급 설정":"collection"}
+        if label not in tabs:
+            raise ValueError("unknown Desktop settings category")
+        target = page.locator(f'#settings-tabs [data-settings-tab="{tabs[label]}"]')
+        if not target.is_visible():
+            page.locator("#nav [data-view=settings]").click()
+        target.click()
+        if label=="고급 설정":
+            panel = page.locator("#settings-collection-quality")
+            if not panel.evaluate("node=>node.open"):
+                panel.locator(":scope > summary").click()
+        return
     menu = page.get_by_role("navigation", name="설정 바로가기", exact=True)
     if not menu.is_visible():
         back = page.get_by_role("button", name="설정으로 돌아가기", exact=True)
@@ -13,11 +26,21 @@ def open_settings_category(page, label):
     menu.get_by_role("button", name=label, exact=True).click()
 
 
+def expand_settings_backup(page):
+    """Open the real Desktop data backup disclosure, preserving Service layout."""
+    panel=page.locator("#settings-backup-primary")
+    if panel.count() and not panel.evaluate("node=>node.open"):
+        panel.locator(":scope > summary").click()
+    return page.locator("#operator-unified-settings-bundle")
+
+
+def open_settings_backup(page):
+    open_settings_category(page,"데이터 관리")
+    return expand_settings_backup(page)
+
+
 def expand_advanced_settings(page):
-    if not page.locator("#settings-tabs").is_visible():
-        page.locator("#nav [data-view=settings]").click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="collection"]').click()
+    open_settings_category(page,"모니터링")
 
 
 def open_secondary(page, view):
@@ -58,8 +81,7 @@ def open_interest(page, pinned=False):
 
 def open_display_options(page):
     if not page.locator("#settings-tabs").is_visible():
-        page.locator("#nav [data-view=settings]").click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
+        open_settings_category(page,"장비 관리")
     panel = page.locator("#operator-display-settings")
     if not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()
@@ -85,6 +107,18 @@ def expand_ap_filters(page):
     active = page.locator('#ap-mode-ap[aria-pressed="true"]')
     if active.count() and panel.count() and not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()
+
+
+def open_data_management(page):
+    """Use the visible settings route and return the body-only import control."""
+    tab = page.locator('#settings-tabs [data-settings-tab="data"]')
+    if not tab.is_visible():
+        page.locator('#nav [data-view="settings"]').click()
+    tab.click()
+    tab.wait_for()
+    entry = page.locator("#content [data-open-offline-analysis]")
+    entry.wait_for()
+    return entry
 
 
 def expand_incident_tools(page):

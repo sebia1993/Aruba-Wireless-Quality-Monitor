@@ -337,3 +337,39 @@ body:has(#settings-draft-actions:not([hidden])) main {padding-bottom:9rem}
 #offline-analysis th { white-space: nowrap; }
 
 .offline-comparison-chart { display: block; width: 100%; max-width: 32rem; height: auto; }
+
+/* Unified Desktop: existing roster and exact selected controls remain paired. */
+.settings-device-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start;gap:1rem}
+.settings-device-layout>*{min-width:0}
+.settings-device-layout .table-wrap{max-height:48rem;overflow:auto}
+.settings-device-layout table{width:100%;table-layout:fixed}
+.settings-device-layout td,.settings-device-layout th{white-space:normal;overflow-wrap:anywhere}
+.settings-device-detail{padding:1rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}
+.settings-device-detail h4{margin-top:0;overflow-wrap:anywhere}
+.settings-device-choice{display:block;text-align:left;width:100%;white-space:normal;overflow-wrap:anywhere;margin-bottom:.25rem}
+.settings-device-choice[aria-pressed="true"]{border-color:var(--accent);font-weight:700}
+/* Narrow settings offer a genuine list-to-detail journey; wide settings
+   always show both panes and reuse the same live controls. */
+.settings-device-back{display:none}
+.settings-secondary-disclosure{margin-block:.75rem;padding:.7rem .9rem;border:1px solid var(--line);border-radius:.7rem}
+.settings-secondary-disclosure>summary{cursor:pointer;font-weight:600;min-height:32px}
+@media(max-width:850px){
+  .settings-device-layout{grid-template-columns:minmax(0,1fr)}
+  .settings-device-layout .table-wrap{max-height:none}
+  .settings-device-layout:not([data-narrow-detail=true]) .settings-device-detail{display:none}
+  .settings-device-layout[data-narrow-detail=true] .table-wrap{display:none}
+  .settings-device-back{display:inline-flex;margin-bottom:.5rem;min-height:44px}
+}
+
+/* Do not squeeze selected-device actions into one-character columns. */
+body[data-host=desktop] #operations label.check{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}
+body[data-host=desktop] #operations input[type=checkbox]{width:auto;margin:0;flex:none}
+body[data-host=desktop] #settings-backup-primary>summary,
+body[data-host=desktop] #settings-reset-primary>summary{display:list-item;padding:.6rem .8rem;min-height:44px;
+  font-weight:650;border:1px solid var(--line);border-radius:.65rem;cursor:pointer}
+@media(max-width:850px){
+  .settings-device-detail{scroll-margin-top:8rem}
+  .settings-device-detail .actions{display:grid;grid-template-columns:minmax(0,1fr);align-items:start}
+  .settings-device-detail .actions>button,.settings-device-detail .actions>label{width:100%;min-width:0;white-space:normal;word-break:keep-all}
+  .settings-device-detail .actions>button{min-height:44px}
+}

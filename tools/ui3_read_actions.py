@@ -11,6 +11,9 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import re
+import sys
+import threading
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -36,6 +39,48 @@ def contrast(cell):
         return sum(w * linear(c / 255) for w, c in zip((.2126, .7152, .0722), rgb))
     low, high = sorted(map(luminance, colors))
     return (high + .05) / (low + .05)
+
+
+
+def startup_thread_evidence(devices):
+    """Failure-only diagnostics; no frames' locals, paths, credentials or wire data."""
+    threads={thread.ident:thread for thread in threading.enumerate()}
+    frames=sys._current_frames()
+    diagnostics=devices.operations.diagnostics
+    candidates={
+        "device":devices.lock,
+        "profiles":getattr(devices.profiles,"_lock",None),
+        "monitor":getattr(devices.monitor,"_lock",None),
+        "diagnostics":getattr(diagnostics,"_lock",None),
+        "operations":getattr(devices.operations,"_lock",None),
+        "view":getattr(getattr(diagnostics,"_view",None),"lock",None),
+        "captures":getattr(devices.captures,"_lock",None),
+        "writer":getattr(getattr(getattr(diagnostics,"_runtime",None),"engine",None),"store",None),
+    }
+    candidates["writer"]=getattr(candidates["writer"],"lock",None)
+    evidence={}
+    labels={key:f"thread-{index}" for index,key in enumerate(threads)}
+    for name,lock in candidates.items():
+        if lock is None:continue
+        # RLock repr exposes the owning *thread ID*. Do not log it: map only
+        # to a local per-snapshot label. Ordinary Lock offers no owner receipt.
+        owner=re.search(r"owner=(\d+)",repr(lock))
+        locked=getattr(lock,"locked",None)
+        evidence[name]={"locked":bool(locked()) if callable(locked) else bool(owner and int(owner[1])),
+                        "owner":labels.get(int(owner[1])) if owner else None}
+    stacks=[]
+    for ident,thread in list(threads.items())[:32]:
+        frame=frames.get(ident)
+        if frame is None:continue
+        # Only file basenames, code line and function, never source text.
+        stack=[]
+        while frame is not None and len(stack)<24:
+            code=frame.f_code
+            stack.append((Path(code.co_filename).name,frame.f_lineno,code.co_name))
+            frame=frame.f_back
+        stacks.append({"thread":labels[ident],"kind":thread.name.split(" ")[0][:40],
+                       "stack":list(reversed(stack))})
+    return {"locks":evidence,"threads":stacks}
 
 
 def verify():
@@ -145,17 +190,19 @@ def verify():
                 page.on("response", observe_response)
                 page.on("requestfailed", observe_failed)
                 page.on("pageerror", observe_error)
-                page.bring_to_front()
-                document = page.goto(url + "/#settings=" + token)
-                startup["document_http"] = document.status if document is not None else None
-                # Product does not start read polling in a hidden background
-                # tab. A normal foreground tab is the qualification fixture;
-                # observe real visibility, never spoof document.hidden.
-                page.bring_to_front()
-                startup["visibility"] = page.evaluate("document.visibilityState")
-                page.wait_for_function("document.visibilityState === 'visible' && typeof window.awqmRefreshDevices === 'function'")
+                startup_done=threading.Event()
+                def watchdog():
+                    if not startup_done.is_set():
+                        print("Startup blocked-thread evidence:",json.dumps(startup_thread_evidence(devices)),flush=True)
+                timer=threading.Timer(8,watchdog);timer.daemon=True;timer.start()
                 cards = page.locator(".controller-card")
                 try:
+                    page.bring_to_front()
+                    document = page.goto(url + "/#settings=" + token)
+                    startup["document_http"] = document.status if document is not None else None
+                    page.bring_to_front()
+                    startup["visibility"] = page.evaluate("document.visibilityState")
+                    page.wait_for_function("document.visibilityState === 'visible' && typeof window.awqmRefreshDevices === 'function'")
                     expect(cards).to_have_count(4)
                     print("Startup fixture timing:", json.dumps({"cards":4,"desktop_tunnel":startup["desktop_tunnel"],"server_events":list(server_events)}),flush=True)
                 except AssertionError:
@@ -183,6 +230,9 @@ def verify():
                     }), flush=True)
                     raise
                 finally:
+                    startup_done.set()
+                    timer.cancel()
+                    timer.join()
                     page.remove_listener("request", observe_request)
                     page.remove_listener("requestfinished", observe_finished)
                     devices.operations.dispatch=original_analysis

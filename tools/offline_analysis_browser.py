@@ -1,5 +1,8 @@
 """Verify the actual Desktop-only offline browser mode using synthetic records."""
 import os
+import hashlib
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -8,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from awqm.offline_analysis_package import RAW_RADIO_UNIT, encode_package
 from tools.browser_device_validation import server
+from tools.ui3_routes import open_data_management
 
 
 def package(name, password=None):
@@ -34,20 +38,70 @@ def select(dialog, data):
         {"name":"fixture.awqmdata","mimeType":"application/octet-stream","buffer":data})
 
 
+def logical_sqlite_state(path):
+    """Hash committed schema/rows; checkpointing WAL into the DB is not a write."""
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        for pragma in ("application_id", "user_version"):
+            digest.update(f"{pragma}={conn.execute(f'PRAGMA {pragma}').fetchone()[0]}\n".encode())
+        for line in conn.iterdump():
+            digest.update(line.encode("utf-8") + b"\n")
+    return digest.digest()
+
+
+def device_state(devices):
+    """Compare the whole fixture's registered profiles, collector and committed DBs."""
+    profiles = devices.profiles.list()
+    root = devices.profiles.root
+    disk = {
+        path.relative_to(root): logical_sqlite_state(path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.suffix in (".db", ".sqlite", ".sqlite3")
+    }
+    return profiles, tuple(devices.monitor.requests), disk
+
+
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp)/"desktop") as (url, token, devices):
         with pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
             page=browser.new_page()
             page.set_default_timeout(7000)
-            page.goto(url+"#settings="+token)
-            initial=page.locator(".workspace-heading [data-open-offline-analysis]")
+            devices.dispatch({"action":"configure","username":"fixture","password":"fixture-only",
+                              "remember":False,"hosts":["192.0.2.1"]})
+            # Initial shell navigation records an unrelated release notice
+            # asynchronously (including a real SQLite write). Synchronize on
+            # its response before arming the offline no-write assertion.
+            with page.expect_response(lambda response:
+                    response.url == url+"api/desktop/devices"
+                    and response.request.method == "POST"
+                    and response.request.post_data_json.get("action") == "dashboard_release_notice") as boot:
+                page.goto(url+"#settings="+token)
+            assert boot.value.status == 200
+            initial=open_data_management(page)
+            before=device_state(devices)
+            assert len(before[0]) == 1 and before[2], "I03 requires an existing live profile database"
             initial.click()
             dialog=page.get_by_role("dialog",name="오프라인 분석 모드")
             expect(dialog).to_be_visible()
             opener=dialog.get_by_role("button",name="선택한 파일 열기")
+            chooser=dialog.get_by_label("다른 데이터 열기")
+            with page.expect_file_chooser() as event:
+                chooser.click()
+            event.value.set_files([])
+            expect(chooser).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible()
+            expect(initial).to_be_focused()
+            initial.click()
+            expect(dialog).to_be_visible()
             select(dialog,package("첫 번째", "시험"))
             opener.click()
             expect(dialog.get_by_role("status")).to_contain_text("파일 암호")
+            dialog.get_by_label("파일 암호").fill("잘못된 암호")
+            opener.click()
+            expect(dialog.get_by_role("status")).to_contain_text("암호가 맞지 않거나")
             dialog.get_by_label("파일 암호").fill("시험")
             opener.click()
             expect(dialog.get_by_role("cell",name="첫 번째")).to_be_visible()
@@ -120,10 +174,7 @@ def main():
             expect(dialog).not_to_be_visible()
             expect(initial).to_be_focused()
 
-            page.locator('#nav [data-view="settings"]').click()
-            page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-            page.locator('[data-settings-tab="data"]').click()
-            settings=page.locator("#content [data-open-offline-analysis]")
+            settings=open_data_management(page)
             restore=page.locator("#operator-unified-settings-bundle")
             presets=page.locator("#settings-tabs")
             data_tab=presets.get_by_role("tab",name="데이터 관리")
@@ -132,11 +183,13 @@ def main():
             expect(presets.get_by_role("tab",name="장비 및 계정")).to_be_focused()
             expect(presets.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
             page.keyboard.press("ArrowRight")
-            expect(presets.get_by_role("tab",name="수집 관리")).to_be_focused()
-            expect(presets.get_by_role("tab",name="수집 관리")).to_have_attribute("aria-selected","true")
+            expect(presets.get_by_role("tab",name="수집 및 알림")).to_be_focused()
+            expect(presets.get_by_role("tab",name="수집 및 알림")).to_have_attribute("aria-selected","true")
             page.keyboard.press("End")
             expect(data_tab).to_be_focused()
             expect(data_tab).to_have_attribute("aria-selected","true")
+            from tools.ui3_routes import expand_settings_backup
+            expand_settings_backup(page)
             storage_before=page.evaluate("JSON.stringify({...localStorage,...sessionStorage})")
             restore.locator("input[type=file]").set_input_files({
                 "name":"wrong-but-renamed.json","mimeType":"application/json","buffer":package("합성")})
@@ -235,6 +288,18 @@ def main():
             opener.click()
             expect(compare).not_to_be_visible()
             dialog.get_by_role("button",name="분석 종료").click()
+            after = device_state(devices)
+            assert after[0] == before[0], "I03 changed registered fixture profiles"
+            assert after[1] == before[1], "I03 changed fixture collector requests"
+            if after[2] != before[2]:
+                # Known fixture basenames only; do not emit paths, hashes or data.
+                expected_names = {"devices.sqlite3", "core.db"}
+                changes = sorted((path.name if path.name in expected_names else path.suffix,
+                                  "created" if path not in before[2] else
+                                  "removed" if path not in after[2] else "modified")
+                                 for path in before[2].keys() | after[2].keys()
+                                 if before[2].get(path) != after[2].get(path))
+                raise AssertionError(f"I03 changed fixture live database files: {changes}")
             assert not devices.monitor.requests
             assert page.evaluate("Object.values({ ...localStorage,...sessionStorage }).every(v=>!/(시험|두 번째)/.test(v))")
     print("Desktop offline: initial/settings entry, Korean encrypted open, missing vs measured zero, failed replacement, date/offset/duplicate-name ID filtering, XLSX/HTML downloads, equal-window raw comparison, wrong-file guidance/no writes, keyboard tabs, safe exit; zero monitor requests")
