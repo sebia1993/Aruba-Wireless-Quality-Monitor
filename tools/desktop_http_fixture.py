@@ -61,7 +61,7 @@ class Monitor:
             db.executemany("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
                            [(host, "SHA256:" + "A" * 43) for host in hosts])
 
-    def start(self, profile, password, *, probe=False, preflight=False):
+    def start(self, profile, password, *, probe=False, preflight=False, startup=None):
         self.requests.append((profile.id, probe))
         authenticated = profile.username == "fixture" and password == "fixture-only-password"
         fingerprint = "SHA256:" + "A" * 43
@@ -108,9 +108,16 @@ class Monitor:
         if preflight and probe and success:
             self.states[profile.id]["preflight"]=dict(paging="denied",cpu="parsed",radio="parsed",
                                                        active="permission_denied")
+        if startup is not None:
+            self.states[profile.id].update(_startup_id=startup.id,_startup_authenticated=authenticated,
+                _startup_first_at=1700000000 if collecting else None)
         future = Future()
         future.set_result("success" if success else "failed" if authenticated else "auth_failed")
         return future
+
+    def startup_state(self,id):
+        row=self.state(id)
+        return {k:row.get(k) for k in ("_startup_id","_startup_authenticated","_startup_first_at","running","retry_at","current_command")}
 
     def stop(self, id):
         if id in self.states:

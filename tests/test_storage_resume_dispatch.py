@@ -42,6 +42,9 @@ class StorageResumeDispatchTests(TestCase):
     def test_disk_falls_again_after_staging_before_password(self):
         self._scenario("disk_drop")
 
+    def test_startup_cancel_after_rejoin_barrier_never_delivers_password(self):
+        self._scenario("startup_cancel")
+
     def test_recovers_after_more_than_five_minutes_in_same_session(self):
         self._scenario("long")
 
@@ -79,6 +82,8 @@ class StorageResumeDispatchTests(TestCase):
             active=set()
             hold,release,recovery=Event(),Event(),Event()
             old,authenticated,rejoin_attempts,leases=[],[],[],[]
+            from awqm.startup_recovery import Attempt
+            startup=Attempt() if case=="startup_cancel" else None
             available=[50_000_000_000]
             diagnostics=LocalDiagnostics(root,profiles=lambda:devices,
                 usage=lambda _:SimpleNamespace(free=available[0],total=100_000_000_000))
@@ -101,6 +106,8 @@ class StorageResumeDispatchTests(TestCase):
                         change_pin(device)
                     if case=="disk_drop":
                         available[0]=4_000_000_000
+                    if case=="startup_cancel":
+                        startup.request_cancel()
                     if not rejoin_authority():
                         raise ConnectionAbortedError("synthetic guard revoked")
                     self.assertEqual(password,"fixture-password")
@@ -165,7 +172,7 @@ class StorageResumeDispatchTests(TestCase):
                 try:
                     for device in devices[:4]:
                         monitor.start(device,"wrong-fixture" if case=="worker_password" and device==devices[3]
-                                      else "fixture-password").result(3)
+                                      else "fixture-password",**({"startup":startup} if startup is not None else {})).result(3)
                     until(lambda:active==expected)
                     owner=monitor._owner
                     if case=="restore_capture":

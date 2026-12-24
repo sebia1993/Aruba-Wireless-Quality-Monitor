@@ -36,8 +36,25 @@ def verify(page):
     batch.click()
     dialog = page.get_by_role("dialog", name="선택 AP 일괄 고정")
     expect(dialog).to_be_visible()
-    dialog.get_by_role("button", name="취소", exact=True).click()
-    assert not calls
+    def startup_status_read(req):
+        target = urlsplit(req.url)
+        return (req.method == "POST" and target.path == "/api/desktop/devices"
+                and not target.query and req.post_data_json == {"action": "startup_status"})
+
+    cancel = dialog.get_by_role("button", name="취소", exact=True)
+    if page.locator("body").get_attribute("data-host") == "desktop":
+        # Deliberately observe the actual periodic status read during cancel.
+        # It is a read-only action sent in an authenticated POST envelope;
+        # any other POST still fails this no-mutation assertion.
+        with page.expect_request(startup_status_read, timeout=5000):
+            cancel.click()
+        assert any(startup_status_read(req) for req in calls)
+        assert not [req for req in calls if not startup_status_read(req)]
+    else:
+        cancel.click()
+        assert not calls
+    expect(first).to_have_attribute("aria-pressed", "true")
+    expect(second).to_have_attribute("aria-pressed", "false")
     pending_lists = []
 
     def hold_new_scope(route):

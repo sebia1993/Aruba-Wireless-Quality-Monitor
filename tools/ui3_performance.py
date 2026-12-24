@@ -91,11 +91,15 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     recent_history = deque(maxlen=16)
     request_paths = {}
     http_errors = Counter()
+    startup_status_reads = 0
 
     def started(request):
+        nonlocal startup_status_reads
         path = urlsplit(request.url).path
         if not path.startswith("/api/"):
             return
+        if path == "/api/desktop/devices" and request.method == "POST" and request.post_data_json == {"action":"startup_status"}:
+            startup_status_reads += 1
         if path == "/api/desktop/analysis":
             source = request.post_data_json["source"]
             path = urlsplit(source).path
@@ -216,6 +220,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
         timings, checks = [], []
         started_at = time.monotonic()
         initial_requests = events.total()
+        initial_startup_reads = startup_status_reads
         endpoint = "/api/operations/overview" if phase == "noc" else "/api/radios"
         busy = page.locator("#content" if phase == "noc" else ".obs-hub-body")
         for tick in range(count + 1):
@@ -272,9 +277,10 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
         requests = events.total() - initial_requests
         limit = (count + 1) * 2 + math.ceil(duration * 1.5) + 8
         if requests > limit or probe.peak > 8:
-            raise RuntimeError(f"{phase} request budget exceeded: {requests}/{limit}, peak {probe.peak}/8")
+            raise RuntimeError(f"{phase} request budget exceeded: {requests}/{limit}, peak {probe.peak}/8; startup_status browser requests {startup_status_reads-initial_startup_reads}")
         evidence[phase] = {"refresh_paint_seconds": stats(timings), "samples": checks,
                            "requests":requests,"request_limit":limit,"queue_drained":True,
+                           "startup_status_browser_requests":startup_status_reads-initial_startup_reads,
                            "drain_scope":"requests_in_flight_at_cutoff",
                            "cutoff_requests":len(boundary),"new_poll_requests":len(probe.live),
                            "duration_seconds": round(duration, 3)}

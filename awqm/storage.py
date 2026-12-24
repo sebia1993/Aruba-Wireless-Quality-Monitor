@@ -120,11 +120,15 @@ class PendingRecoveryError(ValueError):
 def _quick_check(connection, timeout=5.0):
     # Bound work even if the core DB is unexpectedly large. An interrupted
     # check is inconclusive, not corruption; SQLite preserves its error code.
-    deadline = monotonic() + timeout
-    connection.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+    from .startup_recovery import STORAGE_CURRENT
+    startup=STORAGE_CURRENT.get()
+    if startup:startup.check()
+    deadline = min(monotonic() + timeout,startup.deadline()) if startup else monotonic()+timeout
+    connection.set_progress_handler(lambda: int(monotonic() >= deadline or (startup is not None and startup.cancel.is_set())), 1000)
     try:
         return connection.execute("PRAGMA quick_check(1)").fetchall()
     except sqlite3.OperationalError as exc:
+        if startup:startup.check()
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT and monotonic() >= deadline:
             raise DatabaseCheckTimeout("core database quick check timed out") from exc
         raise
@@ -244,6 +248,14 @@ class Store:
             return self._hang_store
 
     def _open_conn(self, resolved, *, read_only=False, read_timeout_ms=_READ_TIMEOUT_MS, write_timeout_ms=_BUSY_TIMEOUT_MS):
+        from .startup_recovery import STORAGE_CURRENT, LOCK_WAIT_MS
+        startup=STORAGE_CURRENT.get()
+        if startup:
+            startup.check()
+            remaining=int((startup.deadline()-monotonic())*1000)
+            if remaining<=0:raise DatabaseCheckTimeout("startup preparation deadline")
+            read_timeout_ms=min(read_timeout_ms,LOCK_WAIT_MS,remaining)
+            write_timeout_ms=min(write_timeout_ms,LOCK_WAIT_MS,remaining)
         if read_only:
             c = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True,
                                 timeout=read_timeout_ms / 1000.0, check_same_thread=False)
@@ -496,6 +508,8 @@ class Store:
                 raise TimeoutError("SQLite shutdown recovery deadline exceeded")
             return min(_BUSY_TIMEOUT_MS, int(left * 1000))
 
+        from .startup_recovery import STORAGE_CURRENT,LOCK_WAIT_MS
+        startup=STORAGE_CURRENT.get()
         key = resolved, read_only
         if deadline is not None:
             pooled = False  # Never leave a short timeout in a pooled connection.
@@ -508,6 +522,13 @@ class Store:
             if full_sync:
                 conn.execute("PRAGMA synchronous=FULL")
             with conn:
+                if startup:
+                    startup.check()
+                    ms=int((startup.deadline()-monotonic())*1000)
+                    if ms<=0:raise DatabaseCheckTimeout("startup preparation deadline")
+                    conn.execute(f"PRAGMA busy_timeout={min(LOCK_WAIT_MS,ms)}")
+                    startup_deadline=startup.deadline()
+                    conn.set_progress_handler(lambda: int(startup.cancel.is_set() or monotonic()>=startup_deadline),1000)
                 if deadline is not None:
                     conn.execute(f"PRAGMA busy_timeout={remaining()}")
                     conn.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
@@ -527,6 +548,7 @@ class Store:
             try:
                 conn.set_progress_handler(None, 0)
                 conn.set_trace_callback(None)
+                if startup:conn.execute(f"PRAGMA busy_timeout={_READ_TIMEOUT_MS if read_only else _BUSY_TIMEOUT_MS}")
             except sqlite3.Error:
                 keep = False
             if full_sync and keep:

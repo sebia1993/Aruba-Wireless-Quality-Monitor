@@ -97,7 +97,7 @@ def _classify_open_writer_error(exc):
     if _storage_busy(exc):
         return (
             "storage_locked",
-            "진단 DB가 잠겨 있습니다. 다른 작업이 끝난 뒤 점검을 다시 시작하세요. 계속되면 트레이에서 AWQM을 종료한 뒤 다시 여세요.",
+            "진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝난 뒤 같은 앱에서 점검을 다시 시작하세요. 잠금을 강제로 풀거나 이력을 삭제하지 마세요.",
         )
     if isinstance(exc, DPAPIError):
         return (
@@ -771,20 +771,36 @@ class LocalDiagnostics:
         # Keep the collection lease while retrying only the storage setup.
         # The failed stack drains before the retry. No password is rewritten
         # and no SSH worker exists yet.
-        for attempt in range(2):
+        from .startup_recovery import CURRENT, STORAGE_CURRENT, RETRIES, BACKOFF_SECONDS
+        startup=CURRENT.get()
+        for attempt in range(RETRIES+1 if startup else 2):
+            if startup:
+                startup.recheck_owner()
+                # Recovery remains active during the actual bounded DB retry,
+                # not just its short backoff. A polling UI can otherwise miss
+                # both legitimate recovery attempts entirely.
+                if attempt==0:startup.event('database')
             try:
                 with ExitStack() as resources:
-                    runtime = build_diagnostic_runtime(
-                        cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
-                            _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
-                        rf_proof_provider=proof, core_only=self.core_only, desktop=True,
-                        backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
-                    )
+                    storage_context=STORAGE_CURRENT.set(startup)
+                    try:
+                        runtime = build_diagnostic_runtime(
+                            cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
+                                _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
+                            rf_proof_provider=proof, core_only=self.core_only, desktop=True,
+                            backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
+                        )
+                    finally:STORAGE_CURRENT.reset(storage_context)
                     setup.enter_context(resources.pop_all())
                     return runtime
             except (sqlite3.Error, OSError) as exc:
-                if attempt or not _storage_busy(exc) or self._stop.wait(0.25):
-                    raise
+                if not _storage_busy(exc):raise
+                if startup:
+                    if attempt>=RETRIES:raise
+                    with startup.lock:startup.retry=attempt+1
+                    startup.event('recovering','storage_locked')
+                    if startup.cancel.wait(BACKOFF_SECONDS):startup.check()
+                elif attempt or self._stop.wait(0.25):raise
             self._check_disk()
             self._validate_data_paths()
 
@@ -884,6 +900,15 @@ class LocalDiagnostics:
                 record_suppressed_exception("local_diagnostics.open_writer", exc)
                 raise
             except Exception as exc:
+                from .startup_recovery import StartupCancelled,CURRENT
+                from .collection_owner import CollectionBusy
+                pending=CURRENT.get()
+                if pending:
+                    pending.check()
+                    if _storage_busy(exc) or (isinstance(exc,sqlite3.Error) and getattr(exc,"sqlite_errorcode",None)==sqlite3.SQLITE_INTERRUPT):
+                        try:pending.check_preparation()
+                        except DatabaseCheckTimeout:exc=DatabaseCheckTimeout("startup preparation deadline")
+                if isinstance(exc,(StartupCancelled,CollectionBusy)):raise
                 failure = _classify_open_writer_error(exc)
                 code = exc.code if isinstance(exc, (FutureDatabaseSchema, DatabaseIntegrityFailure)) else type(exc).__name__
                 self._fail(code, failure=failure)
