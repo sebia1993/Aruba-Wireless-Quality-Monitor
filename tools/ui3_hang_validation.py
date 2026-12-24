@@ -132,6 +132,7 @@ def open_joined_tray_case(page, devices, base, token, incident):
 def save_first_report(page, panel, store):
     """Capture bounded failure-only milestones; never print request data."""
     observed = []
+    responses = []
     allowed = {"/api/hang/action": "write", "/api/hang/detail": "readback"}
 
     def receipt(response):
@@ -143,6 +144,7 @@ def save_first_report(page, panel, store):
             kind = allowed.get(path)
             if kind and len(observed) < 12:
                 observed.append({"stage":kind, "http_status":response.status})
+                responses.append((kind,response))
         except (AttributeError, TypeError, ValueError):
             pass
 
@@ -152,6 +154,19 @@ def save_first_report(page, panel, store):
         expect(panel).to_contain_text("연결 후 통신 불가")
         # The form selector already contains the label: require a saved row.
         expect(panel.get_by_role("cell", name="연결 후 통신 불가", exact=True)).to_have_count(1)
+        from urllib.parse import parse_qs
+        writes=[r for kind,r in responses if kind=="write"]
+        reads=[r for kind,r in responses if kind=="readback"]
+        assert len(writes)==len(reads)==1 and writes[0].status==reads[0].status==200
+        req=writes[0].request
+        fields=(req.post_data_json["fields"] if urlsplit(req.url).path=="/api/desktop/analysis" else
+                {k:v[0] for k,v in parse_qs(req.post_data or "").items()})
+        header=writes[0].json();detail=reads[0].json();stored=store.hang.detail(header["incident_id"])
+        assert header["current_revision"]==detail["current_revision"]==stored["current_revision"]==2
+        assert header["incident_id"]==detail["incident_id"]==stored["incident_id"]
+        assert len(stored["actions"])==1 and stored["actions"][0]["request_id"]==fields["request_id"]
+        assert stored["actions"][0]["action_type"]=="REPORT" and len(detail["actions"])==1
+        print("STAB08_REPORT "+json.dumps({"write":200,"readback":200,"revision":2,"same_request_incident":True,"db_actions":1,"ui_rows":1}),flush=True)
     except (AssertionError, TimeoutError):
         rows = store.hang.list_incidents()
         detail = {"source":"synthetic", "step":"first_report",
@@ -164,6 +179,71 @@ def save_first_report(page, panel, store):
         raise
     finally:
         page.remove_listener("response", receipt)
+
+
+def observed_impact(page, panel, store):
+    """Correlate real impact POST, durable request, detail read and existing row gate."""
+    from urllib.parse import parse_qs, urlencode
+    from uuid import uuid4
+    seen=[]
+    def route(response):
+        req=response.request; path=urlsplit(req.url).path
+        if path=="/api/desktop/analysis":
+            data=req.post_data_json; path=urlsplit(data.get("source", "")).path
+            fields=data.get("fields",{})
+        else:fields={k:v[0] for k,v in parse_qs(req.post_data or "").items()}
+        if path in ("/api/hang/action","/api/hang/detail"):
+            seen.append((path,response,fields))
+    page.on("response",route)
+    action_row=panel.get_by_role("row").filter(has=page.get_by_role("cell",name="영향 확인",exact=True)).filter(has_text="연결 후 통신 불가")
+    def evidence():
+        rows=store.hang.list_incidents(); item=store.hang.detail(rows[0]["incident_id"]) if len(rows)==1 else {}
+        writes=[(response,fields) for path,response,fields in seen if path=="/api/hang/action"]
+        details=[response for path,response,_ in seen if path=="/api/hang/detail"]
+        result={"http_write":[r.status for r,_ in writes],"http_detail":[r.status for r in details],
+                "db_revision":item.get("current_revision"),"ui_rows":action_row.count(),
+                "db_actions":[[a["action_type"],a["revision"]] for a in sorted(item.get("actions",[]),key=lambda a:a["revision"])]}
+        if writes:
+            r,fields=writes[-1]
+            result["same_request"]=any(a["request_id"]==fields.get("request_id") and a["incident_id"]==fields.get("incident_id") for a in item.get("actions",[]))
+            if r.ok:
+                body=r.json();result["write_revision"]=body.get("current_revision");result["same_incident"]=body.get("incident_id")==item.get("incident_id")
+        if details and details[-1].ok:
+            body=details[-1].json();result["detail_revision"]=body.get("current_revision");result["detail_impact_rows"]=sum(a.get("action_type")=="CONFIRM_IMPACT" and a.get("symptom_type")=="DATA_STALL" for a in body.get("actions",[]))
+        return result,writes
+    try:
+        panel.get_by_role("button",name="기록 저장",exact=True).click()
+        expect(action_row).to_have_count(1)
+        result,writes=evidence()
+        assert result=={"http_write":[200],"http_detail":[200],"db_revision":3,"ui_rows":1,"db_actions":[["REPORT",2],["CONFIRM_IMPACT",3]],"same_request":True,"write_revision":3,"same_incident":True,"detail_revision":3,"detail_impact_rows":1},result
+        request= writes[0][0].request
+        header={k:v for k,v in request.all_headers().items() if k in ("content-type","origin","x-awqm-settings","x-awqm-view","sec-fetch-site")}
+        # Replay original exact request and a new request from the same old revision.
+        # Use a separate real tab with the same authenticated browser context.
+        other=page.context.new_page()
+        try:
+            other.goto(page.url)
+            original=request.post_data
+            if urlsplit(request.url).path=="/api/desktop/analysis":
+                body=json.loads(original);body["fields"]["request_id"]=str(uuid4());stale=json.dumps(body)
+            else:
+                body={k:v[0] for k,v in parse_qs(original).items()};body["request_id"]=str(uuid4());stale=urlencode(body)
+            def post(body):
+                # Browser trusted fixture certificate, its own Origin and cookie.
+                return other.evaluate("""async ({url,headers,body}) => (await fetch(url,{method:'POST',headers,body})).status""",
+                    {"url":request.url,"headers":{k:v for k,v in header.items() if k not in ("origin","sec-fetch-site")},"body":body})
+            replay, conflict=post(original),post(stale)
+            assert (replay,conflict)==(200,409),(replay,conflict)
+            item=store.hang.detail(store.hang.list_incidents()[0]["incident_id"])
+            assert item["current_revision"]==3 and len(item["actions"])==2
+            result.update(replay_status=200,stale_status=409,db_revision_after_replay=3,db_action_count=2)
+        finally:other.close()
+        print("STAB08_IMPACT " + json.dumps(result),flush=True)
+    except BaseException:
+        try:print("STAB08_IMPACT_FAILURE " + json.dumps(evidence()[0]),flush=True)
+        except Exception:pass
+        raise
+    finally:page.remove_listener("response",route)
 
 
 def exercise(page, store):
@@ -229,7 +309,10 @@ def exercise(page, store):
         if action == "RETEST":
             panel.get_by_role("combobox", name="재시험 대상", exact=True).select_option("true")
             panel.get_by_role("combobox", name="재시험 결과", exact=True).select_option("SUCCESS")
-        panel.get_by_role("button", name="기록 저장", exact=True).click()
+        if action=="CONFIRM_IMPACT":
+            observed_impact(page,panel,store)
+        else:
+            panel.get_by_role("button", name="기록 저장", exact=True).click()
         action_row = panel.get_by_role("row").filter(has=page.get_by_role("cell", name=action_label, exact=True))
         expect(action_row.filter(has_text="연결 후 통신 불가")).to_have_count(2 if action=="RETEST" else 1)
         item = store.hang.list_incidents()[0]
@@ -390,7 +473,9 @@ def run():
         browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),
                                      args=["--ignore-certificate-errors-spki-list=" + key])
         resources.callback(browser.close)
-        page = browser.new_page()
+        context=browser.new_context()
+        resources.callback(context.close)
+        page = context.new_page()
         errors = []
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
         selected = view.store.hang.list_incidents()[0]["incident_id"]
@@ -412,7 +497,9 @@ def run():
         expect(tray_page.get_by_role("button", name="기록 저장", exact=True)).to_have_count(0)
         assert not devices.monitor.requests
         tray_page.close()
-        page = browser.new_page()
+        service_context=browser.new_context()
+        resources.callback(service_context.close)
+        page = service_context.new_page()
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
         login(page,url,"operator")
         # The navigation markup is visible before the dashboard binds its handlers.

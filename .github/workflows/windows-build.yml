@@ -622,6 +622,24 @@ jobs:
         run: python -m playwright install chromium
       - name: Reactivate an existing desktop dashboard tab in isolated Windows Chromium
         run: python -m tools.desktop_browser_validation --channel chrome
+      - name: AWQM-STAB-22 actual RF raw, API, Desktop and Service display boundaries
+        run: python -m tools.stab22_hourly_rf_browser --output browser-unified/stab22-hourly-rf.json
+      - name: AWQM-STAB-22 interrupted synthetic process and RF recovery
+        shell: pwsh
+        run: |
+          $trial = Join-Path $env:RUNNER_TEMP 'stab22-recovery'
+          python -m tools.stab_recovery_validation --output $trial
+          $code = $LASTEXITCODE
+          if (Test-Path (Join-Path $trial 'receipt.json')) {
+            New-Item -Force -ItemType Directory browser-unified | Out-Null
+            Copy-Item (Join-Path $trial 'receipt.json') browser-unified/stab22-recovery.json
+          }
+          exit $code
+      - name: AWQM-STAB-22 isolated tray handler timing with synthetic shell adapters
+        shell: pwsh
+        run: |
+          python -m tools.stab09_tray_latency | Tee-Object -FilePath browser-unified/stab22-tray-latency.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify explicit backup-only consent without reset or deletion
         run: |
           python -m tools.desktop_reset_backup_review_browser

@@ -361,9 +361,9 @@ window.AwqmV15Panels = (() => {
         let valText = "—";
         if (state === "future") valText = "미래";
         else if (state === "excluded") valText = "제외";
-        else if (state === "unmeasured") valText = "미측정";
-        else if (state === "held" || state === "withheld") valText = `보류(${dCnt})`;
-        else if (state === "maintenance_excluded") valText = "점검";
+        else if (state === "unmeasured" || (state === "in_progress" && !h.zone)) valText = "미측정";
+        else if (state === "held" || state === "withheld" || (state === "in_progress" && z.grade === "held")) valText = `보류(${dCnt})`;
+        else if (state === "maintenance_excluded" || (state === "in_progress" && z.grade === "maintenance_excluded")) valText = "점검";
         else if (mode === "count") valText = `위험 ${dCnt}대`;
         else valText = z.danger_pct != null ? `위험 ${Math.round(z.danger_pct * 10) / 10}%` : "양호";
         cell.append(
@@ -384,11 +384,11 @@ window.AwqmV15Panels = (() => {
       const fmtR = v => v == null ? "미측정" : String(Math.round(v * 10) / 10);
       const rows = [
         ["구역 등급 / 상태", h.state || "미확인"],
-        ["대상 / 유효 / 위험 / 주의 AP", `${z.N ?? 0} / ${z.V ?? 0} / ${z.D ?? 0} / ${z.W ?? 0} (점검 제외 ${z.maintenance_excluded_aps ?? 0}대)`],
+        ["대상 / 유효 / 위험 / 주의 AP", h.zone ? `${z.N ?? 0} / ${z.V ?? 0} / ${z.D ?? 0} / ${z.W ?? 0} (점검 제외 ${z.maintenance_excluded_aps ?? 0}대)` : "미측정"],
         ["평균 사용률 / 간섭률", `${fmtR(m.util_mean)}% / ${fmtR(m.interf_mean)}%`],
         ["등급용 NF / 원본 NF (FIX-01)", `${fmtR(m.grade_nf_mean)} dBm / ${fmtR(m.raw_nf_mean)} dBm (측정확인 필요 ${z.measurement_check_count ?? 0}대)`],
-        ["일시 / 지속 / 누적 위험 AP", `일시 ${z.transient_risk_aps ?? 0}대 · 지속 ${z.sustained_risk_aps ?? 0}대 · 누적 위험률 ${h.cumulative_risk_pct != null ? Math.round(h.cumulative_risk_pct * 10) / 10 + "%" : "—"}`],
-        ["동시 최대 위험 비율", h.simultaneous_peak?.calculable ? `${Math.round(h.simultaneous_peak.peak_risk_pct * 10) / 10}% (프레임 유효율 ${Math.round(h.simultaneous_peak.frame_coverage_pct * 10) / 10}%)` : "산출 불가"],
+        ["일시 / 지속 / 누적 위험 AP", h.zone ? `일시 ${z.transient_risk_aps ?? 0}대 · 지속 ${z.sustained_risk_aps ?? 0}대 · 누적 위험률 ${h.cumulative_risk_ratio != null ? Math.round(h.cumulative_risk_ratio * 10) / 10 + "%" : "—"}` : "미측정"],
+        ["동시 최대 위험 비율", h.simultaneous_peak?.status === "ok" && h.simultaneous_peak.ratio_pct != null ? `${Math.round(h.simultaneous_peak.ratio_pct * 10) / 10}% (프레임 유효율 ${Math.round(h.simultaneous_peak.frame_coverage_pct * 10) / 10}%)` : "산출 불가"],
       ];
       const tbl = el("table", null, "v15-mini-table");
       const tb = tbl.createTBody();

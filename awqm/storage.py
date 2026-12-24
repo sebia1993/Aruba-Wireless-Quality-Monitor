@@ -690,64 +690,90 @@ class Store:
             return advanced
 
     def recover(self, *, deadline=None):
-        """Replay uncommitted stages. Raw insertion and latest update are idempotent."""
+        """Replay staged records; an attached RF hook receives a complete timestamp.
+
+        Pending is the durable receipt for both raw and RF. Retain it until the
+        hook has committed, then advance latest/delete in the original bounded
+        transactions. Retrying a completed RF ingest uses its existing seen keys.
+        """
         advanced=0
         with self.lock, self._connection_scope():
             while True:
+                hook = self.on_radio_recovered
                 with self._db(self.root/"core.db", deadline=deadline) as c:
                     items=c.execute("SELECT radio_id,observed_at,payload,day FROM pending ORDER BY observed_at,radio_id LIMIT 1000").fetchall()
-                if not items:return advanced
-                by_day={}
-                samples=[]
-                for rid,t,p,day in items:
-                    try:
-                        row=Radio(**json.loads(p))
-                    except (TypeError, ValueError, RecursionError) as exc:
-                        raise PendingRecoveryError("invalid staged observation") from exc
-                    if row.source!="aos8-cli-unvalidated":
-                        raise PendingRecoveryError("invalid staged Radio provenance")
-                    samples.append(row)
-                    by_day.setdefault(day,[]).append((rid,t,p))
-                for day,rows in by_day.items():
-                    with self._db(self._raw_path(day), deadline=deadline) as c:
-                        c.execute(RAW_SCHEMA)
-                        c.executemany("INSERT OR IGNORE INTO radio_raw VALUES(?,?,?)",rows)
-                        for rid,t,p in rows:
-                            actual=c.execute("SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at=?",(rid,t)).fetchone()[0]
-                            if not self._same(actual,p):
-                                # Fail closed; staged work is retained for explicit recovery.
-                                raise PendingRecoveryError("conflicting staged sample")
-                with self._db(self.root/"core.db", deadline=deadline) as c:
-                    for (rid,t,p,day),row in zip(items,samples):
-                        old=c.execute("SELECT observed_at FROM latest WHERE radio_id=?",(rid,)).fetchone()
-                        if not old or old[0]<t:
-                            # A successful diagnostic parse is not a field-validated
-                            # production measurement. Preserve observations but do not
-                            # create operational incident conclusions.
-                            state=State(status="UNKNOWN",last_at=t,epoch=row.epoch)
-                            c.execute("""INSERT INTO latest VALUES(?,?,?,?) ON CONFLICT(radio_id) DO UPDATE SET
-                              observed_at=excluded.observed_at,payload=excluded.payload,state=excluded.state""",
-                              (rid,t,p,json.dumps(asdict(state))))
-                            advanced+=1
-                        c.execute("DELETE FROM pending WHERE radio_id=? AND observed_at=?",(rid,t))
-                    # Keep only receipts still anchored to pending or current
-                    # rows. An older writer may have advanced latest without
-                    # knowing this optional table exists.
-                    c.execute("""DELETE FROM radio_client_provenance_v1 AS hint
-                        WHERE NOT EXISTS (SELECT 1 FROM latest
-                            WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)
-                        AND NOT EXISTS (SELECT 1 FROM pending
-                            WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)""")
-                    stamp=max(t for _,t,_,_ in items)
-                    c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
-                        ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                        WHERE CAST(excluded.value AS INTEGER)>CAST(metadata.value AS INTEGER)""",(str(stamp),))
-                hook = self.on_radio_recovered
-                if callable(hook) and samples:
-                    try:
-                        hook(samples)
-                    except Exception as exc:
-                        record_suppressed_exception("storage.on_radio_recovered", exc)
+                    if not items:return advanced
+                    if callable(hook):
+                        # A raw I/O chunk is not an RF frame. The queue cap
+                        # bounds in-memory assembly even after a crash.
+                        items=c.execute("""SELECT radio_id,observed_at,payload,day FROM pending
+                            WHERE observed_at=? ORDER BY radio_id LIMIT ?""",
+                            (items[0][1], self.pending_limit+1)).fetchall()
+                        if len(items)>self.pending_limit:
+                            raise PendingRecoveryError("durable queue limit reached")
+                all_samples=[]
+                for offset in range(0,len(items),1000):
+                    all_samples.extend(self._recover_raw_chunk(items[offset:offset+1000],deadline=deadline))
+                if callable(hook):
+                    # Do not acknowledge pending before the downstream
+                    # transaction succeeds. Propagate failures to the caller.
+                    hook(all_samples)
+                for offset in range(0,len(items),1000):
+                    chunk=items[offset:offset+1000]
+                    samples=all_samples[offset:offset+1000]
+                    advanced+=self._recover_latest_chunk(chunk,samples,deadline=deadline)
+        return advanced
+
+    def _recover_raw_chunk(self,items,*,deadline=None):
+        by_day={}
+        samples=[]
+        for rid,t,p,day in items:
+            try:
+                row=Radio(**json.loads(p))
+            except (TypeError, ValueError, RecursionError) as exc:
+                raise PendingRecoveryError("invalid staged observation") from exc
+            if row.source!="aos8-cli-unvalidated":
+                raise PendingRecoveryError("invalid staged Radio provenance")
+            samples.append(row)
+            by_day.setdefault(day,[]).append((rid,t,p))
+        for day,rows in by_day.items():
+            with self._db(self._raw_path(day), deadline=deadline) as c:
+                c.execute(RAW_SCHEMA)
+                c.executemany("INSERT OR IGNORE INTO radio_raw VALUES(?,?,?)",rows)
+                for rid,t,p in rows:
+                    actual=c.execute("SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at=?",(rid,t)).fetchone()[0]
+                    if not self._same(actual,p):
+                        # Fail closed; staged work is retained for explicit recovery.
+                        raise PendingRecoveryError("conflicting staged sample")
+        return samples
+
+    def _recover_latest_chunk(self,items,samples,*,deadline=None):
+        advanced=0
+        with self._db(self.root/"core.db", deadline=deadline) as c:
+            for (rid,t,p,day),row in zip(items,samples):
+                old=c.execute("SELECT observed_at FROM latest WHERE radio_id=?",(rid,)).fetchone()
+                if not old or old[0]<t:
+                    # A successful diagnostic parse is not a field-validated
+                    # production measurement. Preserve observations but do not
+                    # create operational incident conclusions.
+                    state=State(status="UNKNOWN",last_at=t,epoch=row.epoch)
+                    c.execute("""INSERT INTO latest VALUES(?,?,?,?) ON CONFLICT(radio_id) DO UPDATE SET
+                      observed_at=excluded.observed_at,payload=excluded.payload,state=excluded.state""",
+                      (rid,t,p,json.dumps(asdict(state))))
+                    advanced+=1
+                c.execute("DELETE FROM pending WHERE radio_id=? AND observed_at=?",(rid,t))
+            # Keep only receipts still anchored to pending or current
+            # rows. An older writer may have advanced latest without
+            # knowing this optional table exists.
+            c.execute("""DELETE FROM radio_client_provenance_v1 AS hint
+                WHERE NOT EXISTS (SELECT 1 FROM latest
+                    WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)
+                AND NOT EXISTS (SELECT 1 FROM pending
+                    WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)""")
+            stamp=max(t for _,t,_,_ in items)
+            c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                WHERE CAST(excluded.value AS INTEGER)>CAST(metadata.value AS INTEGER)""",(str(stamp),))
         return advanced
 
     def last_saved_observation(self):
