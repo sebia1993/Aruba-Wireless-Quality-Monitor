@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from playwright.sync_api import expect,sync_playwright
 from tools.browser_device_validation import server
+from tools.settings_backup_status_browser import data
 from awqm.maintenance import Maintenance,BackgroundMaintenance,verify
 from awqm.storage import Store
 from awqm.backup_schedule import BackupScheduleStore
@@ -23,8 +24,7 @@ def main():
                 with patch.object(devices.operations.diagnostics,"_runtime",runtime),p.chromium.launch(
                         executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
                     page=browser.new_page();page.goto(url+"#settings="+token)
-                    page.locator('#nav [data-view="settings"]').click()
-                    page.get_by_role("navigation",name="설정 바로가기").get_by_role("button",name="데이터 관리",exact=True).click()
+                    data(page)
                     panel=page.locator("#local-manual-backup")
                     start=panel.get_by_role("button",name="지금 수동 백업",exact=True)
                     status=panel.get_by_role("status")
@@ -40,7 +40,7 @@ def main():
                     assert not BackupScheduleStore(devices.profiles.root).read().policy.enabled
                     assert not devices.monitor.requests
                     page.reload()
-                    page.get_by_role("navigation",name="설정 바로가기").get_by_role("button",name="데이터 관리",exact=True).click()
+                    data(page)
                     expect(status).to_contain_text("검증된 백업 생성 완료")
                     assert list(target.iterdir())==[archive]
             finally:bg.close()

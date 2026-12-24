@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import expect,sync_playwright
 from tools.browser_device_validation import server
+from tools.settings_backup_status_browser import data
 from awqm.backup_schedule import BackupScheduleStore
 
 def main():
@@ -15,9 +16,7 @@ def main():
                 "at":1797907200,"slot":1797907200,"next_at":1797928800,"retry":"when_available"}
             page=browser.new_page()
             page.goto(url+"#settings="+token)
-            page.locator('#nav [data-view="settings"]').click()
-            page.get_by_role("navigation",name="설정 바로가기").get_by_role("button",name="장비 관리",exact=True).click()
-            page.locator('[data-settings-tab="data"]').click()
+            data(page)
             panel=page.locator("#local-backup-schedule")
             check=panel.get_by_role("checkbox",name="자동 백업 활성화")
             save=panel.get_by_role("button",name="예약 설정 저장")
@@ -36,7 +35,7 @@ def main():
             expect(panel.get_by_role("status")).to_have_text("예약 설정 저장 완료")
             assert store.read().policy.enabled
             page.reload()
-            page.get_by_role("navigation",name="설정 바로가기").get_by_role("button",name="데이터 관리",exact=True).click()
+            data(page)
             expect(check).to_be_checked()
             expect(panel.get_by_role("status")).to_have_text("현재 저장된 예약 설정")
             check.uncheck()
