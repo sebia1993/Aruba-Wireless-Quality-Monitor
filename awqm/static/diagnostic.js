@@ -5913,7 +5913,9 @@ async function renderObservationsHub(parent){
   } else filterForm.append(applyBtn,clearBtn);
   function updateQuickControls(){
     if(!details)return;
-    if(allCard)allCard.setAttribute("aria-pressed",String(!obsHubState.pinsOnly&&!obsHubState.quickRadio&&!obsHubState.freshness&&!obsHubState.risk_status));
+    // The status card describes the selected review cohort, not absence
+    // of secondary filters. Keep it consistent while responses are pending.
+    if(allCard)allCard.setAttribute("aria-pressed",String(obsHubState.reviewMode==="all"));
     const inventoryMode=obsHubState.quickRadio==="long_down";
     for(const selector of [bandSel,freshSel,riskSel,radioSort])if(selector)selector.disabled=inventoryMode;
     bandsBar.hidden=inventoryMode;
