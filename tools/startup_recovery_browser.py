@@ -49,8 +49,37 @@ def verify_startup_capability(browser):
     print('Startup capability browser PASS: bare URL guidance, valid capability, real 403 expiry, zero SSH')
 
 
+
+def verify_unknown_service(browser):
+    from contextlib import contextmanager
+    from awqm.collection_owner import CollectionBusy
+    test=StartupRecoveryTests();test.setUp()
+    test.service_state='unknown'
+    @contextmanager
+    def unknown_owner():
+        raise CollectionBusy(reason='service_unknown')
+        yield
+    test.monitor._owner_factory=unknown_owner
+    page=browser.new_page()
+    try:
+        page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
+        panel=page.locator('#startup-recovery-panel')
+        expect(panel).to_contain_text('점검 준비 확인 필요')
+        expect(panel).to_contain_text('Windows 서비스 확인 필요')
+        page.locator('#header-collection-action').click()
+        expect(panel).to_contain_text('점검 시작 보류')
+        expect(panel).to_contain_text('service_unknown')
+        assert not test.logins
+        test._assert_preserved()
+    finally:
+        page.close()
+        test.doCleanups()
+    print('Startup service readiness browser PASS: unknown service not ready, actual start blocked, zero SSH')
+
+
 def verify(browser,output=None):
     verify_startup_capability(browser)
+    verify_unknown_service(browser)
     test=StartupRecoveryTests();test.setUp()
     def capture(page,name):
         if output:page.screenshot(path=output/(name+'.png'))

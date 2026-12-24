@@ -10,7 +10,16 @@ def until(predicate,timeout=10):
         time.sleep(.03)
 
 class StartupRecoveryTests(unittest.TestCase):
-    setUp=fixture.DesktopStartPreservationTests.setUp
+    def setUp(self):
+        from functools import partial
+        from unittest.mock import patch
+        # DesktopRuntime supplies the actual SCM callback. Keep the synthetic
+        # startup fixture explicit and platform-independent: no real Windows
+        # services are queried, and absence of a callback remains fail-closed.
+        self.service_state='missing'
+        with patch.object(fixture,'DeviceWeb',
+                          partial(fixture.DeviceWeb,service_status=lambda:self.service_state)):
+            fixture.DesktopStartPreservationTests.setUp(self)
     _read=fixture.DesktopStartPreservationTests._read
     _old_row=fixture.DesktopStartPreservationTests._old_row
     _assert_preserved=fixture.DesktopStartPreservationTests._assert_preserved
@@ -20,6 +29,28 @@ class StartupRecoveryTests(unittest.TestCase):
         return self._api('startup_begin',header_revision=self._read()['observation_scope_revision'])
     def _status(self):
         status,value=self._api('startup_status');self.assertEqual(status,200);return value['startup']
+    def test_explicit_service_availability_and_unknown_fail_closed(self):
+        from contextlib import contextmanager
+        from awqm.collection_owner import CollectionBusy
+        self._status();until(lambda:self._status()['phase']=='ready')
+        self.assertEqual(self._status()['preflight']['service'],'missing')
+        self.assertEqual(self.logins,[])
+        self.service_state='unknown'
+        @contextmanager
+        def unknown():
+            raise CollectionBusy(reason='service_unknown')
+            yield
+        self.monitor._owner_factory=unknown
+        self.assertEqual(self._api('startup_recheck')[0],200)
+        until(lambda:self._status()['phase']=='ready')
+        self.assertEqual(self._status()['preflight']['service'],'unknown')
+        self.assertEqual(self._status()['preflight']['local'],'service_unknown')
+        self.assertEqual(self._begin()[0],200)
+        until(lambda:self._status()['phase']=='blocked')
+        self.assertEqual(self._status()['reason'],'service_unknown')
+        self.assertEqual(self._status()['retry'],0)
+        self.assertFalse(self.logins);self._assert_preserved()
+
     def test_progress_cancel_locked_storage_no_late_ssh(self):
         with closing(sqlite3.connect(self.core)) as writer:
             writer.execute('BEGIN IMMEDIATE'); started=time.monotonic()
