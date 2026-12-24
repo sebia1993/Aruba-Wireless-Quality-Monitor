@@ -81,12 +81,25 @@ function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [
         throw 'Disposable profile cleanup root changed'
     }
     $script:awqmCleanupStage = "profile_ancestors"
-    $ancestor = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
-    while ($ancestor) {
-        if (!$ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Disposable profile cleanup parent not safe'
+    # Parent returns a raw System.IO.DirectoryInfo rather than a
+    # filesystem-provider item; PSIsContainer is provider metadata and
+    # may be missing on that raw object. Resolve every level independently.
+    $ancestorPath = $parent
+    $script:awqmCleanupAncestorDepth = 0
+    while ($ancestorPath) {
+        $ancestor = Get-Item -LiteralPath $ancestorPath -Force -ErrorAction Stop
+        if ($ancestor -isnot [IO.DirectoryInfo] -or
+            !($ancestor.Attributes -band [IO.FileAttributes]::Directory)) {
+            throw 'Disposable profile cleanup ancestor not directory'
         }
-        $ancestor = $ancestor.Parent
+        if ([IO.Path]::GetFullPath($ancestor.FullName) -ine [IO.Path]::GetFullPath($ancestorPath)) {
+            throw 'Disposable profile cleanup ancestor identity changed'
+        }
+        if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Disposable profile cleanup ancestor reparse'
+        }
+        $script:awqmCleanupAncestorDepth++
+        $ancestorPath = if ($null -ne $ancestor.Parent) { $ancestor.Parent.FullName } else { $null }
     }
     $script:awqmCleanupStage = "profile_lookup_unloaded"
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -363,7 +376,9 @@ try {
                 'Disposable profile cleanup scope not admitted' = 'scope_invalid'
                 'Disposable profile cleanup account identity changed' = 'account_mismatch'
                 'Disposable profile cleanup root changed' = 'root_mismatch'
-                'Disposable profile cleanup parent not safe' = 'ancestor_unsafe'
+                'Disposable profile cleanup ancestor not directory' = 'ancestor_not_directory'
+                'Disposable profile cleanup ancestor reparse' = 'ancestor_reparse'
+                'Disposable profile cleanup ancestor identity changed' = 'ancestor_identity_changed'
                 'Unowned disposable profile directory remains' = 'unowned_directory'
                 'Disposable profile cleanup exact identity not verified' = 'profile_mismatch'
                 'Disposable profile cleanup deferred: profile still loaded' = 'still_loaded'
@@ -377,7 +392,8 @@ try {
             $category = $guardMap[$_.Exception.Message]
             if (!$category) { $category = 'native_or_runtime_error' }
             $hresult = if ($_.Exception.HResult -is [int]) { $_.Exception.HResult } else { $null }
-            Write-Host ('AWQM_CI_EXACT_PROFILE_CLEANUP_CAUSE ' + (@{stage=$stage; category=$category; hresult=$hresult} | ConvertTo-Json -Compress))
+            $depth = if ($stage -eq 'profile_ancestors' -and $script:awqmCleanupAncestorDepth -is [int]) { $script:awqmCleanupAncestorDepth } else { $null }
+            Write-Host ('AWQM_CI_EXACT_PROFILE_CLEANUP_CAUSE ' + (@{stage=$stage; category=$category; hresult=$hresult; ancestor_depth=$depth} | ConvertTo-Json -Compress))
         }
     }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

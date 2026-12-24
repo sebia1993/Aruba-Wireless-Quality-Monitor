@@ -36,3 +36,15 @@ class FixturePressureContract(unittest.TestCase):
                         source.index("$user = New-LocalUser"))
         self.assertLess(source.index("[AwqmCiLogon]::Run"),source.index("Remove-ExactFixtureProfile -FixtureName"))
         self.assertIn("qualification not accepted",source)
+
+    def test_native_ancestor_guard_resolves_every_provider_item_without_relaxing_reparse(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  "tools/hosted_standard_user_validation.ps1").read_text()
+        loop = source.split("while ($ancestorPath)",1)[1].split("$deadline =",1)[0]
+        self.assertIn("Get-Item -LiteralPath $ancestorPath -Force -ErrorAction Stop",loop)
+        self.assertIn("$ancestor -isnot [IO.DirectoryInfo]",loop)
+        self.assertIn("[IO.FileAttributes]::Directory",loop)
+        self.assertIn("[IO.FileAttributes]::ReparsePoint",loop)
+        self.assertIn("$ancestor.Parent.FullName",loop)
+        self.assertIn("[IO.Path]::GetFullPath($ancestor.FullName) -ine [IO.Path]::GetFullPath($ancestorPath)",loop)
+        self.assertNotIn("PSIsContainer",loop)
