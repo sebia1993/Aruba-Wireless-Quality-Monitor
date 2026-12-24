@@ -601,8 +601,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') }}
     runs-on: windows-latest
     # Allow the full native setup, scheduled soak and ten-browser load in one job.
+    # With the added settings journeys, the former 30-minute job envelope can
+    # expire during the unchanged 120-cycle/130-second soak before load validation.
     # Their individual performance thresholds and qualification checks are unchanged.
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
