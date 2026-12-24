@@ -136,6 +136,14 @@ class Session:
 
     def observe(self):
         self.page.locator("#nav [data-view=observations]").click()
+        # The current AP analysis intentionally defaults to review candidates.
+        # This soak searches arbitrary APs in the full synthetic inventory,
+        # including healthy AP 0001. Select the existing All AP scope rather
+        # than changing the product's default or reducing the search workload.
+        all_aps = self.page.get_by_role("button", name="전체 AP", exact=True)
+        if all_aps.get_attribute("aria-pressed") != "true":
+            all_aps.click()
+        expect(all_aps).to_have_attribute("aria-pressed", "true")
         expect(self.page.locator('table[data-column-schema="obs-ap"] tbody tr').first).to_be_visible()
 
     def search(self, index):
