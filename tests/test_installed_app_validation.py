@@ -10,6 +10,33 @@ from tools.installed_app_validation import verified_uninstaller
 
 
 class ImmediatePriorUpgradeTests(unittest.TestCase):
+    def test_pinned_ui3_upgrader_diagnostic_distinguishes_seed_timeout_without_payload(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        phases=[];calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["progress"]("browser dashboard response verified; checking installed callback")
+            kwargs["check_dashboard"](None,"unused","test-secret-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            if body["action"]=="set_display_groups":raise TimeoutError("timed out")
+            if body["action"]=="display_groups":return {"revision":"fixture"}
+            return {}
+        with tempfile.TemporaryDirectory() as tmp,patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb")),patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate),patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                           "1.0.66",phases.append,root)
+        self.assertEqual(calls,["configure","interval","alerts","display_groups","set_display_groups"])
+        self.assertEqual(phases[-1],"prior 1.0.29 settings set_display_groups requested")
+        self.assertIn("prior 1.0.29: browser dashboard response verified; checking installed callback",phases)
+        for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade","Preview HA"):
+            self.assertNotIn(sensitive," ".join(phases))
+
     def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
         digest="aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91"
