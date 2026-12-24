@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -19,6 +20,31 @@ from playwright.sync_api import expect, sync_playwright
 from tools.ui3_overview_history_lazy import path_of
 
 from tools.ui2_local_scale import local_server, paint, wait_for_desktop_collection, wire_counts
+
+
+def startup_thread_frames():
+    """Bounded fixture-only stacks, no paths, thread IDs, values or source text."""
+    result=[]
+    root=Path(os.path.abspath(__file__)).parent.parent
+    for frame in sys._current_frames().values():
+        chain=[]
+        relevant=False
+        while frame is not None:
+            code=frame.f_code
+            try:
+                relative=Path(os.path.abspath(code.co_filename)).relative_to(root)
+            except (OSError,ValueError):
+                relative=None
+            if relative is not None and relative.parts[0] in ("awqm","tools"):
+                label=relative.as_posix()
+                relevant=True
+            else:
+                label="external:"+Path(code.co_filename).name if code.co_filename.endswith(".py") else "external"
+            chain.append((label,code.co_name,frame.f_lineno))
+            frame=frame.f_back
+        if relevant and len(result)<32:
+            result.append(chain[:20])
+    return result
 
 
 def contrast(cell):
@@ -158,6 +184,9 @@ def verify():
                     expect(cards).to_have_count(4)
                     print("Startup fixture timing:", json.dumps({"cards":4,"desktop_tunnel":startup["desktop_tunnel"],"server_events":list(server_events)}),flush=True)
                 except AssertionError:
+                    # Snapshot before any browser calls or fixture shutdown; do not
+                    # acquire application locks in diagnostic collection.
+                    blocked_stacks=startup_thread_frames()
                     init = page.evaluate("""() => ({
                         ready: document.readyState,
                         refresh_devices: typeof window.awqmRefreshDevices === "function",
@@ -165,7 +194,7 @@ def verify():
                         settings_fragment_present: location.hash.startsWith("#settings="),
                     })""")
                     print("Startup fixture evidence:", json.dumps({
-                        **startup, "server_events": list(server_events), "cards": cards.count(), "content": page.locator("#content").count(),
+                        **startup, "server_events": list(server_events), "server_thread_frames":blocked_stacks, "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
                         "browser": page.evaluate("""()=>({ready:document.readyState,
                           unified:!!window.AwqmUnified, refresh:typeof window.awqmRefreshDevices,

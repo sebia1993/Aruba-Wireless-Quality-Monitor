@@ -7864,8 +7864,10 @@ async function focusWrite(action,fields){
 const focusImpactLabels={unknown:"서비스 영향 미확인",affected:"영향 확인",resolved:"증상 해소 확인"};
 const focusPaneState={page:1,query:"",impact:"",episode:null,revision:0};
 async function renderFocusHub(body,ended){
-  const filters=el("form",null,"obs-hub-filters"), status=el("p"), tableHost=el("div"), detailHost=el("div");
+  const filters=el("form",null,"obs-hub-filters"), status=el("p"), actionStatus=el("p"), tableHost=el("div"), detailHost=el("div");
   status.setAttribute("role","status");
+  // Action receipts are independent of the automatically refreshed list.
+  actionStatus.setAttribute("role","status");
   const q=el("input");q.type="search";q.maxLength=128;q.value=ended?focusPaneState.query:"";
   const impact=el("select");impact.append(new Option("모든 영향 상태",""),
     ...Object.entries(focusImpactLabels).map(([value,label])=>new Option(label,value)));
@@ -7877,23 +7879,23 @@ async function renderFocusHub(body,ended){
   resetBtn.onclick=()=>{
     q.value="";impact.value="";
     focusPaneState.query="";focusPaneState.impact="";focusPaneState.page=1;
-    focusPaneState.revision++;detailHost.replaceChildren();load();
+    focusPaneState.revision++;actionStatus.textContent="";detailHost.replaceChildren();load();
   };
   impact.addEventListener("change",()=>{
     focusPaneState.query=q.value.trim();focusPaneState.impact=impact.value;
-    focusPaneState.page=1;focusPaneState.revision++;detailHost.replaceChildren();load();
+    focusPaneState.page=1;focusPaneState.revision++;actionStatus.textContent="";detailHost.replaceChildren();load();
   });
   filters.append(searchLabel,impactLabel,search,resetBtn);
   filters.hidden=!ended;
   body.append(el("p",ended?"종료한 집중 관측과 증상·조치 기록입니다.":
     "AP 상세에서 집중 관측을 시작하세요. 연결이나 최근 관측을 확인할 수 없으면 기록만 남습니다.","obs-legacy-note"),
-    filters,status,tableHost,detailHost);
+    filters,status,actionStatus,tableHost,detailHost);
 
   async function openEpisode(id, keep=false){
     if(expired||!body.isConnected)return;
     const rev=++focusPaneState.revision;
     focusPaneState.episode=id;
-    if(!keep)detailHost.replaceChildren(el("p","집중 관측 기록을 불러오는 중…"));
+    if(!keep){actionStatus.textContent="";detailHost.replaceChildren(el("p","집중 관측 기록을 불러오는 중…"));}
     try{
       const d=await request("/api/ap-focus/detail?id="+encodeURIComponent(id));
       if(expired||!body.isConnected||rev!==focusPaneState.revision)return;
@@ -7931,27 +7933,37 @@ async function renderFocusHub(body,ended){
         edit.onclick=()=>{noteId=n.id;textBox.value=n.text;impactSel.value=n.impact||"";save.textContent="수정 저장";clear.hidden=false;textBox.focus();};
         notes.append(li);
       }
+      // A write may complete after the operator opens another episode.
+      // Only its owning card can change the current detail or action receipt.
+      const currentEpisode=()=>!expired&&body.isConnected&&card.isConnected&&
+        rev===focusPaneState.revision&&focusPaneState.episode===id;
       editor.onsubmit=async ev=>{
-        ev.preventDefault();save.disabled=true;
+        ev.preventDefault();
+        if(!currentEpisode())return;
+        save.disabled=true;actionStatus.textContent="";
         try{
           await focusWrite("note",{id,text:textBox.value,impact:impactSel.value||null,note:noteId});
-          await openEpisode(id,true);
-        }catch{status.textContent="메모를 저장하지 못했습니다. 작성 내용은 유지했습니다.";}
+          if(currentEpisode())await openEpisode(id,true);
+          else if(!expired&&body.isConnected)void load();
+        }catch{if(currentEpisode())actionStatus.textContent="메모를 저장하지 못했습니다. 작성 내용은 유지했습니다.";}
         finally{save.disabled=false;}
       };
       card.append(el("h5","신고·조치 메모"),notes,editor);
       if(!ended){
         const close=el("button","집중 관측 종료");close.type="button";
         close.onclick=async()=>{
+          if(!currentEpisode())return;
           if(textBox.value.trim() && !confirm("작성 중인 메모를 저장하지 않고 종료할까요?"))return;
-          close.disabled=true;
+          close.disabled=true;actionStatus.textContent="";
           try{
             await focusWrite("end",{id});
-            focusPaneState.episode=null;
-            detailHost.replaceChildren();
-            await load();
-            status.textContent="종료 이력에 남겼습니다.";
-          }catch{close.disabled=false;status.textContent="종료 여부를 확인할 수 없습니다.";}
+            if(currentEpisode()){
+              focusPaneState.episode=null;
+              detailHost.replaceChildren();
+              actionStatus.textContent="종료 이력에 남겼습니다.";
+            }
+            if(!expired&&body.isConnected)await load();
+          }catch{close.disabled=false;if(currentEpisode())actionStatus.textContent="종료 여부를 확인할 수 없습니다.";}
         };
         card.append(close);
       }
@@ -7999,7 +8011,7 @@ async function renderFocusHub(body,ended){
   }
   filters.onsubmit=ev=>{
     ev.preventDefault();focusPaneState.query=q.value.trim();focusPaneState.impact=impact.value;
-    focusPaneState.page=1;focusPaneState.revision++;detailHost.replaceChildren();load();
+    focusPaneState.page=1;focusPaneState.revision++;actionStatus.textContent="";detailHost.replaceChildren();load();
   };
   incidentsHubState.reload=load; // updating rows does not replace a note draft or observation band.
   return load();
