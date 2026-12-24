@@ -40,3 +40,43 @@ class ChunkRFTests(unittest.TestCase):
         for n in (999,1000,1001,1500,4000,6000):
             for spread in (False,True):
                 with self.subTest(n=n,spread=spread): self.run_case(n,spread)
+
+    def test_mixed_radio_bands_maintenance_and_timestamps(self):
+        from dataclasses import replace
+        from contextlib import closing
+        import sqlite3
+        from awqm.controller_maintenance import PersistentMaintenanceStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); store=Store(root/"data",mode="diagnostic")
+            svc=V15Services(root,store.root,clock=lambda:DAY+10*3600)
+            self.addCleanup(store.close); self.addCleanup(svc.close)
+            stamp=DAY+9*3600+60
+            maintenance=PersistentMaintenanceStore(root)
+            maintenance.save_entry("Maintenance",{"start_utc":stamp-10,"end_utc":stamp+600})
+            rows=[]
+            for i in range(1001):
+                ap=f"fixture:02:00:00:{i//65536:02x}:{i//256%256:02x}:{i%256:02x}"
+                rows.append(Radio(ap+":0",ap,"AP-%04d"%i,"WLC-1","5GHz",44,stamp,
+                                  80 if i==0 else 20,5,-94,10,source="aos8-cli-unvalidated"))
+            rows.extend([replace(rows[0],radio_id=rows[0].ap_id+":1",utilization=80),
+                         replace(rows[0],radio_id=rows[0].ap_id+":2",band="2.4GHz",utilization=20),
+                         replace(rows[-1],radio_id="zz-maint:0",ap_id="fixture:02:00:00:ff:ff:ff",controller="Maintenance",utilization=80),
+                         replace(rows[0],observed_at=stamp+60,utilization=20)])
+            store.on_radio_recovered=lambda samples:svc.ingest_radios(samples,maintenance_store=maintenance)
+            self.assertEqual(store.save_cycle(rows),len(rows))
+            self.assertEqual(store.save_cycle(rows),0)
+            h=svc.query_hourly_rf({"day_start":DAY,"band":"5GHz","controller":"WLC-1"})["hours"][9]
+            self.assertEqual((h["zone"]["N"],h["zone"]["V"]),(1001,1001))
+            h2=svc.query_hourly_rf({"day_start":DAY,"band":"2.4GHz","controller":"WLC-1"})["hours"][9]
+            self.assertEqual((h2["zone"]["N"],h2["zone"]["V"]),(1,1))
+            # Compare raw and both RF aggregate counts, including maintenance.
+            with closing(sqlite3.connect(store.root/"hourly-rf-v2.db")) as db:
+                frame=db.execute("SELECT scope_key,band,frame_ts,expected_aps,evaluable_aps,risky_aps,maintenance_excluded_aps FROM rf_frame_stats_v2 WHERE scope_key IN ('all','wlc:WLC-1') ORDER BY scope_key,band,frame_ts").fetchall()
+                self.assertEqual(db.execute("SELECT SUM(scheduled_opportunities),SUM(maintenance_excluded_opportunities) FROM rf_hourly_v2").fetchone(),(len(rows)-1,1))
+                self.assertEqual(db.execute("SELECT SUM(scheduled_opportunities),SUM(maintenance_excluded_opportunities) FROM rf_5m_v2").fetchone(),(len(rows)-1,1))
+            print("RF-MIXED",frame,flush=True)
+            self.assertIn(("all","5GHz",stamp,1001,1001,1,1),frame)
+            self.assertIn(("wlc:WLC-1","5GHz",stamp,1001,1001,1,0),frame)
+            self.assertIn(("wlc:WLC-1","5GHz",stamp+60,1,1,0,0),frame)
+            self.assertIn(("wlc:WLC-1","2.4GHz",stamp,1,1,0,0),frame)
+            svc.close();store.close()
