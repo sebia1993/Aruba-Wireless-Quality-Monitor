@@ -1668,18 +1668,34 @@ window.AwqmUnified = (() => {
     }
     function matchingSource(row, src) {
       // A newer snapshot of the same command cannot serve as evidence for this row.
-      if (!desktop || !src.run_id || !src.capture?.snapshot_id || !window.localCapture?.openDiagnosticCapture) return null;
+      if (!desktop || src.status === "permission_denied" || !src.run_id ||
+          !src.capture?.snapshot_id || !window.localCapture?.openDiagnosticCapture) return null;
       const snap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
       if (!snap || snap.handoff_pending) return null;
       const slot = snap.slots.find(s => s.id === row.id);
-      const current = slot?.sources?.find(s => s.command === src.command && s.run_id === src.run_id);
+      if (!slot || slot.hostname_status === "key_changed") return null;
+      const current = slot.sources?.find(s => s.command === src.command && s.run_id === src.run_id);
       const cap = current?.capture;
+      if (current?.status === "permission_denied") return null;
       return cap?.availability === "available" && cap.relation === "same_attempt" &&
         src.capture.availability === "available" && src.capture.relation === "same_attempt" &&
         src.capture.run_id === src.run_id &&
         cap.run_id === src.run_id && cap.snapshot_id === src.capture.snapshot_id ? {slot, current} : null;
     }
-    function openCommandDiagModal(row, data) {
+    function captureUnavailable(src) {
+      if (!desktop) return "로컬에서만 열람";
+      const capture = src.capture;
+      if (src.status === "permission_denied") return "조회 권한 없음";
+      if (capture?.availability === "revoked") return "원문 열람 불가 · 세션 또는 설정 변경";
+      if (capture?.availability === "collecting") return "수집 중 · 원문 대기";
+      if (capture?.availability === "evicted") return "원문 만료 · 보관 한도";
+      if (capture?.availability === "capacity_limited") return "원문 미보관 · 용량 한도";
+      if (capture?.availability === "unattributable") return "해당 명령의 원문인지 미확인";
+      if (capture?.relation === "previous_attempt") return "다른 회차 · 열람 불가";
+      if (capture?.availability === "available") return "해당 회차 원문 만료 또는 접근 불가";
+      return "원문 미보관";
+    }
+    function openCommandDiagModal(row, opener) {
       let dlg = document.getElementById("awqm-cmd-diag-modal");
       if (!dlg) {
         dlg = document.createElement("dialog");
@@ -1687,12 +1703,63 @@ window.AwqmUnified = (() => {
         dlg.className = "cmd-diag-modal";
         document.body.append(dlg);
       }
+      // This dialog alone can light-dismiss. Neither native confirmation
+      // dialogs nor the raw evidence viewer inherit its gesture handling.
+      dlg.setAttribute("closedby", "closerequest");
+      let down = null, released = false, composingEscape = false;
+      const onBackdrop = e => {
+        if (e.target !== dlg) return false;
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX >= r.right ||
+               e.clientY < r.top || e.clientY >= r.bottom;
+      };
+      const moved = e => Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8;
+      dlg.onpointerdown = e => {
+        released = false;
+        down = e.isPrimary && e.button === 0 && onBackdrop(e)
+          ? {id:e.pointerId, x:e.clientX, y:e.clientY} : null;
+      };
+      dlg.onpointermove = e => {
+        if (down && down.id === e.pointerId && moved(e)) down = null;
+      };
+      dlg.onpointercancel = () => { down = null; released = false; };
+      dlg.onpointerup = e => {
+        released = Boolean(down && down.id === e.pointerId && onBackdrop(e) && !moved(e));
+        down = null;
+      };
+      dlg.onclick = e => {
+        if (released && e.detail > 0 && onBackdrop(e) && dlg.open) closeFocused();
+        released = false;
+      };
+      dlg.onkeydown = e => {
+        if (e.key === "Escape" && (e.isComposing || e.keyCode === 229)) {
+          composingEscape = true;
+          // Do not cancel the keyboard event itself: the IME may need Esc.
+          setTimeout(() => { composingEscape = false; }, 0);
+        }
+      };
+      const closeFocused = () => {
+        if (!dlg.open) return;
+        dlg.close();
+        if (document.querySelector("dialog[open]")) return;
+        const target = opener?.isConnected ? opener :
+          Array.from(document.querySelectorAll('.cmd-status-bar[data-focus-key]'))
+            .find(el => el.dataset.focusKey === opener?.dataset.focusKey && el.getClientRects().length);
+        target?.focus({preventScroll:true});
+      };
+      dlg.oncancel = e => {
+        e.preventDefault();
+        if (!composingEscape) closeFocused();
+      };
       const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
       const isMm = row.device_role === "mm";
       const items = row.sources || [];
       const head = node("div", null, "cmd-diag-head");
-      head.append(node("h3", host + (isMm ? " (MM)" : "") + " · 명령 수집 진단"));
-      const closeBtn = button("닫기", () => dlg.close());
+      const title = node("h3", host + (isMm ? " (MM)" : "") + " · 명령 수집 진단");
+      title.id = "awqm-cmd-diag-title";
+      dlg.setAttribute("aria-labelledby", title.id);
+      head.append(title);
+      const closeBtn = button("닫기", closeFocused);
       head.append(closeBtn);
       const sub = node("p", "표시된 수집 시점의 명령별 결과입니다. 원문은 해당 회차의 자료가 남아 있을 때만 열 수 있습니다.", "obs-note");
       const body = node("div", null, "cmd-diag-body");
@@ -1700,10 +1767,21 @@ window.AwqmUnified = (() => {
         body.append(node("p", "아직 수집된 명령 이력이 없습니다. 점검을 시작하면 명령별 상태가 표시됩니다.", "obs-note"));
       } else {
         const tbl = document.createElement("table");
+        // Explicit table roles also preserve navigation when narrow rows use CSS Grid.
+        tbl.setAttribute("role", "table");
         const thead = document.createElement("thead"), hr = document.createElement("tr");
-        for (const h of ["항목", "명령", "분류", "상세 사유", "최근 시도", "마지막 성공", "다음 예정", "원문"]) hr.append(node("th", h));
+        thead.setAttribute("role", "rowgroup");
+        hr.setAttribute("role", "row");
+        const fields = ["항목", "명령", "분류", "상세 사유", "최근 시도", "마지막 성공", "다음 예정", "원문"];
+        for (const label of fields) {
+          const th = node("th", label);
+          th.scope = "col";
+          th.setAttribute("role", "columnheader");
+          hr.append(th);
+        }
         thead.append(hr);
         const tbody = document.createElement("tbody");
+        tbody.setAttribute("role", "rowgroup");
         for (const src of items) {
           const cls = classifyCommandItem(src);
           const tr = document.createElement("tr");
@@ -1717,16 +1795,19 @@ window.AwqmUnified = (() => {
             const rawBtn = button("원문 보기", () => {
               const match = matchingSource(row, src);
               if (!match) {
-                tdRaw.textContent = "해당 회차 원문 만료";
+                rawBtn.disabled = true;
+                state.textContent = "해당 회차 원문 만료 또는 접근 불가";
                 return;
               }
               dlg.close();
               window.localCapture.openDiagnosticCapture(match.slot.id, src.command, src);
             });
             rawBtn.className = "cmd-diag-raw";
-            tdRaw.append(rawBtn);
+            const state = node("span", "", "obs-note");
+            state.setAttribute("role", "status");
+            tdRaw.append(rawBtn, state);
           } else {
-            tdRaw.textContent = "—";
+            tdRaw.append(node("span", captureUnavailable(src), "obs-note"));
           }
           tr.append(
             node("td", src.label || src.command || "—"),
@@ -1738,6 +1819,13 @@ window.AwqmUnified = (() => {
             node("td", Number.isFinite(src.next_due_at) ? time(src.next_due_at) : "—"),
             tdRaw
           );
+          tr.setAttribute("role", "row");
+          Array.from(tr.cells).forEach((cell, index) => {
+            cell.setAttribute("role", "cell");
+            const label = node("span", fields[index], "cmd-diag-cell-caption");
+            label.setAttribute("aria-hidden", "true");
+            cell.prepend(label);
+          });
           tbody.append(tr);
         }
         tbl.append(thead, tbody);
@@ -1786,7 +1874,7 @@ window.AwqmUnified = (() => {
       const openDiag = e => {
         e.preventDefault();
         e.stopPropagation();
-        openCommandDiagModal(row, data);
+        openCommandDiagModal(row, e.currentTarget);
       };
       bar.onclick = openDiag;
       bar.awqmRefreshAction = true;
@@ -2453,8 +2541,36 @@ window.AwqmUnified = (() => {
     definition(dl,"진단 이력 저장 위치",info?.path || info?.root || "확인 불가");
     definition(dl,"현재 파일 사용량",bytes(info?.used_bytes));
     definition(dl,"남은 디스크",bytes(info?.free_bytes));
-    definition(dl,"예상 Radio 이력 용량",bytes(info?.estimated_bytes));
-    definition(dl,"산정 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
+    if(info?.volumes){
+      const labels={critical:"용량 보호 기준 도달",limited:"재개 기준 미달",warning:"여유 공간 주의",normal:"용량 정상"};
+      for(const [key,name] of [["collection","수집 볼륨"],["backup","백업 볼륨"]]){
+        const volume=info.volumes[key];
+        if(!volume||volume.state==="unavailable"){definition(dl,name,"측정할 수 없음");continue;}
+        const gb=v=>Number.isFinite(v)?number.format(v/1e9)+" GB":"미측정";
+        definition(dl,name,`전체 ${gb(volume.total_bytes)} · 사용 ${gb(volume.used_bytes)} · 여유 ${gb(volume.free_bytes)} (${number.format(volume.free_percent)}%) · ${labels[volume.state]||"미측정"}`);
+        if(key==="collection"){
+          const state=info.resume_state==="checking_storage"?"보호 중지 유지 · 저장소 복구 확인 대기":
+            info.storage_error==="disk_protection"?"저장 보호 중지 중":
+            info.storage_error?"저장 상태 확인 필요":info.writer_active===true?"저장소 열림":"저장소 미가동";
+          definition(dl,"현재 수집 저장 상태",state);
+          definition(dl,"보호 중지 기준",`여유 ${gb(volume.stop_below_bytes)} 이하`);
+          definition(dl,"용량 재개 조건",`여유 ${gb(volume.resume_above_bytes)} 초과 · 저장소와 쓰기 상태 별도 확인`);
+          const forecast=info.collection_forecast;
+          if(forecast){
+            const reasons={disk_unavailable:"수집 볼륨을 측정하지 못했습니다",measurement_unavailable:"용량 기록을 읽지 못했습니다",
+              insufficient_samples:"현재 저장소의 유효한 일별 표본이 부족합니다",no_positive_growth:"평균 증가량이 0 이하입니다"};
+            if(!forecast.reason&&Number.isFinite(forecast.stop_after_days)&&Number.isFinite(forecast.full_after_days)){
+              const duration=value=>value<1?`${number.format(Math.max(0,Math.round(value*24)))}시간`:`${number.format(Math.round(value*10)/10)}일`;
+              definition(dl,"수집 보호 중지 예상",`약 ${duration(forecast.stop_after_days)} 후${forecast.stop_on?" · "+forecast.stop_on:""}`);
+              definition(dl,"디스크 소진 예상",`약 ${duration(forecast.full_after_days)} 후${forecast.full_on?" · "+forecast.full_on:""}`);
+              definition(dl,"예상 근거",`최근 7일 중 유효 ${number.format(forecast.samples)}일 · 볼륨 사용량 하루 평균 ${gb(forecast.growth_bytes_per_day)} 증가`);
+            }else definition(dl,"수집 중지·소진 예상",reasons[forecast.reason]||"추정 불가");
+          }
+        }
+      }
+    }
+    definition(dl,"합성 기준 Radio 이력 크기",bytes(info?.estimated_bytes));
+    definition(dl,"합성 크기 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
   }
   function rfReasonText(code) {
     return radioReasonLabels[code] || code || "미확인";

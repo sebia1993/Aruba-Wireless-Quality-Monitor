@@ -101,6 +101,25 @@ def _store_default_account(db, username, *, replace=False):
         ON CONFLICT(id) DO UPDATE SET username=excluded.username WHERE ?""", (username, replace))
 
 
+def _registration_roster(db):
+    rows = tuple(db.execute("SELECT id,host,revision FROM profiles ORDER BY id")) if db is not None else ()
+    # Account credentials and mutable observation summaries are deliberately absent.
+    payload = [(slot, host, bytes(revision).hex()) for slot, host, revision in rows]
+    return rows, sha256(json.dumps(payload, separators=(",",":")).encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RegistrationInput:
+    """Private immutable view of the input reviewed against one account revision."""
+
+    hosts: tuple[str, ...]
+    username: str
+    password: str
+    remember: bool
+    account_revision: bytes | None
+    roster_revision: str = ""
+
+
 class Profiles:
     """One instance owns the passwords retained during the desktop session."""
 
@@ -115,6 +134,7 @@ class Profiles:
         self._transient = {}
         self._exception_session = {}
         self._shared_session = None
+        self._shared_session_epoch = object()
         self._lock = RLock()
 
     @contextmanager
@@ -946,13 +966,149 @@ class Profiles:
             if any(profile.username != username for profile in current.values()):
                 raise ValueError("등록된 장비의 공통 조회 계정을 확인하세요.")
             self._shared_session = (username, account[1], password)
+            self._shared_session_epoch = object()
             return True
 
     def forget_session(self):
         with self._lock:
             self._shared_session = None
+            self._shared_session_epoch = object()
             self._transient.clear()
             self._exception_session.clear()
+
+    def preview_device_batch(self, raw):
+        """Validate a bounded paste without provisioning accounts or connecting."""
+        with self._lock:
+            path = self.root / "devices.sqlite3"
+            known = set()
+            if path.exists():
+                try:
+                    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
+                                                 uri=True, timeout=1)) as db:
+                        known = {row[0] for row in db.execute("SELECT host FROM profiles")}
+                except sqlite3.Error as exc:
+                    raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
+        return self._classify_device_batch(raw, known)
+
+    def registration_preview_input(self, raw, *, username=None, password=None, remember=None):
+        """Read the current common account and exact new targets, without creating data."""
+        with self._lock:
+            path = self.root / "devices.sqlite3"
+            rows, roster_revision = _registration_roster(None)
+            account, saved = None, ""
+            if path.exists():
+                try:
+                    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
+                                                 uri=True, timeout=1)) as db:
+                        db.execute("BEGIN")
+                        rows, roster_revision = _registration_roster(db)
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_account'").fetchone():
+                            account = db.execute("SELECT username, revision, credential IS NOT NULL "
+                                                 "FROM shared_account WHERE id=1").fetchone()
+                            if account is not None:
+                                _, saved, _ = self._read_shared(db)
+                except sqlite3.Error as exc:
+                    raise ValueError("기존 장비 목록을 확인할 수 없습니다. 다시 불러오세요.") from exc
+            registered = {row[1] for row in rows}
+            if account is None:
+                if registered or type(remember) is not bool:
+                    raise ValueError("공통 조회 계정과 보관 방식을 먼저 확인하세요.")
+                revision = None
+            else:
+                if username is not None or remember is not None or (password is not None and saved):
+                    raise ValueError("저장된 공통 조회 계정의 변경은 계정 설정에서 진행하세요.")
+                username, revision, remember = account
+                if not isinstance(revision, bytes) or not 1 <= len(revision) <= 64:
+                    raise ValueError("공통 조회 계정을 다시 확인하세요.")
+                password = saved if password is None else password
+                remember = bool(remember)
+
+            _validate_username(username)
+            _validate_password(password, required=True)
+            plan = self._classify_device_batch(raw, registered)
+            self._require_ready_device_batch(plan)
+            hosts = tuple(row["host"] for row in plan["entries"] if row["state"] == "new")
+            return RegistrationInput(hosts, username, password, remember, revision, roster_revision)
+
+    @staticmethod
+    def _require_ready_device_batch(plan):
+        if plan["invalid_count"]:
+            invalid = [row for row in plan["entries"] if row["state"] == "invalid"]
+            locations = ", ".join(f'{row["row"]}행 {row["column"]}번째' for row in invalid[:8])
+            suffix = f" 외 {len(invalid)-8}건" if len(invalid)>8 else ""
+            raise ValueError(f"관리 IP 형식 오류 {len(invalid)}건: {locations}{suffix}. "
+                             "주소를 수정하거나 해당 항목을 제거한 뒤 다시 확인하세요.")
+        if not plan["ready"]:
+            raise ValueError("신규 주소를 한 번에 1대에서 20대까지 확인하세요.")
+
+    @staticmethod
+    def _classify_device_batch(raw, known):
+        if not isinstance(raw, str) or len(raw) > 12_000:
+            raise ValueError("붙여넣은 주소가 너무 깁니다. 한 번에 20대씩 나눠 입력하세요.")
+        entries, seen = [], set()
+        counts = dict.fromkeys(("new", "registered", "duplicate", "invalid"), 0)
+        for row, line in enumerate(raw.splitlines(), 1):
+            # Preserve physical columns in TSV, even when earlier cells are blank.
+            # Other text keeps its existing whitespace/comma token positions.
+            if "\t" in line:
+                words = ((column, word) for column, cell in enumerate(line.split("\t"), 1)
+                         for word in re.findall(r"[^\s,]+", cell))
+            else:
+                words = enumerate(re.findall(r"[^\s,]+", line), 1)
+            for column, word in words:
+                if len(entries) >= 256:
+                    raise ValueError("붙여넣은 주소가 너무 많습니다. 한 번에 20대씩 나눠 입력하세요.")
+                item = {"row": row, "column": column}
+                try:
+                    if len(word) > 45:
+                        raise ValueError()
+                    # Reuse normal IPv4/IPv6 validation without user credentials.
+                    address = DeviceProfile("WLC-1", word, "preview").host
+                except ValueError:
+                    state = "invalid"
+                else:
+                    state = "duplicate" if address in seen else "registered" if address in known else "new"
+                    item["host"] = address
+                    seen.add(address)
+                counts[state] += 1
+                entries.append({**item, "state": state})
+        over = counts["new"] > 20
+        return {"entries": entries, **{k + "_count": v for k, v in counts.items()},
+                "over_limit": over, "ready": 0 < counts["new"] <= 20 and counts["invalid"] == 0}
+    def storage_resume_epoch(self):
+        """No password or DPAPI read: eligibility for the current memory-only shared login."""
+        with self._lock:
+            return self._shared_session_epoch if self._shared_session is not None else None
+
+    def storage_resume_identity_current(self, profile, fingerprint, epoch, *, password=None):
+        """Return non-secret registered identity evidence or None if no longer eligible."""
+        with self._lock:
+            session=self._shared_session
+            if (epoch is not self._shared_session_epoch or session is None or session[0]!=profile.username
+                    or (password is not None and password != session[2])):
+                return None
+            try:
+                with closing(sqlite3.connect((self.root/"devices.sqlite3").absolute().as_uri()+"?mode=ro",
+                                             uri=True,timeout=.15)) as db:
+                    db.execute("BEGIN")
+                    account=db.execute("SELECT username,revision,credential IS NULL FROM shared_account WHERE id=1").fetchone()
+                    endpoint=db.execute(f"SELECT {_COLUMNS},revision,credential IS NULL FROM profiles WHERE id=?",(profile.id,)).fetchone()
+                    role=db.execute("SELECT role FROM device_roles WHERE host=?",(profile.host,)).fetchone()
+                    key=db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",(profile.host,)).fetchone()
+                    blocked=db.execute("SELECT 1 FROM paused_collection WHERE host=? UNION ALL "
+                        "SELECT 1 FROM wlc_account_exceptions WHERE id=? LIMIT 1",(profile.host,profile.id)).fetchone()
+                if (account!=(session[0],session[1],1) or endpoint is None or DeviceProfile(*endpoint[:-2])!=profile
+                        or not isinstance(endpoint[-2],bytes) or not endpoint[-2] or endpoint[-1]!=1
+                        or (role is not None and role[0] not in ("wlc","mm"))
+                        or blocked is not None or (key or (profile.fingerprint,))[0]!=fingerprint
+                        or profile.fingerprint not in ("",fingerprint)):
+                    return None
+                keys,revoked=_configured_keys(profile.host,22,fingerprint,profile.known_hosts)
+                if fingerprint in revoked or (keys and not all(k.fingerprint==fingerprint for k in keys)):
+                    return None
+                return endpoint[-2],role[0] if role else "wlc"
+            except (OSError,sqlite3.Error,ValueError,HostKeyUnapproved):
+                return None
 
     def append_shared_devices(self, hosts):
         """Add saved addresses without replacing existing profiles or account material."""
@@ -964,29 +1120,267 @@ class Profiles:
             registered = db.execute("SELECT id,host FROM profiles").fetchall()
             if not shared or not registered:
                 raise ValueError("공통 조회 계정과 장비를 먼저 등록하세요.")
-            username = shared[0]
-            ids = {row[0] for row in registered}
-            addresses = {row[1] for row in registered}
-            free = (f"WLC-{n}" for n in count(1) if f"WLC-{n}" not in ids)
-            additions, errors = [], []
-            for line, host in enumerate(hosts, 1):
-                try:
-                    if type(host) is not str or len(host)>45:
-                        raise ValueError
-                    address = DeviceProfile("WLC-1",host,username).host
-                except ValueError:
-                    errors.append(f"{line}번: 올바른 관리 IP가 아닙니다.")
-                    continue
-                if address in addresses:
-                    errors.append(f"{line}번: 이미 등록됐거나 입력이 중복됐습니다.")
-                    continue
-                addresses.add(address)
-                additions.append((next(free),address,username,"","",secrets.token_bytes(16),None))
-            if errors:
-                raise ValueError(" ".join(errors))
-            db.executemany("""INSERT INTO profiles
-                (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
+            additions=self._new_shared_device_rows(hosts,registered,shared[0])
+            self._prune_device_batch_reviews(db)
+            self._insert_shared_device_rows(db, additions)
         return len(additions)
+
+    @staticmethod
+    def _new_shared_device_rows(hosts, registered, username):
+        ids = {row[0] for row in registered}
+        addresses = {row[1] for row in registered}
+        free = (f"WLC-{n}" for n in count(1) if f"WLC-{n}" not in ids)
+        additions, errors = [], []
+        for line, host in enumerate(hosts, 1):
+            try:
+                if type(host) is not str or len(host)>45:
+                    raise ValueError
+                address = DeviceProfile("WLC-1",host,username).host
+            except ValueError:
+                errors.append(f"{line}번: 올바른 관리 IP가 아닙니다.")
+                continue
+            if address in addresses:
+                errors.append(f"{line}번: 이미 등록됐거나 입력이 중복됐습니다.")
+                continue
+            addresses.add(address)
+            additions.append((next(free),address,username,"","",secrets.token_bytes(16),None))
+        if errors:
+            raise ValueError(" ".join(errors))
+        return additions
+
+    @staticmethod
+    def _insert_shared_device_rows(db, additions):
+        db.executemany("""INSERT INTO profiles
+            (id,host,username,fingerprint,known_hosts,revision,credential) VALUES(?,?,?,?,?,?,?)""", additions)
+
+    @staticmethod
+    def _has_device_batch_reviews(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='device_batch_review'").fetchone()
+
+    @classmethod
+    def _prune_device_batch_reviews(cls, db):
+        if cls._has_device_batch_reviews(db):
+            db.execute("""DELETE FROM device_batch_review AS r WHERE NOT EXISTS
+                          (SELECT 1 FROM profiles p WHERE p.id=r.slot AND p.host=r.host)""")
+
+    def stage_shared_devices(self, raw):
+        """Persist the batch before login; new rows remain ineligible for collection."""
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            shared=db.execute("SELECT username FROM shared_account WHERE id=1").fetchone()
+            if not shared:
+                raise ValueError("공통 조회 계정을 먼저 준비하세요.")
+            registered=db.execute("SELECT id,host FROM profiles").fetchall()
+            plan=self._classify_device_batch(raw,{host for _,host in registered})
+            self._require_ready_device_batch(plan)
+            additions=self._new_shared_device_rows(
+                (entry["host"] for entry in plan["entries"] if entry["state"]=="new"),registered,shared[0])
+            return self._stage_batch_rows(db, additions)
+
+    @staticmethod
+    def _device_batch_role_columns(db):
+        return {row[1] for row in db.execute("PRAGMA table_info(device_batch_review)")}
+
+    @classmethod
+    def _ensure_device_batch_role_columns(cls, db):
+        cols=cls._device_batch_role_columns(db)
+        for name in ("requested_role","review_pin"):
+            if name not in cols:
+                db.execute("ALTER TABLE device_batch_review ADD COLUMN "+name+" TEXT")
+
+    def _stage_batch_rows(self, db, additions):
+        db.execute("""CREATE TABLE IF NOT EXISTS device_batch_review(
+            slot TEXT PRIMARY KEY, host TEXT NOT NULL, state TEXT NOT NULL)""")
+        self._ensure_device_batch_role_columns(db)
+        self._prune_device_batch_reviews(db)
+        self._insert_shared_device_rows(db, additions)
+        db.executemany("INSERT INTO device_batch_review(slot,host,state) VALUES (?,?,'not_attempted')",
+                       [(row[0], row[1]) for row in additions])
+        return [{"id":row[0],"host":row[1],"state":"not_attempted"} for row in additions]
+
+    def stage_first_device_batch(self, raw, username, password, remember):
+        # No account update/replacement path: this is only for an empty setup.
+        _validate_username(username)
+        _validate_password(password, required=True)
+        if type(remember) is not bool:
+            raise ValueError("계정 보관 방식을 선택하세요.")
+        plan=self._classify_device_batch(raw, set())
+        self._require_ready_device_batch(plan)
+        with self._lock:
+            revision=secrets.token_bytes(16)
+            with self._database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM profiles UNION ALL SELECT 1 FROM shared_account LIMIT 1").fetchone():
+                    raise ValueError("기존 장비 또는 공통 계정이 있습니다. 최신 목록에서 다시 확인하세요.")
+                additions=self._new_shared_device_rows(
+                    (entry["host"] for entry in plan["entries"] if entry["state"]=="new"), (), username)
+                encrypted=None
+                if remember:
+                    payload={"scope":"shared-controller-account","username":username,
+                             "revision":revision.hex(),"password":password}
+                    encrypted=dpapi.protect(json.dumps(payload,ensure_ascii=False).encode("utf-8"))
+                _store_default_account(db, username, replace=True)
+                db.execute("INSERT INTO shared_account(id,username,revision,credential) VALUES(1,?,?,?)",
+                           (username,revision,encrypted))
+                result=self._stage_batch_rows(db,additions)
+            # Publish a transient password only after the durable transaction committed.
+            self._shared_session=None if remember else (username, revision, password)
+            return result
+
+    def commit_registration_review(self, intent, entries, *, authorized):
+        """Add reviewed addresses without replacing an account or enabling a collector."""
+        # The caller holds the Desktop mutation lock and supplies consumed
+        # server-side receipts only. Never accept statuses or keys over HTTP.
+        from .registration_preview import _AUTHENTICATED, _OTHER
+
+        if (not isinstance(intent, RegistrationInput) or not 1 <= len(intent.hosts) <= 20
+                or len(entries) != len(intent.hosts)):
+            raise ValueError("검토한 장비 목록을 다시 확인하세요.")
+        new_session = None
+        with self._lock:
+            with self._database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                account = db.execute("SELECT username,revision,credential IS NOT NULL "
+                                     "FROM shared_account WHERE id=1").fetchone()
+                registered, roster_revision = _registration_roster(db)
+                if intent.roster_revision != roster_revision:
+                    raise ValueError("기존 장비 목록이 바뀌었습니다. 다시 확인하세요.")
+                if intent.account_revision is None:
+                    if account or registered:
+                        raise ValueError("공통 조회 계정 또는 장비 목록이 바뀌었습니다.")
+                else:
+                    expected = (intent.username,intent.account_revision,int(intent.remember))
+                    if account != expected:
+                        raise ValueError("공통 조회 계정이 바뀌었습니다. 다시 확인하세요.")
+                    _, password, _ = self._read_shared(db)
+                    if ((password and password != intent.password) or (intent.remember and not password)):
+                        raise ValueError("공통 조회 계정의 인증정보를 다시 확인하세요.")
+                    if not password:
+                        new_session = (intent.username,intent.account_revision,intent.password)
+                additions = self._new_shared_device_rows(intent.hosts,registered,intent.username)
+                for host,(state,pin) in zip(intent.hosts,entries,strict=True):
+                    if state in _AUTHENTICATED:
+                        pinned = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",
+                                            (host,)).fetchone()
+                        if not isinstance(pin,str) or not pin or pinned != (pin,):
+                            raise ValueError("검토 이후 장비 신뢰 정보가 바뀌었습니다. 다시 확인하세요.")
+                    elif state not in _OTHER or pin is not None:
+                        raise ValueError("장비 확인 결과를 다시 확인하세요.")
+                if not authorized():
+                    raise ValueError("연결 확인 이후 작업 범위가 바뀌었습니다.")
+                if account is None:
+                    revision = secrets.token_bytes(16)
+                    credential = None
+                    if intent.remember:
+                        payload = {"scope":"shared-controller-account","username":intent.username,
+                                   "revision":revision.hex(),"password":intent.password}
+                        credential = dpapi.protect(json.dumps(payload,ensure_ascii=False).encode("utf-8"))
+                    else:
+                        new_session = (intent.username,revision,intent.password)
+                    _store_default_account(db,intent.username,replace=True)
+                    db.execute("INSERT INTO shared_account(id,username,revision,credential) VALUES(1,?,?,?)",
+                               (intent.username,revision,credential))
+                added = self._stage_batch_rows(db,additions)
+                for row,(state,pin) in zip(added,entries,strict=True):
+                    db.execute("UPDATE device_batch_review SET state=?,review_pin=? WHERE slot=? AND host=?",
+                               (state,pin if state=="role_unknown" else None,row["id"],row["host"]))
+                    row["state"] = state
+                if not authorized():
+                    raise ValueError("장비 저장 중 작업 범위가 바뀌었습니다.")
+            if new_session is not None:
+                self._shared_session = new_session
+        return added
+
+    def device_batch_reviews(self):
+        if not (self.root/"devices.sqlite3").exists():
+            return {}
+        with self._lock,self._database() as db:
+            if not self._has_device_batch_reviews(db):
+                return {}
+            has_intent={"requested_role","review_pin"} <= self._device_batch_role_columns(db)
+            fields="r.requested_role,r.review_pin" if has_intent else "NULL,NULL"
+            rows=db.execute(f"""SELECT r.slot,r.state,{fields},k.fingerprint
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
+                LEFT JOIN ssh_host_keys k ON k.host=p.host AND k.port=22""")
+            return {slot:{"state":state, **({"can_choose_role":True,
+                        **({"requested_role":role} if role in ("wlc","mm") else {})}
+                        if state=="role_unknown" and pin and pin==current else {})}
+                    for slot,state,role,pin,current in rows}
+
+    def record_device_batch_role_intent(self, profile, role):
+        """Record a desired type for an exact authenticated unknown, not verified role."""
+        if role not in ("wlc","mm"):
+            return False
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if (not self._has_device_batch_reviews(db)
+                    or not {"requested_role","review_pin"} <= self._device_batch_role_columns(db)):
+                return False
+            return db.execute("""UPDATE device_batch_review AS r SET requested_role=?
+                WHERE r.slot=? AND r.host=? AND r.state='role_unknown' AND r.review_pin IS NOT NULL
+                AND EXISTS (SELECT 1 FROM profiles p JOIN ssh_host_keys k ON k.host=p.host AND k.port=22
+                    WHERE p.id=r.slot AND p.host=r.host AND p.username=?
+                      AND p.fingerprint=? AND p.known_hosts=? AND k.fingerprint=r.review_pin)
+                AND NOT EXISTS (SELECT 1 FROM paused_collection WHERE host=r.host)""",
+                (role,profile.id,profile.host,profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
+
+    def device_batch_credential(self, profile):
+        with self._lock,self._database() as db:
+            db.execute("BEGIN")
+            row=db.execute("""SELECT p.revision,a.revision,p.username,p.fingerprint,p.known_hosts
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
+                JOIN shared_account a ON a.id=1 AND a.username=p.username
+                WHERE p.id=? AND p.host=?""",(profile.id,profile.host)).fetchone()
+            username,password,_=self._read_shared(db)
+            if (not row or tuple(row[2:])!=(profile.username,profile.fingerprint,profile.known_hosts)
+                    or username!=profile.username or not password):
+                raise ValueError("최신 장비 목록에서 공통 계정을 확인하세요.")
+            return tuple(row[:2]),password
+
+    def record_device_batch_review(self, profile, guard, state, *, unknown_key=None):
+        if state not in {"verified_mm","verified_wlc","role_unknown","auth_failed","trust_required",
+                         "role_blocked","role_conflict","unreachable","connection_failed","close_failed","start_failed"}:
+            raise ValueError("장비 연결 확인 상태를 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._ensure_device_batch_role_columns(db)
+            return db.execute("""UPDATE device_batch_review SET state=?,
+                requested_role=CASE WHEN review_pin=? AND ?='role_unknown' THEN requested_role ELSE NULL END,
+                review_pin=?
+                WHERE slot=? AND host=? AND EXISTS (
+                    SELECT 1 FROM profiles p JOIN shared_account a ON a.id=1 AND a.username=p.username
+                    WHERE p.id=? AND p.host=? AND p.revision=? AND a.revision=?
+                      AND p.username=? AND p.fingerprint=? AND p.known_hosts=?)""",
+                (state,unknown_key,state,unknown_key if state=="role_unknown" else None,
+                 profile.id,profile.host,profile.id,profile.host,*guard,
+                 profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
+
+    def admit_device_batch(self, profile, guard, role, authenticated_key, *, keep_review=False):
+        """Persist only a role whose recent shared-account connection is still trusted."""
+        if (role not in ("wlc","mm") or type(authenticated_key) is not str
+                or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}",authenticated_key)):
+            return False
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("""SELECT r.state,p.revision,a.revision,p.username,p.fingerprint,p.known_hosts,
+                    COALESCE(k.fingerprint,'')
+                FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
+                JOIN shared_account a ON a.id=1 AND a.username=p.username
+                LEFT JOIN ssh_host_keys k ON k.host=p.host AND k.port=22
+                WHERE p.id=? AND p.host=?""",(profile.id,profile.host)).fetchone()
+            if (not row or row[0]!="verified_"+role or tuple(row[1:3])!=guard
+                    or tuple(row[3:6])!=(profile.username,profile.fingerprint,profile.known_hosts)
+                    or row[6] and row[6]!=authenticated_key or profile.fingerprint and profile.fingerprint!=authenticated_key):
+                return False
+            if authenticated_key not in self.trusted_role_keys(profile.id,profile.host):
+                return False
+            if role=="mm":
+                db.execute("INSERT OR REPLACE INTO device_roles(host,role) VALUES(?,'mm')",(profile.host,))
+            else:
+                db.execute("DELETE FROM device_roles WHERE host=?",(profile.host,))
+            if not keep_review:
+                db.execute("DELETE FROM device_batch_review WHERE slot=? AND host=?",(profile.id,profile.host))
+            return True
 
     def replacement_impact(self, hosts, username):
         """Return roster impact from one read-only snapshot without loading secrets."""
@@ -1066,6 +1460,10 @@ class Profiles:
                 db.execute("DELETE FROM wan_slow_links WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM paused_collection WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM device_roles WHERE host NOT IN (SELECT host FROM profiles)")
+                self._prune_device_batch_reviews(db)
+                if self._has_device_batch_reviews(db):
+                    self._ensure_device_batch_role_columns(db)
+                    db.execute("UPDATE device_batch_review SET state='not_attempted', requested_role=NULL, review_pin=NULL")
                 _store_default_account(db, username, replace=True)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)
@@ -1081,6 +1479,7 @@ class Profiles:
                 valid={r[0] for r in db.execute("SELECT id FROM wlc_account_exceptions")}
             self._exception_session={k:v for k,v in self._exception_session.items() if k in valid}
             self._shared_session = None if remember else (username, revision, password)
+            self._shared_session_epoch = object()
             self._transient.clear()
             return old_user != username or old_password != password
 
@@ -1095,7 +1494,8 @@ class Profiles:
             raise ValueError("장비 등록이 변경되었습니다.")
         return replace(profile,username=username),row[0]
 
-    def save_verified_exception(self, profile, candidate, password, remember, expected_revision):
+    def save_verified_exception(self, profile, candidate, password, remember, expected_revision,
+                                *, registration_evidence=None):
         if type(remember) is not bool or replace(candidate,username=profile.username)!=profile:
             raise ValueError("개별 계정 적용 범위를 확인하세요.")
         _validate_password(password,required=True)
@@ -1106,6 +1506,19 @@ class Profiles:
             cur=db.execute(f"SELECT {_COLUMNS},revision FROM profiles WHERE id=?",(profile.id,)).fetchone()
             if not cur or DeviceProfile(*cur[:5])!=profile or cur[5]!=expected_revision:
                 raise ValueError("연결 확인 이후 장비 등록이 변경되었습니다.")
+            if registration_evidence is not None:
+                role,key = registration_evidence
+                row=db.execute("SELECT state FROM device_batch_review WHERE slot=? AND host=?",
+                               (profile.id,profile.host)).fetchone()
+                if (role not in ("mm","wlc") or row!=("auth_failed",)
+                        or db.execute("SELECT 1 FROM paused_collection WHERE host=?",(profile.host,)).fetchone()
+                        or not isinstance(key,str) or key not in self.trusted_role_keys(profile.id,profile.host)):
+                    raise ValueError("등록 장비의 인증·신뢰 및 역할을 다시 확인하세요.")
+                if role=="mm":
+                    db.execute("INSERT OR REPLACE INTO device_roles(host,role) VALUES(?,'mm')",(profile.host,))
+                else:
+                    db.execute("DELETE FROM device_roles WHERE host=?",(profile.host,))
+                db.execute("DELETE FROM device_batch_review WHERE slot=? AND host=?",(profile.id,profile.host))
             revision=secrets.token_bytes(16)
             blob=None
             if remember:
@@ -1243,6 +1656,7 @@ class Profiles:
                 db.execute("DELETE FROM paused_collection WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
                 db.execute("DELETE FROM device_roles WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
+                self._prune_device_batch_reviews(db)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)
             self._transient.pop(id, None)
@@ -1267,7 +1681,7 @@ def _initialize_host_pins(db):
     db.commit()
 
 
-def _remember_host_key(profile, port, fingerprint, stopped):
+def _remember_host_key(profile, port, fingerprint, stopped, *, pin_store=None):
     # Keep endpoint pins independent of profile edits, deletion and password storage.
     endpoint = (profile.host, port)
 
@@ -1292,7 +1706,7 @@ def _remember_host_key(profile, port, fingerprint, stopped):
         return True
 
     try:
-        store = Profiles()
+        store = Profiles() if pin_store is None else pin_store
         path = store.root / "devices.sqlite3"
         if path.is_file():
             # Profiles._database also initializes the version receipt, which needs a
@@ -1466,10 +1880,16 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None,
+                 rejoin_authority=None, pin_store=None):
+        if rejoin_authority is not None and (not callable(rejoin_authority) or stopped is None
+                or not profile.fingerprint or role_keys!=(profile.fingerprint,)):
+            raise ValueError("재개 자격 및 기존 SSH 키를 확인하세요.")
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
         self.role_keys = role_keys
+        self.pin_store = pin_store
+        self._rejoin_authority = rejoin_authority
         self.stopped = stopped
         self._device_socket = None
 
@@ -1500,10 +1920,17 @@ class _DeviceSSH(PinnedSSH):
             key = client.get_transport().get_remote_server_key()
             if self.role_keys is not None and key.fingerprint not in self.role_keys:
                 raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
-            _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
+            if self._rejoin_authority is None:
+                args = (self.profile, self.port, key.fingerprint, self.stopped)
+                if self.pin_store is None:
+                    _remember_host_key(*args)
+                else:
+                    _remember_host_key(*args, pin_store=self.pin_store)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
                 raise ConnectionAbortedError("장비 연결을 중지했습니다.")
+            if self._rejoin_authority is not None and (self._rejoin_authority() is not True or self.stopped.is_set()):
+                raise ConnectionAbortedError("저장소 복구 자동 재개 자격이 변경되었습니다.")
             return password
 
         sock = _DeviceSocket(self.host, self.stopped) if self.stopped is not None else None
@@ -1539,12 +1966,16 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None,
+                 rejoin_authority=None, _pin_store=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys)
+    if _pin_store is not None and not isinstance(_pin_store, Profiles):
+        raise ValueError("invalid local SSH pin store")
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys,
+                           rejoin_authority=rejoin_authority, pin_store=_pin_store)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

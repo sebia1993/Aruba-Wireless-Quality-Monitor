@@ -86,3 +86,18 @@ class StartupCohortTests(TestCase):
             web.monitor.resolve('WLC-1',ok=False)
             until(lambda:api('startup_status')[1]['startup'].get('id')!=old)
             self.assertEqual(len(web.monitor.requests),1)
+
+
+class StartupPendingRegistrationTests(TestCase):
+    def test_all_pending_registration_is_not_started_or_counted(self):
+        with TemporaryDirectory() as tmp,server(Path(tmp)/'desktop') as (url,key,web):
+            web.profiles.stage_first_device_batch('192.0.2.1','fixture','fixture-only-password',False)
+            def api(action,**fields):return _post_devices(urlsplit(url).port,key,{'action':action,**fields})
+            self.assertEqual(api('startup_begin',header_revision=web.observation_scope_revision)[0],200)
+            until(lambda:api('startup_status')[1]['startup']['phase']=='unchanged')
+            result=api('startup_status')[1]['startup']
+            self.assertEqual(result['reason'],'registration_review_pending')
+            self.assertEqual(result['targets'],[])
+            self.assertEqual(result['first_results'],0)
+            self.assertFalse(web.monitor.requests)
+            self.assertEqual(web.profiles.device_batch_reviews()['WLC-1']['state'],'not_attempted')

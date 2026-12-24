@@ -262,15 +262,23 @@ def _release_win32_mutex(handle):
 class ControlLedger:
     """Durable, hash-chained control-plane ledger isolated under <state_root>/control/."""
 
-    def __init__(self, state_root, *, clock=time.time):
+    def __init__(self, state_root, *, clock=time.time, service_owner=None):
         self.root = Path(state_root).resolve()
         self.clock = clock
+        self._service_owner=service_owner
         self.control_dir = safe_path(self.root, CONTROL_DIR)
         self.db_path = safe_path(self.root, LEDGER_DB)
         self._init_schema()
 
+    def _mutex(self):
+        return cross_session_mutex(self.root,strict_global=True) if self._service_owner is not None else cross_session_mutex(self.root)
+
     def _connect(self):
-        self.control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self._service_owner is not None:
+            from .service_storage_security import prepare_runtime_service_control_ledger
+            prepare_runtime_service_control_ledger(self.root,self._service_owner)
+        else:
+            self.control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         db = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
@@ -280,7 +288,7 @@ class ControlLedger:
 
     @contextmanager
     def _exclusive(self, *, allow_during_restore=False):
-        with cross_session_mutex(self.root):
+        with self._mutex():
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
@@ -300,7 +308,7 @@ class ControlLedger:
                     raise
 
     def _init_schema(self):
-        with cross_session_mutex(self.root):
+        with self._mutex():
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
@@ -396,7 +404,7 @@ class ControlLedger:
         return next_seq
 
     def continuity_info(self) -> dict:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             meta = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM control_meta")}
             return {
                 "installation_id": meta.get("installation_id"),
@@ -408,7 +416,7 @@ class ControlLedger:
 
     def verify_continuity(self) -> dict:
         """Verify installation_id, monotonic ledger_seq, SHA-256 hash chain, and lock consistency."""
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             meta = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM control_meta")}
             installation_id = meta.get("installation_id")
             if not installation_id or len(installation_id) < 16:
@@ -448,14 +456,14 @@ class ControlLedger:
             }
 
     def blocking_actions(self) -> list:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT * FROM control_actions WHERE state IN ('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') ORDER BY created_at DESC"
             ).fetchall()
             return [dict(r) for r in rows]
 
     def active_lock(self) -> dict | None:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             row = db.execute("SELECT * FROM control_locks WHERE lock_name='global_ap_reboot'").fetchone()
             return dict(row) if row else None
 
@@ -529,7 +537,7 @@ class ControlLedger:
             return seq
 
     def list_actions(self, *, limit: int = 100) -> list:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT * FROM control_actions ORDER BY created_at DESC, ledger_seq DESC LIMIT ?",
                 (max(1, min(500, int(limit))),),
@@ -542,7 +550,7 @@ class ControlLedger:
             return out
 
     def list_audit_mirror(self, *, limit: int = 100) -> list:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT * FROM control_audit_mirror ORDER BY audit_id DESC LIMIT ?",
                 (max(1, min(500, int(limit))),),
@@ -555,7 +563,7 @@ class ControlLedger:
             return out
 
     def get_action(self, request_id: str) -> dict | None:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             row = db.execute("SELECT * FROM control_actions WHERE request_id=?", (request_id,)).fetchone()
             if row is None:
                 return None
@@ -564,7 +572,7 @@ class ControlLedger:
             return d
 
     def get_action_by_idempotency(self, idempotency_key: str) -> dict | None:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             row = db.execute("SELECT * FROM control_actions WHERE idempotency_key=?", (idempotency_key,)).fetchone()
             if row is None:
                 return None

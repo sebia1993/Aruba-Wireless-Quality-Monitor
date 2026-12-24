@@ -51,6 +51,20 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertEqual(self._status()['retry'],0)
         self.assertFalse(self.logins);self._assert_preserved()
 
+    def test_existing_collection_excludes_pending_registration(self):
+        # C's explicit registration confirmation is not implicit header-start
+        # authority. Only the one admitted existing device is a startup target.
+        intent=self.profiles.registration_preview_input("192.0.2.2")
+        added=self.profiles.commit_registration_review(intent,[("not_attempted",None)],authorized=lambda:True)
+        self.assertEqual(added[0]["id"],"WLC-2")
+        self.assertEqual(self._begin()[0],200)
+        until(lambda:self._status()['phase']=='complete')
+        receipt=self._status()
+        self.assertEqual([row['id'] for row in receipt['targets']],['WLC-1'])
+        self.assertEqual(receipt['first_results'],1)
+        self.assertEqual([p.id for p in self.logins],['WLC-1'])
+        self.assertEqual(self.profiles.device_batch_reviews()['WLC-2']['state'],'not_attempted')
+
     def test_progress_cancel_locked_storage_no_late_ssh(self):
         with closing(sqlite3.connect(self.core)) as writer:
             writer.execute('BEGIN IMMEDIATE'); started=time.monotonic()

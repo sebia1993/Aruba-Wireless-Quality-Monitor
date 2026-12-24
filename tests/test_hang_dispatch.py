@@ -38,6 +38,9 @@ class IntegratedDispatch(unittest.TestCase):
         folder = self.enterContext(TemporaryDirectory())
         self.now = int(time.time())
         self.store = Store(Path(folder),recover=False)
+        # The operator report and detector must use the same simulated UTC.
+        # A busy Windows runner can otherwise record a report in the fixture future.
+        self.store.hang.clock = lambda: self.now
         self.addCleanup(self.store.close)
         self.adapter = Mock()
         self.policy = HangPolicy(enabled=True,allow_targeted_detail=True)

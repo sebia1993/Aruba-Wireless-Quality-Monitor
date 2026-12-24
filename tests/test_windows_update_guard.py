@@ -96,3 +96,70 @@ class SCMGuardTests(unittest.TestCase):
                     guard(sync_command=True)
                     self.assertEqual(current[0], legacy)
                 self.assertTrue(fake.OpenService.call_args.args[2] & fake.SERVICE_CHANGE_CONFIG)
+
+    def test_storage_manager_guard_rechecks_exact_unified_registration(self):
+        with tempfile.TemporaryDirectory() as td:
+            installed=Path(td)/"AWQM"
+            installed.mkdir()
+            (installed/"AWQM.exe").touch()
+            (installed/"_internal").mkdir()
+            (installed/"VERSION.txt").write_text("1.0.63",encoding="utf-8")
+            cfg=SimpleNamespace(account="fixture")
+            command=[f'"{installed/"AWQM.exe"}" --service']
+            account=[cfg.account]
+            current=[1,4]
+            fake=SimpleNamespace(SC_MANAGER_CONNECT=1,SERVICE_QUERY_CONFIG=1,SERVICE_QUERY_STATUS=4,
+                SERVICE_STOPPED=1,SERVICE_WIN32_OWN_PROCESS=16,SERVICE_AUTO_START=2,SERVICE_DEMAND_START=3,
+                SERVICE_DISABLED=4, OpenSCManager=Mock(),OpenService=Mock(),CloseServiceHandle=Mock(),
+                QueryServiceStatus=lambda *_:(16,current[0]),
+                QueryServiceConfig=lambda *_:(16,current[1],1,command[0],None,0,[],account[0],"AWQM"),
+                ChangeServiceConfig=Mock())
+            with patch.dict(sys.modules,{"win32service":fake}),patch("awqm.windows_update.account_sid",side_effect=str), \
+                 patch("awqm.manager.verify_recovery") as recovery:
+                with scm_stopped(cfg,installed,require_disabled=True,require_exact_command=True) as prove:
+                    prove()
+                    command[0]=f'"{installed/"AWQM_Service.exe"}"'
+                    with self.assertRaises(ValueError):prove()
+                    command[0]=f'"{installed/"AWQM.exe"}" --service'
+                    current[1]=3
+                    with self.assertRaises(RuntimeError):prove()
+                    current[1]=4;account[0]="not-current"
+                    with self.assertRaises(ValueError):prove()
+                    account[0]=cfg.account;current[0]=7
+                    with self.assertRaises(RuntimeError):prove()
+                self.assertGreaterEqual(recovery.call_count,2)
+                fake.ChangeServiceConfig.assert_not_called()
+
+    def test_legacy_update_refuses_selected_storage_or_restore_receipt_before_file_changes(self):
+        from awqm.windows_update import manage_update
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"AWQM"
+            config=root/"config"
+            config.mkdir(parents=True)
+            cfg=SimpleNamespace(root=root,account="fixture")
+            for name in ("storage-locations.json","observation-restore-pointer.json"):
+                marker=config/name
+                marker.write_text("{}")
+                for action in ("prepare-update","switch-program","reverse-program","rollback-data","switch-status"):
+                    with patch("awqm.windows_update.require_admin"),patch("awqm.windows_update.check_layout",side_effect=AssertionError("legacy update reached layout with selected storage")) as layout,patch("awqm.windows_update.bundle_path") as bundle:
+                        with self.assertRaisesRegex(ValueError,"selected storage"):
+                            manage_update(cfg,SimpleNamespace(action=action))
+                        layout.assert_not_called()
+                        bundle.assert_not_called()
+                    self.assertEqual(marker.read_text(),"{}")
+                marker.unlink()
+
+    def test_default_storage_admitted_and_late_pointer_never_ignored(self):
+        from awqm.windows_update import require_fixed_update_storage
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"AWQM"
+            config=root/"config"
+            config.mkdir(parents=True)
+            require_fixed_update_storage(root)
+            pointer=config/"observation-restore-pointer.json"
+            pointer.write_text("corrupt")
+            with self.assertRaisesRegex(ValueError,"selected storage"):
+                require_fixed_update_storage(root)
+            self.assertEqual(pointer.read_text(),"corrupt")
+            pointer.unlink()
+            require_fixed_update_storage(root)

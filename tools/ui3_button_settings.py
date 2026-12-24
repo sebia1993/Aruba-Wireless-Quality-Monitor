@@ -53,6 +53,46 @@ def exercise(page):
         expect(menu).to_be_visible()
         expect(menu.get_by_role("button").first).to_be_focused()
 
+def desktop_exercise(page):
+    """The approved Desktop entry is a direct three-tab layout, not the old hub."""
+    page.locator('#nav [data-view="settings"]').click()
+    tabs=page.get_by_role("tablist",name="환경 설정 분류")
+    expect(tabs.get_by_role("tab")).to_have_text(["장비 및 계정","수집 및 알림","데이터 관리"])
+    expect(page.get_by_role("navigation",name="설정 바로가기",exact=True)).to_have_count(0)
+    expect(tabs.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
+    from tools.ui3_routes import open_display_options
+    open_display_options(page)
+    light=page.locator("#v15-display-theme [data-setting-value=light]")
+    light.focus()
+    page.keyboard.press("Space")
+    expect(light).to_have_attribute("aria-pressed","true")
+    count=page.locator('#v15-display-ap-size [data-setting-value="100"]')
+    count.click()
+    expect(count).to_have_attribute("aria-pressed","true")
+    page.locator("#operator-display-settings > summary").click()
+    page.locator("#settings-control-account > summary").press("Enter")
+    expect(page.locator("#v15-control-account-slot")).to_be_visible()
+    page.locator("#settings-control-account > summary").press("Enter")
+    tabs.get_by_role("tab",name="수집 및 알림").press("Enter")
+    manual=page.locator("#settings-manual-cadence")
+    expect(manual).not_to_have_attribute("open","")
+    manual.locator(":scope > summary").press("Enter")
+    expect(manual).to_have_attribute("open","")
+    page.locator("#v15-hang-advanced-details > summary").press("Enter")
+    expect(page.locator("#v15-hang-advanced-details")).to_have_attribute("open","")
+    page.locator("#settings-collection-quality > summary").press("Enter")
+    expect(page.locator("#operator-reference-thresholds")).to_be_visible()
+    tabs.get_by_role("tab",name="데이터 관리").press("Enter")
+    expect(page.locator("#settings-backup-primary")).not_to_have_attribute("open","")
+    expect(page.locator("#content [data-open-offline-analysis]")).to_have_count(1)
+    from tools.ui3_routes import expand_settings_backup
+    expand_settings_backup(page)
+    expect(page.locator("#operator-unified-settings-bundle")).to_be_visible()
+    expect(page.locator("#awqm-settings-version")).to_contain_text("현재 AWQM 버전")
+    tabs.get_by_role("tab",name="장비 및 계정").press("Enter")
+    expect(tabs.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
+    expect(tabs.get_by_role("tab")).to_have_count(3)
+
 def main():
     with TemporaryDirectory() as tmp,sync_playwright() as pw:
         root=Path(tmp)
@@ -61,7 +101,7 @@ def main():
         with server(root/"desktop") as (base,token,devices), pw.chromium.launch(executable_path=browser) as br:
             p=br.new_page(viewport={"width":390,"height":840})
             p.goto(base+"#settings="+token)
-            exercise(p)
+            desktop_exercise(p)
             p.goto(base.rstrip("/")+"/devices#settings="+token)
             expect(p.locator("#settings-tabs")).to_be_visible()
             expect(p.locator('[data-settings-tab="devices"]')).to_have_attribute("aria-selected","true")
@@ -71,7 +111,7 @@ def main():
             p=br.new_page()
             login(p,base,"operator")
             exercise(p)
-    print("PASS: Desktop/Service settings hub; eight keyboard routes and return focus")
+    print("PASS: direct Desktop tabs and unchanged Service hub; keyboard routes and return")
 
 if __name__=="__main__":
     main()

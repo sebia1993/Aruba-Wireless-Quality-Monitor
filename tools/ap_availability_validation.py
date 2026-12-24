@@ -215,8 +215,9 @@ def exercise(page, role):
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()
     open_settings_category(page, "고급 설정")
-    page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
-        "button", name="RF·장애 판정 기준", exact=True).click()
+    if role != "desktop":
+        page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
+            "button", name="RF·장애 판정 기준", exact=True).click()
     settings = page.locator("#availability-settings")
     expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
     if role == "admin":
@@ -231,21 +232,69 @@ def exercise(page, role):
     open_settings_category(page, "데이터 관리")
     retention = page.locator("#availability-retention")
     expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
-    if role == "admin":
-        retention.get_by_label("장애 이력 보존일").fill("100")
-        retention.get_by_label("장애 데이터 자동 정리").check()
-        retention.get_by_label("변경 사유").fill("독립 보관 정책 합성 검증")
-        retention.get_by_role("button", name="정리 미리보기").click()
-        expect(retention).to_contain_text("미리보기 완료")
-        retention.get_by_role("button", name="AP 보관 정책 저장").click()
-        expect(retention).to_contain_text("AP 보관 정책 저장 확인")
+    expect(retention.get_by_label("장애 이력 보존일")).to_be_disabled()
+    expect(retention.get_by_label("상세 진단 보존일")).to_be_disabled()
+    expect(retention).to_contain_text("자동 정리하지 않습니다")
+    expect(retention.get_by_label("장애 데이터 자동 정리")).to_have_count(0)
+    expect(retention.get_by_role("button",name="AP 보관 정책 저장")).to_have_count(0)
+    page.reload()
+    open_settings_category(page,"데이터 관리")
+    expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
+    if not page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"):
+        # Privacy-bounded geometry only, preserve exactly the original no-overflow gate.
+        geometry=page.evaluate("""() => {
+          const root=document.documentElement; const w=innerWidth;
+          const offenders=Array.from(document.querySelectorAll("body *")).filter(e=>{
+            const r=e.getBoundingClientRect(); return r.width>0&&r.right>w+1;
+          }).sort((a,b)=>b.getBoundingClientRect().right-a.getBoundingClientRect().right).slice(0,8)
+          .map(e=>({tag:e.tagName,id:/^[a-zA-Z0-9_-]{1,80}$/.test(e.id)?e.id:"",
+            right:Math.round(e.getBoundingClientRect().right),width:Math.round(e.getBoundingClientRect().width)}));
+          return {viewport:w,scrollWidth:root.scrollWidth,offenders};
+        }""")
+        print("AP_DATA_OVERFLOW "+json.dumps({"role":role,"geometry":geometry},sort_keys=True),flush=True)
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+
+
+
+def exercise_storage_path_wrapping(page):
+    """Render realistic Windows path strings through the actual Desktop UI."""
+    collection = r"C:\Users\SyntheticRunner\AppData\Local\Temp\tmp12345678\desktop\AWQM"
+    backup = collection + r"\backup"
+    pattern = "**/api/desktop/analysis"
+
+    def paths(route):
+        body = route.request.post_data_json
+        if (body.get("source") not in ("/api/operations/backup-location",
+                                       "/api/operations/collection-location") or "fields" in body):
+            return route.continue_()
+        result = route.fetch()
+        value = result.json()
+        value.update(collection=collection, backup=backup)
+        route.fulfill(response=result, json=value)
+
+    page.route(pattern, paths)
+    original = page.viewport_size
+    try:
         page.reload()
         open_settings_category(page, "데이터 관리")
-        expect(retention.get_by_label("장애 이력 보존일")).to_have_value("100")
-        expect(retention.get_by_label("장애 데이터 자동 정리")).to_be_checked()
-    else:
-        expect(retention.get_by_label("장애 이력 보존일")).to_be_disabled()
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        storage = page.locator("#settings-storage-details")
+        if storage.is_visible() and not storage.evaluate("node => node.open"):
+            storage.locator(":scope > summary").click()
+        backup_panel = page.locator("#desktop-backup-location")
+        collection_panel = page.locator("#desktop-collection-location")
+        collection_panel.locator("summary").click()
+        for panel in (backup_panel, collection_panel):
+            expect(panel).to_contain_text(collection)
+            expect(panel).to_contain_text(backup)
+        for width in (1366, 980, 1920):
+            page.set_viewport_size({"width": width, "height": original["height"]})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"), width
+            for panel in (backup_panel, collection_panel):
+                assert panel.locator(":scope > p").evaluate_all(
+                    "nodes => nodes.every(n => n.scrollWidth <= n.clientWidth+1)"), width
+    finally:
+        page.unroute(pattern, paths)
+        page.set_viewport_size(original)
 
 
 def exercise_simultaneous_down(page, base, token, view):
@@ -375,6 +424,8 @@ def run():
             else:
                 login(page, url, role)
             exercise(page, role)
+            if role == "desktop":
+                exercise_storage_path_wrapping(page)
             page.close()
         page = browser.new_page(viewport={"width": 1366, "height": 768})
         page.on("pageerror", lambda err: errors.append(str(err)))

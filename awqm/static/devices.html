@@ -18,6 +18,11 @@
       <li id="wizard-step-3">관제 시작</li>
     </ol>
     <p id="wizard-status" role="status"></p>
+    <section id="wizard-review" aria-labelledby="wizard-review-title" hidden>
+      <h4 id="wizard-review-title">연결 확인 결과</h4>
+      <p id="wizard-review-summary" role="status"></p>
+      <ol id="wizard-review-rows"></ol>
+    </section>
   </section>
   <p id="configuration-draft" role="status" hidden>저장하지 않은 변경이 있습니다. 저장하면 계정과 장비 목록이 함께 적용됩니다.</p>
   <fieldset class="config-group" id="account-inputs" disabled>
@@ -36,11 +41,18 @@
   </fieldset>
   <fieldset class="config-group" id="append-device-inputs" hidden disabled>
     <legend>기존 목록에 장비 추가</legend>
-    <label for="append-device-hosts">추가할 관리 IP (한 줄에 하나씩)</label>
+    <label for="append-device-hosts">추가할 관리 IP</label>
+    <p>줄바꿈, 탭, 쉼표, 공백으로 구분한 주소를 붙여넣을 수 있습니다.</p>
     <textarea id="append-device-hosts" rows="3" maxlength="1000" spellcheck="false" autocomplete="off"></textarea>
-    <p>기존 장비·계정과 수집은 그대로 유지합니다. 이 작업은 사전 점검이나 수집을 시작하지 않습니다.</p>
+    <p>기존 장비·계정과 수집은 그대로 유지합니다. 연결 확인만으로는 등록하거나 정기 수집을 시작하지 않습니다.</p>
+    <label id="append-credential" for="append-device-password" hidden>공통 조회 계정의 세션 비밀번호
+      <input id="append-device-password" type="password" maxlength="1024" autocomplete="new-password">
+    </label>
+    <button type="button" id="preview-device-batch">주소 먼저 확인</button>
     <button type="button" id="append-devices">장비 추가</button>
+    <button type="button" id="append-confirm-review" hidden disabled>모두 등록</button>
     <p id="append-device-result" role="status"></p>
+    <ol id="append-review-rows" aria-label="신규 장비 연결 확인 결과" hidden></ol>
   </fieldset>
   <div id="wizard-actions" class="actions" hidden>
       <button type="button" id="wizard-next" class="primary">계정 입력으로</button>
@@ -204,7 +216,7 @@
 <p>아래 값은 로컬 수집기의 목표 간격입니다. 명령 응답 제한 시간과 실제 실행 시각은 별개입니다.</p>
 <p id="local-period-preview" role="status"></p>
 <div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">변경 미리보기</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
-</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 트레이 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p id="ap-popup-readiness" role="status">AP 가용성 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 가용성 팝업은 별도 조건을 따르며 Windows 알림 정책에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 트레이 알림 사용</label><button type="button" id="save-alerts" disabled>알림 설정 적용</button><button type="button" id="cancel-alerts" disabled>알림 변경 취소</button><p id="alerts-save-state" role="status"></p><p id="ap-popup-readiness" role="status">AP 가용성 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 가용성 팝업은 별도 조건을 따르며 Windows 알림 정책에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
 <div id="advanced-settings">
 <h3>PC 로그오프 후에도 계속 수집하기</h3>
 <p id="local-ownership" role="status">현재 수집 방식 확인 중</p>
@@ -221,18 +233,9 @@
 <div id="data-settings">
 <h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl>
 <div id="storage-policy"></div>
-<div><fieldset id="raw-history-options" class="settings-choice-buttons">
-<legend>로컬 Radio 원시 이력 보관 기간</legend>
-<button type="button" data-raw-history-value="" disabled>기존 정책 유지</button>
-<button type="button" data-raw-history-value="7" disabled>7일</button>
-<button type="button" data-raw-history-value="14" disabled>14일</button>
-<button type="button" data-raw-history-value="30" disabled>30일</button>
-</fieldset>
-<select id="raw-history-days" hidden aria-hidden="true" tabindex="-1"><option value="">기존 정책 유지</option><option value="7">7일</option><option value="14">14일</option><option value="30">30일</option></select>
-<button type="button" id="save-raw-history-days" disabled>보관 기간 저장</button>
-<button type="button" id="cancel-raw-history-days" disabled>편집 취소</button></div>
-<p>기간을 저장하면 백그라운드에서 만료된 원시 이력을 하루치씩 정리합니다. 집계와 백업을 검증하고 진행 중인 장애의 근거는 보존합니다. 보관 기간을 늘려도 이미 정리한 원시 이력은 복원되지 않습니다.</p>
-<p>로컬 진단 저장소가 작동할 때 핵심 DB는 매일, 집계 DB는 매주 백업 대상입니다. 디스크 보호 등으로 보류될 수 있으니 마지막 성공 시각을 확인하세요. 자동 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.</p>
+<p id="raw-history-policy-reference" role="status">이전 Radio 보관 기준을 확인 중입니다. 자동 정리하지 않습니다.</p>
+<p>기간별 집계는 조회용입니다. 데이터는 자동 삭제하지 않으며 ‘수집 이력 정리’에서 직접 선택한 날짜와 확인한 대상만 정리합니다.</p>
+<p>예약 백업은 기본 꺼짐이며 사용자가 활성화하고 간격을 저장한 경우에만 실행합니다. 기본 간격은 6시간입니다. 백업본은 자동 삭제하지 않습니다.</p>
 <p>복구하려면 수집을 중지한 뒤 관리자가 무결성을 확인한 백업을 새 디렉터리에 복원합니다.</p></div></section>
 <section id="settings-draft-actions" class="settings-draft-actions" aria-label="저장하지 않은 설정" hidden>
   <span role="status">저장되지 않은 변경 사항이 있습니다.</span>

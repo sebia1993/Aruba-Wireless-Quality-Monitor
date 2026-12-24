@@ -28,4 +28,4 @@ class BackupStatusSummaryTests(TestCase):
         worker.maintenance.core_only=False
         response=worker.web_status(False,None)
         self.assertEqual(response["protection_backup_status"],"unsupported")
-        self.assertEqual((response["core_backup_interval_days"],response["aggregate_backup_interval_days"]),(1,7))
+        self.assertEqual((response["core_backup_interval_days"],response["aggregate_backup_interval_days"]),(None,None))

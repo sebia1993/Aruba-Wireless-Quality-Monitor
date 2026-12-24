@@ -1,4 +1,5 @@
 """Real loopback TLS, shared cookies, two roles, no production credentials."""
+import os
 from tools.ui3_routes import open_ap_mode
 from tools.ui3_routes import expand_advanced_settings
 import tempfile
@@ -49,7 +50,7 @@ def exercise(context, url, cert, auth):
     old.locator("#nav [data-view=settings]").click()
     expand_advanced_settings(old)
     old.locator("[data-settings-tab=data]").click()
-    expect(old.locator("#service-storage")).to_contain_text("산정 기준")
+    expect(old.locator("#service-storage")).to_contain_text("합성 크기 기준")
     expect(old.locator("#service-storage dd").first).not_to_have_text("확인 불가")
     old.get_by_role("button", name="백업 상태 및 보존 정책 조회").click()
     expect(old.locator("#content")).to_contain_text("DB 백업 및 데이터 보존")
@@ -150,7 +151,7 @@ def run():
         thread.start()
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)])
+                browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)])
                 try:
                     exercise(browser.new_context(), "https://" + cfg.authority, cert, auth)
                 finally:

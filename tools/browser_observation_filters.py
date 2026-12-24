@@ -1,8 +1,10 @@
 """Chromium checks for exact filters on local synthetic cached observations."""
 from collections import deque
+from contextlib import ExitStack
 import json
 import tempfile
 from time import monotonic
+from unittest.mock import patch
 
 from tools.command_browser import open_command_browser
 from tools.ui3_routes import open_settings_category
@@ -24,11 +26,13 @@ def set_fixture(devices, slot, names):
                       rows=len(r), last_success_at=1700000000)])
 
 
-def expect_initial_ssid_ready(page, opener, select_bss):
+def expect_initial_ssid_ready(page, opener, select_bss, *, devices):
     """Record readiness evidence without delaying or loosening the existing check."""
     started = monotonic()
     events = deque(maxlen=8)
     replies = deque(maxlen=4)
+    server_events = deque(maxlen=64)
+    snapshot_stages = deque(maxlen=96)
 
     def elapsed():
         return round((monotonic() - started) * 1000)
@@ -41,6 +45,28 @@ def expect_initial_ssid_ready(page, opener, select_bss):
         except Exception:
             return False
         return isinstance(fields, dict) and fields.get("action") == "read" and fields.get("table") == BSS
+
+    dispatch = devices.dispatch
+
+    def observe_dispatch(fields):
+        if not isinstance(fields, dict) or fields.get("action") != "read":
+            return dispatch(fields)
+        label = "bss" if fields.get("table") == BSS else "other"
+        server_events.append({"read": label, "dispatch_enter_ms": elapsed()})
+        try:
+            return dispatch(fields)
+        finally:
+            server_events.append({"read": label, "dispatch_exit_ms": elapsed()})
+
+    def timed_stage(label, call):
+        def observed(*args, **kwargs):
+            before = elapsed()
+            snapshot_stages.append({"stage": label, "enter_ms": before})
+            try:
+                return call(*args, **kwargs)
+            finally:
+                snapshot_stages.append({"stage": label, "exit_ms": elapsed()})
+        return observed
 
     def on_request(request):
         if matches(request):
@@ -65,11 +91,31 @@ def expect_initial_ssid_ready(page, opener, select_bss):
         page.on(name, handler)
     passed = False
     try:
-        select_bss()
-        expect(opener).to_be_enabled(timeout=1800)
-        passed = True
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(devices, "dispatch", new=observe_dispatch))
+            # _snapshot entry follows DeviceWeb.lock acquisition. A gap from
+            # dispatch to snapshot therefore isolates serialization from IO.
+            stages = (
+                (devices, ("_snapshot", "_saved", "_paused_hosts", "_ownership",
+                           "collection_cadence", "_history_storage")),
+                (devices.profiles, ("shared_credentials", "exception_metadata",
+                                    "device_batch_reviews", "hostnames", "device_role")),
+                (devices.operations, ("cluster_sources",)),
+                (devices.operations.v15.control_ledger, ("blocking_actions",)),
+            )
+            for target, names in stages:
+                for name in names:
+                    method = getattr(target, name, None)
+                    if callable(method):
+                        stack.enter_context(patch.object(target, name,
+                            new=timed_stage(name, method)))
+            select_bss()
+            expect(opener).to_be_enabled(timeout=1800)
+            passed = True
     finally:
         measured = elapsed()
+        server_at_deadline = list(server_events)
+        stages_at_deadline = list(snapshot_stages)
         for name, handler in handlers:
             page.remove_listener(name, handler)
         try:
@@ -105,12 +151,12 @@ def expect_initial_ssid_ready(page, opener, select_bss):
                     payloads.append({"status": reply.status, "body_unavailable": True})
             print("SSID_INITIAL_READINESS " + json.dumps({
                 "passed": passed, "assertion_ms": measured, "events": list(events),
-                "replies": payloads, "dom": dom
+                "replies": payloads, "dom": dom, "server": server_at_deadline, "stages": stages_at_deadline
             }, sort_keys=True), flush=True)
         except Exception:
             print("SSID_INITIAL_READINESS " + json.dumps({
                 "passed": passed, "assertion_ms": measured, "events": list(events),
-                "dom_evidence_unavailable": True
+                "dom_evidence_unavailable": True, "server": server_at_deadline, "stages": stages_at_deadline
             }, sort_keys=True), flush=True)
 
 
@@ -138,7 +184,8 @@ def verify(browser, server):
             pager = page.locator("#page")
             five = page.locator('[data-band="5GHz"]')
             all_bands = page.locator('[data-band="all"]')
-            expect_initial_ssid_ready(page, opener, lambda: page.locator("#table").select_option(BSS))
+            expect_initial_ssid_ready(page, opener, lambda: page.locator("#table").select_option(BSS),
+                                      devices=devices)
             expect(rows).to_have_count(100)
             five.click()
             expect(five).to_have_attribute("aria-pressed", "true")

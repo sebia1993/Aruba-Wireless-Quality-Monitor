@@ -939,7 +939,7 @@ window.AwqmV15Panels = (() => {
     all_paused:"모든 대상 장비가 일시정지 상태입니다.",already_running:"이미 수집 중인 장비입니다.",already_starting:"기존 순차 시작이 진행 중입니다.",storage_permission_denied:"저장소 접근 권한을 확인하세요. 원본 파일을 보존하세요.",storage_open_failed:"저장 경로와 접근 권한을 확인하세요.",storage_io_error:"저장 장치 상태를 확인하고 기존 파일을 보존하세요.",
     storage_path_rejected:"지정된 저장 경로를 확인하세요.",storage_config_invalid:"저장소 설정을 확인하세요.",storage_recovery_conflict:"이전 저장 대기 관측 복구가 필요합니다. 기존 DB를 보존하세요.",future_database_schema:"현재 DB와 호환되는 최신 앱으로 실행하세요.",dpapi_unavailable:"Windows 사용자 보호 저장소 접근을 확인하세요.",
     storage_sqlite_error:"저장소 오류를 확인하세요. 기존 DB를 자동 초기화하지 않습니다.",storage_cluster_aliases_invalid:"등록된 장비와 클러스터 별칭 설정을 확인하세요.",
-    profile_db_unavailable:"장비 설정 DB 접근을 확인하세요.",start_unavailable:"등록 정보와 수집 권한, 저장소 상태를 확인하세요."};
+    profile_db_unavailable:"장비 설정 DB 접근을 확인하세요.",registration_review_pending:"등록 장비의 연결 및 장비 유형 확인을 먼저 진행하세요.",start_unavailable:"등록 정보와 수집 권한, 저장소 상태를 확인하세요."};
   const startupRows={waiting:"연결 대기",authenticating:"인증 중",collecting:"첫 수집 중",waiting_result:"첫 결과 미확인 · 다음 관측 대기",complete:"수집 완료",reconnecting:"첫 결과 확인 · 재접속 대기",failed:"실패",held:"보류"};
   const startupRowReasons={auth_failed:"공통 계정 인증 거부 · 계정 확인",auth_blocked:"공통 계정 확인 대기",key_changed:"SSH 키 불일치 · 관리자 확인",role_held:"장비 역할 확인 필요",skipped:"앞선 연결 결과에 따라 보류",user_stopped:"사용자가 중지한 장비",close_failed:"SSH 종료 확인 필요",storage_error:"저장소 확인 필요",first_result_unconfirmed:"첫 명령 결과 미확인 · 기존 수집 주기에 따라 다음 관측 확인",unreachable:"연결 실패",failed:"수집 실패"};
   let startupReceipt=null,startupHost=null,startupOpts=null,startupTimer=null,startupPolling=false,startupPaintKey="",startupEpoch=0;
@@ -1747,7 +1747,12 @@ window.AwqmV15Panels = (() => {
 
     const diagTools = el("div", null, "panel-tools");
     if (opts.onOpenDiagnostics) diagTools.append(btn("수집 진단 화면 열기", () => opts.onOpenDiagnostics()));
-    box.append(status, persisted, draftNote, discardDraft, presetBar, plan, form, diagTools, selfDiagnosticsPanel());
+    const selfStatus=selfDiagnosticsPanel();
+    if(opts.compactDesktop){
+      const advanced=el("details");advanced.id="settings-self-diagnostics";
+      advanced.append(el("summary","고급 · AWQM 자체 상태"),selfStatus);
+      box.append(status,persisted,draftNote,discardDraft,presetBar,plan,form,diagTools,advanced);
+    }else box.append(status,persisted,draftNote,discardDraft,presetBar,plan,form,diagTools,selfStatus);
     void load();
     return box;
   }

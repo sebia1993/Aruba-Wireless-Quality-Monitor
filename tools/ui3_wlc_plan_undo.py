@@ -14,8 +14,10 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
 def open_wlc(page):
-    page.locator("#nav [data-view=settings]").click()
-    page.locator('[data-settings-tab="collection"]').click()
+    from tools.ui3_routes import open_settings_category
+    open_settings_category(page,"모니터링")
+    advanced=page.locator("#settings-device-collection-advanced > summary")
+    if advanced.count(): advanced.click()
     page.locator("#v15-per-wlc-select").select_option("WLC-1")
     expect(page.locator("#v15-wlc-collection-settings")).to_be_visible()
 

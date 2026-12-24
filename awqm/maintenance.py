@@ -6,8 +6,9 @@ Run from the single collection coordinator, not from an HTTP request.
 """
 import hashlib,json,logging,os,shutil,sqlite3,time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack,contextmanager,closing
 from pathlib import Path
-from threading import Event
+from threading import Event, RLock
 from uuid import uuid4
 from .archive_retention import ArchiveRetention
 from .audit import AuditLog, BACKUP_EVENT
@@ -16,58 +17,226 @@ from .service_config import safe_path
 from .user_interests import verify_schema as verify_interest_schema
 from .storage import DAY,MONTH,day_for,day_start,disk_level,Store,AggregateCancelled,AggregateRevisionChanged,require_backup_space
 
-def digest(path):
+def digest(path,*,authorized=None):
     h=hashlib.sha256()
     with path.open("rb") as f:
-        for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
+        size=os.fstat(f.fileno()).st_size
+        seen=0
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            if authorized is not None and authorized() is not True:
+                raise PermissionError("backup verification approval or deadline changed")
+            seen+=len(chunk)
+            if seen>size:raise ValueError("backup file grew during proof")
+            h.update(chunk)
+        if seen!=size:raise ValueError("backup file changed during proof")
     return h.hexdigest()
 
 def write_json(path,value):
     atomic_write_text(path,json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False))
 
-def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None):
-    dst=Path(destination).resolve()
+def _measure_volume(usage, target):
+    """Read capacity only; keep missing/malformed volumes distinct from full."""
+    try:
+        space = usage(target)
+        total, free = space.total, space.free
+    except (OSError, AttributeError, ValueError):
+        return None, None, "unknown"
+    if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**53 or total == 0:
+        return None, None, "unknown"
+    return total, free, disk_level(free, total)
+
+
+@contextmanager
+def _modern_owner_rf_point(store,authorized):
+    """Bracket the core/Radio and modern-RF snapshots by one stable version.
+
+    A bound point must not silently mix modern evidence committed during
+    the other database copies. A concurrent commit fails this attempt;
+    original data, backup points and operator authority remain unchanged.
+    """
+    from time import monotonic
+    from .manual_history_plan import _canonical_root,_stamp
+    from .manual_history_modern_evidence import _schema
+    root,identity=_canonical_root(Path(store.root).absolute())
+    source=root/"hourly-rf-v2.db"
+    before=_stamp(source)
+    deadline=monotonic()+300
+    def stable():
+        current=_stamp(source)
+        if (authorized() is not True or _canonical_root(root)!=(root,identity)
+                or (None if current is None else current[:2])!=(None if before is None else before[:2])):
+            raise ValueError("modern RF point owner or identity changed")
+        if before is None:
+            if any(os.path.lexists(str(source)+suffix) for suffix in ("-wal","-shm","-journal")):
+                raise ValueError("modern RF source unavailable")
+        elif monotonic()>=deadline:
+            raise ValueError("modern RF point stability deadline exceeded")
+    stable()
+    if before is None:
+        yield False
+        stable()
+        return
+    with closing(sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        version=db.execute("PRAGMA data_version").fetchone()
+        _schema(db)
+        stable()
+        yield True
+        stable()
+        if db.execute("PRAGMA data_version").fetchone()!=version:
+            raise ValueError("modern RF observations changed during the backup point")
+
+
+def _backup_modern_owner_rf(store, snap, *, authorized, usage):
+    """Copy only the installed owner's existing modern aggregate database.
+
+    SQLite backup reads committed data, including live WAL, and writes only
+    a fresh stage. A failed proof never publishes a partially scoped point.
+    """
+    import os
+    from time import monotonic
+    from .manual_history_plan import _canonical_root, _stamp
+    from .manual_history_modern_evidence import _schema
+    name="hourly-rf-v2.db"
+    root,root_id=_canonical_root(Path(store.root).absolute())
+    source=root/name
+    before=_stamp(source)
+    if before is None:
+        if any(os.path.lexists(str(source)+suffix) for suffix in ("-wal","-shm","-journal")):
+            raise ValueError("modern RF source unavailable")
+        return False
+    if authorized() is not True:
+        raise ValueError("modern RF owner approval changed")
+    require_backup_space(root,snap,usage=usage)
+    deadline=monotonic()+300
+    def check(status,remaining,total):
+        current=_stamp(source)
+        if (authorized() is not True or monotonic()>=deadline or _canonical_root(root)!=(root,root_id)
+                or current is None or current[:2]!=before[:2]):
+            raise ValueError("modern RF source identity or approval changed")
+        require_backup_space(root,snap,usage=usage)
+    a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+    b=sqlite3.connect(snap/name)
+    try:
+        a.execute("PRAGMA trusted_schema=OFF")
+        b.execute("PRAGMA trusted_schema=OFF")
+        b.execute("PRAGMA synchronous=FULL")
+        a.backup(b,pages=128,sleep=.05,progress=check)
+        check(0,0,0)
+        b.execute("PRAGMA journal_mode=DELETE").fetchone()
+        b.set_progress_handler(lambda:0 if authorized() is True else 1,65536)
+        if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+            raise ValueError("modern RF backup integrity failure")
+        _schema(b)
+        check(0,0,0)
+    finally:
+        b.close();a.close()
+    if any(os.path.lexists(str(snap/name)+suffix) for suffix in ("-wal","-shm","-journal")):
+        raise ValueError("modern RF staged backup not closed")
+    return True
+
+
+def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None,scheduled_slot=None,authorized=None,desktop_binding=None,service_binding=None):
+    if service_binding is not None:
+        from .service_storage_topology import valid_service_backup_binding
+        if (desktop_binding is not None or audit_path is not None
+                or not valid_service_backup_binding(service_binding) or not callable(authorized)
+                or include_raw is not True or include_aggregates is not True):
+            raise ValueError("bound Service point requires complete observation scope and owner approval")
+    if desktop_binding is not None:
+        from .storage_locations import valid_desktop_backup_binding
+        if not valid_desktop_backup_binding(desktop_binding) or not callable(authorized):
+            raise ValueError("bound Desktop backup requires owner approval")
+    if scheduled_slot is not None:
+        if type(scheduled_slot) is not int or not 0<=scheduled_slot<253402214399 or not callable(authorized) or authorized() is not True:
+            raise ValueError("scheduled backup reservation required")
+    if authorized is not None and (not callable(authorized) or authorized() is not True):
+        raise ValueError("backup approval required")
+    dst=Path(destination).absolute()
+    if dst.is_symlink() or getattr(dst,"is_junction",lambda:False)():
+        raise ValueError("new backup directory outside data root required")
+    dst=dst.resolve()
     if dst.exists() or dst==store.root.resolve() or store.root.resolve() in dst.parents:
         raise ValueError("new backup directory outside data root required")
     require_backup_space(store.root, dst, usage=usage)
-    dst.parent.mkdir(parents=True,exist_ok=True)
+    if authorized is None:
+        dst.parent.mkdir(parents=True,exist_ok=True)
+    elif authorized() is not True or not dst.parent.is_dir():
+        raise ValueError("authorized backup destination unavailable")
     stage=dst.parent/(".awqm-stage-"+uuid4().hex)
     stage.mkdir()
     audit_source=None
     try:
-        snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates,usage=usage)
-        manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
-        manifest["format"]=1
-        manifest["scope"]="radio-core-only"
-        if audit_path is not None and Path(audit_path).is_file():
-            require_backup_space(store.root, dst, usage=usage)
-            source=Path(audit_path).resolve()
-            a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
-            b=sqlite3.connect(snap/"web-audit.db")
-            try:
-                a.backup(b, pages=100, sleep=0.05)
-                if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("audit backup integrity failure")
-                b.execute("SELECT id,at,event FROM audit LIMIT 0")
-            finally:a.close();b.close()
-            manifest["files"].append("web-audit.db")
-            manifest["scope"]="radio-core-audit"
-            if not Path(audit_path).is_symlink():audit_source=source
-        interests_path=store.root/"interests.db"
-        if interests_path.is_file() and not interests_path.is_symlink():
-            require_backup_space(store.root, dst, usage=usage)
-            source=interests_path.resolve()
-            a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
-            b=sqlite3.connect(snap/"interests.db")
-            try:
-                a.backup(b, pages=100, sleep=0.05)
-                if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
-                verify_interest_schema(b)
-            finally:a.close();b.close()
-            manifest["files"].append("interests.db")
-        manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
-        write_json(snap/"manifest.json",manifest)
-        if dst.exists():raise FileExistsError(dst)
-        snap.rename(dst)
+        with ExitStack() as point_scope:
+            from .investigation_history_archive import ARCHIVE_NAME,capture_investigation_projection
+            portable=(desktop_binding is not None or service_binding is not None) and include_raw is True and include_aggregates is True
+            projection=point_scope.enter_context(capture_investigation_projection(
+                store.root/"hang-investigations.sqlite3",allowed=authorized)) if portable else None
+            modern=point_scope.enter_context(_modern_owner_rf_point(store,authorized)) if portable else False
+            snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates,usage=usage)
+            manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
+            manifest["format"]=1
+            manifest["scope"]="radio-core-only"
+            if desktop_binding is not None or service_binding is not None:
+                # The independent study/job database mixes live authorization and
+                # operator-owned records with observations. Never imply historical
+                # coverage or publish its raw bytes as a portable point.
+                manifest["investigation_history"]="excluded_preserve_current"
+            if audit_path is not None and Path(audit_path).is_file():
+                require_backup_space(store.root, dst, usage=usage)
+                source=Path(audit_path).resolve()
+                a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+                b=sqlite3.connect(snap/"web-audit.db")
+                try:
+                    a.backup(b, pages=100, sleep=0.05)
+                    if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("audit backup integrity failure")
+                    b.execute("SELECT id,at,event FROM audit LIMIT 0")
+                finally:a.close();b.close()
+                manifest["files"].append("web-audit.db")
+                manifest["scope"]="radio-core-audit"
+                if not Path(audit_path).is_symlink():audit_source=source
+            interests_path=store.root/"interests.db"
+            if service_binding is None and interests_path.is_file() and not interests_path.is_symlink():
+                require_backup_space(store.root, dst, usage=usage)
+                source=interests_path.resolve()
+                a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+                b=sqlite3.connect(snap/"interests.db")
+                try:
+                    a.backup(b, pages=100, sleep=0.05)
+                    if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
+                    verify_interest_schema(b)
+                finally:a.close();b.close()
+                manifest["files"].append("interests.db")
+            if modern:
+                if _backup_modern_owner_rf(store,snap,authorized=authorized,usage=usage) is not True:
+                    raise ValueError("reviewed modern RF source disappeared")
+                manifest["format"]=2
+                manifest["include_modern_rf"]=True
+                manifest["files"].append("hourly-rf-v2.db")
+            if projection is not None:
+                if projection.write(snap/ARCHIVE_NAME,created_at=manifest["created_at"],binding=desktop_binding or service_binding):
+                    manifest["investigation_history"]="projection_v1"
+                    manifest["files"].append(ARCHIVE_NAME)
+                else:
+                    manifest["investigation_history"]="not_present"
+            manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
+            if scheduled_slot is not None:
+                manifest["scheduled_slot"]=scheduled_slot
+            if desktop_binding is not None:
+                manifest["desktop_binding"]=desktop_binding
+            if service_binding is not None:
+                manifest["service_binding"]=service_binding
+            write_json(snap/"manifest.json",manifest)
+            if authorized is not None:
+                # A user-authorized point is published only after validating
+                # staged bytes and rechecking current owner approval.
+                verify(snap)
+                _validate_restored_incident_links(snap/"core.db")
+                if authorized() is not True:
+                    raise ValueError("backup approval changed")
+                require_backup_space(store.root,dst,usage=usage)
+        from .fs_safe import publish_new_directory
+        publish_new_directory(snap,dst)
     finally:
         shutil.rmtree(stage,ignore_errors=True)
     # The durable snapshot already exists. Record only a successful publish,
@@ -79,39 +248,147 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             logging.getLogger(__name__).warning("verified backup audit unavailable")
     return dst
 
-def verify(source):
+def _closed_core_authority(db,allowed):
+    """A selectable observation point must not include a pending execution.
+
+    Protected-job receipts are local idempotency/operator authority, not
+    disposable historic observations. This check does not read or export
+    command targets; active or unrecognized journal state blocks the point.
+    """
+    from .jobs import TERMINAL
+    if allowed() is not True:raise PermissionError("observation point owner changed")
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    selected={"selected_detail_receipts","selected_detail_pending"}
+    if tables & selected:
+        if not selected<=tables:raise ValueError("selected detail receipt schema incomplete")
+        expected=("receipt_id","controller","command","received_at","payload","payload_bytes")
+        for table,fields in (("selected_detail_receipts",expected),
+                             ("selected_detail_pending",("controller","receipt_id",*expected[2:]))):
+            if tuple(row[1] for row in db.execute("PRAGMA table_xinfo("+table+")"))!=fields:
+                raise ValueError("selected detail receipt schema unverified")
+        if db.execute("SELECT 1 FROM selected_detail_pending LIMIT 1").fetchone():
+            raise ValueError("selected detail receipt pending or unverified")
+    jobs={"protected_jobs","protected_job_requests"}
+    key=db.execute("SELECT value FROM metadata WHERE key='protected_job_key'").fetchall()
+    if tables & jobs or key:
+        import re
+        if (not jobs<=tables or len(key)!=1 or type(key[0][0]) is not str
+                or not re.fullmatch(r"[a-f0-9]{64}",key[0][0])):
+            raise ValueError("protected job authority is not verifiable")
+        expected={"protected_jobs":("scope","id","record"),"protected_job_requests":("scope","request","job","receipt")}
+        for table,fields in expected.items():
+            if tuple(row[1] for row in db.execute("PRAGMA table_xinfo("+table+")"))!=fields:
+                raise ValueError("unknown protected job authority schema")
+        if db.execute("SELECT 1 FROM protected_job_requests WHERE length(receipt)>65536 LIMIT 1").fetchone():
+            raise ValueError("protected job receipt exceeds proof limit")
+        if db.execute("""SELECT 1 FROM protected_job_requests r LEFT JOIN protected_jobs j
+                       ON j.scope=r.scope AND j.id=r.job WHERE j.id IS NULL LIMIT 1""").fetchone():
+            raise ValueError("protected job request relationship invalid")
+        for count,(record,) in enumerate(db.execute(
+                "SELECT CASE WHEN length(record)<=65536 THEN record END FROM protected_jobs"),1):
+            if allowed() is not True or count>100000 or type(record) is not str:
+                raise ValueError("protected job authority exceeds proof limits")
+            value=json.loads(record)
+            if type(value) is not dict or value.get("status") not in TERMINAL:
+                raise ValueError("active or unknown protected job blocks observation point")
+    if allowed() is not True:raise PermissionError("observation point owner changed")
+    return tuple(key)
+
+
+def verify(source,*,authorized=None,file_proofs=None):
     root=Path(source).resolve()
-    m=json.loads((root/"manifest.json").read_text(encoding="utf-8"))
-    if m.get("format")!=1 or m.get("scope") not in ("radio-core-only","radio-core-audit") or m.get("mode")!="diagnostic":
+    with (root/"manifest.json").open("rb") as stream:
+        payload=stream.read(4*1024*1024+1)
+    if len(payload)>4*1024*1024:
+        raise ValueError("backup manifest exceeds verification bound")
+    m=json.loads(payload.decode("utf-8"))
+    if type(m.get("format")) is not int or m["format"] not in (1,2) or m.get("scope") not in ("radio-core-only","radio-core-audit") or m.get("mode")!="diagnostic":
         raise ValueError("unsupported backup manifest")
+    if "desktop_binding" in m:
+        from .storage_locations import valid_desktop_backup_binding
+        if not valid_desktop_backup_binding(m["desktop_binding"]):
+            raise ValueError("invalid Desktop backup owner metadata")
+    from .investigation_history_archive import ARCHIVE_NAME,verify_investigation_projection
+    history=m.get("investigation_history")
     names=m.get("files")
+    if ("investigation_history" in m and
+            (history not in ("excluded_preserve_current","projection_v1","not_present")
+             or not ("desktop_binding" in m or "service_binding" in m))):
+        raise ValueError("unsupported investigation history scope")
+    if type(names) is list and ((ARCHIVE_NAME in names)!=(history=="projection_v1")
+            or history in ("projection_v1","not_present") and
+            (m.get("include_raw") is not True or m.get("include_aggregates") is not True
+             or type(m.get("created_at")) is not str)):
+        raise ValueError("inconsistent investigation point scope")
+    if "service_binding" in m:
+        from .service_storage_topology import valid_service_backup_binding
+        if ("desktop_binding" in m or m["scope"]!="radio-core-only"
+                or m.get("include_raw") is not True or m.get("include_aggregates") is not True
+                or not valid_service_backup_binding(m["service_binding"])
+                or type(names) is not list or any(x in names for x in ("interests.db","web-audit.db"))):
+            raise ValueError("invalid Service backup owner or observation scope metadata")
     hashes=m.get("sha256")
     if not isinstance(names,list) or not isinstance(hashes,dict) or len(names)>10000 or len(set(names))!=len(names) or set(names)!=set(hashes) or "core.db" not in names:
         raise ValueError("invalid manifest file list")
     if ("web-audit.db" in names)!=(m["scope"]=="radio-core-audit"):raise ValueError("backup scope mismatch")
+    modern=m["format"]==2
+    if (modern!=("hourly-rf-v2.db" in names)
+            or modern and (m.get("include_modern_rf") is not True
+                           or ("desktop_binding" in m)==("service_binding" in m) or m.get("include_raw") is not True
+                           or m.get("include_aggregates") is not True)
+            or not modern and "include_modern_rf" in m):
+        raise ValueError("modern RF owner or backup scope mismatch")
     for name in names:
-        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db") or DAY.fullmatch(name) or MONTH.fullmatch(name)):
+        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db","hourly-rf-v2.db",ARCHIVE_NAME) or DAY.fullmatch(name) or MONTH.fullmatch(name)):
             raise ValueError("unsafe backup path")
         path=root/name
-        if path.is_symlink() or not path.is_file() or digest(path)!=hashes[name]:
+        if authorized is not None and authorized() is not True:
+            raise PermissionError("backup verification approval or deadline changed")
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("backup checksum mismatch")
+        if file_proofs is None:
+            measured=digest(path) if authorized is None else digest(path,authorized=authorized)
+            expected=None
+        else:
+            from .storage_locations import ClosedCollectionFile,_data_stat
+            expected=file_proofs.get(name)
+            if (type(expected) is not ClosedCollectionFile or expected.name!=name
+                    or _data_stat(path.lstat())!=(expected.identity,expected.size,expected.modified_ns)):
+                raise ValueError("backup proof does not match the current member")
+            measured=expected.sha256
+        if measured!=hashes[name]:
             raise ValueError("backup checksum mismatch")
         c=sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1",uri=True)
         try:
+            if authorized is not None:
+                c.set_progress_handler(lambda:0 if authorized() is True else 1,65536)
             if c.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                 raise ValueError("backup integrity failure")
             if name=="web-audit.db":
                 c.execute("SELECT id,at,event FROM audit LIMIT 0")
             if name=="interests.db":
                 verify_interest_schema(c)
+            if name=="hourly-rf-v2.db":
+                from .manual_history_modern_evidence import _schema
+                from .manual_history_evidence import _closed_file
+                if _closed_file(path) is None:raise ValueError("modern RF backup is not closed")
+                _schema(c)
+            if name==ARCHIVE_NAME:
+                verify_investigation_projection(path,allowed=authorized or (lambda:True),
+                    created_at=m.get("created_at"),binding=m.get("desktop_binding") or m.get("service_binding"))
             if name=="core.db":
                 if c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=(m["mode"],):
                     raise ValueError("backup mode mismatch")
                 if c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]:
                     raise ValueError("backup contains incomplete writes")
+                if "desktop_binding" in m or "service_binding" in m:
+                    _closed_core_authority(c,authorized or (lambda:True))
         finally:c.close()
+        if expected is not None and _data_stat(path.lstat())!=(expected.identity,expected.size,expected.modified_ns):
+            raise ValueError("backup member changed during SQLite verification")
     return m
 
-def _validate_restored_incident_links(path):
+def _validate_restored_incident_links(path,*,authorized=None):
     """Check stored relationship targets before publishing a restored directory.
 
     Hash/SQLite integrity does not establish logical relationship integrity.
@@ -121,6 +398,8 @@ def _validate_restored_incident_links(path):
     from .incidents import IDENT
     db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro&immutable=1", uri=True)
     try:
+        if authorized is not None:
+            db.set_progress_handler(lambda:0 if authorized() is True else 1,65536)
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         from .common_incidents import validate_links
         validate_links(db, complete_ledgers=True)
@@ -179,6 +458,7 @@ def restore_new(source,destination):
     if dst.exists() or src==dst or src in dst.parents:
         raise ValueError("new restore directory outside backup required")
     m=verify(src)
+    if m["format"]==2:raise ValueError("owner-bound restore review required")
     dst.parent.mkdir(parents=True,exist_ok=True)
     stage=dst.parent/(".awqm-restore-"+uuid4().hex)
     stage.mkdir()
@@ -254,6 +534,7 @@ def restore_live_protected(
 
         # Step 3: Verify backup integrity and stage outside live data_dir
         manifest = verify(src)
+        if manifest["format"]==2:raise ValueError("owner-bound restore review required")
         dst.parent.mkdir(parents=True, exist_ok=True)
         stage = dst.parent / (".awqm-live-restore-" + uuid4().hex)
         stage.mkdir()
@@ -326,15 +607,45 @@ class BackgroundMaintenance:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="awqm-maintenance")
         self.pending = None
         self.last = None
+        self.manual_lock=RLock()
+        self.manual_id=None
+        self.manual_future=None
+
+    def submit_manual_backup(self,job,*,authorized):
+        """Queue at most one explicitly confirmed local job on the same worker."""
+        with self.manual_lock:
+            if (not callable(authorized) or authorized() is not True
+                    or self.maintenance.stop_requested.is_set() or job==self.manual_id
+                    or self.manual_future is not None and not self.manual_future.done()):
+                return False
+            try:
+                future=self.pool.submit(self.maintenance.manual_backup,authorized=authorized)
+            except RuntimeError:
+                return False
+            self.manual_id,self.manual_future=job,future
+            return True
+
+    def manual_backup_status(self,job):
+        with self.manual_lock:
+            if not job or job!=self.manual_id or self.manual_future is None:return None
+            if not self.manual_future.done():return {"state":"running","at":None}
+            try:
+                result,at=self.manual_future.result()
+                return {"state":result.state,"at":at}
+            except Exception:
+                return {"state":"failed","at":None}
 
     def tick(self):
         if self.pending is not None:
             if self.pending.done():
                 return self.finish()
             return {"status":"running"}
-        if self.last is not None and self.maintenance.clock() < self.maintenance.next_at:
-            return self.last
-        self.pending = self.pool.submit(self.maintenance.tick)
+        with self.manual_lock:
+            if self.manual_future is not None and not self.manual_future.done():
+                return {"status":"running"}
+            if self.last is not None and self.maintenance.clock() < self.maintenance.next_at:
+                return self.last
+            self.pending = self.pool.submit(self.maintenance.tick)
         return {"status":"running"}
 
     def finish(self):
@@ -350,6 +661,7 @@ class BackgroundMaintenance:
         Never serve filesystem paths, archive identifiers, raw incident data,
         exception text or credentials. No disk I/O on the HTTP thread.
         """
+        from .backup_schedule import backup_schedule_event
         state = self.last or {}
         def timestamp(key):
             value = state.get(key)
@@ -386,6 +698,13 @@ class BackgroundMaintenance:
             "available": True,
             "status": "running" if self.pending is not None else current if current in allowed else "unknown",
             "last_attempt": timestamp("last_attempt"),
+            "scheduled_backup_state": state.get("scheduled_backup_state") if state.get("scheduled_backup_state") in
+                ("disabled","verified","failed","disk_protection","owner_unavailable","pending_writes","location_unavailable") else "unknown",
+            "scheduled_backup_enabled": state.get("scheduled_backup_enabled") is True,
+            "scheduled_backup_event":backup_schedule_event(state.get("scheduled_backup_event")),
+            "scheduled_backup_slot": timestamp("scheduled_backup_slot"),
+            "next_scheduled_backup": timestamp("next_scheduled_backup"),
+            "last_scheduled_backup": timestamp("last_scheduled_backup"),
             "last_core_backup": timestamp("last_core_backup"),
             "last_aggregate_backup": timestamp("last_aggregate_backup"),
             "last_protection_backup": timestamp("raw_history_backup_at"),
@@ -393,10 +712,14 @@ class BackgroundMaintenance:
             "disk_level": level("disk_level"), "backup_disk_level": level("backup_disk_level"),
             "database_bytes": byte_count("database_bytes"), "data_free_bytes": byte_count("data_free_bytes"),
             "backup_free_bytes": byte_count("backup_free_bytes"),
-            "core_backup_interval_days": None if core_only else 1,
-            "aggregate_backup_interval_days": None if core_only else 7,
+            "data_total_bytes": byte_count("data_total_bytes"),
+            "backup_total_bytes": byte_count("backup_total_bytes"),
+            "core_backup_interval_days": None,
+            "aggregate_backup_interval_days": None,
             "core_only": core_only,
-            "retention_enabled": bool(raw_days in (7, 14, 30) or retention_enabled and not core_only),
+            # Legacy selections remain readable for migration/audit but
+            # never activate periodic deletion in the approved manual-only flow.
+            "retention_enabled": False,
             "retention_days": retention_days,
             "archive_expiration_days": None if core_only else archive_days,
             "last_retention_attempt": timestamp("last_retention_attempt"),
@@ -412,8 +735,12 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False):
-        self.store=store;self.backup_root=Path(backup_root).resolve()
+                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False,
+                 backup_schedule_root=None,backup_owner_authorized=None,existing_backup_root=False,
+                 scheduled_service_owner=None):
+        self.store=store
+        self.existing_backup_root=existing_backup_root
+        self.backup_root=Path(backup_root) if existing_backup_root else Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
         self.path = safe_path(store.root, "maintenance.json") if desktop else store.root / "maintenance.json"
@@ -436,7 +763,7 @@ class Maintenance:
             if not isinstance(self.state, dict):
                 self.hold_reason = "maintenance_state_invalid"
                 self.state = {"status": self.hold_reason}
-        if not self.hold_reason:
+        if not self.hold_reason and not existing_backup_root:
             self.backup_root.mkdir(parents=True,exist_ok=True)
         self.core_only=bool(core_only)
         self.raw_history_choice=raw_history_choice
@@ -449,6 +776,95 @@ class Maintenance:
             self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.next_at=0
         self.stop_requested = Event()
+        from .backup_schedule import BackupScheduleStore
+        self.backup_schedule=(BackupScheduleStore(backup_schedule_root)
+            if backup_schedule_root is not None and callable(backup_owner_authorized) else None)
+        self.backup_owner_authorized=backup_owner_authorized
+        self.scheduled_service_owner=scheduled_service_owner
+
+    def manual_backup(self,*,authorized):
+        from .backup_schedule import run_manual_backup,BackupRun
+        from .control_ledger import settings_restore_guard
+        def admitted():
+            try:
+                return (self.backup_schedule is not None and not self.stop_requested.is_set()
+                        and not self.hold_reason and self.backup_owner_authorized() is True
+                        and authorized() is True)
+            except Exception:
+                return False
+        if not admitted():return BackupRun("owner_unavailable"),None
+        try:
+            # The Service gate is a read-only admission check. Its strict
+            # Windows mutex must not create a caller-owned control folder or
+            # fall back to a session-local lock, even in the fixed topology.
+            with settings_restore_guard(self.backup_schedule.root,strict_global=not self.desktop):
+                events=None
+                if self.desktop:
+                    from .backup_operation_events import BackupOperationEvents
+                    events=BackupOperationEvents(self.backup_schedule.root)
+                    events.publish("manual_backup","pending",at=int(self.clock()),authorized=admitted)
+                try:
+                    result=run_manual_backup(self.store,self.backup_root,confirmed=True,
+                                authorized=admitted,usage=self.usage,
+                                desktop_state=self.backup_schedule.root if self.desktop else None,
+                                **({"service_owner":self.scheduled_service_owner}
+                                   if self.scheduled_service_owner is not None else {}))
+                except (OSError,ValueError,RuntimeError,sqlite3.Error):
+                    result=BackupRun("failed")
+                at=int(self.clock())
+                if events is not None:
+                    try:events.publish("manual_backup",result.state,at=at,authorized=admitted)
+                    except (OSError,ValueError,RuntimeError):pass
+                return result,at if result.state=="verified" else None
+        except (OSError,ValueError,RuntimeError,sqlite3.Error):
+            return BackupRun("failed"),None
+
+    def _tick_scheduled_backup(self,now):
+        from .backup_schedule import BackupRun,backup_schedule_transition,run_due_backup,schedule_window
+        from .control_ledger import settings_restore_guard
+        if self.backup_schedule is None:
+            return
+        def admitted():
+            return not self.stop_requested.is_set() and self.backup_owner_authorized() is True
+        due,next_at=None,None
+        def record_event(result):
+            if due is not None:
+                state=backup_schedule_transition(self.state.get("scheduled_backup_event"),result,
+                    at=int(self.clock()),due=due,next_at=next_at)
+                if state is not None:
+                    self.state["scheduled_backup_event"]=state
+        try:
+            record=self.backup_schedule.read()
+            self.state["scheduled_backup_enabled"]=record.policy.enabled
+            due,next_at=schedule_window(record.policy,now,last_claimed=record.last_claimed)
+            self.state["next_scheduled_backup"]=next_at
+            if not record.policy.enabled:
+                self.state["scheduled_backup_state"]="disabled"
+                return
+            if record.reserve(now) is None:
+                return
+            if not admitted():
+                self.state["scheduled_backup_state"]="owner_unavailable"
+                record_event(BackupRun("owner_unavailable"))
+                return
+            # The Service gate is a read-only admission check. Its strict
+            # Windows mutex must not create a caller-owned control folder or
+            # fall back to a session-local lock, even in the fixed topology.
+            with settings_restore_guard(self.backup_schedule.root,strict_global=not self.desktop):
+                result=run_due_backup(self.store,self.backup_schedule,self.backup_root,now,
+                    authorized=admitted,usage=self.usage,
+                    desktop_state=self.backup_schedule.root if self.desktop else None,
+                            **({"service_owner":self.scheduled_service_owner}
+                               if self.scheduled_service_owner is not None else {}))
+            if result.state!="not_due":
+                self.state["scheduled_backup_state"]=result.state
+                self.state["scheduled_backup_slot"]=result.slot
+                if result.state=="verified":
+                    self.state["last_scheduled_backup"]=int(self.clock())
+                record_event(result)
+        except (OSError,ValueError,RuntimeError,sqlite3.Error):
+            self.state["scheduled_backup_state"]="failed"
+            record_event(BackupRun("failed"))
 
     def _raw_backup_files(self, backup, now, *, created=False):
         """Reuse a verified immutable backup until a file changes or the daily review is due."""
@@ -540,10 +956,10 @@ class Maintenance:
                 return "retired" if self.store.prune_raw(now, [day], days=days) else "held"
 
     def tick(self,force=False):
-        """One closed-day rebuild per run; daily core / weekly aggregate backup.
+        """Run non-destructive measurement and aggregation maintenance.
 
-        Authorized data and archive expiration run at most once a day.
-        Failures are visible and retried after cooldown.
+        Periodic work never dispatches a retention deletion. A stored
+        retention window can inform review, but does not authorize removal.
         """
         now=int(self.clock())
         if not force and now<self.next_at:return dict(self.state)
@@ -551,19 +967,22 @@ class Maintenance:
         self.state.update(last_attempt=now,error=None)
         persist = not self.hold_reason
         try:
-            data_usage=self.usage(self.store.root)
-            level=disk_level(data_usage.free,data_usage.total)
+            data_total,data_free,level = _measure_volume(self.usage,self.store.root)
+            if self.existing_backup_root and (not callable(self.backup_owner_authorized)
+                    or self.backup_owner_authorized() is not True):
+                backup_total,backup_free,backup_level=None,None,"unknown"
+            else:
+                backup_total,backup_free,backup_level = _measure_volume(self.usage,self.backup_root)
+            self.state.update(disk_level=level,backup_disk_level=backup_level,
+                              data_free_bytes=data_free,backup_free_bytes=backup_free,
+                              data_total_bytes=data_total,backup_total_bytes=backup_total,
+                              database_bytes=None)
             if self.hold_reason:
-                # SQLite auto-checkpoints are disabled. Keep the WAL reusable
-                # even while retention and backup decisions are on hold.
-                if level != "critical" and not self.stop_requested.is_set():
+                # Keep WAL reusable only when the actual data volume is measured.
+                if level not in ("critical","unknown") and not self.stop_requested.is_set():
                     self.state["wal_checkpoint"] = self.store.checkpoint_wal(allow_truncate=False)
                 return dict(self.state)
-            backup_usage=self.usage(self.backup_root)
-            backup_level=disk_level(backup_usage.free,backup_usage.total)
-            self.state.update(disk_level=level,backup_disk_level=backup_level)
-            self.state.update(data_free_bytes=data_usage.free,backup_free_bytes=backup_usage.free,database_bytes=None)
-            if level == "critical":
+            if level in ("critical","unknown"):
                 # Report in memory; even a passive checkpoint and replacing
                 # maintenance.json can consume space at the wrong time.
                 persist = False
@@ -584,24 +1003,18 @@ class Maintenance:
                 self.state["status"]="pending_writes";return dict(self.state)
             if level in ("limited","critical"):
                 self.state["status"]="disk_protection";return dict(self.state)
-            if (isinstance(self.store, Store) and self.store.stability.enabled
-                    and now-self.state.get("ap_cleanup_at",-10**12)>=86400
-                    and not self.stop_requested.is_set()):
-                result = self.store.stability.cleanup(now, refresh=True)
-                self.state["ap_cleanup"] = result
-                if result["state"] != "disabled":
-                    self.state["ap_cleanup_at"] = now
+            # Neither the previous installation settings nor a scheduled
+            # maintenance tick is explicit approval of any deletion target.
+            self.state.pop("ap_cleanup",None)
+            self.state["retention"]="disabled_core_only" if self.core_only else "manual_approval_required"
+            self.state["archive_retention"]="disabled"
+            self._tick_scheduled_backup(now)
             if self.core_only:
-                self.state.update(status="ok",retention="disabled_core_only",archive_retention="disabled")
-                days = self.raw_history_choice.get() if self.raw_history_choice is not None else None
-                self.state["raw_history_days"] = days
-                if days is not None:
-                    self.state["retention"] = self._selected_raw_history(now, days, backup_level)
-                    if self.state["retention"] not in ("idle", "cooldown"):
-                        self.state["last_retention_attempt"] = now
-                else:
-                    self.state.pop("raw_history_window", None)
-                    self.state.pop("raw_history_attempts", None)
+                self.state["status"]="ok"
+                self.state["raw_history_days"] = (
+                    self.raw_history_choice.get() if self.raw_history_choice is not None else None)
+                self.state.pop("raw_history_window",None)
+                self.state.pop("raw_history_attempts",None)
                 return dict(self.state)
             today=day_for(now)
             with self.store.lock,self.store._read_db(self.store.root/"core.db") as c:
@@ -620,28 +1033,9 @@ class Maintenance:
             rf_rollups=RFStore(self.store).maintain_rollups(now,max_buckets=64,cancel=self.stop_requested)
             if any(rf_rollups.values()):
                 self.state["rf_rollups"]=rf_rollups
-            weekly=now-self.state.get("last_aggregate_backup",-10**12)>=7*86400
-            daily=now-self.state.get("last_core_backup",-10**12)>=86400
-            if (weekly or daily) and backup_level not in ("limited","critical"):
-                name=("aggregate-" if weekly else "core-")+str(now)+"-"+uuid4().hex[:8]
-                dst=verified_backup(self.store,self.backup_root/name,include_aggregates=weekly,audit_path=self.audit_path,usage=self.usage)
-                self.state.update(last_core_backup=now,last_backup=dst.name)
-                if weekly:self.state.update(last_aggregate_backup=now,last_aggregate_backup_name=dst.name)
-                if self.archive_retention is not None:
-                    self.archive_retention.register(dst.name)
-            self.state["status"]="backup_deferred_disk" if (weekly or daily) and backup_level in ("limited","critical") else "ok"
-            if self.retention is None:
-                self.state["retention"]="disabled_pending_local_authorization"
-            elif now-self.state.get("last_retention_attempt",-10**12)>=86400:
-                self.state["last_retention_attempt"]=now
-                self.state["retention"]=self.retention.run(now,self.state.get("last_aggregate_backup_name"),
-                    common_backup_name=self.state.get("last_backup"),retire_cl02=self.retire_cl02)
-            if self.archive_retention is None:
-                self.state["archive_retention"] = "disabled"
-            elif now - self.state.get("last_archive_retention_attempt", -10**12) >= 86400:
-                self.state["last_archive_retention_attempt"] = now
-                protected = (self.state.get("last_backup"), self.state.get("last_aggregate_backup_name"))
-                self.state["archive_retention"] = self.archive_retention.run(now, protected)
+            # Legacy daily/weekly timestamps are historical records, not
+            # permission to start the new explicitly enabled backup schedule.
+            self.state["status"]="ok"
         except AggregateRevisionChanged:
             # New observations invalidated this pass. The next tick rebuilds the day.
             self.state.update(status="revision_changed",error=None)

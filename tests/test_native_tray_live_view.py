@@ -263,11 +263,51 @@ class NativeTrayLogHistory(unittest.TestCase):
         self.assertEqual(presentation.reason_code, "command_stale")
         panel = desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
         panel.last_sample = None
+        panel.last_backup_sample = None
+        panel.last_manual_backup_samples = ()
         panel.collection_delays = desktop_panels.CollectionDelayEvents()
         panel.record = Mock()
         with patch.dict(sys.modules, {"win32gui": Mock()}):
             panel.update(presentation, snap)
         panel.record.assert_called_once_with(presentation.tooltip)
+
+
+    def test_backup_receipt_is_displayed_in_both_native_panels_and_logged_once(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from awqm.tray_status import TrayInput,derive_tray_presentation
+        now=1700000000
+        base=LocalTraySnapshot(registered_count=1,registered_ids=("WLC-01",))
+        panel=desktop_panels.DesktopPanels.__new__(desktop_panels.DesktopPanels)
+        panel.last_sample=panel.last_backup_sample=None
+        panel.last_manual_backup_samples=()
+        panel.collection_delays=desktop_panels.CollectionDelayEvents()
+        panel.device_rows=desktop_panels.NativeDeviceRows()
+        panel.windows={"widget":1,"log":2}
+        panel.controls={"widget":3,"log-summary":8}
+        panel._render_rows=Mock()
+        panel.record=Mock()
+        gui=Mock()
+        gui.IsWindowVisible.return_value=True
+        gui.GetWindowText.return_value=""
+        with patch.dict(sys.modules,{"win32gui":gui}):
+            for event_at,label in ((now,"예약 백업 실패 · 백업 공간 부족"),(now+5,"예약 백업 복구 · 검증 완료")):
+                snap=replace(base,backup_event_at=event_at,backup_summary=label)
+                presentation=derive_tray_presentation(TrayInput(local=snap,now=event_at))
+                panel.update(presentation,snap)
+                panel.update(presentation,snap)
+                self.assertIn(label,panel.widget_caption)
+                self.assertIn(label,panel.summary_caption)
+                self.assertEqual(sum(call.args==(label,event_at) for call in panel.record.call_args_list),1)
+                self.assertTrue(any(call.args[0]==3 and label in call.args[1] for call in gui.SetWindowText.call_args_list))
+                self.assertTrue(any(call.args[0]==8 and label in call.args[1] for call in gui.SetWindowText.call_args_list))
+            manual="수동 백업 완료 · 검증 완료"
+            snap=replace(base,backup_event_at=now+5,backup_summary="예약 백업 실패",manual_backup_events=((now+7,manual),))
+            presentation=derive_tray_presentation(TrayInput(local=snap,now=now+7))
+            panel.update(presentation,snap);panel.update(presentation,snap)
+            self.assertIn(manual,panel.widget_caption);self.assertIn(manual,panel.summary_caption)
+            self.assertIn("예약 백업 실패",panel.summary_caption)
+            self.assertEqual(sum(call.args==(manual,now+7) for call in panel.record.call_args_list),1)
 
 
 class TrayRefreshLoadReplay(unittest.TestCase):

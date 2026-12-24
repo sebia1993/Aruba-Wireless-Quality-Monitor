@@ -717,7 +717,8 @@ class DiagnosticView:
                 rows=[r for r in self.rows if text_matches(r)] if query else self.rows
             else:
                 rows=[r for r in self.rows if r["id"]==token]
-            rows=[r for r in rows if matches(r,controller,band)]
+            if controller or band:
+                rows=[r for r in rows if matches(r,controller,band)]
             if controller_scope is not None:
                 rows=[r for r in rows if r["controller"] in controller_scope]
             if ip_token or group_token:

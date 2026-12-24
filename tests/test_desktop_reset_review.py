@@ -1,5 +1,6 @@
 """Read-only local preview/cancel using the common allowlist."""
 import unittest
+from threading import RLock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -14,6 +15,7 @@ class DesktopReview(unittest.TestCase):
         (self.root/"data"/"association.db").write_bytes(b"history")
         (self.root/"data"/"interests.db").write_bytes(b"retain")
         devices=Mock()
+        devices.lock=RLock()
         devices.profiles.root=self.root
         devices.closed=False
         devices.handoff_pending=False

@@ -1,7 +1,9 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
-from tools.ui3_routes import expand_advanced_settings, open_secondary, expand_incident_tools
+from tools.ui3_routes import expand_advanced_settings, open_secondary, expand_incident_tools, open_settings_category
 import json
 from pathlib import Path
+import os
+import re
 from tempfile import TemporaryDirectory
 import time
 from unittest.mock import Mock
@@ -86,7 +88,7 @@ def verify():
         profile = {"action":"configure", "username":"fixture", "password":"fixture-only", "remember":False,
                    "hosts":["192.0.2.11", "192.0.2.12"]}
         configured=devices.dispatch(profile)
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
         try:
             p = browser.new_page(viewport={"width":1366, "height":768}, color_scheme="light")
             p.set_default_timeout(5000)
@@ -153,17 +155,17 @@ def verify():
             expect(p.locator("#detail")).to_be_hidden()
             expect(p.locator("#obs-hub-wlc")).to_have_value("WLC-2")
             p.locator("#nav [data-view=settings]").click()
-            p.get_by_role("navigation",name="설정 바로가기",exact=True).get_by_role("button",name="장비 관리",exact=True).click()
+            open_settings_category(p, "장비 관리")
             columns = p.locator("#device-health .column-settings")
             expect(columns).to_be_enabled()
             columns.focus()
             p.evaluate("window.awqmRefreshDevices()")
             expect(columns).to_be_focused()
-            p.locator("[data-settings-tab=quality]").click()
+            p.locator("[data-settings-tab=collection]").click()
             p.go_back()
             expect(p.locator("[data-settings-tab=devices]")).to_have_attribute("aria-pressed", "true")
             p.go_forward()
-            expect(p.locator("[data-settings-tab=quality]")).to_have_attribute("aria-pressed", "true")
+            expect(p.locator("[data-settings-tab=collection]")).to_have_attribute("aria-pressed", "true")
             assert p.evaluate("Object.keys(history.state).sort().join(',')") == "awqm,tab"
             expect(p.locator("#operator-display-settings-btn,#operator-palette-open,#refresh")).to_have_count(0)
             panel = p.locator("#operator-display-settings")
@@ -192,7 +194,23 @@ def verify():
             p.locator("#nav [data-view=settings]").click()
             expand_advanced_settings(p)
             p.locator("[data-settings-tab=data]").click()
-            expect(p.locator("#desktop-storage dd")).to_have_count(5)
+            storage = p.locator("#desktop-storage")
+            # Exact no-history fixture: forecast unavailable is separate from
+            # synthetic Radio sizing. No unmeasured prediction is shown.
+            expect(storage.locator("dt")).to_have_text([
+                "진단 이력 저장 위치", "현재 파일 사용량", "남은 디스크",
+                "수집 볼륨", "현재 수집 저장 상태", "보호 중지 기준", "용량 재개 조건",
+                "수집 중지·소진 예상", "백업 볼륨", "합성 기준 Radio 이력 크기", "합성 크기 기준",
+            ])
+            expect(storage.locator("dd")).to_have_count(11)
+            for label in ("수집 볼륨", "백업 볼륨"):
+                measurement = storage.get_by_text(label, exact=True).locator("xpath=following-sibling::*[1]")
+                expect(measurement).to_have_text(re.compile(r"^전체 .+ GB · 사용 .+ GB · 여유 .+ GB \(.+%\) · .+$"))
+            expect(storage.get_by_text("보호 중지 기준", exact=True).locator(
+                "xpath=following-sibling::*[1]")).to_have_text(re.compile(r"^여유 .+ GB 이하$"))
+            expect(storage.get_by_text("용량 재개 조건", exact=True).locator(
+                "xpath=following-sibling::*[1]")).to_have_text(
+                    re.compile(r"^여유 .+ GB 초과 · 저장소와 쓰기 상태 별도 확인$"))
             p.route("**/api/desktop/devices", lambda r: r.fulfill(status=403, json={"error":"expired"}))
             p.evaluate("window.awqmRefreshDevices()")
             expect(p.locator("#desktop-storage")).to_be_hidden()

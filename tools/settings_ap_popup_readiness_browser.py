@@ -35,14 +35,37 @@ def main():
                 scope={"site":"synthetic","scope":"one","controllers":[profile.id],"skew":60,"uptime_verified":True}
                 initial=stability.configure({"enabled":True,"shadow":True,"tray":False,"scopes":[scope]},version=0,**opts)
                 devices.dispatch({"action":"alerts","enabled":False})
+                baseline_collection=(devices.profiles.poll_interval(), devices.profiles.list())
                 page=browser.new_page()
                 with patch.object(diagnostics,"view",return_value=view), patch.object(
                         diagnostics,"status",side_effect=lambda:{**responses(),"writer_active":True}):
                     page.goto(url+"#settings="+key)
                     check(page,"이 PC의 AWQM 알림 꺼짐")
-                    page.locator("#alerts-enabled").check()
+                    draft=page.locator("#alerts-save-state")
+                    change=page.locator("#alerts-enabled")
+                    save=page.locator("#save-alerts")
+                    cancel=page.locator("#cancel-alerts")
+                    expect(cancel).to_be_disabled()
+                    expect(save).to_be_disabled()
+                    change.check()
+                    expect(draft).to_contain_text("저장하지 않은 변경")
                     expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
-                    page.locator("#save-alerts").click()
+                    with patch.object(devices.profiles,"set_alerts_enabled",side_effect=OSError("synthetic write")):
+                        save.click()
+                        expect(draft).to_contain_text("저장 확인 불가")
+                        expect(change).to_be_checked()
+                        assert not devices.profiles.alerts_enabled()
+                        assert (devices.profiles.poll_interval(),devices.profiles.list())==baseline_collection
+                        with stability.read() as tx:
+                            assert tx.settings()==initial and not tx.rows("notifications")
+                        assert not devices.monitor.requests
+                    cancel.click()
+                    expect(change).not_to_be_checked()
+                    expect(draft).to_contain_text("변경 취소")
+                    expect(save).to_be_disabled()
+                    change.check()
+                    save.click()
+                    expect(draft).to_contain_text("저장했습니다")
                     expect(page.locator("#ap-popup-readiness")).to_contain_text("무알림 관찰 켜짐")
                     with stability.read() as tx:
                         assert tx.settings()==initial

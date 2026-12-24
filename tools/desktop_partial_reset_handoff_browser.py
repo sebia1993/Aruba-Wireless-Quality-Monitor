@@ -49,6 +49,8 @@ def exercise(mode):
                   pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
                 page=browser.new_page();page.goto(url+"#settings="+key);data(page)
                 panel=page.locator("#desktop-reset-review")
+                disclosure=page.locator("#settings-reset-primary > summary")
+                if not panel.is_visible() and disclosure.is_visible():disclosure.click()
                 panel.get_by_label("초기화 범위").select_option(mode.value);panel.get_by_label("백업 여부").select_option("yes")
                 panel.get_by_role("button",name="초기화 미리보기").click()
                 dialog=page.get_by_role("dialog",name="초기화 범위 확인")

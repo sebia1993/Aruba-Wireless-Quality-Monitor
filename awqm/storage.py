@@ -19,6 +19,7 @@ from weakref import WeakValueDictionary
 import re
 from .internal_diagnostics import record_suppressed_exception
 from .model import Radio
+from .storage_capacity import stop_floor_bytes
 from .previous_rf_reference import MAX_BASELINE_ROWS
 from .analysis import State
 from .service_config import safe_path
@@ -58,17 +59,18 @@ def day_for(timestamp):
 def day_start(day):
     return int(datetime.strptime(day,"%Y%m%d").replace(tzinfo=KST).timestamp())
 
-def disk_level(free,total):
+def disk_level(free,total,*,stop_percent=5):
     """Both absolute and relative thresholds; no silent retention reduction."""
-    if total<=0:return "critical"
-    if free<=5*10**9 or free/total<=.05:return "critical"
-    if free<=10*10**9 or free/total<=.10:return "limited"
-    if free<=20*10**9 or free/total<=.20:return "warning"
+    if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**63 or total == 0:
+        return "critical"
+    if free<=stop_floor_bytes(total,stop_percent):return "critical"
+    if free<=10*10**9 or free*100<=total*10:return "limited"
+    if free<=20*10**9 or free*100<=total*20:return "warning"
     return "normal"
 
-def disk_level_with_recovery(previous, free, total):
+def disk_level_with_recovery(previous, free, total, *,stop_percent=5):
     """After a critical stop, require more than the limited-space threshold."""
-    level = disk_level(free, total)
+    level = disk_level(free,total,stop_percent=stop_percent)
     return "critical" if previous == "critical" and level == "limited" else level
 
 
@@ -157,7 +159,7 @@ def _check_cancelled(cancel):
 class Store:
     _integrity_timeout = 5.0
 
-    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False):
+    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False,*,stop_policy=None):
         if mode!="diagnostic":
             raise ValueError("unsupported storage mode")
         self.root=Path(root)
@@ -182,6 +184,7 @@ class Store:
         self.mode=mode
         self.pending_limit=pending_limit
         self._observation_disk_level = "unknown"
+        self._stop_policy=stop_policy
         self.last_aggregate_chunk_ms = 0.0
         self.on_radio_recovered = None
         for suffix in ("", "-wal", "-shm", "-journal"):
@@ -618,10 +621,20 @@ class Store:
 
     def observation_writes_allowed(self):
         with self.lock:
-            usage = shutil.disk_usage(self.root)
+            try:
+                usage = shutil.disk_usage(self.root)
+            except OSError as exc:
+                # An unmeasurable collection volume is not safe to write.
+                # Use the same latch so recovery still requires both margins.
+                self._observation_disk_level = "critical"
+                record_suppressed_exception("storage.observation_disk_probe", exc)
+                return False
             self._observation_disk_level = disk_level_with_recovery(
-                self._observation_disk_level, usage.free, usage.total)
+                self._observation_disk_level,usage.free,usage.total,stop_percent=self.observation_stop_percent())
             return self._observation_disk_level != "critical"
+
+    def observation_stop_percent(self):
+        return self._stop_policy() if self._stop_policy is not None else 5
 
     def _save_observations(self,rows,max_items,*,on_commit=None,on_committed_payload=None):
         items={}
@@ -778,13 +791,18 @@ class Store:
         for p,s,hint in data:
             row=Radio(**json.loads(p))
             if row.source=="aos8-cli-unvalidated":
-                if radio_hashes_for and row.radio_id in radio_hashes_for:
-                    radio_hashes[row.radio_id] = sha256(p.encode("utf-8")).digest()
+                wanted = radio_hashes_for and row.radio_id in radio_hashes_for
+                digest = sha256(p.encode("utf-8")).digest() if wanted or hint is not None else None
+                if wanted:
+                    radio_hashes[row.radio_id] = digest
                 basis = None if hint is None else (
-                    "active_fallback" if hint == sha256(p.encode("utf-8")).hexdigest() else
-                    "provenance_unavailable"
+                    "active_fallback" if hint == digest.hex() else "provenance_unavailable"
                 )
-                rows.append({**asdict(row),"score":None,**json.loads(s),"client_count_basis":basis})
+                # Each row is born from a fresh json.loads above; no object
+                # or nested value is shared with the DB, another snapshot or
+                # another caller. The unpack retains Radio defaults while
+                # avoiding a recursive deepcopy of all 4,000 Radio rows.
+                rows.append({**vars(row),"score":None,**json.loads(s),"client_count_basis":basis})
         # Diagnostic incident events are recorded by QualityLedger. Legacy
         # fixture transition tables have no diagnostic provenance.
         snapshot = {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}
@@ -1239,7 +1257,8 @@ class Store:
                         finally:b.close()
                 (temp/"manifest.json").write_text(json.dumps({"mode":self.mode,"include_raw":include_raw,"include_aggregates":include_aggregates,
                     "files":[p.name for p in paths],"created_at":datetime.now(timezone.utc).isoformat()},indent=2),encoding="utf-8")
-                temp.rename(dest)
+                from .fs_safe import publish_new_directory
+                publish_new_directory(temp,dest)
             except Exception:
                 shutil.rmtree(temp,ignore_errors=True)
                 raise

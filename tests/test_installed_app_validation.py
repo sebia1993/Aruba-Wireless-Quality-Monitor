@@ -10,6 +10,38 @@ from tools.installed_app_validation import verified_uninstaller
 
 
 class ImmediatePriorUpgradeTests(unittest.TestCase):
+    def test_prior_upgrade_timeout_phase_distinguishes_seed_action_without_payload(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        phases=[]
+        calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["progress"]("local dashboard document requested")
+            kwargs["progress"]("local dashboard document verified")
+            kwargs["check_dashboard"](None,"unused","test-secret-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            if body["action"]=="read":
+                return {"collector_version":"1.0.50","slots":[],
+                        "account":{"remember":False,"has_password":False}}
+            if body["action"]=="interval":raise TimeoutError("timed out")
+            return {}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")), patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate), patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                           "1.0.67",phases.append,root,unresponsive=True)
+        self.assertEqual(calls,["read","configure","interval"])
+        self.assertEqual(phases[-1],"prior 1.0.50 settings interval requested")
+        self.assertIn("prior 1.0.50: local dashboard document requested",phases)
+        self.assertNotIn("test-secret-token"," ".join(phases))
+        self.assertNotIn("192.0.2.5"," ".join(phases))
+        self.assertNotIn("fixture-rc-upgrade"," ".join(phases))
+
     def test_pinned_ui3_upgrader_diagnostic_distinguishes_seed_timeout_without_payload(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
         previous=SimpleNamespace(read_bytes=lambda:b"fixture")
@@ -36,6 +68,96 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
         self.assertIn("prior 1.0.29: browser dashboard response verified; checking installed callback",phases)
         for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade","Preview HA"):
             self.assertNotIn(sensitive," ".join(phases))
+
+    def test_live_prior_uses_one_readiness_read_before_single_seed_and_reports_timeout(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        phases=[];calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["check_dashboard"](None,"unused","test-secret-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            if body["action"]=="read":
+                return {"collector_version":"1.0.50","slots":[],
+                        "account":{"remember":False,"has_password":False}}
+            raise TimeoutError("timed out")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")),patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate),patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
+                                           "1.0.66",phases.append,root)
+        self.assertEqual(calls,["read","configure"])
+        self.assertIn("prior 1.0.50 settings read received",phases)
+        self.assertIn("prior 1.0.50 settings configure requested",phases)
+        self.assertIn("waiting_headers"," ".join(phases))
+        self.assertIn("db_missing"," ".join(phases))
+        for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade"):
+            self.assertNotIn(sensitive," ".join(phases))
+
+    def test_seed_diagnostic_is_readonly_and_never_reports_values(self):
+        import sqlite3
+        from contextlib import closing
+        from tools.installed_app_validation import _prior_seed_storage_state
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.sqlite3"
+            self.assertEqual(_prior_seed_storage_state(path),"db_missing")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE profiles (host TEXT)")
+                db.execute("CREATE TABLE shared_account (credential BLOB)")
+                db.execute("INSERT INTO profiles VALUES ('synthetic-private-host')")
+                db.execute("INSERT INTO shared_account VALUES (x'abcdef')")
+            before=path.read_bytes()
+            self.assertEqual(_prior_seed_storage_state(path),"db_present profiles=one shared=credential_present")
+            self.assertEqual(path.read_bytes(),before)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                self.assertEqual(_prior_seed_storage_state(path),"db_locked")
+                db.rollback()
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_desktop_api_distinguishes_headers_body_timeout_without_retry(self):
+        from contextlib import contextmanager
+        from tools.installed_app_validation import desktop_api
+        for boundary in ("waiting_headers","waiting_body"):
+            stages=[];requests=[]
+            class Response:
+                def read(self):raise TimeoutError("timed out")
+            @contextmanager
+            def open_response(request,timeout):
+                requests.append(timeout)
+                if boundary=="waiting_headers":raise TimeoutError("timed out")
+                yield Response()
+            opener=SimpleNamespace(open=open_response)
+            api=desktop_api(opener,"http://127.0.0.1:12345","synthetic",stage=stages.append)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                api({"action":"configure"})
+            self.assertEqual(requests,[5])
+            self.assertEqual(stages[-1],boundary)
+
+    def test_live_prior_nonempty_readiness_does_not_send_configure(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["check_dashboard"](None,"unused","fixture-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            return {"collector_version":"1.0.50","slots":[{"profile":{},"running":False}],
+                    "account":{"remember":False,"has_password":False}}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")),patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate),patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(RuntimeError,"fresh settings readiness differs"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
+                                           "1.0.66",lambda _:None,root)
+        self.assertEqual(calls,["read"])
 
     def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
@@ -160,8 +282,23 @@ class InstalledLoopbackTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "win32", "Windows shortcut verifier")
 class DesktopShortcutTests(unittest.TestCase):
     def test_shell_resolves_only_the_explicit_matching_ico(self):
-        import shutil
+        from concurrent.futures import ThreadPoolExecutor
         import pythoncom
+
+        def check():
+            # CoInitialize is per-thread; importing pywin32 is not evidence
+            # that the shared unittest thread still owns an apartment.
+            pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+            try:
+                self._check_shell_shortcut(pythoncom)
+            finally:
+                pythoncom.CoUninitialize()
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(check).result()
+
+    def _check_shell_shortcut(self, pythoncom):
+        import shutil
         from win32com.shell import shell
         from tools.installed_app_validation import verify_desktop_shortcut
 
@@ -180,23 +317,28 @@ class DesktopShortcutTests(unittest.TestCase):
                 shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink)
             shell_link.SetPath(str(app))
             shell_link.SetWorkingDirectory(str(app.parent))
-            persist_file = shell_link.QueryInterface(pythoncom.IID_IPersistFile)
-            persist_file.Save(str(link), 0)
-            with self.assertRaisesRegex(RuntimeError, "icon location"):
-                verify_desktop_shortcut(desktop, app, icon)
-            shell_link.SetIconLocation(str(asset), 1)
-            persist_file.Save(str(link), 0)
-            with self.assertRaisesRegex(RuntimeError, "icon location"):
-                verify_desktop_shortcut(desktop, app, icon)
-            shell_link.SetIconLocation(str(asset), 0)
-            persist_file.Save(str(link), 0)
-            evidence = verify_desktop_shortcut(desktop, app, icon)
-            self.assertEqual(evidence["icon_sha256"], hashlib.sha256(icon.read_bytes()).hexdigest())
-            self.assertEqual(evidence["frame_sizes"], [16, 20, 24, 32, 48, 64, 128, 256])
-            self.assertTrue(evidence["source_icon_verified"])
-            shutil.copyfile(link, desktop / "Aruba Wireless Quality Monitor (2).lnk")
-            with self.assertRaisesRegex(RuntimeError, "exactly one"):
-                verify_desktop_shortcut(desktop, app, icon)
+            persist_file = None
+            try:
+                persist_file = shell_link.QueryInterface(pythoncom.IID_IPersistFile)
+                persist_file.Save(str(link), 0)
+                with self.assertRaisesRegex(RuntimeError, "icon location"):
+                    verify_desktop_shortcut(desktop, app, icon)
+                shell_link.SetIconLocation(str(asset), 1)
+                persist_file.Save(str(link), 0)
+                with self.assertRaisesRegex(RuntimeError, "icon location"):
+                    verify_desktop_shortcut(desktop, app, icon)
+                shell_link.SetIconLocation(str(asset), 0)
+                persist_file.Save(str(link), 0)
+                evidence = verify_desktop_shortcut(desktop, app, icon)
+                self.assertEqual(evidence["icon_sha256"], hashlib.sha256(icon.read_bytes()).hexdigest())
+                self.assertEqual(evidence["frame_sizes"], [16, 20, 24, 32, 48, 64, 128, 256])
+                self.assertTrue(evidence["source_icon_verified"])
+                shutil.copyfile(link, desktop / "Aruba Wireless Quality Monitor (2).lnk")
+                with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                    verify_desktop_shortcut(desktop, app, icon)
+            finally:
+                # Release both native interfaces before unwinding the STA.
+                persist_file = shell_link = None
 
 
 class RegisteredUninstallerTests(unittest.TestCase):

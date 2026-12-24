@@ -175,6 +175,10 @@ class StartupRecovery:
                 saved=web._saved();paused=web._paused_hosts()
                 roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets and 'password' not in data else tuple(saved.values())
                 roster_identity=tuple(saved.values());scope_revision=web.observation_scope_revision
+                # C registration review deliberately does not schedule an
+                # unverified device. Match its existing admission cohort.
+                registration_review=getattr(web.profiles,"device_batch_reviews",lambda:{})()
+                roster=tuple(p for p in roster if p.id not in registration_review)
                 roles=web.profiles.device_roles()
                 names=web.profiles.hostnames()
                 targets={p.id:{'state':'waiting','authenticated':False,'first_at':None,'role':roles.get(p.host,'wlc'),'label':names.get(p.id,(p.id,None))[0]} for p in roster
@@ -183,7 +187,7 @@ class StartupRecovery:
                 a.check()
                 result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})
                 data.clear()
-                if result.get('start_state') in ('all_paused','already_running','already_starting'):
+                if result.get('start_state') in ('all_paused','already_running','already_starting','registration_review_pending'):
                     with a.lock:a.targets.clear()
                     a.event('unchanged',result.get('start_state'));return
             if a.phase!='authentication':a.event('authentication')
