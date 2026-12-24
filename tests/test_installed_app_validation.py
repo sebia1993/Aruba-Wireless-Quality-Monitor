@@ -37,6 +37,96 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
         for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade","Preview HA"):
             self.assertNotIn(sensitive," ".join(phases))
 
+    def test_live_prior_uses_one_readiness_read_before_single_seed_and_reports_timeout(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        phases=[];calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["check_dashboard"](None,"unused","test-secret-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            if body["action"]=="read":
+                return {"collector_version":"1.0.50","slots":[],
+                        "account":{"remember":False,"has_password":False}}
+            raise TimeoutError("timed out")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")),patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate),patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
+                                           "1.0.66",phases.append,root)
+        self.assertEqual(calls,["read","configure"])
+        self.assertIn("prior 1.0.50 settings read received",phases)
+        self.assertIn("prior 1.0.50 settings configure requested",phases)
+        self.assertIn("waiting_headers"," ".join(phases))
+        self.assertIn("db_missing"," ".join(phases))
+        for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade"):
+            self.assertNotIn(sensitive," ".join(phases))
+
+    def test_seed_diagnostic_is_readonly_and_never_reports_values(self):
+        import sqlite3
+        from contextlib import closing
+        from tools.installed_app_validation import _prior_seed_storage_state
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.sqlite3"
+            self.assertEqual(_prior_seed_storage_state(path),"db_missing")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE profiles (host TEXT)")
+                db.execute("CREATE TABLE shared_account (credential BLOB)")
+                db.execute("INSERT INTO profiles VALUES ('synthetic-private-host')")
+                db.execute("INSERT INTO shared_account VALUES (x'abcdef')")
+            before=path.read_bytes()
+            self.assertEqual(_prior_seed_storage_state(path),"db_present profiles=one shared=credential_present")
+            self.assertEqual(path.read_bytes(),before)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                self.assertEqual(_prior_seed_storage_state(path),"db_locked")
+                db.rollback()
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_desktop_api_distinguishes_headers_body_timeout_without_retry(self):
+        from contextlib import contextmanager
+        from tools.installed_app_validation import desktop_api
+        for boundary in ("waiting_headers","waiting_body"):
+            stages=[];requests=[]
+            class Response:
+                def read(self):raise TimeoutError("timed out")
+            @contextmanager
+            def open_response(request,timeout):
+                requests.append(timeout)
+                if boundary=="waiting_headers":raise TimeoutError("timed out")
+                yield Response()
+            opener=SimpleNamespace(open=open_response)
+            api=desktop_api(opener,"http://127.0.0.1:12345","synthetic",stage=stages.append)
+            with self.assertRaisesRegex(TimeoutError,"timed out"):
+                api({"action":"configure"})
+            self.assertEqual(requests,[5])
+            self.assertEqual(stages[-1],boundary)
+
+    def test_live_prior_nonempty_readiness_does_not_send_configure(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        calls=[]
+        def fake_validate(*args,**kwargs):
+            kwargs["check_dashboard"](None,"unused","fixture-token",kwargs["expected_profile"])
+        def fake_api(body):
+            calls.append(body["action"])
+            return {"collector_version":"1.0.50","slots":[{"profile":{},"running":False}],
+                    "account":{"remember":False,"has_password":False}}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")),patch(
+                "tools.installed_app_validation.validate",side_effect=fake_validate),patch(
+                "tools.installed_app_validation.desktop_api",return_value=fake_api):
+            root=Path(tmp)
+            with self.assertRaisesRegex(RuntimeError,"fresh settings readiness differs"):
+                verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
+                                           "1.0.66",lambda _:None,root)
+        self.assertEqual(calls,["read"])
+
     def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade
         digest="aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91"
