@@ -86,7 +86,16 @@ class OneShotTests(DesktopFixture, unittest.TestCase):
         self.assertNotIn(D01, self.worker.detail_latest)
         for path in self.diag.root.rglob("*"):
             if path.is_file():
-                self.assertNotIn(b"02:00:00:01:00:01", path.read_bytes(), path.name)
+                try:
+                    contents = path.read_bytes()
+                except PermissionError as error:
+                    # Keep the privacy assertion strict; identify the blocked
+                    # fixture file without printing its contents or profile path.
+                    raise AssertionError(
+                        f"synthetic persistence scan could not read {path.name}; "
+                        f"errno={error.errno}, winerror={getattr(error,'winerror',None)}"
+                    ) from None
+                self.assertNotIn(b"02:00:00:01:00:01", contents, path.name)
         self.now = reply["expires_at"]
         self.assertEqual(self.call()["reason"], "expired")
 

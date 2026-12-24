@@ -50,7 +50,7 @@ def exercise(context, url, cert, auth):
     old.locator("#nav [data-view=settings]").click()
     expand_advanced_settings(old)
     old.locator("[data-settings-tab=data]").click()
-    expect(old.locator("#service-storage")).to_contain_text("산정 기준")
+    expect(old.locator("#service-storage")).to_contain_text("합성 크기 기준")
     expect(old.locator("#service-storage dd").first).not_to_have_text("확인 불가")
     old.get_by_role("button", name="백업 상태 및 보존 정책 조회").click()
     expect(old.locator("#content")).to_contain_text("DB 백업 및 데이터 보존")

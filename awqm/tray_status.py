@@ -4,7 +4,7 @@ This module must remain free of Windows API, network, SSH, SQLite, and
 DeviceWeb/DeviceMonitor imports so every status boundary can be tested
 deterministically on any platform.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from datetime import datetime
 import math
 from typing import Any
@@ -87,6 +87,11 @@ class LocalTraySnapshot:
     devices: tuple[dict[str, Any], ...] = ()
     disk_protection: bool = False
     paused: bool = False
+    registered_ids: tuple[str, ...] = ()
+    disk_warning: bool = False
+    backup_summary: str | None = None
+    backup_event_at: int | None = None
+    manual_backup_events: tuple[tuple[int,str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -237,6 +242,8 @@ def _evaluate_device(
             return ("warning", "collection_held", "수집 보류", None)
         if counts["delayed"] or dev.get("stale"):
             return ("warning", "command_stale", "갱신 지연", None)
+        if counts.get("collecting") or counts.get("waiting_in_round"):
+            return ("starting", "collection_in_progress", "수집 중", None)
         if counts["scheduled"] or counts["unknown"]:
             return ("starting", "awaiting_first_observation", "첫 관측 대기", None)
         latest = max((s["last_success_at"] for s in base if s["display_state"] == "ok"), default=None)
@@ -366,6 +373,16 @@ def _make_presentation(
 
 
 def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
+    result=_derive_tray_presentation(value)
+    if value.mode=="local" and not value.app_stopping and value.local is not None and not value.snapshot_stale:
+        note=value.local.backup_summary
+        notes=([note] if note else [])+[text for _,text in value.local.manual_backup_events]
+        if notes:
+            result=replace(result,summary=result.summary+" · "+" · ".join(notes))
+    return result
+
+
+def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     """Derive the tray icon, tooltip, and menu summary purely from TrayInput."""
     now = _valid_timestamp(value.now)
     hhmmss = _format_hhmmss(now)
@@ -410,6 +427,13 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             tooltip="AWQM · 저장 공간 부족 · 수집 중지",
             summary=_append_remote_note("저장 공간 부족으로 새 저장을 중지했습니다.", value.approved_url_present),
             reason_code="disk_protection", checked_at=now,
+        )
+
+    if local is not None and local.disk_warning and not local.paused and local.ownership=="active":
+        return _make_presentation(
+            phase="WARNING", icon_key="warning", tooltip="AWQM · 수집 저장 공간 주의",
+            summary=_append_remote_note("수집은 계속 중입니다. 저장 공간을 확인하세요.",value.approved_url_present),
+            reason_code="disk_warning",checked_at=now,
         )
 
     # 3. Sustained inability to read local state (>5s lock contention / unavailable snapshot).
@@ -484,6 +508,16 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
                 checked_at=now,
                 all_healthy_at=all_healthy_at,
                 issue_count=0,
+            )
+
+        collecting_count = sum(1 for _, reason, _, _ in verdicts if reason == "collection_in_progress")
+        if collecting_count and healthy_count + starting_count == target_count:
+            summary = f"수집 중 {collecting_count}/{target_count} · 완료 {healthy_count}대"
+            return _make_presentation(
+                phase="STARTING", icon_key="idle", tooltip=f"AWQM · {summary}",
+                summary=_append_remote_note(summary + reg_note, value.approved_url_present),
+                healthy_count=healthy_count, target_count=target_count,
+                reason_code="collection_in_progress", checked_at=now, issue_count=0,
             )
 
         if starting_count == target_count:

@@ -40,6 +40,10 @@ class ApRadioLineGeometryTests(unittest.TestCase):
                     [{total_clients:17,client_total:{state:"radio_sum"}},{current:false},"현재 미확인"],
                     [{total_clients:17,client_total:{state:"confirmed"}},{current:true,maintained:true},"점검 중"],
                     [{total_clients:null,concurrent_clients:40,client_total:{state:"withheld"}},{current:true},"합계 보류"],
+                    [{client_total:{state:"withheld",reason:"association_conflict"}},{current:true},"합계 보류 · 단말 소속 충돌"],
+                    [{client_total:{state:"withheld",reason:"association_mismatch"}},{current:true},"합계 보류 · Radio와 단말 목록 수 불일치"],
+                    [{client_total:{state:"withheld",reason:"different_rounds"}},{current:true},"합계 보류 · 수집 시점 불일치"],
+                    [{client_total:{state:"withheld",reason:"toString"}},{current:true},"합계 보류"],
                   ]) {
                     if(api.apClientTotal(op,opts).textContent!==want)throw Error("wrong client total: "+want);
                   }

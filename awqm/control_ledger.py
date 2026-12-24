@@ -74,14 +74,16 @@ def _mutex_name(root: Path) -> str:
 
 
 @contextmanager
-def cross_session_mutex(root: Path, *, timeout: float = 5.0):
+def cross_session_mutex(root: Path, *, timeout: float = 5.0, strict_global: bool = False):
     """Acquire cross-session mutual exclusion between Desktop user session and Service Session 0."""
     root = Path(root).resolve()
     control_dir = safe_path(root, CONTROL_DIR)
-    control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not (strict_global and sys.platform == "win32"):
+        control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _PROCESS_LOCK:
         if sys.platform == "win32":
-            handle = _acquire_win32_global_mutex(_mutex_name(root), timeout=timeout)
+            options = {"strict_global": True} if strict_global else {}
+            handle = _acquire_win32_global_mutex(_mutex_name(root), timeout=timeout, **options)
             try:
                 yield
             finally:
@@ -112,28 +114,77 @@ def cross_session_mutex(root: Path, *, timeout: float = 5.0):
                 os.close(fd)
 
 
+def _reset_ledger_inventory(path: Path, sidecars):
+    """Non-mutating identity check for a completely checkpointed ledger.
+
+    Only under the existing global control mutex. Immutable SQLite reads
+    intentionally cannot recover a pending WAL or rollback journal, so never
+    use this connection when either contains bytes. No source sidecar is
+    created/updated by this admission check.
+    """
+    import stat
+
+    def identity(item):
+        try:
+            row = item.lstat()
+        except FileNotFoundError:
+            return None
+        if (not stat.S_ISREG(row.st_mode) or row.st_nlink != 1
+                or getattr(row, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+        return (row.st_dev, row.st_ino, row.st_size, row.st_mtime_ns, row.st_mode)
+
+    snapshot = tuple(identity(item) for item in (path, *sidecars))
+    if (snapshot[0] is None or any(snapshot[i] is not None and snapshot[i][2]
+                                  for i in (1, 3))):
+        raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+    return snapshot
+
+
 @contextmanager
-def settings_restore_guard(root: Path):
+def settings_restore_guard(root: Path, *, strict_global: bool = False):
     """Hold the existing control mutex without changing ledger state or approvals."""
-    with cross_session_mutex(root):
+    options = {"strict_global": True} if strict_global else {}
+    with cross_session_mutex(root, **options):
         path = safe_path(root, LEDGER_DB)
-        if path.exists():
+        if strict_global and not path.exists():
+            # A missing ledger with surviving recovery sidecars cannot be
+            # treated as an empty/never-initialized control ledger.
             for suffix in ("-wal", "-shm", "-journal"):
-                safe_path(root, LEDGER_DB + suffix)
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-                if (db.execute("SELECT 1 FROM control_locks LIMIT 1").fetchone()
-                        or db.execute(
-                            "SELECT 1 FROM control_actions WHERE state IN "
-                            "('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') LIMIT 1"
-                        ).fetchone()
-                        or db.execute(
-                            "SELECT 1 FROM control_meta WHERE key='restore_pending' AND value='1'"
-                        ).fetchone()):
-                    raise ControlRestoreBlocked("settings_restore_control_busy")
+                if os.path.lexists(safe_path(root, LEDGER_DB + suffix)):
+                    raise ControlRestoreBlocked("settings_restore_control_recovery_required")
+        if path.exists():
+            sidecars = tuple(safe_path(root, LEDGER_DB + suffix)
+                             for suffix in ("-wal", "-shm", "-journal"))
+            # A mode=ro SQLite open can create WAL/SHM even after the last
+            # writer closes. That changes the exact native reset inventory
+            # during admission, invalidating a user's newly reviewed plan.
+            # Strict native maintenance only reads an already checkpointed
+            # ledger. A nonempty recovery log must be resolved normally;
+            # immutable mode must never silently hide its pending actions.
+            snapshot = _reset_ledger_inventory(path, sidecars) if strict_global else None
+            uri = path.as_uri() + ("?mode=ro&immutable=1" if strict_global else "?mode=ro")
+            try:
+                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                    if (db.execute("SELECT 1 FROM control_locks LIMIT 1").fetchone()
+                            or db.execute(
+                                "SELECT 1 FROM control_actions WHERE state IN "
+                                "('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') LIMIT 1"
+                            ).fetchone()
+                            or db.execute(
+                                "SELECT 1 FROM control_meta WHERE key='restore_pending' AND value='1'"
+                            ).fetchone()):
+                        raise ControlRestoreBlocked("settings_restore_control_busy")
+            except (OSError, sqlite3.Error):
+                if strict_global:
+                    raise ControlRestoreBlocked("settings_restore_control_recovery_required") from None
+                raise
+            if strict_global and _reset_ledger_inventory(path, sidecars) != snapshot:
+                raise ControlRestoreBlocked("settings_restore_control_recovery_required")
         yield
 
 
-def _acquire_win32_global_mutex(name: str, *, timeout: float):
+def _acquire_win32_global_mutex(name: str, *, timeout: float, strict_global: bool = False):
     import ctypes
     from ctypes import wintypes
 
@@ -157,15 +208,25 @@ def _acquire_win32_global_mutex(name: str, *, timeout: float):
     if convert(sddl, 1, ctypes.byref(sd), None):
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
         sa_ptr = ctypes.byref(sa)
+    elif strict_global:
+        raise ControlLedgerError("unable to establish global control mutex permissions")
 
     create_mutex = kernel32.CreateMutexW
     create_mutex.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
     create_mutex.restype = wintypes.HANDLE
     try:
         handle = create_mutex(sa_ptr, False, name)
-        if not handle and ctypes.get_last_error() == 5:  # ERROR_ACCESS_DENIED on Global\ for non-admin
-            local_name = name.replace("Global\\", "Local\\", 1)
-            handle = create_mutex(None, False, local_name)
+        if not handle and ctypes.get_last_error() == 5:
+            if strict_global:
+                # CreateMutexW requests full access to an existing object.
+                # Ask only for wait/release rights on the SAME mutex instead.
+                open_mutex = kernel32.OpenMutexW
+                open_mutex.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+                open_mutex.restype = wintypes.HANDLE
+                handle = open_mutex(0x00100001, False, name)
+            else:
+                local_name = name.replace("Global\\", "Local\\", 1)
+                handle = create_mutex(None, False, local_name)
         if not handle:
             raise ControlLedgerError("unable to create control mutex")
     finally:
@@ -176,6 +237,9 @@ def _acquire_win32_global_mutex(name: str, *, timeout: float):
     wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
     wait.restype = wintypes.DWORD
     rc = wait(handle, int(max(100, timeout * 1000)))
+    if strict_global and rc == 0x00000080:  # An interrupted owner requires explicit recovery.
+        _release_win32_mutex(handle)
+        raise ControlLockBusy("global control mutex was abandoned")
     if rc not in (0x00000000, 0x00000080):  # WAIT_OBJECT_0 or WAIT_ABANDONED
         kernel32.CloseHandle(handle)
         raise ControlLockBusy("control mutex busy")
@@ -198,15 +262,23 @@ def _release_win32_mutex(handle):
 class ControlLedger:
     """Durable, hash-chained control-plane ledger isolated under <state_root>/control/."""
 
-    def __init__(self, state_root, *, clock=time.time):
+    def __init__(self, state_root, *, clock=time.time, service_owner=None):
         self.root = Path(state_root).resolve()
         self.clock = clock
+        self._service_owner=service_owner
         self.control_dir = safe_path(self.root, CONTROL_DIR)
         self.db_path = safe_path(self.root, LEDGER_DB)
         self._init_schema()
 
+    def _mutex(self):
+        return cross_session_mutex(self.root,strict_global=True) if self._service_owner is not None else cross_session_mutex(self.root)
+
     def _connect(self):
-        self.control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self._service_owner is not None:
+            from .service_storage_security import prepare_runtime_service_control_ledger
+            prepare_runtime_service_control_ledger(self.root,self._service_owner)
+        else:
+            self.control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         db = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
@@ -216,7 +288,7 @@ class ControlLedger:
 
     @contextmanager
     def _exclusive(self, *, allow_during_restore=False):
-        with cross_session_mutex(self.root):
+        with self._mutex():
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
@@ -236,7 +308,7 @@ class ControlLedger:
                     raise
 
     def _init_schema(self):
-        with cross_session_mutex(self.root):
+        with self._mutex():
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
@@ -332,7 +404,7 @@ class ControlLedger:
         return next_seq
 
     def continuity_info(self) -> dict:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             meta = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM control_meta")}
             return {
                 "installation_id": meta.get("installation_id"),
@@ -344,7 +416,7 @@ class ControlLedger:
 
     def verify_continuity(self) -> dict:
         """Verify installation_id, monotonic ledger_seq, SHA-256 hash chain, and lock consistency."""
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             meta = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM control_meta")}
             installation_id = meta.get("installation_id")
             if not installation_id or len(installation_id) < 16:
@@ -384,14 +456,14 @@ class ControlLedger:
             }
 
     def blocking_actions(self) -> list:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT * FROM control_actions WHERE state IN ('SENDING','SENT_OBSERVING','OUTCOME_UNCONFIRMED') ORDER BY created_at DESC"
             ).fetchall()
             return [dict(r) for r in rows]
 
     def active_lock(self) -> dict | None:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             row = db.execute("SELECT * FROM control_locks WHERE lock_name='global_ap_reboot'").fetchone()
             return dict(row) if row else None
 
@@ -465,7 +537,7 @@ class ControlLedger:
             return seq
 
     def list_actions(self, *, limit: int = 100) -> list:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT * FROM control_actions ORDER BY created_at DESC, ledger_seq DESC LIMIT ?",
                 (max(1, min(500, int(limit))),),
@@ -478,7 +550,7 @@ class ControlLedger:
             return out
 
     def list_audit_mirror(self, *, limit: int = 100) -> list:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT * FROM control_audit_mirror ORDER BY audit_id DESC LIMIT ?",
                 (max(1, min(500, int(limit))),),
@@ -491,7 +563,7 @@ class ControlLedger:
             return out
 
     def get_action(self, request_id: str) -> dict | None:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             row = db.execute("SELECT * FROM control_actions WHERE request_id=?", (request_id,)).fetchone()
             if row is None:
                 return None
@@ -500,7 +572,7 @@ class ControlLedger:
             return d
 
     def get_action_by_idempotency(self, idempotency_key: str) -> dict | None:
-        with cross_session_mutex(self.root), closing(self._connect()) as db:
+        with self._mutex(), closing(self._connect()) as db:
             row = db.execute("SELECT * FROM control_actions WHERE idempotency_key=?", (idempotency_key,)).fetchone()
             if row is None:
                 return None

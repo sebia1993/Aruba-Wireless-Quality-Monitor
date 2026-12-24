@@ -309,9 +309,16 @@ class MMCollection:
                 status = "parse_error"
         end = wall()
         if membership and end < grant.expires:
-            self.area_roster = {**membership, "observed_at": end,
-                                "continuity": self._area_continuity,
-                                "valid_until": min(grant.expires, end + grant.seconds)}
+            self.area_roster = {
+                **membership, "observed_at": end,
+                "continuity": self._area_continuity,
+                "valid_until": min(grant.expires, end + grant.seconds),
+                # Not every registered WLC was approved for this observer.
+                # Only a complete counted answer can prove omission, and
+                # observed DOWN proves membership just like observed UP.
+                "approved": grant.members,
+                "states": {r["member"]: r["state"] for r in rows if r["member"] in membership["members"]},
+            }
         elif name == SWITCHES:
             self._area_continuity = object()
         record = self.records[name]

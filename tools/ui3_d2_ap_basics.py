@@ -19,7 +19,12 @@ def check(page, base, token, width):
     page.locator(".obs-hub-body table").first.wait_for()
     extra = page.locator("#ap-secondary-tools")
     summary = extra.locator(":scope > summary")
-    expect(summary).to_have_text("더보기")
+    expect(summary).to_have_text("도구")
+    toolbar=page.get_by_role("group",name="AP 목록 도구줄")
+    expect(toolbar.get_by_label("AP 이름·MAC",exact=True)).to_be_visible()
+    assert toolbar.locator(":scope > *").evaluate_all(
+        "(items)=>items.map(x=>x.id||x.querySelector('input').id)"
+    )==["obs-hub-query","ap-pins-only","obs-radio-filter-details","ap-secondary-tools"]
     expect(page.locator("#obs-open-down")).to_be_hidden()
     expect(page.locator("#ap-client-mode")).to_be_hidden()
     expect(page.get_by_role("button", name="새로고침", exact=True)).to_be_visible()
@@ -53,7 +58,9 @@ def check(page, base, token, width):
     assert page.locator(".obs-hub-top").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
     cards = page.get_by_role("group", name="AP 상태별 조회")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_contain_text("5대")
-    expect(cards.get_by_role("button")).to_have_text(["전체 AP5대","이상 의심 AP","장애 AP","관심 AP"])
+    expect(cards.get_by_role("button")).to_have_count(4)
+    for label in ("확인 필요 AP","장애 확정 AP","수집 미확인"):
+        expect(cards.get_by_role("button",name=label,exact=True)).to_be_visible()
     down=page.locator("#obs-open-down")
     summary.press("Enter")
     expect(down).not_to_contain_text("0대")
@@ -64,16 +71,18 @@ def check(page, base, token, width):
     expect(down).to_be_focused()
     summary.press("Enter")
     filter_summary = page.locator("#obs-radio-filter-details > summary")
-    expect(filter_summary).to_have_text("상세 필터")
+    expect(filter_summary).to_have_text("필터")
     band = page.locator('[data-operator-band="5GHz"]')
     expect(band).to_be_hidden()
     filter_summary.focus()
     page.keyboard.press("Enter")
     expect(band).to_be_visible()
     band.click()
-    expect(filter_summary).to_have_text("상세 필터 (1)")
+    expect(filter_summary).to_have_text("필터 (1)")
     page.get_by_role("button", name="대역: 5 GHz 해제").click()
-    expect(filter_summary).to_have_text("상세 필터")
+    expect(filter_summary).to_have_text("필터")
+    from tools.ui3_routes import open_all_ap
+    open_all_ap(page)
     query=page.locator("#obs-hub-query")
     ap_rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     query.fill("02:00:00:00:00:02")
@@ -92,7 +101,7 @@ def check(page, base, token, width):
     expect(ap_rows).to_have_count(5)
     page.get_by_role("button", name="AP-3F-01", exact=True).click()
     detail = page.locator(".ap-detail-heading")
-    expect(detail.get_by_role("heading", name="AP-3F-01 · 물리 AP 상세")).to_be_visible()
+    expect(detail.get_by_role("heading", name="AP-3F-01 · AP 요약")).to_be_visible()
     expect(detail.locator(".operator-rf-brief")).to_be_visible()
     assert detail.evaluate("""e => !!(e.querySelector('.operator-rf-brief')
         .compareDocumentPosition(e.querySelector(':scope > .obs-detail-actions'))
@@ -103,9 +112,10 @@ def check(page, base, token, width):
     query.fill("AP-3F")
     band.click()
     page.locator("#obs-hub-wlc").select_option("WLC-1")
-    cards.get_by_role("button", name="관심 AP", exact=True).press("Enter")
-    expect(cards.get_by_role("button", name="관심 AP", exact=True)).to_have_attribute("aria-pressed","true")
+    toolbar.get_by_role("button", name="관심 AP", exact=True).press("Enter")
+    expect(toolbar.get_by_role("button", name="관심 AP", exact=True)).to_have_attribute("aria-pressed","true")
     expect(page.locator(".obs-applied-filters")).to_contain_text("관심 AP")
+    expect(filter_summary).to_have_text("필터 (2)")  # one band + one pin toggle, not three
     expect(page.locator(".obs-hub-body")).to_contain_text("현재 조건에 해당하는 AP가 없습니다.")
     cards.get_by_role("button", name="전체 AP", exact=False).press("Enter")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_have_attribute("aria-pressed","true")
@@ -113,7 +123,11 @@ def check(page, base, token, width):
     expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
     expect(ap_rows).to_have_count(4)
-    cards.get_by_role("button", name="장애 AP", exact=True).press("Enter")
+    cards.get_by_role("button", name="장애 확정 AP", exact=True).press("Enter")
+    expect(cards.get_by_role("button",name="장애 확정 AP",exact=True)).to_have_attribute("aria-pressed","true")
+    summary.press("Enter")
+    page.get_by_role("button",name="현재 장애 기록",exact=True).click()
+    page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
     expect(page.locator("#incident-index")).to_contain_text("장애 AP · 서비스 영향 확인 기록")
     expect(page.locator("#incidents-hub").get_by_role("button", name="새로고침", exact=True)).to_be_visible()
     expect(page.get_by_role("tab", name="현재 장애")).to_have_attribute("aria-selected","true")
@@ -139,10 +153,12 @@ def check_http_failure(page):
     pending=dict(hit,id="fixture-suspected",physical="fixture:02:00:00:00:00:02",impact=False,suspected=True)
     outside=dict(hit,id="fixture-outside",controller="WLC-2",name="WRONG-WLC-AP")
     with patch("awqm.incident_workspace._hang",return_value=[hit,pending,outside]):
+        page.locator("#ap-secondary-tools > summary").click()
+        page.get_by_role("button",name="현재 장애 기록",exact=True).click()
         with page.expect_response(lambda res: "/api/incidents/cases?" in res.url and
                                   "section=current" in res.url and "impact=confirmed" in res.url and
                                   "controller=WLC-1" in res.url) as response:
-            cards.get_by_role("button",name="장애 AP",exact=True).click()
+            page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
         assert [(row["id"],row["impact"]) for row in response.value.json()["rows"]]==[("fixture-confirmed",True)]
         expect(page.get_by_role("tab",name="현재 장애")).to_be_focused()
         index=page.locator("#incident-index")

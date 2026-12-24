@@ -11,9 +11,12 @@ import sqlite3
 from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
 from .ap_stability import down_identity
+from .ap_ssid_radio_grid import ssid_radio_grid, attach_packet_impact
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
+from .desktop_client_cohort import INCOMPATIBLE_MEASUREMENT
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
+from .observation_scope import in_window
 from .model import number
 from .operator_ap_areas import AREA_ID, AREA_LIMIT, ap_area, area_filter_chips, area_groups, area_prefix, cochannel_reference, current_channel_rows
 from .operator_ap_weekly_stability import AP_STABILITY_AP_LIMIT, rank_weekly_stability
@@ -348,12 +351,14 @@ def _is_factory_ap_name(display_name, physical):
 
 
 def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None, controller_filter="",
-                              include_client_surge=False, include_loss=False, rf_reference=DEFAULT_RF_POLICY):
+                              include_client_surge=False, include_loss=False, rf_reference=DEFAULT_RF_POLICY, review_rf_reference=...):
     """Group stored view.rows strictly by verified physical AP identity (site:wired_mac).
 
     Never groups rows lacking a verified physical AP ID; those are returned
     separately under unidentified_stored so they are never merged by display name/IP.
     """
+    if review_rf_reference is ...:
+        review_rf_reference = rf_reference
     ap_meta_map, source_ap_list, bsses_by_ctrl_ap, _ = _index_desktop_aps_and_bsses(desktop_cache)
     groups = defaultdict(list)
     unidentified_stored = []
@@ -401,6 +406,11 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
                 row["controller"], row["id"], row["observed_at"], obs_att["status"], now,
             ) if row_cls.get("display_fresh") and rf_reference is not None
                 and rf_reference.policy_version == DEFAULT_RF_POLICY.policy_version else None,
+            "_incident_rf_reasons": view.incident_radio_review.current_reasons(
+                row["controller"],row["id"],physical,row,policy=review_rf_reference,
+                prior_allowed=lambda stamp: in_window(getattr(view,"history_windows",None),row["controller"],stamp),
+            ) if physical and current and row_cls.get("display_fresh")
+                and row_cls.get("observation_status")=="observed" else [],
             "_operator_baseline": view._operator_rf_baseline(row, bool(row_cls.get("display_fresh"))),
             "_operator_trend_basis": view._operator_rf_trend_basis(row, bool(row_cls.get("display_fresh"))),
         }
@@ -649,10 +659,27 @@ def _client_total(ap):
             values = [r["clients"] for r in fresh
                       if r.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
                       and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1]
+            incompatible = proof[0] if proof and proof[3] == at and proof[0] in INCOMPATIBLE_MEASUREMENT else None
+            full_proof = (proof and proof[3] == at and expected == len(fresh) == len(rows)
+                          and all(r.get("client_count_basis") != "provenance_unavailable"
+                                  and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1
+                                  for r in fresh))
             if expected is not None and len(fresh) > expected:
                 state, reason = "withheld", "scope_conflict"
+            elif full_proof and proof[0] == "association_conflict":
+                state, reason = "withheld", "association_conflict"
+            elif full_proof and proof[0] == "mismatch":
+                state, reason = "withheld", "association_mismatch"
+            elif full_proof and proof[0] == "confirmed":
+                aligned = [r["clients"] for r in fresh]
+                if type(proof[2]) is int and sum(aligned) == proof[2]:
+                    values, state, reason = aligned, "confirmed", "association_cross_check"
+                else:
+                    state, reason = "withheld", "association_mismatch"
+            elif not values and incompatible:
+                state, reason = "withheld", incompatible
             elif values and (len(values) != len(rows) or expected is not None and len(values) < expected):
-                state, reason = "partial", "radio_count_unaligned" if unaligned else "radio_count_missing"
+                state, reason = "partial", incompatible or ("radio_count_unaligned" if unaligned else "radio_count_missing")
             elif values:
                 state, reason = "radio_sum", "same_round_observed_radios"
                 if proof and proof[3] == at and proof[1] == len(values):
@@ -670,7 +697,15 @@ def _client_total(ap):
                 reason = "radio_count_unaligned"
         elif rows and any(r.get("observed_at") for r in rows):
             state, reason = "delayed", "no_current_count"
+    # Derive per-band subtotals only from the very same fully admitted Radio
+    # cohort, never the display-filtered maximum or missing/conflicting rows.
+    clients_by_band = {}
+    if state in ("confirmed", "radio_sum") and len(values) == len(rows) and rows:
+        if all(row.get("band") in _READING_BANDS for row in rows):
+            for row in rows:
+                clients_by_band[row["band"]] = clients_by_band.get(row["band"], 0) + row["clients"]
     return {"total_clients": sum(values) if state in ("confirmed", "radio_sum") else None,
+            "clients_by_band": clients_by_band,
             "partial_clients": sum(values) if state == "partial" else None,
             "client_total": {"state": state, "reason": reason, "valid_radios": len(values),
                              "expected_radios": expected, "observed_at": at}}
@@ -744,6 +779,11 @@ def _ap_operator_reading(ap, band, *, radio_channel=None, scoped=None, include_b
         reading["recent_change_at"] = recent_change_at
     reading["rf_grade"] = _ap_rf_grade(reading["level"], attention, len(fresh), len(rows))
     reading["reference_candidate_count"] = sum(status in ("watch", "danger") for status in statuses)
+    reading["review_rf_reasons"] = sorted(
+        [dict(reason,band=r.get("band"),channel=r.get("channel"),radio_id=r["id"])
+         for r in fresh if r.get("controller")==ap.get("controller")
+         for reason in r.get("_incident_rf_reasons",())] if not ap.get("_client_owner_conflict") else [],
+        key=lambda item:(item["kind"]!="rf_danger",item["metric"],item["band"],item["channel"] or 0,item["radio_id"]))
     # A partial cohort could be missing its busiest Radio. Do not report
     # headroom unless the selected cohort is complete and comparable.
     if (fresh and len(fresh) == len(rows)
@@ -1228,13 +1268,24 @@ def _ap_model_chips(view, matched, records, cache, selected):
     }, ([row for row in matched if labels.get(row["id"]) == selected] if selected else matched)
 
 
+def _withhold_current_ap_counts(reading):
+    reading["review_rf_reasons"]=[]
+    reading["total_clients"] = reading["partial_clients"] = None
+    reading["clients_by_band"] = {}
+    reading["client_total"] = {
+        "state": "unmeasured", "reason": "current_observation_unavailable",
+        "valid_radios": 0, "expected_radios": None, "observed_at": None,
+    }
+
+
 def summarize_aps(view, *, source, query="", controller="", band="", freshness="", risk_status="",
                   page=1, size=50, desktop_cache=None, interests=None, quick="", sort="", operator_summary=False, maintenance="",
                   areas=False, area="", channel=None, channel_at=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, pins=(), pins_only=False,
                   area_chips=False, chip="", model_chips=False, model="", ap_locations=None, ap_location_search=None,
                   service_ap_alias_search=None,
                   ap_note_ref=None, observed_order="",
-                  rf_list_reference=(DEFAULT_RF_POLICY, "standard"), observed_rf_basis=""):
+                  rf_list_reference=(DEFAULT_RF_POLICY, "standard"), observed_rf_basis="",
+                  review_mode="", review_context=None, _all_review_rows=False):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
     rf_policy, rf_state = rf_list_reference
     rf_basis = rf_policy.policy_version if rf_policy is not None else "unverified"
@@ -1416,11 +1467,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             for key in ("new_issue", "prior_normal", "recent_change_at"):
                 reading.pop(key, None)
         if not available or meta.get("paused") or ap_display_id in paused_aps:
-            reading["total_clients"] = reading["partial_clients"] = None
-            reading["client_total"] = {
-                "state": "unmeasured", "reason": "current_observation_unavailable",
-                "valid_radios": 0, "expected_radios": None, "observed_at": None,
-            }
+            _withhold_current_ap_counts(reading)
         if scoped is not None or not available or meta.get("paused") or ap_display_id in paused_aps:
             reading.pop("recent_change_at", None)
         if not available or meta.get("paused"):
@@ -1482,7 +1529,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     if metric:
         direction = 1 if sort.endswith("_asc") else -1
         def rank(ap):
-            value = ap["operator_reading"][metric]
+            value = ap["operator_reading"].get(metric)
             reading = ap["operator_reading"]
             incomplete = {"partial": 0, "unmeasured": 1, "delayed": 2, "withheld": 3}
             group = incomplete.get(reading["client_total"]["state"], 4) if metric == "total_clients" and value is None else 0
@@ -1557,14 +1604,86 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     if can_pin and pin_rank:
         matched.sort(key=lambda row: (row["maintenance_id"] in hidden_ids,
                                       pin_rank.get(interest_token(row), len(pin_rank))))
+    review_summary = None
+    if review_mode:
+        from .ap_incident_review import project_ap_review
+        context = review_context or {}
+        # Ledger-only service APs cannot be admitted by a Radio, model, area
+        # or interest predicate. For broad WLC/text scope, include the exact
+        # separately verified inventory identity before totals and pagination.
+        if not (band or channel is not None or area or areas or chip or model or pins_only
+                or freshness or risk_status or quick or channel_query is not None):
+            for connection in context.get("ledger_only",()):
+                if controller and connection["controller"]!=controller:
+                    continue
+                if folded and (macs or terms.bulk or not any(folded in str(connection[k]).casefold()
+                                for k in ("name","controller"))):
+                    continue
+                token=connection["ap_token"]
+                maintained=connection.get("maintenance_id") in paused_aps
+                matched.append(dict(id=token,ap_name=connection["name"],controller=connection["controller"],
+                    controllers=[connection["controller"]],ledger_only=True,ledger_ref=connection["ref"],
+                    maintenance_id=connection.get("maintenance_id"),maintenance_active=maintained,
+                    operator_reading={"level":None,"fresh_rows":0,"scope_rows":0,"review_rf_reasons":[],
+                                      "client_total":{"state":"unmeasured"}},
+                    display_fresh_radio_count=0,fresh_radio_count=0,radio_count=0,
+                    observed_at=connection.get("last_valid"),observation_status="unavailable"))
+                display_radios[token]=[]
+        cohort_targets={(row["id"],row["controller"]) for row in matched}
+        review_summary, matched = project_ap_review(
+            matched, connections=context.get("connections",()), hangs=context.get("hangs",()),
+            incidents=context.get("incidents",()), mode=review_mode,
+            preserve_order=bool(sort and sort!="severity"),coverage=context.get("coverage"))
+        # Ledger-only rows enter after the physical Radio filters, and
+        # review can withhold current totals on Radio-backed Down APs.
+        # Apply explicit metric ordering to the final displayed values
+        # before pagination: absent measurements sort last, never as zero.
+        # Review severity retains its reason-priority ordering.
+        if metric or any(row.get("ledger_only") for row in matched):
+            if sort == "name":
+                matched.sort(key=lambda ap:(ap["ap_name"].casefold(), ap["controller"].casefold(), ap["id"]))
+            elif metric:
+                matched.sort(key=rank)
+            elif sort == "recent_change" or sort == "severity" and review_mode == "all":
+                matched.sort(key=lambda ap: (
+                    -(ap["operator_reading"].get("recent_change_at") or 0) if sort == "recent_change" else 0,
+                    reference_severity_rank(ap["operator_reading"]["level"]),
+                    ap["ap_name"].casefold(), ap["controller"], ap["id"],
+                ))
+            if review_mode=="all" or sort and sort!="severity":
+                # Ledger-only maintenance does not populate Radio hidden_ids.
+                # Preserve the maintenance partition for the merged inventory.
+                if hidden_ids or any(ap.get("maintenance_active") for ap in matched):
+                    matched.sort(key=lambda ap: bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids))
+                if can_pin and pin_rank:
+                    matched.sort(key=lambda ap: (bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids),
+                        pin_rank.get(interest_token(ap), len(pin_rank))))
+        review_summary["complete"] = bool(context.get("complete") and available and not meta.get("paused"))
+        review_summary["coverage"] = context.get("coverage",{})
+        review_summary["unlinked_connection"] = context.get("unlinked_connection",0)
+        review_summary["unlinked_cases"] = context.get("unlinked_cases",0)
+        # Account for historical cases with an opaque target but no verified
+        # current AP in this cohort. For narrow filters do not invent a count.
+        if context.get("unlinked_cases") is not None and "case_rows" in context:
+            review_summary["unlinked_cases"]=sum(bool(case.get("impact")) and
+                (case.get("target"),case.get("controller")) not in cohort_targets
+                for case in context.get("case_rows",()))
+            if review_summary["unlinked_cases"]:
+                review_summary["complete"]=False
+        if summary is not None:
+            summary["matched"] = len(matched)
     total = len(matched)
+    if _all_review_rows and review_mode:
+        # Private NOC projection needs the complete cohort before paging,
+        # not detailed per-AP band, alias, or historical reference enrichment.
+        return {"rows":matched,"review_summary":review_summary,"published_at":meta.get("published_at")}
     statistics = _filtered_ap_statistics(matched) if operator_summary else None
     indices, changed = observed_page(matched, (row["id"] for row in matched), page, size, observed_order)
     displayed = [matched[i] for i in indices]
     if label_scope and displayed:
-        labels = ap_locations(tuple(physical_by_token[row["id"]] for row in displayed))
+        labels = ap_locations(tuple(physical_by_token[row["id"]] for row in displayed if row["id"] in physical_by_token))
         for row in displayed:
-            if name := labels.get(physical_by_token[row["id"]]):
+            if name := labels.get(physical_by_token.get(row["id"])):
                 row["location"] = name
     if (surge_enabled or loss_enabled or intermittent_enabled) and displayed:
         by_id = {r["id"]: r for r in records if r["_client_surge_owner"] or r["_loss_owner"]}
@@ -1584,7 +1703,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                     row["intermittent_reference"] = reference
     if callable(ap_note_ref):
         for row in displayed:
-            if token := ap_note_ref(physical_by_token[row["id"]]):
+            if row["id"] in physical_by_token and (token := ap_note_ref(physical_by_token[row["id"]])):
                 row["operator_note_id"] = token
     if can_pin:
         # No additional row or raw identity is serialized.
@@ -1616,6 +1735,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         **({"filtered_statistics": statistics} if statistics is not None else {}),
         "order_changed": changed,
         **({"operator_summary":summary} if summary is not None else {}),
+        **({"review_summary":review_summary} if review_summary is not None else {}),
         **({"down_inventory": down_panel} if down_panel is not None else {}),
         **({"idle_inventory": idle_panel} if idle_panel is not None else {}),
         **({"ap_area_loss": area_loss_panel} if area_loss_panel else {}),
@@ -1880,7 +2000,7 @@ def ap_weekday_clients(view, ap_token, *, controller="", maintenance="", lookup=
 
 
 def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller="",
-              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None, summary_only=False):
+              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None, summary_only=False, review_rf_reference=DEFAULT_RF_POLICY):
     """Detailed read model for one verified physical AP (inventory, radios/RF, SSID/BSSID, clients, history)."""
     validate_filters(controller, "")
     effective_cache = desktop_cache if source == "desktop" else None
@@ -1895,6 +2015,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         records, _, _ = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
             controller_filter=controller, include_client_surge=surge_enabled, include_loss=loss_enabled or intermittent_enabled,
+            review_rf_reference=review_rf_reference,
         )
         target = next((r for r in records if r["id"] == ap_token), None)
         if target is None:
@@ -1907,8 +2028,20 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         physical = target["physical_id"]
         if summary_only:
             from .ap_client_usage import ap_summary
-            return ap_summary(target, meta, source=source, available=available,
-                              cache=effective_cache, now=now)
+            summary = ap_summary(target, meta, source=source, available=available,
+                                 cache=effective_cache, now=now)
+            maintained = maintenance_id(view, physical) in maintenance_ids(maintenance)
+            current_reading = _ap_operator_reading(target, "", include_bands=False)
+            counts = {key: current_reading.get(key) for key in ("total_clients","partial_clients","client_total","clients_by_band",
+                "fresh_rows","scope_rows","oldest_observed_at","review_rf_reasons")}
+            if maintained or summary["status"] != "current":
+                counts = {"total_clients": None, "partial_clients": None, "clients_by_band": {},
+                          "client_total": {"state": "delayed", "reason": "no_current_count",
+                                           "valid_radios": 0, "expected_radios": None, "observed_at": None},
+                          "fresh_rows":0,"scope_rows":current_reading["scope_rows"],"review_rf_reasons":[]}
+            summary["maintained"] = maintained
+            summary["operator_reading"] = counts
+            return summary
         identity = interests.ap_fingerprint(physical) if (interests is not None and hasattr(interests, "ap_fingerprint")) else physical
         interest_group_id = view.token("physical-ap\x00" + identity)
         # Look up attested live client detail rows scoped to this exact AP's (controller, ap_name) pairs.
@@ -1957,7 +2090,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
     intermittent_reference = (_ap_intermittent_reference(target, ap_intermittent, now)
                               if intermittent_enabled and maintenance_id(view, physical) not in maintenance_ids(maintenance)
                               else None)
-    inventory_flap, client_drop = None, None
+    inventory_flap, client_drop, inventory_recheck = None, None, None
     if source == "desktop" and available and not meta.get("paused") and isinstance(effective_cache, dict):
         lookup = effective_cache.get("ap_stability_evidence")
         if callable(lookup):
@@ -1965,11 +2098,38 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             # an event to an AP by a display name or a potentially reused IP.
             inventory_flap, client_drop = lookup(target["controller"], physical.split(":", 1)[1]) or (None, None)
 
-    radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue")}
+        owner = target["controller"]
+        slot = effective_cache.get("slots", {}).get(owner, {})
+        pending = effective_cache.get("desktop_inventory_status")
+        if (callable(pending) and slot.get("running") is True and not slot.get("stale")
+                and not target["_client_owner_conflict"]
+                and maintenance_id(view, physical) not in maintenance_ids(maintenance)):
+            inventory_recheck = pending(owner, now)
+
+    radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue", "_incident_rf_reasons")}
               for row in target["_radios"]]
     bsses = target["_bsses"]
     if source == "desktop":
+        from .ap_client_usage import ap_summary
+        group_summary = ap_summary(target,meta,source=source,cache=effective_cache,now=now,
+            available=available and maintenance_id(view,physical) not in maintenance_ids(maintenance))
+        unique_name = not any(row is not target and target["controller"] in row["controllers"]
+            and target["ap_name"].casefold() in {name.casefold() for name in row["observed_names"]}
+            for row in records)
+        grid = ssid_radio_grid(radios,bsses,(effective_cache or {}).get("slots",{}),
+            owner=target["controller"],source=source,now=now,current=bool(available and unique_name
+                and not meta.get("paused") and not target["_client_owner_conflict"]
+                and maintenance_id(view,physical) not in maintenance_ids(maintenance)))
+        impact_lookup=(effective_cache or {}).get("hang_packet_impact")
+        if grid is not None and callable(impact_lookup):
+            evidence=impact_lookup(target["controller"],physical)
+            bss_sources=(effective_cache or {}).get("slots",{}).get(target["controller"],{}).get("sources",())
+            receipt=[item for item in bss_sources if item.get("command")=="show ap bss-table"]
+            if len(receipt)==1:
+                grid=attach_packet_impact(grid,evidence,now=now,bss_at=receipt[0].get("last_success_at"))
         ssid_section = {
+            "groups": group_summary["ssids"],
+            **({"radio_grid":grid} if grid is not None else {}),
             "available": bool(bsses),
             "reason": "ok" if bsses else "no_cached_bss_for_ap",
             "scope": "desktop_cached_bss_and_association",
@@ -1984,17 +2144,20 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         }
 
     note_identity = ap_note_ref(physical) if callable(ap_note_ref) else None
+    maintained = maintenance_id(view, physical) in maintenance_ids(maintenance)
+    operator_reading = _ap_operator_reading(target, "", include_bands=False)
+    if maintained or not available or meta.get("paused"):
+        _withhold_current_ap_counts(operator_reading)
+        operator_reading.pop("client_reference", None)
+        operator_reading.pop("client_peak_radio", None)
+    operator_reading["band_readings"] = _band_readings(target["_radios"], maintained=maintained)
     return {
         "source": source,
         "available": available,
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "id": target["id"],
-        "operator_reading": {
-            **_ap_operator_reading(target, "", include_bands=False),
-            "band_readings": _band_readings(target["_radios"],
-                                            maintained=maintenance_id(view, physical) in maintenance_ids(maintenance)),
-        },
+        "operator_reading": operator_reading,
         **({"operator_note_id": note_identity} if note_identity else {}),
         "maintenance_id": maintenance_id(view, physical),
         **({"wlc_move_reference": target["_wlc_move_reference"]}
@@ -2020,6 +2183,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             "model": target["model"],
             "ap_group": target["ap_group"],
             "inventory_status": target["inventory_status"],
+            **({"inventory_recheck": inventory_recheck} if inventory_recheck else {}),
             **({"flap_threshold_met": True} if inventory_flap == 2 else {}),
             "active_listed": target["active_listed"],
             "inventory_at": target["inventory_at"],

@@ -23,6 +23,10 @@ INVENTORY = "show ap database long"
 _REQUIRED = frozenset((ACTIVE, ASSOCIATION, RADIO))
 _HEX = re.compile(r"[a-f0-9]{32}")
 _FRESH = 150
+INCOMPATIBLE_MEASUREMENT = frozenset((
+    "association_stale", "association_different_round", "association_different_owner",
+    "association_unverified", "association_time_mismatch",
+))
 
 
 @dataclass(frozen=True)
@@ -110,7 +114,7 @@ def desktop_round_attempts(scope, current_scope, store, run, installed, readings
                (scope.owner[0],scope.identity_epoch,scope.request_token,scope.run_id)
             or type(readings) is not dict or type(stamps) is not dict
             or not isinstance(attempted,(tuple,list)) or len(attempted)>64
-            or not store.matches_routine_receipt(run,installed,(RADIO,ACTIVE,ASSOCIATION))):
+            or not store.matches_routine_parser_stamps(run,installed,(RADIO,ACTIVE,ASSOCIATION),stamps)):
         return None
     found={}
     for result in attempted:
@@ -126,12 +130,20 @@ def desktop_round_attempts(scope, current_scope, store, run, installed, readings
         if (command in found or result.get("status")!="parsed" or not isinstance(diag,dict)
                 or diag.get("source_kind")!="ssh" or diag.get("command_key")!=command
                 or diag.get("prompt_status")!="matched" or diag.get("echo_status")=="mismatch"
-                or type(at) is not int or type(capture.captured_at) is not int
+                or type(at) is not int or diag.get("last_success_at")!=at
+                or type(capture.captured_at) is not int
                 or not 0 <= at <= capture.captured_at
                 or not isinstance(rows,(list,tuple)) or len(rows)>50000):
             return None
         found[command]=DesktopAttempt(scope,capture,SurgeSource(at,rows,diag))
     return tuple(found.values()) if found.keys()==_REQUIRED else None
+
+
+def routine_parser_times_mismatch(attempts):
+    """Compare only authenticated same-run parser completion clock records."""
+    stamps={attempt.meta.command:attempt.source.at for attempt in attempts}
+    return (stamps.keys()==_REQUIRED
+            and abs(stamps[ACTIVE]-stamps[ASSOCIATION])>_FRESH)
 
 
 def verify_desktop_cohort(scope, current_scope, inventory, attempts, *, accepted, committed, pending_writes, now):
@@ -163,7 +175,7 @@ def verify_desktop_cohort(scope, current_scope, inventory, attempts, *, accepted
         return None
     proof = verify_corroborated_batch(scope, inventory, attempts, {scope.ap_id: committed},
                                       site=site, now=now).get(scope.ap_id)
-    if proof is None:
+    if proof is None or proof[0] in INCOMPATIBLE_MEASUREMENT:
         return None
     state, expected, clients, at = proof
     return {"state":state, "expected_radios":expected, "total_clients":clients, "observed_at":at}
@@ -175,25 +187,52 @@ def _measurement_sources(scope, attempts, now):
     sources = {}
     captures = set()
     snapshot_ids = set()
+    reasons = set()
     for attempt in attempts:
-        if not isinstance(attempt, DesktopAttempt) or attempt.scope != scope:
+        if not isinstance(attempt, DesktopAttempt) or not isinstance(attempt.scope, DesktopScope):
             return None
+        binding = attempt.scope
         meta, source = attempt.meta, attempt.source
         if (not isinstance(meta, CaptureMetadata) or not isinstance(meta.command, str)
                 or meta.command not in _REQUIRED or meta.command in sources
-                or meta.run_id != scope.run_id or not _token(meta.snapshot_id) or meta.snapshot_id in snapshot_ids
+                or not _token(meta.run_id) or meta.run_id != binding.run_id
+                or not _token(meta.snapshot_id) or meta.snapshot_id in snapshot_ids
                 or meta.mode != "routine" or meta.availability != "available" or meta.relation != "same_attempt"
                 or meta.transport_status != "complete" or meta.parse_status != "parsed" or meta.truncated is not False
-                or type(meta.captured_at) is not int or not 0 <= now-meta.captured_at <= _FRESH
+                or type(meta.captured_at) is not int or not 0 <= meta.captured_at <= now
                 or not isinstance(source, SurgeSource) or type(source.at) is not int
-                or not 0 <= source.at <= meta.captured_at or not 0 <= now-source.at <= _FRESH):
+                or not 0 <= source.at <= meta.captured_at):
             return None
+        stale = now-source.at > _FRESH or now-meta.captured_at > _FRESH
+        if meta.command == RADIO:
+            if binding != scope or stale:
+                return None
+        else:
+            # A different physical AP or unauthenticated/unidentified target
+            # is not affirmative evidence of a competing measurement.
+            if (binding.ap_id != scope.ap_id or not isinstance(binding.owner, tuple)
+                    or len(binding.owner) != 4 or binding.owner[1] != scope.owner[1]
+                    or any(not isinstance(value,str) or not value for value in binding.owner[:3])
+                    or type(binding.owner[3]) is not int or binding.owner[3] < 0
+                    or type(binding.identity_epoch) is not int or binding.identity_epoch < 0
+                    or not _token(binding.request_token)):
+                return None
+            if binding.owner != scope.owner or binding.identity_epoch != scope.identity_epoch:
+                reasons.add("association_different_owner")
+            elif binding.run_id != scope.run_id or binding.request_token != scope.request_token:
+                reasons.add("association_different_round")
+            elif stale:
+                reasons.add("association_stale")
         sources[meta.command] = source
         captures.add(meta.captured_at)
         snapshot_ids.add(meta.snapshot_id)
-    if len(captures) != 1:
+    if len(captures) != 1 and not reasons:
+        reasons.add("association_different_round")
+    if not _complete_radio(sources[RADIO]):
         return None
-    return sources if _complete_radio(sources[RADIO]) else None
+    return sources, next((reason for reason in (
+        "association_different_owner", "association_different_round", "association_stale",
+    ) if reason in reasons), None)
 
 
 def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, now):
@@ -207,11 +246,16 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
             or inventory.owner != scope.owner or type(now) is not int
             or not isinstance(committed, dict) or not 0 < len(committed) <= 6000):
         return {}
-    sources = _measurement_sources(scope, attempts, now)
-    if sources is None:
+    measurements = _measurement_sources(scope, attempts, now)
+    if measurements is None:
         return {}
+    sources, reason = measurements
     radio, active, association = (sources[c] for c in (RADIO, ACTIVE, ASSOCIATION))
-    if not comparable_count_sources(inventory.source, active, association, scope.owner[1], now):
+    # Recheck only structural eligibility for an already identified timing or
+    # scope discrepancy. Negative evidence is never a comparable count.
+    checked_active, checked_association = ((active._replace(at=now), association._replace(at=now))
+                                            if reason else (active, association))
+    if not comparable_count_sources(inventory.source, checked_active, checked_association, scope.owner[1], now):
         return {}
     scopes = comparable_active_scopes(inventory.source.rows, active.rows, scope.owner[1])
     if not scopes:
@@ -232,15 +276,36 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
         if ap_site != site or mac not in scopes:
             continue
         (name, address, roster), active_count = scopes[mac]
-        if name in conflicted or not 0 < len(payloads) == len(roster) <= 32:
+        if not 0 < len(payloads) <= len(roster) <= 32:
             continue
         source_rows = by_ap_address.get((name,address), ())
-        if len(source_rows) != len(payloads) or any(r.get("clients_reported") is not True for r in source_rows):
+        if len(source_rows) != len(payloads):
+            continue
+        partial_roster = len(payloads) < len(roster)
+        direct_counts = all(r.get("clients_reported") is True for r in source_rows)
+        if partial_roster and not direct_counts:
             continue
         try:
             rows = [json.loads(raw) for raw in payloads]
-            if Counter(tuple(r[k] for k in fields) for r in rows) != Counter(tuple(r[k] for k in fields) for r in source_rows):
-                continue
+            if direct_counts:
+                if Counter(tuple(r[k] for k in fields) for r in rows) != Counter(tuple(r[k] for k in fields) for r in source_rows):
+                    continue
+            else:
+                # Missing really means no reported numeric value. Rebind every
+                # committed Radio to a unique same-round RF row, verify any
+                # direct counts, then check all slots against the Active frame.
+                shape = tuple(k for k in fields if k != "clients")
+                by_shape = {tuple(r[k] for k in shape): r for r in source_rows}
+                stored_shapes = [tuple(r[k] for k in shape) for r in rows]
+                if (len(by_shape) != len(rows) or len(set(stored_shapes)) != len(rows)
+                        or set(stored_shapes) != set(by_shape)):
+                    continue
+                if any(
+                    (source.get("clients") != r["clients"] if source.get("clients_reported") is True
+                     else source.get("clients_reported") is not False or source.get("clients") is not None)
+                    for r, source in ((row,by_shape[key]) for row,key in zip(rows,stored_shapes,strict=True))
+                ):
+                    continue
             slots = {}
             for row in rows:
                 rid = row["radio_id"]
@@ -251,10 +316,22 @@ def verify_corroborated_batch(scope, inventory, attempts, committed, *, site, no
                         or int(slot) in slots):
                     break
                 slots[int(slot)] = (row["band"],row["clients"])
-            if slots != {r["radio_id"]: (r["band"],r["clients"]) for r in by_name[name]["radios"]}:
+            expected_slots = {r["radio_id"]: (r["band"],r["clients"]) for r in by_name[name]["radios"]}
+            if len(slots) != len(rows) or not slots.items() <= expected_slots.items():
                 continue
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
-        confirmed[ap_id] = ("confirmed", len(roster), active_count, radio.at) if associated[name] == active_count else (
-            "mismatch", len(roster), None, radio.at)
+        # Coverage is only a denominator for the verified direct subset.
+        # It must never promote a partial sum to an AP-wide total.
+        if reason:
+            if name in associated or name in conflicted:
+                confirmed[ap_id] = (reason, None, None, radio.at)
+        elif partial_roster:
+            confirmed[ap_id] = ("coverage", len(roster), None, radio.at)
+        elif name in conflicted:
+            confirmed[ap_id] = ("association_conflict", len(roster), None, radio.at)
+        elif associated[name] != active_count:
+            confirmed[ap_id] = ("mismatch", len(roster), None, radio.at)
+        else:
+            confirmed[ap_id] = ("confirmed", len(roster), active_count, radio.at)
     return confirmed

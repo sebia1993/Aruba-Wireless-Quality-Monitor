@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -137,6 +138,27 @@ def build_hang_balloon_payload(incident: dict) -> dict:
     ap_id = str(incident.get("physical_ap_id") or "")
     title = f"AWQM {stage} · {ap_name}"
     text = f"{wlc} · {ap_name} ({up_label}) · {reason[:80]}"
+    if incident.get("masked_tray") is True:
+        # The shell notification can appear on the lock screen. The exact
+        # AP is resolved only in the existing access-controlled dashboard.
+        ap_name, wlc, ap_id = "대상 AP 1대", "", ""
+        if len(inc_id) != 32 or any(ch not in "0123456789abcdef" for ch in inc_id):
+            inc_id = ""
+        title = "AWQM AP 이상 의심"
+        reason = {
+            "join_fail": "신규 접속 실패",
+            "comm_stall": "기존 단말 송수신 정체",
+            "ap_drop": "AP 관측 소실",
+            "radio_bss_loss": "Radio/BSSID 관측 소실",
+            "client_drop": "단말 수 급감",
+            "radio_error": "Radio 오류 증가",
+        }.get(str(incident.get("symptom_type","")), "관측 이상")
+        count, observed = incident.get("observed_clients"), incident.get("observed_at")
+        detail = (f" · 정체 관측 {count}대" if incident.get("symptom_type") == "comm_stall"
+                  and type(count) is int and 0 < count <= 10000 else "")
+        timestamp = (datetime.fromtimestamp(observed, timezone(timedelta(hours=9))).strftime("%m-%d %H:%M KST")
+                     if type(observed) is int and 0 < observed < 4_102_444_800 else "시각 미확인")
+        text = f"{ap_name} · {reason}{detail} · {timestamp}. 누르면 근거를 확인합니다."
     # Strictly sanitized read-only fragment for AP detail deep-link (0 CLI side effects)
     safe_inc = "".join(ch for ch in inc_id if ch.isalnum() or ch in ("-", "_"))[:64]
     safe_ap = "".join(ch for ch in ap_id if ch.isalnum() or ch in ("-", "_", ":"))[:64]
@@ -178,13 +200,15 @@ class HangInvestigationManager:
         self,
         state_root: Path | str,
         *,
+        data_root: Path | str | None = None,
         wait_limit_seconds: int = DEFAULT_WAIT_LIMIT_SECONDS,
         exec_limit_seconds: int = DEFAULT_EXEC_LIMIT_SECONDS,
         alert_cooldown_seconds: int = DEFAULT_ALERT_COOLDOWN_SECONDS,
         clock=time.time,
     ):
         self.root = Path(state_root).resolve()
-        self.db_path = safe_path(self.root, INVESTIGATION_DB)
+        self.db_path = (safe_path(self.root, INVESTIGATION_DB) if data_root is None
+                        else safe_path(data_root, Path(INVESTIGATION_DB).name))
         self.wait_limit_seconds = max(30, min(600, int(wait_limit_seconds)))
         self.exec_limit_seconds = max(30, min(600, int(exec_limit_seconds)))
         self.clock = clock
@@ -563,6 +587,11 @@ class HangInvestigationManager:
             if inc["state"] == "RECOVERED_CONFIRMED" or inc["service_recovered_at"] is not None:
                 raise ValueError("이미 서비스 복구가 확인된 사건에는 상세 조사를 시작할 수 없습니다.")
             if idempotency_key:
+                if db.execute("SELECT 1 FROM main.sqlite_schema WHERE type='table' "
+                              "AND name='reset_hang_investigation_archive'").fetchone() and db.execute(
+                        "SELECT 1 FROM main.reset_hang_investigation_archive "
+                        "WHERE kind='approval' AND request_key=?", (idempotency_key,)).fetchone():
+                    raise ValueError("초기화 전 승인입니다. 새로 확인하고 요청하세요.")
                 dup = db.execute(
                     "SELECT * FROM hang_investigations WHERE idempotency_key=?",
                     (idempotency_key,),

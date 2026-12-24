@@ -34,6 +34,8 @@ from .collection_policy import (
     CollectionPolicy, POLICY_FILE as COLLECTION_POLICY_FILE, active_base_interval,
     load_collection_policy, save_collection_policy,
 )
+import sys
+
 from .fs_safe import atomic_write_bytes
 from .service_config import safe_path
 from .control_ledger import ControlLedger, settings_restore_guard
@@ -200,14 +202,21 @@ class V15Services:
     def self_diag(self) -> SelfDiagnosticsStore:
         with self._lock:
             if self._self_diag is None:
-                self._self_diag = SelfDiagnosticsStore(self.root, owner=self.owner, clock=self.clock)
+                self._self_diag = SelfDiagnosticsStore(self.root, collection_root=self.data_dir, owner=self.owner, clock=self.clock)
             return self._self_diag
 
     @property
     def control_ledger(self) -> ControlLedger:
         with self._lock:
             if self._control_ledger is None:
-                self._control_ledger = ControlLedger(self.root, clock=self.clock)
+                if self.owner=="service" and sys.platform=="win32":
+                    from .storage_locations import _owner_state_directory
+                    from .service_storage_binding import runtime_service_storage_binding
+                    root,identity=_owner_state_directory(self.root)
+                    binding=runtime_service_storage_binding(root,identity)
+                    self._control_ledger=ControlLedger(root,clock=self.clock,service_owner=binding)
+                else:
+                    self._control_ledger=ControlLedger(self.root,clock=self.clock)
             return self._control_ledger
 
     @property
@@ -235,7 +244,7 @@ class V15Services:
         with self._lock:
             if self._hang_investigations is None:
                 from .hang_investigation import HangInvestigationManager
-                self._hang_investigations = HangInvestigationManager(self.root, clock=self.clock)
+                self._hang_investigations = HangInvestigationManager(self.root, data_root=self.data_dir, clock=self.clock)
             return self._hang_investigations
 
     def close_observation_stores(self):
@@ -752,7 +761,7 @@ class V15Services:
             check_ready()
             reply = self.confirmable_policy_preview(raw, mode=mode, selected_sections=selected, scope=scope)
             return {key: value for key, value in reply.items() if key != "sections"}
-        with settings_restore_guard(self.root):
+        with settings_restore_guard(self.root,strict_global=self.owner=="service"):
             return self.apply_confirmed_policy(raw, mode=mode, selected_sections=selected, scope=scope,
                                                token=body["preview_token"], actor=actor, check_ready=check_ready,
                                                on_applied=on_applied, sync_collection=sync_collection,

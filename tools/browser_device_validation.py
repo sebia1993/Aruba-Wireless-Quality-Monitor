@@ -1,4 +1,10 @@
 """Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
+from collections import deque
+from contextlib import ExitStack, contextmanager
+from threading import Lock, local
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
 from tools.command_browser import open_command_browser
 from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_routes import expand_advanced_settings
@@ -16,6 +22,81 @@ from awqm.cli_response import ParseContext, legacy_reply
 from awqm.aos8 import ParseError, radio_summary
 
 
+@contextmanager
+def device_batch_stage_trace(page, devices):
+    """Fixed stages only; never emit raw SQL, payloads or device identities."""
+    stages = deque(maxlen=96)
+    guard, context = Lock(), local()
+    begin = time.monotonic()
+
+    def mark(label, phase):
+        with guard:
+            stages.append((label, phase, round((time.monotonic() - begin) * 1000)))
+
+    def wrap(method, label):
+        def timed(*args, **kwargs):
+            previous = getattr(context, "label", None)
+            context.label = label
+            mark(label, "enter")
+            try:
+                return method(*args, **kwargs)
+            finally:
+                mark(label, "exit")
+                context.label = previous
+        return timed
+
+    database = devices.profiles._database
+
+    @contextmanager
+    def timed_database(*args, **kwargs):
+        phase = getattr(context, "label", None)
+        label = {"monitor_start": "fixture_pin_transaction",
+                 "record_hostname": "hostname_transaction"}.get(phase)
+        if label is None:
+            with database(*args, **kwargs) as db:
+                yield db
+            return
+        mark(label, "enter")
+        try:
+            with database(*args, **kwargs) as db:
+                mark(label, "opened")
+                yield db
+                mark(label, "body_done")
+        finally:
+            mark(label, "exit")
+
+    def read_request(req):
+        if req.method == "GET" and urlsplit(req.url).path == "/api/desktop/devices":
+            mark("browser_devices_read", "request")
+
+    def read_response(res):
+        req = res.request
+        if req.method == "GET" and urlsplit(req.url).path == "/api/desktop/devices":
+            mark("browser_devices_read", "response")
+
+    page.on("request", read_request)
+    page.on("response", read_response)
+    try:
+        with ExitStack() as patches:
+            for obj, name, label in (
+                (devices, "_next_login", "next_login"),
+                (devices, "_finish_sequence", "finish_sequence"),
+                (devices.monitor, "start", "monitor_start"),
+                (devices.profiles, "record_hostname", "record_hostname"),
+            ):
+                patches.enter_context(patch.object(obj, name, wrap(getattr(obj, name), label)))
+            patches.enter_context(patch.object(devices.profiles, "_database", timed_database))
+            yield
+    except AssertionError:
+        with guard:
+            snapshot = tuple(stages)
+        print("SYNTHETIC_SETTINGS_BATCH_TIMING", json.dumps(snapshot), flush=True)
+        raise
+    finally:
+        page.remove_listener("request", read_request)
+        page.remove_listener("response", read_response)
+
+
 def verify_missing_structure(browser):
     """A missing formatter must not suppress known observations or their source rows."""
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
@@ -27,8 +108,19 @@ def verify_missing_structure(browser):
         try:
             with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/cli-structure.js")):
                 page.goto(base + "devices#settings=" + token)
-            page.locator("#start").click()
-            expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 2 / 2대", timeout=10000)
+            # Starting the group navigates away from Device Settings. Its
+            # hidden status text can still be "ready" even after the actual
+            # collector began. Bind to the POST and both committed source
+            # receipts before exercising the missing formatter.
+            with page.expect_response(lambda r: r.request.method=="POST"
+                    and r.url.endswith("/api/desktop/devices")
+                    and r.request.post_data_json.get("action")=="start_all") as started:
+                page.locator("#start").click()
+            assert started.value.status==200, started.value.status
+            assert started.value.json().get("ok") is True, started.value.json()
+            page.wait_for_function("""() => snapshot?.slots?.length===2 &&
+                snapshot.slots.every(slot => slot.sources?.some(s => s.command==='show ap radio-summary'
+                    && s.run_id && s.capture?.snapshot_id && s.capture.run_id===s.run_id))""",timeout=15000)
             open_command_browser(page)
             panel = page.locator("#source-diagnostics-panel > summary")
             expect(panel).to_be_visible()
@@ -642,21 +734,46 @@ def verify(output):
             page.locator("#hosts").fill(addresses)
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
-            page.once("dialog",lambda dialog: dialog.accept())
-            with page.expect_response(lambda rsp: rsp.request.method == "POST"
-                                      and rsp.url.endswith("/api/desktop/devices")
-                                      and rsp.request.post_data_json.get("action") == "configure_start") as pending:
-                page.get_by_role("button", name="저장하고 점검 시작").click()
-            response = pending.value
-            if response.request.post_data_json["hosts"] != addresses.splitlines():
-                raise RuntimeError("Expected address strings only for device registration")
-            if response.status != 200:
-                raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
-            # Wait for the actual save-and-start response before checking its navigation.
-            expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
-            open_command_browser(page)
-            expect(page.locator("#source-results")).to_contain_text("2건 확인")
-            expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+            # Exercise first registration with an existing synthetic endpoint
+            # trust inventory. Real first-contact pin persistence is tested
+            # separately; hostname writes and all seven starts still run here.
+            devices.monitor.provision_existing_trust(addresses.splitlines())
+            before_registration = time.monotonic()
+            with device_batch_stage_trace(page, devices):
+                page.once("dialog",lambda dialog: dialog.accept())
+                with page.expect_response(lambda rsp: rsp.request.method == "POST"
+                                          and rsp.url.endswith("/api/desktop/devices")
+                                          and rsp.request.post_data_json.get("action") == "configure_start") as pending:
+                    page.get_by_role("button", name="저장하고 점검 시작").click()
+                response = pending.value
+                if response.request.post_data_json["hosts"] != addresses.splitlines():
+                    raise RuntimeError("Expected address strings only for device registration")
+                if response.status != 200:
+                    raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
+                # Wait for the actual save-and-start response before checking its navigation.
+                expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
+                open_command_browser(page)
+                expect(page.locator("#source-results")).to_contain_text("2건 확인")
+                try:
+                    expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+                except AssertionError:
+                    # Fixed synthetic counters only. Keep the assertion and its
+                    # timeout unchanged; don't include host, text, account or URL.
+                    rows = page.locator("#test-results tr[data-test-status]").evaluate_all(
+                        """rows => rows.map(row => {
+                          const value=row.dataset.testStatus;
+                          return /^[a-z_]{1,28}$/.test(value)?value:'other';
+                        })""")
+                    started = sum(not probe for _,probe in devices.monitor.requests)
+                    print(json.dumps({
+                        "failure_stage":"registration_test_result_count",
+                        "since_registration_ms":round((time.monotonic()-before_registration)*1000),
+                        "fixture_starts":started,
+                        "ui_test_statuses":rows,
+                        "snapshot_testing":page.evaluate("() => snapshot?.testing === true"),
+                        "snapshot_slots":page.evaluate("() => snapshot?.slots?.length ?? 0"),
+                    }),flush=True)
+                    raise
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
             expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
             name_denied = page.locator("#test-results tr[data-id=WLC-6]")

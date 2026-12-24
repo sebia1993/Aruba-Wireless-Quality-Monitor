@@ -1,4 +1,5 @@
 """Browser acceptance for applied observation filters (synthetic local records only)."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode, expand_ap_filters
 import tempfile
 import time
@@ -22,14 +23,47 @@ def exercise(page, *, service=False):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     chips = page.get_by_role("group", name="적용 중인 필터")
     query = page.locator("#obs-hub-query")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(table).to_have_count(3)
     expect(chips).to_be_hidden()
 
+    # Real paste-handler conditions: the explicit 20-token budget must never
+    # turn an over-limit paste into an unfiltered or silently broadened view.
+    def paste(text):
+        query.focus()
+        query.select_text()
+        query.evaluate("""(node,text)=>{
+            const data=new DataTransfer();data.setData("text/plain",text);
+            node.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+        }""",text)
+
+    paste("TEST-AP-01\n02:00:00:00:00:03")
+    expect(query).to_have_value("TEST-AP-01,02:00:00:00:00:03")
+    expect(table).to_have_count(2)
+    expect(table.get_by_role("button",name="TEST-AP-01",exact=True)).to_be_visible()
+    expect(table.get_by_role("button",name="TEST-AP-03",exact=True)).to_be_visible()
+    paste("\n".join("TEST-AP-%02d"%i for i in range(1,21)))
+    expect(table).to_have_count(3)
+    submitted=query.input_value()
+    paste("\n".join("TEST-AP-%02d"%i for i in range(1,22)))
+    expect(query).to_have_value(submitted)
+    expect(page.locator("p.obs-hub-status")).to_contain_text("최대 20개")
+    expect(table).to_have_count(3)
+    query.fill("")
+    expect(chips).to_be_hidden()
+
     page.locator("#obs-radio-filter-details summary").click()
     page.locator("#obs-hub-wlc").select_option("WLC-1")
+    paste("TEST-AP-01\n02:00:00:00:00:03")
+    expect(table).to_have_count(1)
+    expect(table.get_by_role("button",name="TEST-AP-01",exact=True)).to_be_visible()
+    expect(table.get_by_role("button",name="TEST-AP-03",exact=True)).to_have_count(0)
+    expect(chips.get_by_role("button",name="WLC: WLC-1 해제")).to_be_visible()
+    query.fill("")
+    expect(table).to_have_count(2)
     expand_ap_filters(page)
     page.locator('#obs-hub [data-operator-band="5GHz"]').click()
     query.fill("no matching AP")
@@ -85,6 +119,7 @@ def exercise(page, *, service=False):
     expect(policy).to_have_value("")
     expect(chips.get_by_role("button", name="WLC: WLC-1 해제")).to_be_visible()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     expect(chips.get_by_role("button", name="검색: TEST-AP 해제")).to_be_visible()
     params = request_params(lambda: chips.get_by_role("button", name="모두 초기화").click())
     if service:

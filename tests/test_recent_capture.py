@@ -57,6 +57,28 @@ class RecentCaptureTests(unittest.TestCase):
         run.finish(command, normalized, {"blocks": [{"kind": "selected", "columns": ["Name", "Band"], "rows": rows}]},
                    diagnostics, status=status, preview_rows=preview_rows)
 
+    def test_reason_categories_only_from_exact_issued_receipt_handles(self):
+        from dataclasses import replace
+        store,clock=self.make_store()
+        def publish(owner,key,cmd):
+            run=store.begin_recent(owner,store.identity_epoch(owner),key)
+            self.stage_command(run,cmd)
+            return run,store.publish_recent(run)
+        before,older=publish("WLC-1",KEY1,CPU)
+        run,current=publish("WLC-1",KEY2,RADIO)
+        _,foreign=publish("WLC-2",KEY3,RADIO)
+        reason=lambda installed,cmd=RADIO,**extra:store.routine_receipt_reason(run,installed,(cmd,),**extra)
+        self.assertEqual(reason(current),"current")
+        self.assertTrue(store.matches_routine_receipt(run,current,(RADIO,)))
+        self.assertEqual(reason(foreign),"foreign_owner")
+        self.assertEqual(reason({RADIO:replace(foreign[RADIO])}),"unverified")
+        self.assertEqual(reason(older,CPU),"different_round")
+        self.assertEqual(reason(foreign,CPU),"missing")
+        self.assertEqual(reason({RADIO:current[RADIO]},max_age=60),"current")
+        clock.advance(228)
+        self.assertEqual(reason(current,max_age=60),"time_window")
+        self.assertFalse(store.matches_routine_receipt(run,foreign,(RADIO,)))
+
     def test_atomic_publication_waits_for_receive_finish_and_finalize(self):
         store, clock = self.make_store()
         epoch = store.identity_epoch("WLC-1")

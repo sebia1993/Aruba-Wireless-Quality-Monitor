@@ -91,6 +91,34 @@ class UnifiedOperationsTests(unittest.TestCase):
         self.view.publish({"coherent_controllers":1,"expected_controllers":2,"mapped_radios":4_000})
         self.assertIsNone(self.ops.overview(self.view, {})["storage"]["estimated_bytes"])
 
+    def test_capacity_reports_independent_volumes_and_shared_stop_boundary(self):
+        from types import SimpleNamespace
+        paths = [self.root / part for part in ("collect", "backup")]
+        for path in paths:
+            path.mkdir()
+        measured = {paths[0]: (1_000_000_000_000, 50_000_000_000),
+                    paths[1]: (80_000_000_000, 4_000_000_000)}
+        def measure(path):
+            total, free = measured[path]
+            return SimpleNamespace(total=total, free=free)
+        report = Capacity(paths[0], backup_root=paths[1], usage=measure).report(None, show_path=True)
+        collection, backup = report["volumes"]["collection"], report["volumes"]["backup"]
+        self.assertEqual((collection["used_bytes"], collection["free_percent"],
+                          collection["stop_below_bytes"], collection["resume_above_bytes"]),
+                         (950_000_000_000, 5.0, 50_000_000_000, 100_000_000_000))
+        self.assertEqual(backup["stop_below_bytes"], 5_000_000_000)
+        self.assertEqual(backup["state"], "critical")
+        self.assertEqual(collection["state"], "critical")
+        measured.pop(paths[1])
+        def limited(path):
+            if path in measured:
+                return measure(path)
+            raise OSError("fixture volume not available")
+        hidden = Capacity(paths[0], backup_root=paths[1], usage=limited).report(None, show_path=False)
+        self.assertNotIn("volumes", hidden)
+        self.assertEqual(Capacity(paths[0], backup_root=paths[1], usage=limited).report(
+            None, show_path=True)["volumes"]["backup"], {"state":"unavailable"})
+
     def test_links_require_fresh_aligned_reciprocal_evidence(self):
         nodes = [{"controller":i, "state":"connected_observed", "observed_at":100} for i in ("a", "b")]
         fwd = {"from":"a", "to":"b", "state":"CONNECTED", "observed_at":100}

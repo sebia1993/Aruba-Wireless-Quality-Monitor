@@ -1,10 +1,13 @@
 """REQ-11/15. Drive Desktop and authenticated Service with synthetic local publications only."""
-from tools.ui3_routes import expand_ap_secondary
+from tools.ui3_routes import expand_ap_secondary, open_all_ap
+from tools.ui3_ap_failure_diagnostics import ap_failure_diagnostics
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time
+from time import time, monotonic
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+import json
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -28,13 +31,108 @@ def verify(page, *, service):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     # The login form can return before the asynchronous startup route is
     # applied. Wait for the initial dashboard to mount before navigating.
-    expect(page.locator("#content .ui-kpi")).to_have_count(5)
-    page.locator("#nav [data-view=observations]").click()
-    expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+    # Failure-only evidence: bounded route phases and counts; never log
+    # URLs, tokens, identifiers, raw query values or response row contents.
+    started=monotonic()
+    phases=[]
+    finished=[]
+    def classify(req):
+        path=urlsplit(req.url)
+        if req.method=="POST" and path.path=="/api/desktop/analysis":
+            try:path=urlsplit((req.post_data_json or {}).get("source",""))
+            except (TypeError,ValueError,AttributeError):return None
+        if path.path not in ("/api/operations/overview","/api/observations/aps"):
+            return None
+        if path.path=="/api/operations/overview":return {"route":"overview"}
+        params=parse_qs(path.query,keep_blank_values=True)
+        review=params.get("review",[""])[0]
+        return {"route":"aps","review":review if review in ("review","all","confirmed","unknown") else "other",
+                "filtered":any(k in params for k in ("q","controller","band","freshness","risk_status","scope_primary","scope_rf_group","pins_only"))}
+    def mark(phase,req,status=None):
+        category=classify(req)
+        if category:
+            phases.append({"at":round(monotonic()-started,3),"phase":phase,**category,"http":status})
+            if len(phases)>48:del phases[:-48]
+    def sent(req):mark("request",req)
+    def failed(req):mark("failed",req)
+    def response(resp):mark("response",resp.request,resp.status)
+    def complete(req):
+        mark("finished",req)
+        category=classify(req)
+        if category and category["route"]=="aps":
+            finished.append(req)
+            if len(finished)>8:del finished[:-8]
+    for name,listener in (("request",sent),("requestfailed",failed),("response",response),("requestfinished",complete)):
+        page.on(name,listener)
     primary = page.locator("#obs-hub-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
-    expect(primary).to_be_visible()
-    expect(table).to_have_count(8)
+    try:
+        expect(page.locator("#content .ui-kpi")).to_have_count(5)
+        if service:
+            # Hold the genuine initial review request. The selected status must
+            # reflect actual review mode even before the inventory arrives.
+            held = []
+            def initial_review(url):
+                parts = urlsplit(url)
+                return parts.path == "/api/observations/aps" and parse_qs(parts.query).get("review") == ["review"]
+            page.route(initial_review, lambda route: held.append(route), times=1)
+            try:
+                with page.expect_request(lambda request: initial_review(request.url)):
+                    page.locator("#nav [data-view=observations]").click()
+                expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+                expect(page.locator('#obs-hub [data-ap-review-mode="review"]')).to_have_attribute("aria-pressed","true")
+                card=page.locator('#obs-hub [data-ap-review-mode="all"]')
+                expect(card).to_be_visible()
+                assert held, "initial genuine review request not held"
+                assert card.get_attribute("aria-pressed")=="false", "all card announced selected during review request"
+            finally:
+                for route in held:
+                    route.continue_()
+            def all_response(response):
+                parts=urlsplit(response.url)
+                return parts.path=="/api/observations/aps" and parse_qs(parts.query).get("review")==["all"]
+            with page.expect_response(all_response) as all_receipt:
+                open_all_ap(page)
+            assert all_receipt.value.status==200
+            assert all_receipt.value.json()["total"]==8
+            expect(card).to_have_attribute("aria-pressed","true")
+        else:
+            page.locator("#nav [data-view=observations]").click()
+            expect(page.locator("body")).to_have_attribute("data-screen", "observations")
+            open_all_ap(page)
+        expect(primary).to_be_visible()
+        expect(table).to_have_count(8)
+    except AssertionError:
+        completed=[]
+        for req in finished:
+            item=classify(req)
+            try:
+                reply=req.response()
+                item["http"]=reply.status
+                if reply.ok:
+                    value=reply.json()
+                    if type(value.get("total")) is int:item["total"]=value["total"]
+                    if type(value.get("rows")) is list:item["rows"]=len(value["rows"])
+                    scope=value.get("observation_scope")
+                    item["scope_problem"]=bool(isinstance(scope,dict) and scope.get("problem"))
+            except Exception:
+                item["receipt"]="unavailable"
+            completed.append(item)
+        dom=page.evaluate("""()=>({screen:document.body.dataset.screen||null,
+          hidden:document.hidden,busy:document.querySelector('#obs-hub .obs-hub-body')?.getAttribute('aria-busy'),
+          allSelected:document.querySelector('#obs-hub [data-ap-review-mode="all"]')?.getAttribute('aria-pressed'),
+          rows:document.querySelectorAll('table[data-column-schema="obs-ap"] tbody tr').length,
+          table:!!document.querySelector('table[data-column-schema="obs-ap"]'),
+          skeleton:!!document.querySelector('#obs-hub .operator-initial-wait'),
+          bookmark:!!document.querySelector('#bookmark-scope-check'),
+          failure:[...document.querySelectorAll('#obs-hub .obs-hub-status')].some(n=>n.textContent.includes('관측 자료를 불러오지 못했습니다')),
+          denied:[...document.querySelectorAll('#obs-hub .obs-hub-status')].some(n=>n.textContent.includes('조회 권한이 없습니다'))})""")
+        print("OBSERVATION_SCOPE_INITIAL_FAILURE",json.dumps({"service":service,"phases":phases,
+          "completed":completed,"dom":dom,"page_error_count":len(errors)}),flush=True)
+        raise
+    finally:
+        for name,listener in (("request",sent),("requestfailed",failed),("response",response),("requestfinished",complete)):
+            page.remove_listener(name,listener)
     expect(page.locator("#obs-scope-note")).to_contain_text("소속 미확인 1대")
     expect(primary).to_have_value("all")
     primary.select_option("group:east")
@@ -96,6 +194,7 @@ def verify(page, *, service):
     query = page.locator("#obs-hub-query")
     query.fill("same")
     expect(table).to_have_count(1)
+    expect(page.locator('#obs-hub [data-ap-review-mode="all"]')).to_have_attribute("aria-pressed","true")
     down = page.locator("#obs-open-down")
     expand_ap_secondary(page)
     down.click()
@@ -306,8 +405,9 @@ def verify_observed_primary(page, view, store, now, targets):
       return [stat,list.rows?.map(row=>row.incident_id),ok,detail.owner_label,masked,exported.masked,blocked];
     }""", {"group":group["group"], "inside":inside, "outside":outside})
     assert hang_results == [200,[inside],200,slots[4],200,True,404], hang_results
-    from tools.ui3_routes import open_secondary
+    from tools.ui3_routes import open_secondary, expand_incident_tools
     open_secondary(page,"incidents")
+    expand_incident_tools(page)
     page.locator('[data-inc-panel="hang"]').click()
     expect(page.locator("#incident-page")).to_contain_text("AP 사건 "+inside[:8])
     expect(page.locator("#incident-page")).not_to_contain_text(outside[:8])
@@ -318,10 +418,12 @@ def verify_observed_primary(page, view, store, now, targets):
 
 
     page.locator("#nav [data-view=observations]").click()
+    open_all_ap(page)
     expect(page.locator("#obs-hub-scope")).to_have_value(chosen)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
     expect(page.locator("#obs-panel")).to_contain_text("west-only")
     page.reload()
+    open_all_ap(page)
     expect(page.locator("#global-cluster-scope")).to_have_value(chosen)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
     clock = view.clock
@@ -397,8 +499,9 @@ def main():
             with pw.chromium.launch() as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
                 page.goto(url + "#settings=" + token)
-                verify(page, service=False)
-                verify_private_scope(page, False)
+                with ap_failure_diagnostics(page, "observation-scope", False):
+                    verify(page, service=False)
+                    verify_private_scope(page, False)
             assert not devices.monitor.requests
         targets = tuple(SimpleNamespace(id=s, ip=h) for s, h in zip(slots, hosts))
         fixture = partial(handler_for, display_groups=index_groups(groups, set(slots)))
@@ -407,10 +510,11 @@ def main():
                 wlc_note_proofs={"WLC-2":"synthetic-key"}) as (url, cert):
             with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]) as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
-                login(page, url, "operator")
-                verify(page, service=True)
-                verify_private_scope(page, True)
-                verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
+                with ap_failure_diagnostics(page, "observation-scope", True):
+                    login(page, url, "operator")
+                    verify(page, service=True)
+                    verify_private_scope(page, True)
+                    verify_observed_primary(page, view, store, now, dict(zip(slots, hosts)))
         store.close()
         print("PASS Desktop and Service observation scope, strict intersection, history navigation, SSH=0")
 

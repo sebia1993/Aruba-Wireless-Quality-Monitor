@@ -1,4 +1,5 @@
 """Synthetic Chromium checks of protected AP batch pinning."""
+from tools.ui3_routes import open_all_ap
 from tools.ui3_routes import open_ap_mode
 import csv
 import io
@@ -19,6 +20,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 def verify(page):
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     first = rows.filter(has_text="DEMO-RF-1").locator(".operator-ap-pin")
     second = rows.filter(has_text="DEMO-RF-2").locator(".operator-ap-pin")

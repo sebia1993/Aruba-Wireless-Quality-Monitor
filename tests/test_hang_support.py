@@ -23,6 +23,14 @@ class DetailEvidenceTests(TestCase):
                          "tx_packets":str(2**63+1), "roster_present":False,
                          "counter_changes":{"beacon_fail_resets":["0",str(2**64-1)]}})
 
+    def test_attachment_counts_projection_accepts_only_bounded_anonymous_counts(self):
+        rows=[{"distinct_clients":2,"failed_attempts":3},{"distinct_clients":1}]
+        self.assertEqual(public_measurements({"attachment_counts":rows}),{"attachment_counts":rows})
+        for malformed in ([{"distinct_clients":1,"bssid":"private"}],
+                         [{"distinct_clients":True}], [{"distinct_clients":2,"failed_attempts":1}],
+                         [{"distinct_clients":1}]*65):
+            self.assertNotIn("attachment_counts",public_measurements({"attachment_counts":malformed}))
+
     def setUp(self):
         self.rules = DetailEvidence()
         self.base = DetailSample(owner="192.0.2.3", session="session-1", ap=AP_KEY,

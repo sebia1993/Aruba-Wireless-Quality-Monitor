@@ -1,4 +1,5 @@
 """Synthetic HTTPS browser exercise of AP drawer selection, dismissal and resize."""
+from tools.ui3_routes import open_ap_equipment
 from tools.ui3_routes import open_ap_mode
 import re
 import time
@@ -113,6 +114,7 @@ def exercise(pw, output):
                         expect(drawer).to_be_visible()
                     page.screenshot(path=str(output/f"drawer-{width}.png"))
                     if width>820:
+                        open_ap_equipment(page)
                         edit=out.locator(".operator-ap-note-editor input")
                         edit.focus()
                         blank=page.evaluate("""() => {

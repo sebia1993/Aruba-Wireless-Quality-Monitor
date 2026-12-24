@@ -8,6 +8,7 @@ on:
       - 'feature/unified-launcher'
       - 'feature/awqm-integrated-field-preview'
       - 'feature/awqm-cluster-rf-analysis'
+      - 'feature/mm-wlc-overview-area'
   workflow_dispatch:
 permissions:
   contents: read
@@ -215,7 +216,7 @@ jobs:
   standard-user-launch:
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -235,6 +236,39 @@ jobs:
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v0.47.0/AWQM-Setup.exe' -OutFile $baseline
           if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ine '15732fb9827aa7ebae58d36f26d545ca257fa5a9e99ea6974d3ecb100afe75ec') { throw 'Pinned baseline SHA-256 mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -Output standard-user-launch.json
+      - name: Confirm default A, B and C native removal under separate disposable standard users
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice A -Output standard-user-program-uninstall.json
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice B -Output standard-user-history-uninstall.json
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice C -Output standard-user-full-uninstall.json
+      - name: Confirm packaged HISTORY reset and same-user settings preservation
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice HISTORY -Output standard-user-history-reset.json
+      - name: Confirm actual packaged partial backed HISTORY and FULL in separate disposable users
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice BACKED_HISTORY -Output standard-user-backed-history.json
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice BACKED_FULL -Output standard-user-backed-full.json
+      - name: Prepare source dependencies for native recovery and isolated SSH fixtures
+        shell: pwsh
+        run: |
+          # The packaged EXE has its own runtime. Native interruption fixture setup
+          # also imports the exact checked-out source using the hosted Python.
+          python -m pip install -r requirements.txt pywinpty==3.1.2
+          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the source fixture dependencies' }
+          python -c "import win32file, win32gui, win32con, win32process"
+          if ($LASTEXITCODE -ne 0) { throw 'Native source fixture imports unavailable' }
+      - name: Confirm actual packaged interrupted partial recovery, decline and relaunch in separate disposable users
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice RECOVERY_HISTORY -Output standard-user-recovery-history.json
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -DataUninstallChoice RECOVERY_FULL -Output standard-user-recovery-full.json
       - name: Upgrade the previous public v1.0.13 release under a fresh standard user
         shell: pwsh
         run: |
@@ -269,11 +303,38 @@ jobs:
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.52/AWQM.exe' -OutFile $prior
           if ((Get-FileHash -LiteralPath $prior).Hash -ine '49d3f00085406e3bc1f23ffc3e731e3ed41c07c82e539deb4ad46a26a4e07bec') { throw 'Published v1.0.52 digest mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.52' -Output standard-user-v052-upgrade.json
+      - name: X04 - Upgrade a running official v1.0.62 under a disposable standard user
+        shell: pwsh
+        run: |
+          $version = [version]((Get-Content VERSION.txt -Raw).Trim())
+          $baseline = [version]'1.0.62'
+          $output = 'standard-user-v062-upgrade.json'
+          if ($version -le $baseline) {
+            $reason = "X04 blocked: candidate $version is not newer than official v$baseline"
+            @{ status = 'BLOCKED'; passed = $false; from_version = $baseline.ToString(); to_version = $version.ToString(); reason = $reason } |
+              ConvertTo-Json | Set-Content -LiteralPath $output -Encoding utf8
+            Write-Host "::warning::$reason"
+            $reason | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            return
+          }
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.62.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.62/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ine '5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5') { throw 'Published v1.0.62 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.62' -Output $output
+      - name: Upgrade the current official v1.0.63 under a disposable standard user
+        shell: pwsh
+        run: |
+          $version = [version]((Get-Content VERSION.txt -Raw).Trim())
+          if ($version -le [version]'1.0.63') { throw 'Candidate must be newer than current official v1.0.63' }
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.63.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.63/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ine 'aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91') { throw 'Published v1.0.63 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.63' -Output standard-user-v063-upgrade.json
+          if ($LASTEXITCODE -ne 0) { throw 'Current official v1.0.63 upgrade qualification failed' }
+          if (!(Test-Path -LiteralPath 'standard-user-v063-upgrade.json')) { throw 'Current official v1.0.63 upgrade receipt missing' }
       - name: Verify v1.0.18 upgrade and persistent operations under a standard user's token
         shell: pwsh
         run: |
-          python -m pip install -r requirements.txt pywinpty==3.1.2
-          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the isolated SSH fixture' }
           $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.18.exe'
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.18/AWQM.exe' -OutFile $prior
           if ((Get-FileHash -LiteralPath $prior).Hash -ine '5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b') { throw 'Published v1.0.18 digest mismatch' }
@@ -292,10 +353,20 @@ jobs:
           name: AWQM-standard-user-launch-evidence
           path: |
             standard-user-launch.json
+            standard-user-program-uninstall.json
+            standard-user-history-uninstall.json
+            standard-user-history-reset.json
+            standard-user-backed-history.json
+            standard-user-backed-full.json
+            standard-user-recovery-history.json
+            standard-user-recovery-full.json
+            standard-user-full-uninstall.json
             standard-user-rc-upgrade.json
             standard-user-ui3.json
             standard-user-live-upgrade.json
             standard-user-v052-upgrade.json
+            standard-user-v062-upgrade.json
+            standard-user-v063-upgrade.json
             standard-user-unresponsive-upgrade.json
             standard-user-unified.json
           if-no-files-found: warn
@@ -304,7 +375,7 @@ jobs:
   installed-app:
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -378,6 +449,9 @@ jobs:
           $proc = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
           if ($proc.ExitCode -ne 0 -or (Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $shortcut)) { throw 'Uninstall did not remove installed app and shortcut' }
 
+      - name: Qualify real elevated machine uninstall with B/C gated and A preserving data
+        run: python -m tools.hosted_admin_inno_validation installer/AWQM.exe admin-inno-validation.json
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -385,6 +459,7 @@ jobs:
           path: |
             device-settings-result.json
             device-settings-result.error.txt
+            admin-inno-validation.json
           if-no-files-found: warn
           retention-days: 3
 
@@ -398,7 +473,7 @@ jobs:
       contents: read
       actions: read
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -465,6 +540,8 @@ jobs:
           python -m pip freeze | Set-Content -Encoding utf8 dist/AWQM/BUILD-DEPENDENCIES.txt
       - name: Install offline fixture and console test dependencies
         run: python -m pip install -r requirements.txt pywinpty==3.1.2
+      - name: Qualify isolated Service reset registration seal and native custody
+        run: python -m tools.hosted_service_reset_seal
       - name: Qualify real SCM registration, restart, upgrade and rollback
         env:
           AWQM_BUILD_SHA: ${{ steps.candidate.outputs.source || github.sha }}
@@ -524,8 +601,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') }}
     runs-on: windows-latest
     # Allow the full native setup, scheduled soak and ten-browser load in one job.
+    # With the added settings journeys, the former 30-minute job envelope can
+    # expire during the unchanged 120-cycle/130-second soak before load validation.
     # Their individual performance thresholds and qualification checks are unchanged.
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -543,6 +622,12 @@ jobs:
         run: python -m playwright install chromium
       - name: Reactivate an existing desktop dashboard tab in isolated Windows Chromium
         run: python -m tools.desktop_browser_validation --channel chrome
+      - name: Verify explicit backup-only consent without reset or deletion
+        run: |
+          python -m tools.desktop_reset_backup_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_partial_reset_handoff_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check settings tabs and collection data import placement
         run: |
           python -m tools.ui3_settings_three_tabs
@@ -565,12 +650,16 @@ jobs:
         run: python -m tools.settings_attention_live_browser
       - name: Verify ten-device registration and actual collector handoff with synthetic shells
         run: python -m tools.settings_ten_device_adoption_browser
+      - name: Verify actual UI refuses reset and dated cleanup across pending recovery
+        run: python -m tools.settings_reset_storage_interlock_browser
       - name: Actual synthetic diagnostic browser validation
         run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Check unified dashboard at two display sizes, scales and themes
         run: python -m tools.ui2_browser_validation --output browser-unified
       - name: Check UI 3 controller geometry and untrusted labels
         run: python -m tools.ui3_topology_validation --output browser-unified/topology
+      - name: Compare Desktop MM and LC layout using isolated synthetic inventory
+        run: python -m tools.ui3_mm_overview_parent --output browser-unified/mm-overview
       - name: Check UI 3 navigation, expiry and profile isolation
         run: |
           python -m tools.ui3_navigation
@@ -578,6 +667,16 @@ jobs:
           python -m tools.ui3_observation_scope
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_redesign_navigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_applied_filters
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_filter_presets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_ap_area_health_cards
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_operator_batch_pins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_operator_ap_compare --output browser-unified/ap-compare
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_desktop_clients
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -603,12 +702,46 @@ jobs:
           python -m tools.ui3_incident_diagnostics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_incident_workspace
+      - name: Verify exact Hang and RF incident links, current AP summary and comparison
+        run: python -m tools.ui3_incident_evidence_links
       - name: Verify AP incident evidence and operator actions in Desktop and authenticated Service
         run: python -m tools.ui3_hang_validation --output browser-unified/ap-hang.json
+      - name: Verify AP SSID Radio packet evidence and positive comparator
+        run: python -m tools.ui3_ap_ssid_grid_browser
       - name: Verify CLI stages and downloads without initiating SSH
         run: python -m tools.ui3_read_actions
       - name: Verify Cluster RF 4+2 flow, NOC pinning, 2-track chart and XLSX/HTML parity
         run: python -m tools.ui3_rf_cluster_validation
+      - name: Verify quality entry and scoped incident shortcuts
+        run: python -m tools.ui3_quality_entry
+      - name: Verify AP total and selected-band subtotal through real Desktop
+        run: python -m tools.ui3_quality_band_totals
+      - name: Verify AP summary primary evidence in the first viewport
+        run: python -m tools.ui3_ap_summary_viewport
+      - name: Verify scoped AP counts through movement, maintenance, stop and restart
+        run: python -m tools.ui3_quality_c06_identity
+      - name: Verify AP count ingress evidence through real Desktop and HTTPS Service
+        run: python -m tools.ui3_quality_c05_ingress --browser
+      - name: Verify quality and NOC viewport keyboard touch and forced colors matrix
+        run: python -m tools.ui3_quality_x02_matrix --evidence browser-unified/x02-layout
+      - name: Verify combined settings note pin and private bookmark scope roundtrip
+        run: python -m tools.ui3_quality_account_roundtrip
+      - name: Verify joined AP summary actions and private operator boundaries
+        run: python -m tools.ui3_ap_summary_journey
+      - name: Verify NOC pause rejects in-flight updates and resumes latest
+        run: python -m tools.ui3_noc_pause_resume
+      - name: Verify NOC unified 128-AP fixture, paging and scoped evidence
+        run: python -m tools.ui3_noc_pager
+      - name: Verify AP review, case workflow, NOC primary and supplemental evidence
+        env:
+          AWQM_AP_INCIDENT_EVIDENCE: browser-unified/ap-incident-noc
+        run: python -m tools.ui3_ap_incident_noc_baseline
+      - name: AP incident semantic tones and readable current-stage labels
+        run: python -m tools.ui3_incident_readability
+      - name: AP incident large cohort and paged NOC priority
+        run: python -m tools.ui3_ap_incident_large
+      - name: Verify opt-in kiosk rotation and navigation on Desktop and HTTPS Service
+        run: python -m tools.ui3_kiosk_rotation
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
@@ -627,8 +760,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise stable live observations in Desktop and authenticated Service
         run: python -m tools.observation_stability_validation
-      - name: Verify saved cadence, raw retention and the upgrade notice
+      - name: Verify saved cadence, historical policy and the upgrade notice
         run: python -m tools.ui3_settings_draft
+      - name: Verify manual-only collection history policy and AP permissions
+        run: |
+          python -m tools.storage_manual_only_policy_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_retention_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_ap_watch_mutation_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify explicit manual and scheduled backup paths
+        run: |
+          python -m tools.manual_backup_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.backup_schedule_settings_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.settings_backup_status_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_backup_location_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_storage_capacity_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.desktop_restore_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify explicit dated history backup review and final approval
+        run: |
+          python -m tools.manual_history_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.manual_history_raw_selection_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify advanced watch controls, display reset and backup preview
         run: |
           python -m tools.settings_hang_advanced_browser
@@ -641,6 +802,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify AP availability settings, permissions, workflow and exports
         run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json
+      - name: Verify the four quality and NOC screens add no scheduled collector commands
+        run: python -m tools.ui3_quality_active_wire
       - name: Exercise scheduled collection across both live observation and NOC screens
         run: |
           python -m tools.ui3_performance --cycles 120 --soak-seconds 130 | Tee-Object -FilePath browser-unified/soak.json

@@ -131,6 +131,51 @@ def _record_source(tx, old, row, sample, changed):
         tx.add("observations", _id(row["uid"], row["at"]), observation)
 
 
+def _matching_open_edge(tx, mark, when):
+    """An existing scoped Active change is a clue, never physical Down by itself."""
+    edge = mark.get("active_edge") or {}
+    binding = [mark.get(k) for k in ("controller", "generation", "epoch")]
+    stamp, expiry, episode = edge.get("at"), edge.get("expires"), edge.get("incident")
+    if (mark.get("state") != "UP" or mark.get("trusted") is not True
+            or mark.get("service") != "service" or mark.get("exclusion")
+            or edge.get("closed") is not False or edge.get("expired")
+            or edge.get("binding") != binding
+            or any(not isinstance(v, str) or not v for v in (*binding, mark.get("uid"),
+                                                              mark.get("site"), mark.get("scope")))
+            or not isinstance(episode, str) or len(episode) != 64
+            or any(ch not in "0123456789abcdef" for ch in episode)
+            or any(type(v) is not int for v in (stamp, expiry, when))
+            or not stamp <= when <= expiry):
+        return None
+    from .ap_stability_store import digest
+    source = tx.get("events", digest([episode, "ACTIVE_MISSING"]), {})
+    expected = {
+        "kind": "ACTIVE_MISSING", "incident": episode, "uid": mark["uid"],
+        "at": stamp, "site": mark["site"], "scope": mark["scope"], "controller": binding[0],
+    }
+    if any(source.get(k) != value for k, value in expected.items()) or not source.get("coverage_id"):
+        return None
+    return edge
+
+
+def _attach_hang_evidence(tx, old, row, edge):
+    """Link committed Hang clues once, only on the corresponding physical Down edge."""
+    from .ap_stability_store import digest
+
+    for receipt in tx.rows("receipts", uid=row["uid"], incident=edge["incident"],
+                           since=edge["at"], until=row["at"], kind="HANG_EDGE_CANDIDATE", limit=8):
+        hang = receipt.get("hang_incident")
+        if (receipt.get("site") != row["site"] or receipt.get("scope") != row["scope"]
+                or receipt.get("binding") != edge["binding"]
+                or not isinstance(hang, str) or len(hang) != 32
+                or any(ch not in "0123456789abcdef" for ch in hang)
+                or receipt["key"] != digest(["hang-active-edge", edge["incident"], hang])):
+            continue
+        _event(tx, row, "HANG_EVIDENCE_LINK", target=hang, hang_incident=hang,
+               hang_observed_at=receipt["at"], connection_episode=edge["incident"],
+               previous_at=old.get("last_valid"))
+
+
 def _reset(old, row, moved):
     """Return (suspected reset, eligible occurrence) for comparable UP pairs."""
     before, after = old.get("uptime"), row.get("uptime")
@@ -430,11 +475,14 @@ def _apply(tx, old, sample, windows):
             changed = True
         if state == "DOWN":
             if prev != "DOWN":
-                edge = old.get("active_edge") or {}
+                edge = None
                 row.pop("connection_episode", None)
-                if (prev == "UP" and not edge.get("closed", True) and not edge.get("expired")
-                        and edge.get("binding") == [row["controller"], row["generation"], row["epoch"]]
-                        and edge["at"] <= at <= edge["expires"]):
+                if (prev == "UP" and row.get("trusted") is True and row.get("service") == "service"
+                        and not moved and not row.get("exclusion")):
+                    edge = _matching_open_edge(tx, old, at)
+                    if edge and edge["binding"] != [row["controller"], row["generation"], row["epoch"]]:
+                        edge = None
+                if edge:
                     row["connection_episode"] = edge["incident"]
                 row.update(
                     first_down=at,
@@ -449,6 +497,8 @@ def _apply(tx, old, sample, windows):
                     # inventory can never supply a ratio denominator.
                     bounds.update(_select(old, _MEMBERSHIP))
                 _event(tx, row, "STATE_DOWN" if prev == "UP" else "BASELINE_DOWN", **bounds)
+                if edge:
+                    _attach_hang_evidence(tx, old, row, edge)
             row["last_down"] = at
             duration = at - row["first_down"]
             row["severity"] = (

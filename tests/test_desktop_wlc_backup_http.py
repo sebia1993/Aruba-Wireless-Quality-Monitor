@@ -16,7 +16,25 @@ import test_wlc_backup_observation as fixture
 PATH = "/api/desktop/wlc-metadata-backup"
 
 
+def preview_failure_category(body):
+    """No arbitrary HTTP body, receipt, account or address in CI logs."""
+    known = {
+        "현재 수집에서 확인된 WLC가 없습니다. 장비 상태를 확인하세요.": "live_wlc_proof_unavailable",
+        "WLC 메타 백업 요청을 확인하세요.": "invalid_wlc_backup_request",
+        "장비 또는 백업 선택이 변경되었습니다. 다시 미리보기를 확인하세요.": "stale_wlc_backup_receipt",
+        "장비 설정 요청을 확인하세요.": "generic_settings_error",
+        "요청 형식과 크기를 확인하세요.": "invalid_http_body",
+    }
+    error = body.get("error") if type(body) is dict else None
+    return known.get(error, "unclassified") if type(error) is str else "unclassified"
+
+
 class DesktopWlcBackupHttpTests(unittest.TestCase):
+    def test_preview_failure_evidence_is_allowlisted(self):
+        self.assertEqual(preview_failure_category({"error": "현재 수집에서 확인된 WLC가 없습니다. 장비 상태를 확인하세요.", "receipt": "secret"}), "live_wlc_proof_unavailable")
+        self.assertEqual(preview_failure_category({"error": "private path, account, IP"}), "unclassified")
+        self.assertEqual(preview_failure_category({"error": {"receipt": "secret"}}), "unclassified")
+
     def test_loopback_token_exact_preview_and_no_mutation_until_apply(self):
         # Borrow a live synthetic collector, not a production SSH connection.
         self.key = fixture.WlcBackupObservationTests.key
@@ -73,7 +91,9 @@ class DesktopWlcBackupHttpTests(unittest.TestCase):
         self.assertEqual(status, 200, preview_site)
         self.assertEqual(preview_site["changes"],[{"before":None,"after":"시험 동관"}])
         self.assertEqual(store.wlc_sites()["group_names"],{})
-        self.assertEqual(post({**site_req,"action":"apply","receipt":preview_site["receipt"]})[1]["changed"],1)
+        status, applied_site = post({**site_req,"action":"apply","receipt":preview_site["receipt"]})
+        self.assertEqual(status, 200, applied_site)
+        self.assertEqual(applied_site["changed"],1)
         self.assertEqual(store.wlc_sites()["group_names"],{device.id:"시험 동관"})
         store.set_wan_slow_link(device, False)
         req = {"action":"preview", "kind":"links", "file":body["file"], "mode":"replace"}
@@ -85,19 +105,21 @@ class DesktopWlcBackupHttpTests(unittest.TestCase):
         self.assertEqual(post({**apply, "file":body["file"]+" "})[0], 400)
         self.assertEqual(post({**apply, "mode":"merge"})[0], 400)
         self.assertFalse(store.wan_slow_link(device))
-        self.assertEqual(post(apply)[1]["changed"], 1)
+        status, applied_links = post(apply)
+        self.assertEqual(status, 200, applied_links)
+        self.assertEqual(applied_links["changed"], 1)
         self.assertTrue(store.wan_slow_link(device))
         self.assertEqual(post(apply)[0], 400)
         self.assertEqual([event["event"] for event in web.operations.audit_log().recent_settings()],
                          ["desktop_wlc_metadata_restored"]*2)
         with patch("awqm.device_web._backup_clock", return_value=10):
             status, preview = post(req)
-            self.assertEqual(status, 200)
+            self.assertEqual(status, 200, preview_failure_category(preview))
         with patch("awqm.device_web._backup_clock", return_value=311):
             self.assertEqual(post({**apply, "receipt":preview["receipt"]})[0], 400)
         self.assertTrue(store.wan_slow_link(device))
         status, preview = post(req)
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 200, preview_failure_category(preview))
         monitor.stop(device.id)
         self.assertEqual(post({**apply, "receipt":preview["receipt"]})[0], 400)
         self.assertTrue(store.wan_slow_link(device))

@@ -110,3 +110,7 @@ authorization, data protection and historical disclosure limits are unchanged.
 전체 백업은 아닙니다. 단순 파일 복사로 실행 중인 SQLite 원본을 덮어쓰지
 마세요. 검증된 서비스용 오프라인 복구가 필요하면 기존
 [업데이트 스냅샷 절차](UPDATE_SNAPSHOT.md)를 사용하세요.
+
+### Desktop restore and previous collection state
+
+Before stopping collection for a reviewed restore, the operator can record only the current healthy ordinary collectors with **복원 전 정상 수집 장비 기록**. Stopped, stale, authentication-held, isolated, or exceptional collectors are not eligible. This does not send device commands or start/stop collection. The capture is limited to the current session and expires; only a verified restore pointer switch can publish a non-secret restart guide. After restart, the same local storage owner, location revision, device/account revisions, role, trusted pin and collection policy must still match. The operator confirms the one-use list of exact device IDs, then uses existing fresh authentication and individual device starts; no password, session or prior permission is persisted or replayed, and no device starts automatically. If the evidence changes, the guide is not available. This is a manual exact-cohort resume guide, not unattended post-restore collection.

@@ -118,6 +118,120 @@ class DesktopClientCohortTests(unittest.TestCase):
             self.assertEqual(verify_corroborated_batch(self.scope,inventory,attempts,stored,site="other",now=703), {})
             self.assertEqual(verify_corroborated_batch(self.scope,inventory,attempts,stored,site="fixture",now=852), {})
 
+    def test_true_missing_radio_count_can_be_proven_by_the_same_current_active_and_associations(self):
+        from awqm.desktop_client_cohort import verify_corroborated_batch
+        record = self.attempts[-1]
+        missing = dict(record.source.rows[0], clients=None, clients_reported=False)
+        radio = replace(record,source=record.source._replace(rows=[missing]))
+        inventory = Receipt(self.owner,"verified-inventory",self.inventory)
+        attempts = (*self.attempts[:2],radio)
+        payload = self.encode(replace(self.row,client_count_basis="active_fallback"))
+        self.assertEqual(verify_corroborated_batch(
+            self.scope,inventory,attempts,{self.scope.ap_id:(payload,)},site="fixture",now=703),
+            {self.scope.ap_id:("confirmed",1,2,701)})
+        for wrong in (replace(self.row,clients=3),replace(self.row,utilization=99)):
+            self.assertEqual(verify_corroborated_batch(
+                self.scope,inventory,attempts,{self.scope.ap_id:(self.encode(wrong),)},site="fixture",now=703),{})
+
+    def test_positive_incompatible_evidence_reaches_all_current_projections(self):
+        from hashlib import sha256
+        from awqm.desktop_client_cohort import verify_corroborated_batch
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.observations_view import ap_detail, summarize_aps
+
+        active, association, radio = self.attempts
+        current = 13*3600+19*60+58
+        stale = 13*3600+16*60+10
+        active, association, radio = tuple(
+            replace(a, meta=replace(a.meta,captured_at=current), source=a.source._replace(at=current))
+            for a in self.attempts)
+        inv = Receipt(self.owner,"inventory",self.inventory._replace(at=current-300))
+        missing = dict(radio.source.rows[0],clients=None,clients_reported=False)
+        for attempt, reason in (
+            (replace(association,source=association.source._replace(at=stale)), "association_stale"),
+            (replace(association,scope=replace(self.scope,run_id="d"*32),
+                     meta=replace(association.meta,run_id="d"*32)), "association_different_round"),
+            (replace(association,scope=replace(self.scope,owner=(*self.owner[:3],2))),
+             "association_different_owner"),
+            (replace(association,meta=replace(association.meta,parse_status="unsupported")), None),
+            (replace(association,source=association.source._replace(at=stale,rows=[
+                dict(row,ap_name="OTHER") for row in association.source.rows])), None),
+            (None,None),
+        ):
+            for direct in (False, True):
+                with self.subTest(reason=reason,direct=direct):
+                    r = radio if direct else replace(radio,source=radio.source._replace(rows=[missing]))
+                    attempts = (active,attempt,r) if attempt else (active,r)
+                    stored = replace(self.row, observed_at=current,
+                                     client_count_basis="radio_summary" if direct else "active_fallback")
+                    with TemporaryDirectory() as case_root, Store(Path(case_root),mode="diagnostic") as case_store:
+                        case_store.save(stored)
+                        encoded = case_store._encode(stored)[2]
+                        results = verify_corroborated_batch(self.scope,inv,attempts,
+                            {stored.ap_id:(encoded,)},site="fixture",now=current)
+                        self.assertEqual(results, {stored.ap_id:(reason,None,None,current)} if reason else {})
+                        view = DiagnosticView(case_store, lambda: current)
+                        envelope = {stored.ap_id:(stored.controller,results[stored.ap_id],
+                                    ((stored.radio_id,sha256(encoded.encode()).digest()),))} if results else {}
+                        view.publish({}, [(stored.radio_id,current)], desktop_ap_clients=envelope)
+                        [listing] = summarize_aps(view,source="desktop")["rows"]
+                        for item in (listing, *(ap_detail(view,listing["id"],source="desktop",role="admin",
+                                                          summary_only=summary) for summary in (False,True))):
+                            reading = item["operator_reading"]
+                            self.assertEqual(reading["total_clients"],2 if direct else None)
+                            expected = (reason or "radio_count_unaligned") if not direct else "same_round_observed_radios"
+                            self.assertEqual(reading["client_total"]["reason"],expected)
+                            self.assertNotIn("fixture-current-session",repr(reading))
+
+    def test_same_round_duplicate_is_not_a_conflicting_association(self):
+        producer = APClientSurgeSourceTests()
+        active, association, radio = self.attempts
+        rows = association.source.rows
+        for extra, state, count in (
+            (dict(rows[0]), "confirmed", 2),
+            (dict(rows[0], ap_name="LAB-OTHER"), "association_conflict", None),
+        ):
+            with self.subTest(state=state):
+                source = producer.source("association", [*rows, extra], association.source.at)
+                result = self.verify(attempts=(active, replace(association, source=source), radio))
+                self.assertEqual(result, {
+                    "state": state, "expected_radios": 1, "total_clients": count,
+                    "observed_at": 701,
+                })
+
+    def test_missing_one_verified_active_radio_keeps_direct_count_partial(self):
+        from hashlib import sha256
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.observations_view import ap_detail, summarize_aps
+
+        producer = APClientSurgeSourceTests()
+        _, active, association = producer.fixtures(16, 700, claimed=12)
+        active.rows[0]["radios"].append({"radio_id":0,"band":"2.4GHz","clients":4})
+        record = self.attempts[-1]
+        radio = record.source._replace(rows=[dict(record.source.rows[0],clients=12)])
+        attempts = tuple(replace(a,source=src) for a,src in zip(self.attempts,(active,association,radio)))
+        row = replace(self.row,clients=12)
+        exact = self.encode(row)
+        expected = self.verify(attempts=attempts,accepted=(exact,),committed=(exact,))
+        self.assertEqual(expected, {
+            "state":"coverage", "expected_radios":2, "total_clients":None, "observed_at":701,
+        })
+        self.store.save(row)
+        view = DiagnosticView(self.store, lambda: 703)
+        digest = sha256(exact.encode("utf-8")).digest()
+        view.publish({}, [(row.radio_id,row.observed_at)], desktop_ap_clients={
+            row.ap_id:(row.controller,("coverage",2,None,701),((row.radio_id,digest),)),
+        })
+        [ap] = summarize_aps(view, source="desktop", band="5GHz")["rows"]
+        for projection in (ap, ap_detail(view,ap["id"],source="desktop",role="admin")):
+            reading = projection["operator_reading"]
+            self.assertIsNone(reading["total_clients"])
+            self.assertEqual(reading["partial_clients"],12)
+            self.assertEqual(reading["client_total"], {"state":"partial","reason":"radio_count_missing",
+                         "valid_radios":1,"expected_radios":2,"observed_at":701})
+        unrelated = self.encode(replace(row, radio_id=row.ap_id+":8"))
+        self.assertIsNone(self.verify(attempts=attempts,accepted=(unrelated,),committed=(unrelated,)))
+
     def test_publication_rechecks_exact_payload_and_complete_ap_set(self):
         from hashlib import sha256
         from awqm.diagnostic_view import DiagnosticView
@@ -285,7 +399,8 @@ class DesktopClientCohortTests(unittest.TestCase):
             cmd=item.meta.command
             run.receive(cmd,raw=b"fixture",normalized="fixture",status="complete",
                         page_transitions=0,prompt_seen=True,truncated=False)
-            diag={**item.source.diagnostics,"source_kind":"ssh","prompt_status":"matched","command_key":cmd}
+            diag={**item.source.diagnostics,"source_kind":"ssh","prompt_status":"matched","command_key":cmd,
+                  "last_success_at":item.source.at}
             run.finish(cmd,"fixture",{"blocks":[]},diag,status="parsed")
             readings[cmd]=item.source.rows
             stamps[cmd]=item.source.at
@@ -301,6 +416,10 @@ class DesktopClientCohortTests(unittest.TestCase):
         self.assertIsNone(verify(values={k:v for k,v in readings.items() if k!=ASSOCIATION}))
         unauth={**attempted[0],"diagnostics":{**attempted[0]["diagnostics"],"prompt_status":"missing"}}
         self.assertIsNone(verify([unauth,*attempted[1:]]))
+        command=attempted[0]["command"]
+        stamps[command]-=1
+        attempted[0]["diagnostics"]["last_success_at"]=stamps[command]
+        self.assertIsNone(verify())  # matching forged copies cannot change immutable receipt
         captures.invalidate_owner(self.owner[0])
         self.assertIsNone(verify())
 

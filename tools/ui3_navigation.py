@@ -1,6 +1,9 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
-from tools.ui3_routes import expand_advanced_settings, open_secondary, open_settings_category
+from tools.ui3_routes import expand_advanced_settings, open_secondary, expand_incident_tools, open_settings_category
+import json
 from pathlib import Path
+import os
+import re
 from tempfile import TemporaryDirectory
 import time
 from unittest.mock import Mock
@@ -33,6 +36,7 @@ def verify_kpi_scope(p):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
     open_secondary(p, "incidents")
     p.locator("[data-inc-tab=history]").click()
+    expand_incident_tools(p)
     p.locator("[data-inc-panel=manual]").click()
     overview.click()
     p.locator('[data-focus-key="kpi-incidents"]').click()
@@ -83,16 +87,51 @@ def verify():
     with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp).resolve()) as (base, token, devices):
         profile = {"action":"configure", "username":"fixture", "password":"fixture-only", "remember":False,
                    "hosts":["192.0.2.11", "192.0.2.12"]}
-        devices.dispatch(profile)
-        browser = pw.chromium.launch()
+        configured=devices.dispatch(profile)
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
         try:
             p = browser.new_page(viewport={"width":1366, "height":768}, color_scheme="light")
             p.set_default_timeout(5000)
             errors = []
             p.on("pageerror", lambda e: errors.append(e.message))
-            p.goto(base + "#settings=" + token)
+            started=time.monotonic()
+            startup=[]
+            def route(request):
+                path=urlsplit(request.url).path
+                if path=="/api/desktop/devices":
+                    return "devices"
+                if path=="/api/desktop/analysis":
+                    try:
+                        source=urlsplit(request.post_data_json.get("source","")).path
+                        return "overview" if source in ("/api/overview","/api/operations/overview") else "other_analysis"
+                    except (AttributeError,TypeError,ValueError):
+                        return "other_analysis"
+                if request.resource_type=="script":
+                    return "script"
+                return None
+            def record(request,event,status=None):
+                kind=route(request)
+                if kind is not None and len(startup)<80:
+                    startup.append({"kind":kind,"event":event,"status":status,
+                                    "ms":round((time.monotonic()-started)*1000)})
+            p.on("request",lambda request:record(request,"request"))
+            p.on("response",lambda response:record(response.request,"response",response.status))
+            p.on("requestfailed",lambda request:record(request,"failed"))
+            document=p.goto(base + "#settings=" + token)
             cards = p.locator(".controller-card")
-            expect(cards).to_have_count(2)
+            try:
+                expect(cards).to_have_count(2)
+            except AssertionError:
+                # Fixture state/category only; never print raw request,
+                # body, URL/token, configuration, or JavaScript error text.
+                print("SYNTHETIC_OVERVIEW_STARTUP "+json.dumps({
+                    "configured_ok":configured.get("ok") is True if isinstance(configured,dict) else False,
+                    "document_status":document.status if document is not None else None,
+                    "script_count":p.locator("script[src]").count(),
+                    "cards":cards.count(),"ready":p.locator("#nav").count(),
+                    "content_busy":p.locator("#content").get_attribute("aria-busy"),
+                    "js_error_count":len(errors),"events":startup},sort_keys=True),flush=True)
+                raise
             expect(p.locator("html")).to_have_attribute("data-theme", "dark")
             p.locator("#nav [data-view=observations]").click()
             expect(p.locator("#ap-mode-ap")).to_have_attribute("aria-pressed", "true")
@@ -155,7 +194,23 @@ def verify():
             p.locator("#nav [data-view=settings]").click()
             expand_advanced_settings(p)
             p.locator("[data-settings-tab=data]").click()
-            expect(p.locator("#desktop-storage dd")).to_have_count(5)
+            storage = p.locator("#desktop-storage")
+            # Exact no-history fixture: forecast unavailable is separate from
+            # synthetic Radio sizing. No unmeasured prediction is shown.
+            expect(storage.locator("dt")).to_have_text([
+                "진단 이력 저장 위치", "현재 파일 사용량", "남은 디스크",
+                "수집 볼륨", "현재 수집 저장 상태", "보호 중지 기준", "용량 재개 조건",
+                "수집 중지·소진 예상", "백업 볼륨", "합성 기준 Radio 이력 크기", "합성 크기 기준",
+            ])
+            expect(storage.locator("dd")).to_have_count(11)
+            for label in ("수집 볼륨", "백업 볼륨"):
+                measurement = storage.get_by_text(label, exact=True).locator("xpath=following-sibling::*[1]")
+                expect(measurement).to_have_text(re.compile(r"^전체 .+ GB · 사용 .+ GB · 여유 .+ GB \(.+%\) · .+$"))
+            expect(storage.get_by_text("보호 중지 기준", exact=True).locator(
+                "xpath=following-sibling::*[1]")).to_have_text(re.compile(r"^여유 .+ GB 이하$"))
+            expect(storage.get_by_text("용량 재개 조건", exact=True).locator(
+                "xpath=following-sibling::*[1]")).to_have_text(
+                    re.compile(r"^여유 .+ GB 초과 · 저장소와 쓰기 상태 별도 확인$"))
             p.route("**/api/desktop/devices", lambda r: r.fulfill(status=403, json={"error":"expired"}))
             p.evaluate("window.awqmRefreshDevices()")
             expect(p.locator("#desktop-storage")).to_be_hidden()

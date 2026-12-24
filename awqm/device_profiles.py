@@ -134,6 +134,7 @@ class Profiles:
         self._transient = {}
         self._exception_session = {}
         self._shared_session = None
+        self._shared_session_epoch = object()
         self._lock = RLock()
 
     @contextmanager
@@ -628,11 +629,70 @@ class Profiles:
             return {slot: area for area, slots in management_areas.read_assignments(db, registered).items()
                     for slot in slots}
 
+    @staticmethod
+    def _management_overview_identities(db):
+        """Bind stored topology to the exact registration and enrolled SSH key."""
+        return {slot:(role, sha256(json.dumps([host, username, revision.hex(), fingerprint,
+                                              known_hosts, enrolled, role],
+                                             separators=(",",":")).encode()).hexdigest())
+                for slot,host,username,revision,fingerprint,known_hosts,enrolled,role in db.execute("""
+                SELECT p.id,p.host,p.username,p.revision,p.fingerprint,p.known_hosts,
+                       k.fingerprint,COALESCE(d.role,'wlc')
+                FROM profiles p LEFT JOIN device_roles d ON p.host=d.host
+                LEFT JOIN ssh_host_keys k ON p.host=k.host AND k.port=22""")}
+
+    def management_overview_groups(self, *, now=None):
+        """Read existing relations without inferring managers from area IDs."""
+        now = time.time() if now is None else now
+        with self._lock, self._database() as db:
+            db.execute("BEGIN")
+            ids=self._management_overview_identities(db)
+            registered = dict(db.execute("""SELECT p.id,p.host FROM profiles p LEFT JOIN device_roles d
+                          ON p.host=d.host WHERE COALESCE(d.role,'wlc')='wlc'"""))
+            assigned=management_areas.read_assignments(db,registered)
+            groups={}
+            for slot,area,identity,at,until in management_areas.read_overview_managers(db,ids,assigned):
+                group=groups.setdefault(area,{"id":area,"manager_ids":[],"wlc_ids":sorted(assigned[area]),
+                                               "confirmed_at":at,"manager_proofs":[]})
+                current=getattr(self,"_management_rosters",{}).get(slot)
+                snapshot=current[1] if (current and not current[2].is_set() and current[1].get("identity")==identity
+                         and current[1]["observed_at"]<=now<current[1]["valid_until"]) else None
+                fresh=bool(snapshot and current[3]==area and snapshot["observed_at"]==at and at<=now<until)
+                states={}
+                if snapshot:
+                    observed=set(snapshot["members"])
+                    approved=set(snapshot.get("approved",()))
+                    for wlc in assigned[area]:
+                        host=registered[wlc]
+                        if host in observed:
+                            states[wlc]={"UP":"up","DOWN":"down"}.get(snapshot.get("states",{}).get(host),"listed")
+                        elif host in approved:
+                            states[wlc]="omitted"
+                group["manager_ids"].append(slot)
+                group["confirmed_at"]=max(at,group["confirmed_at"])
+                group["manager_proofs"].append({"id":slot,"confirmed_at":at,"current":fresh,
+                    "observed_at":snapshot["observed_at"] if snapshot else None,"wlc_states":states})
+            for group in groups.values():
+                group["state"]=management_areas.overview_evidence_state(group["manager_proofs"])
+            return tuple(groups[area] for area in sorted(groups))
+
     def management_area_windows(self, area, slots, now):
         """No historical reassignment from current mappings or recycled slots."""
         with self._lock, self._database() as db:
             registered = dict(db.execute("SELECT id,host FROM profiles"))
             return management_areas.read_windows(db, area, slots, registered, now)
+
+    def invalidate_management_roster(self, profile, capture, stopped):
+        """Downgrade the exact failed observation without changing durable history."""
+        with self._lock:
+            cache = getattr(self, "_management_rosters", {})
+            saved = cache.get(profile.id)
+            if (not saved or saved[0] != profile.host or saved[2] is not stopped
+                    or saved[1]["observed_at"] != capture["observed_at"]
+                    or saved[1].get("continuity") is not capture.get("continuity")):
+                return False
+            del cache[profile.id]
+            return True
 
     def record_management_roster(self, profile, capture, stopped, *, now=None):
         """Record authenticated MM evidence from the approved collector only."""
@@ -643,14 +703,27 @@ class Profiles:
             db.execute("BEGIN IMMEDIATE")
             roles = {i: (host, role) for i, host, role in db.execute("""SELECT p.id,p.host,
                 COALESCE(d.role,'wlc') FROM profiles p LEFT JOIN device_roles d ON p.host=d.host""")}
-            if stopped.is_set() or roles.get(profile.id) != (profile.host, "mm"):
+            registration=db.execute(f"SELECT {_COLUMNS} FROM profiles WHERE id=?",(profile.id,)).fetchone()
+            if (stopped.is_set() or roles.get(profile.id) != (profile.host,"mm")
+                    or not registration or DeviceProfile(*registration)!=profile):
                 return False
+            if "source_fingerprint" in capture:
+                # Close the race between the collector's current-session check
+                # and a trust change before its optional write reaches SQLite.
+                pin = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",
+                                 (profile.host,)).fetchone()
+                supplied = capture["source_fingerprint"]
+                if (not supplied or not pin or pin[0] != supplied
+                        or profile.fingerprint and profile.fingerprint != supplied):
+                    return False
+            ids=self._management_overview_identities(db)
+            capture={**capture,"identity":ids[profile.id][1]}
             registered = {i: host for i, (host, role) in roles.items() if role == "wlc"}
             prior = management_areas.read_assignments(db, registered)
             roster_cache = getattr(self, "_management_rosters", {})
             roster_cache = {i: (host, data, flag, old_area)
                             for i, (host, data, flag, old_area) in roster_cache.items()
-                            if roles.get(i) == (host, "mm") and not flag.is_set()
+                            if roles.get(i) == (host, "mm") and ids.get(i) == ("mm",data.get("identity")) and not flag.is_set()
                             and now < data["valid_until"]}
             previous_capture = roster_cache.get(profile.id)
             if previous_capture and previous_capture[1]["observed_at"] >= capture["observed_at"]:
@@ -685,10 +758,14 @@ class Profiles:
                         from math import ceil, floor
                         management_areas.add_windows(db, area, members, registered,
                                                      ceil(old["observed_at"]), floor(capture["observed_at"]))
-                roster_cache[profile.id] = (profile.host, dict(capture), stopped, area)
+                management_areas.save_overview_manager(db, area=area, slot=profile.id,
+                    identity=capture["identity"], members={i:ids[i][1] for i in members},
+                    observed_at=capture["observed_at"], valid_until=capture["valid_until"])
+                roster_cache[profile.id] = (profile.host,dict(capture),stopped,area)
             if stopped.is_set():
                 db.rollback()
                 return False
+            db.commit()
             self._management_rosters = roster_cache
             return True
 
@@ -889,11 +966,13 @@ class Profiles:
             if any(profile.username != username for profile in current.values()):
                 raise ValueError("등록된 장비의 공통 조회 계정을 확인하세요.")
             self._shared_session = (username, account[1], password)
+            self._shared_session_epoch = object()
             return True
 
     def forget_session(self):
         with self._lock:
             self._shared_session = None
+            self._shared_session_epoch = object()
             self._transient.clear()
             self._exception_session.clear()
 
@@ -996,6 +1075,40 @@ class Profiles:
         over = counts["new"] > 20
         return {"entries": entries, **{k + "_count": v for k, v in counts.items()},
                 "over_limit": over, "ready": 0 < counts["new"] <= 20 and counts["invalid"] == 0}
+    def storage_resume_epoch(self):
+        """No password or DPAPI read: eligibility for the current memory-only shared login."""
+        with self._lock:
+            return self._shared_session_epoch if self._shared_session is not None else None
+
+    def storage_resume_identity_current(self, profile, fingerprint, epoch, *, password=None):
+        """Return non-secret registered identity evidence or None if no longer eligible."""
+        with self._lock:
+            session=self._shared_session
+            if (epoch is not self._shared_session_epoch or session is None or session[0]!=profile.username
+                    or (password is not None and password != session[2])):
+                return None
+            try:
+                with closing(sqlite3.connect((self.root/"devices.sqlite3").absolute().as_uri()+"?mode=ro",
+                                             uri=True,timeout=.15)) as db:
+                    db.execute("BEGIN")
+                    account=db.execute("SELECT username,revision,credential IS NULL FROM shared_account WHERE id=1").fetchone()
+                    endpoint=db.execute(f"SELECT {_COLUMNS},revision,credential IS NULL FROM profiles WHERE id=?",(profile.id,)).fetchone()
+                    role=db.execute("SELECT role FROM device_roles WHERE host=?",(profile.host,)).fetchone()
+                    key=db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=22",(profile.host,)).fetchone()
+                    blocked=db.execute("SELECT 1 FROM paused_collection WHERE host=? UNION ALL "
+                        "SELECT 1 FROM wlc_account_exceptions WHERE id=? LIMIT 1",(profile.host,profile.id)).fetchone()
+                if (account!=(session[0],session[1],1) or endpoint is None or DeviceProfile(*endpoint[:-2])!=profile
+                        or not isinstance(endpoint[-2],bytes) or not endpoint[-2] or endpoint[-1]!=1
+                        or (role is not None and role[0] not in ("wlc","mm"))
+                        or blocked is not None or (key or (profile.fingerprint,))[0]!=fingerprint
+                        or profile.fingerprint not in ("",fingerprint)):
+                    return None
+                keys,revoked=_configured_keys(profile.host,22,fingerprint,profile.known_hosts)
+                if fingerprint in revoked or (keys and not all(k.fingerprint==fingerprint for k in keys)):
+                    return None
+                return endpoint[-2],role[0] if role else "wlc"
+            except (OSError,sqlite3.Error,ValueError,HostKeyUnapproved):
+                return None
 
     def append_shared_devices(self, hosts):
         """Add saved addresses without replacing existing profiles or account material."""
@@ -1366,6 +1479,7 @@ class Profiles:
                 valid={r[0] for r in db.execute("SELECT id FROM wlc_account_exceptions")}
             self._exception_session={k:v for k,v in self._exception_session.items() if k in valid}
             self._shared_session = None if remember else (username, revision, password)
+            self._shared_session_epoch = object()
             self._transient.clear()
             return old_user != username or old_password != password
 
@@ -1766,11 +1880,16 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None, pin_store=None):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None,
+                 rejoin_authority=None, pin_store=None):
+        if rejoin_authority is not None and (not callable(rejoin_authority) or stopped is None
+                or not profile.fingerprint or role_keys!=(profile.fingerprint,)):
+            raise ValueError("재개 자격 및 기존 SSH 키를 확인하세요.")
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
         self.role_keys = role_keys
         self.pin_store = pin_store
+        self._rejoin_authority = rejoin_authority
         self.stopped = stopped
         self._device_socket = None
 
@@ -1801,14 +1920,17 @@ class _DeviceSSH(PinnedSSH):
             key = client.get_transport().get_remote_server_key()
             if self.role_keys is not None and key.fingerprint not in self.role_keys:
                 raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
-            args = (self.profile, self.port, key.fingerprint, self.stopped)
-            if self.pin_store is None:
-                _remember_host_key(*args)
-            else:
-                _remember_host_key(*args, pin_store=self.pin_store)
+            if self._rejoin_authority is None:
+                args = (self.profile, self.port, key.fingerprint, self.stopped)
+                if self.pin_store is None:
+                    _remember_host_key(*args)
+                else:
+                    _remember_host_key(*args, pin_store=self.pin_store)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
                 raise ConnectionAbortedError("장비 연결을 중지했습니다.")
+            if self._rejoin_authority is not None and (self._rejoin_authority() is not True or self.stopped.is_set()):
+                raise ConnectionAbortedError("저장소 복구 자동 재개 자격이 변경되었습니다.")
             return password
 
         sock = _DeviceSocket(self.host, self.stopped) if self.stopped is not None else None
@@ -1844,15 +1966,16 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None, _pin_store=None):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None,
+                 rejoin_authority=None, _pin_store=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
     if _pin_store is not None and not isinstance(_pin_store, Profiles):
         raise ValueError("invalid local SSH pin store")
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout,
-                           role_keys=role_keys, pin_store=_pin_store)
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys,
+                           rejoin_authority=rejoin_authority, pin_store=_pin_store)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

@@ -47,7 +47,7 @@ def _regular_size(path: Path) -> int:
         return 0
 
 
-def deduplicated_database_bytes(state_root: Path) -> dict:
+def deduplicated_database_bytes(state_root: Path, *, collection_root=None) -> dict:
     """Measure deduplicated bytes across data/core.db, logs/web-audit.db, radio_*.db, and WAL/SHM sidecars."""
     root = Path(state_root).resolve()
     seen_inodes = set()
@@ -56,7 +56,7 @@ def deduplicated_database_bytes(state_root: Path) -> dict:
     errors = []
 
     for sub in ("data", "logs"):
-        folder = root / sub
+        folder = Path(collection_root) if sub=="data" and collection_root is not None else root/sub
         if not folder.is_dir():
             continue
         try:
@@ -263,8 +263,10 @@ def compute_storage_forecast(
 class SelfDiagnosticsStore:
     """Bounded external diagnostic tracker for AWQM process, collection lag, queue, and storage."""
 
-    def __init__(self, state_root, *, owner="desktop", clock=time.time, mono=time.monotonic, usage=shutil.disk_usage):
+    def __init__(self, state_root, *, collection_root=None, owner="desktop", clock=time.time,
+                 mono=time.monotonic, usage=shutil.disk_usage):
         self.root = Path(state_root).resolve()
+        self.collection_root=Path(collection_root) if collection_root is not None else self.root/"data"
         self.owner = owner if owner in ("desktop", "service") else "unknown"
         self.clock = clock
         self.mono = mono
@@ -340,7 +342,7 @@ class SelfDiagnosticsStore:
         now = int(self.clock()) if at is None else int(at)
         day = kst_date_str(now)
         if total_bytes is None:
-            total_bytes = deduplicated_database_bytes(self.root)["total_bytes"]
+            total_bytes = deduplicated_database_bytes(self.root,collection_root=self.collection_root)["total_bytes"]
         with self._lock:
             existing = next((s for s in self._daily_sizes if s["date"] == day), None)
             if existing is not None:
@@ -395,11 +397,11 @@ class SelfDiagnosticsStore:
         """Read-only snapshot of AWQM self-health without full DB scans or SSH."""
         now = int(self.clock())
         proc = self._proc.sample()
-        db_info = deduplicated_database_bytes(self.root)
+        db_info = deduplicated_database_bytes(self.root,collection_root=self.collection_root)
         disk_free = disk_total = None
         disk_error = None
         try:
-            mount = next((p for p in (self.root / "data", self.root, *self.root.parents) if p.exists()), self.root)
+            mount = next((p for p in (self.collection_root,self.root,*self.collection_root.parents) if p.exists()), self.root)
             usage = self._usage(mount)
             disk_free, disk_total = int(usage.free), int(usage.total)
         except OSError:
@@ -430,7 +432,7 @@ class SelfDiagnosticsStore:
                     "total_db_bytes": db_info["total_bytes"],
                     "breakdown": db_info["breakdown"],
                     "scan_errors": db_info["errors"],
-                    "wal_bytes": wal_bytes(self.root / "data"),
+                    "wal_bytes": wal_bytes(self.collection_root),
                     "disk_free_bytes": disk_free,
                     "disk_total_bytes": disk_total,
                     "disk_error": disk_error,

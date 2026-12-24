@@ -19,6 +19,9 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tools.ui3_overview_history_lazy import path_of
+from tools.read_startup_thread_frames import startup_thread_frames
+
 from tools.ui2_local_scale import local_server, paint, wait_for_desktop_collection, wire_counts
 
 
@@ -123,7 +126,7 @@ def verify():
         devices.operations.dispatch=traced_analysis
         devices.dispatch=traced_devices
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"))
             try:
                 page = browser.new_page(viewport={"width": 1366, "height": 768}, accept_downloads=True)
                 page.set_default_timeout(12000)
@@ -137,6 +140,7 @@ def verify():
                     else:
                         errors.append("unexpected console error")
                 page.on("console", console)
+                startup_started = time.monotonic()
                 startup = {"device_http": [], "overview_http": [], "document_http": None,
                            "js_errors": 0, "asset_failures": 0, "device_failures": 0,
                            "script_http": [], "script_failed": [], "api_requests": [],
@@ -193,13 +197,26 @@ def verify():
                 timer=threading.Timer(8,watchdog);timer.daemon=True;timer.start()
                 cards = page.locator(".controller-card")
                 try:
+                    page.bring_to_front()
                     document = page.goto(url + "/#settings=" + token)
                     startup["document_http"] = document.status if document is not None else None
+                    page.bring_to_front()
+                    startup["visibility"] = page.evaluate("document.visibilityState")
+                    page.wait_for_function("document.visibilityState === 'visible' && typeof window.awqmRefreshDevices === 'function'")
                     expect(cards).to_have_count(4)
                     print("Startup fixture timing:", json.dumps({"cards":4,"desktop_tunnel":startup["desktop_tunnel"],"server_events":list(server_events)}),flush=True)
                 except AssertionError:
+                    # Snapshot before any browser calls or fixture shutdown; do not
+                    # acquire application locks in diagnostic collection.
+                    blocked_stacks=startup_thread_frames()
+                    init = page.evaluate("""() => ({
+                        ready: document.readyState,
+                        refresh_devices: typeof window.awqmRefreshDevices === "function",
+                        refresh_overview: typeof window.awqmRefreshOverview === "function",
+                        settings_fragment_present: location.hash.startsWith("#settings="),
+                    })""")
                     print("Startup fixture evidence:", json.dumps({
-                        **startup, "server_events": list(server_events), "cards": cards.count(), "content": page.locator("#content").count(),
+                        **startup, "server_events": list(server_events), "server_thread_frames":blocked_stacks, "cards": cards.count(), "content": page.locator("#content").count(),
                         "navigation": page.locator("#nav").count(), "sessions": before["sessions"],
                         "browser": page.evaluate("""()=>({ready:document.readyState,
                           unified:!!window.AwqmUnified, refresh:typeof window.awqmRefreshDevices,

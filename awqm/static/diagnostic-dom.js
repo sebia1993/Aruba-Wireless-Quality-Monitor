@@ -463,7 +463,25 @@ window.AwqmDiagnosticDom = (() => {
         (count(reading.partial_clients)?" · 확인분 "+reading.partial_clients+"대":"");
       hint="일부 Radio만 확인되어 AP 전체 단말 수는 알 수 없습니다.";
     }else if(meta?.state==="delayed")text="갱신 지연";
-    else if(meta?.state==="withheld")text="합계 보류";
+    else if(meta?.state==="withheld"){
+      const labels={
+        association_conflict:"단말 소속 충돌",
+        association_unverified:"현재 단말 근거의 소유자·회차 미검증",
+        association_stale:"이전 회차 단말 근거",
+        association_time_mismatch:"단말 근거의 수집 기록 시각 불일치",
+        association_different_round:"단말 근거 수집 회차 불일치",
+        association_different_owner:"단말 근거 수집 담당 불일치",
+        association_mismatch:"Radio와 단말 목록 수 불일치",
+        different_rounds:"수집 시점 불일치",
+        unconfirmed_owner:"소속 장비 미확인",
+        conflicting_radio:"Radio 기록 충돌",
+        scope_conflict:"Radio 범위 충돌",
+        unconfirmed_radio_identity:"Radio 식별 미확인",
+      };
+      const reason=Object.hasOwn(labels,meta.reason)?labels[meta.reason]:null;
+      text="합계 보류"+(reason?" · "+reason:"");
+      hint=reason?"근거가 일치하지 않아 현재 AP 전체 단말 수를 표시하지 않습니다.":hint;
+    }
     const node=el("span",text);
     node.title=hint;
     return node;
@@ -591,68 +609,6 @@ window.AwqmDiagnosticDom = (() => {
       .find(node => node.dataset.physicalAp === anchor.key);
     const row = button?.closest("tr"), wrap = table?.closest(".table-wrap");
     if (row && wrap) wrap.scrollTop += row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-anchor.offset;
-  }
-
-  function manualDetailTabs(entries, active=()=>true) {
-    const root=el("div",null,"ap-detail-tabset");
-    const list=el("div",null,"ap-detail-tablist");
-    list.setAttribute("role","tablist");
-    list.setAttribute("aria-label","AP 상세");
-    root.append(list);
-    const tabs=[], panels=[], opened=new Set();
-    let selected=0;
-    function moveFocus(index) {
-      tabs.forEach((button,i)=>{button.tabIndex=i===index?0:-1;});
-      tabs[index].focus({preventScroll:true});
-    }
-    function activate(index) {
-      if(!active())return;
-      selected=index;
-      tabs.forEach((button,i)=>{
-        button.setAttribute("aria-selected",String(i===index));
-        button.tabIndex=i===index?0:-1;
-        panels[i].hidden=i!==index;
-      });
-      if(!opened.has(index)){
-        opened.add(index);
-        entries[index].onOpen?.(panels[index]);
-      }
-    }
-    entries.forEach((entry,index)=>{
-      const button=el("button",entry.label);
-      button.type="button";
-      button.id="ap-detail-tab-"+entry.id;
-      button.tabIndex=index? -1 : 0;
-      button.setAttribute("role","tab");
-      button.setAttribute("aria-selected",String(index===0));
-      const panel=el("div",null,"ap-detail-tabpanel");
-      panel.id="ap-detail-panel-"+entry.id;
-      panel.hidden=index!==0;
-      panel.tabIndex=0;
-      panel.setAttribute("role","tabpanel");
-      panel.setAttribute("aria-labelledby",button.id);
-      button.setAttribute("aria-controls",panel.id);
-      panel.append(...entry.nodes);
-      button.onclick=()=>activate(index);
-      button.onkeydown=event=>{
-        if(event.altKey||event.ctrlKey||event.metaKey||!active())return;
-        let next;
-        if(event.key==="ArrowRight")next=(index+1)%entries.length;
-        else if(event.key==="ArrowLeft")next=(index+entries.length-1)%entries.length;
-        else if(event.key==="Home")next=0;
-        else if(event.key==="End")next=entries.length-1;
-        else return; // A native button supplies Enter and Space activation.
-        event.preventDefault();
-        moveFocus(next);
-      };
-      tabs.push(button);panels.push(panel);
-      list.append(button);root.append(panel);
-    });
-    list.addEventListener("focusout",event=>{
-      if(!list.contains(event.relatedTarget))tabs.forEach((button,i)=>{button.tabIndex=i===selected?0:-1;});
-    });
-    opened.add(0);
-    return root;
   }
 
   // Match live rows and controls by identity before updating their presentation.
@@ -807,7 +763,7 @@ window.AwqmDiagnosticDom = (() => {
     kst,
     setTabTitle,
     scopeParams,
-    patchChildren, retainedSlot, apClientTotal, apRadioColumns, alignApRadioRows, captureApScrollAnchor, restoreApScrollAnchor, manualDetailTabs,
+    patchChildren, retainedSlot, apClientTotal, apRadioColumns, alignApRadioRows, captureApScrollAnchor, restoreApScrollAnchor,
     el,
     table,
     configureTable, setColumnStore, resetColumns, clearColumnSession, portableColumnSettings, portableColumnsSnapshot, serviceColumnBackup,

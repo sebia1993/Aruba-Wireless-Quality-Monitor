@@ -99,7 +99,7 @@ def run():
                 page.locator("#group-save").click()
                 expect(page.locator("#group-choice")).to_have_value("pair-1")
                 show("data")
-                expect(page.locator("#desktop-storage")).to_contain_text("산정 기준")
+                expect(page.locator("#desktop-storage")).to_contain_text("합성 크기 기준")
                 expect(page.locator("#data-settings")).to_contain_text("복구")
                 expect(page.locator("#storage-policy")).to_contain_text("유지보수 상태")
                 show("collection")

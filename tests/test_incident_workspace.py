@@ -132,6 +132,68 @@ class WorkspaceTests(unittest.TestCase):
         with patch("awqm.incident_workspace._v15",return_value=[dict(row, started=self.now-66)]):
             self.assertEqual(self.read()["total"],3)
 
+    def test_noc_case_cohort_reprojects_before_paging_and_never_widens(self):
+        from urllib.parse import urlsplit
+        row={"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
+             "updated":self.now-5,"state":"INVESTIGATING","impact":True}
+        self.enterContext(patch("awqm.incident_workspace._hang",return_value=[row]))
+        self.enterContext(patch("awqm.incident_workspace._v15",return_value=[]))
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[]))
+        base=f"/api/incidents/cases?section=current&start={self.now-3600}&end={self.now+1}&page=1&workflow=all"
+        def get(extra,role="operator"):
+            return read_query(urlsplit(base+extra),self.view,None,role=role,incident_context=self.context)
+        status,result=get("&noc_cohort=1&noc_band=5GHz")
+        self.assertEqual((status,result["total"],result["workflow_summary"]["impact_confirmed"]),(200,1,1))
+        self.assertFalse(result["complete"]) # narrowed NOC scope, not a whole-network claim
+        self.assertNotIn("_case_keys",result)
+        status,result=get("&noc_cohort=1&noc_band=2.4GHz")
+        self.assertEqual((status,result["total"],result["workflow_summary"]["total"]),(200,0,0))
+        self.assertEqual(get("&noc_cohort=1&noc_band=5GHz",role="guest")[0],403)
+        for invalid in ("&noc_band=5GHz","&noc_cohort=0","&noc_cohort=1&noc_band=invalid"):
+            with self.assertRaises(ValueError):get(invalid)
+
+    def test_workflow_summary_priority_and_filter_precede_pagination(self):
+        base={"physical":self.pid,"controller":"WLC-1","started":self.now-80,
+              "updated":self.now-5,"state":"OPEN"}
+        self.enterContext(patch("awqm.incident_workspace._hang",return_value=[
+            dict(base,id="H1",impact=True,actual_work=True)]))
+        self.enterContext(patch("awqm.incident_workspace._v15",return_value=[
+            dict(base,id="H1",impact=True,updated=self.now-1),
+            dict(base,id="H2",suspected=True,working=True,action="QUEUED"),
+            dict(base,id="H3",observed_recovery=self.now-2)]))
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[
+            dict(base,id="D1",reason="STATE_DOWN",assignee="tech",action="ack",updated=self.now)]))
+        self.enterContext(patch("awqm.incident_workspace._rf",return_value=[
+            dict(base,id="R1",state="PERSISTENT")]))
+        result=self.read(size=1,workflow="all")
+        self.assertEqual(result["workflow_summary"],{"total":5,"action_needed":3,
+            "working":1,"recovery_pending":1,"held":0,"impact_confirmed":1,
+            "confirmed_aps":1,"unidentified_impact":0})
+        self.assertEqual(result["rows"][0]["id"],"H1")
+        action=self.read(workflow="action_needed")
+        self.assertEqual([r["id"] for r in action["rows"]],["D1","H2","R1"])
+        self.assertEqual(action["total"],3)
+        self.assertEqual(action["workflow_summary"],result["workflow_summary"])
+        self.assertEqual(self.read(workflow="recovery_pending")["rows"][0]["id"],"H3")
+
+    def test_closed_follow_up_is_distinct_from_current_and_completed_history(self):
+        base={"physical":self.pid,"controller":"WLC-1","started":self.now-80,
+              "updated":self.now-5,"state":"RECOVERED"}
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[
+            dict(base,id="open",reason="STATE_DOWN",action="working"),
+            dict(base,id="todo",reason="STATE_DOWN",ended=self.now-10,action="working"),
+            dict(base,id="done",reason="STATE_DOWN",ended=self.now-11,action="done"),
+            dict(base,id="unknown",reason="STATE_DOWN",ended=self.now-12,action=None)]))
+        self.assertEqual([r["id"] for r in self.read(workflow="all")["rows"]],["open"])
+        follow=self.read(section="history",workflow="follow_up",size=1)
+        self.assertEqual(follow["total"],1)
+        self.assertEqual(follow["rows"][0]["id"],"todo")
+        self.assertTrue(follow["rows"][0]["workflow"]["follow_up"])
+        self.assertEqual(self.read(section="history",workflow="follow_up",controller="WLC-2")["total"],0)
+        self.assertEqual(self.read(section="history")["total"],4)
+        with self.assertRaises(ValueError):
+            self.read(workflow="follow_up")
+
     def test_confirmed_ap_route_filters_authoritative_records_before_page(self):
         item = {"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
                 "updated":self.now-5,"state":"INVESTIGATING","impact":False}
@@ -167,6 +229,32 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(store.incident_flags(),(set(),{"a"*64}))
         self.assertEqual(len(store.list(ended=True,start=self.now,end=self.now+1)["rows"]),1)
         self.assertFalse(store.list(ended=True,end=self.now)["rows"])
+
+    def test_real_sqlite_hang_start_order_precedes_identifier_before_paging(self):
+        from awqm.hang_store import HangStore
+        from types import SimpleNamespace
+        from awqm.ap_incident_review import case_priority
+        legacy=HangStore(self.view.store,clock=lambda:self.now)
+        pids=list(dict.fromkeys(self.view.ap_index.values()))
+        earlier="f"*32;later="a"*32
+        for ident,physical,started in ((earlier,pids[0],self.now-200.25),(later,pids[1],self.now-100.5)):
+            with patch("awqm.hang_store.uuid4",return_value=SimpleNamespace(hex=ident)):
+                self.assertEqual(legacy.record_observation(dict(ap_key=physical,owner_wlc_ip="192.0.2.10",
+                    observation_quality="OBSERVED",entry_reason="H03_CLIENT_ANOMALY",stage="SUSPECTED",
+                    source_cmd="association",run_id="synthetic-"+ident[:1],observed_utc=started)),ident)
+        self.context["owners"]={"192.0.2.10":"WLC-1"}
+        def read_page(page):
+            return cases(self.view,self.context,section="current",start=self.now-3600,end=self.now+1,
+                page=page,size=1,kind="hang",workflow="all")["rows"][0]
+        first,second=read_page(1),read_page(2)
+        self.assertIs(type(first["started"]),float) # SQLite REAL, not mock JSON
+        self.assertEqual([first["id"],second["id"]],[earlier,later])
+        self.assertEqual([first["started"],second["started"]],[self.now-200.25,self.now-100.5])
+        base=dict(source="hang",kind="hang",suspected=True)
+        rows=[dict(base,id="z-older",started=100.25),dict(base,id="a-newer",started=100.5),
+              dict(base,id="unknown",started=None),dict(base,id="bool",started=True),
+              dict(base,id="infinity",started=float("inf")),dict(base,id="nan",started=float("nan"))]
+        self.assertEqual([r["id"] for r in sorted(rows,key=case_priority)[:2]],["z-older","a-newer"])
 
     def test_real_hang_store_and_sent_action_remain_distinct_from_availability(self):
         from awqm.ap_stability_detector import evaluate

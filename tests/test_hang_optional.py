@@ -50,11 +50,85 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(self.feed(300,[row(client="new")])[0]["entry_reason"], "WLC_ASSOC_FAILURE")
         self.assertEqual(self.feed(360,[r], session="after-reconnect"), [])
 
+    def test_h1_counts_failed_clients_and_attempts_separately_per_bssid(self):
+        self.feed(0, [])
+        attempt = replace(row(client="first"), stable_id="event-1")
+        retry = replace(attempt, stable_id="event-2")
+        second_client = replace(attempt, stable_id="event-3", client_token="second")
+        unrelated = replace(attempt, bssid="second-bssid", stable_id="event-4", client_token="third")
+        events = self.feed(60, [attempt, retry, second_client, unrelated])
+        # An AP/radio/run is one durable event, with separate anonymous
+        # BSSID scopes. No client or BSSID identity escapes to evidence.
+        self.assertEqual(len(events),1)
+        evidence=events[0]["evidence"]
+        self.assertNotIn("failed_attempts",evidence)
+        self.assertEqual(evidence["distinct_clients"],3)
+        self.assertCountEqual(evidence["attachment_counts"], [
+            {"distinct_clients":2,"failed_attempts":3},{"distinct_clients":1,"failed_attempts":1}])
+        for token in ("event-","second-bssid","first","second","third"):
+            self.assertNotIn(token,repr(events))
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from awqm.storage import Store
+        with TemporaryDirectory() as tmp:
+            ledger=Store(Path(tmp),recover=False)
+            try:
+                incident=ledger.hang.record_observations(events)[0]
+                saved=ledger.hang.detail(incident)["events"]
+                self.assertEqual(len(saved),1)
+                self.assertEqual(saved[0]["evidence"]["attachment_counts"],evidence["attachment_counts"])
+                public=ledger.hang.export(incident)["events"][0]["evidence"]
+                self.assertEqual(public["attachment_counts"],evidence["attachment_counts"])
+                later=self.feed(120,[replace(attempt,stable_id="event-5")])
+                self.assertEqual(ledger.hang.record_observations(later)[0],incident)
+                self.assertEqual(len(ledger.hang.detail(incident)["events"]),2)
+                ledger.hang.record_observations(later)
+                self.assertEqual(len(ledger.hang.detail(incident)["events"]),2)
+            finally:ledger.close()
+
+    def test_h1_mixed_unquantified_attempts_report_no_exact_total(self):
+        from awqm.hang_support import public_measurements
+        self.feed(0, [])
+        known = replace(row(client="first"), stable_id="event-1")
+        legacy = row(client="second")
+        events = self.feed(60, [known, legacy])
+        self.assertEqual(len(events), 1)
+        for event in events:
+            self.assertEqual(event["evidence"]["distinct_clients"], 2)
+            self.assertNotIn("failed_attempts", public_measurements(event["evidence"]))
+        next_event = self.feed(120, [replace(known, stable_id="event-2")])[0]
+        self.assertEqual(public_measurements(next_event["evidence"])["failed_attempts"], 1)
+        self.assertNotIn("event-2", repr(public_measurements(next_event["evidence"])))
+
+    def test_h1_stable_id_does_not_reappear_after_rotation_or_reason_change(self):
+        self.feed(0, [])
+        attempt = replace(row(), stable_id="event-1")
+        duplicate = replace(attempt, reason="RESOURCE")
+        self.assertEqual(len(self.feed(60, [attempt, duplicate])), 1)
+        self.assertEqual(self.feed(120, []), [])
+        self.assertEqual(self.feed(180, [duplicate]), [])
+        self.assertEqual(self.feed(240, [replace(attempt, stable_id="event-2")])[0]["evidence"]["failed_attempts"], 1)
+
+    def test_h1_idle_only_has_no_exact_attempt_count_and_counter_reset_stays_unknown(self):
+        sample = row()
+        self.feed(0, [sample])
+        idle = self.feed(60, [replace(sample, idle=1)])
+        self.assertNotIn("failed_attempts", idle[0]["evidence"])
+        valid = self.feed(120, [replace(sample, idle=1, counter=3)])
+        self.assertEqual(valid[0]["evidence"]["failed_attempts"], 2)
+        self.assertEqual(self.feed(180, [replace(sample, idle=1, counter=0)]), [])
+        ambiguous = self.feed(240, [replace(sample, idle=1, counter=1)])
+        self.assertFalse(any("failed_attempts" in e["evidence"] for e in ambiguous))
+
     def test_common_aaa_and_latched_demotion(self):
         self.feed(0,[])
         result = self.feed(60,[row(reason="AAA"),row(OTHER,"other","AAA")])
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["diag_class"], "COMMON_SERVICE")
+        self.assertTrue(self.decoder.common_impact(OWNER,AP,"g1",GREEN.binding(),{"ssid-test"},at=1065,now=1070))
+        self.assertFalse(self.decoder.common_impact(OWNER,AP,"other",GREEN.binding(),{"ssid-test"},at=1065,now=1070))
+        self.assertFalse(self.decoder.common_impact(OWNER,AP,"g1",GREEN.binding(),{"other"},at=1065,now=1070))
+        self.assertFalse(self.decoder.common_impact(OWNER,AP,"g1",GREEN.binding(),{"ssid-test"},at=1065,now=1211))
         for i, values in enumerate(({"duration":5.1}, {"byte_count":2097153}, {"row_count":10001},
                                      {"status":"permission_denied"}, {"scope":"other"})):
             self.latches.clear()
@@ -176,6 +250,26 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(slots.enqueue("future",OWNER,AP,"g","r",310,"UPLINK"))
         self.assertIsNone(reserve(1210,20))
 
+    def test_packet_control_requires_both_directions_same_attachment_and_fresh_run(self):
+        tracker = PacketStalls()
+        initial = PacketSample(OWNER,"g",AP,"1","bss","counter","a",1000,10,
+            {("known","attached"):(10,20),("changed","old"):(8,8),("oneway","same"):(1,2)},True,True)
+        second = replace(initial, run="b", utc=1060, mono=70,
+            totals={("known","attached"):(11,21),("changed","new"):(9,9),("oneway","same"):(2,2)})
+        def current(row=second, **change):
+            return tracker.activity_control(replace(row,**change),now=1100)
+        tracker.observe(initial,1)
+        self.assertIsNone(current(initial))
+        self.assertIsNone(tracker.observe(second,1))
+        self.assertEqual(current(),1)
+        for field, value in (("owner","foreign"),("run","a"),("session","changed"),
+            ("counter_epoch","new"),("utc",1061),("mono",71),("bssid","other"),("radio","2")):
+            self.assertIsNone(current(**{field:value}))
+        self.assertIsNone(tracker.activity_control(second,now=1211))
+        invalid=replace(second,run="c",utc=1120,mono=130,complete=False)
+        tracker.observe(invalid,1)
+        self.assertIsNone(current())
+
     def test_h05_requires_healthy_wlc_and_distinct_eligible_timeouts(self):
         records = [(str(i), at,OWNER,AP,"g",status) for i, (at,status) in enumerate(
             [(0,"TARGET_TIMEOUT"), (20,"TARGET_TIMEOUT"), (70,"CPU_HELD")])]
@@ -183,6 +277,35 @@ class BudgetTests(unittest.TestCase):
         records.append(("4",100,OWNER,AP,"g","TARGET_TIMEOUT"))
         self.assertIsNone(target_timeout_evidence(records, OWNER,AP,"g",True,False,True))
         self.assertEqual(target_timeout_evidence(records, OWNER,AP,"g",True,True,True), "H05_TARGET_TIMEOUT")
+
+    def test_h05_does_not_treat_inventory_or_unmeasured_radio_as_peer_response(self):
+        from awqm.hang_observations import ACTIVE, RADIO, AP as APReading, Frame
+
+        adapter = Mock()
+        adapter.approval.return_value = GREEN
+        adapter.open_targets.return_value = {AP}
+        runtime = OptionalRuntime(adapter, lambda: POLICY)
+        key = OWNER, AP, "g", GREEN.binding()
+        runtime.timeouts[key] = [
+            (run, t, OWNER, AP, "g", "TARGET_TIMEOUT") for run,t in (("one",10),("two",80))
+        ]
+        roster = APReading((("0","5GHz",40),))
+        peer = replace(roster, members=frozenset({("0","")}))
+        for source, observed, complete in (
+                (ACTIVE,roster,True), (RADIO,roster,True),
+                (RADIO,replace(peer,members=frozenset()),True),
+                (RADIO,replace(peer,excluded=True),True),
+                (RADIO,replace(peer,up=False),True),
+                (RADIO,replace(peer,held_bands=frozenset({"5GHz"})),True),
+                (RADIO,peer,False)):
+            frame = Frame(OWNER,"g",source,"fixture-run",1000,100,60,{AP:roster,OTHER:observed},complete)
+            with self.subTest(source=source, observed=observed, complete=complete):
+                self.assertEqual(runtime.confirm_timeouts(frame), [])
+                self.assertIn(key, runtime.timeouts)
+        frame = Frame(OWNER,"g",RADIO,"next-run",1005,105,60,{AP:roster,OTHER:peer},True)
+        self.assertEqual([r["entry_reason"] for r in runtime.confirm_timeouts(frame)], ["H05_TARGET_TIMEOUT"])
+        self.assertEqual(runtime.confirm_timeouts(frame), [])
+        adapter.execute.assert_not_called()
 
     def test_verified_adapter_runs_only_in_idle_worker_and_commits_normalized_evidence(self):
         adapter = Mock()
@@ -239,3 +362,67 @@ class PacketTests(unittest.TestCase):
                    ("c",str(i)):(1,1)}
             sample=PacketSample(OWNER,"g",AP,"0","bss","e",str(i),1000+i*60,i*60,pairs,True,True)
             self.assertIsNone(tracker.observe(sample,3))
+
+    def test_h2_interleaved_bssids_do_not_reset_or_close_each_other(self):
+        tracker = PacketStalls()
+        def observe(at, bssid, count):
+            return tracker.observe(PacketSample(
+                OWNER,"g",AP,"1",bssid,"epoch",f"{at}-{bssid}",1000+at,at,
+                {(f"client-{n}", "association"):(count,count) for n in range(3)},True,True),
+                3, independent_radio_error=True)
+        for at, count in ((0,0),(60,1),(120,1),(180,1)):
+            self.assertIsNone(observe(at,"one",count))
+            self.assertIsNone(observe(at,"two",count))
+        self.assertEqual(observe(240,"one",1)["stage"],"SUSPECTED")
+        self.assertEqual(observe(240,"two",1)["stage"],"SUSPECTED")
+        for at in (300,360,420,480):
+            one = observe(at,"one",at)
+            two = observe(at,"two",1)
+            self.assertIsNone(one)
+            self.assertEqual(two["stage"],"SUSPECTED")
+        for at in (540,600,660):
+            self.assertEqual(observe(at,"two",at)["stage"],"RECOVERING")
+        self.assertEqual(observe(720,"two",720)["close_reason"],"RECOVERED_OBSERVED")
+
+    def test_h2_duplicate_association_per_token_cannot_inflate_cohort(self):
+        tracker = PacketStalls()
+        for i in range(5):
+            totals = {("one-client",str(n)):(min(i,1),min(i,1)) for n in range(3)}
+            sample = PacketSample(OWNER,"g",AP,"1","bss","ep",str(i),1000+i*60,i*60,totals,True,True)
+            self.assertIsNone(tracker.observe(sample,3,independent_radio_error=True))
+
+    def test_h2_invalid_or_mutated_frame_cannot_supply_continuity(self):
+        tracker = PacketStalls()
+        totals = {("client-"+str(i),"a"):(0,0) for i in range(3)}
+        first = PacketSample(OWNER,"g",AP,"1","bss","ep","0",1000,0,totals,True,True)
+        self.assertIsNone(tracker.observe(first,3))
+        totals.clear()
+        for index, value in ((1,1),(2,1),(3,1),(4,1)):
+            frame = replace(first, run=str(index),utc=1000+index*60, mono=index*60,
+                            totals={("client-"+str(i),"a"):(value,value) for i in range(3)})
+            evt = tracker.observe(frame,3,independent_radio_error=True)
+            if index<4:
+                self.assertIsNone(evt)
+            else:
+                self.assertEqual(evt["stage"],"SUSPECTED")
+        self.assertIsNone(tracker.observe(replace(frame,run="bad",mono=float("nan")),3))
+
+
+class AttachmentOverflowTests(unittest.TestCase):
+    setUp=FailureTests.setUp
+    feed=FailureTests.feed
+    def test_h1_bounded_attachment_detail_is_explicitly_incomplete_on_overflow(self):
+        from awqm.hang_support import public_measurements
+        self.feed(0,[])
+        def scope_rows(count,offset):
+            return [replace(row(client=f"client-{offset+i}"),bssid=f"scope-{i}",stable_id=f"event-{offset+i}")
+                for i in range(count)]
+        exact=self.feed(60,scope_rows(64,0))[0]["evidence"]
+        self.assertEqual(len(exact["attachment_counts"]),64)
+        self.assertNotIn("attachment_counts_incomplete",exact)
+        overflow=self.feed(120,scope_rows(65,100))[0]["evidence"]
+        self.assertEqual(overflow["observed_bssid_count"],65)
+        self.assertEqual(overflow["distinct_clients"],65)
+        self.assertNotIn("attachment_counts",overflow)
+        self.assertTrue(public_measurements(overflow)["attachment_counts_incomplete"])
+        self.assertNotIn("scope-",repr(overflow))

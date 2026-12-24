@@ -1452,6 +1452,17 @@ class SelectedHistoryTests(unittest.TestCase):
         status_path = Path(self.root.name) / "service-status.json"
         stop = threading.Event()
         ok_usage = lambda _p: SimpleNamespace(total=100 * 1024**3, free=60 * 1024**3)
+        # Wait for the real pump to reach its ordinary long wait. A fixed
+        # 50 ms sleep also measured cold Windows startup/status/SQLite work
+        # on slower hosted runners and did not establish the wake boundary.
+        # Keep the original receipt-to-archive latency gate unchanged.
+        waiting = threading.Event()
+        actual_wait = engine.wait_for_work
+        def signal_wait(stop_signal, interval):
+            if not engine._wake.is_set():
+                waiting.set()
+            return actual_wait(stop_signal, interval)
+        engine.wait_for_work = signal_wait
         runner = threading.Thread(
             target=pump,
             args=(engine, _NoopMaintenance(), stop, status_path),
@@ -1460,7 +1471,7 @@ class SelectedHistoryTests(unittest.TestCase):
         )
         runner.start()
         try:
-            _time.sleep(0.05)
+            self.assertTrue(waiting.wait(5.0), "pump never reached its ordinary wait")
             started = _time.monotonic()
             engine._offer_selected("w1", receipt)
             deadline = started + 2.0

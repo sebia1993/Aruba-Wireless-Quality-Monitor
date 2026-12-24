@@ -7,9 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+from urllib.parse import urlsplit
 from types import SimpleNamespace
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 from awqm.audit import AuditLog
 from awqm.auth import Auth
@@ -18,7 +19,7 @@ from awqm.service_config import HangPolicy, set_hang_pilot
 from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server as desktop_server
 from tools.browser_validation import PASSWORD, ROLES, certificate, fixture, fixture_spki, login
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 
 
 def populate(root):
@@ -58,9 +59,117 @@ def service_server(root, view, *, service_targets=()):
             thread.join()
 
 
+def open_joined_tray_case(page, devices, base, token, incident):
+    """Production balloon callback and window route, real browser and HTTP app.
+
+    The shell balloon and shell browser spawn are isolated test adapters.
+    The tray entry is intentionally read-only; operator edits subsequently
+    use the authorized Settings session on the very same local incident.
+    """
+    import sys
+    from unittest.mock import Mock, patch
+    from awqm.desktop_app import DesktopWindow
+
+    opened = Event()
+    destinations = []
+
+    def browser_open(url):
+        destinations.append(url)
+        opened.set()
+        return True
+
+    local_url = base + "#settings=" + token
+    window = object.__new__(DesktopWindow)
+    window.dashboard = SimpleNamespace(devices=devices,
+                                       browser_url=lambda url, **_: url)
+    window.browser = SimpleNamespace(open=browser_open, closed=Event())
+    window.url = local_url
+    window.hwnd = 0  # No host window posts.
+    window.live = window._first_controller = False
+    window._browser_pending = window._shutting_down = False
+    window.refresh = Mock()
+    window.tray_icon = Mock(registered=True)
+    window.tray_icon.show_alert.return_value = True
+    now = int(time.time())
+    modules = {} if sys.platform == "win32" else {
+        "pywintypes": SimpleNamespace(error=OSError),
+        "win32gui": SimpleNamespace(IsWindow=lambda hwnd: False),
+    }
+    with patch.dict(sys.modules, modules):
+        window.show_alert(dict(kind="hang_suspect", masked_tray=True, incident_id=incident,
+            observed_at=now, expires_at=now+60, symptom_type="data_stall"))
+        window._open_balloon_deep_link()
+        assert opened.wait(5), "tray route did not reach browser launch adapter"
+    assert destinations == [local_url + "&hang_incident=" + incident], "tray selected wrong case"
+    from urllib.parse import parse_qs, urlsplit
+
+    def case_request(response):
+        if not response.url.endswith("/api/desktop/analysis"):
+            return False
+        try:
+            source = urlsplit(response.request.post_data_json["source"])
+        except (KeyError, TypeError):
+            return False
+        return source.path == "/api/hang/detail" and parse_qs(source.query).get("id")==[incident]
+
+    with page.expect_response(case_request) as pending:
+        page.goto(destinations[0])
+    assert pending.value.ok
+    quick = page.get_by_role("region", name="AP 상태 요약")
+    expect(quick).to_contain_text("서비스 영향 미확인")
+    expect(page.get_by_role("button", name="기록 저장", exact=True)).to_have_count(0)
+    # A fragment-only goto returns while the previous, read-only tray document
+    # still owns its visible quality navigation. The real hashchange handler
+    # reloads to admit the ordinary Settings session. Wait for that document,
+    # not an old incident button, before the operator chooses the next screen.
+    previous_document = page.evaluate("performance.timeOrigin")
+    with page.expect_event("domcontentloaded"):
+        page.goto(local_url)
+    assert page.evaluate("performance.timeOrigin") != previous_document
+    expect(page.locator('#nav [data-view="observations"]')).to_be_enabled()
+
+
+def save_first_report(page, panel, store):
+    """Capture bounded failure-only milestones; never print request data."""
+    observed = []
+    allowed = {"/api/hang/action": "write", "/api/hang/detail": "readback"}
+
+    def receipt(response):
+        try:
+            req = response.request
+            path = urlsplit(req.url).path
+            if path == "/api/desktop/analysis":
+                path = urlsplit(req.post_data_json.get("source", "")).path
+            kind = allowed.get(path)
+            if kind and len(observed) < 12:
+                observed.append({"stage":kind, "http_status":response.status})
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+    page.on("response", receipt)
+    try:
+        panel.get_by_role("button", name="기록 저장", exact=True).click()
+        expect(panel).to_contain_text("연결 후 통신 불가")
+        # The form selector already contains the label: require a saved row.
+        expect(panel.get_by_role("cell", name="연결 후 통신 불가", exact=True)).to_have_count(1)
+    except (AssertionError, TimeoutError):
+        rows = store.hang.list_incidents()
+        detail = {"source":"synthetic", "step":"first_report",
+                  "observed_http":observed,
+                  "revision":rows[0].get("current_revision") if len(rows)==1 else None,
+                  "incident_count":len(rows),
+                  "detail_present":bool(panel.count()),
+                  "form_present":bool(panel.get_by_role("button",name="기록 저장",exact=True).count())}
+        print("HANG_FIRST_REPORT_FAILURE " + json.dumps(detail), flush=True)
+        raise
+    finally:
+        page.remove_listener("response", receipt)
+
+
 def exercise(page, store):
     open_secondary(page, "incidents")
-    page.locator("[data-case-kind=hang]").click()
+    expand_incident_tools(page)
+    page.locator("[data-inc-panel=hang]").click()
     page.get_by_role("button", name="근거 보기", exact=True).click()
     panel = page.locator("#incidents-hub .obs-detail-section")
     quick = panel.get_by_role("region", name="AP 상태 요약")
@@ -77,18 +186,42 @@ def exercise(page, store):
     expect(evidence).to_contain_text("기준선 10")
     panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
     panel.get_by_label("실제 접수 시각", exact=False).fill("2025-01-02T12:34:00")
-    panel.get_by_role("button", name="기록 저장", exact=True).click()
-    expect(panel).to_contain_text("연결 후 통신 불가")
-    # Wait for the new event and action rows (the symptom selector already contains its label).
-    expect(panel.get_by_role("cell", name="연결 후 통신 불가", exact=True)).to_have_count(1)
+    save_first_report(page, panel, store)
     item = store.hang.list_incidents()[0]
     assert item["first_report_utc"] == 1735788840, item["first_report_utc"]
     assert item["first_registered_utc"] > item["first_report_utc"]
     assert item["current_revision"] == 2
 
+    timeline = panel.get_by_role("region", name="사건 진행 이력")
+    expect(timeline).to_contain_text("최초 징후")
     for action, action_label, revision in (("CONFIRM_IMPACT", "영향 확인", 3),
                                            ("MITIGATION", "현장 조치", 4),
-                                           ("RETEST", "재시험", 5)):
+                                           ("RETEST", "재시험", 7)):
+        if action == "RETEST":
+            store.hang.record_observation(dict(
+                ap_key="fixture:02:00:00:00:00:01", owner_wlc_ip="192.0.2.2",
+                observation_quality="OBSERVED",stage="RECOVERED",close_reason="RECOVERED_OBSERVED",
+                source_cmd="association",run_id="synthetic-recovered",observed_utc=int(time.time())))
+            panel.get_by_role("combobox", name="기록 종류", exact=True).select_option("RETEST")
+            panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
+            panel.get_by_role("combobox", name="재시험 대상", exact=True).select_option("true")
+            panel.get_by_role("combobox", name="재시험 결과", exact=True).select_option("FAILURE")
+            panel.get_by_role("button", name="기록 저장", exact=True).click()
+            expect(panel.get_by_role("status").filter(has_text="다른 근거가 추가됐습니다")).to_be_visible()
+            # Reopen the precise case after the real revision-conflict guard.
+            page.get_by_role("button",name="근거 보기",exact=True).click()
+            expect(timeline).to_contain_text("관측상 회복")
+            expect(timeline).not_to_contain_text("서비스 복구 확인")
+            panel.get_by_role("combobox",name="기록 종류",exact=True).select_option("RETEST")
+            panel.get_by_role("combobox",name="증상",exact=True).select_option("DATA_STALL")
+            panel.get_by_role("combobox",name="재시험 대상",exact=True).select_option("true")
+            panel.get_by_role("combobox",name="재시험 결과",exact=True).select_option("FAILURE")
+            panel.get_by_role("button",name="기록 저장",exact=True).click()
+            expect(timeline).to_contain_text("원래 AP 재시험 실패")
+            expect(timeline).not_to_contain_text("서비스 복구 확인")
+            interim=store.hang.list_incidents()[0]
+            assert interim["current_revision"]==6 and interim["service_recovered_utc"] is None
+            assert interim["closed_utc"] is None
         panel.get_by_role("combobox", name="기록 종류", exact=True).select_option(action)
         panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
         if action == "MITIGATION":
@@ -98,12 +231,16 @@ def exercise(page, store):
             panel.get_by_role("combobox", name="재시험 결과", exact=True).select_option("SUCCESS")
         panel.get_by_role("button", name="기록 저장", exact=True).click()
         action_row = panel.get_by_role("row").filter(has=page.get_by_role("cell", name=action_label, exact=True))
-        expect(action_row.filter(has_text="연결 후 통신 불가")).to_have_count(1)
+        expect(action_row.filter(has_text="연결 후 통신 불가")).to_have_count(2 if action=="RETEST" else 1)
         item = store.hang.list_incidents()[0]
         assert item["current_revision"] == revision and item["first_report_utc"] == 1735788840
         if action == "RETEST":
             label, impact = "서비스 복구 확인", "RECOVERY_CONFIRMED"
-            assert item["service_recovered_utc"] is not None and item["recovered_utc"] is None
+            assert item["service_recovered_utc"] is not None and item["recovered_utc"] is not None
+            expect(timeline).to_contain_text("원래 AP 재시험 성공")
+            expect(timeline).to_contain_text("서비스 복구 확인")
+            labels=timeline.locator("li strong").all_text_contents()
+            assert labels.index("관측상 회복")<labels.index("원래 AP 재시험 실패")<labels.index("원래 AP 재시험 성공")
         else:
             label, impact = "서비스 영향 확인", "IMPACT_CONFIRMED"
         impact_row = panel.get_by_role("row").filter(has=page.get_by_role("cell",name="서비스 영향",exact=True))
@@ -118,18 +255,120 @@ def exercise(page, store):
     with page.expect_download() as saved:
         panel.get_by_role("button", name="마스킹한 근거 내려받기", exact=True).click()
     download = saved.value
-    assert download.suggested_filename == "AWQM-AP-incident.json" and download.failure() is None
+    assert download.suggested_filename == "AWQM-AP-incident.json" and download.failure() is None, (download.suggested_filename, download.failure())
     serialized = Path(download.path()).read_text(encoding="utf8")
     exported = json.loads(serialized)
-    assert exported["masked"] is True and exported["current_revision"] == 5
+    assert exported["masked"] is True and exported["current_revision"] == 7
     assert exported["events"][0]["evidence"] == {"baseline":10, "client_count":2}
-    assert [row["action_type"] for row in exported["actions"]] == ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST"]
+    assert [row["action_type"] for row in exported["actions"]] == ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST","RETEST"]
     retest = exported["actions"][-1]
     assert retest["original_ap"] and retest["retest_result"] == "SUCCESS"
     for private in ("192.0.2.77","192.0.2.2","02:00:00:00:00:01","fixture-local-user",
                     "fixture-local-capture","fixture-private-field-note"):
         assert private not in serialized
-    return {"report_revision":2, "revision":5, "masked_download":"pass", "source":"synthetic", "result":"pass"}
+    return {"report_revision":2, "revision":7, "masked_download":"pass", "source":"synthetic", "result":"pass"}
+
+
+def passive_review_fixture(root,view):
+    """Persist real normalized H1 evidence and H4 scoped hold reasons (no transport)."""
+    from unittest.mock import Mock,patch
+    from awqm.hang_optional import FailureEvidence,FailureRow,FailureTable,OptionalRuntime
+    from awqm.hang_site_failure import CHECKS,MANIFEST,SiteFailureAdapter,set_node_opt_in
+    from awqm.hang_observations import AP
+    owner="192.0.2.2";fingerprint="SHA256:"+"A"*43
+    approved="fixture:02:00:00:00:00:10";unapproved="fixture:02:00:00:00:00:20"
+    now=int(time.time())
+    policy=HangPolicy(enabled=True,allow_bulk_assoc_failure=True,allow_targeted_detail=True)
+    manifest=dict(owner=owner,fingerprint=fingerprint,account="fixture_reader",model="fixture",build="8.0.0.1",
+        approved_target_aps=[approved],scope="synthetic-scope",revision="review-1",
+        approved_utc=now-60,expires_utc=now+3600,checks=dict.fromkeys(CHECKS,True),physical_aps_compared=2,
+        bulk_syntax="show ap debug association-failure",targeted_syntax="show ap debug association-failure",
+        mac_syntax=False,quoted_names=False,idle_recurrence=False,count_recurrence=False,
+        title="Synthetic failures",footer_label="Synthetic rows:",columns=dict(ap_name="AP",bssid="BSS",
+        client_mac="Client",reason="Reason",ssid="SSID"),reasons={"Synthetic timeout":"AP_TIMEOUT"})
+    (root/"config").mkdir(exist_ok=True)
+    (root/MANIFEST).write_text(json.dumps({"version":2,"nodes":[manifest]}),encoding="utf8")
+    set_node_opt_in(root,owner,bulk=True,targeted=True)
+    adapter=SiteFailureAdapter(root,view.store,"fixture",{"WLC-1":owner},lambda:policy)
+    runtime=OptionalRuntime(adapter,lambda:policy)
+    transport=Mock()
+    worker=SimpleNamespace(controller="WLC-1",instance_id="fixture",generation=3,session=transport,wall=lambda:now)
+    aps={approved:AP(members=frozenset({("0","02:00:00:00:00:11")}),name="FIXTURE-APPROVED"),
+         unapproved:AP(members=frozenset({("0","02:00:00:00:00:21")}),name="FIXTURE-UNAPPROVED")}
+    proof=(owner,fingerprint)
+    with patch("awqm.hang_site_failure.confirmed_md",return_value=proof), \
+         patch.object(adapter,"verified_build",return_value=manifest["build"]),patch.object(adapter,"_bss",return_value=aps):
+        reasons={ap:runtime.passive_hold_reason(worker,proof,ap) for ap in aps}
+        assert reasons=={approved:None,unapproved:"TARGET_AP_APPROVAL_REQUIRED"},reasons
+        decoder=FailureEvidence(lambda *_:False,lambda *_:None)
+        approval=adapter.approval(owner)
+        def sample(at,rows):
+            data=FailureTable(owner,"fixture:3",approval.scope,str(at),at,2,100,len(rows),tuple(rows))
+            current={(r.ap,r.radio,r.bssid):True for r in rows}
+            return decoder.ingest(approval,policy,proof,manifest["build"],data,current,set(aps))
+        assert not sample(now-10,[])
+        rows=[FailureRow(ap,"0",f"fixture-private-bssid-{i}",f"fixture-private-client-{i}","fixture-private-ssid",
+            "AP_TIMEOUT",stable_id=f"fixture-private-event-{i}") for ap,count in ((approved,65),(unapproved,2)) for i in range(count)]
+        events=sample(now,rows)
+        assert len(events)==2
+        for e in events:
+            ap=e["ap_key"]
+            e["snapshot"]={**e.get("snapshot",{}),"ap_name":aps[ap].name,"investigation_wait_reason":reasons[ap]}
+        ids=view.store.hang.record_observations(events)
+        transport.run_response.assert_not_called()
+    return {e["ap_key"]:(identifier,reasons[e["ap_key"]],e["evidence"]) for e,identifier in zip(events,ids)}
+
+
+def verify_passive_evidence(page,records,*,desktop_url=None,token=None,require_download=True):
+    """Use the real Hang panel/GET/export rather than a DOM or API stub."""
+    from urllib.parse import parse_qs,urlsplit
+    for ap,(identifier,reason,expected) in records.items():
+        if desktop_url:
+            page.goto(desktop_url+"#settings="+token+"&hang_incident="+identifier)
+        else:
+            # Reopen the actual list so each case is separately selected.
+            open_secondary(page,"incidents")
+            page.locator("[data-case-kind=hang]").click()
+            row=page.get_by_role("row").filter(has_text="AP 사건 "+identifier[:8])
+            row.get_by_role("button",name="근거 보기",exact=True).click()
+        panel=page.locator("#incidents-hub .obs-detail-section")
+        expect(panel.get_by_role("region",name="AP 상태 요약")).to_be_visible()
+        technical=panel.locator("details").filter(has=page.locator("summary",has_text="기술 근거"))
+        technical.locator(":scope > summary").press("Enter")
+        expect(technical).to_contain_text("해당 AP의 별도 조회 승인 없음" if reason else "기록 없음")
+        if expected.get("attachment_counts_incomplete"):
+            expect(technical).to_contain_text("실패 관측 BSSID 수 65")
+            expect(technical).to_contain_text("실패 관측 고유 단말 65")
+            expect(technical).to_contain_text("BSSID별 근거 상한 초과 · 상세 일부 미제공")
+            expect(technical).not_to_contain_text("이 관측의 BSSID별(익명)")
+        else:
+            expect(technical).to_contain_text("이 관측의 BSSID별(익명)")
+            expect(technical).not_to_contain_text("BSSID별 근거 상한 초과")
+        def exported(response):
+            if desktop_url:
+                if not response.url.endswith("/api/desktop/analysis"):return False
+                try:requested=urlsplit(response.request.post_data_json["source"])
+                except (KeyError,TypeError):return False
+            else:
+                requested=urlsplit(response.url)
+            return requested.path=="/api/hang/export" and parse_qs(requested.query).get("id")==[identifier]
+        with page.expect_response(exported) as result, page.expect_download() as received:
+            technical.get_by_role("button",name="마스킹한 근거 내려받기",exact=True).click()
+        assert result.value.status==200
+        body=result.value.json()
+        raw=json.dumps(body,ensure_ascii=False)
+        if require_download:
+            assert received.value.failure() is None,received.value.failure()
+            assert json.loads(Path(received.value.path()).read_text("utf8"))==body
+        assert body["masked"] is True
+        event=body["events"][0]["evidence"]
+        for k,v in expected.items():
+            if k in ("distinct_clients","observed_bssid_count","attachment_counts","attachment_counts_incomplete"):
+                assert event[k]==v,(k,event.get(k))
+        if expected.get("attachment_counts_incomplete"):assert "attachment_counts" not in event
+        for secret in ("fixture-private-bssid","fixture-private-client","fixture-private-ssid","fixture-private-event",ap):
+            assert secret not in raw
+    return {"mixed_scope":True,"bssid_overflow":True,"masked_export":True,"masked_download":require_download}
 
 
 def run():
@@ -154,8 +393,13 @@ def run():
         page = browser.new_page()
         errors = []
         page.on("pageerror",lambda err:errors.append(type(err).__name__))
-        page.goto(base + "#settings=" + token)
+        selected = view.store.hang.list_incidents()[0]["incident_id"]
+        open_joined_tray_case(page, devices, base, token, selected)
         desktop_result = exercise(page, view.store)
+        verified_case = view.store.hang.detail(selected)
+        assert verified_case["service_impact"] == "RECOVERY_CONFIRMED"
+        desktop_result["same_incident_tray_to_retest"] = True
+        desktop_result["native_shell_balloon_and_spawn"] = "test_adapters"
         assert not devices.monitor.requests
         page.close()
         # A new profile opened by the tray sees only the selected incident.
@@ -174,8 +418,16 @@ def run():
         # The navigation markup is visible before the dashboard binds its handlers.
         expect(page.locator("body")).to_have_attribute("data-screen", "overview")
         service_result = exercise(page,service_view.store)
+        desktop_review=passive_review_fixture(local,view)
+        service_review=passive_review_fixture(remote,service_view)
+        desk=browser.new_page()
+        desk.on("pageerror",lambda err:errors.append(type(err).__name__))
+        desk_result=verify_passive_evidence(desk,desktop_review,desktop_url=base,token=token)
+        remote_result=verify_passive_evidence(page,service_review)
         assert not errors, errors
-        return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0}
+        assert not devices.monitor.requests
+        return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0,
+                "passive_review_desktop":desk_result,"passive_review_service":remote_result}
 
 
 if __name__ == "__main__":

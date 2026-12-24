@@ -34,6 +34,7 @@ from .previous_rf_reference import compare_previous_rf
 from .weekly_rf_heatmap import weekly_heatmap_window
 from .weekly_rf_comparison import weekly_comparison_windows
 from .operator_rf_episodes import OperatorRadioDuration, OperatorRFContinuity, OperatorRFEpisodes
+from .ap_incident_review import RadioReviewFrames
 
 # The live merger assigns site:wired-MAC and appends the physical Radio ID.
 # Never group legacy or malformed identities by display name or IP.
@@ -120,6 +121,7 @@ class DiagnosticView:
         self.hourly_rf_service_exclusions=frozenset()
         self.operator_rf_episodes=OperatorRFEpisodes();self.operator_rf_continuity=OperatorRFContinuity()
         self.operator_radio_duration=OperatorRadioDuration()
+        self.incident_radio_review=RadioReviewFrames()
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
         self._radio_scores = {}
         self._ap_owner_refs={}
@@ -238,6 +240,7 @@ class DiagnosticView:
                 self.operator_rf_episodes.retain(set())
                 self.operator_rf_continuity.retain(())
                 self.operator_radio_duration.retain(())
+                self.incident_radio_review.retain(())
             self._ap_owner_refs = {
                 f"{ap_owner_site}:{mac}": (before, after, stamp)
                 for mac, before, after, stamp in ap_owner_references
@@ -497,6 +500,7 @@ class DiagnosticView:
         episodes.retain(frames.keys())
         self.operator_rf_continuity.retain(frames.keys())
         self.operator_radio_duration.retain(frames.keys())
+        self.incident_radio_review.retain(frames.keys())
         if self.selected_controllers:
             self.operator_stability_rf.retain(self.selected_controllers)
         raw = (result.get("radio_observation") or {}).get("controllers") or {}
@@ -507,6 +511,7 @@ class DiagnosticView:
             return
         grouped = defaultdict(lambda: defaultdict(list))
         duration_rows = defaultdict(dict)
+        review_rows = defaultdict(dict)
         stability_rows = defaultdict(lambda: defaultdict(list))
         for row in rows:
             slot = row["controller"]
@@ -523,6 +528,8 @@ class DiagnosticView:
                 level = _level(row)
                 grouped[slot][ap].append((row["id"], context, level, row["ap_name"]))
                 band, channel, epoch = context
+                if type(channel) is int and channel > 0 and epoch is not None:
+                    review_rows[slot][row["id"]] = ((ap, band, channel, epoch), row)
                 if level is not None and type(channel) is int and channel > 0 and epoch is not None:
                     reference = evaluate_radio_observation_attention(row, eligible=True)
                     triggers = {(t["metric"], t["level"]) for t in reference["triggers"]}
@@ -545,6 +552,9 @@ class DiagnosticView:
             episodes.advance(slot, frame[0], measured, continuous=continuous)
             self.operator_radio_duration.advance(
                 slot, frame[0], duration_rows.get(slot, {}), previous[0] if continuous else None,
+            )
+            self.incident_radio_review.advance(
+                slot, frame[0], review_rows.get(slot, {}), previous[0] if continuous else None,
             )
             self.operator_rf_continuity.advance(
                 slot, frame[0], frame[2], measured, continuous=continuous,
@@ -707,7 +717,8 @@ class DiagnosticView:
                 rows=[r for r in self.rows if text_matches(r)] if query else self.rows
             else:
                 rows=[r for r in self.rows if r["id"]==token]
-            rows=[r for r in rows if matches(r,controller,band)]
+            if controller or band:
+                rows=[r for r in rows if matches(r,controller,band)]
             if controller_scope is not None:
                 rows=[r for r in rows if r["controller"] in controller_scope]
             if ip_token or group_token:

@@ -30,7 +30,7 @@ from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_d
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .mm_collection import MMCollection, TIMEOUT as MM_TIMEOUT
-from .command_status import TIMING_FIELDS, command_summary, policy_display_due
+from .command_status import CommandProgress, TIMING_FIELDS, command_summary, policy_display_due
 from .collection_owner import CollectionBusy, local_collection_lease
 from .collection_policy import (
     CollectionPolicy,
@@ -50,18 +50,20 @@ from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, D
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
+from .storage_resume import ActiveCollector, StorageRejoinBarrier, StorageResumeAdmission
 from .desktop_clients import AssociationIndex, lookup_disabled
 from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
-from .hang_roles import RoleHeld, UNTRUSTED, registration_check
+from .hang_roles import RoleHeld, UNTRUSTED, confirmed_mm, registration_check
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
 DEFAULT_MAX_CONCURRENT_POLLS = 4
 DEFAULT_MAX_SESSIONS = 64
 MIN_ROUND_COOLDOWN = 15
+STORAGE_REJOIN_RECHECK = 1
 MANUAL_REFRESH_COOLDOWN = 60
 FOCUS_SECONDS = 15 * 60
 MIN_FOCUS_ROUND = 30
@@ -512,6 +514,36 @@ def _login_failure(exc):
     return "SSH 연결 실패", "SSH 연결 실패 · 주소 및 통신 상태 확인", "미실행"
 
 
+TRAY_PROGRESS_BUDGET = 90  # seconds; current read-only collector round budget
+
+
+def _current_tray_round(started_wall, started_mono, values, outcomes, starts, finishes, sampled_mono):
+    """The native views receive bounded status and timings, never the collector receipt."""
+    if not started_mono <= sampled_mono <= started_mono + 90:
+        return None
+    rows=[]
+    active=None
+    for name,item in values.items():
+        if name not in SOURCE_LABELS and name != MEMORY:
+            continue
+        start, finish = starts.get(name), finishes.get(name)
+        state = outcomes.get(name)
+        if state is None:
+            state = item.display_state(item.scheduled_at, sampled_mono)
+            if state is None:
+                state = "delayed" if sampled_mono > item.expires_mono else "scheduled"
+        if item.executing:
+            active=name
+        endpoint = finish if finish is not None else sampled_mono
+        elapsed = endpoint-start if start is not None and start<=endpoint else None
+        rows.append({"command":name, "state":state, "elapsed_seconds":elapsed})
+    if not rows:
+        return None
+    return {"started_at":started_wall, "current_command":active,
+            "elapsed_seconds":next((r["elapsed_seconds"] for r in rows if r["command"]==active),None),
+            "complete":sum(r["command"] in outcomes for r in rows), "planned":len(rows), "commands":tuple(rows)}
+
+
 class _LoginBlocked(Exception):
     """A different connection already rejected these shared credentials."""
 
@@ -552,6 +584,7 @@ class _Slot:
     poll_progress: float | None = None
     scheduled_until: float = 0
     waiting_for_capacity: bool = False
+    tray_generation: int = 0
     recovery_due: float | None = None
     recovery_attempts: int = 0
     healthy_since: float | None = None
@@ -602,6 +635,7 @@ class DeviceMonitor:
         role_gate=None,
         mm_root=None,
         mm_roster_sink=None,
+        mm_roster_invalidate=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
@@ -623,6 +657,7 @@ class DeviceMonitor:
         self.registration_gate = None
         self._mm_root = mm_root
         self._mm_roster_sink = mm_roster_sink
+        self._mm_roster_invalidate = mm_roster_invalidate
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
         self._continuous_requests = set()
@@ -631,6 +666,11 @@ class DeviceMonitor:
         self._owner_factory = owner_factory if owner_factory is not None else (
             local_collection_lease if session_factory is open_session else nullcontext)
         self._owner = None
+        self._storage_resume = StorageResumeAdmission()
+        self._storage_rejoin = None
+        self._storage_rejoin_verify = None
+        self._storage_optin_cohort = frozenset()
+        self._storage_optin_identity = {}
         self._owner_failed = False
         self._storage_close_failed = False
         self._collection_policy = collection_policy
@@ -645,6 +685,7 @@ class DeviceMonitor:
         self._changed = Condition(self._lock)
         self._close_lock = Lock()
         self._max_concurrent_logins = max_concurrent_logins
+        self._tray_generation = 0
         self._max_concurrent_polls = max_concurrent_polls
         self._max_sessions = max_sessions
         self._login_semaphore = BoundedSemaphore(max_concurrent_logins)
@@ -704,6 +745,8 @@ class DeviceMonitor:
         if policy is not None and not isinstance(policy, CollectionPolicy):
             raise ValueError("수집 정책 형식을 확인하세요.")
         with self._lock:
+            if policy!=self._collection_policy:
+                self._revoke_storage_rejoin_locked()
             self._collection_policy = policy
             if policy is not None:
                 self._interval = policy.business_interval
@@ -715,6 +758,8 @@ class DeviceMonitor:
 
     def restore_collection_runtime(self, snapshot):
         with self._lock:
+            if snapshot!=(self._collection_policy,self._interval,self._quiet_collection):
+                self._revoke_storage_rejoin_locked()
             self._collection_policy, self._interval, self._quiet_collection = snapshot
 
     def _collection_factor(self, enabled=None):
@@ -809,6 +854,11 @@ class DeviceMonitor:
                 except Exception:
                     self._release_idle_owner()
                     raise
+            # Any explicit new session or probe supersedes the old request.
+            self._storage_resume.revoke(profile.id)
+            if self._storage_rejoin is not None:
+                # Never mix explicit new sessions with a staged recovery cohort.
+                self._revoke_storage_rejoin_locked()
             isolated_entry = self._isolated_slots.get(profile.id)
             if isolated_entry is not None:
                 stale_isolated = isolated_entry.get("session")
@@ -1013,6 +1063,11 @@ class DeviceMonitor:
             try:
                 self._owner.__exit__(None, None, None)
                 self._owner = None
+                self._storage_resume.release()
+                self._storage_rejoin_verify=None
+                self._storage_optin_cohort=frozenset()
+                self._storage_optin_identity.clear()
+                self._revoke_storage_rejoin_locked()
             except Exception as exc:
                 # Never report a safe handoff after a failed kernel close.
                 record_suppressed_exception("device_monitor.release_idle_owner", exc)
@@ -1131,8 +1186,10 @@ class DeviceMonitor:
                    if cpu_peak is not None else {}),
                 "cpu_reply_ms": cpu_reply_ms,
                 "cpu_reply_at": cpu_reply_at,
-                **({"mm_details": state.get("mm_details", {})} if include_mm
-                   and state.get("collection_role") == "mm" and state.get("running") else {}),
+                **({"mm_details": state.get("mm_details", {}),
+                    "mm_live_area_at": state.get("mm_live_area_at") if not state.get("stale") else None}
+                   if include_mm and state.get("collection_role") == "mm" and state.get("running")
+                   else {"mm_live_area_at": None} if include_mm else {}),
                 "sources": sources,
             })
         return tuple(items)
@@ -1201,7 +1258,28 @@ class DeviceMonitor:
                 if row.get("collection_role"):
                     for source in row["sources"]:
                         source.pop("run_id", None)
-                    row["sources"], row["command_summary"] = command_summary(row["sources"], now)
+                    view = self._states[row["id"]].get("_tray_round_progress")
+                    progress = None
+                    mono = time.monotonic()
+                    if view and row["running"] and not row["stale"] and not self._closed:
+                        owner, session_identity, anchor_wall, anchor_mono, values, issues, starts, finishes = view
+                        slot = self._slots.get(row["id"])
+                        if (not owner.is_set() and (slot is None or
+                                (slot.stopped is owner and id(slot.session) == session_identity))
+                                and abs((now - anchor_wall) - (mono - anchor_mono)) < 1):
+                            progress = values
+                            row["current_round"] = _current_tray_round(
+                                anchor_wall, anchor_mono, values, issues, starts, finishes, mono)
+                            for source in row["sources"]:
+                                failure = issues.get(source.get("command"))
+                                if failure and failure != "parsed":
+                                    source["status"] = failure
+                                    source["success_in_run"] = False
+                    slot = self._slots.get(row["id"])
+                    if slot is not None and slot.session is not None and not slot.stopped.is_set():
+                        row["collection_generation"] = slot.tray_generation
+                    row["sources"], row["command_summary"] = command_summary(
+                        row["sources"], now, progress=progress, sampled_mono=mono)
             return {
                 "devices": devices,
                 "ownership": self._ownership_state_locked(),
@@ -1224,6 +1302,7 @@ class DeviceMonitor:
         at = state["observed_at"]
         if at is not None and time.time() - at > 2 * interval + 30:
             state["stale"] = True
+        state.pop("_tray_round_progress", None)
         state.pop("_ap_down_publication", None)
         state.pop("_down_inventory", None)
         state.pop("_ap_idle_publication", None)
@@ -1679,6 +1758,9 @@ class DeviceMonitor:
             return (cached[1].ap_status.alert(wired_mac, now), cached[1].ap_client_drop.alert(wired_mac, now))
 
     def _stop_locked(self, id):
+        self._storage_resume.revoke(id)
+        if self._storage_rejoin is not None and id in self._storage_rejoin["members"]:
+            self._revoke_storage_rejoin_locked()
         token = None
         slot = self._slots.get(id)
         recovering = slot is not None and slot.recovery_due is not None
@@ -1785,9 +1867,199 @@ class DeviceMonitor:
         slot = self._slots.get(id)
         return slot is not None and slot.stopped is stopped and slot.retry_poll
 
+    def _configure_storage_resume(self, owner, enabled, *, confirmed, verify=None, cohort=None, identity=None):
+        """Private owner coordinator entry; not exposed to browser or Service."""
+        with self._lock:
+            if owner is None or owner is not self._owner or self._owner_failed or self._closed:
+                raise CollectionBusy("collection owner changed")
+            if confirmed is not True or type(enabled) is not bool:
+                raise ValueError("explicit current-owner decision required")
+            self._revoke_storage_rejoin_locked()
+            self._storage_resume.configure(owner,enabled,approved=confirmed)
+            self._storage_rejoin_verify=verify if enabled and callable(verify) else None
+            self._storage_optin_cohort=(frozenset(cohort) if cohort is not None else self._storage_resume_cohort_locked()) \
+                                      if self._storage_rejoin_verify is not None else frozenset()
+            self._storage_optin_identity=dict(identity or {})
+
+    def configure_desktop_storage_resume(self, enabled, *, confirmed, verify):
+        with self._lock:
+            owner=self._owner
+            identity={}
+            if enabled is True:
+                if not callable(verify) or self._storage_rejoin is not None:
+                    raise CollectionBusy("verified collector cohort required")
+                for row in self._storage_resume_cohort_locked():
+                    profile=self._states[row.slot].get("profile")
+                    proof=verify(profile,row.fingerprint) if profile is not None else None
+                    if (proof is not None and self._states[row.slot].get("collection_role")==proof[1]
+                            and self._collection_role(profile)==proof[1]):
+                        identity[row]=proof
+                if not identity:
+                    raise CollectionBusy("verified collector cohort required")
+            elif owner is None and confirmed is True:
+                self._storage_resume.release()
+                self._storage_rejoin_verify=None
+                self._storage_optin_identity.clear()
+                return
+        self._configure_storage_resume(owner,enabled,confirmed=confirmed,verify=verify,
+                                       cohort=identity,identity=identity)
+
+    def _revoke_storage_rejoin_locked(self):
+        batch=self._storage_rejoin
+        if batch is not None:
+            batch["barrier"].revoke()
+            batch["staged"].clear()
+            self._storage_rejoin=None
+            self.diagnostics._discard_disk_resume(batch["receipt"])
+            self._storage_resume.release()
+            self._changed.notify_all()
+
+    def _capture_storage_rejoin_locked(self, receipt):
+        if self._storage_rejoin is not None or receipt is None or self._storage_rejoin_verify is None:
+            return
+        cohort=(self._storage_resume_cohort_locked() & self._storage_optin_cohort
+                & self._storage_optin_identity.keys())
+        if not cohort or not self._storage_resume.counts(self._owner,cohort)["requested"]:
+            return
+        profiles={row.slot:self._states[row.slot].get("profile") for row in cohort}
+        if any(p is None or p.host!=row.host or p.id!=row.slot for row in cohort for p in (profiles[row.slot],)):
+            return
+        if self.diagnostics._reserve_disk_resume(receipt) is not True:
+            return
+        self._storage_resume.protect(self._owner,cohort,storage_receipt=receipt)
+        self._storage_rejoin={"owner":self._owner,"receipt":receipt,"cohort":cohort,"profiles":profiles,
+            "members":{row.slot:row for row in cohort},"barrier":StorageRejoinBarrier(cohort),
+            "identity":{row:self._storage_optin_identity[row] for row in cohort},
+            "staged":{},"tokens":{},"claimed":set()}
+        # Quiesce the original workers without treating a disk stop as an
+        # operator pause. Their own finally closes the transport before staging.
+        for row in cohort:
+            self._slots[row.slot].stopped.set()
+            state=self._states[row.slot]
+            self._states[row.slot]=dict(state,running=False,status="저장 공간 보호 · 재개 조건 확인 중",
+                stale=True,current_command=None,next_poll_at=None,retry_at=None)
+        self._changed.notify_all()
+
+    def _rejoin_current_locked(self,batch,row):
+        slot=self._slots.get(row.slot)
+        token=batch["tokens"].get(row.slot,row.request)
+        revision=self._collection_policy.policy_version if self._collection_policy else "default"
+        if (self._storage_rejoin is not batch or self._owner is not batch["owner"] or self._closed
+                or self._owner_failed or self._storage_close_failed or self._login_disallowed(row.login_generation)
+                or self._storage_rejoin_verify is None
+                or slot is None or (slot.pending[7] if slot.pending else slot.active_token)!=token
+                or row.slot in self._isolated_slots or row.policy_revision!=revision
+                or (row.slot,row.host) not in self._continuous_requests):
+            return False
+        try:
+            profile=batch["profiles"][row.slot]
+            proof=batch["identity"][row]
+            return (self._collection_role(profile)==proof[1]
+                    and self._storage_rejoin_verify(profile,row.fingerprint)==proof)
+        except (OSError,RuntimeError,ValueError,SqliteError):
+            return False
+
+    def _claim_storage_rejoin(self,batch,row,password):
+        with self._changed:
+            if (self._storage_rejoin is not batch or
+                    not self._storage_worker_credential_current(batch,row,password) or
+                    not self.diagnostics._disk_resume_writer_current(batch["receipt"]) or
+                    not batch["barrier"].claim(row,lambda item:self._rejoin_current_locked(batch,item))):
+                if self._storage_rejoin is batch:
+                    self._revoke_storage_rejoin_locked()
+                return False
+            batch["claimed"].add(row.slot)
+            if len(batch["claimed"])==len(batch["members"]):
+                self._storage_rejoin=None
+                self._changed.notify_all()
+            return True
+
+    def _storage_rejoin_current(self,batch):
+        with self._lock:
+            return all(self._rejoin_current_locked(batch,row) for row in batch["cohort"])
+
+    def _storage_worker_credential_current(self,batch,row,password):
+        try:
+            return (self._storage_rejoin_verify is not None
+                    and self._storage_rejoin_verify(batch["profiles"][row.slot],row.fingerprint,
+                                                    password=password)==batch["identity"][row])
+        except (OSError,RuntimeError,ValueError,SqliteError):
+            return False
+
+    def _stage_storage_rejoin_locked(self,id,slot,request):
+        batch=self._storage_rejoin
+        row=None if batch is None else batch["members"].get(id)
+        if row is None or row.request!=request[7]:
+            return
+        state=self._states.get(id,{})
+        if (slot.session is not None or slot.pending is not None or state.get("last_ssh_close")!="closed"
+                or request[0]!=batch["profiles"][id] or request[2] or request[3] or request[10]
+                or type(request[1]) is not str or not request[1]
+                or not self._storage_worker_credential_current(batch,row,request[1])):
+            self._revoke_storage_rejoin_locked()
+            return
+        batch["staged"][id]=request
+        self._changed.notify_all()
+        # The existing owner and only its closed workers hold this one shot
+        # until recovery or revocation. App exit, manual cancel and changed
+        # trusted identity wake/drain them; no transport stays open while held.
+        while self._storage_rejoin is batch and not batch["tokens"]:
+            if not all(self._rejoin_current_locked(batch,item) for item in batch["cohort"]):
+                self._revoke_storage_rejoin_locked()
+                break
+            if batch["staged"].keys()==batch["members"].keys():
+                readiness=self.diagnostics._take_disk_resume_readiness(batch["receipt"])
+                if readiness is not None:
+                    admitted=self._storage_resume.admit(self._owner,batch["cohort"],readiness,
+                                                       storage_receipt=batch["receipt"])
+                    if not batch["barrier"].open(admitted,lambda item:self._rejoin_current_locked(batch,item)):
+                        self._revoke_storage_rejoin_locked()
+                        break
+                    self._storage_resume.release()  # Only one disk episode per opt-in.
+                    # Enqueue the complete stage atomically. No old command or
+                    # old login Future is replayed; no other account is read.
+                    batch["tokens"]={key:secrets.token_hex(16) for key in batch["members"]}
+                    for key,item in batch["members"].items():
+                        target=self._slots[key]
+                        old=batch["staged"][key]
+                        target.pending=(*old[:7],batch["tokens"][key],None,Future(),False,None,False,False,
+                                        (item.fingerprint,lambda password,b=batch,r=item:self._claim_storage_rejoin(b,r,password),
+                                         lambda b=batch:self._storage_rejoin_current(b)))
+                        self._states[key]=dict(self._states[key],running=True,status="저장소 복구 · 재연결 중")
+                    batch["staged"].clear()
+                    self._changed.notify_all()
+                    break
+            self._changed.wait(timeout=STORAGE_REJOIN_RECHECK)
+
+    def storage_resume_status(self):
+        """Counts only. No owner ID, credential, host or request token leaves the monitor."""
+        with self._lock:
+            return self._storage_resume.counts(self._owner,self._storage_resume_cohort_locked())
+
+    def _storage_resume_cohort_locked(self):
+        """Identity of actually collecting, current, ordinary owned workers."""
+        if self._owner is None or self._owner_failed or self._closed or self._login_blocked:
+            return frozenset()
+        revision = self._collection_policy.policy_version if self._collection_policy else "default"
+        cohort = set()
+        for id, slot in self._slots.items():
+            state = self._states.get(id,{})
+            pin=state.get("host_key_fingerprint")
+            if (slot.routine and type(slot.active_token) is str and bool(slot.active_token)
+                    and not slot.stopped.is_set() and slot.pending is None
+                    and slot.session is not None and (id,slot.active_host) in self._continuous_requests
+                    and type(pin) is str and bool(pin) and getattr(slot.session,"host_key_fingerprint",None)==pin
+                    and id not in self._isolated_slots and state.get("running") is True
+                    and state.get("connection") == "SSH 인증 성공"
+                    and state.get("observed_at") is not None and not state.get("stale")
+                    and not state.get("collection_paused") and state.get("retry_at") is None):
+                cohort.add(ActiveCollector(id,slot.active_host,slot.active_token,self._login_generation,revision,pin))
+        return frozenset(cohort)
+
     def stop(self, id):
         with self._lock:
             self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
+            self._storage_resume.revoke(id)
             token = self._stop_locked(id)
         if self.captures is not None:
             self.captures.cancel_owner_runs(id, token)
@@ -1803,6 +2075,7 @@ class DeviceMonitor:
             self._continuous_requests.clear()
             if self._registration_review is not None:
                 self._registration_review.stop.set()
+            self._storage_resume.release()
             for id in tuple(self._slots):
                 cancelled.append((id, self._stop_locked(id)))
         if self.captures is not None:
@@ -1813,6 +2086,7 @@ class DeviceMonitor:
         stale_isolated = None
         with self._lock:
             self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
+            self._storage_resume.revoke(id)
             self._stop_locked(id)
             isolated_entry = self._isolated_slots.get(id)
             if isolated_entry is not None:
@@ -2012,6 +2286,14 @@ class DeviceMonitor:
         """The previous call, including its synchronous SSH and writer cleanup, has returned."""
         if slot.recovery_due is None:
             return
+        # Storage recovery is a one-shot admission. A watchdog must not
+        # construct an ordinary request by truncating its exact authority.
+        if len(request)>14 and request[14] is not None:
+            slot.recovery_due = None
+            self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
+            self._states[dev_id] = dict(self._states[dev_id],running=False,
+                                        status="저장소 복구 후 재시작 보류 · 수동 재개 필요")
+            return
         self._changed.wait_for(lambda: slot.recovery_due is None or self._closed,
                                max(0, slot.recovery_due - time.monotonic()))
         if slot.recovery_due is None or self._closed:
@@ -2057,6 +2339,7 @@ class DeviceMonitor:
     def reset_login_block(self):
         """Re-enable new login requests after the operator explicitly retries."""
         with self._changed:
+            self._revoke_storage_rejoin_locked()
             if self._login_blocked:
                 self._login_blocked = False
                 self._login_generation += 1
@@ -2066,6 +2349,7 @@ class DeviceMonitor:
     def begin_login_verification(self):
         """Require Stage 1 serial AAA verification before bounded parallel logins."""
         with self._changed:
+            self._revoke_storage_rejoin_locked()
             if self._login_blocked:
                 self._login_blocked = False
                 self._login_generation += 1
@@ -2086,7 +2370,8 @@ class DeviceMonitor:
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
-    def _connect(self, profile, password, stopped, generation, isolated_account=False, *, role_keys=None):
+    def _connect(self, profile, password, stopped, generation, isolated_account=False, *, role_keys=None,
+                 rejoin_authority=None):
         stage_serial = False
         with self._changed:
             while True:
@@ -2108,7 +2393,10 @@ class DeviceMonitor:
                     break
                 self._changed.wait()
         try:
-            if role_keys is not None and self._factory is open_session:
+            if rejoin_authority is not None:
+                session=self._factory(profile,password,stopped=stopped,role_keys=role_keys,
+                                      rejoin_authority=rejoin_authority)
+            elif role_keys is not None and self._factory is open_session:
                 session = self._factory(profile, password, stopped=stopped, role_keys=role_keys)
             else:
                 session = self._factory(profile, password, stopped=stopped)
@@ -2233,11 +2521,14 @@ class DeviceMonitor:
                     if not request[9].done():
                         request[9].set_result("close_failed")
             with self._changed:
+                self._stage_storage_rejoin_locked(id,slot,request)
                 self._resume_stalled_locked(id, slot, request)
             del request, reviewed
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False, registration_probe=False, *, reviewed=None):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False, registration_probe=False, rejoin=None, *, reviewed=None):
         id = profile.id
+        if rejoin is not None and (registration_probe or reviewed is not None):
+            raise ValueError("incompatible collection admission")
         # Recheck on the owning worker: a previous attempt can enter isolation
         # after this request was enqueued. Never discard it until close succeeds.
         with self._lock:
@@ -2277,6 +2568,8 @@ class DeviceMonitor:
                     break
                 if registration_probe and gate is None:
                     raise RoleHeld(UNTRUSTED,"trust_required")
+                if rejoin is not None and not rejoin[2]():
+                    raise InterruptedError("저장소 복구 자동 재개 자격이 변경되었습니다.")
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
                 if gate is not None:
@@ -2286,10 +2579,16 @@ class DeviceMonitor:
                     # Pin the exact saved key before Paramiko can transmit the password.
                     target = replace(profile, fingerprint=ticket.keys[0])
                 if prepared is not None:
-                    if (ticket is None or registered not in ("wlc", "mm")
-                            or prepared.binding != (profile.host, prepared.host_key_fingerprint, "verified_"+registered)
+                    if (rejoin is not None or ticket is None or registered not in ("wlc","mm")
+                            or prepared.binding != (profile.host,prepared.host_key_fingerprint,"verified_"+registered)
                             or prepared.host_key_fingerprint not in ticket.keys):
-                        raise RoleHeld(UNTRUSTED, "trust_required")
+                        raise RoleHeld(UNTRUSTED,"trust_required")
+                elif rejoin is not None:
+                    pin,authority,_=rejoin
+                    if ticket is None or ticket.keys!=(pin,):
+                        raise HostKeyMismatch("자동 재개에 필요한 기존 SSH 키를 확인할 수 없습니다.")
+                    session=self._connect(replace(profile,fingerprint=pin),password,stopped,generation,
+                                          role_keys=(pin,),rejoin_authority=lambda:authority(password))
                 elif ticket is not None:
                     session = self._connect(target,password,stopped,generation,isolated_account,role_keys=ticket.keys)
                 elif isolated_account:
@@ -2311,6 +2610,8 @@ class DeviceMonitor:
                     self._publish(id, stopped, role_check=registration_check(registered, status))
                 with self._lock:
                     slot.session = session
+                    self._tray_generation += 1
+                    slot.tray_generation = self._tray_generation
                 if stopped.is_set():
                     break
                 key = getattr(session, "host_key_fingerprint", None)
@@ -2438,7 +2739,13 @@ class DeviceMonitor:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
             except Exception as exc:
-                if self.diagnostics is not None and not probe and self.diagnostics.status()["storage_error"]:
+                failure = self.diagnostics.status()["storage_error"] if self.diagnostics is not None and not probe else None
+                if failure:
+                    if failure == "disk_protection" and rejoin is None:
+                        receipt_reader=getattr(self.diagnostics,"_disk_resume_receipt",None)
+                        receipt=receipt_reader() if callable(receipt_reader) else None
+                        with self._lock:
+                            self._capture_storage_rejoin_locked(receipt)
                     result = "storage_error"
                     final = dict(status="진단 저장 실패 · 수집 중지", cli="저장 공간과 접근 권한 확인",
                                  connection="연결 종료" if session is not None else "연결 대기")
@@ -2480,7 +2787,7 @@ class DeviceMonitor:
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
                              hostname_status="unavailable")
             if result == "key_changed":
-                if gate is not None:
+                if gate is not None and rejoin is None:
                     gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
                 final.update(collection_role="unknown", role_check=registration_check(
                     registered, {"role":UNTRUSTED, "reason":"key_changed"}))
@@ -2495,7 +2802,7 @@ class DeviceMonitor:
                 final = _initial(profile) | final
             elif self.state(id)["observed_at"] is not None and result != "success":
                 final["stale"] = True
-            if not retry or once or probe:
+            if not retry or once or probe or rejoin is not None:
                 self._publish(id, stopped, **(final | {"running": False}))
                 if result != "success" or not login.done():
                     report(result)
@@ -2518,20 +2825,22 @@ class DeviceMonitor:
     def _mm_after_base(self, profile, session, stopped, history, sources, cpu, deadline, *, routine):
         """Never hold or queue for a regular slot. Publish base readings before extra I/O."""
         mm = history.mm
+        previous_roster = mm.area_roster
         config = mm.configure(self._mm_root, session, time.time(),
                               cadence=self._interval * self._collection_factor())
 
         def publish(current=None):
             projected = [*sources, *(dict(src) for src in mm.records.values())]
             role = "unknown" if config == "unverified" or getattr(session, "_passive_only", False) is True else "mm"
+            witness = mm.area_roster if config == "enabled" and role == "mm" else None
             self._publish(profile.id, stopped, current_command=current, sources=projected,
                           mm_config=config, mm_details=dict(mm.details), collection_role=role,
+                          mm_live_area_at=witness["observed_at"] if witness else None,
                           observation=_mm_observation(projected, cpu, role, time.time()))
 
         now = time.monotonic()
         due = mm.due(now)
         lost = False
-        previous_roster = mm.area_roster
         if due is not None:
             reason = None
             if cpu is None or not 0 <= cpu < 70:
@@ -2562,10 +2871,18 @@ class DeviceMonitor:
         config = mm.configure(self._mm_root, session, time.time()) if due and not lost else config
         publish()
         roster = mm.area_roster
+        if (previous_roster and (config != "enabled" or roster is None)
+                and self._mm_roster_invalidate is not None):
+            try:
+                self._mm_roster_invalidate(profile, previous_roster, stopped)
+            except (OSError, RuntimeError, SqliteError, ValueError) as exc:
+                record_suppressed_exception("device_monitor.management_area_invalidate", exc)
         if (config == "enabled" and roster is not None and roster is not previous_roster
                 and self._mm_roster_sink is not None and not stopped.is_set()):
             try:
-                self._mm_roster_sink(profile, roster, stopped)
+                source = confirmed_mm(session)
+                if source and source[0] == profile.host:
+                    self._mm_roster_sink(profile, {**roster, "source_fingerprint": source[1]}, stopped)
             except (OSError, RuntimeError, SqliteError, ValueError) as exc:
                 record_suppressed_exception("device_monitor.management_area", exc)
         return lost
@@ -2604,6 +2921,10 @@ class DeviceMonitor:
         interval = self._interval
         regular_due = 0.0
         focus_interval = 0.0
+        tray_round = None
+        tray_cutoff = None
+        tray_issues = {}
+        tray_finishes = {}
 
         def period(command):
             return factor * local_period_seconds(command, self._interval)
@@ -2647,6 +2968,25 @@ class DeviceMonitor:
                 reserved[slots[name]] += 1
             return slots
 
+        def tray_progress(command=None):
+            if tray_round is None:
+                return None
+            anchor_wall, anchor_mono, plan = tray_round
+            values = {}
+            for name, (scheduled, admission, expiry, timeout) in plan.items():
+                if tray_issues.get(name) == "parsed":
+                    # A completed wire reply awaiting persistence does not
+                    # borrow the response clock of a different active command.
+                    limit = tray_cutoff
+                elif name == command:
+                    limit = min(expiry, started_mono[name] + timeout,
+                                anchor_mono + TRAY_PROGRESS_BUDGET)
+                else:
+                    limit = min(expiry, tray_cutoff)
+                values[name] = CommandProgress(scheduled, anchor_mono, admission, limit, name == command)
+            return (stopped, id(session), anchor_wall, anchor_mono, values,
+                    dict(tray_issues), dict(started_mono), dict(tray_finishes))
+
         def command_started(command):
             wall = time.time()
             if wall < history.attempts.get(command, 0):
@@ -2661,7 +3001,25 @@ class DeviceMonitor:
                     history.last_regular_start[command] = started_mono[command]
                     if self._planned_maintenance_remaining_locked(profile, started_mono[command]):
                         planned_attempts.add(command)
-            self._publish(profile.id, stopped, current_command=command, next_poll_at=None)
+            self._publish(profile.id, stopped, current_command=command, next_poll_at=None,
+                          _tray_round_progress=tray_progress(command))
+
+        def command_result(command, outcome):
+            # Semantic outcome only; no payload, arguments or session data
+            # in the tray sources. Nothing here changes an observation write.
+            if tray_round is None:
+                return
+            with self._lock:
+                state = self._states.get(profile.id, {})
+                view = state.get("_tray_round_progress")
+                if not view or view[0] is not stopped or stopped.is_set():
+                    return
+                if command == "remaining":
+                    tray_issues.update({name: outcome for name in tray_round[2] if name not in started_mono})
+                else:
+                    tray_issues[command] = outcome
+                    tray_finishes[command] = time.monotonic()
+                self._states[profile.id] = dict(state, _tray_round_progress=tray_progress())
 
         while not stopped.is_set():
             factor = 1 if once else self._collection_factor()
@@ -2794,11 +3152,34 @@ class DeviceMonitor:
                                 wall + last_inventory - mono, period(INVENTORY)) is True:
                     commands = (*commands, next(c for c in COMMANDS if c[0] == INVENTORY))
                     advanced_inventory = True
+            # Freeze the tray-only plan from the same admitted command batch as
+            # the real collector. This preserves all scheduler and transport
+            # deadlines. A capacity wait or a new manual run cannot extend it.
+            tray_round = None
+            tray_cutoff = None
+            tray_issues.clear()
+            tray_finishes.clear()
+            if not (once or extra_focus or retry_pending):
+                anchor_wall, anchor_mono = time.time(), time.monotonic()
+                scale = 1.5 if slow_link else 1
+                plan = {}
+                cumulative = 0.
+                for name, _, limit in commands:
+                    cumulative += limit * scale
+                    scheduled = history.display_due.get(name)
+                    if type(scheduled) in (float, int) and math.isfinite(scheduled):
+                        expected = anchor_mono + (scheduled - anchor_wall)
+                        plan[name] = (scheduled, expected + 1,
+                                      expected + min(90, cumulative), limit * scale)
+                if plan:
+                    tray_round = (anchor_wall, anchor_mono, plan)
+                    tray_cutoff = anchor_mono + 90
             try:
                 readings, at, attempted = collect_readings(
                     session, commands=commands, continue_on_denied=True,
                     stopped=stopped, on_command_start=command_started,
                     capture=round_capture, detail=detail if wireless else None,
+                    on_command_result=command_result,
                     **({"wan_slow_link": True} if slow_link else {}),
                 )
             except BaseException:
@@ -3214,6 +3595,7 @@ class DeviceMonitor:
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
                           observation=observation, collection_role=display_role,
                           current_command=None, next_poll_at=next_poll, sources=sources,
+                          _tray_round_progress=None,
                           tables=tables, row_filter_keys=row_filter_keys)
             if not once:
                 key = getattr(session, "host_key_fingerprint", None)

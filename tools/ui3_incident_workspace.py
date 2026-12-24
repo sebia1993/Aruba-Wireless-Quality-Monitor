@@ -1,5 +1,6 @@
 """Browser proof for two incident sections, partial retrieval and retained AP search."""
 from pathlib import Path
+import os
 from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 from time import time
@@ -31,6 +32,43 @@ def seed_rf(view, now):
                 ledger.review(case, 1, "fixture", "operator", "supported", "radio_evidence", "RF04")
 
 
+def verify_background_index_interaction(page, panel, current):
+    """A real pending response cannot displace an actively inspected case."""
+    expect(panel.locator('[aria-busy="true"]')).to_have_count(0)
+    current.focus()  # initiate background read with focus outside the index
+    held=[]
+    def delay_case(route):
+        request=route.request
+        source=(request.post_data_json or {}).get("source","") if request.method=="POST" else request.url
+        if "/api/incidents/cases?" in source and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    paths=("**/api/desktop/analysis","**/api/incidents/cases?*")
+    for path in paths:page.route(path,delay_case)
+    try:
+        page.evaluate("void document.querySelector('#incident-index').reload({background:true})")
+        expect(panel.locator('[aria-busy="true"]')).to_have_count(1)
+        assert held,"actual incident request was not delayed"
+        summary=panel.locator("tbody details > summary").first
+        summary.click()
+        compare=panel.get_by_role("button",name="전후 비교",exact=True)
+        expect(compare).to_be_visible()
+        compare.focus()
+        expect(compare).to_be_focused()
+        page.evaluate("window.__fixtureIncidentRow=document.querySelector('#incident-index tbody tr')")
+        with page.expect_response(lambda res:"/api/incidents/cases?" in (
+            (res.request.post_data_json or {}).get("source","") if res.request.method=="POST" else res.url)):
+            held[0].continue_()
+        expect(panel.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(compare).to_be_focused()
+        assert page.evaluate("window.__fixtureIncidentRow===document.querySelector('#incident-index tbody tr')")
+        expect(panel.locator("tbody details")).to_have_js_property("open",True)
+        page.evaluate("delete window.__fixtureIncidentRow")
+    finally:
+        for path in paths:page.unroute(path,delay_case)
+
+
 def exercise(page, now):
     errors = []
     page.on("pageerror",lambda exc:errors.append(type(exc).__name__))
@@ -41,6 +79,10 @@ def exercise(page, now):
         history = page.locator("[data-inc-tab=history]")
         expect(page.locator(".inc-tabs [role=tab]")).to_have_text(["현재 장애","지난 장애 · 이력 조사"])
         expect(current).to_have_attribute("aria-selected","true")
+        tools = page.locator("#incident-investigation-tools")
+        expect(tools).to_have_js_property("open",False)
+        expect(page.locator("#incident-rf-filters")).to_be_hidden()
+        expect(tools.locator("[data-inc-panel=common-cause]")).to_be_hidden()
         panel = page.locator("#incident-index")
         expect(panel).to_contain_text("AP Hang 조회 불가")
         expect(panel).to_contain_text("전체 건수 미확인")
@@ -53,7 +95,17 @@ def exercise(page, now):
     expect(panel).to_contain_text("신고만 1건")
     expect(panel).to_contain_text("영향 확인 0건")
     expect(panel).not_to_contain_text("private-test-note")
-    panel.locator("tbody details > summary").first.click()
+    stages=panel.get_by_role("group",name="현재 사건 처리 단계")
+    expect(stages.get_by_role("button",name="현재 사건 1건")).to_be_visible()
+    expect(stages.get_by_role("button",name="조치 필요 1건")).to_be_visible()
+    expect(stages.get_by_role("button",name="조치 중 0건")).to_be_visible()
+    stages.get_by_role("button",name="조치 중 0건").click()
+    expect(panel).to_contain_text("조건에 맞는 사건 기록이 없습니다.")
+    stages.get_by_role("button",name="조치 필요 1건").click()
+    expect(panel.locator("tbody tr")).to_have_count(1)
+    stages.get_by_role("button",name="현재 사건 1건").click()
+    expect(panel.locator("tbody tr")).to_have_count(1)
+    verify_background_index_interaction(page,panel,current)
     panel.get_by_role("button", name="전후 비교", exact=True).click()
     comparison = page.locator("#v15-comparison-panel")
     expect(comparison).to_contain_text("기준 시각 T 근접 관측")
@@ -66,6 +118,8 @@ def exercise(page, now):
     page.get_by_label("메모 있음",exact=True).check()
     expect(advanced).to_have_text("상세 필터 (1)")
     expect(panel).to_contain_text("관련 기록 1건")
+    tools.locator("summary").first.press("Enter")
+    expect(tools).to_have_js_property("open",True)
     page.locator("[data-inc-panel=common-cause]").click()
     expect(page.locator("#v15-common-cause-panel")).to_contain_text("개별 조사 대상 AP 1건")
     current.press("ArrowRight")
@@ -85,6 +139,26 @@ def exercise(page, now):
     end.fill("")
     end.press("Tab")
     expect(rf).to_contain_text("종료")
+    # I01: both selection and applied search stay local to their own tab.
+    query = panel.get_by_role("searchbox")
+    query.fill("TEST-AP-0002")
+    query.press("Enter")
+    expect(rf).to_be_visible()
+    current.click()
+    expect(panel.get_by_label("메모 있음",exact=True)).to_be_checked()
+    expect(panel.locator('[data-case-kind="all"]')).to_have_attribute("aria-pressed","true")
+    panel.locator('[data-case-kind="hang"]').click()
+    expect(panel.locator('[data-case-kind="hang"]')).to_have_attribute("aria-pressed","true")
+    expect(page.locator('[data-inc-panel="hang"]')).to_have_attribute("aria-pressed","false")
+    history.click()
+    expect(query).to_have_value("TEST-AP-0002")
+    expect(panel.locator('[data-case-kind="rf"]')).to_have_attribute("aria-pressed","true")
+    current.click()
+    expect(query).to_have_value("")
+    expect(panel.locator('[data-case-kind="hang"]')).to_have_attribute("aria-pressed","true")
+    history.click()
+    expect(tools).to_have_js_property("open",False)
+    tools.locator("summary").first.press("Enter")
     page.locator("[data-inc-panel=manual]").click()
     target = page.locator("#manual-target-select")
     kind = page.locator("#manual-target-kind")
@@ -116,14 +190,14 @@ def main():
         manager = HangInvestigationManager(root,clock=lambda:now)
         manager.register_manual_report(physical_ap_id="site:02:00:00:00:00:01",
             ap_name="TEST-AP-0001",owner_wlc_id="WLC-1",note="private-test-note")
-        with server(root) as (base,token,devices), pw.chromium.launch() as browser:
+        with server(root) as (base,token,devices), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
             devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
                 page = browser.new_page(viewport={"width":1366,"height":768})
                 page.goto(base+"#settings="+token)
                 exercise(page, now)
             assert not devices.monitor.requests
-        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(
+        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),
                 args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
             page = browser.new_page(viewport={"width":390,"height":844})
             login(page,url,"operator")

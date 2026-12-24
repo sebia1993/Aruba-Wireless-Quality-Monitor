@@ -11,7 +11,7 @@ from .service_config import safe_path,fixed_local
 from .windows_security import account_sid,check_acl,check_layout,check_program_acl
 from .update_snapshot import prepare,verify,restore_copy,_safe_part,_walk,_path
 from .service_runtime import exclusive
-from .winservice import SERVICE_NAME, installed_command, registration_command
+from .winservice import SERVICE_NAME, installed_command, registration_command, unified_command
 from .package_stage import digest
 from .program_switch import apply,inspect,reverse,locations
 from .data_rollback import rollback
@@ -35,7 +35,7 @@ def bundle_path(cfg,ident,create=False):
     return safe_path(root,ident)
 
 @contextmanager
-def scm_stopped(cfg,installed,require_disabled=False,*,update_command=False):
+def scm_stopped(cfg,installed,require_disabled=False,*,update_command=False, require_exact_command=False):
     import win32service as w
     if update_command and not require_disabled:
         raise ValueError("updating the service command requires disabled startup")
@@ -53,6 +53,11 @@ def scm_stopped(cfg,installed,require_disabled=False,*,update_command=False):
             if q[0]!=w.SERVICE_WIN32_OWN_PROCESS:
                 raise ValueError("SCM service type mismatch")
             command = registration_command(installed, q[3])
+            if require_exact_command:
+                if command != installed_command(installed) or command != unified_command(installed):
+                    raise ValueError("registered service command is not the approved installed package")
+                from .manager import verify_recovery
+                verify_recovery(w,svc)
             if account_sid(q[7])!=account_sid(cfg.account):
                 raise ValueError("SCM service identity mismatch")
             if q[1] not in (w.SERVICE_AUTO_START,w.SERVICE_DEMAND_START,w.SERVICE_DISABLED):
@@ -94,8 +99,25 @@ def switch_candidate(installed, state, bundle, args, guard, program_protect, sta
     return apply(installed, state, bundle, args.id, args.archive, args.sha256, guard,
                  program_protect=program_protect, state_protect=state_protect)
 
+def require_fixed_update_storage(root):
+    """Legacy update bundles cover fixed in-root data only.
+
+    Any selected topology or restore journal requires a topology-aware
+    update/rollback contract, even if the saved record is invalid. Never
+    parse an invalid record as permission to use the obsolete default.
+    """
+    for name in ("config/storage-locations.json","config/observation-restore-pointer.json"):
+        try:
+            safe_path(root,name).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("legacy update unavailable with selected storage or restore receipt")
+
+
 def manage_update(cfg,args):
     require_admin()
+    if args.action in ("prepare-update","switch-program","switch-status","reverse-program","rollback-data"):
+        require_fixed_update_storage(cfg.root)
     # Data/log folders can be absent in a journaled rename interruption.
     # Validate the stable config/secrets and backup roots even in that case;
     # the rollback core verifies every present/displaced/staged tree.
@@ -109,10 +131,14 @@ def manage_update(cfg,args):
     protect=lambda p:check_acl(p,sid)
     if args.action=="prepare-update":
         installed=fixed_local(Path(os.environ["ProgramFiles"])/"AWQM")
-        dest=bundle_path(cfg,args.id,create=True)
         # The normal service holds this same guard before SSH and DB access.
         # Do not start AWQM or change local configuration during preparation.
-        with scm_stopped(cfg,installed) as guard,exclusive(cfg.root):
+        with scm_stopped(cfg,installed) as scm_guard,exclusive(cfg.root):
+            def guard():
+                scm_guard()
+                require_fixed_update_storage(cfg.root)
+            guard()
+            dest=bundle_path(cfg,args.id,create=True)
             result=prepare(installed,cfg.root,args.archive,args.sha256,dest,guard,protect=protect,
                            include_association=args.include_association_history)
         print(json.dumps(result,ensure_ascii=False,indent=2))
@@ -141,7 +167,12 @@ def manage_update(cfg,args):
         # The operator must use a dedicated trusted package directory.
         _walk(executable.parent,check_program_acl)
         switching = args.action != "switch-status"
-        with scm_stopped(cfg,installed,require_disabled=True,update_command=switching) as guard,exclusive(cfg.root):
+        with scm_stopped(cfg,installed,require_disabled=True,update_command=switching) as scm_guard,exclusive(cfg.root):
+            def guard(*,sync_command=False):
+                require_fixed_update_storage(cfg.root)
+                scm_guard(sync_command=sync_command)
+                require_fixed_update_storage(cfg.root)
+            guard()
             if args.action=="switch-program":
                 result=switch_candidate(installed,cfg.root,bundle,args,guard,check_program_acl,protect)
             elif args.action=="rollback-data":

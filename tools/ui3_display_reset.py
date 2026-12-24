@@ -1,7 +1,7 @@
 """Read-only synthetic evidence that a confirmed display reset preserves operator data."""
 import os
 import json
-from tools.ui3_routes import open_ap_mode, open_display_options
+from tools.ui3_routes import open_ap_mode, open_display_options, open_all_ap
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -20,6 +20,7 @@ def exercise(page):
     root=page.locator("html")
     nav.locator("[data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     query=page.locator("#obs-hub-query")
     query.fill("TEST-FIRST-AP")
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
@@ -121,6 +122,7 @@ def exercise(page):
     page.locator('#v15-display-ap-size [data-setting-value="50"]').click()
     nav.locator("[data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     expect(page.locator("#obs-ap-page-size")).to_have_value("50")
     nav.locator("[data-view=settings]").click()
     open_display_options(page)
@@ -151,12 +153,14 @@ def exercise(page):
     assert page.evaluate("([_,key,value])=>localStorage.getItem(key)===value",state)
     nav.locator("[data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     expect(query).to_have_value("")
     expect(rows).to_have_count(2)
     expect(hidden).to_be_visible()
     page.reload()
     nav.locator("[data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     expect(hidden).to_be_visible()
     expect(root).to_have_attribute("data-row-density","compact")
     expect(root).to_have_attribute("data-contrast","high")

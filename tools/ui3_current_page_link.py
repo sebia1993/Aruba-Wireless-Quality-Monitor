@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_secondary, expand_incident_tools
 from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
@@ -54,6 +54,7 @@ def verify(page, new_page, base):
     expect(new_page.locator("#global-wlc")).to_have_value("")
     open_secondary(page, "incidents")
     page.locator('[data-inc-tab="history"]').click()
+    expand_incident_tools(page)
     page.locator('[data-inc-panel="manual"]').click()
     expect(control).to_be_hidden()
     page.locator('[data-inc-tab="history"]').click()

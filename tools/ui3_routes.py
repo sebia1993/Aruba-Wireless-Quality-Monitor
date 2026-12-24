@@ -119,3 +119,36 @@ def open_data_management(page):
     entry = page.locator("#content [data-open-offline-analysis]")
     entry.wait_for()
     return entry
+
+
+def expand_incident_tools(page):
+    """Use the visible investigation disclosure before opening an older tool."""
+    tools = page.locator("#incident-investigation-tools")
+    tools.wait_for()
+    if not tools.evaluate("node => node.open"):
+        tools.locator(":scope > summary").click()
+
+
+def open_ap_equipment(surface):
+    """Reveal the AP equipment editor via its native keyboard disclosure."""
+    panel = surface.locator(".ap-summary-equipment")
+    summary = panel.locator(":scope > summary")
+    summary.wait_for(state="visible")
+    if panel.get_attribute("open") is None:
+        summary.press("Enter")
+
+
+def open_all_ap(page):
+    """Explicitly select the complete inventory for existing AP list tests.
+
+    AP incident review is intentionally the default and can be empty.
+    Preserve each inventory assertion by navigating the actual All AP control.
+    """
+    from playwright.sync_api import expect
+    card=page.locator('#obs-hub [data-ap-review-mode="all"]')
+    expect(card).to_be_visible()
+    expect(page.locator("#obs-hub .obs-hub-body")).to_have_attribute("aria-busy","false")
+    if card.get_attribute("aria-pressed")!="true":
+        card.click()
+    expect(card).to_have_attribute("aria-pressed","true")
+    expect(page.locator("#obs-hub .obs-hub-body")).to_have_attribute("aria-busy","false")
