@@ -139,7 +139,8 @@ def main():
                 store.close()
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(out,ensure_ascii=False,indent=2),encoding="utf-8")
-    print(json.dumps(out,ensure_ascii=False,indent=2))
+    # Keep the UTF-8 JSON artifact intact; hosted Windows console may use cp1252.
+    print(json.dumps(out,ensure_ascii=True,indent=2))
     for result in out.values():
         assert_contract(result)
 
