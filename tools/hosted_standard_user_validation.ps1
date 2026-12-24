@@ -58,11 +58,13 @@ function Write-FixturePressure([string]$Stage, [string]$FixtureSid) {
 # the native profile provider (never recursive file deletion for a profile).
 # Unexpected, still-loaded or redirected profiles fail qualification.
 function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [string]$ExpectedProfile) {
+    $script:awqmCleanupStage = "scope"
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
         $FixtureName -cnotmatch '^AwqmDesk[0-9a-f]{8}$' -or
         $FixtureSid -notmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$' -or !$ExpectedProfile) {
         throw 'Disposable profile cleanup scope not admitted'
     }
+    $script:awqmCleanupStage = "account_identity"
     $account = Get-LocalUser -Name $FixtureName -ErrorAction Stop
     if ($account.Name -cne $FixtureName -or $account.SID.Value -cne $FixtureSid -or
         $account.Description -cne 'Disposable AWQM CI standard-user fixture') {
@@ -70,6 +72,7 @@ function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [
     }
     # Resolve the system profile directory, then insist on this exact single
     # child name established as absent before New-LocalUser.
+    $script:awqmCleanupStage = "profile_root"
     $configured = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name ProfilesDirectory -ErrorAction Stop).ProfilesDirectory
     $parent = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($configured))
     $canonical = [IO.Path]::GetFullPath((Join-Path $parent $FixtureName))
@@ -77,6 +80,7 @@ function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [
         ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($parent))).DriveType -ne [IO.DriveType]::Fixed) {
         throw 'Disposable profile cleanup root changed'
     }
+    $script:awqmCleanupStage = "profile_ancestors"
     $ancestor = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
     while ($ancestor) {
         if (!$ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -84,6 +88,7 @@ function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [
         }
         $ancestor = $ancestor.Parent
     }
+    $script:awqmCleanupStage = "profile_lookup_unloaded"
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop)
@@ -100,10 +105,12 @@ function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($profiles[0].Loaded) { throw 'Disposable profile cleanup deferred: profile still loaded' }
+    $script:awqmCleanupStage = "profile_directory"
     $directory = Get-Item -LiteralPath $canonical -Force -ErrorAction Stop
     if (!$directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Disposable profile cleanup directory not safe'
     }
+    $script:awqmCleanupStage = "profile_recheck"
     # Reload exact owner/status just before calling the native profile
     # provider. That provider also refuses deletion of a loaded profile.
     $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop)
@@ -112,7 +119,9 @@ function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [
         [IO.Path]::GetFullPath($profiles[0].LocalPath) -ine $canonical) {
         throw 'Disposable profile cleanup authority changed'
     }
+    $script:awqmCleanupStage = "native_profile_delete"
     Remove-CimInstance -InputObject $profiles[0] -ErrorAction Stop
+    $script:awqmCleanupStage = "profile_absence"
     if (@(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop).Count -ne 0 -or
         (Test-Path -LiteralPath $canonical)) {
         throw 'Disposable profile native removal not confirmed'
@@ -337,7 +346,9 @@ try {
     if ($created) {
         try {
             Remove-ExactFixtureProfile -FixtureName $name -FixtureSid $sid -ExpectedProfile $expectedProfile
+            $script:awqmCleanupStage = "native_account_delete"
             Remove-LocalUser -SID ([System.Security.Principal.SecurityIdentifier]::new($sid)) -ErrorAction Stop
+            $script:awqmCleanupStage = "account_absence"
             if (@(Get-CimInstance -ClassName Win32_UserAccount -Filter "SID='$sid'" -ErrorAction Stop).Count -ne 0) {
                 throw 'Disposable user removal not confirmed'
             }
@@ -346,6 +357,27 @@ try {
             # No native error text, usernames, profile directories, or IDs.
             $cleanupFailed = $true
             Write-Host 'AWQM_CI_EXACT_PROFILE_CLEANUP failed'
+            # Only fixed categories from our own guard messages; never print
+            # arbitrary exception text or native diagnostic data.
+            $guardMap = @{
+                'Disposable profile cleanup scope not admitted' = 'scope_invalid'
+                'Disposable profile cleanup account identity changed' = 'account_mismatch'
+                'Disposable profile cleanup root changed' = 'root_mismatch'
+                'Disposable profile cleanup parent not safe' = 'ancestor_unsafe'
+                'Unowned disposable profile directory remains' = 'unowned_directory'
+                'Disposable profile cleanup exact identity not verified' = 'profile_mismatch'
+                'Disposable profile cleanup deferred: profile still loaded' = 'still_loaded'
+                'Disposable profile cleanup directory not safe' = 'directory_unsafe'
+                'Disposable profile cleanup authority changed' = 'authority_changed'
+                'Disposable profile native removal not confirmed' = 'profile_not_removed'
+                'Disposable user removal not confirmed' = 'account_not_removed'
+            }
+            $stage = $script:awqmCleanupStage
+            if ($stage -notin @('scope','account_identity','profile_root','profile_ancestors','profile_lookup_unloaded','profile_directory','profile_recheck','native_profile_delete','profile_absence','native_account_delete','account_absence')) { $stage = 'unknown' }
+            $category = $guardMap[$_.Exception.Message]
+            if (!$category) { $category = 'native_or_runtime_error' }
+            $hresult = if ($_.Exception.HResult -is [int]) { $_.Exception.HResult } else { $null }
+            Write-Host ('AWQM_CI_EXACT_PROFILE_CLEANUP_CAUSE ' + (@{stage=$stage; category=$category; hresult=$hresult} | ConvertTo-Json -Compress))
         }
     }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
