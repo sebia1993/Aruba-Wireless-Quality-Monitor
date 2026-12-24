@@ -25,7 +25,7 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
                 return {"collector_version":"1.0.50","slots":[],
                         "account":{"remember":False,"has_password":False}}
             if body["action"]=="interval":raise TimeoutError("timed out")
-            return {}
+            return {"ok":True}
         with tempfile.TemporaryDirectory() as tmp, patch(
                 "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
                     hexdigest=lambda:"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6")), patch(
@@ -97,6 +97,69 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
         self.assertIn("db_missing"," ".join(phases))
         for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade"):
             self.assertNotIn(sensitive," ".join(phases))
+
+    def test_old_seed_only_has_bounded_transport_and_requires_acknowledgment(self):
+        import io
+        import json
+        from contextlib import contextmanager
+        from urllib.error import HTTPError
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        versions={
+            "1.0.50":"2e20342a72072d7f8cec26308787fb103fc228c300c62e8217dd288af29d09a6",
+            "1.0.52":"49d3f00085406e3bc1f23ffc3e731e3ed41c07c82e539deb4ad46a26a4e07bec",
+            "1.0.62":"5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5",
+            "1.0.63":"aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91",
+            "1.0.29":"c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb",
+        }
+        for version,digest in versions.items():
+            for mode in ("slow_success","timeout","http503","not_acknowledged"):
+                if version=="1.0.29" and mode!="slow_success":continue
+                with self.subTest(version=version,mode=mode), tempfile.TemporaryDirectory() as tmp:
+                    calls=[]; phases=[]; clock=[0.0]; saved=[False]
+                    @contextmanager
+                    def open_response(request,timeout):
+                        data=json.loads(request.data);action=data["action"]
+                        calls.append((action,timeout))
+                        if action=="configure":
+                            delay=5.25 if mode!="timeout" else 16.0
+                            clock[0]+=min(delay,timeout)
+                            if delay>timeout:raise TimeoutError("timed out")
+                            if mode=="http503":raise HTTPError(request.full_url,503,"fixture",{},None)
+                            value={"ok":mode!="not_acknowledged"};saved[0]=value["ok"]
+                        elif action=="read":
+                            value={"collector_version":version,"interval":137,"alerts_enabled":True,
+                                "account":{"username":"fixture-rc-upgrade" if saved[0] else "",
+                                           "remember":saved[0],"has_password":saved[0]},
+                                "slots":[{"profile":{"host":"192.0.2.5"},"running":False}] if saved[0] else []}
+                        else:value={"ok":True}
+                        yield io.BytesIO(json.dumps(value).encode())
+                    def fake_validate(*args,**kwargs):
+                        return kwargs["check_dashboard"](SimpleNamespace(open=open_response),
+                            "http://127.0.0.1:12345","test-secret-token",kwargs["expected_profile"])
+                    root=Path(tmp);prev=SimpleNamespace(read_bytes=lambda:b"fixture")
+                    with patch("tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(hexdigest=lambda:digest)), \
+                         patch("tools.installed_app_validation.time.monotonic",side_effect=lambda:clock[0]), \
+                         patch("tools.installed_app_validation.validate",side_effect=fake_validate):
+                        def trial():
+                            return verify_previous_rc_upgrade(prev,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
+                                "1.0.68",phases.append,root)
+                        if version=="1.0.29" or mode=="timeout":
+                            with self.assertRaises(TimeoutError):trial()
+                        elif mode=="http503":
+                            with self.assertRaises(HTTPError) as error:trial()
+                            self.assertEqual(error.exception.code,503)
+                        elif mode=="not_acknowledged":
+                            with self.assertRaisesRegex(RuntimeError,"was not acknowledged"):trial()
+                        else:trial()
+                    if version=="1.0.29":self.assertEqual(calls,[("configure",5)])
+                    elif mode=="slow_success":
+                        self.assertEqual(calls,[("read",5),("configure",15),("interval",5),("alerts",5),("read",5)])
+                        self.assertIn(f"prior {version} settings configure slow prior seed elapsed_ms=5250",phases)
+                    else:
+                        self.assertEqual(calls,[("read",5),("configure",15)])
+                        self.assertNotIn(f"prior {version} settings configure received",phases)
+                    for sensitive in ("test-secret-token","192.0.2.5","fixture-rc-upgrade"):
+                        self.assertNotIn(sensitive," ".join(phases))
 
     def test_seed_diagnostic_is_readonly_and_never_reports_values(self):
         import sqlite3
