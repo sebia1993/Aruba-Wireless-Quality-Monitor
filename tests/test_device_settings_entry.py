@@ -136,9 +136,42 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                         found = json.load(response)
                     self.assertEqual(found["table"]["scope"], "all")
                     self.assertEqual(found["table"]["total"], 0)
-                    with request(base[:-1], token, {"action":"interval","seconds":120}) as response:
-                        self.assertEqual(json.load(response), {"ok":True})
-                    self.assertEqual(Profiles(root).poll_interval(), 120)
+                    # Keep the genuine three-second capability check. On failure,
+                    # capture only elapsed milestones, not request/response contents.
+                    from collections import deque
+                    from contextlib import ExitStack
+                    from time import monotonic
+                    from awqm import collection_policy
+                    from awqm.device_monitor import DeviceMonitor
+                    interval_milestones = deque(maxlen=20)
+                    started = monotonic()
+                    def observe(owner, name, label):
+                        target = getattr(owner, name)
+                        def invoke(*args, **kwargs):
+                            interval_milestones.append((label, "enter", round((monotonic()-started)*1000)))
+                            try:
+                                result = target(*args, **kwargs)
+                            except Exception:
+                                interval_milestones.append((label, "failed", round((monotonic()-started)*1000)))
+                                raise
+                            interval_milestones.append((label, "return", round((monotonic()-started)*1000)))
+                            return result
+                        return patch.object(owner, name, invoke)
+                    try:
+                        with ExitStack() as trace:
+                            for owner, name, label in (
+                                (Profiles, "set_poll_interval", "profile_commit"),
+                                (DeviceMonitor, "configure_interval", "monitor_update"),
+                                (collection_policy, "save_collection_policy", "policy_write"),
+                                (DeviceWeb, "_record_desktop_audit", "audit_commit"),
+                            ):
+                                trace.enter_context(observe(owner, name, label))
+                            with request(base[:-1], token, {"action":"interval","seconds":120}) as response:
+                                self.assertEqual(json.load(response), {"ok":True})
+                        self.assertEqual(Profiles(root).poll_interval(), 120)
+                    except Exception:
+                        print("DEVICE_INTERVAL_EVIDENCE",list(interval_milestones),flush=True)
+                        raise
                     from awqm.collection_owner import CollectionBusy
                     with patch.object(desktop.devices, "dispatch", side_effect=CollectionBusy("private detail")):
                         with self.assertRaises(HTTPError) as result:
