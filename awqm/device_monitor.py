@@ -2825,6 +2825,12 @@ class DeviceMonitor:
                         "SSH 연결 실패": "unreachable",
                         "SSH 알고리즘 불일치": SSH_ALGORITHM_INCOMPATIBLE,
                     }.get(status, "failed")
+                    # These typed exceptions are emitted only after the SSH
+                    # transport authenticated and shell opening failed. Keep
+                    # that fact in the current startup receipt, never a first
+                    # collection/commit marker and never login-gate authority.
+                    if startup is not None and isinstance(exc, DeviceShellUnavailable):
+                        final["_startup_authenticated"] = True
                     retry = isinstance(
                         exc, (DeviceShellDisconnected, DevicePromptUnavailable, DeviceShellUnavailable)
                     ) or (result == "unreachable" and _temporary_connection_failure(exc))
