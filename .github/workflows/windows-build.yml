@@ -602,7 +602,7 @@ jobs:
     runs-on: windows-latest
     # Allow the full native setup, scheduled soak and ten-browser load in one job.
     # Their individual performance thresholds and qualification checks are unchanged.
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
