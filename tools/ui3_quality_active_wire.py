@@ -86,10 +86,11 @@ def checkpoint(snapshot):
 def tour(page, base, token, scheduled_round):
     page.add_init_script("""(() => {
       const set=window.setInterval.bind(window), clear=window.clearInterval.bind(window);
-      const active=new Set();
-      window.setInterval=(...args)=>{const id=set(...args);active.add(id);return id;};
+      const active=new Map();
+      window.setInterval=(...args)=>{const id=set(...args);active.set(id,args[1]);return id;};
       window.clearInterval=id=>{active.delete(id);return clear(id);};
       window.fixtureActiveIntervals=()=>active.size;
+      window.fixtureIntervalPeriods=()=>[...active.values()].sort((a,b)=>a-b);
     })()""")
     pending=set()
     errors=[]
@@ -114,9 +115,33 @@ def tour(page, base, token, scheduled_round):
     page.on("requestfinished",done)
     page.on("requestfailed",done)
     page.on("pageerror",lambda e:errors.append(type(e).__name__))
-    page.goto(base+"#settings="+token)
-    expect(page.locator("body")).to_have_attribute("data-screen","overview")
+    # Hold one real authenticated device snapshot so initialization cannot
+    # accidentally be considered complete simply because the route mounted.
+    held=[]
+    def initial_read(route):
+        req=route.request
+        if req.method=="POST" and req.post_data_json.get("action")=="read" and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/desktop/devices",initial_read)
+    try:
+        with page.expect_request(lambda req:req.url.endswith("/api/desktop/devices")
+                                 and req.method=="POST" and req.post_data_json.get("action")=="read"):
+            page.goto(base+"#settings="+token)
+        expect(page.locator("body")).to_have_attribute("data-screen","overview")
+        assert held
+        expect(page.locator("#startup-recovery-panel")).to_have_count(0)
+        assert page.evaluate("window.fixtureIntervalPeriods()").count(700)==0
+    finally:
+        for route in held:route.continue_()
+        page.unroute("**/api/desktop/devices",initial_read)
+    # The one startup poll is mounted after the authenticated snapshot.
+    # Wait for its actual first settled status before taking the timer base.
+    expect(page.locator("#startup-recovery-panel")).to_have_attribute("data-phase","ready")
     initial=page.evaluate("window.fixtureActiveIntervals()")
+    periods=page.evaluate("window.fixtureIntervalPeriods()")
+    assert periods.count(700)==1
     for _ in range(3):
         before_round = scheduled_round()
         page.locator("#nav [data-view=observations]").click()
@@ -139,6 +164,7 @@ def tour(page, base, token, scheduled_round):
         page.locator("#noc-mode").click()
         expect(page.locator("body")).to_have_attribute("data-screen","overview")
         assert page.evaluate("window.fixtureActiveIntervals()")==initial
+        assert page.evaluate("window.fixtureIntervalPeriods()")==periods
     return pending,duplicate,errors
 
 
