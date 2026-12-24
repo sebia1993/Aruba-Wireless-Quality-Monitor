@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 import json
 import time
 from tools.desktop_http_fixture import server
-from tools.ui3_read_actions import startup_thread_frames
+from tools.read_startup_thread_frames import startup_thread_frames
 
 
 class ReadStartupThreadFramesTests(TestCase):
