@@ -26,6 +26,12 @@ class StartupAuthStability(TestCase):
     _begin=base.StartupRecoveryTests._begin
     _status=base.StartupRecoveryTests._status
 
+    def _current_radios(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.core.as_uri()+"?mode=ro",uri=True)) as db:
+            return db.execute("SELECT COUNT(*) FROM latest WHERE radio_id <> 'old:0'").fetchone()[0]
+
     def test_post_auth_cli_failure_counts_auth_not_first_commit(self):
         from awqm.device_profiles import open_session
         from unittest.mock import Mock
@@ -45,6 +51,7 @@ class StartupAuthStability(TestCase):
             self.assertEqual(receipt['authenticated'],1,receipt)
             self.assertEqual(receipt['targets'][0]['reason'],'failed')
             self.assertIsNone(receipt['targets'][0]['first_at'])
+            self.assertEqual(self._current_radios(),0)
             transport.connect.assert_called_once()
             self._assert_preserved()
 
@@ -64,6 +71,7 @@ class StartupAuthStability(TestCase):
         tray=self.monitor.tray_metadata((self.profile.id,))[0]
         self.assertEqual(tray['retry_at'],state['retry_at'])
         self.assertIsNone(receipt['targets'][0]['first_at'])
+        self.assertEqual(self._current_radios(),0)
         base.until(lambda:self.monitor.startup_state(self.profile.id)['_startup_first_at'] is not None,timeout=BACKOFF[0]+12)
         live=self.monitor.state(self.profile.id);after=self._status()
         self.assertEqual(len(attempts),2);self.assertGreaterEqual(attempts[1]-attempts[0],BACKOFF[0]-.1)
@@ -73,6 +81,7 @@ class StartupAuthStability(TestCase):
         tray=self.monitor.tray_metadata((self.profile.id,))[0]
         self.assertEqual(tray['observed_at'],live['observed_at']);self.assertFalse(tray['stale'])
         self.assertIsNotNone(self.monitor.startup_state(self.profile.id)['_startup_first_at'])
+        self.assertEqual(self._current_radios(),2)
         print('startup initial vs live',{'request':receipt['id'],'initial':receipt['phase'],'reason':receipt['targets'][0]['reason'],
             'reconnect_seconds':round(attempts[1]-attempts[0],3),'live_first':self.monitor.startup_state(self.profile.id)['_startup_first_at']},flush=True)
         self._assert_preserved()
@@ -93,10 +102,12 @@ class StartupAuthStability(TestCase):
         print('fixture peer state',[(id,self.monitor.state(id)['cli'],self.monitor.state(id)['status'],self.monitor.state(id).get('retry_at')) for id in ('WLC-1','WLC-2','WLC-3')],flush=True)
         self.assertEqual([row['state'] for row in initial['targets']],['complete','complete','failed'])
         self.assertEqual(initial['targets'][2]['reason'],'unreachable')
+        self.assertEqual(self._current_radios(),4)
         base.until(lambda:self.monitor.startup_state('WLC-3')['_startup_first_at'] is not None,timeout=BACKOFF[0]+12)
         again=self._status();self.assertEqual(again['id'],initial['id']);self.assertEqual(again['first_results'],2)
         last=[x[1] for x in attempts if x[0]=='WLC-3']
         self.assertEqual(len(last),2);self.assertGreaterEqual(last[1]-last[0],BACKOFF[0]-.1)
+        self.assertEqual(self._current_radios(),6)
         print('startup partial vs live',{'request':initial['id'],'initial_first':2,'live_first':self.monitor.startup_state('WLC-3')['_startup_first_at'],'reconnect_seconds':round(last[1]-last[0],3)},flush=True)
 
     def test_first_failure_other_targets_pending_no_old_first_result(self):
