@@ -34,14 +34,47 @@ def wait_for(description, probe, timeout=45):
     raise TimeoutError(description)
 
 
-def desktop_api(opener, base, token):
+def desktop_api(opener, base, token, *, stage=None):
     def call(data):
         request = Request(base + "/api/desktop/devices", method="POST",
                           data=json.dumps(data).encode(),
                           headers={"Origin": base, "X-AWQM-Settings": token, "Content-Type": "application/json"})
+        if stage is not None:stage("waiting_headers")
         with opener.open(request, timeout=5) as response:
-            return json.load(response)
+            if stage is not None:stage("waiting_body")
+            value=json.load(response)
+            if stage is not None:stage("body_received")
+            return value
     return call
+
+
+def _prior_seed_storage_state(db_path):
+    """Failure-only, nonwaiting SQLite read; categories, never column values."""
+    try:
+        path=db_path.resolve(strict=True)
+    except FileNotFoundError:
+        return "db_missing"
+    except OSError:
+        return "db_unavailable"
+    try:
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=0)) as db:
+            db.execute("BEGIN")
+            tables={row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('profiles','shared_account')")}
+            profiles="table_missing"
+            shared="table_missing"
+            if "profiles" in tables:
+                count=db.execute("SELECT COUNT(*) FROM profiles").fetchone()[0]
+                profiles="zero" if count==0 else "one" if count==1 else "many"
+            if "shared_account" in tables:
+                count,encrypted=db.execute("SELECT COUNT(*),COUNT(credential) FROM shared_account").fetchone()
+                shared="none" if count==0 else "credential_present" if count==encrypted==1 else "credential_absent" if count==1 else "many"
+            return "db_present profiles="+profiles+" shared="+shared
+    except sqlite3.Error as exc:
+        code=getattr(exc,"sqlite_errorcode",0)&0xff
+        return "db_locked" if code in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) else "db_unavailable"
+    except OSError:
+        return "db_unavailable"
 
 
 def check_live_dashboard(opener, base, token, expected_profile, *, progress=lambda _phase: None):
@@ -1431,16 +1464,46 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
                            {"controller": "WLC-2", "role": "Standby"}]}]
 
     def check_settings(opener, base, token, expected, *, seed=False):
-        raw_api = desktop_api(opener, base, token)
+        stage="waiting_headers"
+        def record_stage(value):
+            nonlocal stage
+            stage=value
+        raw_api = desktop_api(opener, base, token, stage=record_stage)
         # Record only the fixed fixture action, never URL, token, account,
         # device identity or response. A failed HTTP call retains its phase.
         phase = "prior " + prior_version if seed else "candidate " + candidate_version
+        live_prior = seed and prior_version in ("1.0.50","1.0.52","1.0.62","1.0.63")
         def api(data):
+            nonlocal stage
+            stage="waiting_headers"
             progress(phase + " settings " + data["action"] + " requested")
-            result = raw_api(data)
+            started=time.monotonic()
+            try:
+                result = raw_api(data)
+            except TimeoutError as exc:
+                if live_prior and data["action"] in ("read","configure"):
+                    # Snapshot categories immediately, with no wait/retry of
+                    # the ambiguous write. Preserve the original failure.
+                    elapsed=round((time.monotonic()-started)*1000)
+                    try:
+                        evidence=_prior_seed_storage_state(db_path)
+                        progress(phase+" settings "+data["action"]+" timeout "+stage+
+                                 " elapsed_ms="+str(elapsed)+" "+evidence)
+                    except Exception:
+                        pass
+                raise
             progress(phase + " settings " + data["action"] + " received")
             return result
         if seed:
+            if live_prior:
+                # Static HTML availability is not authenticated settings
+                # readiness. Open the same read-only view as the settings UI
+                # once, before the first genuine remembered-account write.
+                initial=api({"action":"read","id":None,"table":"AP","page":0})
+                if (initial["collector_version"]!=prior_version
+                        or initial["account"]["has_password"] or initial["account"]["remember"]
+                        or any(slot.get("profile") is not None or slot.get("running") for slot in initial["slots"])):
+                    raise RuntimeError("Pinned prior fresh settings readiness differs")
             api({"action": "configure", "username": "fixture-rc-upgrade", "password": secrets.token_urlsafe(24),
                  "remember": True, "hosts": hosts})
             api({"action": "interval", "seconds": 137})
