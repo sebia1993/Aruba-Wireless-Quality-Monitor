@@ -26,6 +26,99 @@ $receiptDir = Join-Path $root 'results'
 $receipt = Join-Path $receiptDir 'result.json'
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $created = $false
+$sid = $null
+$expectedProfile = $null
+# Read-only fixture telemetry. Never enumerate unrelated profiles or emit
+# user names, SIDs, mount names, paths, account data or exception messages.
+function Write-FixturePressure([string]$Stage, [string]$FixtureSid) {
+    $evidence = [ordered]@{ stage = $Stage; disk = $null; profile = 'not_created' }
+    try {
+        $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($env:SystemRoot))
+        $evidence.disk = @{
+            free_mib = [long][Math]::Min(1099511627776, [Math]::Max(0, [Math]::Floor($drive.AvailableFreeSpace / 1MB)))
+            total_mib = [long][Math]::Min(1099511627776, [Math]::Max(0, [Math]::Floor($drive.TotalSize / 1MB)))
+        }
+    } catch { $evidence.disk = $null }
+    if ($FixtureSid) {
+        $evidence.profile = 'unverified'
+        if ($FixtureSid -match '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$') {
+            try {
+                $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop)
+                if ($profiles.Count -eq 0) { $evidence.profile = 'absent' }
+                elseif ($profiles.Count -eq 1 -and $profiles[0].SID -ceq $FixtureSid) {
+                    $evidence.profile = if ($profiles[0].Special) { 'special' } elseif ($profiles[0].Loaded) { 'loaded' } else { 'unloaded' }
+                }
+            } catch { $evidence.profile = 'unverified' }
+        }
+    }
+    Write-Host ('AWQM_CI_FIXTURE_PRESSURE ' + ($evidence | ConvertTo-Json -Compress))
+}
+
+# Only the user this invocation successfully created may be removed. Use
+# the native profile provider (never recursive file deletion for a profile).
+# Unexpected, still-loaded or redirected profiles fail qualification.
+function Remove-ExactFixtureProfile([string]$FixtureName, [string]$FixtureSid, [string]$ExpectedProfile) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $FixtureName -cnotmatch '^AwqmDesk[0-9a-f]{8}$' -or
+        $FixtureSid -notmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$' -or !$ExpectedProfile) {
+        throw 'Disposable profile cleanup scope not admitted'
+    }
+    $account = Get-LocalUser -Name $FixtureName -ErrorAction Stop
+    if ($account.Name -cne $FixtureName -or $account.SID.Value -cne $FixtureSid -or
+        $account.Description -cne 'Disposable AWQM CI standard-user fixture') {
+        throw 'Disposable profile cleanup account identity changed'
+    }
+    # Resolve the system profile directory, then insist on this exact single
+    # child name established as absent before New-LocalUser.
+    $configured = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name ProfilesDirectory -ErrorAction Stop).ProfilesDirectory
+    $parent = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($configured))
+    $canonical = [IO.Path]::GetFullPath((Join-Path $parent $FixtureName))
+    if ($canonical -ine $ExpectedProfile -or $parent -notmatch '^[A-Za-z]:\\' -or
+        ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($parent))).DriveType -ne [IO.DriveType]::Fixed) {
+        throw 'Disposable profile cleanup root changed'
+    }
+    $ancestor = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+    while ($ancestor) {
+        if (!$ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Disposable profile cleanup parent not safe'
+        }
+        $ancestor = $ancestor.Parent
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop)
+        if ($profiles.Count -eq 0) {
+            if (Test-Path -LiteralPath $canonical) { throw 'Unowned disposable profile directory remains' }
+            return
+        }
+        if ($profiles.Count -ne 1 -or $profiles[0].SID -cne $FixtureSid -or
+            $profiles[0].Special -or !$profiles[0].LocalPath -or
+            [IO.Path]::GetFullPath($profiles[0].LocalPath) -ine $canonical) {
+            throw 'Disposable profile cleanup exact identity not verified'
+        }
+        if (!$profiles[0].Loaded) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($profiles[0].Loaded) { throw 'Disposable profile cleanup deferred: profile still loaded' }
+    $directory = Get-Item -LiteralPath $canonical -Force -ErrorAction Stop
+    if (!$directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Disposable profile cleanup directory not safe'
+    }
+    # Reload exact owner/status just before calling the native profile
+    # provider. That provider also refuses deletion of a loaded profile.
+    $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop)
+    if ($profiles.Count -ne 1 -or $profiles[0].SID -cne $FixtureSid -or
+        $profiles[0].Loaded -or $profiles[0].Special -or !$profiles[0].LocalPath -or
+        [IO.Path]::GetFullPath($profiles[0].LocalPath) -ine $canonical) {
+        throw 'Disposable profile cleanup authority changed'
+    }
+    Remove-CimInstance -InputObject $profiles[0] -ErrorAction Stop
+    if (@(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$FixtureSid'" -ErrorAction Stop).Count -ne 0 -or
+        (Test-Path -LiteralPath $canonical)) {
+        throw 'Disposable profile native removal not confirmed'
+    }
+}
+
 # Start-Process with alternate credentials may pass the parent's environment
 # to the secondary logon. Use the native API with a NULL environment block,
 # so Windows creates the environment from the disposable user's loaded profile.
@@ -101,13 +194,17 @@ public static class AwqmCiLogon {
     }
 }
 '@
+Write-FixturePressure -Stage before_fixture -FixtureSid $null
 try {
+    $profilesDirectory = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name ProfilesDirectory -ErrorAction Stop).ProfilesDirectory
+    $expectedProfile = [IO.Path]::GetFullPath((Join-Path ([Environment]::ExpandEnvironmentVariables($profilesDirectory)) $name))
+    if (Test-Path -LiteralPath $expectedProfile) { throw 'Disposable profile path already exists' }
     $password = ConvertTo-SecureString (([guid]::NewGuid().ToString('N')) + 'aA1!') -AsPlainText -Force
     $user = New-LocalUser -Name $name -Password $password -Description 'Disposable AWQM CI standard-user fixture'
     $created = $true
+    $sid = $user.SID.Value
     $users = Get-LocalGroup -SID 'S-1-5-32-545'
     Add-LocalGroupMember -Group $users.Name -Member $user -ErrorAction SilentlyContinue
-    $sid = $user.SID.Value
     New-Item -ItemType Directory -Path $root,$receiptDir -Force | Out-Null
     Copy-Item -LiteralPath $installerPath -Destination (Join-Path $root 'AWQM.exe')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installed_app_validation.py') -Destination $root
@@ -232,9 +329,26 @@ try {
     }
     Write-Host "Standard-user qualification passed ($mode)."
 } finally {
+    Write-FixturePressure -Stage before_fixture_cleanup -FixtureSid $sid
     if (!(Test-Path -LiteralPath $outputPath) -and (Test-Path -LiteralPath $receipt)) {
         Copy-Item -LiteralPath $receipt -Destination $outputPath -ErrorAction SilentlyContinue
     }
-    if ($created) { Remove-LocalUser -Name $name -ErrorAction SilentlyContinue }
+    $cleanupFailed = $false
+    if ($created) {
+        try {
+            Remove-ExactFixtureProfile -FixtureName $name -FixtureSid $sid -ExpectedProfile $expectedProfile
+            Remove-LocalUser -SID ([System.Security.Principal.SecurityIdentifier]::new($sid)) -ErrorAction Stop
+            if (@(Get-CimInstance -ClassName Win32_UserAccount -Filter "SID='$sid'" -ErrorAction Stop).Count -ne 0) {
+                throw 'Disposable user removal not confirmed'
+            }
+            Write-Host 'AWQM_CI_EXACT_PROFILE_CLEANUP verified'
+        } catch {
+            # No native error text, usernames, profile directories, or IDs.
+            $cleanupFailed = $true
+            Write-Host 'AWQM_CI_EXACT_PROFILE_CLEANUP failed'
+        }
+    }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+    Write-FixturePressure -Stage after_fixture_cleanup -FixtureSid $sid
+    if ($cleanupFailed) { throw 'Exact disposable fixture profile cleanup failed; qualification not accepted' }
 }
