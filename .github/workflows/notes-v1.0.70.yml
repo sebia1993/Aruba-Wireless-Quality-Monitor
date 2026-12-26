@@ -1,0 +1,34 @@
+name: Apply approved v1.0.70 release notes
+on:
+  push:
+    branches: [release/awqm-notes-v1.0.70]
+    paths: [.github/workflows/notes-v1.0.70.yml]
+permissions:
+  contents: write
+jobs:
+  notes:
+    if: github.repository == 'sebia1993/Aruba-Wireless-Quality-Monitor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check published asset and replace only the stale body with the merged document
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          merged=9c85406f9887866e8d4d8ba47a67f5d788e3ea5a
+          src=0ea5573f16b1ceca9e0f00146aec4f2853106b47
+          test "$(gh api "$repo/git/ref/tags/v1.0.70" --jq '.object.sha')" = "$src"
+          test "$(gh api "$repo/pulls/59" --jq '.merge_commit_sha')" = "$merged"
+          gh api "$repo/contents/docs/releases/v1.0.70.md?ref=$merged" --jq .content | base64 -d > approved.md
+          echo '56d8a630cc238393b9491104459a7d7cea175db236828bdb4fbd248fb9b319a2  approved.md' | sha256sum -c -
+          gh api "$repo/releases/496707019" > before.json
+          jq -e --arg sha "$src" '.tag_name=="v1.0.70" and .draft==false and .prerelease==false and .target_commitish==$sha and (.assets|length)==1 and .assets[0].id==937263112 and .assets[0].name=="AWQM.exe" and .assets[0].digest=="sha256:4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1"' before.json
+          jq -jr .body before.json > old.md
+          if cmp -s old.md approved.md; then exit 0; fi
+          echo 'a304392d330da530cec2d2ac4ed5b0c5dd8b11162ef70b1139b40ef800091aec  old.md' | sha256sum -c -
+          jq -n --rawfile body approved.md '{body:$body}' | gh api -X PATCH "$repo/releases/496707019" --input - > result.json
+          jq -jr .body result.json | cmp - approved.md
+          diff <(jq -S '[.tag_name,.target_commitish,.name,.prerelease,.draft,.assets[0].id,.assets[0].digest]' before.json) <(jq -S '[.tag_name,.target_commitish,.name,.prerelease,.draft,.assets[0].id,.assets[0].digest]' result.json)
