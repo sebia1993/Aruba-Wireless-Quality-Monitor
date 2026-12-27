@@ -6681,7 +6681,8 @@ async function renderObservationsHub(parent){
       const previousKey=body.contains(lastFocus)?lastFocus?.dataset.focusKey:null;
       const oldScroll=[...body.querySelectorAll(".table-wrap")].map(n=>[n.scrollLeft,n.scrollTop]);
       const apBackground=background&&endpoint==="/api/observations/aps";
-      const scrollAnchor=apBackground?dom.captureApScrollAnchor(body,document.activeElement):null;
+      const investigationAnchor=isPhysicalList?captureInvestigationAnchor(hub):null;
+      const scrollAnchor=apBackground&&!investigationAnchor?dom.captureApScrollAnchor(body,document.activeElement):null;
       if(!data.observation_scope&&Array.isArray(data.registered_controllers))syncWlcOptions(data.registered_controllers);
       if(obsHubState.tab==="wlc"){
         if(!Array.isArray(data.registered_controllers))syncWlcOptions((data.topology?.nodes||data.rows||[]).map(n=>n.id||n.controller));
@@ -6770,6 +6771,7 @@ async function renderObservationsHub(parent){
           if(previousKey===focusKey||!lastFocus?.isConnected)lastFocus=qInput;
         }
       }
+      restoreInvestigationAnchor(investigationAnchor);
       // Only keep displayed measured rows. A partial, paused or empty
       // envelope can render normally but cannot become a fallback frame.
       const now=Date.now()/1000;
@@ -8538,6 +8540,28 @@ function incidentDateRange(section){
   const days=section==="current"&&filters.nocCohort?366:(filters.days||365);
   return {start:Math.max(0,end-days*86400),end};
 }
+// Both the AP counts and the case index can grow above a control the
+// operator has already reached. Measure only at the point of each update.
+function captureInvestigationAnchor(root){
+  const node=root?.querySelector("#incident-investigation-tools > summary");
+  if(!node?.isConnected)return null;
+  // The disclosure can already be visible near the bottom at scrollY=0.
+  // Preserve that real on-screen position when a delayed index inserts
+  // rows above; zero scroll is not evidence of an invisible control.
+  const rect=node.getBoundingClientRect();
+  // A partially clipped disclosure is still usable. Fractional CSS
+  // pixels at Windows scaling/forced colors must not drop its anchor.
+  const top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+  const left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right);
+  if(bottom-top<4||right-left<4)return null;
+  const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
+  return node.contains(hit)?{node,top:rect.top}:null;
+}
+function restoreInvestigationAnchor(anchor){
+  if(!anchor?.node.isConnected)return;
+  const delta=anchor.node.getBoundingClientRect().top-anchor.top;
+  if(Math.abs(delta)>1)window.scrollBy({left:0,top:delta,behavior:"instant"});
+}
 function incidentIndex(section,openPanel){
   const state=incidentIndexState[section], history=section==="history";
   const box=el("section",null,"inc-section incident-index");
@@ -8707,24 +8731,7 @@ function incidentIndex(section,openPanel){
       status.textContent="사건 기록을 확인하는 중입니다.";
     }
     results.setAttribute("aria-busy","true");
-    // An async index response can insert rows above the already visible
-    // investigation disclosure. Anchor only the visible control at commit
-    // time, never the pre-request scroll position or a different view.
-    const captureToolAnchor=()=>{
-      const node=box.parentElement?.querySelector("#incident-investigation-tools > summary");
-      if(!active()||!node?.isConnected)return null;
-      // The disclosure can already be visible near the bottom at scrollY=0.
-      // Preserve that real on-screen position when a delayed index inserts
-      // rows above; zero scroll is not evidence of an invisible control.
-      const rect=node.getBoundingClientRect();
-      // A partially clipped disclosure is still usable. Fractional CSS
-      // pixels at Windows scaling/forced colors must not drop its anchor.
-      const top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
-      const left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right);
-      if(bottom-top<4||right-left<4)return null;
-      const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
-      return node.contains(hit)?{node,top:rect.top}:null;
-    };
+    const captureToolAnchor=()=>active()?captureInvestigationAnchor(box.parentElement):null;
     let toolAnchor=null;
     try{
       const data=await request("/api/incidents/cases?"+p);
@@ -8831,10 +8838,7 @@ function incidentIndex(section,openPanel){
       }
     }finally{
       if(active())results.removeAttribute("aria-busy");
-      if(toolAnchor&&active()&&toolAnchor.node.isConnected){
-        const delta=toolAnchor.node.getBoundingClientRect().top-toolAnchor.top;
-        if(Math.abs(delta)>1)window.scrollBy({left:0,top:delta,behavior:"instant"});
-      }
+      if(active())restoreInvestigationAnchor(toolAnchor);
     }
   }
   box.append(form,...(!history?[workflowGroup,stageLabel]:[]),status,results,action);
@@ -13995,6 +13999,9 @@ function navigate(v,push=true,internal=false){
       });
       const restoreScroll=()=>{
         if(revision!==visit||view!==v)return;
+        // Opening the inline investigation supersedes the saved list scroll
+        // position even if the first AP response has not arrived yet.
+        if(v==="observations"&&$("ap-review-tools")?.childElementCount)return;
         window.scrollTo(0,previous.scroll);
         // After a short scroll to a card on a scaled desktop, the restored
         // fullscreen action can land underneath the sticky application bar.
