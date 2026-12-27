@@ -19,6 +19,9 @@ def exercise(page, role):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     entry=page.locator("#nav [data-view=settings]")
+    if compact and not entry.is_visible():
+        page.locator("#menu-toggle").press("Enter")
+    expect(entry).to_be_visible()
     expect(entry).to_be_enabled()
     entry.press("Enter")
     tabs = page.locator("#settings-tabs")
@@ -42,12 +45,19 @@ def exercise(page, role):
         tabs.get_by_role("tab").first.press("ArrowDown")
         expect(tabs.get_by_role("tab").nth(1)).to_be_focused()
         page.keyboard.press("Home")
+    if desktop:
+        # Device-specific actions stay hidden until the initial roster arrives.
+        # Pressing Enter on a hidden summary would reopen the compact menu.
+        expect(page.locator("#test-results tr[data-id]")).to_have_count(1,timeout=15000)
     if writable:
         account = page.locator("#settings-control-account")
-        expect(account).not_to_have_attribute("open","")
+        expect(account.locator(":scope > summary")).to_be_visible()
+        expect(account).to_have_js_property("open",False)
         account.locator(":scope > summary").press("Enter")
+        expect(account).to_have_js_property("open",True)
         expect(account.locator("#v15-control-account-slot")).to_be_visible()
         account.locator(":scope > summary").press("Enter")
+        expect(account).to_have_js_property("open",False)
     else:
         expect(page.locator("#settings-control-account")).to_have_count(0)
     if not desktop:
@@ -61,7 +71,8 @@ def exercise(page, role):
         expect(page.locator("#workspace-panels")).to_have_attribute("aria-labelledby", "settings-tab-"+key)
         if key=="collection":
             manual=page.locator("#settings-manual-cadence")
-            expect(manual).not_to_have_attribute("open","")
+            expect(manual).to_be_visible()
+            expect(manual).to_have_js_property("open",False)
             manual.locator(":scope > summary").press("Enter")
             interval = page.get_by_label("업무 주기",exact=True)
             expect(interval).to_have_value("60")
@@ -73,7 +84,8 @@ def exercise(page, role):
         if key=="quality":
             for selector in ("#ap-watch-conditions","#settings-collection-quality","#v15-hang-advanced-details"):
                 panel=page.locator(selector)
-                expect(panel).not_to_have_attribute("open","")
+                expect(panel).to_be_visible()
+                expect(panel).to_have_js_property("open",False)
                 panel.locator(":scope > summary").press("Enter")
                 expect(panel).to_have_attribute("open","")
             expect(page.locator("#operator-reference-thresholds")).to_have_count(0)
@@ -87,6 +99,8 @@ def exercise(page, role):
         if key=="display":
             expect(page.locator("#operator-display-settings")).to_have_attribute("open","")
             light=page.locator('#v15-display-theme [data-setting-value="light"]')
+            expect(light).to_be_visible()
+            expect(light).to_be_enabled()
             light.press("Space")
             expect(light).to_have_attribute("aria-pressed","true")
             count=page.locator('#v15-display-ap-size [data-setting-value="100"]')
