@@ -10,14 +10,14 @@ from types import SimpleNamespace
 import unittest
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.desktop_operations import DesktopOperations
 from awqm.desktop_web import desktop_server
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import COOKIE, RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import COOKIE, RestrictedTLS, handler_for
 from awqm.model import Radio
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from test_diagnostic_web import certificate
 from test_operator_floor_clients import WALL, OWNER, ap, samples, FloorClientHistory, complete_area_counts
 

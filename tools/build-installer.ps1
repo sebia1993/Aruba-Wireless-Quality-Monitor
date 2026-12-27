@@ -15,12 +15,6 @@ if ($exeFiles.Count -ne 1 -or $exeFiles[0].Name -cne 'AWQM.exe') { throw 'Expect
 $embeddedVersion = (& $program --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $embeddedVersion -cne $version) { throw 'Payload version mismatch.' }
 
-$archive = (Resolve-Path -LiteralPath "AWQM_${version}_Win11_x64.zip").Path
-$manifest = (Get-Content -LiteralPath 'SHA256SUMS.txt' -Raw).Trim() -split '\s+'
-if ($manifest.Count -ne 2 -or $manifest[1] -cne [IO.Path]::GetFileName($archive) -or
-    $manifest[0] -ine (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash) {
-    throw 'Offline service package digest mismatch.'
-}
 if (!$Compiler) {
     $installed = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if ($installed) {
@@ -31,12 +25,11 @@ if (!$Compiler) {
 }
 $Compiler = (Resolve-Path -LiteralPath $Compiler).Path
 $out = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
-$manifestPath = (Resolve-Path -LiteralPath 'SHA256SUMS.txt').Path
 $appIcon = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../awqm/assets/app.ico')).Path
 # Embed the Inno Setup package in the single public launch-or-install executable.
 $temp = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ("awqm-build-" + [guid]::NewGuid().ToString("N")))).FullName
 try {
-    & $Compiler "/DProductVersion=$version" "/DPayload=$payloadDir" "/DServiceArchive=$archive" "/DServiceManifest=$manifestPath" "/DAppIcon=$appIcon" "/O$temp" (Join-Path $PSScriptRoot 'windows-installer.iss')
+    & $Compiler "/DProductVersion=$version" "/DPayload=$payloadDir" "/DAppIcon=$appIcon" "/O$temp" (Join-Path $PSScriptRoot 'windows-installer.iss')
     $inner = Join-Path $temp 'AWQM-Setup.exe'
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $inner -PathType Leaf)) { throw 'Windows installer build failed.' }
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

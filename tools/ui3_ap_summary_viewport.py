@@ -87,7 +87,8 @@ def main():
                     expect(page.locator(".operator-ap-note-editor")).to_be_hidden()
                     if screenshot := os.environ.get("AWQM_AP_SUMMARY_SCREENSHOT"):
                         page.screenshot(path=screenshot)
-                    ssid_heading=page.locator("#detailBody h4").filter(has_text="SSID별 연결")
+                    ssid_heading=page.locator("#detailBody .ap-ssid-details > summary")
+                    ssid_heading.press("Enter")
                     ssid_heading.scroll_into_view_if_needed()
                     expect(ssid_heading).to_be_in_viewport()
                     equipment.get_by_text("장비·메모", exact=True).press("Enter")

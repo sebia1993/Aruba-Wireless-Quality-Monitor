@@ -10,10 +10,10 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
-from awqm.web_config import tls_context
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.web_config import tls_context
 from awqm.storage import Radio, Store
 from awqm.user_interests import MAX_PER_USER, InterestRejected, UserInterests
 from test_diagnostic_web import certificate
@@ -352,7 +352,7 @@ class UserInterestsHTTPTests(unittest.TestCase):
             roles = {"alice": "operator", "bob": "admin"}
             auth = Auth(roles, lambda u, pw: pw == "pw", audit_sink=audit.auth_event)
             from ipaddress import IPv4Network
-            from awqm.web_config import WebConfig, cert_expiry
+            from tools.fixtures.https.web_config import WebConfig, cert_expiry
             cfg = WebConfig("127.0.0.1", "127.0.0.1:0", 0, (IPv4Network("127.0.0.1/32"),), "w1", cert, key, roles, cert_expiry(cert, "127.0.0.1"))
             proxy = SimpleNamespace(**vars(cfg))
             server = RestrictedTLS(

@@ -80,7 +80,7 @@ class NativeWindowsHistoryReset(unittest.TestCase):
         plan=preview(root,"desktop",Mode.HISTORY)
         allow=lambda:True
         with patch.object(gate,"_native_scope_root",return_value=root), \
-             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+             patch.object(gate,"_desktop_scm_state",return_value="missing"):
             result=reset.run_windows_desktop_history_reset(plan,backup=False,authorized=allow)
             self.assertEqual(result.status,"completed")
             self.assertEqual(reset.resume_windows_desktop_history_reset(plan,result.intent,phase="closeout",

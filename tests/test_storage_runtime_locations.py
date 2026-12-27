@@ -105,7 +105,7 @@ class RuntimeStorageLocations(unittest.TestCase):
         from contextlib import ExitStack
         from threading import Event
         from awqm.service_config import Config,Target
-        from awqm.service_runtime import build_diagnostic_runtime
+        from awqm.diagnostic_runtime import build_diagnostic_runtime
         startup=locations.resolve_runtime_storage_locations(self.state,owner="desktop")
         candidate=self.root/"new volume"/"AWQM-backup"
         def flip():
@@ -115,32 +115,29 @@ class RuntimeStorageLocations(unittest.TestCase):
             selected=store.bound_selection(self.data,candidate,(locations._directory(self.data)[1],
                              locations._directory(candidate)[1]),1)
             self.record.write_bytes(selected.encode())
-        cfg=Config(self.state,"fixture","desktop",self.state/"not-used",
-                   (Target("lab","192.0.2.1","fixture",self.state/"unused"),))
+        cfg=Config(self.state,"fixture","desktop",
+                   (Target("lab","192.0.2.1","fixture"),))
         with ExitStack() as stack:
             with self.assertRaisesRegex(ValueError,"storage selection changed"):
                 build_diagnostic_runtime(cfg,stack,lambda _:self.fail("SSH started"),Event(),
-                    desktop=True, core_only=True, startup_storage=startup, before_store=flip,
+                    core_only=True, startup_storage=startup, before_store=flip,
                     store_factory=lambda *a,**k:self.fail("no writer may open stale or newly selected topology"))
         self.assertFalse((self.data/"core.db").exists())
         self.assertFalse(self.backup.exists())
         self.assertEqual([],list(candidate.iterdir()))
 
-    def test_corrupt_record_blocks_before_desktop_diagnostics_and_service_store(self):
+    def test_corrupt_record_blocks_before_desktop_diagnostics_and_runtime_store(self):
         self.record.parent.mkdir(parents=True)
         self.record.write_bytes(b"broken")
         from awqm.device_web import DeviceWeb
-        from awqm.service_runtime import build_diagnostic_runtime
+        from awqm.diagnostic_runtime import build_diagnostic_runtime
         with patch("awqm.local_diagnostics.LocalDiagnostics") as diagnostics:
             with self.assertRaises(ValueError):
                 DeviceWeb(SimpleNamespace(root=self.state))
             diagnostics.assert_not_called()
-        # Unit fixture has no SCM account; native SCM identity is tested in
-        # hosted_scm_validation. Exercise the same resolver with a checked SID.
-        with patch("awqm.service_runtime.check_identity",return_value="fixture-sid"):
-            with self.assertRaises(ValueError):
-                build_diagnostic_runtime(SimpleNamespace(root=self.state,account="fixture"),None,None,None,
-                                         store_factory=lambda *a,**k:self.fail("store opened"))
+        with self.assertRaises(ValueError):
+            build_diagnostic_runtime(SimpleNamespace(root=self.state),None,None,None,
+                                     store_factory=lambda *a,**k:self.fail("store opened"))
         self.assertFalse(self.data.exists())
         self.assertFalse(self.backup.exists())
 
@@ -164,24 +161,13 @@ class RuntimeStorageLocations(unittest.TestCase):
             locations.resolve_runtime_storage_locations(self.state,owner="desktop")
         self.assertTrue(self.backup.is_dir())
 
-    def test_other_scope_and_service_acl_denied(self):
+    def test_other_scope_and_legacy_service_storage_denied(self):
         other=self.root/"other scope"
         self._write_selected(other/"bucket"/"AWQM-backup")
         with self.assertRaisesRegex(ValueError,"protected"):
             locations.inspect_runtime_storage_locations(self.state,owner="desktop",protected_roots=(other,))
-        # On Windows the real protected-profile check may reject this
-        # synthetic temp location even earlier. Exercise ACL denial separately.
-        with self.assertRaises((PermissionError,ValueError)):
+        with self.assertRaises(ValueError):
             locations.inspect_runtime_storage_locations(self.state,owner="service")
-        seen=[]
-        def acl(path):
-            seen.append(path)
-            if path.name=="AWQM-backup":
-                raise PermissionError("unapproved ACL")
-        with patch("awqm.service_storage_topology._protected_user_profiles",return_value=()):
-            with self.assertRaises(PermissionError):
-                locations.inspect_runtime_storage_locations(self.state,owner="service",check_service_acl=acl)
-        self.assertIn(self.record,seen)
 
     def test_self_diagnostics_measures_collection_separately_from_state_audit(self):
         from awqm.self_diagnostics import deduplicated_database_bytes
@@ -231,14 +217,14 @@ class RuntimeStorageLocations(unittest.TestCase):
         from contextlib import ExitStack
         from threading import Event
         from awqm.service_config import Config,Target
-        from awqm.service_runtime import build_diagnostic_runtime
+        from awqm.diagnostic_runtime import build_diagnostic_runtime
         external=self._write_selected()
         self.record.write_bytes(locations.LocationSelectionStore(self.state,owner="desktop").bound_selection(
             self.data,external,(locations._directory(self.data)[1],locations._directory(external)[1]),1).encode())
-        cfg=Config(self.state,"fixture","desktop",self.state/"not-used",(Target("lab","192.0.2.1","fixture",self.state/"unused"),))
+        cfg=Config(self.state,"fixture","desktop",(Target("lab","192.0.2.1","fixture"),))
         with ExitStack() as stack:
             runtime=build_diagnostic_runtime(cfg,stack,lambda _:self.fail("no SSH"),Event(),
-                                              desktop=True,backup_owner_authorized=lambda:True)
+                                              backup_owner_authorized=lambda:True)
             maint=runtime.maintenance.maintenance
             result,_=maint.manual_backup(authorized=lambda:True)
             self.assertEqual(result.state,"verified")
@@ -254,7 +240,7 @@ class RuntimeStorageLocations(unittest.TestCase):
             if replaced:external.mkdir()
             with ExitStack() as stack:
                 runtime=build_diagnostic_runtime(cfg,stack,lambda _:self.fail("no SSH"),Event(),
-                                                  desktop=True,backup_owner_authorized=lambda:True)
+                                                  backup_owner_authorized=lambda:True)
                 self.assertEqual(runtime.engine.store.root,self.data)
                 stale,_=runtime.maintenance.maintenance.manual_backup(authorized=lambda:True)
                 self.assertEqual(stale.state,"owner_unavailable")

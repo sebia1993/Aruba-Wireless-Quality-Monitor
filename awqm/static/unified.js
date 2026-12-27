@@ -3785,7 +3785,7 @@ window.AwqmUnified = (() => {
     line.append(node("strong",text),
       node("span","마지막 게시 "+time(data.published_at)+" · 마지막 관측 "+(samples.length?time(Math.max(...samples)):"미확인")),
       node("span","점검 제외 "+(Number.isSafeInteger(excluded)?excluded+"대":"미확인")),
-      button("확인 후보 전체 보기"+(summary.total==null?"":" ("+measure(summary.total,"건")+")"),()=>actions.kpi("incidents"),"operator-candidates-all"));
+    );
     // Distinguish the published inventory from live RF measurements. Keep
     // the per-radio trend expandable without duplicating the candidate list.
     const source=node("details",null,"wlc-coverage-detail");
@@ -3955,11 +3955,6 @@ window.AwqmUnified = (() => {
       },"fullscreen");
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
     }
-    if(overview && actions.openCurrentIncidents){
-      const cases=button("현재 장애 기록",actions.openCurrentIncidents,"overview-open-current-incidents");
-      cases.title="RF 확인 후보와 구분된 실제 영향 확인 기록을 볼 수 있습니다.";
-      right.append(cases);
-    }
     summary.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":
@@ -3975,6 +3970,34 @@ window.AwqmUnified = (() => {
       item.dataset.focusKey = "kpi-" + routes[i];
       item.addEventListener("click",()=>actions.kpi(routes[i]==="incidents"&&data.rf_candidates?"suspected-ap":routes[i]));
     });
+    if(overview){
+      const {observed,expected}=operatorOverview(data,actions.limited);
+      const known=expected>0&&observed!=null&&observed<=expected;
+      const partial=known&&observed<expected;
+      const coverageText=partial?(expected-observed)+"대 미수집 · 상태 확인":known?"WLC 수집 내역 보기":
+        expected===0?"WLC 등록하기":"마지막 수집 확인";
+      const collection=kpi("수집 상태",known?observed+" / "+expected+"대":expected===0?"미등록":"미확인",
+        coverageText,partial?"warn":known?"good":"",true);
+      const rf=data.rf_candidates;
+      const n=data.available&&!data.paused?rf?.suspected_aps?.total:null;
+      const qty=Number.isSafeInteger(n);
+      const quality=kpi("무선 품질",qty?measure(n)+"대":"미측정",
+        (qty?"이상 징후 AP · Radio "+measure(rf.candidate_total,"개"):"관측 자료 확인")+
+        (partial||rf?.coverage_status==="partial"?" · 일부 관측":""),n>0?"warn":"",true);
+      quality.title="무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.";
+      const incident=kpi("장애 현황","확인 중","미종결 기록 · 신고 시각 조사","",true);
+      const status=node("div",null,"status-cards");
+      for(const [card,key,open] of [[collection,"collection",actions.collectionDetail],
+        [quality,"quality",()=>actions.kpi("suspected-ap")],[incident,"incidents",()=>actions.openCurrentIncidents(false)]]){
+        card.dataset.focusKey="overview-"+key;
+        card.addEventListener("click",open);
+        status.append(card);
+      }
+      summary.append(status);
+      actions.overviewIncidentSummary?.(incident);
+      kpis.lastElementChild.remove();
+      kpis.classList.add("inventory-summary");
+    }
     summary.append(kpis);
     if(!data.available) {
       const reason = data.radio_observation?.publication?.reason;

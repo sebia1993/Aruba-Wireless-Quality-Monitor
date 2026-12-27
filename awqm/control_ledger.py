@@ -1,9 +1,7 @@
 """Isolated control-plane ledger and cross-session mutual exclusion (FIX-02, V141-07).
 
-Stored under <state_root>/control/ — strictly outside config/, secrets/, data/, and logs/ —
-so neither UI-012 online DB restore nor data_rollback.py (which replaces data/ and logs/)
-can roll back active reboot locks, transmission status, idempotency keys, or reboot audit
-records, and without colliding with data_rollback._config_unchanged(config/, secrets/).
+The control ledger lives outside config/, data/ and logs/ so that restoring
+observations cannot revert locks, command idempotency keys or reboot records.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -75,7 +73,7 @@ def _mutex_name(root: Path) -> str:
 
 @contextmanager
 def cross_session_mutex(root: Path, *, timeout: float = 5.0, strict_global: bool = False):
-    """Acquire cross-session mutual exclusion between Desktop user session and Service Session 0."""
+    """Prevent concurrent control or restore across Windows user sessions."""
     root = Path(root).resolve()
     control_dir = safe_path(root, CONTROL_DIR)
     if not (strict_global and sys.platform == "win32"):
@@ -262,23 +260,18 @@ def _release_win32_mutex(handle):
 class ControlLedger:
     """Durable, hash-chained control-plane ledger isolated under <state_root>/control/."""
 
-    def __init__(self, state_root, *, clock=time.time, service_owner=None):
+    def __init__(self, state_root, *, clock=time.time):
         self.root = Path(state_root).resolve()
         self.clock = clock
-        self._service_owner=service_owner
         self.control_dir = safe_path(self.root, CONTROL_DIR)
         self.db_path = safe_path(self.root, LEDGER_DB)
         self._init_schema()
 
     def _mutex(self):
-        return cross_session_mutex(self.root,strict_global=True) if self._service_owner is not None else cross_session_mutex(self.root)
+        return cross_session_mutex(self.root)
 
     def _connect(self):
-        if self._service_owner is not None:
-            from .service_storage_security import prepare_runtime_service_control_ledger
-            prepare_runtime_service_control_ledger(self.root,self._service_owner)
-        else:
-            self.control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.control_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         db = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")

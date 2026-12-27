@@ -3,7 +3,7 @@ import ipaddress,json,re,ssl
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime,timezone
-from .service_config import safe_path
+from awqm.service_config import safe_path
 from .auth import validate_roles
 
 def tls_context(cert, key):

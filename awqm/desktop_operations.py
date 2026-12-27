@@ -550,8 +550,7 @@ class DesktopOperations:
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
-        state = self._service_state()
-        if (filters.get("noc_current") == "1" and state in ("stopped", "missing")
+        if (filters.get("noc_current") == "1"
                 and not getattr(self.devices, "handoff_pending", False)):
             result.update(hang_web.noc_current(view,self.root,filters,admin=True,
                 owners={p.id:p.host for p in self.devices.profiles.list()}))
@@ -563,19 +562,11 @@ class DesktopOperations:
             except (OSError, ValueError, RuntimeError, SqliteError, AttributeError):
                 result["incident_review"]={"schema":1,"state":"unavailable"}
         if getattr(view, "observation_scope", None) is not None:
-            # Do not substitute the unscoped delegated ledger in Service mode.
-            if state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
+            if not getattr(self.devices, "handoff_pending", False):
                 result.update(hang_web.overview(view, self.root,
                     scope_owners={profile.id: profile.host for profile in self.devices.profiles.list()}))
             return result
-        if state == "running":
-            from .hang_local_client import LocalServiceUnavailable, service_request
-            try:
-                code, current = service_request("GET", "/api/hang/overview", {})
-                result.update(current if code == 200 else {"hang_summary_unavailable": True})
-            except LocalServiceUnavailable:
-                result["hang_summary_unavailable"] = True
-        elif state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
+        if not getattr(self.devices, "handoff_pending", False):
             result.update(hang_web.overview(view, self.root))
             result.update(ap_stability_api.overview(view, filters, admin=True,
                 controllers=registered, writable=storage.get("writer_active") is True,
@@ -792,10 +783,6 @@ class DesktopOperations:
             "registered_controllers": registered or None,
         }
 
-    def _service_state(self):
-        status = getattr(self.devices, "service_status", None)
-        return status() if status else "missing"
-
     def _incident_context(self):
         profiles = tuple(self.devices.profiles.list())
         def focus(physical_ids):
@@ -807,23 +794,14 @@ class DesktopOperations:
                     {(keys[key], slot) for key, slot in noted if key in keys})
         return {"root": self.root, "admin": True, "aliases": self._search_ap_locations,
                 "registered": tuple(p.id for p in profiles), "owners": {p.host: p.id for p in profiles},
-                "owner": self._service_state() in ("missing", "stopped") and not self.devices.handoff_pending,
+                "owner": not self.devices.handoff_pending,
                 "focus": focus}
 
     def _hang(self, path, request):
         route = path.path
         fields = request.get("fields")
-        service_state = self._service_state()
-        if service_state == "running":
-            from .hang_local_client import LocalServiceUnavailable, delegated_hang_request
-            try:
-                return delegated_hang_request(self.devices, self.diagnostics.view(), path, request)
-            except LocalServiceUnavailable:
-                return 503, {"error": "service_owner_required"}
         if self.devices.handoff_pending:
-            return 503, {"error": "service_owner_required"}
-        if service_state not in ("missing", "stopped"):
-            return 503, {"error": "service_owner_required"}
+            return 503, {"error": "local_collection_unavailable"}
         if "fields" not in request and route in hang_web.READS:
             owners = {p.host: p.id for p in self.devices.profiles.list()}
             return hang_web.read(path, self.diagnostics.view(), self.record,
@@ -832,7 +810,7 @@ class DesktopOperations:
             raise ValueError("invalid hang request")
         with self.devices.lock:
             if self.devices.handoff_pending or self.devices.closed:
-                return 503, {"error": "service_owner_required"}
+                return 503, {"error": "local_collection_unavailable"}
             if route == "/api/hang/action" and isinstance(fields, dict):
                 return self.diagnostics.record_hang_action(fields, self.record)
             if route == "/api/hang/policy" and "fields" not in request:
@@ -964,7 +942,7 @@ class DesktopOperations:
                 return 200,self._reset_backup_review.status(owner,fields["job"])
             except StalePlan:
                 return 409,{"error":"reset_preview_changed"}
-        if self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+        if self.devices.handoff_pending:
             return 409,{"error":"reset_local_scope_unavailable"}
         if action in ("backup_destination_review","backup_acknowledge","backup_create_only"):
             required=({"action","receipt","mode","destination"} if action=="backup_destination_review" else
@@ -1102,7 +1080,7 @@ class DesktopOperations:
                 return 409,{"error":"reset_local_scope_unavailable"}
             plan=preview(root,"desktop",Mode(fields["mode"]))
             authorize()
-            if self.devices.closed or self.devices.handoff_pending or self._service_state() not in ("missing","stopped"):
+            if self.devices.closed or self.devices.handoff_pending:
                 return 409,{"error":"reset_local_scope_unavailable"}
             receipt=self._reset_confirmations.issue(owner,plan,backup=fields["backup"])
             runnable=False
@@ -1141,7 +1119,7 @@ class DesktopOperations:
                 and not self.devices.closed and not self.devices.handoff_pending
                 and self.devices.batch is None and self.devices._exception_probe is None
                 and self.devices._ownership()=="idle"
-                and self._service_state() in ("missing","stopped")
+
                 and self.diagnostics.status().get("writer_active") is False)
 
     def _storage_threshold_settings(self,request,owner,authorize):
@@ -1153,7 +1131,7 @@ class DesktopOperations:
         def admitted():
             authorize()
             return (not self.devices.closed and not self.devices.handoff_pending
-                    and self._service_state() in ("missing","stopped")
+
                     and self._current_storage_paths()==self.storage_paths)
         policy=getattr(self.diagnostics,"storage_threshold",None)
         if policy is None or not admitted():
@@ -1193,7 +1171,7 @@ class DesktopOperations:
         def admitted():
             authorize()
             return (not self.devices.closed and not self.devices.handoff_pending
-                    and self._service_state() in ("missing", "stopped"))
+                    )
         def revision(record):
             return hashlib.sha256(record.encode()).hexdigest()
         def describe(record, now):
@@ -1261,7 +1239,7 @@ class DesktopOperations:
             try:
                 authorize()
                 return (not self.devices.closed and not self.devices.handoff_pending
-                        and self._service_state() in ("missing","stopped")
+
                         and runtime is not None and self.diagnostics._runtime is runtime
                         and background is not None and not background.maintenance.stop_requested.is_set())
             except Exception:
@@ -1310,7 +1288,7 @@ class DesktopOperations:
             try:
                 authorize()
                 return (not self.devices.closed and not self.devices.handoff_pending
-                        and self._service_state() in ("missing", "stopped"))
+                        )
             except (ExportDenied, OSError, RuntimeError):
                 return False
 
@@ -1444,7 +1422,7 @@ class DesktopOperations:
 
         def quiescent():
             return (self._reset_storage_clear() and authorized() and not self.devices.handoff_pending
-                    and self._service_state() in ("missing","stopped")
+
                     and self.devices.batch is None and self.devices._exception_probe is None
                     and self.devices._ownership()=="idle"
                     and self.diagnostics.status().get("writer_active") is False)
@@ -1534,7 +1512,7 @@ class DesktopOperations:
                 return False
 
         def quiescent():
-            return (self._reset_storage_clear() and authorized() and self._service_state() in ("missing","stopped")
+            return (self._reset_storage_clear() and authorized()
                     and self.devices.batch is None and self.devices._exception_probe is None
                     and self.devices._ownership()=="idle"
                     and self.diagnostics.status().get("writer_active") is False)
@@ -1692,8 +1670,8 @@ class DesktopOperations:
                 raise ValueError("invalid storage threshold route")
             return self._storage_threshold_settings(request,restore_owner,authorize_restore)
         if path.path == ap_stability_api.ROUTE:
-            if self._service_state() not in ("missing", "stopped") or self.devices.handoff_pending:
-                return 503, {"error":"service_owner_required"}
+            if self.devices.handoff_pending:
+                return 503, {"error":"local_collection_unavailable"}
             view = self.diagnostics.view()
             registry = {p.id: p.host for p in self.devices.profiles.list()}
             options = dict(admin=True, actor="desktop-user", audit=self.record,
@@ -1971,7 +1949,7 @@ class DesktopOperations:
                 incident_context=self._incident_context() if path.path in
                 ("/api/incidents/targets", "/api/incidents/cases", "/api/observations/aps", "/api/observations/ap") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
-                preflight=lambda: evaluate_preflight(self.root),
+                preflight=lambda: evaluate_preflight(self.root, profiles=self.devices.profiles.list()),
                 source="desktop", role="operator",
                 desktop_cache=cache,
                 wlc_note_ids=self.wlc_note_ids, ap_note_ref=self.ap_note_ref,
@@ -2032,9 +2010,7 @@ class DesktopOperations:
                         if physical:
                             row["focus_id"]=active.get(self.interests.ap_fingerprint(physical))
             if status == 200 and path.path in hang_web.ROW_ROUTES and not getattr(self.devices, "handoff_pending", False):
-                state = self._service_state()
-                if state in ("stopped", "missing"):
-                    hang_web.mark_rows(view, path.path, data, self.root)
+                hang_web.mark_rows(view, path.path, data, self.root)
             return status,data
         if path.path in {
             "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",
@@ -2164,8 +2140,6 @@ class DesktopOperations:
 
         def proof():
             authorize()
-            if self._service_state() not in ("missing","stopped"):
-                raise ExportDenied("Collection belongs to another host")
             with self.devices.lock:
                 if self.devices.closed or self.devices.handoff_pending or self.diagnostics.view() is not view:
                     raise ExportDenied("Local session changed")
@@ -2263,7 +2237,7 @@ class DesktopOperations:
             raise ExportDenied("local restore session required")
         def check_ready():
             authorize_restore()
-            if self.devices.closed or self.devices.handoff_pending or self._service_state() not in ("missing", "stopped"):
+            if self.devices.closed or self.devices.handoff_pending:
                 raise RestorePreviewError("settings_restore_owner_changed")
         prior = None
         def runtime():

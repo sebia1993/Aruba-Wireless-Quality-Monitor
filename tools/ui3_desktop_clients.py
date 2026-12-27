@@ -69,7 +69,7 @@ def exercise():
             expect(page.get_by_role("region", name="AP 요약",exact=True)).to_be_visible()
             expect(page.locator(".client-diagnostic, #ap-traffic-evidence")).to_have_count(0)
             assert actions == ["lookup"], actions
-            page.get_by_role("button", name="단말·사용량",exact=True).click()
+            page.get_by_role("button", name="연결 단말·사용량",exact=True).click()
             expect(page.locator(".client-diagnostic")).to_contain_text("기본 수집 모드")
             expect(page.locator("#ap-traffic-evidence")).to_be_visible()
             evidence = page.locator(".ap-client-evidence")
@@ -105,7 +105,7 @@ def exercise():
                 address.fill(CLIENT)
                 go.click()
                 page.locator(".client-match button").click()
-                page.get_by_role("button", name="단말·사용량",exact=True).click()
+                page.get_by_role("button", name="연결 단말·사용량",exact=True).click()
                 request = page.get_by_role("button", name="단말 표 조회 요청")
                 expect(request).to_be_visible()
                 page.once("dialog", lambda d: d.dismiss())

@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -56,46 +55,7 @@ class ResetFenceTests(unittest.TestCase):
             with (patch.object(desktop._profiles,"dashboard_port") as read,
                   patch("awqm.desktop_app.desktop_server") as boot,
                   self.assertRaises(RecoveryRequired)):
-                desktop.select(None)
+                desktop.select()
             read.assert_not_called()
             boot.assert_not_called()
             self.assertFalse((root/"devices.sqlite3").exists())
-
-    def test_service_open_is_blocked_before_config_or_runtime_recovery(self):
-        from awqm.data_reset_fence import RecoveryRequired
-        from awqm.service_runtime import run_service
-        with TemporaryDirectory() as temporary:
-            root=Path(temporary)
-            (root/RESET_MARKER).touch()
-            with (patch("awqm.service_runtime.load_config") as load,
-                  patch("awqm.service_runtime.service_lifetime") as lifetime,
-                  self.assertRaises(RecoveryRequired)):
-                run_service(root, Event())
-            load.assert_not_called()
-            lifetime.assert_not_called()
-            self.assertFalse((root/"logs").exists())
-
-    def test_service_rechecks_after_owner_lease_before_runtime_writes(self):
-        from contextlib import contextmanager, nullcontext
-        from types import SimpleNamespace
-        from awqm.data_reset_fence import RecoveryRequired
-        from awqm.service_runtime import run_service
-        with TemporaryDirectory() as temporary:
-            root=Path(temporary).resolve()
-
-            @contextmanager
-            def lock_admission():
-                (root/RESET_MARKER).touch()
-                yield
-
-            with (patch("awqm.service_runtime.load_config",return_value=SimpleNamespace(root=root,account="fixture")),
-                  patch("awqm.service_runtime.check_identity"), patch("awqm.service_runtime.check_layout"),
-                  patch("awqm.service_runtime.exclusive",return_value=nullcontext()),
-                  patch("awqm.service_runtime.collection_lease",side_effect=lock_admission),
-                  patch("awqm.service_runtime.install_runtime_crash_guards") as crash,
-                  patch("awqm.service_runtime.service_lifetime") as lifetime,
-                  self.assertRaises(RecoveryRequired)):
-                run_service(root, Event())
-            crash.assert_not_called()
-            lifetime.assert_not_called()
-            self.assertFalse((root/"logs").exists())

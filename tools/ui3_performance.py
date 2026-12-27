@@ -245,7 +245,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
             assert receipt.value.status == 200
             expect(busy).to_have_attribute("aria-busy", "false")
             if phase == "noc":
-                expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
+                expect(page.locator("#content [data-focus-key=kpi-radios] strong")).to_have_text("4,000")
             else:
                 expect(page.locator('.obs-hub-body [data-focus-key^="radio-"]')).to_have_count(50)
             paint(page)
@@ -294,15 +294,15 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
             raise RuntimeError(f"Inspect sustained growth in {phase}: {checks}")
 
     page.goto(url + "/#settings=" + token)
-    expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000", timeout=15000)
-    expect(page.locator("#content .ui-kpi strong").nth(1)).to_have_text("2,000")
+    expect(page.locator("#content [data-focus-key=kpi-radios] strong")).to_have_text("4,000", timeout=15000)
+    expect(page.locator("#content [data-focus-key=kpi-ap] strong")).to_have_text("2,000")
     search()
     evidence["wire_before_soak"] = wire_counts(wires)
     assert evidence["wire_before_soak"] == evidence["wire_before_ui"]
     refresh("observations", max(8, cycles // 4))
     evidence["wire_after_observations"] = wire_counts(wires)
     page.locator("#nav [data-view=overview]").click()
-    expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
+    expect(page.locator("#content [data-focus-key=kpi-radios] strong")).to_have_text("4,000")
     toggle = page.locator("#noc-mode")
     (toggle if toggle.count() else page.locator("#nav [data-view=noc]")).click()
     expect(page.locator("body")).to_have_attribute("data-screen", "noc")
@@ -312,7 +312,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     expect(page.locator(".operator-noc-card")).to_have_count(12)
     page.locator("#noc-detail-mode").click()
     expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
-    expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
+    expect(page.locator("#content [data-focus-key=kpi-radios] strong")).to_have_text("4,000")
     pause = page.locator('[data-focus-key="pause"]')
     pause.click()
     expect(pause).to_have_text("화면 갱신 재개")
@@ -322,7 +322,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     refresh("noc", cycles)
     (toggle if toggle.count() else page.locator("#nav [data-view=overview]")).click()
     expect(page.locator("body")).to_have_attribute("data-screen", "overview")
-    expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
+    expect(page.locator("#content [data-focus-key=kpi-radios] strong")).to_have_text("4,000")
     paint(page)
     check_lifetime("overview")
     evidence.update(requests=dict(events),peak_in_flight=probe.peak,

@@ -30,8 +30,8 @@ def trial(kind):
         window.browser=SimpleNamespace(open=browser_open,closed=Event());window.hwnd=0
         window.live=None;window._first_controller=False;window._browser_pending=False;window._shutting_down=False
         window.smoke=False;window._loop_running=True;window._local_web_failed=False;window._set_notice=Mock()
-        window.state='missing';window.controls={window.MODE:1,window.ADDRESS:2,window.COPY_ADDRESS:3}
-        window.tray_icon=Mock(registered=True);window._tray_sync=_TraySyncController(window.tray_icon,scm_query=lambda:'missing')
+        window.controls={window.MODE:1,window.ADDRESS:2,window.COPY_ADDRESS:3}
+        window.tray_icon=Mock(registered=True);window._tray_sync=_TraySyncController(window.tray_icon)
         window._sync_tray=lambda:window._evaluate_tray()
         window._shutdown=_ShutdownCoordinator(dashboard)
         locked=Event();holder=None
@@ -39,13 +39,14 @@ def trial(kind):
             def hold():
                 with devices.lock:locked.set();time.sleep(5)
             holder=Thread(target=hold);holder.start();assert locked.wait(2)
-        def endpoint(_):
+        read_profiles=profiles.list
+        def read_local_profiles():
             if kind=='file_read':time.sleep(5)
-            return None
+            return read_profiles()
         modules={'pywintypes':SimpleNamespace(error=OSError),'win32gui':SimpleNamespace(IsWindow=lambda _:False,SetWindowText=lambda *_:None,EnableWindow=lambda *_:None)}
         before=len(session.calls)
         try:
-            with patch.dict(sys.modules,modules),patch('awqm.desktop_app.approved_endpoint',side_effect=endpoint):
+            with patch.dict(sys.modules,modules),patch.object(profiles,'list',side_effect=read_local_profiles):
                 start=time.monotonic();window.open();open_elapsed=time.monotonic()-start
                 assert launch.wait(5);during=len(session.calls);still_running=monitor.state('WLC-1')['running']
                 start=time.monotonic();window.begin_shutdown();exit_elapsed=time.monotonic()-start

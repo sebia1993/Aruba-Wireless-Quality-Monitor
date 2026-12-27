@@ -808,7 +808,7 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertEqual(probe.call_count,10)
             self.assertEqual(self.profiles.list(),[])  # This is not S04 registration or collection.
 
-    def test_service_handoff_cancels_connection_and_waits_for_transport_close(self):
+    def test_retired_service_action_cannot_take_over_inflight_connection(self):
         entered,release = Event(),Event()
         def inspect(*args,stop,**kwargs):
             entered.set()
@@ -821,8 +821,9 @@ class DesktopRegistrationReview(unittest.TestCase):
                 pending=self.ports.submit(self.post,self.body)
                 self.assertTrue(entered.wait(3))
                 status,result=self.post({"action":"prepare_handoff"})
-                self.assertEqual(status,200,result)
-                self.assertEqual(result["local_ownership"],"draining")
+                self.assertEqual(status,400,result)
+                self.assertNotEqual(self.monitor.ownership_state(),"idle")
+                self.assertEqual(self.post({"action":"cancel_device_registration_review"}),(200,{"ok":True}))
                 release.set()
                 status,result=pending.result(5)
                 self.assertEqual(status,409,result)

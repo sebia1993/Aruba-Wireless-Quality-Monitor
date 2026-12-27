@@ -21,7 +21,7 @@ def check(page, base, token, width):
     summary = extra.locator(":scope > summary")
     expect(summary).to_have_text("도구")
     toolbar=page.get_by_role("group",name="AP 목록 도구줄")
-    expect(toolbar.get_by_label("AP 이름·MAC",exact=True)).to_be_visible()
+    expect(toolbar.get_by_label("AP 찾기",exact=True)).to_be_visible()
     assert toolbar.locator(":scope > *").evaluate_all(
         "(items)=>items.map(x=>x.id||x.querySelector('input').id)"
     )==["obs-hub-query","ap-pins-only","obs-radio-filter-details","ap-secondary-tools"]
@@ -67,7 +67,7 @@ def check(page, base, token, width):
     down.click()
     expect(page.locator("#obs-down-dialog")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(page.locator("#obs-down-dialog")).to_be_hidden()
+    expect(page.locator("#obs-down-dialog")).to_have_count(0)
     expect(down).to_be_focused()
     summary.press("Enter")
     filter_summary = page.locator("#obs-radio-filter-details > summary")
@@ -108,25 +108,34 @@ def check(page, base, token, width):
         & Node.DOCUMENT_POSITION_FOLLOWING)""")
     page.locator("#detail #close").click()
     expect(page.locator("#detail")).to_be_hidden()
-    # Status selection must not reset name, band or WLC.
-    query.fill("AP-3F")
+    # The search suspends local pins and band filters but preserves WLC.
     band.click()
-    page.locator("#obs-hub-wlc").select_option("WLC-1")
+    page.locator("#global-wlc").select_option("WLC-1")
     toolbar.get_by_role("button", name="관심 AP", exact=True).press("Enter")
     expect(toolbar.get_by_role("button", name="관심 AP", exact=True)).to_have_attribute("aria-pressed","true")
     expect(page.locator(".obs-applied-filters")).to_contain_text("관심 AP")
     expect(filter_summary).to_have_text("필터 (2)")  # one band + one pin toggle, not three
     expect(page.locator(".obs-hub-body")).to_contain_text("현재 조건에 해당하는 AP가 없습니다.")
+    query.fill("AP-3F")
+    expect(page.locator("#ap-search-notice")).to_contain_text("WLC-1")
+    expect(page.locator("#ap-pins-only")).to_be_hidden()
+    expect(cards).to_be_hidden()
+    expect(ap_rows).to_have_count(4)
+    query.fill("")
+    expect(page.locator("#ap-pins-only")).to_have_attribute("aria-pressed","true")
+    expect(filter_summary).to_have_text("필터 (2)")
+    expect(ap_rows).to_have_count(0)
     cards.get_by_role("button", name="전체 AP", exact=False).press("Enter")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_have_attribute("aria-pressed","true")
-    expect(query).to_have_value("AP-3F")
-    expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
+    expect(query).to_have_value("")
+    expect(page.locator("#global-wlc")).to_have_value("WLC-1")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
-    expect(ap_rows).to_have_count(4)
+    expect(ap_rows).to_have_count(5)
     cards.get_by_role("button", name="장애 확정 AP", exact=True).press("Enter")
     expect(cards.get_by_role("button",name="장애 확정 AP",exact=True)).to_have_attribute("aria-pressed","true")
     summary.press("Enter")
-    page.get_by_role("button",name="현재 장애 기록",exact=True).click()
+    page.locator("#nav [data-view=overview]").click()
+    page.locator("[data-focus-key=overview-incidents]").click()
     page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
     expect(page.locator("#incident-index")).to_contain_text("장애 AP · 서비스 영향 확인 기록")
     expect(page.locator("#incidents-hub").get_by_role("button", name="새로고침", exact=True)).to_be_visible()
@@ -154,13 +163,14 @@ def check_http_failure(page):
     outside=dict(hit,id="fixture-outside",controller="WLC-2",name="WRONG-WLC-AP")
     with patch("awqm.incident_workspace._hang",return_value=[hit,pending,outside]):
         page.locator("#ap-secondary-tools > summary").click()
-        page.get_by_role("button",name="현재 장애 기록",exact=True).click()
+        page.locator("#nav [data-view=overview]").click()
+        page.locator("[data-focus-key=overview-incidents]").click()
         with page.expect_response(lambda res: "/api/incidents/cases?" in res.url and
                                   "section=current" in res.url and "impact=confirmed" in res.url and
                                   "controller=WLC-1" in res.url) as response:
             page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
         assert [(row["id"],row["impact"]) for row in response.value.json()["rows"]]==[("fixture-confirmed",True)]
-        expect(page.get_by_role("tab",name="현재 장애")).to_be_focused()
+        expect(page.get_by_role("tab",name="현재 장애")).to_have_attribute("aria-selected","true")
         index=page.locator("#incident-index")
         expect(index.locator("tbody tr")).to_have_count(1)
         expect(index.locator("tbody tr")).to_contain_text("AP-3F-01")

@@ -81,7 +81,7 @@ def validate_local_service():
             state = service_state()
         except Exception:
             raise CollectionBusy("SCM state unavailable", reason="service_unknown") from None
-        if state not in ("missing", "stopped"):
+        if state != "missing":
             reason = "service_unknown" if state == "unknown" else "service_active"
             raise CollectionBusy("service may be active", reason=reason)
 

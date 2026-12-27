@@ -30,9 +30,9 @@ from playwright.sync_api import sync_playwright, expect
 from awqm import __version__
 from awqm.audit import AuditLog
 from awqm.aos8 import ControllerSnapshot
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from tools.https_validation import certificate
 from awqm.maintenance import write_json
 from awqm.model import Radio
@@ -40,7 +40,7 @@ from awqm.quality_ledger import QualityLedger
 from awqm.user_interests import UserInterests
 from awqm.storage import Store
 from awqm.selected_history import SelectedHistory, Receipt, PORT, STATS, RF, ARM
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 
 PASSWORD="synthetic-browser-only"
 ROLES={"fixture-operator":"operator","fixture-admin":"admin"}
@@ -544,7 +544,7 @@ def browser_test(output, display_channels=()):
             cert_expiry(cert,"127.0.0.1"))))
         stop=threading.Event()
         interests_store=UserInterests(root/"interests.db")
-        from awqm.operations import Operations
+        from tools.fixtures.https.operations import Operations
         operations=Operations(root/"operations.db",("WLC-1","WLC-2"),"fixture")
         server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,operations=operations,stop=stop,interests=interests_store),tls_context(cert,key))
         cfg.authority=f"127.0.0.1:{server.server_port}"
@@ -713,7 +713,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub")).to_contain_text("현장 미검증")
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
-                            page.locator('#quality-ap').click()
+                            page.locator('#nav [data-view=observations]').click()
                             expect(page.locator("#obs-hub-query")).to_have_value("")
                             open_ap_mode(page, "radios")
                             expect(page.locator("#obs-hub-query")).to_have_value("DEMO-BROWSER-0001")

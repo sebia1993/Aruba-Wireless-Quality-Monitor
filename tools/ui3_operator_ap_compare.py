@@ -51,7 +51,7 @@ def exercise(pw, output):
                     open_all_ap(page)
                     out=page.locator("#detailBody")
                     chip=out.locator(".operator-area-neighbors")
-                    btn=out.get_by_role("button",name="비교 담기",exact=True)
+                    btn=out.get_by_role("button",name="다른 AP와 비교",exact=True)
                     panel=page.locator("#operator-ap-comparison")
                     ap=lambda name: page.locator("#content").get_by_role("button",name=name,exact=True)
                     def open_more():

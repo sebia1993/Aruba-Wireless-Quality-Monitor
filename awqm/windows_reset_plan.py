@@ -58,45 +58,18 @@ def encode_windows_reset_plan(plan, intent, owner, *, stat_root):
     return payload
 
 
-def _service_refs_valid(refs):
-    if (type(refs) is not tuple or len(refs)>40000
-            or any(type(name) is not str or len(name)>260 or "\\" in name
-                   or len(_parts(name))!=2 or _parts(name)[0]!="secrets" for name in refs)
-            or refs!=tuple(sorted(set(refs))) or len({name.casefold() for name in refs})!=len(refs)):
-        raise RecoveryRequired()
-    return set(refs)
-
-
-def encode_service_reset_plan(plan,intent,owner,*,stat_root,service_refs):
-    """Service's protected configured credential references extend only its plan."""
-    payload=_encode_plan_payload(plan,intent,owner,stat_root=stat_root)
-    if decode_service_reset_plan(payload,plan.root,intent,owner,service_refs=service_refs)!=plan:
-        raise RecoveryRequired()
-    return payload
-
-
 def decode_windows_reset_plan(payload, root, intent, owner):
     """Desktop-only exact original plan; never stat live files."""
-    return _decode_reset_plan(payload,root,intent,owner,service_refs=None)
-
-
-def decode_service_reset_plan(payload,root,intent,owner,*,service_refs):
-    """Service-only recovery plan; refs must be from protected original proof."""
-    return _decode_reset_plan(payload,root,intent,owner,service_refs=_service_refs_valid(service_refs))
-
-
-def _decode_reset_plan(payload, root, intent, owner, *, service_refs):
-    """Shared exact inventory classification, without opening live files."""
     try:
         if (type(payload) is not bytes or not 0 < len(payload) <= MAX_PLAN_BYTES
                 or type(intent) is not PendingReset or intent.native is not True
-                or intent.scope != ("desktop" if service_refs is None else "service") or type(intent.mode) is not Mode
+                or intent.scope != "desktop" or type(intent.mode) is not Mode
                 or not _number(intent.target_count, 0, _MAX_ROWS + 1)
                 or type(intent.backup) is not bool or type(owner) is not str
                 or re.fullmatch(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}", owner) is None):
             raise ValueError()
         root = Path(root)
-        if not root.is_absolute() or (root.parts[-2:] != ("AWQM", "desktop") if service_refs is None else root.name!="AWQM"):
+        if not root.is_absolute() or root.parts[-2:] != ("AWQM", "desktop"):
             raise ValueError()
         value = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_fields)
         if (type(value) is not dict or value.keys() != _FIELDS or type(value["format"]) is not int
@@ -116,7 +89,7 @@ def _decode_reset_plan(payload, root, intent, owner, *, service_refs):
             if type(row) is not list or len(row) != 2:
                 raise ValueError()
             name, identity = row
-            if (not (_name_allowed(name) or service_refs is not None and type(name) is str and name in service_refs) or name.casefold() in names or type(identity) is not list
+            if (not _name_allowed(name) or name.casefold() in names or type(identity) is not list
                     or len(identity) != 5 or not _number(identity[0], 0, 2**64)
                     or not _number(identity[1], 1, 2**128) or not _number(identity[2], 0, 2**63)
                     or not _number(identity[3], -2**63, 2**63)
@@ -138,8 +111,7 @@ def _decode_reset_plan(payload, root, intent, owner, *, service_refs):
                 mixed.append(name)
         signature = sha256(json.dumps([str(root), base, intent.scope, intent.mode.value, rows, unknown],
                           ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
-        if (signature != intent.plan_signature or len(purge) + len(mixed) != intent.target_count
-                or service_refs is not None and service_refs != {name for name,_ in inventory if not _name_allowed(name)}):
+        if signature != intent.plan_signature or len(purge) + len(mixed) != intent.target_count:
             raise ValueError()
         return ResetPlan(root, intent.scope, intent.mode, tuple(purge), tuple(mixed),
                          signature, tuple(inventory), size, bool(mixed), unknown,

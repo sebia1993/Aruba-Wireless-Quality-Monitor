@@ -29,10 +29,10 @@ class DesktopQuickControls(unittest.TestCase):
                 port = other.getsockname()[1]
                 Profiles().set_dashboard_port(port)
                 with Dashboard() as dashboard, self.assertRaises(OSError):
-                    dashboard.select(None)
+                    dashboard.select()
                 self.assertIsNone(dashboard.devices)
             with Dashboard() as dashboard:
-                self.assertEqual(dashboard.select(None), f"http://127.0.0.1:{port}/")
+                self.assertEqual(dashboard.select(), f"http://127.0.0.1:{port}/")
                 dashboard.profiles.set_dashboard_port(0)
             self.assertEqual(Profiles().dashboard_port(), 0)
 
@@ -192,7 +192,7 @@ class DesktopQuickControls(unittest.TestCase):
                         patch.object(desktop_preferences, "set_startup",
                                      side_effect=lambda value: checked.update(enabled=value)) as write:
                     def enabled_items():
-                        return {item: enabled for item, _, enabled in window.management_menu_items()[1]}
+                        return {item: enabled for item, _, enabled in window.management_menu_items()[0]}
                     self.assertTrue(enabled_items()[window.AUTOSTART_ON])
                     self.assertFalse(enabled_items()[window.AUTOSTART_OFF])
                     g.SendMessage(window.hwnd, c.WM_COMMAND, window.AUTOSTART_ON, 0)

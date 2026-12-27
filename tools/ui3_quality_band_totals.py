@@ -70,6 +70,7 @@ def main():
                     detail=page.locator("#detailBody")
                     expect(detail.get_by_role("region",name="AP 요약",exact=True)).to_be_visible()
                     expect(detail.get_by_role("tab")).to_have_count(0)
+                    detail.locator(".ap-ssid-details > summary").click()
                     summaries=detail.locator(".ap-ssid-group > summary")
                     expect(summaries).to_have_count(2)
                     for label,count in (("Staff",13),("Guest",3)):

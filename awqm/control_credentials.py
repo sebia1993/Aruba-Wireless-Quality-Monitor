@@ -5,7 +5,7 @@ Strict isolation boundaries:
 - Owner Decision 1: ONLY accounts that enter `#` (Privileged EXEC) directly upon SSH login are permitted;
   separate `enable` password input, storage, or escalation is strictly prohibited and rejected.
 - Storage policy matches AGENTS.md: default is in-memory session storage (`remember=False`);
-  opt-in persistence uses Windows user DPAPI on Desktop or service-account protected storage + ACL on Service.
+  opt-in persistence uses the signed-in Windows user's DPAPI.
 - Control credentials are NEVER exported in general settings/policy backups and NEVER written to logs/audit.
 - AAA lockout guard: any SSH `AuthenticationException` immediately holds all new control logins
   (`auth_held=True`, 0 auto-retries) until operator re-verifies credentials.
@@ -26,24 +26,23 @@ from .fs_safe import atomic_write_text
 from .service_config import safe_path
 
 CONTROL_CRED_DESKTOP = "secrets/control-cred-desktop.json"
-CONTROL_CRED_SERVICE = "secrets/control-cred-service.json"
 CONTROL_ATTESTATIONS = "config/control-attestations.json"
 
 
-def _protect_secret(secret: str, *, owner: str) -> tuple[str, str]:
+def _protect_secret(secret: str) -> tuple[str, str]:
     """Protect control password using Windows DPAPI when available; refuse plaintext on disk."""
     raw = secret.encode("utf-8")
     if os.name == "nt":
         from . import dpapi
         blob = dpapi.protect(raw)
-        return "dpapi_service" if owner == "service" else "dpapi_user", base64.b64encode(blob).decode("ascii")
+        return "dpapi_user", base64.b64encode(blob).decode("ascii")
     # Non-Windows synthetic/CI fallback: fail closed for persistent storage unless explicitly allowed via test protector
     raise RuntimeError("dpapi_unavailable_use_session_memory")
 
 
 def _unprotect_secret(scheme: str, blob_b64: str) -> str:
     raw = base64.b64decode(blob_b64.encode("ascii"))
-    if scheme in ("dpapi_user", "dpapi_service") and os.name == "nt":
+    if scheme == "dpapi_user" and os.name == "nt":
         from . import dpapi
         return dpapi.unprotect(raw).decode("utf-8")
     raise RuntimeError("dpapi_unavailable")
@@ -61,16 +60,15 @@ class ControlCredentialStore:
         unprotector=None,
         clock=time.time,
     ):
+        if owner != "desktop":
+            raise ValueError("Control credentials require a local desktop profile")
         self.root = Path(state_root).resolve()
-        self.owner = "service" if owner == "service" else "desktop"
+        self.owner = owner
         self.clock = clock
-        self._protect = protector or (lambda s: _protect_secret(s, owner=self.owner))
+        self._protect = protector or _protect_secret
         self._unprotect = unprotector or _unprotect_secret
         self._lock = threading.RLock()
-        self._cred_path = safe_path(
-            self.root,
-            CONTROL_CRED_SERVICE if self.owner == "service" else CONTROL_CRED_DESKTOP,
-        )
+        self._cred_path = safe_path(self.root, CONTROL_CRED_DESKTOP)
         self._attest_path = safe_path(self.root, CONTROL_ATTESTATIONS)
         # In-memory session state (default storage policy)
         self._session_username: str = ""
@@ -81,14 +79,21 @@ class ControlCredentialStore:
         self._auth_held_at: int | None = None
         self._load_persisted_metadata()
 
+    def _read_persisted(self) -> dict:
+        doc = json.loads(self._cred_path.read_text(encoding="utf-8"))
+        if (not isinstance(doc, dict) or doc.get("kind") != "awqm_control_credential"
+                or doc.get("version") != 1 or doc.get("owner") != self.owner
+                or doc.get("remember") is not True):
+            raise ValueError("Unrecognized desktop control credential")
+        return doc
+
     def _load_persisted_metadata(self) -> None:
         if not self._cred_path.is_file():
             return
         try:
-            doc = json.loads(self._cred_path.read_text(encoding="utf-8"))
-            if isinstance(doc, dict) and doc.get("kind") == "awqm_control_credential":
-                self._session_username = str(doc.get("username") or "")
-                self._remember = bool(doc.get("remember"))
+            doc = self._read_persisted()
+            self._session_username = str(doc.get("username") or "")
+            self._remember = True
         except (OSError, ValueError):
             pass
 
@@ -176,7 +181,7 @@ class ControlCredentialStore:
             if self._session_username and self._session_password:
                 return self._session_username, self._session_password
             if self._remember and self._cred_path.is_file():
-                doc = json.loads(self._cred_path.read_text(encoding="utf-8"))
+                doc = self._read_persisted()
                 pw = self._unprotect(doc["protection_scheme"], doc["secret_blob"])
                 self._session_username = str(doc.get("username") or "")
                 self._session_password = pw
@@ -195,17 +200,12 @@ class ControlCredentialStore:
         with self._lock:
             has_persisted = self._remember and self._cred_path.is_file()
             has_secret = bool(self._session_password) or has_persisted
-            scope_note = (
-                "Service 계정 보호 저장소 + ACL (세션 보관 기본)"
-                if self.owner == "service"
-                else "세션 메모리 기본 · 선택 시 Windows 사용자별 DPAPI 보호"
-            )
             return {
                 "configured": bool(self._session_username) and has_secret,
                 "username": self._session_username,
                 "has_password": has_secret,
                 "remember": self._remember,
-                "storage_scope": scope_note,
+                "storage_scope": "세션 메모리 기본 · 선택 시 Windows 사용자별 DPAPI 보호",
                 "privileged_exec_direct_only": True,
                 "enable_password_supported": False,
                 "auth_held": self._auth_held,

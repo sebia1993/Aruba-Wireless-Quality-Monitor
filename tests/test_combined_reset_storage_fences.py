@@ -89,7 +89,7 @@ class CombinedFences(TestCase):
               patch.object(native,"settings_restore_guard",return_value=nullcontext()),
               patch.object(native,"resolve_runtime_storage_locations",
                            return_value=SimpleNamespace(revision=0,collection=collection)),
-              patch("awqm.desktop_app.service_state",return_value="stopped"),
+              patch("awqm.desktop_app.service_state",return_value="missing"),
               patch.object(native,"_pin_native_members",side_effect=demonstrate_pin)):
             for marker in markers:
                 marker.write_bytes(b"fixture")
@@ -142,7 +142,7 @@ class CombinedFences(TestCase):
         marker=root/".awqm-reset-pending.json"
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
               patch("awqm.collection_owner.NAME",r"Global\AWQM-reset-location-test-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             for owns in (False,True):
                 marker.write_bytes(b"malformed")
                 with self.assertRaises(LocationRejected):

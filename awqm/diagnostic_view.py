@@ -1218,7 +1218,7 @@ class DiagnosticView:
             return {"status":"current_unavailable"}
         return result
 
-    def history(self,token,start,end,resolution="raw",*,controller=""):
+    def history(self,token,start,end,resolution="raw",*,controller="",include_radio_clients=False):
         validate_filters(controller,"")
         if (not isinstance(token,str) or len(token)!=32 or resolution not in WINDOWS
             or type(start) is not int or type(end) is not int or not 0<=start<end or end-start>WINDOWS[resolution]):
@@ -1264,6 +1264,10 @@ class DiagnosticView:
         if any(r.get("source")!="aos8-cli-unvalidated" for r in samples):raise ValueError("invalid diagnostic provenance")
         if resolution=="raw":
             fields=("ap_name","controller","band","channel","observed_at","observed_at_kst","utilization","interference","noise","context_id","source")
+            # Expose the aggregate Radio association count only for the local
+            # incident comparison. This is neither a station history nor an AP total.
+            if include_radio_clients:
+                fields += ("clients",)
             time_field="observed_at"
         else:
             fields=("band","channel","bucket","bucket_kst","observed","valid","risky","utilization_avg","utilization_min","utilization_max","interference_avg","noise_avg","context_id","source")
@@ -1337,7 +1341,26 @@ class DiagnosticView:
         if self.incidents is None:raise ValueError("incident ledger unavailable")
         return self.incidents.review(ident,revision,request_id,user,verdict,reason,candidate)
 
-    def clients_page(self,query="",page=1,size=100,*,token=None,controller="",band=""):
+    def client_ap_owners(self):
+        """Under self.lock, resolve a WLC/name pair only if every Radio agrees."""
+        owners = {}
+        for radio in self.rows:
+            pair = radio["controller"], radio["ap_name"]
+            physical = self.ap_index.get(radio["id"])
+            if owners.setdefault(pair, physical) != physical:
+                owners[pair] = None
+        return owners
+
+    def current_client_rows(self, now):
+        """Ephemeral rows available to this scoped view. Never expose these raw rows."""
+        if (not self.client_enabled or not self.meta.get("available")
+                or not 0 <= now-self.meta.get("published_at", 0) <= 20):
+            return
+        for row in self.client_rows:
+            if 0 <= now-row["observed_at"] <= 180 and now < row.get("valid_until", 0):
+                yield row
+
+    def clients_page(self,query="",page=1,size=100,*,token=None,controller="",band="",ap_pairs=None):
         validate_filters(controller,band)
         if not isinstance(query,str) or len(query)>128 or type(page) is not int or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid client page")
@@ -1347,8 +1370,8 @@ class DiagnosticView:
             fields=("id","ap_name","controller","band","observed_at","health","snr","last_phy_rate","quality_score","quality_status","airtime","retry","candidate","scope","station_retry","station_start","station_end","station_tx_activity","confidence","peer_comparable","peer_degraded","candidate_scope")
             needle = query.casefold()
             ap_matches = ap_name_matcher(query)
-            matched = [r for r in self.client_rows if self.client_enabled and fresh
-                       and 0 <= now-r["observed_at"] <= 180 and now < r.get("valid_until", 0)
+            matched = [r for r in self.current_client_rows(now)
+                       if (ap_pairs is None or (r["controller"], r["ap_name"]) in ap_pairs)
                        and (token is None or r["id"] == token)
                        and matches(r,controller,band)
                        and (not needle or ap_matches(r["ap_name"]) or any(needle in str(r[k]).casefold() for k in ("ap_name","id","controller","band")))]

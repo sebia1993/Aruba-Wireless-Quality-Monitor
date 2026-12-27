@@ -9,11 +9,11 @@ Use the [full workflow](../.github/workflows/windows-build.yml) at the intended 
 | `windows` | Unit counts and skips, synthetic capacity and timing, packaged runtime including exact `awqm/assets/tray` inventory, native hosted `Shell_NotifyIcon` validation (`tools.tray_validation`), installer and candidate receipt |
 | `standard-user-launch` | Default launch, window hide/fallback accessibility, and upgrade from pinned `v0.47.0` and public `v1.0.13` under a disposable standard-user profile |
 | `installed-app` | Installed desktop UI, window hide-to-tray, and loopback collection including synthetic SQLite writes |
-| `service-lifecycle` | Service registration, restart, upgrade and rollback on the hosted Windows runner |
+| `service-lifecycle` | Desktop transition and negative checks for retired commands, stale program files, stopped registration and policy isolation. The stable job ID is retained for qualification. |
 | `dependency-audit` | Exact candidate dependency inventory and advisory check |
 | `browser-ui` | Real browser interactions, replay and active collection under synthetic load |
 
-Require the intended branch and SHA, a completed successful full run, and all six named jobs succeeding at that SHA in the same run attempt. Bind receipts and `AWQM-unified-installer` to that exact run. A partial SCM rerun or a success at a different source cannot qualify the combined candidate. [Candidate preparation](VALIDATION.md) records run/job URLs and artifact digests.
+Require the intended branch and SHA, a completed successful full run, and all six named jobs succeeding at that SHA in the same run attempt. Bind receipts and `AWQM-unified-installer` to that exact run. A partial job rerun or a success at a different source cannot qualify the combined candidate. [Candidate preparation](VALIDATION.md) records run/job URLs and artifact digests.
 
 ## Explicit publication modes
 
@@ -76,9 +76,9 @@ The corrected selector at 084b41a passed the [quick checks](https://github.com/s
 Both Chromium viewports saved a native CSV identical to the independently
 verified HTTPS response in the [browser run](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/45532402678).
 
-## Windows service lifecycle
+## Personal desktop transition
 
-The full folder-package workflow installs the frozen service under a temporary, dedicated local account on a disposable GitHub-hosted Windows Server runner. The fixture configures a synthetic controller and suspends its collection before startup. The service must decrypt its own DPAPI credential and publish a running heartbeat with collection paused. The job exercises the SCM failure-recovery policy, upgrades from a separately built v0.42.0 baseline, and restores the previous installation after a candidate start. The artifact records each verified phase and the candidate ZIP digest. Reboot on the target Windows 11 edition, field collection and the long run remain separate qualification steps.
+Keep the six existing job identifiers and the same-attempt release checks. The desktop installer rejects machine-wide mode and registered legacy service hosts. The disposable runner checks that retired commands cannot register services and that the personal app neither consumes the old dashboard policy nor changes legacy data. The standard-user job also upgrades a running v1.0.70 installation, verifies a new process and compares saved device, account, host-key and Radio information.
 
 ### Windows 11 first-launch release check
 

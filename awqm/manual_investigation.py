@@ -96,6 +96,7 @@ def run_manual_investigation(
     role="operator",
     manual_available=None,
     controller="",
+    report_at=None,
 ):
     """Analyze retained historical Radio data and overlapping Incidents without SSH or DB writes."""
     validate_filters(controller, "")
@@ -110,6 +111,8 @@ def run_manual_investigation(
         or end - start > WINDOWS[resolution]
     ):
         raise ValueError("invalid investigation window")
+    if report_at is not None and (type(report_at) is not int or not start <= report_at < end or resolution != "raw"):
+        raise ValueError("invalid report time")
     if not isinstance(target_id, str) or not target_id:
         raise ValueError("invalid target_id")
     if target_kind == "wlc":
@@ -174,13 +177,10 @@ def run_manual_investigation(
                     ap_name=ap["ap_name"],
                     resolved=True,
                 )
-                ap_names = set(ap["observed_names"]) | {ap["ap_name"]}
-                ctrls = set(ap["controllers"])
-                cl_page = view.clients_page(query=ap["ap_name"], page=1, size=50, controller=ap["controller"])
-                clients_on_target = [
-                    c for c in cl_page.get("rows") or ()
-                    if c.get("controller") in ctrls and c.get("ap_name") in ap_names
-                ]
+                owners = view.client_ap_owners()
+                pairs = {(r["controller"], r["ap_name"]) for r in selected_rows}
+                verified = {pair for pair in pairs if owners.get(pair) == ap["physical_id"]}
+                clients_on_target = view.clients_page(ap_pairs=verified, size=50)["rows"]
         elif target_kind == "radio":
             row = next((r for r in view.rows if r["id"] == target_id), None)
             if row is not None:
@@ -193,11 +193,10 @@ def run_manual_investigation(
                     band=row["band"],
                     resolved=True,
                 )
-                cl_page = view.clients_page(query=row["ap_name"], page=1, size=50, controller=row["controller"], band=row["band"])
-                clients_on_target = [
-                    c for c in cl_page.get("rows") or ()
-                    if c.get("controller") == row["controller"] and c.get("ap_name") == row["ap_name"]
-                ]
+                pair = row["controller"], row["ap_name"]
+                owner = view.client_ap_owners().get(pair)
+                if owner and owner == view.ap_index.get(row["id"]):
+                    clients_on_target = view.clients_page(ap_pairs={pair}, size=50, band=row["band"])["rows"]
         elif target_kind == "client":
             cl_res = view.clients_page(size=1, token=target_id)
             if cl_res.get("rows"):
@@ -250,7 +249,8 @@ def run_manual_investigation(
         attested_now = assessed and row.get("quality") == "local_operator_attested"
         any_attested_radio |= attested_now
         any_observed_radio |= assessed and row.get("quality") == "aos8_observed"
-        hist = view.history(row["id"], start, end, resolution, controller=controller if raw else "")
+        hist = view.history(row["id"], start, end, resolution, controller=controller if raw else "",
+                            include_radio_clients=source == "desktop" and report_at is not None)
         h_rows = hist["rows"]
         if hist["truncated"]:
             any_history_truncated = True
@@ -274,7 +274,20 @@ def run_manual_investigation(
         peak_at = None
         peak_score = -1
 
+        # Project at most three samples per Radio, from the same scoped read
+        # as the report. An observation exactly at the report time is distinct.
+        nearest = {}
         for sample in h_rows:
+            if report_at is not None:
+                at = sample["observed_at"]
+                side = "before" if at < report_at else "after" if at > report_at else "at"
+                if side not in nearest or abs(at-report_at) < abs(nearest[side]["at"]-report_at):
+                    nearest[side] = dict(offset=side, at=at, **{
+                        key: sample.get(key) for key in ("controller", "channel", "utilization", "interference", "noise")
+                    })
+                    count = sample.get("clients")
+                    if type(count) is int and count >= 0:
+                        nearest[side]["clients"] = count
             if sample.get("source"):
                 all_sources.add(sample["source"])
             if sample.get("context_id"):
@@ -376,6 +389,8 @@ def run_manual_investigation(
             "first_at": cov.get("first_at"),
             "last_at": cov.get("last_at"),
             "peak_at": peak_at,
+            **({"report_samples": sorted(nearest.values(), key=lambda p:p["at"])}
+               if report_at is not None else {}),
             "truncated": bool(hist["truncated"]),
             "candidates": candidates,
             "withheld": withheld,
@@ -453,6 +468,7 @@ def run_manual_investigation(
         "window": {
             "start": start,
             "end": end,
+            **({"report_at": report_at} if report_at is not None else {}),
             "start_kst": timestamp(start),
             "end_kst": timestamp(end),
             "resolution": resolution,

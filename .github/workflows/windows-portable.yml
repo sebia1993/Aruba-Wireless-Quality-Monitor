@@ -64,8 +64,6 @@ jobs:
             $version = (& .\AWQM.exe --version | Out-String).Trim()
             if ($LASTEXITCODE -ne 0 -or $version -ne (Get-Content "$env:GITHUB_WORKSPACE\VERSION.txt" -Raw).Trim()) { throw 'Version mismatch' }
             $modes = @(
-              @{ Args = @('--service','--smoke-test') },
-              @{ Args = @('--manager','smoke-test') },
               @{ Args = @('--collect-once','--help') },
               @{ Args = @('--dpapi-smoke-test') }
             )
@@ -78,13 +76,9 @@ jobs:
             & .\AWQM.exe --validate-cli cpu cpu-fixture.txt
             if ($LASTEXITCODE -ne 0) { throw 'Offline parser failed' }
             $PSNativeCommandUseErrorActionPreference = $false
-            & .\AWQM.exe --manager install
-            if ($LASTEXITCODE -eq 0) { throw 'Portable privileged install unexpectedly allowed' }
-            & .\AWQM.exe --service
-            if ($LASTEXITCODE -eq 0) { throw 'Portable SCM host unexpectedly allowed' }
-            foreach ($action in @('switch-program','reverse-program','rollback-data')) {
-              & .\AWQM.exe --manager $action
-              if ($LASTEXITCODE -eq 0) { throw "Portable manager action unexpectedly allowed: $action" }
+            foreach ($retired in @('--service', '--manager', '--stage-package', '--internal-service-uninstall-review', '--preflight')) {
+              & .\AWQM.exe $retired
+              if ($LASTEXITCODE -ne 2) { throw "Retired mode was not rejected: $retired" }
             }
             $global:LASTEXITCODE = 0
           } finally { Pop-Location }
@@ -204,7 +198,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "AWQM ${version} - Windows x64 portable preview" \
             --prerelease --latest=false \
-            --notes "Development/field-validation preview, not production-approved. Extract the Windows ZIP once: AWQM.exe only. Run without administrator privileges; open live device settings or use approved offline/read-only diagnostics. Actual Windows SCM service lifecycle and privileged manager operation are excluded from this portable preview; legacy protected onedir source path retained. Windows CI, synthetic capacity/HTTPS/history/SQLite lifecycle checks, actual synthetic Chromium UI and exact dependency advisory audit must pass before this publication. Source commit: $GITHUB_SHA. Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            --notes "Development/field-validation preview, not production-approved. Extract the Windows ZIP once: AWQM.exe only. Run without administrator privileges; open live device settings or use approved offline/read-only diagnostics. This version supports desktop use only. Windows CI, synthetic capacity/HTTPS/history/SQLite lifecycle checks, actual synthetic Chromium UI and exact dependency advisory audit must pass before this publication. Source commit: $GITHUB_SHA. Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
 
   browser-ui:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') || contains(github.event.head_commit.message, '[publish-awqm-portable]') }}

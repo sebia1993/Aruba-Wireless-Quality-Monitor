@@ -200,7 +200,7 @@ class WindowsHistoryProofTest(TestCase):
             # running this fixture cannot take a real application's lock.
             with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=state),
                   patch("awqm.collection_owner.NAME","Global\\AWQM-history-test-"+uuid4().hex),
-                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                  patch("awqm.desktop_app.service_state",return_value="missing")):
                 plan,proof=review()
                 for args in ({"approved":False},{"chosen":(days[0],)}):
                     with self.assertRaises(PlanRejected):

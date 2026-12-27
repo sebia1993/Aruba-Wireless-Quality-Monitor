@@ -128,7 +128,7 @@ class RawCoordinatorTests(TestCase):
         # conversion, control lock and phase transitions remain real.
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
               patch("awqm.collection_owner.NAME","Global\\AWQM-raw-coordinator-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             result=run_protected_windows_raw_candidate(planner,before.receipt,days,state=root,backup=backup,
                 expected_sid=current_sid(),owner=owner,quiescent=lambda:True,approved=True,operation="b"*32)
         self.assertEqual(result,{"state":"completed","deleted_rows":2,"actual_reclaimed_bytes":None})
@@ -169,7 +169,7 @@ class RawCoordinatorTests(TestCase):
                     return result
                 with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
                       patch("awqm.collection_owner.NAME","Global\\AWQM-raw-coordinator-"+uuid4().hex),
-                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch("awqm.desktop_app.service_state",return_value="missing"),
                       patch.object(coordinator,"execute_raw_delete_candidate",side_effect=interrupt)):
                     with self.assertRaises(PlanRejected):
                         coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
@@ -268,7 +268,7 @@ class RawCoordinatorTests(TestCase):
                     return result
                 with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
                       patch("awqm.collection_owner.NAME","Global\\AWQM-raw-recovery-"+uuid4().hex),
-                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch("awqm.desktop_app.service_state",return_value="missing"),
                       patch.object(coordinator,"execute_raw_delete_candidate",side_effect=interrupt)):
                     with self.assertRaises(PlanRejected):
                         coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
@@ -322,7 +322,7 @@ class RawCoordinatorTests(TestCase):
                     raise PlanRejected("synthetic stopped before next protected receipt step")
                 with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
                       patch("awqm.collection_owner.NAME","Global\\AWQM-raw-receipt-"+uuid4().hex),
-                      patch("awqm.desktop_app.service_state",return_value="stopped")):
+                      patch("awqm.desktop_app.service_state",return_value="missing")):
                     with patch.object(WindowsRawPhaseCandidateStore,interruption,interrupted):
                         with self.assertRaises(PlanRejected):
                             coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
@@ -371,7 +371,7 @@ class RawCoordinatorTests(TestCase):
         with (patch.object(gate,"available",return_value=True),
               patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
               patch("awqm.collection_owner.NAME","Global\\AWQM-raw-approved-route-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             status,plan=ask({"action":"preview","days":list(days),"kinds":["raw"]})
             self.assertEqual(status,200)
             receipt=plan["receipt"]
@@ -435,7 +435,7 @@ class RawCoordinatorTests(TestCase):
         self.assertIs(RAW_NATIVE_ROUTE_QUALIFIED,True)
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
               patch("awqm.collection_owner.NAME",r"Global\AWQM-raw-http-test-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             self.assertEqual(post("preview",token="invalid",days=list(days),kinds=["raw"])[0],403)
             code,preview=post("preview",days=list(days),kinds=["raw"])
             self.assertEqual(code,200,preview)
@@ -484,7 +484,7 @@ class RawCoordinatorTests(TestCase):
                     return result
                 with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
                       patch("awqm.collection_owner.NAME","Global\\AWQM-raw-startup-"+uuid4().hex),
-                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch("awqm.desktop_app.service_state",return_value="missing"),
                       patch.object(coordinator,"execute_raw_delete_candidate",side_effect=interrupt)):
                     with self.assertRaises(PlanRejected):
                         coordinator.run_protected_windows_raw_candidate(planner,rec.receipt,days,state=root,backup=backup,
@@ -492,7 +492,7 @@ class RawCoordinatorTests(TestCase):
                 allowed[0]=True
                 with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=root),
                       patch("awqm.collection_owner.NAME","Global\\AWQM-raw-startup-"+uuid4().hex),
-                      patch("awqm.desktop_app.service_state",return_value="stopped"),
+                      patch("awqm.desktop_app.service_state",return_value="missing"),
                       patch.object(coordinator,"execute_raw_delete_candidate") as again,
                       patch("win32gui.MessageBox",side_effect=[c.IDYES,c.IDNO]) as dialog):
                     self.assertFalse(native_startup_raw_recovery(root))

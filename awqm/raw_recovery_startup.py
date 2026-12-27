@@ -38,7 +38,7 @@ def review_startup_raw_recovery(state, *, ask, tell):
 
     def quiescent():
         return (active and sid is not None and current_sid()==sid
-                and service_state() in ("missing","stopped"))
+                and service_state() == "missing")
 
     def owner():
         return nonce if active else None
@@ -56,7 +56,7 @@ def review_startup_raw_recovery(state, *, ask, tell):
     try:
         sid=current_sid()
         if not quiescent():
-            tell("AWQM 서비스 또는 수집 환경의 안전한 중지 상태를 확인할 수 없습니다. "+_UNCONFIRMED)
+            tell("구버전 AWQM 설치 상태 또는 현재 수집 중지 여부를 확인할 수 없습니다. "+_UNCONFIRMED)
             return False
         if ask("이전 수집 이력 정리가 끝났는지 확인되지 않았습니다. 정리 대상과 기존 백업을 "
                "읽기 전용으로 확인할까요? 취소하면 수집을 시작하지 않습니다.") is not True:

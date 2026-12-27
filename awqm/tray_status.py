@@ -98,14 +98,11 @@ class LocalTraySnapshot:
 class TrayInput:
     """Immutable inputs for pure tray presentation derivation."""
 
-    mode: str = "local"  # "local" | "windows_service" | "remote_dashboard"
     app_stopping: bool = False
     local_web_ready: bool = True
     local_web_error: str | None = None
     local: LocalTraySnapshot | None = None
     snapshot_stale: bool = False
-    service_status: str = "unknown"
-    approved_url_present: bool = False
     now: float | None = None
 
 
@@ -339,12 +336,6 @@ def _evaluate_device(
     return ("ok", "healthy", "수집 정상", latest_basic_ok)
 
 
-def _append_remote_note(summary: str, approved_url_present: bool) -> str:
-    if approved_url_present:
-        return f"{summary} · 운영 대시보드 구성됨"
-    return summary
-
-
 def _make_presentation(
     *,
     phase: str,
@@ -374,7 +365,7 @@ def _make_presentation(
 
 def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     result=_derive_tray_presentation(value)
-    if value.mode=="local" and not value.app_stopping and value.local is not None and not value.snapshot_stale:
+    if not value.app_stopping and value.local is not None and not value.snapshot_stale:
         note=value.local.backup_summary
         notes=([note] if note else [])+[text for _,text in value.local.manual_backup_events]
         if notes:
@@ -405,7 +396,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             phase="ERROR",
             icon_key="error",
             tooltip="AWQM · 수집 차단 · AWQM 종료 필요",
-            summary=_append_remote_note("SSH 종료 확인 실패 · AWQM 종료 필요", value.approved_url_present),
+            summary="SSH 종료 확인 실패 · AWQM 종료 필요",
             reason_code="close_unconfirmed",
             checked_at=now,
         )
@@ -416,7 +407,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             phase="ERROR",
             icon_key="error",
             tooltip="AWQM · 로컬 웹 오류 · 상세 상태 확인",
-            summary=_append_remote_note("로컬 웹 서버 오류 · 상세 상태 확인", value.approved_url_present),
+            summary="로컬 웹 서버 오류 · 상세 상태 확인",
             reason_code=reason,
             checked_at=now,
         )
@@ -425,14 +416,14 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
         return _make_presentation(
             phase="WARNING", icon_key="warning",
             tooltip="AWQM · 저장 공간 부족 · 수집 중지",
-            summary=_append_remote_note("저장 공간 부족으로 새 저장을 중지했습니다.", value.approved_url_present),
+            summary="저장 공간 부족으로 새 저장을 중지했습니다.",
             reason_code="disk_protection", checked_at=now,
         )
 
     if local is not None and local.disk_warning and not local.paused and local.ownership=="active":
         return _make_presentation(
             phase="WARNING", icon_key="warning", tooltip="AWQM · 수집 저장 공간 주의",
-            summary=_append_remote_note("수집은 계속 중입니다. 저장 공간을 확인하세요.",value.approved_url_present),
+            summary="수집은 계속 중입니다. 저장 공간을 확인하세요.",
             reason_code="disk_warning",checked_at=now,
         )
 
@@ -442,7 +433,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             phase="WARNING",
             icon_key="warning",
             tooltip="AWQM · 상태 미확인 · 잠시 후 재시도",
-            summary=_append_remote_note("로컬 수집 상태 미확인 · 재시도 중", value.approved_url_present),
+            summary="로컬 수집 상태 미확인 · 재시도 중",
             reason_code="snapshot_unavailable",
             checked_at=now,
         )
@@ -453,7 +444,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             summary="수집 일시정지 · 트레이에서 재개", reason_code="operator_pause", checked_at=now,
         )
 
-    # 4. Active local continuous monitoring takes priority even when an approved URL exists.
+    # 4. Show every requested local monitoring target, including those still waiting.
     if local is not None and not local.closed and (local.monitored_ids or local.pending_monitor_ids):
         monitored_set = set(local.monitored_ids)
         targets = tuple(dict.fromkeys((*local.monitored_ids, *local.pending_monitor_ids)))
@@ -493,10 +484,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             tip_suffix = f" · 정상 {healthy_hhmmss}" if healthy_hhmmss else ""
             check_suffix = f" · 확인 {hhmmss}" if hhmmss else ""
             tooltip = f"AWQM · 수집 정상 {healthy_count}/{target_count}{tip_suffix}"
-            summary = _append_remote_note(
-                f"수집 정상 {healthy_count}/{target_count}{reg_note}{tip_suffix}{check_suffix}",
-                value.approved_url_present,
-            )
+            summary = f"수집 정상 {healthy_count}/{target_count}{reg_note}{tip_suffix}{check_suffix}"
             return _make_presentation(
                 phase="OK",
                 icon_key="ok",
@@ -515,17 +503,14 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             summary = f"수집 중 {collecting_count}/{target_count} · 완료 {healthy_count}대"
             return _make_presentation(
                 phase="STARTING", icon_key="idle", tooltip=f"AWQM · {summary}",
-                summary=_append_remote_note(summary + reg_note, value.approved_url_present),
+                summary=summary + reg_note,
                 healthy_count=healthy_count, target_count=target_count,
                 reason_code="collection_in_progress", checked_at=now, issue_count=0,
             )
 
         if starting_count == target_count:
             tooltip = f"AWQM · 첫 관측 대기 ({target_count}대)" if target_count > 1 else "AWQM · 첫 관측 대기"
-            summary = _append_remote_note(
-                f"첫 관측 대기 ({target_count}대){reg_note}",
-                value.approved_url_present,
-            )
+            summary = f"첫 관측 대기 ({target_count}대){reg_note}"
             return _make_presentation(
                 phase="STARTING",
                 icon_key="idle",
@@ -541,10 +526,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             first_error_reason = next(r for v, r, _, _ in verdicts if v == "error")
             first_error_label = next(lbl for v, _, lbl, _ in verdicts if v == "error")
             tooltip = "AWQM · 수집 실패 · 상세 상태 확인"
-            summary = _append_remote_note(
-                f"수집 실패 {error_count}/{target_count} · {first_error_label}{reg_note}",
-                value.approved_url_present,
-            )
+            summary = f"수집 실패 {error_count}/{target_count} · {first_error_label}{reg_note}"
             return _make_presentation(
                 phase="ERROR",
                 icon_key="error",
@@ -567,10 +549,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
         )
         reason_code, issue_label = chosen
         tooltip = f"AWQM · 확인 필요 {issue_count}/{target_count} · {issue_label}"
-        summary = _append_remote_note(
-            f"확인 필요 {issue_count}/{target_count} · {issue_label}{reg_note}",
-            value.approved_url_present,
-        )
+        summary = f"확인 필요 {issue_count}/{target_count} · {issue_label}{reg_note}"
         return _make_presentation(
             phase="WARNING",
             icon_key="warning",
@@ -583,23 +562,14 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             checked_at=now,
         )
 
-    # 5. No continuous targets, but one-shot test/diagnostic or handoff drain is active.
+    # 5. No continuous targets, but one-shot test/diagnostic or connection drain is active.
     if local is not None and not local.closed:
-        if local.handoff_pending and local.ownership in ("active", "draining"):
-            return _make_presentation(
-                phase="STOPPING",
-                icon_key="idle",
-                tooltip="AWQM · 운영 전환 준비 중",
-                summary=_append_remote_note("운영 서비스 전환 준비 중 (로컬 정리)", value.approved_url_present),
-                reason_code="handoff_draining",
-                checked_at=now,
-            )
         if local.ownership == "draining":
             return _make_presentation(
                 phase="STOPPING",
                 icon_key="idle",
                 tooltip="AWQM · 로컬 수집 정리 중",
-                summary=_append_remote_note("로컬 수집 연결 정리 중", value.approved_url_present),
+                summary="로컬 수집 연결 정리 중",
                 reason_code="local_draining",
                 checked_at=now,
             )
@@ -608,7 +578,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
                 phase="STARTING",
                 icon_key="idle",
                 tooltip="AWQM · 연결 시험 진행 중",
-                summary=_append_remote_note("WLC 연결 시험 진행 중", value.approved_url_present),
+                summary="WLC 연결 시험 진행 중",
                 reason_code="connection_probe",
                 checked_at=now,
             )
@@ -617,52 +587,11 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
                 phase="STARTING",
                 icon_key="idle",
                 tooltip="AWQM · 1회 진단 수집 중",
-                summary=_append_remote_note("1회 정밀 진단 수집 중", value.approved_url_present),
+                summary="1회 정밀 진단 수집 중",
                 reason_code="observe_once",
                 checked_at=now,
             )
 
-    # 6. Operational dashboard or Windows service mode only (never green without observed evidence).
-    if value.mode == "windows_service" or (value.mode == "remote_dashboard" and value.service_status == "running"):
-        svc_labels = {
-            "running": ("서비스 실행", "service_running"),
-            "stopped": ("서비스 중지", "service_stopped"),
-            "starting": ("서비스 시작 중", "service_starting"),
-            "stopping": ("서비스 중지 중", "service_stopping"),
-            "other": ("서비스 전환 중", "service_other"),
-            "missing": ("서비스 미등록", "service_missing"),
-            "unknown": ("서비스 확인 불가", "service_unknown"),
-        }
-        svc_text, svc_reason = svc_labels.get(value.service_status, ("서비스 확인 불가", "service_unknown"))
-        return _make_presentation(
-            phase="INFORMATION",
-            icon_key="idle",
-            tooltip=f"AWQM · {svc_text} · 수집 상태 미확인",
-            summary=f"{svc_text} · 수집 상태 미확인",
-            reason_code=svc_reason,
-            checked_at=now,
-        )
-
-    if value.mode == "remote_dashboard" or value.approved_url_present:
-        return _make_presentation(
-            phase="INFORMATION",
-            icon_key="idle",
-            tooltip="AWQM · 운영 대시보드 · 수집 상태 미확인",
-            summary="운영 대시보드 모드 · 수집 상태 미확인",
-            reason_code="remote_dashboard_unverified",
-            checked_at=now,
-        )
-
-    # 7. Idle: running locally with no active continuous monitoring.
-    if local is not None and local.handoff_pending:
-        return _make_presentation(
-            phase="IDLE",
-            icon_key="idle",
-            tooltip="AWQM · 실행 중 · 운영 전환 대기",
-            summary="실행 중 · 운영 서비스 전환 대기",
-            reason_code="handoff_idle",
-            checked_at=now,
-        )
     if local is not None and local.registered_count == 0:
         return _make_presentation(
             phase="IDLE",

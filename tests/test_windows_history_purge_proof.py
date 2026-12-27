@@ -210,7 +210,7 @@ class NativeHistoryProof(unittest.TestCase):
         plan=preview(root,"desktop",Mode.HISTORY)
         allow=lambda:True
         with patch.object(gate,"_native_scope_root",return_value=root), \
-             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+             patch.object(gate,"_desktop_scm_state",return_value="missing"):
             intent=gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=allow)
             gate.persist_windows_desktop_history_purge(plan,intent,authorized=allow)
             gate.prepare_windows_desktop_history_custody(plan,intent,authorized=allow)
@@ -267,7 +267,7 @@ class NativeHistoryProof(unittest.TestCase):
         unrelated.write_bytes(b"retained interest")
         plan=preview(root,"desktop",Mode.HISTORY)
         with patch.object(gate,"_native_scope_root",return_value=root), \
-             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+             patch.object(gate,"_desktop_scm_state",return_value="missing"):
             intent=gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
             proof=gate.capture_windows_desktop_history_purge(plan,intent,authorized=lambda:True)
             self.assertEqual({Path(path).name:receipt[-1] for path,_,receipt in proof.records},

@@ -21,7 +21,7 @@ from awqm.ssh_shell import ShellSession
 from tools.aos810_replay_validation import Clock, Transport
 from tools.fixtures.fixture_session import fixtures
 from tools.ui2_local_scale import FixtureWire
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_mode
 
 INTERVAL = 8
 ROUNDS = 4
@@ -146,13 +146,15 @@ def tour(page, base, token, scheduled_round):
         before_round = scheduled_round()
         page.locator("#nav [data-view=observations]").click()
         open_ap_mode(page,"ap")
+        open_all_ap(page)
         ap=page.locator("[data-physical-ap]").first
         expect(ap).to_be_visible()
         ap.click()
         expect(page.get_by_role("region",name="AP 요약",exact=True)).to_be_visible()
         page.keyboard.press("Escape")
         page.locator("#nav [data-view=observations]").click()
-        page.get_by_role("button",name="장애 관리",exact=True).first.click()
+        page.locator("#nav [data-view=overview]").click()
+        page.locator("[data-focus-key=overview-incidents]").click()
         expect(page.locator("#incidents-hub")).to_be_visible()
         page.locator("#nav [data-view=overview]").click()
         page.locator("#noc-mode").click()

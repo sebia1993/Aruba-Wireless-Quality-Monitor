@@ -63,21 +63,18 @@ class Phase4ModularizationTests(unittest.TestCase):
         self.assertIs(cause_candidates.ServiceCauseInputAdapter, cause_attestation.ServiceCauseInputAdapter)
         self.assertIs(cause_candidates.AttestedCauseInputProvider, cause_provider.AttestedCauseInputProvider)
 
-    def test_diagnostic_js_split_registered_across_desktop_service_and_windows_runtime(self):
+    def test_diagnostic_js_split_registered_across_desktop_and_windows_runtime(self):
         extracted = ("diagnostic-dom.js", "diagnostic-charts.js", "diagnostic-panels.js")
-        diag_web_src = (ROOT / "awqm" / "diagnostic_web.py").read_text(encoding="utf-8")
         for name in extracted:
             self.assertTrue((STATIC / name).is_file(), f"missing static file {name}")
             self.assertIn(name, windows_runtime.WEB_ASSETS)
             self.assertIn("/" + name, desktop_web._ROUTES)
-            self.assertIn("/" + name, diag_web_src)
 
-        for desktop in (False, True):
-            html = operations_shell.operations_shell(desktop=desktop, role="admin", csrf="tok").decode("utf-8")
-            positions = [html.index(f'<script src="/{name}" defer></script>') for name in extracted]
-            main_pos = html.index('<script src="/diagnostic.js"')
-            self.assertEqual(positions, sorted(positions))
-            self.assertLess(positions[-1], main_pos)
+        html = operations_shell.operations_shell(desktop=True, role="admin", csrf="tok").decode("utf-8")
+        positions = [html.index(f'<script src="/{name}" defer></script>') for name in extracted]
+        main_pos = html.index('<script src="/diagnostic.js"')
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(positions[-1], main_pos)
 
     def test_frontend_no_innerhtml_and_no_external_cdn(self):
         url_re = re.compile(r"https?://[^\s'\"`<>]+", re.IGNORECASE)

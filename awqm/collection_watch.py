@@ -1,4 +1,4 @@
-"""Cooperative recovery for one service worker's active SSH poll."""
+"""Cooperative recovery for one worker's active SSH poll."""
 from collections import deque
 from contextlib import contextmanager
 import socket
@@ -8,7 +8,7 @@ from .scheduler import CPU_FRESH_SECONDS
 from .ssh_shell import ShellSession
 
 
-class ServiceCollectionWatch:
+class CollectionWatch:
     delays = (5, 15, 30)
 
     def __init__(self, clock, wall):
@@ -47,7 +47,7 @@ class ServiceCollectionWatch:
         if cancelled:
             # Handle a command that completed concurrently with cancellation
             # through the same worker-owned close path as a receive timeout.
-            raise TimeoutError("service collection watchdog")
+            raise TimeoutError("collection watchdog")
 
     def _record(self, state):
         self.events.append({"at": int(self.wall()), "state": state})

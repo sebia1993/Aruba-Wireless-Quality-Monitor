@@ -11,11 +11,11 @@ from types import SimpleNamespace
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
-from awqm.diagnostic_web import RestrictedTLS, handler_for
-from awqm.operations import Operations
+from tools.fixtures.https.auth import Auth
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.operations import Operations
 from awqm.user_interests import UserInterests
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_validation import (PASSWORD, ROLES, certificate, fixture, fixture_spki,
                                       login, open_advanced, submit_form, verified_get)
 

@@ -1,5 +1,5 @@
 """Loopback bookmark never supplies, exposes, or changes the desktop grant."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, open_all_ap
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -22,11 +22,12 @@ def main():
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
                 ctx=browser.new_context();page=ctx.new_page()
                 page.goto(url+"#settings="+token)
-                wlc=page.locator("#wlc-quick-scope").get_by_role("button",name="WLC-1",exact=True)
-                wlc.click()
+                wlc = page.locator("#global-wlc")
+                wlc.select_option("WLC-1")
                 expect(page).to_have_url(re.compile(r"#settings=[^&]+&bm="),timeout=4000)
                 page.locator("#nav [data-view=observations]").click()
                 open_ap_mode(page, "ap")
+                open_all_ap(page)
                 page.get_by_role("combobox", name="보기 방식", exact=True).select_option("area")
                 group=page.locator(".operator-area-group").filter(has_text="AP-4F")
                 group.locator("summary").click()

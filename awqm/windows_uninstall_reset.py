@@ -46,7 +46,7 @@ def _current_scope():
     if not _is_windows():
         raise StalePlan("current Windows user uninstall required")
     try:
-        # A registered Service, even if stopped, belongs to another entry point.
+        # Never delete data on a PC with an existing or unverifiable legacy registration.
         if _desktop_scm_state() != "missing":
             raise StalePlan("AWQM service registration persists or is unknown")
         sid = current_sid()

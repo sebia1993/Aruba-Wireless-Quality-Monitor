@@ -89,7 +89,7 @@ def _native_guard(state,authorized,quiescent,*,owns_control_fence=False):
             def allowed():
                 return (authorized() is True and quiescent() is True and sid==current_sid()
                         and _raw_recovery_clear(state)
-                        and service_state() in ("missing","stopped")
+                        and service_state() == "missing"
                         and _directory(_native_desktop_state())==_directory(state))
             if not allowed():
                 raise LocationRejected()

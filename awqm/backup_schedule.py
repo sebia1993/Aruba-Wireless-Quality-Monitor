@@ -279,7 +279,7 @@ def _existing_local_directory(path):
     return canonical,(info.st_dev,info.st_ino)
 
 
-def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,desktop_state=None,service_owner=None):
+def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,desktop_state=None):
     """Execute at most one durable slot under the caller's shared owner gate.
 
     This is a coordinator primitive, not permission to enable a schedule.
@@ -299,13 +299,8 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,
     with _RECORD_LOCK:
         slot=None
         try:
-            if desktop_state is not None and service_owner is not None:
-                return BackupRun("owner_unavailable")
             from .storage_locations import desktop_backup_binding
-            from .service_storage_topology import service_backup_binding
             scope=desktop_backup_binding(desktop_state) if desktop_state is not None else None
-            service_marker=service_backup_binding(service_owner) if service_owner is not None else None
-            owner_kwargs={"service_binding":service_marker} if service_marker is not None else {}
             record=schedule_store.read()
             if not record.policy.enabled:
                 return BackupRun("disabled")
@@ -326,7 +321,7 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,
             with os.scandir(source) as files:
                 for entry in files:
                     base=entry.name.removesuffix("-wal")
-                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or ((scope is not None or service_marker is not None) and base=="hourly-rf-v2.db") or ((scope is not None or service_marker is not None) and base=="hang-investigations.sqlite3"):
+                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or (scope is not None and base=="hourly-rf-v2.db") or (scope is not None and base=="hang-investigations.sqlite3"):
                         if not entry.is_file(follow_symlinks=False):
                             return BackupRun("location_unavailable")
                         estimate+=entry.stat(follow_symlinks=False).st_size
@@ -351,11 +346,11 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,
             if not reserved():
                 return BackupRun("owner_unavailable",slot)
             published=verified_backup(store,destination,include_raw=True,include_aggregates=True,
-                                      usage=usage,scheduled_slot=slot,authorized=reserved,desktop_binding=scope,**owner_kwargs)
+                                      usage=usage,scheduled_slot=slot,authorized=reserved,desktop_binding=scope)
             if published!=destination:
                 return BackupRun("failed",slot)
             manifest=verify(published)
-            if manifest.get("scheduled_slot")!=slot or manifest.get("service_binding")!=service_marker:
+            if manifest.get("scheduled_slot")!=slot or "service_binding" in manifest or manifest.get("desktop_binding")!=scope:
                 return BackupRun("failed",slot)
             return BackupRun("verified",slot,name)
         except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:
@@ -363,7 +358,7 @@ def run_due_backup(store,schedule_store,backup_root,now,*,authorized,usage=None,
             return BackupRun("disk_protection" if str(exc)=="disk_protection" else "failed",slot)
 
 
-def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,desktop_state=None,service_owner=None):
+def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,desktop_state=None):
     """Create one verified new Radio/core point, independent of the calendar.
 
     The caller must consume an explicit one-use confirmation and hold the
@@ -382,13 +377,8 @@ def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,deskto
     usage=usage or shutil.disk_usage
     with _RECORD_LOCK:
         try:
-            if desktop_state is not None and service_owner is not None:
-                return BackupRun("owner_unavailable")
             from .storage_locations import desktop_backup_binding
-            from .service_storage_topology import service_backup_binding
             scope=desktop_backup_binding(desktop_state) if desktop_state is not None else None
-            service_marker=service_backup_binding(service_owner) if service_owner is not None else None
-            owner_kwargs={"service_binding":service_marker} if service_marker is not None else {}
             source,source_id=_existing_local_directory(store.root)
             target,target_id=_existing_local_directory(backup_root)
             if source==target or source in target.parents or target in source.parents:
@@ -400,7 +390,7 @@ def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,deskto
             with os.scandir(source) as files:
                 for entry in files:
                     base=entry.name.removesuffix("-wal")
-                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or ((scope is not None or service_marker is not None) and base=="hourly-rf-v2.db") or ((scope is not None or service_marker is not None) and base=="hang-investigations.sqlite3") or base=="interests.db":
+                    if base=="core.db" or DAY.fullmatch(base) or MONTH.fullmatch(base) or (scope is not None and base=="hourly-rf-v2.db") or (scope is not None and base=="hang-investigations.sqlite3") or base=="interests.db":
                         if not entry.is_file(follow_symlinks=False):
                             return BackupRun("location_unavailable")
                         estimate+=entry.stat(follow_symlinks=False).st_size
@@ -415,11 +405,11 @@ def run_manual_backup(store,backup_root,*,confirmed,authorized,usage=None,deskto
             if not admitted():
                 return BackupRun("owner_unavailable")
             published=verified_backup(store,destination,include_raw=True,include_aggregates=True,
-                                      usage=usage,authorized=admitted,desktop_binding=scope,**owner_kwargs)
+                                      usage=usage,authorized=admitted,desktop_binding=scope)
             if published!=destination:
                 return BackupRun("failed")
             manifest=verify(published)
-            if "scheduled_slot" in manifest or manifest.get("service_binding")!=service_marker:
+            if "scheduled_slot" in manifest or "service_binding" in manifest or manifest.get("desktop_binding")!=scope:
                 return BackupRun("failed")
             return BackupRun("verified",name=destination.name)
         except (OSError,ValueError,RuntimeError,sqlite3.Error,AttributeError,TypeError) as exc:

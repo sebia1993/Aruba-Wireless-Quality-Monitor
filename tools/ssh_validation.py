@@ -13,7 +13,7 @@ from cryptography import __version__ as crypto_version
 from awqm.collector import PinnedSSH,HostKeyUnapproved
 from awqm.ssh_shell import ShellSession
 from awqm.field_validation import fingerprint
-from awqm.auth import ArubaVerifier
+from tools.fixtures.https.auth import ArubaVerifier
 
 USER="fixture-operator"
 PASSWORD="fixture-only"

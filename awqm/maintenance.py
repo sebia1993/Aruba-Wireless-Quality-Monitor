@@ -136,13 +136,7 @@ def _backup_modern_owner_rf(store, snap, *, authorized, usage):
     return True
 
 
-def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None,scheduled_slot=None,authorized=None,desktop_binding=None,service_binding=None):
-    if service_binding is not None:
-        from .service_storage_topology import valid_service_backup_binding
-        if (desktop_binding is not None or audit_path is not None
-                or not valid_service_backup_binding(service_binding) or not callable(authorized)
-                or include_raw is not True or include_aggregates is not True):
-            raise ValueError("bound Service point requires complete observation scope and owner approval")
+def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None,scheduled_slot=None,authorized=None,desktop_binding=None):
     if desktop_binding is not None:
         from .storage_locations import valid_desktop_backup_binding
         if not valid_desktop_backup_binding(desktop_binding) or not callable(authorized):
@@ -169,7 +163,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
     try:
         with ExitStack() as point_scope:
             from .investigation_history_archive import ARCHIVE_NAME,capture_investigation_projection
-            portable=(desktop_binding is not None or service_binding is not None) and include_raw is True and include_aggregates is True
+            portable=(desktop_binding is not None) and include_raw is True and include_aggregates is True
             projection=point_scope.enter_context(capture_investigation_projection(
                 store.root/"hang-investigations.sqlite3",allowed=authorized)) if portable else None
             modern=point_scope.enter_context(_modern_owner_rf_point(store,authorized)) if portable else False
@@ -177,7 +171,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
             manifest["format"]=1
             manifest["scope"]="radio-core-only"
-            if desktop_binding is not None or service_binding is not None:
+            if desktop_binding is not None:
                 # The independent study/job database mixes live authorization and
                 # operator-owned records with observations. Never imply historical
                 # coverage or publish its raw bytes as a portable point.
@@ -196,7 +190,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
                 manifest["scope"]="radio-core-audit"
                 if not Path(audit_path).is_symlink():audit_source=source
             interests_path=store.root/"interests.db"
-            if service_binding is None and interests_path.is_file() and not interests_path.is_symlink():
+            if interests_path.is_file() and not interests_path.is_symlink():
                 require_backup_space(store.root, dst, usage=usage)
                 source=interests_path.resolve()
                 a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
@@ -214,7 +208,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
                 manifest["include_modern_rf"]=True
                 manifest["files"].append("hourly-rf-v2.db")
             if projection is not None:
-                if projection.write(snap/ARCHIVE_NAME,created_at=manifest["created_at"],binding=desktop_binding or service_binding):
+                if projection.write(snap/ARCHIVE_NAME,created_at=manifest["created_at"],binding=desktop_binding):
                     manifest["investigation_history"]="projection_v1"
                     manifest["files"].append(ARCHIVE_NAME)
                 else:
@@ -224,8 +218,6 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
                 manifest["scheduled_slot"]=scheduled_slot
             if desktop_binding is not None:
                 manifest["desktop_binding"]=desktop_binding
-            if service_binding is not None:
-                manifest["service_binding"]=service_binding
             write_json(snap/"manifest.json",manifest)
             if authorized is not None:
                 # A user-authorized point is published only after validating
@@ -313,7 +305,7 @@ def verify(source,*,authorized=None,file_proofs=None):
     names=m.get("files")
     if ("investigation_history" in m and
             (history not in ("excluded_preserve_current","projection_v1","not_present")
-             or not ("desktop_binding" in m or "service_binding" in m))):
+             or not ("desktop_binding" in m))):
         raise ValueError("unsupported investigation history scope")
     if type(names) is list and ((ARCHIVE_NAME in names)!=(history=="projection_v1")
             or history in ("projection_v1","not_present") and
@@ -321,12 +313,7 @@ def verify(source,*,authorized=None,file_proofs=None):
              or type(m.get("created_at")) is not str)):
         raise ValueError("inconsistent investigation point scope")
     if "service_binding" in m:
-        from .service_storage_topology import valid_service_backup_binding
-        if ("desktop_binding" in m or m["scope"]!="radio-core-only"
-                or m.get("include_raw") is not True or m.get("include_aggregates") is not True
-                or not valid_service_backup_binding(m["service_binding"])
-                or type(names) is not list or any(x in names for x in ("interests.db","web-audit.db"))):
-            raise ValueError("invalid Service backup owner or observation scope metadata")
+        raise ValueError("A legacy Windows service backup cannot be restored into a desktop profile")
     hashes=m.get("sha256")
     if not isinstance(names,list) or not isinstance(hashes,dict) or len(names)>10000 or len(set(names))!=len(names) or set(names)!=set(hashes) or "core.db" not in names:
         raise ValueError("invalid manifest file list")
@@ -334,7 +321,7 @@ def verify(source,*,authorized=None,file_proofs=None):
     modern=m["format"]==2
     if (modern!=("hourly-rf-v2.db" in names)
             or modern and (m.get("include_modern_rf") is not True
-                           or ("desktop_binding" in m)==("service_binding" in m) or m.get("include_raw") is not True
+                           or "desktop_binding" not in m or m.get("include_raw") is not True
                            or m.get("include_aggregates") is not True)
             or not modern and "include_modern_rf" in m):
         raise ValueError("modern RF owner or backup scope mismatch")
@@ -375,13 +362,13 @@ def verify(source,*,authorized=None,file_proofs=None):
                 _schema(c)
             if name==ARCHIVE_NAME:
                 verify_investigation_projection(path,allowed=authorized or (lambda:True),
-                    created_at=m.get("created_at"),binding=m.get("desktop_binding") or m.get("service_binding"))
+                    created_at=m.get("created_at"),binding=m.get("desktop_binding"))
             if name=="core.db":
                 if c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=(m["mode"],):
                     raise ValueError("backup mode mismatch")
                 if c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]:
                     raise ValueError("backup contains incomplete writes")
-                if "desktop_binding" in m or "service_binding" in m:
+                if "desktop_binding" in m:
                     _closed_core_authority(c,authorized or (lambda:True))
         finally:c.close()
         if expected is not None and _data_stat(path.lstat())!=(expected.identity,expected.size,expected.modified_ns):
@@ -736,8 +723,7 @@ class BackgroundMaintenance:
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
                  archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None,desktop=False,
-                 backup_schedule_root=None,backup_owner_authorized=None,existing_backup_root=False,
-                 scheduled_service_owner=None):
+                 backup_schedule_root=None,backup_owner_authorized=None,existing_backup_root=False):
         self.store=store
         self.existing_backup_root=existing_backup_root
         self.backup_root=Path(backup_root) if existing_backup_root else Path(backup_root).resolve()
@@ -780,7 +766,6 @@ class Maintenance:
         self.backup_schedule=(BackupScheduleStore(backup_schedule_root)
             if backup_schedule_root is not None and callable(backup_owner_authorized) else None)
         self.backup_owner_authorized=backup_owner_authorized
-        self.scheduled_service_owner=scheduled_service_owner
 
     def manual_backup(self,*,authorized):
         from .backup_schedule import run_manual_backup,BackupRun
@@ -794,9 +779,6 @@ class Maintenance:
                 return False
         if not admitted():return BackupRun("owner_unavailable"),None
         try:
-            # The Service gate is a read-only admission check. Its strict
-            # Windows mutex must not create a caller-owned control folder or
-            # fall back to a session-local lock, even in the fixed topology.
             with settings_restore_guard(self.backup_schedule.root,strict_global=not self.desktop):
                 events=None
                 if self.desktop:
@@ -806,9 +788,7 @@ class Maintenance:
                 try:
                     result=run_manual_backup(self.store,self.backup_root,confirmed=True,
                                 authorized=admitted,usage=self.usage,
-                                desktop_state=self.backup_schedule.root if self.desktop else None,
-                                **({"service_owner":self.scheduled_service_owner}
-                                   if self.scheduled_service_owner is not None else {}))
+                                desktop_state=self.backup_schedule.root if self.desktop else None)
                 except (OSError,ValueError,RuntimeError,sqlite3.Error):
                     result=BackupRun("failed")
                 at=int(self.clock())
@@ -847,15 +827,10 @@ class Maintenance:
                 self.state["scheduled_backup_state"]="owner_unavailable"
                 record_event(BackupRun("owner_unavailable"))
                 return
-            # The Service gate is a read-only admission check. Its strict
-            # Windows mutex must not create a caller-owned control folder or
-            # fall back to a session-local lock, even in the fixed topology.
             with settings_restore_guard(self.backup_schedule.root,strict_global=not self.desktop):
                 result=run_due_backup(self.store,self.backup_schedule,self.backup_root,now,
                     authorized=admitted,usage=self.usage,
-                    desktop_state=self.backup_schedule.root if self.desktop else None,
-                            **({"service_owner":self.scheduled_service_owner}
-                               if self.scheduled_service_owner is not None else {}))
+                    desktop_state=self.backup_schedule.root if self.desktop else None)
             if result.state!="not_due":
                 self.state["scheduled_backup_state"]=result.state
                 self.state["scheduled_backup_slot"]=result.slot

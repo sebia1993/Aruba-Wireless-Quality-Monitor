@@ -24,8 +24,8 @@ class DesktopAPPolicyTests(unittest.TestCase):
         root = Path(tmp.name)
         (root / "config").mkdir()
         self.now = 10000
-        self.target = Target("WLC-1", "192.0.2.1", "fixture", root / "unused")
-        self.cfg = Config(root, "desktop", "desktop", root / "unused", (self.target,))
+        self.target = Target("WLC-1", "192.0.2.1", "fixture")
+        self.cfg = Config(root, "desktop", "desktop", (self.target,))
         shell = Shell()
         main = dict(version=1, enabled=True, site="desktop")
         stamp = dict(controller=self.target.id, approved_at=9000, valid_until=11000, reviewed_by="fixture")

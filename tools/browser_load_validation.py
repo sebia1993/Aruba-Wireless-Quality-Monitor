@@ -19,16 +19,16 @@ from playwright.async_api import Error as BrowserError, async_playwright
 
 from awqm import __version__
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.engine import Engine
 from tools.https_validation import certificate
 from awqm.maintenance import write_json
 from tools.scale_validation import p95, scale_test, win11, workers
-from awqm.service_runtime import DashboardPublication
+from awqm.diagnostic_runtime import DashboardPublication
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_validation import PASSWORD, fixture_spki, require
 from tools.browser_ingestion_validation import committed_timestamps, radio_error
 
@@ -256,12 +256,15 @@ async def login(context, url, number, signal, report):
             "native login rejected")
     report["login_stage"] = "overview_dom"
     await page.wait_for_function("""() => {
-        const cards = [...document.querySelectorAll('#content .ui-kpi strong')];
+        const cards = [...document.querySelectorAll('#content .inventory-summary .ui-kpi strong')];
         const counts = cards.slice(0,4).map(node => node.textContent.replaceAll(',',''));
         return counts.join('|') === '4|2000|4000|20000';
     }""")
     await page.locator('#nav [data-view="observations"]').click()
-    await page.locator("#ap-mode-ap").wait_for()
+    await page.locator("#ap-mode-ap").wait_for(state="attached")
+    tools = page.locator("#ap-secondary-tools")
+    if not await tools.evaluate("n=>n.open"):
+        await tools.locator(":scope > summary").click()
     compare = page.locator("#ap-compare-search")
     if not await compare.evaluate("n=>n.open"):
         await compare.locator(":scope > summary").click()

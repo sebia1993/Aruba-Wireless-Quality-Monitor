@@ -380,7 +380,7 @@ class WindowsMarkerCreateNative(unittest.TestCase):
         untouched.write_bytes(b"isolated synthetic payload")
         original = preview(root, "desktop", Mode.HISTORY)
         permitted = [True]
-        service = ["stopped"]
+        service = ["missing"]
         # Replace only discovery/SCM observation to ensure the test never
         # reads or targets the runner's real installation or service. The
         # NTFS handles, ACL, current SID and both mutexes remain native.
@@ -398,7 +398,7 @@ class WindowsMarkerCreateNative(unittest.TestCase):
                 permitted[0] = True
                 service[0] = "running"
                 self.assertIs(check(),False)
-                service[0] = "stopped"
+                service[0] = "missing"
                 self.assertIs(check(),True)
             self.assertIs(check(),False)
             with self.assertRaises(RecoveryRequired):
@@ -431,7 +431,7 @@ class WindowsMarkerCreateNative(unittest.TestCase):
         self.assertEqual(plan.purge_files,("devices.sqlite3",))
         owner = win.current_sid()
         with patch.object(gate,"_native_scope_root",return_value=root), \
-             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+             patch.object(gate,"_desktop_scm_state",return_value="missing"):
             intent = gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
             hold = root / (".awqm-reset-originals-" + intent.id)
             target = hold / "0001.original"

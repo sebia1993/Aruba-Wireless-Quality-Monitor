@@ -50,7 +50,7 @@ class DeviceSettingsEntryTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             profiles = Profiles(root)
             with patch("awqm.device_web.Profiles", return_value=profiles), Dashboard() as desktop:
-                base = desktop.select(None)
+                base = desktop.select()
                 token = urlsplit(desktop.browser_url(desktop.local_devices())).fragment.removeprefix("settings=")
                 headers = {"Origin": base[:-1], "X-AWQM-Settings": token,
                            "Content-Type": "application/x-ndjson"}
@@ -69,9 +69,9 @@ class DeviceSettingsEntryTests(unittest.TestCase):
     def test_browser_capability_never_exposes_password_or_token(self):
         opener = build_opener(ProxyHandler({}))
         with TemporaryDirectory() as root:
-            with patch("awqm.device_web.Profiles", return_value=Profiles(root)), patch("awqm.desktop_app.resolve_service_dashboard", return_value="https://ops.example:8443/") as resolve:
+            with patch("awqm.device_web.Profiles", return_value=Profiles(root)):
                 with Dashboard() as desktop:
-                    base = desktop.select(None)
+                    base = desktop.select()
                     url = urlsplit(desktop.browser_url(desktop.local_devices()))
                     token = url.fragment.removeprefix("settings=")
                     self.assertGreaterEqual(len(token), 32)
@@ -99,33 +99,13 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                     self.assertEqual(json.loads(body)["slots"], [])
                     self.assertEqual(json.loads(body)["local_ownership"], "idle")
                     self.assertNotIn('"password":', body)
-                    handoff = {"action":"prepare_handoff"}
-                    for origin, key in ((base[:-1], "wrong"), ("http://outside.invalid", token)):
-                        with self.assertRaises(HTTPError) as result:
-                            request(origin, key, handoff)
-                        self.assertEqual(result.exception.code, 403)
+                    for retired in ("prepare_handoff", "service_setup", "enable_local", "service_dashboard"):
+                        with self.subTest(retired=retired), self.assertRaises(HTTPError) as result:
+                            request(base[:-1], token, {"action":retired})
+                        self.assertEqual(result.exception.code, 400)
                         result.exception.close()
-                    with request(base[:-1], token, handoff) as response:
-                        self.assertTrue(json.load(response)["handoff_pending"])
                     with request(base[:-1], token, read) as response:
-                        self.assertTrue(json.load(response)["handoff_pending"])
-                    route = {"action":"service_dashboard"}
-                    for origin, key in ((base[:-1], "wrong"), ("http://outside.invalid", token)):
-                        with self.assertRaises(HTTPError) as result:
-                            request(origin, key, route)
-                        self.assertEqual(result.exception.code, 403)
-                        result.exception.close()
-                    resolve.assert_not_called()
-                    with request(base[:-1], token, route) as response:
-                        self.assertEqual(json.load(response), {"url":None})
-                    resolve.assert_not_called()
-                    with request(base[:-1], token, {"action":"enable_local"}) as response:
-                        self.assertFalse(json.load(response)["handoff_pending"])
-                    with self.assertRaises(HTTPError) as result:
-                        request(base[:-1], token, route)
-                    self.assertEqual(result.exception.code, 409)
-                    result.exception.close()
-                    resolve.assert_not_called()
+                        self.assertEqual(json.load(response)["local_ownership"], "idle")
                     search = {"action":"search","table":"AP","query":"test","page":0}
                     for origin, key in ((base[:-1], "wrong"), ("http://outside.invalid", token)):
                         with self.assertRaises(HTTPError) as result:

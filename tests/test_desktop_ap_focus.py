@@ -83,7 +83,7 @@ class DesktopFixture:
         self.config = root / "config"
         self.config.mkdir(parents=True)
         if approvals:
-            cfg = Config(root,"desktop","desktop",root/"unused",(Target(p.id,p.host,p.username,root/"unused"),))
+            cfg = Config(root,"desktop","desktop",(Target(p.id,p.host,p.username),))
             common = dict(version=1,enabled=True,site="desktop")
             grant = dict(controller=p.id,approved_at=self.now-60,valid_until=self.now+3600,reviewed_by="fixture")
             def write(name, contract, checks, extra, **fields):

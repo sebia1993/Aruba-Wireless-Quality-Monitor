@@ -24,8 +24,8 @@ def main():
         now=int(time())
         state=root/"svcstate"
         saved=save_collection_policy(state,CollectionPolicy(),now=now-100)
-        targets=(Target("fixture-a","192.0.2.1","fixture",root/"unset"),
-                 Target("fixture-b","192.0.2.2","fixture",root/"unset"))
+        targets=(Target("fixture-a","192.0.2.1","fixture"),
+                 Target("fixture-b","192.0.2.2","fixture"))
         def worker(target, policy):
             value=ControllerWorker(target.id,None,collection_policy=policy,ap_surge_host=target.ip)
             value.session=object()  # No real shell, network or scheduled execution.

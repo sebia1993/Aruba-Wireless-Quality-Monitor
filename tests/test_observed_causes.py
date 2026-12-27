@@ -10,7 +10,7 @@ from awqm.ap_detail_target import binding_from_physical_id
 from awqm.cause_rules import evaluate_ap01, evaluate_rf01, evaluate_rf07
 from awqm.live_neighbors import COMMAND, LiveNeighbors
 from awqm.observed_defaults import neighbors, radios
-from awqm.service_runtime import build_cause_input_provider
+from awqm.diagnostic_runtime import build_cause_input_provider
 from awqm.worker import Reading
 from test_incidents import observation, snap
 from test_live_neighbors import B1, data, neighbor

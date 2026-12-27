@@ -244,7 +244,7 @@ def windows_desktop_aggregate_lease(state, collection, expected_sid, *, file_nam
                     return False
                 from .desktop_app import service_state
                 current=resolve_runtime_storage_locations(state,owner="desktop")
-                return (service_state() in ("stopped","missing") and current.revision==0
+                return (service_state() == "missing" and current.revision==0
                         and _canonical_root(state)==(state,identity)
                         and _canonical_root(current.collection)==(collection,collection_id))
             with _native_session(collection,file_names,allowed,acl_owner=expected_sid) as pinned:
@@ -275,7 +275,7 @@ def windows_desktop_raw_lease(state,collection,expected_sid,*,days,authorized,qu
                     return False
                 from .desktop_app import service_state
                 current=resolve_runtime_storage_locations(state,owner="desktop")
-                return (service_state() in ("stopped","missing") and current.revision==0
+                return (service_state() == "missing" and current.revision==0
                         and _canonical_root(state)==(state,identity)
                         and _canonical_root(current.collection)==(collection,collection_id))
             with _native_raw_session(collection,days,allowed,acl_owner=expected_sid) as held:
@@ -325,7 +325,7 @@ def _desktop_modern_mixed_lease(state,collection,expected_sid,*,legacy_names,aut
                     return False
                 from .desktop_app import service_state
                 current=resolve_runtime_storage_locations(state,owner="desktop")
-                return (service_state() in ("stopped","missing") and current.revision==0
+                return (service_state() == "missing" and current.revision==0
                         and _canonical_root(state)==(state,identity)
                         and _canonical_root(current.collection)==(collection,collection_id))
             with _pin_native_members(collection,(_FILE,*legacy_names),allowed,acl_owner=expected_sid) as pinned:

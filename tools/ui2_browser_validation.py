@@ -56,8 +56,8 @@ def check_layout(browser, url, output, size, scale, theme):
         page.on("pageerror", lambda error: errors.append(str(error)))
         capture=context.new_cdp_session(page)
         page.goto(url)
-        expect(page.locator("#content .ui-kpi")).to_have_count(5)
-        expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
+        expect(page.locator("#content .ui-kpi")).to_have_count(7)
+        expect(page.locator("#content [data-focus-key=kpi-radios]")).to_contain_text("102")
         page.keyboard.press("Tab")
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
@@ -88,9 +88,9 @@ def check_layout(browser, url, output, size, scale, theme):
                 tabs = page.get_by_role("tablist", name="환경 설정 분류")
                 expect(tabs.get_by_role("tab")).to_have_text(["장비 및 계정", "수집 주기", "감시 및 알림", "데이터 및 백업", "화면 표시"])
                 expect(tabs.get_by_role("tab", name="장비 및 계정", exact=True)).to_have_attribute("aria-selected", "true")
-            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "overview"}.get(view, view))
+            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "overview", "diagnostics": "overview"}.get(view, view))
             if view == "overview":
-                expect(page.locator("#content .ui-kpi")).to_have_count(5)
+                expect(page.locator("#content .ui-kpi")).to_have_count(7)
             if view == "noc":
                 # Simplified fullscreen is the default; the five legacy KPI
                 # cards and controls remain available in explicit detail mode.
@@ -159,7 +159,7 @@ def states_and_exports(browser, url):
     try:
         page = context.new_page()
         page.goto(url)
-        expect(page.locator("#content .ui-kpi")).to_have_count(5)
+        expect(page.locator("#content .ui-kpi")).to_have_count(7)
         for removed in ("apply-scope", "reset-scope", "scope-ssid"):
             expect(page.locator(f"#{removed}")).to_have_count(0)
         expect(page.locator("#global-wlc")).to_be_visible()
@@ -168,7 +168,7 @@ def states_and_exports(browser, url):
         expect(page.locator("#clear-global-wlc")).to_be_visible()
         page.locator("#clear-global-wlc").click()
         expect(page.locator("#clear-global-wlc")).to_be_hidden()
-        expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
+        expect(page.locator("#content [data-focus-key=kpi-radios]")).to_contain_text("102")
         expect(page.locator("#overview-optional-details")).to_have_count(0)
         open_secondary(page, "incidents")
         page.get_by_role("tab", name="지난 장애 · 이력 조사", exact=True).click()
@@ -201,7 +201,7 @@ def states_and_exports(browser, url):
         page.keyboard.press("Escape")
         expect(drawer).to_be_hidden()
         page.locator('#nav [data-view="overview"]').click()
-        expect(page.locator("#content .ui-kpi")).to_have_count(5)
+        expect(page.locator("#content .ui-kpi")).to_have_count(7)
         expected = "테마: 라이트" if page.locator("#theme-toggle").get_attribute("aria-checked") == "true" else "테마: 다크"
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and
                                   r.request.post_data_json.get("action") == "set_display_preferences"):
@@ -225,7 +225,7 @@ def states_and_exports(browser, url):
         expect(page.locator("#content")).to_contain_text("관측 조회 실패")
         page.unroute("**/api/desktop/analysis", fail_overview)
         page.evaluate("window.awqmRefreshOverview()")
-        expect(page.locator("#content .ui-kpi")).to_have_count(5)
+        expect(page.locator("#content .ui-kpi")).to_have_count(7)
     finally:
         context.close()
 
@@ -265,12 +265,13 @@ def context_and_scope(browser, url, devices):
         page.locator("#global-wlc").select_option("WLC-2")
         expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-2")
         page.locator('#nav [data-view="observations"]').click()
-        expect(page.locator('#ap-mode-ap')).to_be_visible()
+        expect(page.locator('#ap-mode-ap')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator('#obs-hub-query')).to_be_visible()
         open_ap_mode(page, "ap")
         open_ap_mode(page, "ssids")
-        page.locator("#obs-hub-wlc").select_option("WLC-2")
+        page.locator("#global-wlc").select_option("WLC-2")
         page.locator("#obs-hub-band").select_option("5GHz")
-        expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-2")
+        expect(page.locator("#global-wlc")).to_have_value("WLC-2")
         expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
         expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, hosts[:1])
@@ -296,7 +297,7 @@ def verify(output):
         page = context.new_page()
         page.goto(url)
         expect(page.locator("#content")).to_contain_text("이 범위에서 관측한 WLC가 없습니다.")
-        expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("미측정")
+        expect(page.locator("#content [data-focus-key=kpi-radios]")).to_contain_text("미측정")
         open_interest(page)
         page.get_by_role("button", name="이 PC의 저장 목록 불러오기", exact=True).click()
         expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 대상이 없습니다.")

@@ -171,7 +171,7 @@ class ManualTests(unittest.TestCase):
         self.assertFalse(restored.pending(1004))
 
     def test_pause_requested_rejects_new_reservation(self):
-        from awqm.operations import Operations
+        from tools.fixtures.https.operations import Operations
         ops=Operations(Path(self.temp.name)/"ops.db",("w1",),"fixture",clock=self.clock)
         self.broker.operations=ops
         ops.set("local:admin","all",True,0)

@@ -19,7 +19,7 @@ class WindowsGuard(unittest.TestCase):
         self.desktop.mkdir(parents=True)
         self.service.mkdir(parents=True)
         self.events = []
-        self.state = "stopped"
+        self.state = "missing"
         self.permitted = True
         self.enterContext(patch.object(gate, "_is_windows", return_value=True, create=True))
         self.enterContext(patch.object(gate, "_native_scope_root",
@@ -29,8 +29,6 @@ class WindowsGuard(unittest.TestCase):
         self.enterContext(patch.object(gate, "settings_restore_guard", side_effect=self.control))
         self.enterContext(patch.object(gate, "_desktop_scm_state",
                                        side_effect=lambda: self.state, create=True))
-        self.enterContext(patch.object(gate, "_native_registered_service",
-                                       side_effect=self.scm, create=True))
 
     @contextmanager
     def lease(self):
@@ -48,20 +46,6 @@ class WindowsGuard(unittest.TestCase):
             yield
         finally:
             self.events.append("control released")
-
-    @contextmanager
-    def scm(self, root):
-        self.assertEqual(root, self.service)
-        self.events.append("scm opened")
-        def revalidate():
-            self.events.append("scm checked")
-            if self.state != "stopped":
-                raise CollectionBusy(reason="service_active")
-        revalidate()
-        try:
-            yield revalidate
-        finally:
-            self.events.append("scm closed")
 
     def test_native_marker_uses_exact_owned_plan_and_roundtrips_without_data_changes(self):
         from types import SimpleNamespace
@@ -152,14 +136,15 @@ class WindowsGuard(unittest.TestCase):
         self.assertEqual(source.read_bytes(),b"synthetic original")
 
     def test_native_marker_for_other_scope_never_takes_ownership(self):
-        plan=preview(self.service,"service",Mode.FULL)
+        from dataclasses import replace
+        plan=replace(preview(self.desktop,"desktop",Mode.FULL),scope="service")
         with self.assertRaises(StalePlan):
             gate.prepare_windows_desktop_reset_intent(plan,backup=False,authorized=lambda:True)
         self.assertEqual(self.events,[])
 
     def test_desktop_refuses_unknown_or_active_service_before_control(self):
         plan = preview(self.desktop, "desktop", Mode.HISTORY)
-        for state in ("unknown", "running", "start_pending"):
+        for state in ("unknown", "registered", "stopped", "running", "start_pending"):
             self.state = state
             self.events.clear()
             with self.assertRaises(CollectionBusy), gate.windows_reset_guard(plan, authorized=lambda: True):
@@ -175,19 +160,12 @@ class WindowsGuard(unittest.TestCase):
             self.fail("other user's path accepted")
         self.assertEqual(self.events, [])
 
-    def test_service_rechecks_scm_and_authorization_while_holding_both_locks(self):
-        plan = preview(self.service, "service", Mode.HISTORY)
-        with gate.windows_reset_guard(plan, authorized=lambda: self.permitted) as revalidate:
-            self.assertEqual(self.events, ["machine acquired", "scm opened", "scm checked",
-                                          "control acquired", "scm checked"])
-            self.state = "running"
-            with self.assertRaises(CollectionBusy):
-                revalidate()
-            self.state = "stopped"
-            self.permitted = False
-            with self.assertRaises(StalePlan):
-                revalidate()
-        self.assertEqual(self.events[-3:], ["control released", "scm closed", "machine released"])
+    def test_legacy_service_scope_never_reaches_reset_ownership(self):
+        from dataclasses import replace
+        plan = replace(preview(self.desktop, "desktop", Mode.HISTORY),scope="service")
+        with self.assertRaises(StalePlan), gate.windows_reset_guard(plan, authorized=lambda: True):
+            self.fail("legacy service state must never be selected for a desktop reset")
+        self.assertEqual(self.events, [])
         self.assertFalse((self.service / RESET_MARKER).exists())
 
     def test_desktop_revalidates_guarded_inventory_and_leaves_original(self):
@@ -223,7 +201,7 @@ class WindowsGuard(unittest.TestCase):
                 self.assertIs(check(), True)
                 self.state = "running"
                 self.assertIs(check(), False)
-                self.state = "stopped"
+                self.state = "missing"
                 owner[0] = "different-local-owner"
                 self.assertIs(check(), False)
                 owner[0] = "fixture-owner"

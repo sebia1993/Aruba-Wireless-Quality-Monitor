@@ -1,0 +1,32 @@
+/* The AP search applies to the selected WLC scope. Local list filters are
+   suspended until the operator clears the query. */
+#obs-hub .ap-primary-toolbar > label:first-child { flex:1 1 23rem; max-width:36rem; }
+.ap-status-actions[hidden], #obs-radio-filter-details[hidden], #ap-pins-only[hidden],
+.manual-inv-form label[hidden], #ap-mode-ap[hidden], .ap-search-notice[hidden] { display:none !important; }
+.ap-search-notice {
+  margin:.35rem 0 .65rem;
+  padding:.5rem .75rem;
+  border-inline-start:3px solid var(--accent);
+  background:var(--field);
+  font-size:.84rem;
+  overflow-wrap:anywhere;
+}
+.ap-search-hit { display:block; color:var(--muted); font-weight:400; }
+.ap-ssid-details, .field-record {
+  margin:.6rem 0;
+  border:1px solid var(--line);
+  border-radius:.5rem;
+  min-width:0;
+}
+.ap-ssid-details > summary, .field-record summary {
+  padding:.65rem .8rem;
+  cursor:pointer;
+  font-weight:600;
+}
+.ap-ssid-details[open], .field-record[open] { padding:0 .7rem .65rem; }
+.ap-ssid-details[open] > summary, .field-record[open] > summary { margin-inline:-.7rem; }
+.incident-report-action { border-color:var(--accent); }
+.report-comparison { max-width:100%; overflow-x:auto; margin-block:.7rem; }
+.report-comparison td { vertical-align:top; white-space:normal; }
+.report-sample { display:grid; gap:.15rem; min-width:12rem; }
+.report-sample > span { font-size:.8rem; color:var(--muted); }

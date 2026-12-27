@@ -373,9 +373,11 @@ class TestLiveHookAndStaticInvariantsStage3(unittest.TestCase):
 
         # 5. UI-009 AP and incident navigation in diagnostic.html
         diag_html = (static_dir / "diagnostic.html").read_text(encoding="utf-8")
-        self.assertIn('id="quality-ap"', diag_html)
+        self.assertNotIn('id="quality-ap"', diag_html)
+        self.assertIn('data-view="observations"', diag_html)
         self.assertNotIn('id="quality-client"', diag_html)
-        self.assertIn('id="quality-incidents"', diag_html)
+        self.assertNotIn('id="quality-incidents"', diag_html)
+        self.assertIn('actions.openCurrentIncidents(false)', unified_js)
         self.assertNotIn('id="quality-observations"', diag_html)
         self.assertIn('/v15-panels.js', diag_html)
 

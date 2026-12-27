@@ -93,6 +93,7 @@ _ROUTES = {
     "/v15-panels.js": ("v15-panels.js", "text/javascript"),
     "/ap-availability.js": ("ap-availability.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
+    "/ap-investigation.css": ("ap-investigation.css", "text/css"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
     "/tab-good.svg": ("tab-good.svg", "image/svg+xml"),
@@ -435,7 +436,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
             if exc.reason == "handoff_pending":
-                message = "운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
+                message = "이전 연결 정리 중입니다. 잠시 후 다시 시도하세요."
             elif exc.reason == "session_limit":
                 message = "동시 수집 세션 상한에 도달했습니다. 일부 장비 수집을 중지한 뒤 다시 시도하세요."
             else:

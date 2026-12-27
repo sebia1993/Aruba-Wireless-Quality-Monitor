@@ -497,26 +497,3 @@ class HangStorageTests(unittest.TestCase):
         encoded = json.dumps(first)
         for forbidden in ("secret", "192.0.2.", AP, "test_operator", "02:00:02:ab:cd:ef", "radio-1"):
             self.assertNotIn(forbidden, encoded)
-
-
-class GuardedHangRollbackTests(unittest.TestCase):
-    def test_actual_rollback_restores_legacy_core_and_retains_displaced_evidence(self):
-        import test_data_rollback
-        scenario = test_data_rollback.DataRollbackTests()
-        scenario.setUp()
-        self.addCleanup(scenario.doCleanups)
-        scenario.switch_and_write()
-        ident = scenario.store.hang.record_observation(sample())
-        unrelated = scenario.state / "data/core.db.pre-rollback-v1.5.bak"
-        unrelated.write_bytes(b"previous local backup")
-        result = scenario.undo()
-        self.assertTrue(result["newer_data_preserved"])
-        self.assertTrue(result["config_secrets_unchanged"])
-        self.assertEqual((scenario.installed/"AWQM.exe").read_bytes(), b"old")
-        saved = scenario.dest.parent / (scenario.dest.name + ".data-rollback") / "displaced/data"
-        self.assertEqual((saved / unrelated.name).read_bytes(), b"previous local backup")
-        [candidate] = saved.glob("core.db.pre-rollback-v1.5.bak.*.bak")
-        with closing(sqlite3.connect(candidate)) as db:
-            self.assertEqual(db.execute("SELECT incident_id FROM hang_incidents").fetchone()[0], ident)
-        with closing(sqlite3.connect(scenario.state/"data/core.db")) as db:
-            self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='hang_incidents'").fetchone())

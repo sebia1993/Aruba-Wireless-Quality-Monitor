@@ -75,9 +75,8 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
 
     page.goto(url + "#settings=" + key)
     activate(page.locator("#nav [data-view=observations]"))
-    quality = page.get_by_role("navigation", name="품질 및 장애 화면")
-    for name in ("AP 목록", "장애 관리"):
-        reachable(quality.get_by_role("button", name=name, exact=True))
+    expect(page.locator("#quality-pages")).to_have_count(0)
+    reachable(page.locator("#nav [data-view=observations]"))
     controls = page.get_by_role("group", name="AP 상태별 조회")
     for name in ("확인 필요 AP", "장애 확정 AP", "전체 AP"):
         reachable(controls.get_by_role("button", name=name, exact=True))
@@ -96,6 +95,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
     activate(page.locator("#close"))
     no_page_overflow()
 
+    activate(page.locator("#nav [data-view=overview]"))
     held=[]
     def delay_case(route):
         body=route.request.post_data_json or {}
@@ -105,7 +105,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
             route.continue_()
     if delay_cases:
         page.route("**/api/desktop/analysis",delay_case)
-    activate(page.locator("#quality-incidents"))
+    activate(page.locator("[data-focus-key=overview-incidents]"))
     summary=page.locator("#incident-investigation-tools > summary")
     if delay_cases:
         # Hold the real index response until the operator reaches the

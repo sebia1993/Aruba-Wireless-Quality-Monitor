@@ -864,7 +864,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                 eng.close()
 
     def test_final03_service_attested_cause_provider_contracts_and_revocation_e2e(self):
-        """FINAL-03: service_runtime.build_cause_input_provider, measured/estimated/indirect Airtime, Counter Reset, bypass guard, expiry/revocation E2E."""
+        """FINAL-03: diagnostic_runtime.build_cause_input_provider, measured/estimated/indirect Airtime, Counter Reset, bypass guard, expiry/revocation E2E."""
         import json
         from dataclasses import replace
         from types import SimpleNamespace
@@ -884,7 +884,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         from awqm.counter_epoch import CHECKS as EPOCH_CHECKS, MODEL as EPOCH_MODEL
         from awqm.engine import Engine
         from awqm.live_radio_stats import COMMAND as STATS_CMD
-        from awqm.service_runtime import build_cause_input_provider
+        from awqm.diagnostic_runtime import build_cause_input_provider
         from awqm.worker import ControllerWorker
         from test_live_ap_ports import AP, HEADER as PORT_HEADER, KEY, MAC, Session, approval, radio_approval
         from test_radio_stats import FIXTURE as STATS_FIXTURE
@@ -1268,7 +1268,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         from awqm.field_validation import Approval
         from awqm.live_neighbors import COMMAND as NEIGHBOR_CMD, LiveNeighbors, NeighborApproval
         from awqm.rf_neighbors import ChannelBlock
-        from awqm.service_runtime import build_cause_input_provider
+        from awqm.diagnostic_runtime import build_cause_input_provider
         from awqm.worker import Reading
         from test_live_neighbors import B1, B2, neighbor as nb_row
 
@@ -1555,7 +1555,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         from awqm.live_neighbors import COMMAND as NEIGHBOR_CMD, LiveNeighbors, NeighborApproval
         from awqm.live_radio_stats import COMMAND as STATS_CMD
         from awqm.rf_neighbors import ChannelBlock
-        from awqm.service_runtime import build_cause_input_provider
+        from awqm.diagnostic_runtime import build_cause_input_provider
         from awqm.station_validation import AssociationStamp, StationApproval
         from awqm.worker import ControllerWorker, Reading
         from test_live_ap_ports import AP, HEADER as PORT_HEADER, KEY, MAC, Session, approval, radio_approval
@@ -2087,7 +2087,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         from awqm.client_correlation import CorrelationApproval
         from awqm.engine import Engine
         from awqm.live_clients import ClientApproval, LiveClients
-        from awqm.service_runtime import build_cause_input_provider
+        from awqm.diagnostic_runtime import build_cause_input_provider
         from awqm.station_validation import AssociationStamp, StationApproval
         from awqm.worker import ControllerWorker, Reading
         from test_live_ap_ports import AP, KEY, MAC, Session, radio_approval

@@ -103,9 +103,10 @@ def exercise(page, role):
         page.locator("#settings-open-overview").click()
     else:
         page.locator("#nav [data-view=overview]").click()
-    expect(page.locator("#overview-diagnostics")).to_be_visible()
+    expect(page.locator("[data-focus-key=overview-collection]")).to_be_visible()
     if not desktop:
-        page.locator("#overview-service-control").click()
+        from tools.ui3_routes import open_service_control
+        open_service_control(page)
         expect(page.locator("#settings-menu")).to_be_hidden()
         expect(page.get_by_role("button",name="수집 보호·점검 상태 조회")).to_have_count(int(writable))
     assert not errors, errors

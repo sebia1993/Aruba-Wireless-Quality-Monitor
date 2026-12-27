@@ -1,5 +1,5 @@
 """Rehearse reset preparation under the application's established owner gates."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from secrets import token_hex
 import os
 from pathlib import Path
@@ -90,36 +90,9 @@ def _desktop_scm_state():
 
 
 @contextmanager
-def _native_registered_service(root):
-    from win32com.shell import shell, shellcon
-    from .service_config import fixed_local, load_config
-    from .windows_security import account_sid, check_acl
-    from .windows_update import require_admin, scm_stopped
-
-    require_admin()
-    cfg = load_config(root)
-    if cfg.root != root:
-        raise StalePlan("registered service root changed")
-    program_files = shell.SHGetFolderPath(0, shellcon.CSIDL_PROGRAM_FILES, 0, 0)
-    installed = fixed_local(Path(program_files) / "AWQM")
-    sid = account_sid(cfg.account)
-    with scm_stopped(cfg, installed) as still_stopped:
-        def revalidate():
-            still_stopped()
-            check_acl(root, sid)
-        yield revalidate
-
-
-@contextmanager
 def windows_reset_guard(confirmed, *, authorized):
-    """Prove stopped current-user Desktop or registered Service scope.
-
-    No reset marker, deletion or service change here. Hold the machine owner
-    and the existing global control mutex; validate again before the eventual
-    first mutation. The administrator uninstall with removed registration is
-    a distinct entry point and is not admitted by this guard.
-    """
-    if (not _is_windows() or not isinstance(confirmed, ResetPlan)
+    """Recheck stopped desktop ownership and the reviewed plan under both locks."""
+    if (not _is_windows() or not isinstance(confirmed, ResetPlan) or confirmed.scope != "desktop"
             or not callable(authorized) or authorized() is not True):
         raise StalePlan("reset confirmation no longer applies")
     root = _root(confirmed.root, confirmed.scope)
@@ -132,21 +105,17 @@ def windows_reset_guard(confirmed, *, authorized):
             state = _desktop_scm_state()
         except Exception:
             state = "unknown"
-        if state not in ("stopped", "missing"):
+        if state != "missing":
             raise CollectionBusy(reason="service_unknown" if state == "unknown"
                                  else "service_active")
 
     with collection_lease():
-        if confirmed.scope == "desktop":
-            desktop_stopped()
-            scm = nullcontext(desktop_stopped)
-        else:
-            scm = _native_registered_service(root)
-        with scm as stopped, settings_restore_guard(root, strict_global=True):
+        desktop_stopped()
+        with settings_restore_guard(root, strict_global=True):
             def revalidate():
                 if authorized() is not True or _native_scope_root(confirmed.scope) != root:
                     raise StalePlan("reset confirmation no longer applies")
-                stopped()
+                desktop_stopped()
                 require_startup_clear(root)
                 if preview(root, confirmed.scope, confirmed.mode) != confirmed:
                     raise StalePlan("reset target changed")
@@ -193,7 +162,7 @@ def prepare_windows_desktop_reset_intent(confirmed, *, backup, authorized):
                 # marker creation a normal preview would (correctly) refuse.
                 return (authorized() is True and current_sid()==owner
                         and _native_scope_root("desktop")==root
-                        and _desktop_scm_state() in ("stopped","missing")
+                        and _desktop_scm_state() == "missing"
                         and stat_identity(root)[:2]==original_stat_root
                         and _decode_bound(read_held_windows_reset_marker(root,root_identity,owner),
                                           "desktop",root_identity,native=True)==intent)
@@ -245,7 +214,7 @@ def read_windows_desktop_recovery_intent(confirmed, intent, *, authorized, allow
                 return False
             try:
                 if (current_sid() != owner or _native_scope_root("desktop") != root
-                        or _desktop_scm_state() not in ("stopped", "missing")):
+                        or _desktop_scm_state() != "missing"):
                     return False
                 raw = read_held_windows_reset_marker(root, intent.root_identity, owner)
                 return _decode_bound(raw, "desktop", intent.root_identity, native=True,allow_partial=allow_partial) == intent
@@ -959,7 +928,7 @@ def finish_windows_desktop_terminal_closeout(confirmed,intent,*,disposition,auth
             def still_owner():
                 return (authorized() is True and current_sid()==owner
                         and _native_scope_root("desktop")==root
-                        and _desktop_scm_state() in ("stopped","missing"))
+                        and _desktop_scm_state() == "missing")
             if not still_owner():
                 raise RecoveryRequired()
             gate=still_owner

@@ -293,7 +293,7 @@ def _verify_collection_operator_tables(db,name):
             raise ValueError("operator metadata schema is not recognized")
 
 
-def capture_closed_collection(location, *, quiescent, service_source_inventory=None):
+def capture_closed_collection(location, *, quiescent):
     """Discover and verify an exact, closed, synthetic-testable source receipt.
 
     The caller must already hold writer/maintenance gates and prevent every
@@ -315,8 +315,6 @@ def capture_closed_collection(location, *, quiescent, service_source_inventory=N
         if next(location.target.iterdir(),None) is not None:
             raise ValueError("destination is no longer empty")
     def inventory():
-        if service_source_inventory is not None:
-            return service_source_inventory(location.source)
         names=[]
         for p in location.source.iterdir():
             if len(names)>=10000 or not _collection_leaf(p.name):
@@ -363,20 +361,16 @@ class VerifiedCollectionStage:
     copied: tuple
 
 
-def _mkdir_storage_stage(path, *, desktop_private=False,service_sid=None):
+def _mkdir_storage_stage(path, *, desktop_private=False):
     """Create an exclusive stage with verified, inheritable Desktop ACL.
 
     Windows Python mkdir's default/mode ACL is not a proof of private
     ownership. The caller already holds its approved native parent and
     consent. A new explicit owner-only tree avoids inheriting any unexpected
-    grants; no existing folder's ACL is modified. Service remains separate.
+    grants; no existing folder's ACL is modified.
     """
-    if type(desktop_private) is not bool or desktop_private and service_sid is not None:
+    if type(desktop_private) is not bool:
         raise ValueError("invalid storage stage owner")
-    if service_sid is not None and sys.platform=="win32":
-        from .service_storage_security import mkdir_service_stage
-        mkdir_service_stage(path,service_sid)
-        return
     if sys.platform!="win32" or not desktop_private:
         path.mkdir(mode=0o700)
         return
@@ -401,17 +395,14 @@ def _mkdir_storage_stage(path, *, desktop_private=False,service_sid=None):
             raise PermissionError("Desktop stage owner changed")
 
 
-def _open_storage_stage_file(path,flags,service_sid=None):
-    if service_sid is not None and sys.platform=="win32":
-        from .service_storage_security import open_service_stage_file
-        return open_service_stage_file(path,service_sid)
+def _open_storage_stage_file(path,flags):
     import os
     return os.fdopen(os.open(path,flags,0o600),"wb")
 
 
 def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
-                            usage=shutil.disk_usage, protected_roots=(), service_source_inventory=None,
-                            desktop_private=False,service_sid=None):
+                            usage=shutil.disk_usage, protected_roots=(),
+                            desktop_private=False):
     """Copy approved closed evidence into an exclusive *unselected* stage.
 
     Never publish the path or remove original files. A power loss, revocation,
@@ -431,12 +422,12 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
     if not allowed():raise PermissionError("storage approval or quiescence changed")
     current=prove_location_writable(location,state_root=state_root,authorized=allowed,
                                     usage=usage,protected_roots=protected_roots)
-    recheck=capture_closed_collection(current,quiescent=allowed,service_source_inventory=service_source_inventory)
+    recheck=capture_closed_collection(current,quiescent=allowed)
     if recheck.files!=manifest.files or recheck.total_bytes!=manifest.total_bytes:
         raise ValueError("source changed after approved inventory")
     if not allowed():raise PermissionError("storage approval changed")
     stage=location.target/(".awqm-relocation-"+uuid4().hex+".partial")
-    _mkdir_storage_stage(stage,desktop_private=desktop_private,service_sid=service_sid)
+    _mkdir_storage_stage(stage,desktop_private=desktop_private)
     stage_id=_directory(stage)[1]
     def check():
         if not allowed():raise PermissionError("storage approval or quiescence changed")
@@ -464,7 +455,7 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
             if _data_stat(os.fstat(src.fileno()))!=want:raise ValueError("source file changed")
             dest=stage/proof.name
             flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
-            with _open_storage_stage_file(dest,flags,service_sid) as out:
+            with _open_storage_stage_file(dest,flags) as out:
                 count=0
                 for block in iter(lambda:src.read(1024*1024),b""):
                     if not allowed():raise PermissionError("storage approval changed")
@@ -498,8 +489,7 @@ def stage_closed_collection(manifest, *, state_root, authorized, quiescent,
     check();space()
     names=tuple(f.name for f in manifest.files)
     if (tuple(sorted(p.name for p in stage.iterdir()))!=names
-            or (service_source_inventory(location.source) if service_source_inventory is not None
-                else tuple(sorted(p.name for p in location.source.iterdir())))!=names
+            or tuple(sorted(p.name for p in location.source.iterdir()))!=names
             or tuple(_collection_file_proof(location.source/name,quiescent=allowed) for name in names)!=manifest.files
             or tuple(_collection_file_proof(stage/name,quiescent=allowed) for name in names)!=tuple(copied)):
         raise ValueError("source or staged collection changed")
@@ -543,27 +533,14 @@ class LocationSelectionStore:
     The runtime must resolve this record before opening either store. It may
     never default to an old root after a corrupt/inaccessible selection.
     """
-    def __init__(self,state_root,*,owner=None,stopped_service_owner=None):
+    def __init__(self,state_root,*,owner=None):
         self.root,self.identity=_owner_state_directory(Path(state_root).absolute())
-        if owner not in (None,"desktop","service"):
+        if owner not in (None,"desktop"):
             raise ValueError("unknown storage owner")
         self.owner=owner
-        self._stopped_service_owner=stopped_service_owner
-        if stopped_service_owner is not None:
-            from .service_storage_binding import _StoppedServiceOwner
-            if owner!="service" or type(stopped_service_owner) is not _StoppedServiceOwner:
-                raise PermissionError("native SCM owner evidence required")
 
     def _binding(self):
         if self.owner is None:return ()
-        if self._stopped_service_owner is not None:
-            scope=self._stopped_service_owner.binding()
-            if scope[0]!="service" or scope[2]!=self.identity:
-                raise PermissionError("SCM scope differs from storage state")
-            return scope
-        if self.owner=="service" and sys.platform=="win32":
-            from .service_storage_binding import runtime_service_storage_binding
-            return runtime_service_storage_binding(self.root,self.identity)
         if sys.platform=="win32":
             from .windows_security import current_sid
             principal=current_sid()
@@ -637,7 +614,7 @@ class LocationSelectionStore:
             raise ValueError("invalid or unavailable location selection") from exc
 
     def select_collection(self,expected,stage,*,authorized,quiescent,usage=shutil.disk_usage,
-                          service_source_inventory=None, verify_destination=None):
+                          verify_destination=None):
         """Revalidate all receipts; publish a copied child without replacement.
 
         The verified AWQM-data child is the effective collection root. Only
@@ -666,8 +643,7 @@ class LocationSelectionStore:
                     or space.free<=stop_floor_bytes(space.total)):
                 raise ValueError("destination protection floor violated")
             names=tuple(f.name for f in stage.manifest.files)
-            if ((service_source_inventory(loc.source) if service_source_inventory is not None
-                    else tuple(sorted(p.name for p in loc.source.iterdir())))!=names
+            if (tuple(sorted(p.name for p in loc.source.iterdir()))!=names
                     or tuple(sorted(p.name for p in path.iterdir()))!=names
                     or tuple(_collection_file_proof(loc.source/name,quiescent=allowed) for name in names)!=stage.manifest.files
                     or tuple(_collection_file_proof(path/name,quiescent=allowed) for name in names)!=stage.copied
@@ -689,18 +665,13 @@ class LocationSelectionStore:
             updated=self.bound_selection(destination,expected.backup,(stage.identity,expected.identities[1]),expected.revision+1)
             p=self._path();p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             if not allowed() or self.read()!=expected:raise PermissionError("storage approval changed")
-            if self.owner=="service" and sys.platform=="win32":
-                from .service_storage_security import publish_service_selection
-                if self._stopped_service_owner is None:raise PermissionError("stopped SCM owner required")
-                publish_service_selection(self._path(),updated.encode(),self._binding()[1],authorized=allowed,
-                                          current_expected=lambda:self.read()==expected)
-            else:atomic_write_bytes(self._path(),updated.encode())
+            atomic_write_bytes(self._path(),updated.encode())
             if self.read()!=updated:raise ValueError("location selection publication not verified")
             return updated
 
 
     def select_backup(self,expected,stage,*,authorized,quiescent,usage=shutil.disk_usage,
-                      service_source_inventory=None, verify_destination=None):
+                      verify_destination=None):
         """Keep collection selection unchanged and publish only a verified backup child."""
         from .fs_safe import atomic_write_bytes,publish_new_directory
         if type(expected) is not LocationSelection or type(stage) is not VerifiedBackupStage:
@@ -716,7 +687,7 @@ class LocationSelectionStore:
                 raise ValueError("current backup location changed")
             _check_backup_paths(loc,allowed,state_root=self.root,stage=path,stage_identity=stage.identity)
             _backup_space(loc,usage)
-            if (_backup_inventory(loc.source,allowed,service_source_inventory=service_source_inventory)!=stage.manifest.snapshots
+            if (_backup_inventory(loc.source,allowed)!=stage.manifest.snapshots
                     or _backup_inventory(path,allowed)!=stage.snapshots
                     or _backup_payload(stage.snapshots)!=_backup_payload(stage.manifest.snapshots)):
                 raise ValueError("backup source or verified copy changed")
@@ -812,7 +783,7 @@ def _backup_space(location,usage,required=0):
         raise ValueError("backup destination protection floor would be violated")
 
 
-def _backup_inventory(root,allowed,*,selected_name=None,service_source_inventory=None):
+def _backup_inventory(root,allowed,*,selected_name=None):
     import json,os,re,sqlite3
     from .maintenance import verify,_validate_restored_incident_links
     from .storage import DAY,MONTH
@@ -825,8 +796,6 @@ def _backup_inventory(root,allowed,*,selected_name=None,service_source_inventory
                     r"(?:manual-[0-9a-f]{32}|scheduled-[0-9]{1,12}-[0-9a-f]{12})",selected_name):
                 raise ValueError("unverified selected restore point")
             return (selected_name,)
-        if service_source_inventory is not None:
-            return service_source_inventory(root)
         for child in root.iterdir():
             if len(result)>=10000 or not re.fullmatch(
                     r"(?:manual-[0-9a-f]{32}|scheduled-[0-9]{1,12}-[0-9a-f]{12}|aggregate-[0-9]{1,12}-[0-9a-f]{8})",
@@ -893,13 +862,13 @@ def _backup_payload(snapshots):
     return tuple((snap.name,tuple((f.name,f.size,f.sha256) for f in snap.files)) for snap in snapshots)
 
 
-def capture_closed_backup(location,*,quiescent,service_source_inventory=None):
+def capture_closed_backup(location,*,quiescent):
     """Verify an exact full backup inventory without changing source or destination."""
     if type(location) is not LocationPreview or location.kind!="backup":
         raise ValueError("exact backup preview required")
     allowed=_backup_gate(lambda:True,quiescent)
     _check_backup_paths(location,allowed)
-    snapshots=_backup_inventory(location.source,allowed,service_source_inventory=service_source_inventory)
+    snapshots=_backup_inventory(location.source,allowed)
     total=sum(f.size for snap in snapshots for f in snap.files)
     if total>location.copy_bytes:raise ValueError("backup exceeds approved copy estimate")
     _check_backup_paths(location,allowed)
@@ -907,8 +876,8 @@ def capture_closed_backup(location,*,quiescent,service_source_inventory=None):
 
 
 def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
-                        usage=shutil.disk_usage,protected_roots=(),service_source_inventory=None,
-                        desktop_private=False,service_sid=None):
+                        usage=shutil.disk_usage,protected_roots=(),
+                        desktop_private=False):
     """Exclusively copy verified snapshots. Partial stages never become selected."""
     import os
     from uuid import uuid4
@@ -918,14 +887,14 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
     loc=manifest.location
     current=prove_location_writable(loc,state_root=state_root,authorized=allowed,
                                     usage=usage,protected_roots=protected_roots)
-    verified=capture_closed_backup(current,quiescent=allowed,service_source_inventory=service_source_inventory)
+    verified=capture_closed_backup(current,quiescent=allowed)
     if (verified.snapshots!=manifest.snapshots or verified.total_bytes!=manifest.total_bytes
             or current.target_total!=loc.target_total):
         raise ValueError("backup changed after approved inventory")
     _check_backup_paths(loc,allowed,state_root=state_root)
     _backup_space(loc,usage,manifest.total_bytes)
     stage=loc.target/(".awqm-backup-relocation-"+uuid4().hex+".partial")
-    _mkdir_storage_stage(stage,desktop_private=desktop_private,service_sid=service_sid)
+    _mkdir_storage_stage(stage,desktop_private=desktop_private)
     stage_id=_directory(stage)[1]
     remaining=manifest.total_bytes
     def check():
@@ -935,7 +904,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
         original=loc.source/snapshot.name
         copied=stage/snapshot.name
         if _directory(original)[1]!=snapshot.identity:raise ValueError("backup snapshot changed")
-        _mkdir_storage_stage(copied,desktop_private=desktop_private,service_sid=service_sid)
+        _mkdir_storage_stage(copied,desktop_private=desktop_private)
         copied_id=_directory(copied)[1]
         for expected in snapshot.files:
             check();_backup_space(loc,usage,remaining)
@@ -948,7 +917,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
             with os.fdopen(os.open(source,flags),"rb") as incoming:
                 if _data_stat(os.fstat(incoming.fileno()))!=wanted:raise ValueError("backup source changed")
                 flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_BINARY",0)
-                with _open_storage_stage_file(copied/expected.name,flags,service_sid) as outgoing:
+                with _open_storage_stage_file(copied/expected.name,flags) as outgoing:
                     count=0
                     for chunk in iter(lambda:incoming.read(1024*1024),b""):
                         check();_backup_space(loc,usage,remaining-count)
@@ -962,7 +931,7 @@ def stage_closed_backup(manifest,*,state_root,authorized,quiescent,
     check();_backup_space(loc,usage)
     snapshots=_backup_inventory(stage,allowed)
     if (_backup_payload(snapshots)!=_backup_payload(manifest.snapshots)
-            or _backup_inventory(loc.source,allowed,service_source_inventory=service_source_inventory)!=manifest.snapshots):
+            or _backup_inventory(loc.source,allowed)!=manifest.snapshots):
         raise ValueError("backup source or staged copy changed")
     check();_backup_space(loc,usage)
     return VerifiedBackupStage(manifest,stage,stage_id,snapshots)
@@ -1008,27 +977,18 @@ def _runtime_state_directory(value):
     return canonical
 
 
-def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
+def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=()):
     """Read and validate storage intent; never create data or perform fallbacks.
 
     Legacy defaults are allowed only when the canonical record is truly
     absent. A returned custom candidate is not runtime activation authority.
     """
     from .service_config import safe_path
-    if owner not in ("desktop","service"):
+    if owner!="desktop":
         raise ValueError("unknown storage owner")
     state=_runtime_state_directory(state_root)
     restore=read_restore_pointer_receipt(state)
     if restore is not None:
-        if owner=="service":
-            from .service_storage_topology import (SERVICE_STORAGE_RESTORE_ENABLED,SERVICE_STORAGE_ROLLBACK_ENABLED,
-                                                   SERVICE_STORAGE_FIXED_RESTORE_ENABLED)
-            if not SERVICE_STORAGE_RESTORE_ENABLED:
-                raise StorageRestoreRecoveryRequired("selected Service restore is not qualified")
-            if restore["version"]==2 and not SERVICE_STORAGE_ROLLBACK_ENABLED:
-                raise StorageRestoreRecoveryRequired("selected Service original reactivation is not qualified")
-            if restore["version"]==4 and not SERVICE_STORAGE_FIXED_RESTORE_ENABLED:
-                raise StorageRestoreRecoveryRequired("selected Service fixed-source restore is not qualified")
         import json
         scope=json.loads(json.dumps(LocationSelectionStore(state,owner=owner)._binding()))
         if restore["phase"]!="closed" or restore["binding"]!=scope:
@@ -1038,18 +998,15 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
     try:_data_stat(record.lstat())
     except FileNotFoundError:return defaults
 
-    selection=LocationSelectionStore(state,owner=owner).read(allow_unavailable_backup=owner=="desktop")
+    selection=LocationSelectionStore(state,owner=owner).read(allow_unavailable_backup=True)
     if selection.revision==0:
         raise ValueError("location selection disappeared during inspection")
     boundaries=tuple(Path(p).resolve() for p in (*_system_protected_roots(),*protected_roots))
     if sys.platform=="win32":
-        import os
-        if owner=="desktop":
-            from .service_config import default_root
-            boundaries+=(default_root().resolve(),)
-        else:
-            from .service_storage_topology import _protected_user_profiles
-            boundaries+=_protected_user_profiles()
+        # Never admit a previous Windows service's protected storage to this user.
+        from win32com.shell import shell, shellcon
+        common=Path(shell.SHGetFolderPath(0, shellcon.CSIDL_COMMON_APPDATA, 0, 0))
+        boundaries+=((common / "AWQM").resolve(),)
     relocated=[]
     for path,default,name in ((selection.collection,defaults.collection,"AWQM-data"),
                               (selection.backup,defaults.backup,"AWQM-backup")):
@@ -1058,29 +1015,7 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
                 or any(_overlaps(path,boundary) for boundary in boundaries)):
             raise ValueError("selected storage is outside its protected owner scope")
         relocated.append(path)
-    if owner=="service":
-        if not callable(check_service_acl):
-            raise PermissionError("protected service storage ACL verification required")
-        check_service_acl(record)
-        checked=0
-        for root in relocated:
-            # Protect the selected root from broader parent replacement et al.
-            check_service_acl(root.parent)
-            stack=[root]
-            while stack:
-                path=stack.pop()
-                checked+=1
-                if checked>20000:raise ValueError("selected service storage ACL inventory exceeds bound")
-                st=path.lstat()
-                if stat.S_ISDIR(st.st_mode):
-                    _directory(path)
-                    for child in path.iterdir():
-                        if len(stack)+checked>=20000:
-                            raise ValueError("selected service storage ACL inventory exceeds bound")
-                        stack.append(child)
-                else:_data_stat(st)
-                check_service_acl(path)
-    if owner=="desktop" and sys.platform=="win32":
+    if sys.platform=="win32":
         # A verified owner-bound selection does not waive NTFS ACL checks on
         # a relocated collection root which may sit outside the profile.
         if selection.collection in relocated:
@@ -1095,23 +1030,18 @@ def inspect_runtime_storage_locations(state_root,*,owner,protected_roots=(),chec
                 with _pin(root,directory=True,volume=volume,owner=sid):
                     if pinned() is not True:
                         raise PermissionError("Desktop collection destination changed")
-    if LocationSelectionStore(state,owner=owner).read(allow_unavailable_backup=owner=="desktop")!=selection:
+    if LocationSelectionStore(state,owner=owner).read(allow_unavailable_backup=True)!=selection:
         raise ValueError("selected storage changed during inspection")
     return RuntimeStorageLocations(state,selection.collection,selection.backup,selection.revision,
                                    selection.binding,selection.identities,selection.backup_available)
 
 
-def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=(),check_service_acl=None):
+def resolve_runtime_storage_locations(state_root,*,owner,protected_roots=()):
     """Resolve only owner-bound and qualified runtime destinations."""
-    result=inspect_runtime_storage_locations(state_root,owner=owner,protected_roots=protected_roots,
-                                             check_service_acl=check_service_acl)
+    result=inspect_runtime_storage_locations(state_root,owner=owner,protected_roots=protected_roots)
     if result.revision:
         if not result.binding:
             raise ValueError("selected storage not enabled without owner binding")
-        if owner=="service":
-            from .service_storage_topology import SERVICE_STORAGE_SELECTION_ENABLED
-            if not SERVICE_STORAGE_SELECTION_ENABLED:
-                raise ValueError("selected Service storage is not qualified")
     return result
 
 
@@ -1154,12 +1084,11 @@ def read_restore_pointer_receipt(state):
         d=json.loads(raw)
         keys={"version","operation","phase","binding","old","new","ledger","old_inventory","new_inventory"}
         version=d.get("version") if type(d) is dict else None
-        if (type(version) is not int or version not in (2,3,4)
-                or d.keys()!=(keys if version==2 else keys|{"retained_root"} if version==3
-                              else keys|{"retained_root","fixed_private"})
+        if (type(version) is not int or version not in (2,3)
+                or d.keys()!=(keys if version==2 else keys|{"retained_root"})
                 or not re.fullmatch(r"[0-9a-f]{32}",d["operation"])
                 or d["phase"] not in ("in_progress","ready","closed")
-                or type(d["binding"]) is not list or len(d["binding"])!=3
+                or type(d["binding"]) is not list or len(d["binding"])!=3 or d["binding"][0]!="desktop"
                 or type(d["ledger"]) is not list or len(d["ledger"])!=3
                 or type(d["ledger"][0]) is not str or len(d["ledger"][0])<16
                 or type(d["ledger"][1]) is not int or d["ledger"][1]<0
@@ -1172,7 +1101,7 @@ def read_restore_pointer_receipt(state):
                 or (d["phase"]=="ready" and d["new"] is None)
                 or raw!=json.dumps(d,sort_keys=True,separators=(",",":")).encode("utf-8")):
             raise ValueError
-        if version in (3,4):
+        if version==3:
             retained=d["retained_root"]
             if (type(retained) is not list or len(retained)!=2 or type(retained[0]) is not str
                     or not 0<len(retained[0])<=1024 or not Path(retained[0]).is_absolute()
@@ -1180,22 +1109,6 @@ def read_restore_pointer_receipt(state):
                     or not 1<=len(retained[1])<=32 or any(type(pair) is not list or len(pair)!=2
                         or any(type(n) is not int or n<0 for n in pair) for pair in retained[1])):
                 raise ValueError
-        if version==4:
-            expected_names={"controller-roles.sqlite3","observed-history.dpapi"}
-            fixed=d["fixed_private"]
-            if (d["binding"][0]!="service" or Path(retained[0])!=safe_path(state,"data")
-                    or type(fixed) is not list or len(fixed)>2):
-                raise ValueError
-            recognized=[]
-            for row in fixed:
-                if (type(row) is not list or len(row)!=4 or type(row[0]) is not str
-                        or row[0] not in expected_names or type(row[1]) is not list or len(row[1])!=2
-                        or any(type(n) is not int or n<0 for n in row[1])
-                        or type(row[2]) is not int or not 0<=row[2]<2**63
-                        or type(row[3]) is not int or row[3]<0):
-                    raise ValueError
-                recognized.append(row[0])
-            if recognized!=sorted(set(recognized)):raise ValueError
         return d
     except (OSError,ValueError,TypeError,RecursionError) as exc:
         raise StorageRestoreRecoveryRequired("invalid restore pointer receipt") from exc

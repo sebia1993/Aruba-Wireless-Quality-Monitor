@@ -15,10 +15,10 @@ from unittest.mock import Mock
 from urllib.parse import urlencode
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.desktop_operations import DesktopOperations
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.field_validation import Approval
 from awqm.live_clients import ClientApproval
 from awqm.manual_investigation import (
@@ -31,7 +31,7 @@ from awqm.model import Radio
 from awqm.operations_shell import operations_shell
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from test_diagnostic_web import certificate
 from test_manual_jobs import Worker
 
@@ -110,7 +110,10 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
                 ["devices", "collection", "quality", "data", "display"],
             )
             self.assertIn('id="noc-mode" data-view="noc"', html)
-            self.assertIn('id="quality-incidents"', html)
+            self.assertNotIn('id="quality-incidents"', html)
+            self.assertNotIn('id="kiosk-slide-period"', html)
+            self.assertIn('id="global-wlc"', html)
+            self.assertEqual(re.findall(r'aria-label="([^"]+)"', navigation)[1:], ["현황", "AP 상태", "설정"])
             self.assertIn('<details id="operator-display-settings"', html)
             self.assertIn('<summary>글자, 색상 및 표 설정</summary>', html)
             for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
@@ -122,7 +125,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             )
             for removed in ("workbench", "history", "radios", "clients", "rf"):
                 self.assertNotIn(f'data-view="{removed}"', html)
-            self.assertIn("장애 관리", html)
+            self.assertNotIn("장애 관리", navigation)
             self.assertNotIn(">장애 분석<", html)
             self.assertNotIn("장애 및 이력", html)
 
@@ -187,6 +190,22 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertEqual(f2["normal_samples"], 0)
         self.assertFalse(f2["precision"]["eligible"])
         self.assertEqual(f2["precision"]["reason"], "current_attested_congestion_required")
+
+    def test_report_time_has_both_sides_without_creating_an_incident(self):
+        at = self.now - 600
+        q = dict(target_kind="wlc", target_id="WLC-1", controller="WLC-1", source="desktop",
+                 start=at-900, end=at+601, report_at=at)
+        result = run_manual_investigation(self.view, **q)
+        points = result["findings"][0]["report_samples"]
+        self.assertEqual([(p["offset"], p["at"], p["utilization"]) for p in points],
+                         [("before", at-300, 82), ("after", at+300, 42)])
+        self.assertFalse(result["extra_ssh_triggered"] or result["formal_incident_created"])
+        self.assertFalse(result["related_incidents"])
+        q.update(end=at+300)
+        self.assertEqual([p["offset"] for p in run_manual_investigation(self.view, **q)["findings"][0]["report_samples"]],
+                         ["before"])
+        with self.assertRaises(ValueError):
+            run_manual_investigation(self.view, **dict(q, report_at=q["end"]))
 
     def test_controller_scope_precedes_raw_history_limit(self):
         radio_id = self.samples_r1[-1].radio_id

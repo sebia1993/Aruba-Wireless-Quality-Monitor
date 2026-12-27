@@ -5,7 +5,7 @@ import socket
 import unittest
 
 from awqm.engine import Engine
-from awqm.service_collection_watch import ServiceCollectionWatch
+from awqm.collection_watch import CollectionWatch
 from awqm.ssh_shell import ShellSession
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
@@ -119,14 +119,14 @@ class ServiceRecoveryTests(unittest.TestCase):
                 active.result(2)
                 self.assertEqual(len(sessions), 1)
                 self.assertEqual(sessions[0].calls, ["show cpuload"])
-                self.assertEqual(worker.service_collection_watch.status()["events"][-1]["state"], "connect_returned")
+                self.assertEqual(worker.collection_watch.status()["events"][-1]["state"], "connect_returned")
             finally:
                 release.set()
                 engine.close()
 
     def test_stable_budget_requires_three_spaced_radio_cycles_with_fresh_cpu(self):
         clock = Clock()
-        watch = ServiceCollectionWatch(clock.now, clock.now)
+        watch = CollectionWatch(clock.now, clock.now)
         watch.attempts = 2
         for moment in (0, 5, 10, 60, 119):
             clock.t = moment
@@ -195,7 +195,7 @@ class ServiceRecoveryTests(unittest.TestCase):
 
     def test_blocked_work_is_untouched_and_three_attempts_limit_recovery(self):
         clock = Clock()
-        watch = ServiceCollectionWatch(clock.now, clock.now)
+        watch = CollectionWatch(clock.now, clock.now)
         worker = SimpleNamespace(session=None)
         for delay in watch.delays:
             session = StalledShell()

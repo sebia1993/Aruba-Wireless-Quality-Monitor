@@ -189,7 +189,7 @@ class AggregateShardSelection(TestCase):
         with (patch.object(gate,"available",return_value=True),
               patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
               patch("awqm.collection_owner.NAME","Global\\AWQM-selected-shards-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             status,plan=ask({"action":"preview","days":list(self.days),"kinds":list(self.kinds)})
             self.assertEqual(status,200)
             receipt=plan["receipt"]

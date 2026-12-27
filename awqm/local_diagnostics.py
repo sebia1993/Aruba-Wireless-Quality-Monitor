@@ -40,7 +40,7 @@ from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
 from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path, core_only_enabled
-from .service_runtime import ClusterAliasError, DashboardPublication, build_diagnostic_runtime
+from .diagnostic_runtime import ClusterAliasError, DashboardPublication, build_diagnostic_runtime
 from .storage import (
     DatabaseCheckTimeout, DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection,
     PendingRecoveryError, Store, disk_level_with_recovery, require_supported_schema,
@@ -787,7 +787,7 @@ class LocalDiagnostics:
                         runtime = build_diagnostic_runtime(
                             cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
                                 _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
-                            rf_proof_provider=proof, core_only=self.core_only, desktop=True,
+                            rf_proof_provider=proof, core_only=self.core_only,
                             backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
                         )
                     finally:STORAGE_CURRENT.reset(storage_context)
@@ -840,9 +840,9 @@ class LocalDiagnostics:
                 self._targets = wanted
                 self._manual = None
                 root = self.state_root
-                targets = tuple(Target(name, host, user, root / "unused")
+                targets = tuple(Target(name, host, user)
                                 for name, (host,user) in wanted.items())
-                cfg = Config(root, "desktop", "desktop", root / "unused", targets)
+                cfg = Config(root, "desktop", "desktop", targets)
                 if self._stop is None:
                     self._stop = threading.Event()
                 # Reject existing reparse points in every database and local maintenance state file.

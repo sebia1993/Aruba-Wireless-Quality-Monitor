@@ -209,7 +209,7 @@ def verify_demo_telemetry(root, browser, output):
             expect(area.locator(".is-mm-card .wlc-values")).to_have_text(["CPU 18% · MEM 42%","CPU 12% · MEM 38%"])
             for key,value in zip(("wlc","ap","radios","client"),("8","1,248","2,496","6,842"),strict=True):
                 expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
-            expect(page.locator('[data-focus-key="kpi-incidents"] strong')).to_have_text("3대")
+            expect(page.locator('[data-focus-key="overview-quality"] strong')).to_have_text("3대")
             expect(page.get_by_text("데모 상황", exact=True)).to_have_count(0)
             if output:
                 page.screenshot(path=str(output/"demo-matching-telemetry-1366.png"),full_page=True)

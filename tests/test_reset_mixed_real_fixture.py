@@ -135,7 +135,7 @@ class MixedRealFixture(TestCase):
                         win32file.FlushFileBuffers(handle)
                     finally:handle.Close()
                 plan=preview(root,"desktop",mode)
-                with patch.object(gate,"_native_scope_root",return_value=root),patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+                with patch.object(gate,"_native_scope_root",return_value=root),patch.object(gate,"_desktop_scm_state",return_value="missing"):
                     result=runner(plan,backup=False,authorized=lambda:True)
                 self.assertEqual(result.status,"completed")
                 require_startup_clear(root)

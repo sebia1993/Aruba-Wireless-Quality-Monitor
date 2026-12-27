@@ -455,7 +455,10 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         actions.append(tools(field("작업 분류",kind),field("시작 (KST)",start),field("종료 (KST)",end),
           button("이 AP 작업 승인",()=>change("maintenance",{kind:kind.value,start:epoch(start),end:epoch(end)}))));
       }
-      box.append(actions,feedback);
+      const record=el("details",null,"field-record"), management=el("details");
+      management.append(el("summary","담당자와 점검 상태"),actions,feedback);
+      record.append(el("summary","현장 기록"),management);
+      box.append(record);
       if(d.maintenance.length)box.append(table(["작업","시작 (KST)","종료 (KST)","사유"],d.maintenance.map(m=>[m.kind,stamp(m.start),stamp(m.end),m.reason||"—"])));
       box.append(el("h4","최근 진단 및 단서 · 최대 10건"),jobTable(d.jobs));
       if(d.evidence.length)box.append(table(["채취 시각","종류","재부팅","재접속","Hard","Soft","Crash","요청·공급 전력","포트","LLDP"],

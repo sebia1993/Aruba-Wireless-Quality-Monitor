@@ -1,7 +1,7 @@
 from dataclasses import replace
 from unittest import TestCase
 
-from awqm.collection_policy import CollectionPolicy, service_cadence_receipt
+from awqm.collection_policy import CollectionPolicy, worker_cadence_receipt
 from awqm.worker import ControllerWorker
 
 
@@ -16,7 +16,7 @@ class ServiceCadenceReceiptTests(TestCase):
         workers={"a":a,"b":b}
         targets={"a":"192.0.2.1","b":"192.0.2.2","c":"192.0.2.3"}
         def read(t=now):
-            return service_cadence_receipt(workers,targets,saved,t)
+            return worker_cadence_receipt(workers,targets,saved,t)
         def record(*, start, generation=0, status="success", cmd="show ap radio-summary", kind="routine", version=saved.policy_version):
             a._scheduled_collection.record_outcome(f"a:{cmd}:{start}:{generation}",command=cmd,kind=kind,
                 scheduled_at=start,started_at=start,finished_at=start+1,status=status,policy_version=version)
@@ -42,7 +42,7 @@ class ServiceCadenceReceiptTests(TestCase):
         a.generation+=4
         self.assertEqual(read()["matching_executed"],0)
         self.assertIsNone(read()["last_execution_at"])
-        wrong_host=service_cadence_receipt(workers,{**targets,"b":"192.0.2.55"},saved,now)
+        wrong_host=worker_cadence_receipt(workers,{**targets,"b":"192.0.2.55"},saved,now)
         self.assertEqual((wrong_host["checked"],wrong_host["other_loaded"]),(1,0))
-        self.assertIsNone(service_cadence_receipt(workers,targets,None,now))
-        self.assertIsNone(service_cadence_receipt(None,targets,saved,now))
+        self.assertIsNone(worker_cadence_receipt(workers,targets,None,now))
+        self.assertIsNone(worker_cadence_receipt(None,targets,saved,now))

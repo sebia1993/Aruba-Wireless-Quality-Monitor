@@ -16,7 +16,6 @@ from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from . import __version__
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count, _PREFLIGHT_PAGING, _PREFLIGHT_STATUS
-from .desktop_endpoint import dashboard_url
 from .diagnostic_exports import ExportDenied
 from .device_profiles import Profiles
 from .diagnostic_exports import ExportDenied
@@ -103,7 +102,7 @@ class _LoginBatch:
 
 class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
-    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None, ap_detail=None, core_only=None):
+    def __init__(self, profiles=None, monitor=None, *, ap_detail=None, core_only=None):
         self.profiles = profiles if profiles is not None else Profiles()
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.profiles.root,owner="desktop")
@@ -160,8 +159,6 @@ class DeviceWeb:
         self.closed = False
         self.handoff_pending = False
         self.observation_scope_revision = 0
-        self.service_endpoint = service_endpoint
-        self.service_status = service_status
         sqlite_interval = self.profiles.poll_interval()
         self.interval = sqlite_interval
         from .collection_policy import CollectionPolicy, POLICY_FILE, load_collection_policy, save_collection_policy
@@ -928,8 +925,7 @@ class DeviceWeb:
 
     def _registration_available(self):
         try:
-            return (not self.closed and not self.handoff_pending and not self._paused_targets and
-                    (self.service_status is None or self.service_status() in ("stopped","missing")))
+            return not self.closed and not self.handoff_pending and not self._paused_targets
         except (OSError,RuntimeError):
             return False
 
@@ -1720,7 +1716,6 @@ class DeviceWeb:
         from .startup_recovery import CURRENT
         if action in ("header_start","start_with_session_password","start_all","start_one","configure_start","resume_wlc") and CURRENT.get() is None and self.startup.pending():
             raise CollectionBusy(reason="owner_active")
-        if action=="prepare_handoff" and set(data)=={"action"}:self.startup.invalidate()
         if action=="stop_all" and set(data)<={"action","confirm_reboot_observation"} and type(data.get("confirm_reboot_observation",False)) is bool:
             self.startup.cancel_preparation()
         with self.lock:
@@ -1748,31 +1743,6 @@ class DeviceWeb:
             if self._paused_targets and action in ("configure_start", "start_all", "test_all", "test_one",
                                                    "test_wlc_exception", "retry_collection"):
                 raise ValueError("트레이에서 수집을 재개한 뒤 다시 시도하세요.")
-            if self.service_status is not None and action in ("test_one","test_all","test_wlc_exception"):
-                from .hang_local_client import LocalServiceUnavailable, service_request
-                service_state = self.service_status()
-                if service_state not in ("stopped","missing"):
-                    if service_state != "running" or action == "test_wlc_exception":
-                        raise LocalServiceUnavailable("service_owner_unavailable")
-                    saved = self._saved()
-                    if action == "test_one" and set(data) == {"action","id"} and data["id"] in saved:
-                        targets = [saved[data["id"]]]
-                    elif action == "test_all" and set(data) == {"action"}:
-                        targets = list(saved.values())
-                    else:
-                        raise ValueError("저장된 WLC의 연결 시험을 선택하세요.")
-                    paused_hosts = self._paused_hosts()
-                    if action == "test_one" and targets[0].host in paused_hosts:
-                        raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
-                    review=getattr(self.profiles,"device_batch_reviews",lambda:{})()
-                    targets=[t for t in targets if t.host not in paused_hosts and t.id not in review]
-                    if not targets:
-                        raise ValueError("연결 시험을 하려면 등록된 WLC의 일시정지를 먼저 해제하세요.")
-                    result, payload = service_request("POST","/api/hang/probe",{
-                        "targets":[{"id":t.id,"ip":t.host} for t in targets]})
-                    if result != 200:
-                        raise LocalServiceUnavailable("service_owner_unavailable")
-                    return payload
             if action == "read":
                 if set(data) - {"filters"} != {"action", "id", "table", "page"}:
                     raise ValueError("조회 요청을 확인하세요.")
@@ -1792,62 +1762,6 @@ class DeviceWeb:
                     raise ValueError("검색 범위를 확인하세요.")
                 filters = validate_observation_filters(data.get("filters", all_filters()), table)
                 return self._snapshot(None, table, page, query=query.strip(), filters=filters)
-            if action in ("service_setup", "service_dashboard"):
-                if set(data) != {"action"}:
-                    raise ValueError("운영 화면 요청을 확인하세요.")
-                # Resolve only after an explicit handoff and confirmed local drain.
-                # Never accept a URL, proxy credentials, probe WLCs, or start SCM.
-                drained = self.handoff_pending and self._ownership() == "idle"
-                if action == "service_setup":
-                    try:
-                        state = self.service_status() if self.service_status else "unknown"
-                    except (OSError, RuntimeError):
-                        state = "unknown"
-                    if state not in ("missing", "stopped", "starting", "running", "stopping", "other"):
-                        state = "unknown"
-                    if not drained:
-                        return {"service": state, "address": "handoff_required"}
-                elif not drained:
-                    raise CollectionBusy("local handoff not ready", reason="handoff_pending")
-                try:
-                    value = self.service_endpoint() if self.service_endpoint else None
-                    endpoint = dashboard_url(value) if value is not None else None
-                except (OSError, ValueError, RuntimeError):
-                    endpoint = None
-                if action == "service_setup":
-                    return {"service": state, "address": "approved" if endpoint else "unavailable"}
-                return {"url": endpoint}
-            if action in ("prepare_handoff", "enable_local"):
-                if set(data) != {"action"}:
-                    raise ValueError("수집 전환 요청을 확인하세요.")
-                if action == "prepare_handoff":
-                    # Serialize with every web start/save request. Set the latch
-                    # before cancellation so an error cannot reopen collection.
-                    if not self.handoff_pending:
-                        self.observation_scope_revision += 1
-                    self.handoff_pending = True
-                    self._paused_targets = ()
-                    self.captures.clear()
-                    self._cancel_batch()
-                    self._cancel_exception_probe()
-                    self.checks.clear()
-                    self.monitored.clear()
-                    self._oneshot_kinds.clear()
-                    self.alert_conditions.clear()
-                    self._registration_receipts.invalidate()
-                    self.monitor.stop_all()
-                else:
-                    # No automatic reconnect and no inference about SCM state.
-                    # A subsequent explicit start still acquires the shared
-                    # machine guard and checks the actual SCM state.
-                    if self._ownership() != "idle":
-                        raise CollectionBusy("local collection drain unconfirmed",
-                                             reason="handoff_pending")
-                    if self.handoff_pending:
-                        self.observation_scope_revision += 1
-                    self.handoff_pending = False
-                return {"ok": True, "local_ownership": self._ownership(),
-                        "handoff_pending": self.handoff_pending}
             if action == "display_groups" and set(data) == {"action"}:
                 return self.profiles.display_groups()
             if action == "set_display_groups" and set(data) == {"action", "groups", "revision"}:

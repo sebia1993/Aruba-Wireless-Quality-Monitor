@@ -83,17 +83,12 @@ def require_default_desktop_storage(root):
 
 
 def preview(root, scope, mode):
-    if not isinstance(mode,Mode) or scope not in ("desktop","service"):
+    if not isinstance(mode,Mode) or scope!="desktop":
         raise ValueError("unsupported reset mode or scope")
     root=Path(root)
     require_startup_clear(root)
-    if scope=="desktop":require_default_desktop_storage(root)
+    require_default_desktop_storage(root)
     inventory=plan_owned_files(root,scope)
-    return _preview_inventory(root,scope,mode,inventory)
-
-
-def _preview_inventory(root,scope,mode,inventory):
-    """Build the same typed reset plan after a trusted ownership inventory."""
     require_startup_clear(root)
     purge,mixed,receipts=[],[],[]
     size=0

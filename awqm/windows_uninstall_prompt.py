@@ -16,7 +16,7 @@ class Outcome(Enum):
     REVIEW_REJECTED = "review_rejected"
 
 
-def _interactive_token(*, service=False):
+def _interactive_standard_token():
     if sys.platform != "win32":
         return False
     try:
@@ -30,11 +30,8 @@ def _interactive_token(*, service=False):
         # Reject Session 0 and wrong elevation for the exact scope;
         # the same explicit handle Close path is used by the transport.
         _,session,elevated=_query_process_token(win32api.GetCurrentProcess())
-        if type(service) is not bool or elevated is not service or session<=0:
+        if elevated is not False or session<=0:
             return False
-        if service:
-            from .windows_update import require_admin
-            require_admin()
         try:
             thread = win32security.OpenThreadToken(win32api.GetCurrentThread(), win32con.TOKEN_QUERY, True)
         except pywintypes.error as exc:
@@ -48,14 +45,6 @@ def _interactive_token(*, service=False):
         return session_state == win32ts.WTSActive
     except Exception:
         return False
-
-
-def _interactive_standard_token():
-    return _interactive_token()
-
-
-def _interactive_service_admin_token():
-    return _interactive_token(service=True)
 
 
 def _ask(title, message):

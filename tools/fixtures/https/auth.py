@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from threading import RLock,Lock
 import hashlib,hmac,ipaddress,re,secrets,time
 from pathlib import Path
-from .collector import PinnedSSH
+from awqm.collector import PinnedSSH
 
 ROLES={"operator","admin"}
 ID=re.compile(r"[A-Za-z0-9_.@\\-]{1,128}",re.ASCII)

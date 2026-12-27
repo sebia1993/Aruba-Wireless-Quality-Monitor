@@ -1,14 +1,14 @@
 import tempfile,unittest,time,threading,json
 from pathlib import Path
 from types import SimpleNamespace
-from awqm.operations import Operations,OperationConflict,OperationRejected,configured_ops
+from tools.fixtures.https.operations import Operations,OperationConflict,OperationRejected,configured_ops
 from awqm.worker import ControllerWorker
 from tools.fixtures.fixture_session import FixtureSession
 from awqm.engine import Engine
 from awqm.storage import Store
 from awqm.scheduler import Scheduler,Poll
-from awqm.diagnostic_web import CoordinatedVerifier
-from awqm.auth import Auth,AuthBusy,AuthDenied
+from tools.fixtures.https.diagnostic_web import CoordinatedVerifier
+from tools.fixtures.https.auth import Auth,AuthBusy,AuthDenied
 
 class OperationTests(unittest.TestCase):
     def test_concurrent_change_after_confirmation_preserves_revision_and_consumes_proof(self):

@@ -68,7 +68,7 @@ def main():
         with Store(root/"svcstate"/"data") as store:
             workers=seed(store,records,now)
             view=DiagnosticView(store,lambda:now)
-            targets=tuple(Target(slot,host,"fixture",root/"unused") for slot,host in records)
+            targets=tuple(Target(slot,host,"fixture") for slot,host in records)
             with service_fixture(root/"https",view,workers=workers,service_targets=targets) as (url,cert), pw.chromium.launch(
                     executable_path=exe,args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
                 page=browser.new_page()

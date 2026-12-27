@@ -1,15 +1,10 @@
-"""Opt-in HTTPS view for the read-only diagnostic Windows service.
-
-The listener accepts only configured source networks and a fixed Host header.
-Its bounded request pool never starts collection commands. The sole SSH
-operation is coordinated, temporary personal-credential verification.
-"""
+"""Loopback-only HTTPS fixture for historical session and request contracts."""
 import hashlib,html,hmac,ipaddress,json,ssl,sqlite3,threading,time,re
 from pathlib import Path
 from contextlib import ExitStack
-from .control_ledger import ControlLockBusy, ControlRestoreBlocked
-from .restore_preview_receipts import RestorePreviewError
-from .policy_restore_transport import (
+from awqm.control_ledger import ControlLockBusy, ControlRestoreBlocked
+from awqm.restore_preview_receipts import RestorePreviewError
+from awqm.policy_restore_transport import (
     POLICY_PREVIEW, POLICY_UPLOAD_ROUTES, POLICY_UPLOAD_MEDIA, POLICY_UPLOAD_CSRF,
     UPLOAD_SLOTS, PolicyBodyTooLarge, read_upload, upload_size,
 )
@@ -20,35 +15,33 @@ from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs,quote
-from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier,ReauthenticationDenied
-from .web_config import tls_context
-from .diagnostic_exports import ExportDenied, prepare_export
-from .report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
-from .audit import AuditLog
-from .display_settings import service_groups, service_wlc_sites
-from .incidents import ReviewConflict
-from .operations_queries import (
+from .auth import AuthBusy, AuthDenied, ReauthenticationDenied
+from awqm.diagnostic_exports import ExportDenied, prepare_export
+from awqm.report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
+from awqm.audit import AuditLog
+from awqm.incidents import ReviewConflict
+from awqm.operations_queries import (
     AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, note_identity_payload, previous_rf_query, query_fields, read_query, target_id,
     ap_capacity_response, ap_stability_response, floor_client_response, ap_asof_response, ap_weekday_response, operator_timeline_response, weekly_rf_response, wlc_daily_collection_scope, wlc_pin_identity_payload,
 )
-from .operations_capacity import Capacity
-from .operations_overview import summarize
-from .operations_shell import APP_ICON, operations_shell
-from .manual_jobs import ManualReservations,ReservationRejected,preset_snapshot
-from .operations import OperationConflict,OperationRejected
-from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
+from awqm.operations_capacity import Capacity
+from awqm.operations_overview import summarize
+from awqm.operations_shell import APP_ICON, operations_shell
+from awqm.manual_jobs import ManualReservations,ReservationRejected,preset_snapshot
+from tools.fixtures.https.operations import OperationConflict,OperationRejected
+from awqm.controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
-from .http_bounds import AWQMHTTPServer,BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
-from .internal_diagnostics import record_suppressed_exception
-from .user_interests import UserInterests,InterestRejected
-from .ap_alias_backup import decode_alias_backup, encode_alias_backup
-from . import ap_pin_backup
-from . import hang_web, ap_stability_api
-from .hang_roles import MM, UNKNOWN, UNTRUSTED
-from .service_config import load_hang_policy, set_hang_pilot
+from awqm.http_bounds import AWQMHTTPServer,BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
+from awqm.internal_diagnostics import record_suppressed_exception
+from awqm.user_interests import UserInterests,InterestRejected
+from awqm.ap_alias_backup import decode_alias_backup, encode_alias_backup
+from awqm import ap_pin_backup
+from awqm import hang_web, ap_stability_api
+from awqm.hang_roles import MM, UNKNOWN, UNTRUSTED
+from awqm.service_config import load_hang_policy, set_hang_pilot
 
-STATIC = Path(__file__).with_name("static")
+STATIC = Path(__file__).resolve().parents[3] / "awqm" / "static"
 COOKIE="__Host-awqm_session"
 _AP_ALIAS_BACKUP="/api/settings/ap-alias-backup"
 _AP_ALIAS_RESTORE_ROWS=10  # Fits the existing 8 KiB bounded form, even UTF-8.
@@ -98,6 +91,8 @@ class RestrictedTLS(AWQMHTTPServer):
     block_on_close=True
     request_queue_size=32
     def __init__(self,cfg,handler,context,max_connections=24,*,use_waitress=True):
+        if not ipaddress.ip_address(cfg.bind).is_loopback:
+            raise ValueError("The HTTPS test fixture may only listen on loopback")
         self.cfg=cfg;self.context=context;self.capacity=threading.BoundedSemaphore(max_connections)
         self.report_jobs=ReportJobs()
         self._stream_stop = threading.Event()
@@ -153,7 +148,7 @@ class RestrictedTLS(AWQMHTTPServer):
 def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,wlc_site_names=None,wlc_site_error=False,wlc_note_proofs=None,command_timeline=None,ap_flap_timeline=None,service_config=None):
     def excluded_managers():
         # Existing role evidence is local. Never ask a worker to run a probe on a read.
-        from .hang_roles import MM
+        from awqm.hang_roles import MM
         return {t.id for t in service_targets or ()
                 if (gate := getattr((workers or {}).get(t.id), "role_gate", None)) is not None
                 and gate.status(t.id, t.ip).get("role") == MM}
@@ -165,10 +160,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
     def _v15():
         with _v15_lock:
             if _v15_holder[0] is None:
-                from .v15_api import V15Services
+                from awqm.v15_api import V15Services
                 data_dir = view.store.root if getattr(view, "store", None) is not None else (Path(service_config.root) / "data")
                 state_root = Path(service_config.root) if service_config is not None else data_dir.parent
-                _v15_holder[0] = V15Services(state_root, data_dir, owner="service", clock=getattr(view, "clock", time.time))
+                _v15_holder[0] = V15Services(state_root, data_dir, owner="desktop", clock=getattr(view, "clock", time.time))
             return _v15_holder[0]
     def _release_v15():
         with _v15_lock:
@@ -319,7 +314,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200, APP_ICON.read_bytes(), "image/x-icon")
                 elif self.path in ("/tab-good.svg", "/tab-warn.svg", "/tab-bad.svg"):
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), "image/svg+xml")
-                elif self.path in ("/unified.css", "/unified.js"):
+                elif self.path in ("/unified.css", "/unified.js", "/ap-investigation.css"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
                 elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/portable-backup.js", "/hang-panel.js", "/v15-panels.js", "/ap-availability.js"):
@@ -576,7 +571,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             result.update(hang_web.noc_current(active_view, service_config.root, filters,
                                 base=service_config.hang_detection, admin=s.role=="admin",
                                 owners={t.id:t.ip for t in service_targets or ()}))
-                            from .ap_incident_review import noc_review_frame
+                            from awqm.ap_incident_review import noc_review_frame
                             try:
                                 result["incident_review"]=noc_review_frame(active_view,{
                                     "root":service_config.root,"admin":s.role=="admin","owner":True,
@@ -708,7 +703,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
                 elif path.path=="/api/interests":
-                    from .operations_queries import scoped_interests
+                    from awqm.operations_queries import scoped_interests
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
                     def read_interests():
                         return interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
@@ -793,11 +788,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     elif route == "/api/v15/rf-policy":
                         self._json(200, svc.rf_policy_snapshot())
                     elif route == "/api/v15/collection-policy":
-                        from .collection_policy import policy_summary, read_saved_collection_policy, service_cadence_receipt
+                        from awqm.collection_policy import policy_summary, read_saved_collection_policy, worker_cadence_receipt
                         saved=read_saved_collection_policy(svc.root)
                         pol=saved or svc.collection_policy()
                         now=int(time.time())
-                        worker_receipt=service_cadence_receipt(workers,{t.id:t.ip for t in (service_targets or ())},saved,now)
+                        worker_receipt=worker_cadence_receipt(workers,{t.id:t.ip for t in (service_targets or ())},saved,now)
                         self._json(200, {"ok":True,"policy":pol.to_dict(),"cadence":policy_summary(now,pol),
                                          "worker_receipt":worker_receipt,
                                          "readback":{"file_version":saved.policy_version if saved else None,
@@ -851,7 +846,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             "queue": svc.hang_investigations.queue_stats(),
                         })
                     elif route == "/api/v15/common-cause":
-                        from .incident_workspace import common_causes
+                        from awqm.incident_workspace import common_causes
                         if not expected:
                             self._json(403, {"error":"access_denied"}); return
                         self._json(200, common_causes(path, view, {
@@ -1508,41 +1503,3 @@ def _diagnostic_wsgi(handler, cfg, report_jobs):
 def diagnostic_wsgi_app(view, auth, audit, cfg, *, report_jobs, **options):
     """Pure diagnostic WSGI adapter; production requires a trusted TLS ingress."""
     return _diagnostic_wsgi(handler_for(view, auth, audit, cfg, **options), cfg, report_jobs)
-
-
-def _configured_note_proofs(service_cfg):
-    """Read only the approved local trust file at listener startup."""
-    try:
-        from paramiko import HostKeys
-        path = service_cfg.known_hosts
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
-            return {}
-        keys = HostKeys(str(path))
-        proven = {}
-        for target in service_cfg.targets:
-            approved = keys.lookup(target.ip)
-            if approved:
-                fingerprints = sorted(hashlib.sha256(key.asbytes()).hexdigest() for key in approved.values())
-                if fingerprints:
-                    proven[target.id] = hashlib.sha256(":".join(fingerprints).encode("ascii")).hexdigest()
-        return proven
-    except Exception:
-        return {}  # Optional notes never change the real transport or block startup.
-
-
-def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,operations=None,maintenance_status=None,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,command_timeline=None,ap_flap_timeline=None):
-    worker=workers[cfg.controller]
-    target=next(t for t in service_cfg.targets if t.id==cfg.controller)
-    verifier=CoordinatedVerifier(worker,gate,ArubaVerifier(target.ip,service_cfg.known_hosts),stop,operations=operations)
-    audit=AuditLog(service_cfg.root/"logs"/"web-audit.db")
-    # Conservative defaults; actual AAA lockout threshold is site-specific.
-    auth=Auth(cfg.roles,verifier,user_limit=2,global_limit=20,window=300,audit_sink=audit.auth_event)
-    manual=ManualReservations(view,workers,audit,stop,operations=operations) if manual_enabled else None
-    interests=UserInterests(view.store.root/"interests.db")
-    groups, group_error = service_groups(service_cfg)
-    sites, site_error = service_wlc_sites(service_cfg)
-    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,
-        maintenance_status=maintenance_status,interests=interests,service_targets=service_cfg.targets,
-        workers=workers,display_groups=groups,display_group_error=group_error,wlc_site_names=sites,wlc_site_error=site_error,
-        wlc_note_proofs=_configured_note_proofs(service_cfg),
-        ap_loss=ap_loss,ap_group_loss=ap_group_loss,ap_loss_events=ap_loss_events,ap_intermittent=ap_intermittent,ap_intermittent_events=ap_intermittent_events,command_timeline=command_timeline,ap_flap_timeline=ap_flap_timeline,service_config=service_cfg),tls_context(cfg.cert,cfg.key))

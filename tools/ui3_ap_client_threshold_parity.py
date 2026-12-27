@@ -14,7 +14,7 @@ from awqm.storage import Store
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_mode
 
 
 def seed(store):
@@ -41,6 +41,7 @@ def seed(store):
 def verify(page):
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     a = rows.filter(has_text="LAB-CLIENT-1")
     b = rows.filter(has_text="LAB-CLIENT-2")

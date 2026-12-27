@@ -104,15 +104,7 @@ def run():
                 expect(page.locator("#data-settings")).to_contain_text("복구")
                 expect(page.locator("#storage-policy")).to_contain_text("유지보수 상태")
                 show("devices")
-                # The existing service transition remains available under the
-                # intentional advanced disclosure, not as a primary setting.
-                service = page.locator("#settings-service-advanced")
-                expect(service.locator(":scope > summary")).to_be_visible()
-                expect(page.locator("#prepare-handoff")).to_be_hidden()
-                service.locator(":scope > summary").press("Enter")
-                expect(page.locator("#prepare-handoff")).to_be_visible()
-                service.locator(":scope > summary").press("Enter")
-                expect(page.locator("#prepare-handoff")).to_be_hidden()
+                expect(page.locator("#settings-service-advanced,#prepare-handoff,#enable-local")).to_have_count(0)
                 show("collection")
                 page.locator("#settings-manual-cadence > summary").click()
                 expect(page.get_by_label("업무 주기",exact=True)).to_be_editable()

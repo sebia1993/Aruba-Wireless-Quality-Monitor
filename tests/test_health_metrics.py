@@ -15,7 +15,7 @@ class HealthMetricsTests(unittest.TestCase):
         def process():
             calls.append(tick[0])
             return memory[0], 4
-        m = HealthSampler("service", probe=process, wal_probe=lambda _: 4,
+        m = HealthSampler("desktop", probe=process, wal_probe=lambda _: 4,
                           clock=lambda: tick[0], rss_limit=10, wal_limit=10)
         with self.assertLogs("awqm.health", level="INFO") as logs:
             for current in (0, 120, 300, 599, 600, 601):

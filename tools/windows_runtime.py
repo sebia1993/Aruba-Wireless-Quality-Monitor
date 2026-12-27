@@ -23,27 +23,17 @@ EXPECTED = {
     "cryptography_openssl": "OpenSSL 4.0.3 29 Sep 2026",
 }
 
-# Only these operator resources belong in the desktop/service payload.
+# Only these operator resources belong in the desktop payload.
 WEB_ASSETS = {
     "devices.html", "devices.css", "devices.js", "observation-filters.js", "style.css", "cli-structure.js", "capture-editor.js", "local-capture.js", "offline-analysis.js",
-    "diagnostic.html", "diagnostic.css", "diagnostic-dom.js", "diagnostic-charts.js", "diagnostic-panels.js", "diagnostic.js", "portable-backup.js",
+    "diagnostic.html", "diagnostic.css", "ap-investigation.css", "diagnostic-dom.js", "diagnostic-charts.js", "diagnostic-panels.js", "diagnostic.js", "portable-backup.js",
     "hang-panel.js", "v15-panels.js", "ap-availability.js", "login-detail.js", "unified.css", "unified.js",
     "tab-good.svg", "tab-warn.svg", "tab-bad.svg",
 }
 TRAY_ASSETS = {
     "idle.ico", "info.ico", "ok.ico", "warning.ico", "error.ico",
 }
-OPERATOR_DOCUMENTS = {
-    "AIRTIME_VALIDATION.md", "AP_ANCHORS.md", "AP_HANG_DETECTION.md", "AP_HANG_FIELD_SCOPE.md", "AP_PORT_OBSERVATION.md",
-    "ARM_HISTORY_OBSERVATION.md", "ASSOCIATION_HISTORY.md", "CLI_VALIDATION.md",
-    "CLIENT_CORRELATION.md", "CLIENT_VALIDATION.md", "CLUSTER.md",
-    "CONTROLLER_RESOURCES.md", "DATA_ROLLBACK.md", "DIAGNOSTIC.md",
-    "DIAGNOSTIC_HISTORY.md", "DIAGNOSTIC_WEB.md", "FIELD_VALIDATION.md",
-    "HTTP_BOUNDS.md", "INCIDENTS.md", "MAINTENANCE.md", "MANUAL_JOBS.md",
-    "OPERATIONS.md", "PACKAGE_STAGE.md", "PROGRAM_SWITCH.md", "RADIO_STATS_OBSERVATION.md",
-    "REALTIME.md", "RF_NEIGHBORS.md", "RF_SUMMARY_OBSERVATION.md", "SELECTED_DETAIL_HISTORY.md",
-    "STATION_VALIDATION.md", "STORAGE.md", "UPDATE_SNAPSHOT.md", "WINDOWS_SERVICE.md",
-}
+OPERATOR_DOCUMENTS = {"DIAGNOSTIC.md"}
 
 
 def sqlite_dll(data):
@@ -84,13 +74,23 @@ def verify_report(report):
 def verify_live_inventory(modules, resources):
     forbidden = {
         "awqm.demo", "awqm.web", "awqm.engine_demo", "awqm.secure_preview", "awqm.parser",
-        "awqm.client_history",
+        "awqm.client_history", "awqm.winservice", "awqm.manager", "awqm.windows_update",
+        "awqm.package_stage", "awqm.diagnostic_web", "awqm.windows_service_reset_dialog",
+        "awqm.auth", "awqm.notifications", "awqm.web_config", "awqm.hang_local_api", "awqm.hang_local_client",
+        "awqm.data_rollback", "awqm.program_switch", "awqm.update_snapshot",
         "awqm.fixture_session", "awqm.scale_validation", "awqm.ssh_validation",
         "awqm.https_validation", "awqm.retained_validation", "awqm.lifecycle_validation", "awqm.cadence_validation",
     }
-    unexpected = {name for name in modules if name in forbidden or name.partition(".")[0] in {"tools", "tests"}}
-    if unexpected or "awqm.desktop_web" not in modules:
-        raise ValueError(f"Unexpected frozen module inventory: {sorted(unexpected)}")
+    # Desktop still uses the shared target records and wireless AP roles.
+    shared = {"awqm.service_config", "awqm.service_ap_scope"}
+    unexpected = {
+        name for name in modules
+        if name in forbidden or (name.startswith("awqm.service_") and name not in shared)
+        or name.partition(".")[0] in {"tools", "tests"}
+    }
+    missing = {"awqm.desktop_web", "awqm.diagnostic_runtime"}.difference(modules)
+    if unexpected or missing:
+        raise ValueError(f"Unexpected frozen module inventory: extra={sorted(unexpected)}, missing={sorted(missing)}")
     expected = (
         {"awqm/static/" + name for name in WEB_ASSETS}
         | {"awqm/assets/tray/" + name for name in TRAY_ASSETS}
@@ -125,6 +125,7 @@ def stage_operator_documents(payload):
     docs = payload / "docs"
     docs.mkdir()
     source = Path(__file__).resolve().parents[1] / "docs"
+    shutil.copyfile(source.parent / "OPERATIONS_GUIDE.md", payload / "OPERATIONS_GUIDE.md")
     for name in sorted(OPERATOR_DOCUMENTS):
         shutil.copyfile(source / name, docs / name)
 

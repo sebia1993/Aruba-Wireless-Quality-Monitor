@@ -1,6 +1,6 @@
 """Unified KST business-hours, holiday calendar, and cadence policy (UI-013, V141-08).
 
-Shared across Desktop (DeviceMonitor), Service (Scheduler/Worker), hourly/weekly RF
+Shared across DeviceMonitor, Scheduler/Worker, hourly/weekly RF
 analytics, and Hang observation windows. Local calendar only: never fetches or guesses
 public holidays from the internet.
 """
@@ -373,8 +373,8 @@ def save_collection_policy(root, policy: CollectionPolicy, *, now: int | None = 
     return stamped
 
 
-def service_cadence_receipt(workers, registry, saved, now):
-    """Summarize existing Service worker memory without exposing any identity or running a poll."""
+def worker_cadence_receipt(workers, registry, saved, now):
+    """Summarize existing worker memory without exposing any identity or running a poll."""
     if (not isinstance(workers, dict) or not isinstance(registry, dict) or len(registry) > 64
             or not isinstance(saved, CollectionPolicy) or type(saved.updated_at) is not int
             or type(now) is not int or not 0 <= saved.updated_at <= now):
@@ -382,7 +382,7 @@ def service_cadence_receipt(workers, registry, saved, now):
     checked = matching_loaded = execution_checked = matching_executed = 0
     last_execution = None
     for slot, host in registry.items():
-        read = getattr(workers.get(slot), "service_cadence_readback", None)
+        read = getattr(workers.get(slot), "cadence_readback", None)
         receipt = read(slot=slot, host=host, saved_version=saved.policy_version,
                        saved_at=saved.updated_at, now=now) if callable(read) else None
         if receipt is None:

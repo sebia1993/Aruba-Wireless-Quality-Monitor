@@ -1,4 +1,4 @@
-"""Primary cadence is independent of notifications and service handoff."""
+"""Primary cadence is independent of notifications in the desktop edition."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +24,7 @@ def main():
         page.locator("#settings-self-diagnostics > summary").press("Enter")
         expect(page.locator("#v15-self-diagnostics-panel")).to_be_visible()
         page.locator("#settings-self-diagnostics > summary").press("Enter")
-        expect(page.locator("#prepare-handoff")).to_be_hidden()
+        expect(page.locator("#prepare-handoff")).to_have_count(0)
         expect(page.locator("#v15-per-wlc-select")).to_be_hidden()
         advanced=page.locator("#settings-device-collection-advanced")
         advanced.locator(":scope > summary").press("Enter")
@@ -35,10 +35,7 @@ def main():
         expect(page.locator("#alerts-enabled")).to_be_visible()
         expect(page.locator("#v15-hang-advanced-details")).not_to_have_attribute("open","")
         page.get_by_role("tab",name="장비 및 계정").click()
-        page.locator("#settings-service-advanced > summary").press("Enter")
-        expect(page.locator("#prepare-handoff")).to_be_visible()
-        page.locator("#settings-service-advanced > summary").press("Enter")
-        expect(page.locator("#prepare-handoff")).to_be_hidden()
+        expect(page.locator("#settings-service-advanced,#prepare-handoff,#enable-local")).to_have_count(0)
         assert not devices.monitor.requests
     print("Desktop cadence and alerts in separate menus; per-device advanced controls open by keyboard and close again")
 

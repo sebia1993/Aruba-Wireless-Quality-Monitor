@@ -73,7 +73,7 @@ class StartupRecovery:
     def _probe(self):
         with self.probe_lock:return self._probe_once()
     def _probe_once(self):
-        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown','local':'unknown','service':'unknown'}
+        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown','local':'unknown'}
         try:
             diag=web.operations.diagnostics
             root=diag.root
@@ -100,11 +100,6 @@ class StartupRecovery:
             from .collection_owner import CollectionBusy
             if isinstance(exc,CollectionBusy):result['local']=exc.reason
             else:result['local']='owner_unavailable'
-        try:
-            callback=web.service_status
-            state=callback() if callback is not None else ('not_applicable' if __import__('sys').platform!='win32' else 'unknown')
-            result['service']=state if state in ('not_applicable','missing','stopped','starting','running','stopping','other') else 'unknown'
-        except Exception:pass
         return result
     def status(self):
         with self.lock:

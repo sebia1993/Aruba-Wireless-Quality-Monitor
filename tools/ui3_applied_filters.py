@@ -56,7 +56,7 @@ def exercise(page, *, service=False):
     expect(chips).to_be_hidden()
 
     page.locator("#obs-radio-filter-details summary").click()
-    page.locator("#obs-hub-wlc").select_option("WLC-1")
+    page.locator("#global-wlc").select_option("WLC-1")
     paste("TEST-AP-01\n02:00:00:00:00:03")
     expect(table).to_have_count(1)
     expect(table.get_by_role("button",name="TEST-AP-01",exact=True)).to_be_visible()
@@ -79,14 +79,14 @@ def exercise(page, *, service=False):
         return parse_qs(urlsplit(req.value.url).query)
 
     empty = page.locator("#obs-empty-result")
-    reset = empty.get_by_role("button", name="필터 풀고 다시 보기")
+    reset = empty.get_by_role("button", name="검색어 지우고 이전 목록 보기")
     expect(empty.get_by_role("status")).to_contain_text("일치하는 관측 항목이 없습니다")
     reset.focus()
     params = request_params(lambda: reset.press("Enter"))
     if service:
-        assert "q" not in params and "band" not in params and params["controller"] == ["WLC-1"], params
+        assert "q" not in params and params["band"] == ["5GHz"] and params["controller"] == ["WLC-1"], params
     expect(query).to_be_focused()
-    expect(table).to_have_count(2)
+    expect(table).to_have_count(1)
     expect(empty).to_be_hidden()
     expect(chips.get_by_role("button", name="WLC: WLC-1 해제")).to_be_visible()
     expand_ap_filters(page)
@@ -119,12 +119,16 @@ def exercise(page, *, service=False):
     expect(policy).to_have_value("")
     expect(chips.get_by_role("button", name="WLC: WLC-1 해제")).to_be_visible()
     open_ap_mode(page, "ap")
-    open_all_ap(page)
+    expect(page.locator("#ap-search-notice")).to_be_visible()
     expect(chips.get_by_role("button", name="검색: TEST-AP 해제")).to_be_visible()
     params = request_params(lambda: chips.get_by_role("button", name="모두 초기화").click())
     if service:
-        assert not ({"controller", "band", "q"} & params.keys()), params
+        assert not ({"band", "q"} & params.keys()) and params["controller"] == ["WLC-1"], params
     expect(query).to_be_focused()
+    expect(page.locator("#global-wlc")).to_have_value("WLC-1")
+    expect(table).to_have_count(2)
+    chips.get_by_role("button", name="WLC: WLC-1 해제").click()
+    expect(page.locator("#global-wlc")).to_have_value("")
     expect(table).to_have_count(3)
     expect(chips).to_be_hidden()
 
@@ -137,10 +141,11 @@ def exercise(page, *, service=False):
     query.fill("<b>sample</b>")
     expect(chips.get_by_role("button", name="검색: <b>sample</b> 해제")).to_be_visible()
     expect(chips.locator("b")).to_have_count(0)
+    expect(chips.get_by_role("button", name="빠른 필터: 사용률 75%↑ 해제")).to_have_count(0)
+    chips.get_by_role("button", name="검색: <b>sample</b> 해제").click()
     chips.get_by_role("button", name="빠른 필터: 사용률 75%↑ 해제").click()
-    expect(chips.get_by_role("button", name="검색: <b>sample</b> 해제")).to_be_visible()
     expect(quick).to_have_attribute("aria-pressed", "false")
-    chips.get_by_role("button", name="모두 초기화").click()
+    expect(chips).to_be_hidden()
     expect(table).to_have_count(3)
     if service:
         route_pattern = "**/api/observations/aps?*"
@@ -171,7 +176,7 @@ def exercise(page, *, service=False):
         reset.click()
         expect(empty.get_by_role("status")).to_contain_text("현재 확인된 관측 자료")
         expand_ap_filters(page)
-        page.locator("#obs-hub-wlc").select_option("WLC-1")
+        page.locator("#global-wlc").select_option("WLC-1")
         scope_reset = empty.get_by_role("button", name="전체 WLC에서 다시 보기")
         expect(scope_reset).to_be_visible()
         assert "controller" not in request_params(scope_reset.click)

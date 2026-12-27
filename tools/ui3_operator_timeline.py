@@ -1,5 +1,5 @@
 """Desktop/HTTPS browser acceptance for explicit operational timeline reads."""
-from tools.ui3_routes import open_ap_mode, open_secondary, expand_incident_tools
+from tools.ui3_routes import open_all_ap, open_ap_mode, open_secondary, expand_incident_tools
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -104,6 +104,7 @@ def exercise(page, token, *, desktop):
     page.locator("#incidents-wlc-tools > summary").click()
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     page.locator('table[data-column-schema="obs-ap"]').get_by_role("button",name="FixtureAP",exact=True).click()
     page.locator("#detailBody").get_by_role("button",name="이력·조치",exact=True).click()
     expect(panel.get_by_role("button",name="최근 24시간 타임라인 보기")).to_be_enabled()
@@ -123,7 +124,7 @@ def exercise(page, token, *, desktop):
     assert not weekday_reads
     ap_detail=page.locator("#detailBody")
     ap_detail.get_by_role("button",name="AP 요약으로 돌아가기").click()
-    ap_detail.get_by_role("button",name="단말·사용량",exact=True).click()
+    ap_detail.get_by_role("button",name="연결 단말·사용량",exact=True).click()
     weekdays=page.locator("#operator-ap-weekdays")
     weekdays.get_by_role("button",name="요일별 평균 단말 보기").click()
     expect(weekdays.locator("li")).to_have_count(7)

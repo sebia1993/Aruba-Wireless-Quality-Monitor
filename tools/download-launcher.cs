@@ -26,9 +26,7 @@ internal enum LaunchDecision
 {
     RunSetup = 0,
     LaunchUser = 1,
-    LaunchMachine = 2,
-    PromptRepairUser = 3,
-    ErrorMachineIncomplete = 4
+    PromptRepairUser = 2
 }
 
 internal sealed class InstallCheck
@@ -92,7 +90,6 @@ internal static class DownloadLauncher
     private const uint ForcedUpdateExit = 105;
 
     // Only the standard per-user target can be matched to this desktop.
-    // Machine/service staging and custom destinations have separate owners.
     internal static bool IsDefaultUserSetup(string[] args, bool elevated)
     {
         if (elevated) return false;
@@ -217,14 +214,6 @@ internal static class DownloadLauncher
         return result;
     }
 
-    // 0: install/update; 1: user app; 2: machine app.
-    internal static int SelectExisting(Version bundled, Version user, Version machine)
-    {
-        if (user != null && user >= bundled && (machine == null || user >= machine)) return 1;
-        if (machine != null && machine >= bundled) return 2;
-        return 0;
-    }
-
     internal static InstallCheck InspectDirectory(string directory)
     {
         string exe = Path.Combine(directory, "AWQM.exe");
@@ -259,22 +248,12 @@ internal static class DownloadLauncher
         return InstallCheck.Valid(directory, parsed);
     }
 
-    internal static LaunchDecision DecideAction(
-        Version bundled, InstallCheck user, InstallCheck machine, bool serviceRegistered)
+    // Ignore legacy Program Files remnants, even when a version marker survives.
+    // They never qualify as the current user's app or as an update target.
+    internal static LaunchDecision DecideAction(Version bundled, InstallCheck user)
     {
-        Version userVersion = user.Status == InstallStatus.Valid ? user.Version : null;
-        Version machineVersion = machine.Status == InstallStatus.Valid ? machine.Version : null;
-        if (user.Status == InstallStatus.Valid && userVersion >= bundled)
-        {
-            if (machineVersion != null && machineVersion > userVersion) return LaunchDecision.LaunchMachine;
-            return LaunchDecision.LaunchUser;
-        }
-        if (user.Status == InstallStatus.Incomplete)
-            return LaunchDecision.PromptRepairUser;
-        if (machineVersion != null && machineVersion >= bundled)
-            return LaunchDecision.LaunchMachine;
-        if (machine.Status == InstallStatus.Incomplete && serviceRegistered)
-            return LaunchDecision.ErrorMachineIncomplete;
+        if (user.Status == InstallStatus.Incomplete) return LaunchDecision.PromptRepairUser;
+        if (user.Status == InstallStatus.Valid && user.Version >= bundled) return LaunchDecision.LaunchUser;
         return LaunchDecision.RunSetup;
     }
 
@@ -284,13 +263,6 @@ internal static class DownloadLauncher
             "경로: " + check.Directory + Environment.NewLine +
             "원인: " + check.Reason + Environment.NewLine + Environment.NewLine +
             "지금 복구 설치를 진행할까요?";
-    }
-
-    internal static string BuildMachineIncompleteMessage(InstallCheck check)
-    {
-        return "기존 AWQM 서비스 설치가 불완전합니다. 관리자에게 설치 상태를 확인하세요." + Environment.NewLine +
-            "경로: " + check.Directory + Environment.NewLine +
-            "원인: " + check.Reason;
     }
 
     private static bool IsServiceRegistered()
@@ -398,11 +370,16 @@ internal static class DownloadLauncher
         try
         {
             bool elevated = Elevated();
-            // Explicit options preserve the admin/service/silent installation contract.
+            // Never launch, stop or modify a legacy service, even if stopped.
             if (args.Any(arg => arg.StartsWith("--", StringComparison.Ordinal))) return 2;
+            if (args.Any(arg => new[] { "/ALLUSERS", "/DIR", "/LOADINF" }
+                .Contains(arg.Split('=')[0], StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("AWQM은 현재 사용자의 기본 폴더에만 설치할 수 있습니다.");
+            if (IsServiceRegistered())
+                throw new InvalidOperationException("기존 AWQM 서비스 등록이 확인되거나 상태를 확인할 수 없습니다. 중복 수집 방지를 위해 관리자에게 기존 버전의 서비스 등록 해제를 요청하세요.");
             if (args.Length != 0) return RunSetup(args, elevated);
             if (elevated)
-                throw new InvalidOperationException("일반 사용자 권한으로 실행하세요. 서비스 설치는 /ALLUSERS를 사용하세요.");
+                throw new InvalidOperationException("일반 사용자 권한으로 실행하세요.");
             string sid;
             using (WindowsIdentity id = WindowsIdentity.GetCurrent()) sid = id.User.Value;
             using (var gate = new Mutex(false, @"Local\AWQM.Download." + sid))
@@ -414,15 +391,10 @@ internal static class DownloadLauncher
                     catch (AbandonedMutexException) { acquired = true; }
                     if (!acquired) throw new InvalidOperationException("다른 AWQM 설치가 진행 중입니다.");
                     string user = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AWQM");
-                    string machine = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AWQM");
                     Version bundled = ParseVersion(BuildInfo.Version);
                     InstallCheck userCheck = InspectDirectory(user);
-                    InstallCheck machineCheck = InspectDirectory(machine);
-                    LaunchDecision decision = DecideAction(bundled, userCheck, machineCheck, IsServiceRegistered());
+                    LaunchDecision decision = DecideAction(bundled, userCheck);
                     if (decision == LaunchDecision.LaunchUser) return LaunchInstalled(user);
-                    if (decision == LaunchDecision.LaunchMachine) return LaunchInstalled(machine);
-                    if (decision == LaunchDecision.ErrorMachineIncomplete)
-                        throw new InvalidDataException(BuildMachineIncompleteMessage(machineCheck));
                     if (IsRunningFromDirectory(user))
                         throw new InvalidOperationException("다운로드 EXE를 설치 폴더 안의 AWQM.exe에 덮어쓰지 마세요. 다른 폴더로 옮긴 뒤 실행하세요.");
                     if (decision == LaunchDecision.PromptRepairUser)

@@ -16,7 +16,7 @@ from awqm.aos8 import merge_radios
 from awqm.durable_jobs import ProtectedJobs
 from tools.fixtures.fixture_session import FixtureSession
 from awqm.quality_ledger import QualityLedger
-from awqm.service_runtime import configure_detail_jobs
+from awqm.diagnostic_runtime import configure_detail_jobs
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
 

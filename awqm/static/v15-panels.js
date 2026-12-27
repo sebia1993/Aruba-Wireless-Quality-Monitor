@@ -932,7 +932,7 @@ window.AwqmV15Panels = (() => {
     database:"DB 검사 중",recovering:"자동 복구 중",authentication:"장비 인증 중",first_collection:"첫 수집 진행 중",waiting_result:"첫 수집 결과 확인 대기",
     cancelling:"시작 취소 처리 중",cancelled:"점검 시작 취소",blocked:"점검 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
   const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝난 뒤 복구 후 다시 시작하세요.",
-    owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"Windows 서비스 상태 미확인. 서비스 관리에서 확인하세요.",
+    owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"이 PC의 구버전 설치 상태를 관리자에게 확인하세요.",
     close_unconfirmed:"기존 SSH 연결 종료를 확인할 수 없습니다.",handoff_pending:"서비스 전환 대기 중입니다.",storage_check_timeout:"DB 검사 미완료. 손상으로 확인된 것은 아닙니다.",
     database_integrity_failed:"DB 무결성 검사 실패. 원본을 보존하고 복구 절차를 확인하세요.",disk_protection:"저장 공간 부족. 필요한 공간을 확보하세요. 이력은 자동 삭제하지 않습니다.",
     partial_collection:"일부 장비의 첫 수집이 완료되지 않았습니다. 각 장비의 원인을 확인하세요.",first_result_unconfirmed:"현재 첫 명령 결과를 확인하지 못했습니다. 기존 수집 주기에 따라 다음 정상 관측을 기다리거나 시작을 취소할 수 있습니다.",collection_reconnect:"첫 결과는 확인했으나 일부 연결을 다시 확인 중입니다.",
@@ -986,11 +986,11 @@ window.AwqmV15Panels = (() => {
     startupPaintKey=key;
     const oldDetails=startupHost.querySelector('details[open]')?.dataset.startupDetails;
     const previousFocus=startupHost.contains(document.activeElement)?document.activeElement.textContent:null;
-    const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local)||!["missing","stopped","not_applicable"].includes(p.service))?"점검 준비 확인 필요":startupPhases[phase]||"확인 중");
+    const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local))?"점검 준비 확인 필요":startupPhases[phase]||"확인 중");
     startupHost.dataset.phase=phase;
     const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
     const children=[headline];
-    if(["checking","ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"} · Windows 서비스 ${["missing","stopped","not_applicable"].includes(p.service)?"충돌 없음":"확인 필요"}`));
+    if(["checking","ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"}`));
     if(startupActive()){
       const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup(true);});cancel.disabled=phase==="cancelling";headline.append(cancel);
       const e=el("span",`경과 ${r.elapsed||0}초`);e.dataset.startupElapsed="";headline.append(e);
@@ -2140,13 +2140,13 @@ window.AwqmV15Panels = (() => {
 
   // UI-014 §15.5.1 (FIX-03): Manual VOC/Operator Hang Report & Approved Single-AP Investigation Panel (AP Detail).
   function manualHangReportPanel(opts = {}) {
-    const box = el("details", null, "obs-detail-section v15-hang-manual-panel");
+    const box = el("details", null, "obs-detail-section v15-hang-manual-panel field-record");
     box.id = "v15-manual-hang-panel";
-    const summary = el("summary", "수동 장애 신고 · 승인형 단일 AP 상세 조사 (FIX-03)");
+    const summary = el("summary", "현장 기록");
     const body = el("div");
     box.append(summary, body);
 
-    body.append(el("p", "자동 후보가 없는 서비스 AP도 현장 신고(VOC)나 운영자 관찰을 등록할 수 있습니다. 등록만으로 추가 SSH를 실행하지 않으며, 명시적 '조사 시작' 승인 후에만 단일 AP 조사를 대기열에 등록합니다.", "obs-note"));
+    body.append(el("p", "신고를 등록해도 장비를 추가 조회하지 않습니다. 정밀 조사는 단일 AP 조사 승인을 선택해야 시작합니다. 현장 복구를 확인하면 사건이 종료되고 대기 중인 조사가 취소됩니다.", "obs-note"));
 
     const form = el("form", null, "v15-controls");
     const symSel = el("select");
@@ -2165,7 +2165,12 @@ window.AwqmV15Panels = (() => {
     noteIn.maxLength = 200;
     const regBtn = el("button", "수동 신고 등록 (SSH 0회)");
     regBtn.type = "submit";
-    form.append(symSel, chSel, noteIn, regBtn);
+    symSel.setAttribute("aria-label","신고 증상");
+    chSel.setAttribute("aria-label","접수 경로");
+    const received=el("input");received.type="datetime-local";
+    const receipt=el("label","실제 신고 시각 (KST, 모르면 비움)");
+    receipt.append(received);
+    form.append(symSel, chSel, receipt, noteIn, regBtn);
 
     const status = el("p", "", "obs-note");
     const listHost = el("div");
@@ -2202,6 +2207,7 @@ window.AwqmV15Panels = (() => {
               }
             }));
             tools.append(btn("현장 복구 확인", async () => {
+              if(!confirm("이 사건의 서비스 복구를 확인하고 대기 중인 조사를 취소할까요?"))return;
               try {
                 const r = await v15Post("/api/v15/hang/recovery", {
                   incident_id: inc.incident_id,
@@ -2226,12 +2232,17 @@ window.AwqmV15Panels = (() => {
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       if (!opts.physical_ap_id) { status.textContent = "물리 AP ID를 확인할 수 없습니다."; return; }
+      const actual=received.value?Date.parse(received.value+"+09:00")/1000:null;
+      if(actual!==null&&(!Number.isInteger(actual)||actual<=0||actual>Date.now()/1000)){
+        status.textContent="신고 시각은 현재 시각보다 늦을 수 없습니다.";return;
+      }
       regBtn.disabled = true;
       try {
         const res = await v15Post("/api/v15/hang/manual-report", {
           physical_ap_id: opts.physical_ap_id,
           ap_name: opts.ap_name || opts.physical_ap_id,
           owner_wlc_id: opts.owner_wlc_id || "",
+          ...(actual===null?{}:{actual_report_utc:actual}),
           symptom_type: symSel.value,
           channel: chSel.value,
           note: noteIn.value.trim(),
@@ -2239,7 +2250,7 @@ window.AwqmV15Panels = (() => {
         status.textContent = res.incident?.linked_existing
           ? `기존 진행 중 사건(${res.incident.incident_id})에 신고를 연결했습니다.`
           : `수동 사건(${res.incident?.incident_id || ""})을 등록했습니다. (추가 SSH 0회)`;
-        noteIn.value = "";
+        noteIn.value = "";received.value="";
         void loadIncidents();
       } catch {
         status.textContent = "수동 신고 등록에 실패했습니다.";

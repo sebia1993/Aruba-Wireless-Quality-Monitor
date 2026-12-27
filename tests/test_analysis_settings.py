@@ -136,7 +136,7 @@ class AnalysisSettingsTests(unittest.TestCase):
         self.assertEqual(provider.approvals["w1"].domains, {"ap01", "rf01_indirect", "rf07"})
 
     def test_runtime_reloads_only_narrower_parameters_and_honors_explicit_disable(self):
-        from awqm.service_runtime import build_cause_input_provider
+        from awqm.diagnostic_runtime import build_cause_input_provider
 
         self.write(self.options)
         provider = build_cause_input_provider(self.cfg, self.radios, observed_defaults=True)

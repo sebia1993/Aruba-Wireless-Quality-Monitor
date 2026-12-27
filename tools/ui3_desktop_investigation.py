@@ -1,0 +1,122 @@
+"""Desktop keyboard paths for a reported time with no incident, and searching all scoped APs."""
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import time
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.model import Radio
+from tests.test_incident_workspace import synthetic_inventory
+from tools.browser_device_validation import server
+
+
+def exercise_report_and_search(root, browser):
+    """No incident, two WLCs and lookalike names. Only the scoped observations may appear."""
+    now = int(time())
+    at = now//60*60 - 86400
+    kst = timezone(timedelta(hours=9))
+    view = synthetic_inventory(root, now, 51)
+    same_name = "TEST-AP-0001"
+    first = "site:02:00:00:00:00:01"
+    other = "site:02:00:00:00:00:34"
+    last = "site:02:00:00:00:00:33"
+    view.store.save_batch([Radio(last+":0", last, "TEST-AP-0051", "WLC-1", "5GHz", 44,
+                                 at-300, 98, 2, -95, 7, source="aos8-cli-unvalidated")])
+    for offset, measured in ((-300, 32), (300, 42)):
+        view.store.save_batch([
+            Radio(ap+":0", ap, same_name, slot, "5GHz", 44, at+offset, value,
+                  2, -95, 7, source="aos8-cli-unvalidated")
+            for slot, ap, value in (("WLC-1", first, measured), ("WLC-2", other, 99))
+        ])
+    clients = [dict(id=view.token("client-"+slot), ap_name=same_name, controller=slot,
+                    band="5GHz", observed_at=now-5, valid_until=now+90) for slot in ("WLC-1", "WLC-2")]
+    view.publish({"registered_controllers":["WLC-1","WLC-2"]}, [(first+":0", now-5)],
+                 client_enabled=True, client_views=clients)
+    with server(root) as (base, token, devices):
+        devices.profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1", "192.0.2.2"])
+        with patch.object(devices.operations.diagnostics, "view", return_value=view):
+            page = browser.new_page(viewport={"width":1366,"height":768})
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(base+"#settings="+token)
+            step=page.locator("[data-focus-key=overview-incidents]")
+            expect(step.locator("strong")).to_have_text("0건")
+            scope=page.locator("#global-wlc")
+            scope.select_option("WLC-1")
+            expect(step.locator("strong")).to_have_text("0건")
+            step.click()
+            page.get_by_role("button", name="신고 시각 조사", exact=True).click()
+            expect(page.locator("#manual-target-select")).to_have_value("WLC-1")
+            report = page.locator("#manual-report-at")
+            report.fill(datetime.fromtimestamp(at, kst).strftime("%Y-%m-%dT%H:%M"))
+            page.get_by_role("button", name="신고 전후 조회").click()
+            comparison = page.locator("#manual-report-comparison")
+            result = page.locator("#manual-inv-result")
+            expect(result).to_contain_text("전체 51개 중 50개 Radio 분석")
+            expect(comparison).not_to_contain_text("사용률 98%")
+            expect(comparison).to_contain_text("사용률 32%")
+            expect(comparison).to_contain_text("WLC-1 · 채널 44 · 단말 7대")
+            expect(comparison).to_contain_text("사용률 42%")
+            expect(comparison).not_to_contain_text("사용률 99%")
+            expect(comparison).to_contain_text("관측 없음")
+            expect(comparison.get_by_role("row").filter(has_text=same_name)).to_have_count(1)
+            # Only AP 51 has an irregular reading. The WLC cap may not hide it
+            # from direct AP investigation, even if it is no longer observed.
+            page.locator("#manual-target-kind").select_option("ap")
+            target = page.locator("#manual-target-query")
+            target.fill("TEST-AP-0051")
+            target.press("Enter")
+            expect(page.locator("#manual-target-select")).to_contain_text("보존 이력")
+            expect(page.locator("#manual-target-select")).to_have_value(view.token("obs-ap\0"+last))
+            page.get_by_role("button", name="신고 전후 조회").click()
+            expect(comparison).to_contain_text("사용률 98%")
+            expect(comparison).to_contain_text("관측 없음")
+            page.locator("#nav [data-view=observations]").click()
+            review = page.locator("[data-ap-review-mode=review]")
+            expect(review).to_have_attribute("aria-pressed","true")
+            expect(scope).to_have_value("WLC-1")
+            search = page.locator("#obs-hub-query")
+            search.fill(clients[1]["id"][:16])
+            expect(page.locator("#obs-empty-result")).to_contain_text("일치하는 관측 항목이 없습니다")
+            search.fill(clients[0]["id"][:16])
+            expect(page.locator("#ap-search-notice")).to_contain_text("WLC-1")
+            row = page.locator("table[data-column-schema=obs-ap] tbody tr")
+            expect(row).to_have_count(1)
+            expect(row).to_contain_text("단말 ID 일치")
+            row.get_by_role("button",name=same_name,exact=True).click()
+            record = page.locator("#v15-manual-hang-panel")
+            expect(record.locator(":scope > summary")).to_have_text("현장 기록")
+            expect(record).to_have_js_property("open", False)
+            expect(page.locator(".ap-ssid-details")).to_have_js_property("open", False)
+            expect(page.get_by_role("button", name="이 AP의 연결 단말 보기")).to_have_count(0)
+            page.get_by_role("button", name="연결 단말·사용량", exact=True).click()
+            evidence = page.locator(".ap-client-evidence")
+            expect(evidence).to_contain_text(clients[0]["id"][:16])
+            expect(evidence).not_to_contain_text(clients[1]["id"][:16])
+            page.get_by_role("button", name="AP 요약으로 돌아가기").click()
+            page.get_by_role("button", name="신고 시각 조사", exact=True).click()
+            expect(page.locator("#manual-target-kind")).to_have_value("ap")
+            expect(page.locator("#manual-target-select")).to_have_value(view.token("obs-ap\0"+first))
+            page.get_by_role("button", name="이전 화면으로 돌아가기",exact=True).click()
+            expect(page.locator(".ap-detail-heading")).to_contain_text(same_name)
+            page.keyboard.press("Escape")
+            expect(search).to_have_value(clients[0]["id"][:16])
+            search.fill("")
+            expect(page.locator("#ap-search-notice")).to_be_hidden()
+            expect(review).to_be_visible()
+            expect(review).to_have_attribute("aria-pressed","true")
+            assert not errors,errors
+            page.close()
+        assert not devices.monitor.requests
+    view.store.close()
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp, sync_playwright() as pw, pw.chromium.launch(
+            executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
+        exercise_report_and_search(Path(tmp), browser)
+    print("Desktop zero incidents, scoped report, 50/51 coverage, retained AP and scoped client ID PASS")

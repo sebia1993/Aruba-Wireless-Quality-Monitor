@@ -17,7 +17,6 @@ class SettingsTests(TestCase):
         devices.profiles.root=self.root
         devices.closed=False
         devices.handoff_pending=False
-        devices.service_status=lambda:"missing"
         self.ops=DesktopOperations(devices,Mock())
         self.clock=at(22,8)
     def call(self,fields=None,authorized=True):
@@ -56,8 +55,9 @@ class SettingsTests(TestCase):
         self.ops.devices.handoff_pending=True
         self.assertEqual(self.call()[0],409)
         self.ops.devices.handoff_pending=False
-        self.ops.devices.service_status=lambda:"running"
-        self.assertEqual(self.call()[0],409)
+        self.ops.devices.closed=True
+        with self.assertRaisesRegex(RuntimeError, "Local session closed"):
+            self.call()
         self.assertFalse((self.root/"config/backup-schedule.json").exists())
 
     def test_invalid_payload_and_duplicate_keys(self):

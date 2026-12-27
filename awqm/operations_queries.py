@@ -547,13 +547,14 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)),
                                          controller=q.get("controller", ""))
     if route == "/api/incidents/manual-investigation":
-        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution", "controller"))
+        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution", "controller", "report_at"))
         target_kind = q["target_kind"]
         tid = q["target_id"]
         result = run_manual_investigation(
             view,
             target_kind=target_kind,
             target_id=tid,
+            report_at=int(q["report_at"]) if "report_at" in q else None,
             controller=q.get("controller", ""),
             start=int(q["start"]),
             end=int(q["end"]),

@@ -1,4 +1,4 @@
-"""Shared v1.5 API service layer for Desktop (desktop_operations.py) and Service (diagnostic_web.py).
+"""Local v1.5 API for desktop diagnostics and settings.
 
 Owns lazy handles to:
 - HourlyRFStore (<data_dir>/hourly-rf-v2.db) — UI-006 / UI-007 / UI-008 persistent incremental rollups
@@ -169,6 +169,8 @@ class V15Services:
     """Thread-safe container of v1.5 read/write stores for one AWQM state root."""
 
     def __init__(self, state_root: Path | str, data_dir: Path | str | None = None, *, owner: str = "desktop", clock=time.time):
+        if owner != "desktop":
+            raise ValueError("Diagnostics require a local desktop profile")
         self.root = Path(state_root)
         self.data_dir = Path(data_dir) if data_dir is not None else (self.root / "data")
         self.owner = owner
@@ -209,14 +211,7 @@ class V15Services:
     def control_ledger(self) -> ControlLedger:
         with self._lock:
             if self._control_ledger is None:
-                if self.owner=="service" and sys.platform=="win32":
-                    from .storage_locations import _owner_state_directory
-                    from .service_storage_binding import runtime_service_storage_binding
-                    root,identity=_owner_state_directory(self.root)
-                    binding=runtime_service_storage_binding(root,identity)
-                    self._control_ledger=ControlLedger(root,clock=self.clock,service_owner=binding)
-                else:
-                    self._control_ledger=ControlLedger(self.root,clock=self.clock)
+                self._control_ledger=ControlLedger(self.root,clock=self.clock)
             return self._control_ledger
 
     @property
@@ -768,7 +763,7 @@ class V15Services:
             check_ready()
             reply = self.confirmable_policy_preview(raw, mode=mode, selected_sections=selected, scope=scope)
             return {key: value for key, value in reply.items() if key != "sections"}
-        with settings_restore_guard(self.root,strict_global=self.owner=="service"):
+        with settings_restore_guard(self.root, strict_global=False):
             return self.apply_confirmed_policy(raw, mode=mode, selected_sections=selected, scope=scope,
                                                token=body["preview_token"], actor=actor, check_ready=check_ready,
                                                on_applied=on_applied, sync_collection=sync_collection,
@@ -1080,4 +1075,3 @@ class V15Services:
             "recent_actions": self.control_ledger.list_actions(limit=20),
             "continuity": self.control_ledger.verify_continuity(),
         }
-

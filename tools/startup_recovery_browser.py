@@ -54,7 +54,6 @@ def verify_unknown_service(browser):
     from contextlib import contextmanager
     from awqm.collection_owner import CollectionBusy
     test=StartupRecoveryTests();test.setUp()
-    test.service_state='unknown'
     @contextmanager
     def unknown_owner():
         raise CollectionBusy(reason='service_unknown')
@@ -65,7 +64,8 @@ def verify_unknown_service(browser):
         page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
         panel=page.locator('#startup-recovery-panel')
         expect(panel).to_contain_text('점검 준비 확인 필요')
-        expect(panel).to_contain_text('Windows 서비스 확인 필요')
+        expect(panel).to_contain_text('로컬 수집 확인 필요')
+        expect(panel).not_to_contain_text('Windows 서비스')
         page.locator('#header-collection-action').click()
         expect(panel).to_contain_text('점검 시작 보류')
         expect(panel).to_contain_text('service_unknown')
@@ -74,7 +74,7 @@ def verify_unknown_service(browser):
     finally:
         page.close()
         test.doCleanups()
-    print('Startup service readiness browser PASS: unknown service not ready, actual start blocked, zero SSH')
+    print('Startup local readiness browser PASS: unknown legacy owner not ready, actual start blocked, zero SSH')
 
 
 def verify_polling_cadence(browser):

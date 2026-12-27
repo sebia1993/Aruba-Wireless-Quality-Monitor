@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from playwright.sync_api import expect, sync_playwright
 
-from awqm.display_settings import service_wlc_sites
+from tools.fixtures.https.display import service_wlc_sites
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import sample_view, service_fixture

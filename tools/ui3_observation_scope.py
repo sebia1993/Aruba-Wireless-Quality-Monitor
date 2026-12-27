@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from awqm.cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE, group_membership
 from awqm.rf_store import RFStore
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import handler_for
+from tools.fixtures.https.diagnostic_web import handler_for
 from awqm.display_settings import index_groups
 from awqm.model import Radio
 from awqm.storage import Store
@@ -64,10 +64,10 @@ def verify(page, *, service):
             if len(finished)>8:del finished[:-8]
     for name,listener in (("request",sent),("requestfailed",failed),("response",response),("requestfinished",complete)):
         page.on(name,listener)
-    primary = page.locator("#obs-hub-scope")
+    primary = page.locator("#global-cluster-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     try:
-        expect(page.locator("#content .ui-kpi")).to_have_count(5)
+        expect(page.locator("#content .ui-kpi")).to_have_count(7)
         if service:
             # Hold the genuine initial review request. The selected status must
             # reflect actual review mode even before the inventory arrives.
@@ -138,7 +138,7 @@ def verify(page, *, service):
     primary.select_option("group:east")
     expect(table).to_have_count(4)
     expect(page.locator("#obs-panel")).not_to_contain_text("west-only")
-    wlc = page.locator("#obs-hub-wlc")
+    wlc = page.locator("#global-wlc")
     expect(wlc.locator("option")).to_have_count(5)
     if not wlc.is_visible():
         page.locator("#obs-radio-filter-details > summary").click()
@@ -229,7 +229,7 @@ def verify(page, *, service):
 
 
 def verify_private_scope(page, service):
-    primary=page.locator("#obs-hub-scope")
+    primary=page.locator("#global-cluster-scope")
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     page.locator("#obs-hub-query").fill("")
     page.locator("#obs-hub-query").press("Enter")
@@ -264,6 +264,7 @@ def verify_private_scope(page, service):
         expect(panel).to_contain_text(allowed)
         expect(panel).not_to_contain_text("west-only")
         page.locator("#nav [data-view=observations]").click()
+        open_all_ap(page)
         expect(primary).to_have_value(value)
         expect(rows).to_have_count(count)
         page.reload()
@@ -279,6 +280,7 @@ def verify_private_scope(page, service):
         expect(panel).not_to_contain_text("west-only")
         expect(panel.get_by_role("button",name="계정 저장 전체 삭제")).to_have_count(0)
         page.locator("#nav [data-view=observations]").click()
+        open_all_ap(page)
         expect(rows).to_have_count(count)
     primary.select_option("group:east")
     expect(rows).to_have_count(4)
@@ -290,7 +292,7 @@ def verify_private_scope(page, service):
         const b=p.get("bm")?new URLSearchParams(p.get("bm")):p;
         return b.get("primary")===tag && !b.has("wlc");
     }""", arg=primary_tags["group:east"])
-    selector=page.locator("#obs-hub-wlc")
+    selector=page.locator("#global-wlc")
     if not selector.is_visible():
         page.locator("#obs-radio-filter-details > summary").click()
     selector.select_option("WLC-2")
@@ -419,7 +421,7 @@ def verify_observed_primary(page, view, store, now, targets):
 
     page.locator("#nav [data-view=observations]").click()
     open_all_ap(page)
-    expect(page.locator("#obs-hub-scope")).to_have_value(chosen)
+    expect(page.locator("#global-cluster-scope")).to_have_value(chosen)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(2)
     expect(page.locator("#obs-panel")).to_contain_text("west-only")
     page.reload()

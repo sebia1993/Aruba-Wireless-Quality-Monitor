@@ -28,7 +28,7 @@ from awqm.ssh_shell import ShellSession
 from awqm.station_validation import CHECKS as STATION_CHECKS
 from test_cli_response import InteractiveChannel
 from test_scheduler import Clock, Transport
-from tools.https_validation import certificate
+from types import SimpleNamespace
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -73,23 +73,7 @@ def _write_json(path: Path, data: dict):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _build_valid_service_root(root: Path, now: int, *, radio_valid_until: int, cert_days_valid: bool = True):
-    known = root / "secrets" / "known_hosts"
-    known.parent.mkdir(parents=True, exist_ok=True)
-    known.write_text("192.0.2.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyOnly\n", encoding="ascii")
-    (root / "secrets" / "wlc1.dpapi").write_bytes(b"fixture")
-
-    _write_json(root / "config" / "service.json", {
-        "version": 1,
-        "mode": "diagnostic",
-        "authorized": True,
-        "windows_account": "awqm-svc",
-        "site": "lab-site",
-        "known_hosts": "secrets/known_hosts",
-        "controllers": [
-            {"id": "WLC-1", "ip": "192.0.2.1", "username": "svc-readonly", "credential": "secrets/wlc1.dpapi"},
-        ],
-    })
+def _build_valid_local_manifests(root: Path, now: int, *, radio_valid_until: int):
 
     radio_record = {
         "controller": "WLC-1",
@@ -105,12 +89,12 @@ def _build_valid_service_root(root: Path, now: int, *, radio_valid_until: int, c
     _write_json(root / "config" / "radio-validation.json", {
         "version": 1,
         "enabled": True,
-        "site": "lab-site",
+        "site": "desktop",
         "contract": "aos8-radio-v1",
         "controllers": [radio_record],
     })
     radio_tag = hashlib.sha256(
-        json.dumps({"site": "lab-site", "contract": "aos8-radio-v1", "record": radio_record},
+        json.dumps({"site": "desktop", "contract": "aos8-radio-v1", "record": radio_record},
                    sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
 
@@ -126,19 +110,19 @@ def _build_valid_service_root(root: Path, now: int, *, radio_valid_until: int, c
     _write_json(root / "config" / "client-validation.json", {
         "version": 1,
         "enabled": True,
-        "site": "lab-site",
+        "site": "desktop",
         "contract": "aos8-client-table-v1",
         "controllers": [client_record],
     })
     client_tag = hashlib.sha256(
-        json.dumps({"site": "lab-site", "contract": "aos8-client-table-v1", "record": client_record},
+        json.dumps({"site": "desktop", "contract": "aos8-client-table-v1", "record": client_record},
                    sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
 
     _write_json(root / "config" / "neighbor-validation.json", {
         "version": 1,
         "enabled": True,
-        "site": "lab-site",
+        "site": "desktop",
         "contract": "aos8-bssid-neighbors-v1",
         "controllers": [{
             "controller": "WLC-1",
@@ -156,7 +140,7 @@ def _build_valid_service_root(root: Path, now: int, *, radio_valid_until: int, c
     _write_json(root / "config" / "station-validation.json", {
         "version": 1,
         "enabled": True,
-        "site": "lab-site",
+        "site": "desktop",
         "contract": "aos8-station-success-retry-v1",
         "controllers": [{
             "controller": "WLC-1",
@@ -171,7 +155,7 @@ def _build_valid_service_root(root: Path, now: int, *, radio_valid_until: int, c
     _write_json(root / "config" / "resource-validation.json", {
         "version": 1,
         "enabled": True,
-        "site": "lab-site",
+        "site": "desktop",
         "contract": RESOURCE_CONTRACT,
         "controllers": [{
             "controller": "WLC-1",
@@ -190,21 +174,6 @@ def _build_valid_service_root(root: Path, now: int, *, radio_valid_until: int, c
         "authorized": True,
     })
 
-    if cert_days_valid:
-        cert, key = certificate(root / "secrets")
-        _write_json(root / "config" / "web.json", {
-            "version": 1,
-            "enabled": True,
-            "authorized": True,
-            "bind": "127.0.0.1",
-            "hostname": "127.0.0.1",
-            "port": 8443,
-            "allowed_cidrs": ["127.0.0.1/32"],
-            "auth_controller": "WLC-1",
-            "cert": f"secrets/{cert.name}",
-            "key": f"secrets/{key.name}",
-            "roles": {"ops-user": "operator"},
-        })
 
 
 class Phase3CompatAndPreflightTests(unittest.TestCase):
@@ -317,34 +286,32 @@ class Phase3CompatAndPreflightTests(unittest.TestCase):
         now = int(time.time())
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
+            roster = (SimpleNamespace(id="WLC-1",host="192.0.2.1",username="desktop"),)
             # Missing optional manifests select automatic observation without attesting a device.
-            empty = evaluate_preflight(root, now=now)
+            empty = evaluate_preflight(root, now=now, profiles=roster)
             self.assertEqual(empty["summary"]["overall"], "ok")
-            self.assertEqual(empty["service_config"]["status"], "missing")
+            self.assertNotIn("service_config", empty)
             for entry in empty["checks"]:
-                if entry["id"] == "web_config":
-                    self.assertEqual(entry["disabled_reason"], "file_missing")
-                    continue
                 self.assertEqual(entry["status"], "automatic", entry["id"])
                 self.assertFalse(entry["present"])
                 self.assertFalse(entry["valid"])
                 self.assertIsNone(entry["disabled_reason"])
                 self.assertEqual(entry["active_controllers"], 0)
                 self.assertIn("현장 미검증", entry["detail"])
-            self.assertEqual(empty["summary"]["automatic"], len(empty["checks"]) - 1)
+            self.assertEqual(empty["summary"]["automatic"], len(empty["checks"]))
             self.assertFalse(empty["field_validated"])
             self.assertNotIn("기본 비활성", format_preflight_text(empty))
             _write_json(root / "config" / "radio-validation.json", {"version": 1, "enabled": False})
-            limited = {c["id"]: c for c in evaluate_preflight(root, now=now)["checks"]}
+            limited = {c["id"]: c for c in evaluate_preflight(root, now=now, profiles=roster)["checks"]}
             self.assertEqual(limited["radio_validation"]["status"], "disabled")
             self.assertEqual(limited["client_validation"]["status"], "disabled")
             self.assertEqual(limited["station_validation"]["status"], "disabled")
             self.assertEqual(limited["manual_detail"]["status"], "disabled")
 
-            # Fully valid active approvals + web cert (fixture cert is 1h -> expiring_soon warning).
-            _build_valid_service_root(root, now, radio_valid_until=now + 60 * 86400)
-            active_report = preflight_summary(root, now=now)
-            self.assertEqual(active_report, operations_config_summary(root, now=now))
+            # Local approval checks are scoped to the current roster.
+            _build_valid_local_manifests(root, now, radio_valid_until=now + 60 * 86400)
+            active_report = preflight_summary(root, now=now, profiles=roster)
+            self.assertEqual(active_report, operations_config_summary(root, now=now, profiles=roster))
             self.assertIn(active_report["summary"]["overall"], ("ok", "warning"))
             by_id = {c["id"]: c for c in active_report["checks"]}
             for key in ("radio_validation", "client_validation",
@@ -352,8 +319,7 @@ class Phase3CompatAndPreflightTests(unittest.TestCase):
                 self.assertEqual(by_id[key]["status"], "active", key)
                 self.assertTrue(by_id[key]["valid"], key)
                 self.assertFalse(by_id[key]["expired"], key)
-            self.assertIn(by_id["web_config"]["status"], ("active", "expiring_soon"))
-            self.assertTrue(by_id["web_config"]["valid"])
+            self.assertNotIn("web_config", by_id)
 
             # Privacy check: never expose IP, host key fingerprint, or reviewer string in report/text.
             rendered = json.dumps(active_report, ensure_ascii=False) + "\n" + format_preflight_text(active_report)
@@ -363,16 +329,16 @@ class Phase3CompatAndPreflightTests(unittest.TestCase):
             self.assertNotIn("svc-readonly", rendered)
 
             # Expiring soon (5 days left) -> warning.
-            _build_valid_service_root(root, now, radio_valid_until=now + 5 * 86400)
-            soon_report = evaluate_preflight(root, now=now)
+            _build_valid_local_manifests(root, now, radio_valid_until=now + 5 * 86400)
+            soon_report = evaluate_preflight(root, now=now, profiles=roster)
             self.assertEqual(soon_report["summary"]["overall"], "warning")
             soon_by_id = {c["id"]: c for c in soon_report["checks"]}
             self.assertEqual(soon_by_id["radio_validation"]["status"], "expiring_soon")
             self.assertEqual(soon_by_id["radio_validation"]["days_remaining"], 5)
 
             # Expired radio approval cascades dependency_inactive to dependent approvals -> error.
-            _build_valid_service_root(root, now, radio_valid_until=now - 60)
-            exp_report = evaluate_preflight(root, now=now)
+            _build_valid_local_manifests(root, now, radio_valid_until=now - 60)
+            exp_report = evaluate_preflight(root, now=now, profiles=roster)
             self.assertEqual(exp_report["summary"]["overall"], "error")
             exp_by_id = {c["id"]: c for c in exp_report["checks"]}
             self.assertEqual(exp_by_id["radio_validation"]["status"], "expired")
@@ -385,44 +351,15 @@ class Phase3CompatAndPreflightTests(unittest.TestCase):
             # Explicitly disabled & invalid JSON reporting.
             _write_json(root / "config" / "neighbor-validation.json", {"version": 1, "enabled": False})
             (root / "config" / "resource-validation.json").write_text("{broken-json", encoding="utf-8")
-            mixed = evaluate_preflight(root, now=now)
+            mixed = evaluate_preflight(root, now=now, profiles=roster)
             mixed_by_id = {c["id"]: c for c in mixed["checks"]}
             self.assertEqual(mixed_by_id["neighbor_validation"]["status"], "disabled")
             self.assertEqual(mixed_by_id["neighbor_validation"]["disabled_reason"], "explicitly_disabled")
             self.assertEqual(mixed_by_id["resource_validation"]["status"], "invalid")
             self.assertEqual(mixed_by_id["resource_validation"]["disabled_reason"], "invalid_json")
 
-    def test_launcher_preflight_cli_and_operations_api(self):
-        now = int(time.time())
+    def test_desktop_preflight_operations_api(self):
         with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _build_valid_service_root(root, now, radio_valid_until=now + 60 * 86400)
-            ok_proc = subprocess.run(
-                [sys.executable, str(REPO_ROOT / "launcher.py"), "--preflight", "--root", str(root), "--json"],
-                cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
-            )
-            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
-            payload = json.loads(ok_proc.stdout)
-            self.assertIn(payload["summary"]["overall"], ("ok", "warning"))
-
-            # Human-readable mode also succeeds cleanly.
-            txt_proc = subprocess.run(
-                [sys.executable, str(REPO_ROOT / "launcher.py"), "--preflight", "--root", str(root)],
-                cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
-            )
-            self.assertEqual(txt_proc.returncode, 0, txt_proc.stderr)
-            self.assertIn("AWQM 수집 설정 프리플라이트 진단", txt_proc.stdout)
-
-            # Corrupt manifest yields exit code 2.
-            (root / "config" / "client-validation.json").write_text('{"version": 99}', encoding="utf-8")
-            err_proc = subprocess.run(
-                [sys.executable, str(REPO_ROOT / "launcher.py"), "--preflight", "--root", str(root), "--json"],
-                cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
-            )
-            self.assertEqual(err_proc.returncode, 2)
-            err_payload = json.loads(err_proc.stdout)
-            self.assertEqual(err_payload["summary"]["overall"], "error")
-
             # Desktop operations summary API exposes /api/operations/preflight cleanly.
             desktop_root = Path(tmp) / "desktop"
             web = DeviceWeb(Profiles(desktop_root), DeviceMonitor(lambda *a, **k: None))

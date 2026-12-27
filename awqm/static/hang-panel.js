@@ -241,23 +241,19 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         label(action.action_type),label(action.symptom_type),time(action.action_utc),time(action.created_utc),
         [action.bssid,action.last_ok_step,action.first_fail_step,action.neighbor_check,action.retest_result,action.note].filter(Boolean).join(" · ")
       ])));
-      if (!readOnly && !item.closed_utc) panel.append(form(null,item,saved=>detail(parent,saved)));
+      if (!item.closed_utc) {
+        if(readOnly)panel.append(el("p","현재 조회 범위에서는 읽기만 가능합니다. 전체 범위의 AP Hang 사건에서 원본 기록을 확인하세요.","obs-note"));
+        else{
+          const record=el("details", null, "field-record");
+          record.append(el("summary","현장 기록"),form(null,item,saved=>detail(parent,saved)));
+          panel.append(record);
+        }
+      }
     }).catch(()=>{if(usable(panel))panel.replaceChildren(el("p","사건 근거를 조회할 수 없습니다."));});
   }
   function list(parent, {anchor=null, group=null, readOnly=false, scopeFiltered=false}={}) {
     const rows=el("div"), selected=el("div"), status=el("p");
     status.setAttribute("role","status"); parent.append(status,rows,selected);
-    if (!anchor && !group && !scopeFiltered) {
-      const counts=el("div");
-      parent.append(button("전체 사건의 신고 대비 발견 집계", async()=>{
-        try {
-          const summary=await read("/api/hang/summary");
-          if(!usable(counts))return;
-          const items=Object.entries(summary.lead_counts||{}).map(([kind,n])=>[label(kind),String(n)]);
-          counts.replaceChildren(items.length?table(["분류","사건 수"],items):el("p","집계할 사건이 없습니다."));
-        } catch { if(usable(counts))counts.textContent="집계를 조회할 수 없습니다."; }
-      }),counts);
-    }
     let offset=0, serial=0;
     const load=async()=>{
       const ticket=++serial;

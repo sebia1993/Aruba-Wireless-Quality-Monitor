@@ -1,6 +1,6 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
 from tools.ui3_routes import open_ap_equipment
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_mode
 from base64 import urlsafe_b64encode
 import csv
 import json
@@ -48,6 +48,7 @@ def check(page, *, service=False):
     page.clock.install(time=clock_start)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     body = page.locator(".obs-hub-body")
     rows = body.locator('table[data-column-schema="obs-ap"] tbody tr')
     pager = body.locator(".pager")
@@ -169,7 +170,7 @@ def check(page, *, service=False):
         page.locator("#obs-radio-filter-details summary").click()
     expect(sort).to_have_value("severity")
     measure(lambda: sort.select_option("severity"), 50, "1 / 13 · 624건")
-    scope = page.locator("#obs-hub-wlc")
+    scope = page.locator("#global-wlc")
     measure(lambda: scope.select_option("WLC-2"), 50, "1 / 7 · 312건")
     before = len(calls)
     q = page.locator("#obs-hub-query")
@@ -221,6 +222,7 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
     page.set_default_timeout(7500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     table = page.locator('table[data-column-schema="obs-ap"]')
     rows = table.locator("tbody tr")
     page.locator("#obs-ap-page-size").select_option(str(size))
@@ -236,6 +238,7 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
         dialog.get_by_role("checkbox",name="간섭률 (%)",exact=True).press("Space")
         dialog.get_by_role("button",name="간섭률 (%) 위로",exact=True).press("Enter")
         dialog.get_by_role("button",name="적용",exact=True).click()
+        expect(table.get_by_role("columnheader", name="간섭률 (%)")).to_be_visible()
         columns = table.locator("thead th:visible").all_text_contents()
         assert columns.index("간섭률 (%)") < columns.index("채널 사용률 (%)"), columns
     columns = table.locator("thead th:visible").all_text_contents()
@@ -313,6 +316,7 @@ def check_ap_detail_summary(page):
     page.set_default_timeout(6000)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
+    open_all_ap(page)
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(rows).to_have_count(25)
     target=rows.nth(2).locator("[data-physical-ap]")
@@ -323,10 +327,10 @@ def check_ap_detail_summary(page):
     expect(summary).to_be_visible()
     expect(drawer.get_by_role("tablist",name="AP 상세")).to_have_count(0)
     expect(summary.get_by_text("AP 전체 연결 단말:",exact=False)).to_be_visible()
-    clients=summary.get_by_role("button",name="단말·사용량",exact=True)
+    clients=summary.get_by_role("button",name="연결 단말·사용량",exact=True)
     clients.focus()
     clients.press("Enter")
-    expect(drawer.get_by_role("heading",name="단말·사용량",exact=True)).to_be_focused()
+    expect(drawer.get_by_role("heading",name="연결 단말·사용량",exact=True)).to_be_focused()
     expect(summary).to_be_hidden()
     drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
     expect(clients).to_be_focused()
@@ -345,6 +349,7 @@ def check_ap_detail_scope(page):
     page.set_default_timeout(6500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
+    open_all_ap(page)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(25)
     a,b="a"*32,"b"*32
     first=[]
@@ -379,8 +384,8 @@ def check_ap_detail_scope(page):
             raise
     expect(drawer.locator(".ap-detail-heading")).not_to_contain_text("WLC-A")
     expect(drawer.get_by_role("region",name="AP 요약",exact=True)).to_contain_text("AP 전체 연결 단말: 101대")
-    drawer.get_by_role("button",name="단말·사용량",exact=True).click()
-    client_panel=drawer.get_by_role("region",name="단말·사용량",exact=True)
+    drawer.get_by_role("button",name="연결 단말·사용량",exact=True).click()
+    client_panel=drawer.get_by_role("region",name="연결 단말·사용량",exact=True)
     expect(client_panel).to_contain_text("표시 100건 · AP 전체 단말 수 아님")
     drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
     open_ap_equipment(page)
@@ -442,6 +447,7 @@ def check_real_history(page,view,manager,*,desktop=False):
     page.set_default_timeout(6500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
+    open_all_ap(page)
     target=page.locator('table[data-column-schema="obs-ap"] tbody tr').first.locator("[data-physical-ap]")
     token=target.get_attribute("data-physical-ap")
     observed=ap_detail(view,token,source="desktop" if desktop else "service",role="operator")
@@ -472,7 +478,7 @@ def check_real_history(page,view,manager,*,desktop=False):
         expect(loc).to_have_value("")
         expect(drawer.locator("#ap-traffic-evidence")).not_to_be_attached()
     if desktop:
-        drawer.get_by_role("button",name="단말·사용량",exact=True).click()
+        drawer.get_by_role("button",name="연결 단말·사용량",exact=True).click()
         expect(drawer.locator("#ap-traffic-evidence")).to_be_visible()
         drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
         reads.clear()  # Optional client reads are independently verified.

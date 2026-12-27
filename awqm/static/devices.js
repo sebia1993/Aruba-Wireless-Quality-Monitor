@@ -331,19 +331,14 @@ function showDevicePanel(name, tab = "devices") {
   $("operations").hidden = !legacy && !(settings && ["devices", "collection", "quality", "advanced", "data"].includes(tab));
   $("collection-settings").hidden = !legacy && tab !== "collection";
   $("alerts-settings").hidden = !legacy && tab !== "quality";
-  $("advanced-settings").hidden = !legacy && tab !== "devices" && tab !== "advanced";
   $("data-settings").hidden = !legacy && tab !== "data";
   if(unifiedShell){
-    // Keep native controls and their event handlers in the legacy workspace;
-    // disclose advanced service transfer and detailed storage only when wanted.
-    for(const [id,wrapperId,label] of [["advanced-settings","settings-service-advanced","Windows 서비스 전환"],
-      ["data-settings","settings-storage-details","저장 공간 및 보존 상태 자세히 보기"]]){
+    const id="data-settings", wrapperId="settings-storage-details", label="저장 공간 및 보존 상태 자세히 보기";
       const panel=$(id);let wrapper=$(wrapperId);
       if(!wrapper){wrapper=el("details");wrapper.id=wrapperId;wrapper.className="settings-secondary-disclosure";
         wrapper.append(el("summary",label));panel.before(wrapper);wrapper.append(panel);}
       wrapper.hidden=panel.hidden;
-      if(wrapper.hidden)wrapper.open=false;
-    }
+    if(wrapper.hidden)wrapper.open=false;
   }
   if(unifiedShell&&(name!=="settings"||tab!=="devices")){
     const layout=document.querySelector(".settings-device-layout");if(layout)delete layout.dataset.narrowDetail;
@@ -662,7 +657,7 @@ function renderDeviceControl(slot,blocked){
   if(startPrompt&&startPrompt.ids.some(id=>!valid.has(id)))closeStartPrompt();
   const hold=$("overview-start-hold");
   const reasons=[];
-  if(snapshot.handoff_pending)reasons.push("서비스 전환 중에는 로컬 접속을 시작할 수 없습니다.");
+  if(snapshot.handoff_pending)reasons.push("연결 종료 중에는 로컬 접속을 시작할 수 없습니다.");
   if(snapshot.header_control?.tray_paused)reasons.push("트레이에서 수집 일시정지를 해제하세요.");
   if(draining)reasons.push("기존 SSH 연결 종료를 확인한 후 다시 시도하세요.");
   if(snapshot.login_blocked)reasons.push("공통 계정 보호로 추가 로그인을 보류했습니다. 장비 및 계정에서 계정을 점검하고 문제가 있는 장비만 다시 확인하세요.");
@@ -1438,20 +1433,10 @@ function emptyMessage(slot, table) {
 }
 function render() {
   if(!snapshot)return;
-  const ownershipLabels={idle:"로컬 SSH 종료 확인 · 운영 서비스 상태는 별도 확인",
-    active:"로컬 수집 권한 사용 중",draining:"로컬 SSH 종료 처리 중 · 전환 대기",
-    close_unconfirmed:"SSH/수집 권한 종료 미확인 · AWQM 종료 필요",unknown:"로컬 수집 권한 미확인"};
-  $("local-ownership").textContent=ownershipLabels[snapshot.local_ownership]||ownershipLabels.unknown;
-  $("handoff-status").textContent=snapshot.handoff_pending?
-    (snapshot.local_ownership==="idle"?"전환 준비 완료 · 로컬 조회 차단 중 · 운영 서비스는 트레이에서 시작":
-    "전환 준비 중 · 새 로컬 조회 차단 · SSH 종료 확인 필요"):"로컬 조회 요청 가능 · 실제 접속 전 수집 권한 확인";
-  $("prepare-handoff").disabled=busy;
-  $("check-service-setup").disabled=busy;
-  $("enable-local").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
-  $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
+    const ownershipLabels={idle:"수집 대기",active:"로컬 수집 중",draining:"연결 종료 중",close_unconfirmed:"종료 미확인 · AWQM 종료 필요"};
   if (view === "settings") syncSettingsVisibility(currentTab);
   renderControls();
-  $("collection-ownership").textContent = $("local-ownership").textContent;
+  $("collection-ownership").textContent = ownershipLabels[snapshot.local_ownership] || "수집 상태 미확인";
   groupEditor.sync();
   siteEditor.sync();
   renderTestResults();
@@ -1574,7 +1559,7 @@ function discardSession() {
   $("device-health-sort").value="";
   $("append-device-result").textContent="";
   for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot","collection-slot",
-                    "credential-note","service-setup-result","desktop-storage","group-page"]) $(id).replaceChildren();
+                    "credential-note","desktop-storage","group-page"]) $(id).replaceChildren();
   renderControls();
 }
 function readRequest(table) {
@@ -1705,40 +1690,6 @@ async function refresh() {
     }
   }
 }
-async function openServiceDashboard() {
-  if(busy||!snapshot?.handoff_pending||snapshot.local_ownership!=="idle")return;
-  busy=true;render();
-  try {
-    const result=await api({action:"service_dashboard"});
-    if(!result.url){status("승인된 HTTPS 운영 주소를 확인할 수 없습니다. 서비스 상태 또는 사내 승인 주소 설정을 확인하세요.");return;}
-    const url=new URL(result.url);
-    if(url.protocol!=="https:"||url.username||url.password||url.pathname!=="/"||url.search||url.hash)
-      throw Error("승인된 HTTPS 운영 주소가 아닙니다.");
-    // A normal top-level navigation, not a fetch/proxy. No local settings
-    // token, credentials or observation data is appended to the destination.
-    // The local page's Referrer-Policy is no-referrer.
-    location.assign(url.href);
-  }catch(error){status(error.message);}
-  finally{busy=false;render();}
-}
-async function checkServiceSetup() {
-  if (busy || !snapshot) return;
-  busy = true;
-  render();
-  const output = $("service-setup-result");
-  try {
-    const result = await api({action:"service_setup"});
-    const states = {missing:"미등록", stopped:"중지", starting:"시작 중", running:"실행 중", stopping:"중지 중", other:"전환 중"};
-    const address = {
-      handoff_required:"승인 주소는 로컬 수집 종료와 전환 준비가 끝나면 확인할 수 있습니다.",
-      approved:"승인 주소를 확인했습니다. 운영 관제 화면을 열어 인증서와 로그인을 확인하세요.",
-      unavailable:"승인 주소 미확인. 트레이에서 서비스 상태를 확인하거나 관리자에게 HTTPS 주소 구성을 요청하세요."
-    };
-    output.textContent = "마지막 확인 " + new Date().toLocaleTimeString("ko-KR") +
-      " · 이 PC의 서비스 " + (states[result.service] || "확인 불가") + " · " + address[result.address];
-  } catch (error) { output.textContent = error.message; }
-  finally { busy = false; render(); }
-}
 async function act(data, message, after) {
   if(desktopStopping || busy || !snapshot) return;
   busy = true;
@@ -1746,14 +1697,13 @@ async function act(data, message, after) {
   auditIncomplete=false;
   ++sequence;
   clearTimeout(pollTimer);
-  const controls = ["alerts-enabled","save-alerts","cancel-alerts","slot","observed-slot","prepare-handoff","enable-local","open-service-dashboard"];
+  const controls = ["alerts-enabled","save-alerts","cancel-alerts","slot","observed-slot"];
   for(const id of controls) $(id).disabled = true;
   renderControls();
   try {
     if (typeof data === "function") await data();
     else await api(data);
-    if (["prepare_handoff", "enable_local"].includes(data.action)) $("service-setup-result").textContent = "";
-    if (["configure", "prepare_handoff", "enable_local", "remove"].includes(data.action)) {
+    if (["configure", "remove"].includes(data.action)) {
       window.awqmDeviceScopeChanged?.(false);
       resetObservationScope();
       scopeKey = null;
@@ -1967,7 +1917,7 @@ const groupEditor = (() => {
     if ($("group-panel").hidden || !$("group-panel").open) return;
     if (!data && !pending && !$("group-status").textContent) load();
     controls();
-    if (snapshot.handoff_pending) notify("운영 서비스 전환 중에는 로컬 그룹을 편집할 수 없습니다.");
+    if (snapshot.handoff_pending) notify("연결 종료 중에는 로컬 그룹을 편집할 수 없습니다.");
     else if (edited) notify("장비 관리에서 계정과 장비 변경을 먼저 저장하세요.");
     else if (snapshot.slots.length < 2) notify("장비 관리에서 WLC를 두 대 이상 등록하세요.");
   }
@@ -2228,10 +2178,6 @@ $("previous").addEventListener("click",()=>{page=Math.max(0,page-1);refresh();})
 $("next").addEventListener("click",()=>{page++;refresh();});
 if (!unifiedShell) $("refresh").addEventListener("click",refresh);
 if (unifiedShell) window.awqmRefreshDevices = refresh;
-$("prepare-handoff").addEventListener("click",()=>act({action:"prepare_handoff"},"서비스 전환 준비를 요청했습니다. SSH 종료 상태를 확인하세요."));
-$("enable-local").addEventListener("click",()=>act({action:"enable_local"},"로컬 조회 요청을 허용했습니다. 자동 접속은 하지 않습니다."));
-$("open-service-dashboard").addEventListener("click",openServiceDashboard);
-$("check-service-setup").addEventListener("click",checkServiceSetup);
 $("save").addEventListener("click",configure);
 $("retry").addEventListener("click", () => act({action:"test_one",id:selected}, "선택한 WLC의 연결 진단을 요청했습니다."));
 async function retryRunningCollection(id){

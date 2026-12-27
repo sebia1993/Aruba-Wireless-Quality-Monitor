@@ -42,16 +42,14 @@ def check(page):
     page.set_default_timeout(7000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    scope = page.locator("#wlc-quick-scope")
-    all_wlcs = scope.get_by_role("button", name="전체 WLC", exact=True)
-    second = scope.get_by_role("button", name="WLC-2", exact=True)
-    expect(all_wlcs).to_have_attribute("aria-pressed", "true")
+    scope = page.locator("#global-wlc")
+    expect(scope).to_have_value("")
     with page.expect_request(lambda r: scoped(r, "/api/operations/overview", "WLC-2")):
-        second.focus()
-        second.press("Enter")
-    expect(second).to_have_attribute("aria-pressed", "true")
-    expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-2")
-    expect(second).to_be_focused()
+        scope.focus()
+        scope.select_option("WLC-2")
+    expect(scope).to_have_value("WLC-2")
+    expect(page.locator("#wlc-quick-scope")).to_have_count(0)
+    expect(scope).to_be_focused()
     with page.expect_request(lambda r: scoped(r, "/api/observations/aps", "WLC-2")):
         page.locator("#nav [data-view=observations]").click()
     open_all_ap(page)
@@ -59,23 +57,23 @@ def check(page):
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text("TEST-SECOND-AP")
     with page.expect_request(lambda r: scoped(r, "/api/observations/aps", "")):
-        all_wlcs.click()
+        scope.select_option("")
     expect(rows).to_have_count(2)
     expect(page.locator("#ap-mode-ap")).to_have_attribute("aria-pressed", "true")
-    expect(all_wlcs).to_have_attribute("aria-pressed", "true")
+    expect(scope).to_have_value("")
     with page.expect_request(lambda r: scoped(r, "/api/observations/aps", "WLC-2")):
-        second.click()
+        scope.select_option("WLC-2")
     expect(rows).to_have_count(1)
     open_secondary(page, "incidents")
     current = page.locator('[data-inc-tab="current"]')
     if current.get_attribute("aria-selected") != "true":
         with page.expect_request(lambda r: scoped(r, "/api/incidents/cases", "WLC-2")):
             current.click()
-    expect(second).to_have_attribute("aria-pressed", "true")
+    expect(scope).to_have_value("WLC-2")
     with page.expect_request(lambda r: scoped(r, "/api/incidents/cases", "")):
-        all_wlcs.click()
+        scope.select_option("")
     expect(current).to_have_attribute("aria-selected", "true")
-    expect(all_wlcs).to_have_attribute("aria-pressed", "true")
+    expect(scope).to_have_value("")
     expect(page.locator("#global-wlc")).to_have_value("")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
     assert not errors, errors

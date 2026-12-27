@@ -12,12 +12,12 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.model import Radio
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server
 from tools.browser_validation import PASSWORD, ROLES, fixture_spki, login
 from tools.https_validation import certificate
@@ -82,15 +82,15 @@ def check(browser, url, *, service=False):
         login(page, url, "operator")
     else:
         page.goto(url)
-    tile = page.get_by_role("button", name="이상 의심 AP 3대 상세 조회")
+    tile = page.locator("[data-focus-key=overview-quality]")
     expect(tile).to_be_visible()
     expect(tile).to_have_attribute("title", "무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.")
     tile.click()
     expect(page.get_by_role("list", name="이상 의심 AP 상세 목록")).to_be_visible()
     page.locator('#nav [data-view="observations"]').click()
     status_cards=page.get_by_role("group",name="AP 상태별 조회")
-    page.locator("#ap-secondary-tools > summary").click()
-    page.get_by_role("button",name="현재 장애 기록",exact=True).press("Enter")
+    page.locator("#nav [data-view=overview]").click()
+    page.locator("[data-focus-key=overview-incidents]").press("Enter")
     from tools.ui3_routes import expand_incident_tools
     current = page.locator("[data-inc-tab=current]")
     expect(current).to_be_focused()

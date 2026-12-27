@@ -283,7 +283,7 @@ class ResetBackupPolicy(TestCase):
             from awqm import windows_partial_reset_prearm as candidate
             from awqm import data_reset_quiescence as native
             with patch.object(native,"_native_scope_root",return_value=self.root), \
-                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(native,"_desktop_scm_state",return_value="missing"), \
                  patch.object(backup,"_native_errors",fixture_phase):
                 checkpoint=candidate.persist_partial_reset_prearm_candidate(
                     plan,PartialResetPreparation(receipt,approval),authorized=lambda:True)
@@ -309,7 +309,7 @@ class ResetBackupPolicy(TestCase):
                 native_persist(*args,**kwargs)
                 raise RecoveryRequired()
             with patch.object(native,"_native_scope_root",return_value=self.root), \
-                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(native,"_desktop_scm_state",return_value="missing"), \
                  patch.object(candidate,"persist_original_windows_reset_plan",side_effect=fault):
                 with self.assertRaises(RecoveryRequired):
                     candidate.persist_partial_reset_prearm_candidate(refreshed,
@@ -344,7 +344,7 @@ class ResetBackupPolicy(TestCase):
             new_approval=bind_partial_reset_consent(new_plan,new_receipt,owner_session='fixture',reset_receipt='q'*32,job='l'*32,
                 partial_acknowledged=True,final_confirmed=True)
             with patch.object(native,"_native_scope_root",return_value=self.root), \
-                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(native,"_desktop_scm_state",return_value="missing"), \
                  patch.object(backup,"_native_errors",fixture_phase):
                 armed=candidate.arm_partial_reset_candidate(new_plan,PartialResetPreparation(new_receipt,new_approval),
                                                              authorized=lambda:True)
@@ -358,7 +358,7 @@ class ResetBackupPolicy(TestCase):
             new_snapshot=destination/f"AWQM-reset-{new_review.snapshot_id}"
             new_snapshot.rename(destination/"offline-fixture-copy")
             with patch.object(native,"_native_scope_root",return_value=self.root), \
-                 patch.object(native,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(native,"_desktop_scm_state",return_value="missing"), \
                  patch.object(native,"collection_lease",side_effect=lambda:nullcontext()), \
                  patch.object(native,"settings_restore_guard",side_effect=lambda *a,**k:nullcontext()):
                 with self.assertRaises(RecoveryRequired):

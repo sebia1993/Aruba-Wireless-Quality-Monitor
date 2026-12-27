@@ -117,9 +117,9 @@ def exercise(page, requests):
     expect(page.locator("#detail")).to_be_hidden()
     expect(target).to_be_focused()
     page.locator("#nav [data-view=overview]").click()
-    second = page.locator("#wlc-quick-scope").get_by_role("button",name="WLC-2",exact=True)
+    second = page.locator("#global-wlc")
     with page.expect_response(lambda r: scoped(r.request,"/api/operations/overview","WLC-2")):
-        second.click()
+        second.select_option("WLC-2")
     expect(history).not_to_have_attribute("open","")
     with page.expect_request(lambda r: scoped(r,"/api/observations/aps","WLC-2")):
         ap_kpi.click()
@@ -128,7 +128,7 @@ def exercise(page, requests):
     expect(rows.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
     page.locator("#nav [data-view=overview]").click()
-    current_cases=regions.first.get_by_role("button",name="현재 장애 기록",exact=True)
+    current_cases=regions.first.locator("[data-focus-key=overview-incidents]")
     expect(current_cases).to_be_visible()
     with page.expect_request(lambda r: scoped(r,"/api/incidents/cases","WLC-2")):
         current_cases.press("Enter")

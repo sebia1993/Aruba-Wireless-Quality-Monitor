@@ -1438,6 +1438,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1": "1.0.70",
         "aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91": "1.0.63",
         "5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5": "1.0.62",
         "49d3f00085406e3bc1f23ffc3e731e3ed41c07c82e539deb4ad46a26a4e07bec": "1.0.52",
@@ -1457,6 +1458,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
         raise RuntimeError("Candidate must be newer than the previous release")
 
+    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63", "1.0.70")
     ui3 = prior_version == "1.0.29"
     hosts = [profile["host"], "192.0.2.6"] if ui3 else [profile["host"]]
     groups = [{"id": "ha-preview", "name": "Preview HA", "type": "ha",
@@ -1472,7 +1474,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         # Record only the fixed fixture action, never URL, token, account,
         # device identity or response. A failed HTTP call retains its phase.
         phase = "prior " + prior_version if seed else "candidate " + candidate_version
-        live_prior = seed and prior_version in ("1.0.50","1.0.52","1.0.62","1.0.63")
+        live_prior = seed and live
         def api(data):
             nonlocal stage
             stage="waiting_headers"
@@ -1584,7 +1586,6 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         return result
 
     progress(f"opening prior release {prior_version} and saving settings")
-    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63")
     proof = validate(previous, application, installer=True, expected_profile=profile,
                      progress=lambda phase:progress("prior " + prior_version + ": " + phase),
                      check_dashboard=lambda *args: check_settings(*args, seed=True),

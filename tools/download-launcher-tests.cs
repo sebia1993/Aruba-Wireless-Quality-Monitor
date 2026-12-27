@@ -3,10 +3,6 @@ using System.IO;
 internal static class LauncherPolicyTests
 {
     private static Version V(string value) { return DownloadLauncher.ParseVersion(value); }
-    private static void Equal(int expected, int actual)
-    {
-        if (expected != actual) throw new Exception("Unexpected launch action: " + actual);
-    }
     private static void EqualDecision(LaunchDecision expected, LaunchDecision actual)
     {
         if (expected != actual) throw new Exception("Unexpected decision: " + actual + " (expected " + expected + ")");
@@ -75,29 +71,18 @@ internal static class LauncherPolicyTests
     {
         Version bundled = V("1.0.49");
         InstallCheck missingUser = InstallCheck.Missing(@"C:\Users\u\AppData\Local\Programs\AWQM");
-        InstallCheck missingMachine = InstallCheck.Missing(@"C:\Program Files\AWQM");
         InstallCheck oldUser = InstallCheck.Valid(missingUser.Directory, V("1.0.48"));
         InstallCheck curUser = InstallCheck.Valid(missingUser.Directory, V("1.0.49"));
-        InstallCheck curMachine = InstallCheck.Valid(missingMachine.Directory, V("1.0.49"));
+        InstallCheck newerUser = InstallCheck.Valid(missingUser.Directory, V("1.0.50"));
         InstallCheck brokenUser = InstallCheck.Incomplete(missingUser.Directory, "AWQM.exe 누락");
-        InstallCheck brokenMachine = InstallCheck.Incomplete(missingMachine.Directory, "_internal 폴더 누락");
 
-        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, missingUser, missingMachine, false));
-        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, oldUser, missingMachine, false));
-        EqualDecision(LaunchDecision.LaunchUser, DownloadLauncher.DecideAction(bundled, curUser, missingMachine, false));
-        EqualDecision(LaunchDecision.LaunchUser, DownloadLauncher.DecideAction(bundled, curUser, brokenMachine, true));
-        EqualDecision(LaunchDecision.PromptRepairUser, DownloadLauncher.DecideAction(bundled, brokenUser, missingMachine, false));
-        EqualDecision(LaunchDecision.PromptRepairUser, DownloadLauncher.DecideAction(bundled, brokenUser, curMachine, false));
-        EqualDecision(LaunchDecision.LaunchMachine, DownloadLauncher.DecideAction(bundled, missingUser, curMachine, true));
-        EqualDecision(LaunchDecision.ErrorMachineIncomplete, DownloadLauncher.DecideAction(bundled, missingUser, brokenMachine, true));
-        EqualDecision(LaunchDecision.ErrorMachineIncomplete, DownloadLauncher.DecideAction(bundled, oldUser, brokenMachine, true));
-        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, missingUser, brokenMachine, false));
-        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, oldUser, brokenMachine, false));
-
+        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, missingUser));
+        EqualDecision(LaunchDecision.RunSetup, DownloadLauncher.DecideAction(bundled, oldUser));
+        EqualDecision(LaunchDecision.LaunchUser, DownloadLauncher.DecideAction(bundled, curUser));
+        EqualDecision(LaunchDecision.LaunchUser, DownloadLauncher.DecideAction(bundled, newerUser));
+        EqualDecision(LaunchDecision.PromptRepairUser, DownloadLauncher.DecideAction(bundled, brokenUser));
         string prompt = DownloadLauncher.BuildRepairPrompt(brokenUser);
         Assert(prompt.Contains(brokenUser.Directory) && prompt.Contains(brokenUser.Reason), "Repair prompt missing details");
-        string machineMsg = DownloadLauncher.BuildMachineIncompleteMessage(brokenMachine);
-        Assert(machineMsg.Contains(brokenMachine.Directory) && machineMsg.Contains(brokenMachine.Reason), "Machine error missing details");
     }
 
     private static void TestUpdateShutdown()
@@ -148,14 +133,6 @@ internal static class LauncherPolicyTests
 
     private static int Main()
     {
-        Equal(0, DownloadLauncher.SelectExisting(V("0.48.0"), null, null));
-        Equal(0, DownloadLauncher.SelectExisting(V("0.48.0"), V("0.47.0"), null));
-        Equal(1, DownloadLauncher.SelectExisting(V("0.48.0"), V("0.48.0"), null));
-        Equal(1, DownloadLauncher.SelectExisting(V("0.48.0"), V("0.49.0"), null));
-        Equal(1, DownloadLauncher.SelectExisting(V("0.9.0"), V("0.10.0"), null));
-        Equal(2, DownloadLauncher.SelectExisting(V("0.48.0"), null, V("0.48.0")));
-        Equal(2, DownloadLauncher.SelectExisting(V("0.48.0"), V("0.48.0"), V("0.49.0")));
-        Equal(1, DownloadLauncher.SelectExisting(V("0.48.0"), V("0.49.0"), V("0.48.0")));
         foreach (string value in new string[] { "", "0.48", "0.48.0.1", "0.48.0-dev", "invalid" })
         {
             try { V(value); throw new Exception("Accepted invalid version"); }

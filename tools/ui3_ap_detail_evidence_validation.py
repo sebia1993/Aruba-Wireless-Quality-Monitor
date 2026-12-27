@@ -69,7 +69,7 @@ def verify(base, token, devices, browser):
 
     # The explicit local opt-out disables the AP detail action.
     button.click()
-    page.get_by_role("button", name="단말·사용량",exact=True).click()
+    page.get_by_role("button", name="연결 단말·사용량",exact=True).click()
     panel=page.locator("#ap-traffic-evidence")
     expect(panel).to_contain_text("상세 수집 비활성 · 로컬 수집 상태와 설정을 확인하세요.")
     expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).not_to_be_visible()
@@ -79,7 +79,7 @@ def verify(base, token, devices, browser):
                                         if t==ap_token else None,cycle)
     page.get_by_role("button", name="AP 요약으로 돌아가기",exact=True).click()
     page.get_by_role("button",name="상세 다시 조회",exact=True).click()
-    page.get_by_role("button", name="단말·사용량",exact=True).click()
+    page.get_by_role("button", name="연결 단말·사용량",exact=True).click()
     expect(panel).to_contain_text("상세 수집 전")
     assert calls==[]
     panel.get_by_role("button",name="이 AP 상세 수집 지정").click()
@@ -160,6 +160,8 @@ def verify(base, token, devices, browser):
     panel.get_by_role("button",name="측정값 새로 조회").click()
     expect(panel).to_contain_text("AP 송신 6.4 Mbps")
     expect(panel).to_contain_text("AP 수신 0.16 Mbps")
+    expect(page.get_by_label("증상·조치 메모")).to_be_hidden()
+    page.locator("#incidents-hub .field-record > summary").click()
     page.get_by_label("증상·조치 메모").fill("fixture symptom")
     page.get_by_role("button",name="메모 추가",exact=True).click()
     expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
@@ -311,6 +313,7 @@ def verify_focus_notice(browser):
                 else:route.continue_()
             page.route(pattern,hold_note)
             try:
+                hub.locator(".field-record > summary").click()
                 hub.get_by_label("증상·조치 메모").fill("late note on third")
                 with page.expect_request(lambda req:source(req)=="/api/ap-focus/note"):
                     hub.get_by_role("button",name="메모 추가",exact=True).click()
@@ -336,6 +339,7 @@ def verify_focus_notice(browser):
             # Also leave the whole view before a real note response returns.
             page.route(pattern,hold_note)
             try:
+                hub.locator(".field-record > summary").click()
                 hub.get_by_label("증상·조치 메모").fill("note before leaving view")
                 with page.expect_request(lambda req:source(req)=="/api/ap-focus/note"):
                     hub.get_by_role("button",name="메모 추가",exact=True).click()
@@ -381,7 +385,7 @@ def verify_desktop_slot(browser):
         open_ap_mode(page, "ap")
         open_all_ap(page)
         page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
-        page.get_by_role("button", name="단말·사용량",exact=True).click()
+        page.get_by_role("button", name="연결 단말·사용량",exact=True).click()
         panel=page.locator("#ap-traffic-evidence")
         expect(panel).to_contain_text("상세 수집 전")
         expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).to_be_enabled()

@@ -97,7 +97,6 @@ class TrayStatusTests(unittest.TestCase):
         # Waiting for first observation -> blue STARTING
         waiting_dev = _device("WLC-1", self.NOW, status="연결 중", sources=(), observed_at=None)
         waiting = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(
                 registered_count=1,
                 monitored_ids=("WLC-1",),
@@ -112,7 +111,6 @@ class TrayStatusTests(unittest.TestCase):
 
         # User stopped -> gray IDLE
         stopped = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(registered_count=2, monitored_ids=()),
             now=self.NOW,
         ))
@@ -123,7 +121,6 @@ class TrayStatusTests(unittest.TestCase):
 
         # No registered devices -> gray IDLE
         empty = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(registered_count=0, monitored_ids=()),
             now=self.NOW,
         ))
@@ -132,7 +129,6 @@ class TrayStatusTests(unittest.TestCase):
         # All 6 basic commands parsed & fresh -> green OK
         healthy_dev = _device("WLC-1", self.NOW)
         healthy = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(
                 registered_count=1,
                 monitored_ids=("WLC-1",),
@@ -148,7 +144,6 @@ class TrayStatusTests(unittest.TestCase):
         self.assertIn("확인", healthy.summary)
         # Advancing wall time by 1 second without a new poll must keep tooltip stable (no Shell spam).
         healthy_next = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(
                 registered_count=1,
                 monitored_ids=("WLC-1",),
@@ -174,7 +169,6 @@ class TrayStatusTests(unittest.TestCase):
             with self.subTest(case=name):
                 dev = _device("WLC-1", self.NOW, sources=_healthy_sources(self.NOW, overrides=overrides))
                 res = derive_tray_presentation(TrayInput(
-                    mode="local",
                     local=LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(dev,)),
                     now=self.NOW,
                 ))
@@ -198,7 +192,6 @@ class TrayStatusTests(unittest.TestCase):
             with self.subTest(total_failure=status):
                 dev = _device("WLC-1", self.NOW, running=running, status=status, retry_at=retry_at)
                 res = derive_tray_presentation(TrayInput(
-                    mode="local",
                     local=LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(dev,)),
                     now=self.NOW,
                 ))
@@ -212,7 +205,6 @@ class TrayStatusTests(unittest.TestCase):
             sources=_healthy_sources(self.NOW, overrides={cmd: {"status": "parse_error"} for cmd in BASIC_COMMANDS}),
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(all_failed,)),
             now=self.NOW,
         ))
@@ -231,7 +223,6 @@ class TrayStatusTests(unittest.TestCase):
         )
         dev = _device("WLC-1", self.NOW, sources=zero_sources)
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(dev,)),
             now=self.NOW,
         ))
@@ -245,7 +236,6 @@ class TrayStatusTests(unittest.TestCase):
             overrides={INVENTORY: {"last_success_at": self.NOW - 1230, "next_due_at": self.NOW - 630}},
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(interval=60, registered_count=1, monitored_ids=("WLC-1",),
                                     devices=(_device("WLC-1", self.NOW, interval=60, sources=inv_fresh),)),
             now=self.NOW,
@@ -258,7 +248,6 @@ class TrayStatusTests(unittest.TestCase):
             overrides={INVENTORY: {"last_success_at": self.NOW - 1231, "next_due_at": self.NOW - 631}},
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(interval=60, registered_count=1, monitored_ids=("WLC-1",),
                                     devices=(_device("WLC-1", self.NOW, interval=60, sources=inv_stale),)),
             now=self.NOW,
@@ -273,7 +262,6 @@ class TrayStatusTests(unittest.TestCase):
             overrides={INVENTORY: {"last_success_at": self.NOW - 12030, "next_due_at": self.NOW - 6030}},
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(interval=600, registered_count=1, monitored_ids=("WLC-1",),
                                     devices=(_device("WLC-1", self.NOW, interval=600, sources=inv_600),)),
             now=self.NOW,
@@ -289,7 +277,6 @@ class TrayStatusTests(unittest.TestCase):
             overrides={INVENTORY: {"last_success_at": last_ok, "next_due_at": scheduled_due}},
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(interval=60, registered_count=1, monitored_ids=("WLC-1",),
                                     devices=(_device("WLC-1", self.NOW, interval=60, sources=inv_grace),)),
             now=self.NOW,
@@ -303,7 +290,6 @@ class TrayStatusTests(unittest.TestCase):
             overrides={RADIO: {"status": "parse_error", "last_success_at": self.NOW - 20, "next_due_at": self.NOW + 600}},
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(interval=60, registered_count=1, monitored_ids=("WLC-1",),
                                     devices=(_device("WLC-1", self.NOW, interval=60, sources=failed_with_future_due),)),
             now=self.NOW,
@@ -316,7 +302,6 @@ class TrayStatusTests(unittest.TestCase):
             overrides={RADIO: {"last_success_at": self.NOW + 5}},
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(interval=60, registered_count=1, monitored_ids=("WLC-1",),
                                     devices=(_device("WLC-1", self.NOW, sources=future_sources),)),
             now=self.NOW,
@@ -333,7 +318,6 @@ class TrayStatusTests(unittest.TestCase):
             _device("WLC-4", self.NOW, sources=_healthy_sources(self.NOW, overrides={RADIO: {"status": "partial"}})),
         )
         res = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(
                 registered_count=4,
                 monitored_ids=("WLC-1", "WLC-2", "WLC-3", "WLC-4"),
@@ -348,7 +332,6 @@ class TrayStatusTests(unittest.TestCase):
 
         # WLC-4 manually stopped -> excluded from continuous denominator, 3/3 OK, menu notes registered 4
         res_stopped = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(
                 registered_count=4,
                 monitored_ids=("WLC-1", "WLC-2", "WLC-3"),
@@ -363,7 +346,6 @@ class TrayStatusTests(unittest.TestCase):
 
         # Pending batch device counts in target_count so 1 healthy + 1 pending cannot show green
         res_pending = derive_tray_presentation(TrayInput(
-            mode="local",
             local=LocalTraySnapshot(
                 registered_count=2,
                 monitored_ids=("WLC-1",),
@@ -375,37 +357,18 @@ class TrayStatusTests(unittest.TestCase):
         self.assertEqual((res_pending.phase, res_pending.healthy_count, res_pending.target_count),
                          ("WARNING", 1, 2))
 
-    def test_remote_url_and_scm_running_never_green_and_local_coexistence_prioritizes_local(self):
-        remote_only = derive_tray_presentation(TrayInput(
-            mode="remote_dashboard",
-            approved_url_present=True,
-            service_status="missing",
+    def test_unavailable_data_does_not_imply_an_active_collector(self):
+        unknown = derive_tray_presentation(TrayInput(now=self.NOW))
+        self.assertEqual((unknown.phase, unknown.icon_key), ("IDLE", "idle"))
+        local_error = _device("WLC-1", self.NOW, running=False, status="인증 실패")
+        failed = derive_tray_presentation(TrayInput(
+            local=LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(local_error,)),
             now=self.NOW,
         ))
-        self.assertEqual((remote_only.phase, remote_only.icon_key), ("INFORMATION", "idle"))
-        self.assertIn("미확인", remote_only.tooltip)
+        self.assertEqual((failed.phase, failed.icon_key), ("ERROR", "error"))
+        self.assertNotIn("운영 대시보드", failed.summary)
 
-        scm_only = derive_tray_presentation(TrayInput(
-            mode="windows_service",
-            service_status="running",
-            now=self.NOW,
-        ))
-        self.assertEqual((scm_only.phase, scm_only.icon_key), ("INFORMATION", "idle"))
-        self.assertIn("미확인", scm_only.tooltip)
-
-        # Local monitoring with approved URL present -> local activity wins, error not hidden!
-        local_err = _device("WLC-1", self.NOW, running=False, status="인증 실패")
-        coexist = derive_tray_presentation(TrayInput(
-            mode="remote_dashboard",
-            approved_url_present=True,
-            service_status="running",
-            local=LocalTraySnapshot(registered_count=1, monitored_ids=("WLC-1",), devices=(local_err,)),
-            now=self.NOW,
-        ))
-        self.assertEqual((coexist.phase, coexist.icon_key), ("ERROR", "error"))
-        self.assertIn("운영 대시보드", coexist.summary)
-
-    def test_oneshot_handoff_stopping_and_unavailable_degradation(self):
+    def test_oneshot_local_stopping_and_unavailable_degradation(self):
         probe = derive_tray_presentation(TrayInput(
             local=LocalTraySnapshot(registered_count=1, oneshot_activity="probe"),
             now=self.NOW,
@@ -418,11 +381,11 @@ class TrayStatusTests(unittest.TestCase):
         ))
         self.assertEqual((once.phase, once.reason_code), ("STARTING", "observe_once"))
 
-        handoff_drain = derive_tray_presentation(TrayInput(
-            local=LocalTraySnapshot(handoff_pending=True, ownership="draining"),
+        local_drain = derive_tray_presentation(TrayInput(
+            local=LocalTraySnapshot(ownership="draining"),
             now=self.NOW,
         ))
-        self.assertEqual((handoff_drain.phase, handoff_drain.reason_code), ("STOPPING", "handoff_draining"))
+        self.assertEqual((local_drain.phase, local_drain.reason_code), ("STOPPING", "local_draining"))
 
         # Snapshot stale >=5s or unavailable -> WARNING, never OK
         stale = derive_tray_presentation(TrayInput(
@@ -465,8 +428,6 @@ class TrayStatusTests(unittest.TestCase):
             TrayInput(app_stopping=True, now=self.NOW),
             TrayInput(local_web_ready=False, now=self.NOW),
             TrayInput(snapshot_stale=True, now=self.NOW),
-            TrayInput(mode="windows_service", service_status="running", now=self.NOW),
-            TrayInput(mode="remote_dashboard", approved_url_present=True, now=self.NOW),
             TrayInput(local=LocalTraySnapshot(
                 registered_count=12,
                 monitored_ids=("WLC-1",),
@@ -505,7 +466,7 @@ class TrayStatusTests(unittest.TestCase):
             monitored_ids=("WLC-1",),
             devices=mstate["devices"],
         )
-        pres = derive_tray_presentation(TrayInput(mode="local", local=snap, now=time.time()))
+        pres = derive_tray_presentation(TrayInput(local=snap, now=time.time()))
         self.assertEqual(pres.phase, "WARNING")
         self.assertEqual(pres.icon_key, "warning")
         self.assertEqual(pres.reason_code, "partial")

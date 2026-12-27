@@ -4,12 +4,12 @@ from types import SimpleNamespace
 from ipaddress import IPv4Network
 from http.client import HTTPSConnection
 from awqm.http_bounds import HeaderBudget,ConnectionDeadline
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.audit import AuditLog
 from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS,handler_for
-from awqm.web_config import WebConfig,cert_expiry, tls_context
+from tools.fixtures.https.diagnostic_web import RestrictedTLS,handler_for
+from tools.fixtures.https.web_config import WebConfig,cert_expiry, tls_context
 from tools.https_validation import FixtureSocket,certificate
 from wsproto.events import AcceptConnection
 
