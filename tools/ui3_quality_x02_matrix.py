@@ -117,6 +117,10 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
         page.route("**/api/desktop/analysis",delay_case)
     open_secondary(page, "incidents")
     summary=page.locator("#incident-investigation-tools > summary")
+    # Loading case results cannot move the investigation control, even on
+    # narrow touch layouts where a single result wraps onto several lines.
+    assert summary.evaluate("""node => Boolean(node.compareDocumentPosition(
+        document.getElementById('incident-index')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
     if delay_cases:
         # Hold the real index response until the operator reaches the
         # visible next control at the failing 910x512 CSS viewport.

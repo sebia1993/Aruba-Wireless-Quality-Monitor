@@ -8540,8 +8540,8 @@ function incidentDateRange(section){
   const days=section==="current"&&filters.nocCohort?366:(filters.days||365);
   return {start:Math.max(0,end-days*86400),end};
 }
-// Both the AP counts and the case index can grow above a control the
-// operator has already reached. Measure only at the point of each update.
+// AP counts can grow above a control the operator has already reached.
+// Measure at the moment the AP response is applied.
 function captureInvestigationAnchor(root){
   const node=root?.querySelector("#incident-investigation-tools > summary");
   if(!node?.isConnected)return null;
@@ -8731,12 +8731,9 @@ function incidentIndex(section,openPanel){
       status.textContent="사건 기록을 확인하는 중입니다.";
     }
     results.setAttribute("aria-busy","true");
-    const captureToolAnchor=()=>active()?captureInvestigationAnchor(box.parentElement):null;
-    let toolAnchor=null;
     try{
       const data=await request("/api/incidents/cases?"+p);
       if(!active()||background&&interacting())return;
-      toolAnchor=captureToolAnchor();
       if(data.observation_scope?.problem||history&&data.observation_scope?.history_basis==="membership_unconfirmed"){
         if(!history)showWorkflow(null);
         results.replaceChildren();status.replaceChildren(el("span","선택 범위의 당시 소속 근거 부족 · 총계 미확인"),retry);return;
@@ -8832,13 +8829,11 @@ function incidentIndex(section,openPanel){
       results.replaceChildren(...nodes);
     }catch{
       if(active()&&!(background&&interacting())){
-        toolAnchor??=captureToolAnchor();
         if(!history)showWorkflow(null);
         status.replaceChildren(el("span","사건 집계 조회 불가 · 전체 건수 미확인"),retry);
       }
     }finally{
       if(active())results.removeAttribute("aria-busy");
-      if(active())restoreInvestigationAnchor(toolAnchor);
     }
   }
   box.append(form,...(!history?[workflowGroup,stageLabel]:[]),status,results,action);
@@ -9102,7 +9097,11 @@ async function renderApRecords(){
     panel.setAttribute("role","region");
     panel.setAttribute("aria-label","이상 징후가 있는 AP와 Radio");
     panel.append(body);
-  }else panel.append(index,toolPanel);
+  }else{
+    // Keep the disclosure above asynchronous results. A long or wrapped
+    // result set must never push the next action out from under a tap.
+    panel.append(toolPanel,index);
+  }
   let priorToolOpen=toolPanel.open;
   toolPanel.addEventListener("toggle",()=>{
     if(!hub.isConnected||expired||priorToolOpen===toolPanel.open)return;
