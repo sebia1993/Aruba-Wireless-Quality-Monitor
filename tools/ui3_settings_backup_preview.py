@@ -23,9 +23,10 @@ def check(page):
     page.on("request", lambda req: requests.append(req) if req.method != "GET" else None)
     page.evaluate("""() => {
         const body=document.body.dataset;
-        const role=document.getElementById("role").textContent.trim().split(" ").at(-1);
+        const role=document.getElementById("role").dataset.role;
         const desktop=window.AwqmUnified.desktop;
         const key=window.AwqmUnified.operatorViewPrefsKey(desktop?"desktop":body.preferenceScope,desktop?"desktop":role);
+        if (!key) throw new Error("Missing display preferences for active role");
         localStorage.setItem(key,JSON.stringify({theme:"light",drawerWidth:420,view:"observations",sort:"name",
           controller:"NO-ECHO-WLC",password:"NO-ECHO-SECRET",thresholdAudit:[{event:"saved",at:1}]}));
     }""")
