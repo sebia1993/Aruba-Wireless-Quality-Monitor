@@ -77,6 +77,36 @@ class RestartHistoryTests(unittest.TestCase):
         self.assertEqual(restart_collection_gap(T, T+2400, 1200)["seconds"], 2400)
         self.assertIsNone(restart_collection_gap(T, T-1, 60))
 
+    def test_desktop_normal_quiet_round_crossing_business_start_is_not_a_gap(self):
+        from datetime import datetime
+        from awqm.collection_policy import CollectionPolicy, KST, save_collection_policy
+        from awqm.device_profiles import Profiles
+        from awqm.device_web import DeviceWeb
+        stamp = int(datetime(2026, 12, 16, 7, 59, tzinfo=KST).timestamp())
+        for base in (60, 300):
+            with self.subTest(base=base), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                profiles = Profiles(root)
+                profiles.set_poll_interval(base)
+                save_collection_policy(root, CollectionPolicy(business_interval=base, offhours_interval=base*2))
+                web = DeviceWeb(profiles)
+                try:
+                    diag = web.operations.diagnostics
+                    self.assertEqual(web.collection_policy.offhours_interval, base*2)
+                    diag._usage = lambda _: SimpleNamespace(total=500*2**30, free=100*2**30)
+                    with Store(diag.root) as store:
+                        store.save(row(stamp))
+                    profile = DeviceProfile("w1", "192.0.2.10", "fixture")
+                    with patch("time.time", return_value=stamp+base*2):
+                        diag.open_writer(profile)
+                        self.assertNotIn("restart_gap", diag.collector_health())
+                        diag.close_writer()
+                    with patch("time.time", return_value=stamp+base*4):
+                        diag.open_writer(profile)
+                        self.assertEqual(diag.collector_health()["restart_gap"]["seconds"], base*4)
+                finally:
+                    web.close()
+
     def test_unknown_interval_does_not_prevent_start_or_invent_gap(self):
         root = self.root / "data"
         self.prepare(root)

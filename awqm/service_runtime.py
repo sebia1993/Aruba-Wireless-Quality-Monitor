@@ -609,7 +609,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     if previous_at is not None and previous_at <= now:
         try:
             if desktop:
-                interval = desktop_poll_interval() if desktop_poll_interval else None
+                interval = desktop_poll_interval(previous_at, now) if desktop_poll_interval else None
             else:
                 # Respect the longer scheduled period at a quiet-hours transition.
                 interval = int(max(workers[0].schedule.nominal_interval("show ap radio-summary", at)

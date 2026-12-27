@@ -467,7 +467,7 @@ class LocalDiagnostics:
         self._last_status = {}
         self._health = HealthSampler("desktop")
         self._collection_gaps = CollectionGapHistory(self.root)
-        self._poll_interval = lambda:60
+        self._poll_interval = lambda previous_at, now: 60
         self._bindings = {}
         self._desktop_inventory = {}
         self._desktop_current_radio = {}

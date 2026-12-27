@@ -202,7 +202,13 @@ class DeviceWeb:
             else:
                 self.monitor.configure_quiet_collection(self.profiles.quiet_collection())
         if isinstance(diagnostics, LocalDiagnostics):
-            diagnostics._poll_interval = lambda:self.collection_cadence()["effective_seconds"]
+            from .collection_policy import active_base_interval
+            # A quiet-hours round already scheduled before business starts
+            # still has its original due time. Use one policy for both clocks.
+            def restart_interval(previous_at, now):
+                policy = self.collection_policy
+                return max(active_base_interval(at, policy) for at in (previous_at, now))
+            diagnostics._poll_interval = restart_interval
         self.raw_history_choice = RawHistoryChoice(self.profiles.root)
         try:
             self.raw_history_days = self.raw_history_choice.get()
