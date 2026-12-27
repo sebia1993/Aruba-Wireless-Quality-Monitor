@@ -56,6 +56,20 @@
 }
 .ap-row-disclosure { margin-block-start:.3rem; }
 .ap-row-disclosure button { min-height:1.9rem; padding:.2rem .65rem; }
+/* Keep the per-AP action aligned with the first reason. A second band
+   or an incomplete-coverage note must not push it below the fold. */
+@media (min-width: 1024px) {
+  .ap-row-status:has(> .ap-row-reasons):has(> .ap-row-disclosure) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    column-gap:.6rem;
+    align-items:start;
+  }
+  .ap-row-status:has(> .ap-row-reasons) > :not(.ap-row-reasons),
+  .ap-row-status:has(> .ap-row-reasons) .ap-reading-grid { grid-column:1/-1; }
+  .ap-row-status:has(> .ap-row-reasons) > .ap-row-disclosure { display:contents; }
+  .ap-row-status:has(> .ap-row-reasons) .ap-row-disclosure button { grid-column:2; grid-row:1; }
+}
 .ap-reading-grid:not([hidden]) {
   display:grid;
   grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,1fr));

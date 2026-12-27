@@ -91,8 +91,11 @@ def exercise_cards(root, browser):
                 grid = row.locator(".ap-reading-grid")
                 expect(grid).to_be_hidden()
                 capture(page,"ap-review")
-                expect(row.get_by_role("button",name="보기", exact=True)).to_be_in_viewport(ratio=1)
-                row.get_by_role("button",name="보기", exact=True).click()
+                expand = row.get_by_role("button",name="보기", exact=True)
+                expect(expand).to_be_in_viewport(ratio=1)
+                button_box, first_box = expand.bounding_box(), first.bounding_box()
+                assert abs(button_box["y"] - first_box["y"]) < 12, "Keep the expansion control at the top of the row"
+                expand.click()
                 expect(grid).to_be_visible()
                 values = grid.locator("span").all_text_contents()
                 assert sorted(tuple(values[i:i+3]) for i in range(0,len(values),3)) == [
