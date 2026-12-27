@@ -21,6 +21,7 @@ from awqm.hang_role_scope import literal_hash, load_field_role_probe
 from tools.desktop_http_fixture import server
 from tools.fixtures.fixture_session import FixtureSession
 from tools.ui3_settings_three_tabs import verify
+from tools.settings_first_registration_review_browser import review_ten_devices
 
 HOSTS = tuple(f'192.0.2.{n}' for n in range(11,21))
 PINS = {h:'SHA256:'+chr(65+i)*42+"A" for i,h in enumerate(HOSTS)}
@@ -112,8 +113,7 @@ def scenario(*,refused,early=False):
             expect(page.locator('#wizard-next')).to_be_in_viewport(ratio=.99)
             page.locator('#wizard-next').click()
             page.locator('#username').fill(USER);page.locator('#password').fill(PASSWORD)
-            page.get_by_role('button',name='연결 확인',exact=True).click()
-            expect(page.locator('#wizard-review-summary')).to_contain_text('연결 확인 완료 8대 · 확인 필요 2대')
+            review_ten_devices(page)
             expect(page.locator('#wizard-start')).to_have_text('10대 모두 등록')
             capture(page,'registration-preview')
             assert not devices.profiles.list() and attempts==expected_attempts

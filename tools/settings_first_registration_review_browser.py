@@ -18,6 +18,24 @@ PIN = "SHA256:" + "A" * 43
 ADDRESSES = [f"192.0.2.{i}" for i in range(11, 21)]
 
 
+def review_ten_devices(page):
+    """Measure the serial precheck separately from the subsequent UI update."""
+    def is_review(response):
+        request = response.request
+        return (request.method == "POST" and response.url.endswith("/api/desktop/devices")
+                and request.post_data_json.get("action") == "precheck_device_registration")
+
+    started = monotonic()
+    with page.expect_response(is_review, timeout=10000) as pending:
+        page.get_by_role("button", name="연결 확인", exact=True).click(timeout=3000)
+    response = pending.value
+    received = monotonic()
+    assert response.status == 200, response.status
+    expect(page.locator("#wizard-review-summary")).to_contain_text(
+        "연결 확인 완료 8대 · 확인 필요 2대", timeout=5000)
+    print(f"Ten-device review response {received-started:.3f}s, summary confirmed {monotonic()-received:.3f}s later")
+
+
 def run(*, commit, transfer=False):
     starts = []
     def start_reviewed(watch,profile,password,prepared):
@@ -70,8 +88,7 @@ def run(*, commit, transfer=False):
         page.locator("#password").fill("fixture-only")
         confirm = page.locator("#wizard-start")
         expect(confirm).to_be_hidden()
-        page.get_by_role("button", name="연결 확인", exact=True).click(timeout=3000)
-        expect(page.locator("#wizard-review-summary")).to_contain_text("연결 확인 완료 8대 · 확인 필요 2대")
+        review_ten_devices(page)
         expect(page.locator("#wizard-review-rows li").first).to_contain_text("유형 확인 필요")
         expect(page.locator("#wizard-review-rows li").nth(1)).to_contain_text("로그인 거부")
         assert profiles.list() == [] and profiles.default_username() == ""
