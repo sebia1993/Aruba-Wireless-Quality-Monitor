@@ -18,6 +18,7 @@ from awqm.model import Radio
 from awqm.regular_connections import RegularConnections
 from awqm.storage import Store
 from tests.test_incident_workspace import synthetic_inventory
+from tools.overview_review_browser import open_review_overview
 from tools.browser_device_validation import server
 
 
@@ -62,7 +63,7 @@ def exercise_cards(root, browser):
             with patch.object(devices.operations.diagnostics, "view", return_value=view):
                 page = browser.new_page(viewport={"width": 1366, "height": 768})
                 page.set_default_timeout(10000)
-                page.goto(base+"#settings="+token)
+                open_review_overview(page, base, token, 1)
                 collection = page.locator("[data-focus-key=overview-collection]")
                 expect(collection).to_contain_text("1대 최신 자료 확인 필요")
                 expect(collection.locator("strong")).to_have_text("3 / 4대")

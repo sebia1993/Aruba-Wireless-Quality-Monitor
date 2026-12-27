@@ -15,6 +15,7 @@ from awqm.incidents import Incidents
 from awqm.model import Radio
 from awqm.regular_connections import RegularConnections
 from awqm.storage import Store
+from tools.overview_review_browser import open_review_overview
 from tools.desktop_http_fixture import server
 
 
@@ -66,7 +67,7 @@ def exercise(page, base, token):
                 details.append(parse_qs(source.query))
 
     page.on("request",request)
-    page.goto(base+"#settings="+token)
+    open_review_overview(page, base, token, 2)
     card = page.locator("[data-focus-key=overview-quality]")
     preview = page.locator("#overview-review-preview")
     body = page.locator("#detailBody")

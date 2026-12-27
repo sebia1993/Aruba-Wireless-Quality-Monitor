@@ -15,6 +15,27 @@ from awqm.storage import Store
 from tools.browser_device_validation import server
 
 
+def open_review_overview(page, base, token, expected):
+    """Check the first scoped AP response separately from the resulting DOM."""
+    def is_review(response):
+        req = response.request
+        if req.method != "POST" or urlsplit(req.url).path != "/api/desktop/analysis":
+            return False
+        url = urlsplit(req.post_data_json.get("source", ""))
+        params = parse_qs(url.query)
+        return (url.path == "/api/observations/aps" and params.get("review") == ["review"]
+                and params.get("size") == ["3"])
+
+    # The page load event does not wait for the desktop session and its AP
+    # request. Subscribe before navigation, including when loopback is fast.
+    with page.expect_response(is_review, timeout=15000) as first:
+        page.goto(base+"#settings="+token)
+    response = first.value
+    assert response.ok, ("First AP summary response", response.status)
+    observed = response.json()["review_summary"]["review"]
+    assert observed == expected, ("Scoped AP count", expected, observed)
+
+
 def check(browser, root, count):
     now = int(time())
     store = Store(root / "data", mode="diagnostic")
@@ -54,7 +75,7 @@ def check(browser, root, count):
                             reads.append(parse_qs(url.query))
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
                 page.on("request", capture)
-                page.goto(base+"#settings="+token)
+                open_review_overview(page, base, token, count)
                 quality = page.locator("[data-focus-key=overview-quality]")
                 preview = page.locator("#overview-review-preview")
                 expect(quality.locator("strong")).not_to_have_text("조회 중")
