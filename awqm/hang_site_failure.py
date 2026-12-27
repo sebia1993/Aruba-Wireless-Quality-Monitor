@@ -327,6 +327,9 @@ class SiteFailureAdapter:
         if not self._target_is_approved(approval,ap):
             return False
         try:
+            regular = getattr(ledger, "regular_snapshot", None)
+            if regular is not None:
+                return not regular.confirmed_down(self.site, owner, controller, session, ap, now, approval.key)
             if not ledger.enabled:
                 return True
             with ledger.read() as tx:

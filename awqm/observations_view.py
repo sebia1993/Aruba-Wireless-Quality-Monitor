@@ -1634,11 +1634,13 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         # separately verified inventory identity before totals and pagination.
         if not (band or channel is not None or area or areas or chip or model or pins_only
                 or freshness or risk_status or quick or channel_query is not None):
+            wired_search = {view.token("search-wired\0" + mac) for mac in macs}
             for connection in context.get("ledger_only",()):
                 if controller and connection["controller"]!=controller:
                     continue
-                if folded and (macs or terms.bulk or not any(folded in str(connection[k]).casefold()
-                                for k in ("name","controller"))):
+                if (folded and not terms.matches(connection["name"])
+                        and connection.get("_wired_search") not in wired_search
+                        and (macs or terms.bulk or folded not in connection["controller"].casefold())):
                     continue
                 token=connection["ap_token"]
                 maintained=connection.get("maintenance_id") in paused_aps
@@ -1679,6 +1681,11 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                 if can_pin and pin_rank:
                     matched.sort(key=lambda ap: (bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids),
                         pin_rank.get(interest_token(ap), len(pin_rank))))
+        # One reason per physical AP, before paging. Never derive counts
+        # from Radio rows or the three entries shown on the overview.
+        if review_mode in ("review", "all"):
+            review_summary["by_reason"] = dict(Counter(
+                row["review"]["representative"] for row in matched if row["review"]["reasons"]))
         review_summary["complete"] = bool(context.get("complete") and available and not meta.get("paused"))
         review_summary["coverage"] = context.get("coverage",{})
         review_summary["unlinked_connection"] = context.get("unlinked_connection",0)

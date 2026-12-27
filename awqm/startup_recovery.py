@@ -175,14 +175,19 @@ class StartupRecovery:
                 if web.closed or web.handoff_pending:raise CollectionBusy(reason='handoff_pending')
                 if web._ownership() in ('draining','close_unconfirmed'):raise CollectionBusy(reason='close_unconfirmed')
                 if data.get('header_revision')!=web.observation_scope_revision:raise ValueError('scope changed')
+                if data.pop("start_epoch",web._collection_epoch)!=web._collection_epoch:
+                    raise ValueError("collection state changed")
+                key=data.pop("selection_token",None)
+                if key is not None and key!=web._selection_guard():
+                    raise ValueError("collection targets changed")
                 saved=web._saved();paused=web._paused_hosts()
-                roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets and 'password' not in data else tuple(saved.values())
+                roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets else tuple(saved.values())
                 roster_identity=tuple(saved.values());scope_revision=web.observation_scope_revision
                 registration_review=getattr(web.profiles,"device_batch_reviews",lambda:{})()
                 roles=web.profiles.device_roles()
                 selected = data.get("action") == "start_selected"
                 if selected:
-                    roster = web._selected_targets(data["ids"])
+                    roster = web._selected_targets(data["ids"],resume=data.get("resume",False))
                     for p in roster:
                         if p.id in registration_review:
                             roles[p.host] = registration_review[p.id]["state"].removeprefix("verified_")
@@ -195,7 +200,15 @@ class StartupRecovery:
                 with a.lock:a.targets=targets
                 a.check()
                 if selected:
-                    result = web._begin_sequence("start_selected", None, targets=roster, authorized=data.get("authorized"))
+                    paused_before = web._paused_targets
+                    if paused_before:
+                        web._paused_targets=()
+                    try:
+                        result = web._begin_sequence("start_selected", None, targets=roster, authorized=data.get("authorized"))
+                    except Exception:
+                        web._paused_targets=paused_before
+                        raise
+                    web._pause_identities.clear()
                     web._record_desktop_audit("desktop_collection_started", "selected")
                 else:
                     result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})

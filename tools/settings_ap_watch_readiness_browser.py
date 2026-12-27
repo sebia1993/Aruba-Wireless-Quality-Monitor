@@ -38,9 +38,8 @@ def show(page):
     page.locator('#nav [data-view="settings"]').click()
     from tools.ui3_routes import open_settings_category
     open_settings_category(page, "감시 및 알림")
-    status=page.locator('[data-ap-watch-readiness]')
-    expect(status).to_contain_text("등록 3대 / 저장 승인 2대 / 검증된 현재 자료 2대 / 저장 관측 확인 2대")
-    expect(status).to_contain_text("정상 또는 장애 확정이 아닙니다")
+    expect(page.locator("[data-ap-watch-readiness],#availability-settings,#settings-watch-link")).to_have_count(0)
+    expect(page.locator("#settings-collection-quality")).to_be_visible()
 
 
 def main():

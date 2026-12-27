@@ -103,6 +103,20 @@ def _ap_token(view, row):
     return view.token("obs-ap\0" + physical) if physical else None
 
 
+def _recent_ap_measurement(row, *, available, paused, conflict, now):
+    """Project only the current, identity-checked Radio. Never use a period maximum."""
+    stamp = row.get("observed_at")
+    if conflict:
+        return {"status": "owner_unconfirmed"}
+    if type(stamp) is not int or not 0 < stamp <= now:
+        return {"status": "unmeasured"}
+    if paused or not available or not row.get("display_fresh"):
+        return {"status": "paused" if paused else "delayed", "at": stamp}
+    return dict(status="observed", at=stamp, **{
+        key: row.get(key) for key in ("controller", "channel", "utilization", "interference", "noise")
+    })
+
+
 def run_manual_investigation(
     view,
     *,
@@ -161,6 +175,7 @@ def run_manual_investigation(
             "resolved": False,
         }
         selected_rows = []
+        recent = {}
         radios_in_scope = 0
         radios_truncated = False
         client_snapshot = None
@@ -187,6 +202,16 @@ def run_manual_investigation(
             ap = next((rec for rec in records if rec["id"] == target_id), None)
             if ap is not None:
                 selected_rows = list(ap["_radios"])
+                if source == "desktop" and report_at is not None:
+                    # Use the same scoped snapshot and freshness rules as AP detail.
+                    # A name match, or a reading from another WLC, is insufficient.
+                    recent = {
+                        row["id"]: _recent_ap_measurement(
+                            row, available=available, paused=meta.get("paused"), now=now,
+                            conflict=ap.get("_client_owner_conflict") or row["controller"] != ap["controller"],
+                        )
+                        for row in selected_rows if _ap_token(view, row) == target_id
+                    }
                 radios_in_scope = len(selected_rows)
                 target_info.update(
                     label=f"물리 AP {ap['ap_name']}",
@@ -268,7 +293,8 @@ def run_manual_investigation(
         attested_now = assessed and row.get("quality") == "local_operator_attested"
         any_attested_radio |= attested_now
         any_observed_radio |= assessed and row.get("quality") == "aos8_observed"
-        hist = view.history(row["id"], start, end, resolution, controller=controller if raw else "",
+        history_controller = row["controller"] if recent else controller
+        hist = view.history(row["id"], start, end, resolution, controller=history_controller if raw else "",
                             include_radio_clients=source == "desktop" and report_at is not None)
         h_rows = hist["rows"]
         if hist.get("history_basis") == "membership_unconfirmed":
@@ -413,6 +439,7 @@ def run_manual_investigation(
             "peak_at": peak_at,
             **({"report_samples": sorted(nearest.values(), key=lambda p:p["at"])}
                if report_at is not None else {}),
+            **({"recent": recent[row["id"]]} if row["id"] in recent else {}),
             "truncated": bool(hist["truncated"]),
             "candidates": candidates,
             "withheld": withheld,

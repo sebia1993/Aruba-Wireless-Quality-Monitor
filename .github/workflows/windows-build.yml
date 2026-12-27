@@ -638,6 +638,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_incident_workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.overview_review_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.regular_connection_browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_desktop_investigation
       - name: Verify exact Hang and RF incident links, current AP summary and comparison
         run: python -m tools.ui3_incident_evidence_links
@@ -729,11 +733,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.manual_history_raw_selection_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify advanced watch controls, display reset and backup preview
+      - name: Verify Hang controls, retired AP controls, display reset and backup preview
         run: |
           python -m tools.settings_hang_advanced_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m tools.settings_ap_watch_mutation_browser
+          python -m tools.settings_ap_watch_readiness_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_display_reset
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

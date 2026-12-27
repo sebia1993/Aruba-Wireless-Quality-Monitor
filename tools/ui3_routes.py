@@ -178,9 +178,18 @@ def start_existing_devices(page):
     page.locator("#nav [data-view=overview]").click()
     start = page.locator("#header-collection-action")
     expect(start).to_contain_text("정기 수집 시작")
+    start.click()
+    confirm = page.locator("#start-selected")
+    # A stop or account change clears checkboxes. Select only existing devices
+    # in that case, never a newly verified registration.
+    if not page.locator("#overview-start-options input:checked").count():
+        ids = page.evaluate("snapshot.slots.filter(s=>s.can_start_selected&&!s.registration_review).map(s=>s.id)")
+        for ident in ids:
+            page.locator(f'#overview-start-options input[value="{ident}"]').check()
+    expect(confirm).to_be_enabled()
     with page.expect_response(lambda r: r.request.method == "POST"
             and r.url.endswith("/api/desktop/devices")
-            and r.request.post_data_json.get("action") == "startup_begin") as pending:
-        start.click()
+            and r.request.post_data_json.get("action") == "start_selected") as pending:
+        confirm.click()
     assert pending.value.ok and pending.value.json()["ok"]
     page.locator("#nav [data-view=observations]").click()

@@ -39,7 +39,9 @@ def verify():
                 assert not wires
                 with page.expect_request(lambda req: req.url.endswith("/api/desktop/devices")
                         and req.post_data_json.get("action") == "start_selected") as start:
-                    page.locator("#start-selected-one").click()
+                    page.locator("#start-clear").click()
+                    page.locator(f'#overview-start-options input[value="{p.id}"]').check()
+                    page.locator("#start-selected").click()
                 assert start.value.post_data_json["ids"] == [p.id]
                 expect(button).to_be_enabled(timeout=16000)
                 try:

@@ -154,7 +154,7 @@ class DiagnosticView:
         with self.lock:
             return self.token(radio_id) in self.index
     def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None,station_controllers=None,*,ap_owner_site="",ap_owner_references=(),
-                ap_area_loss_references=(), overview_inventory_workers=None, desktop_ap_clients=None):
+                ap_area_loss_references=(), overview_inventory_workers=None, desktop_ap_clients=None, regular_connections=None):
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
@@ -250,9 +250,14 @@ class DiagnosticView:
             } if available and not result.get("paused") and ap_owner_site else {}
             self._ap_area_loss_refs = (tuple(ap_area_loss_references)
                                        if available and not result.get("paused") else ())
-            self.overview_inventory.refresh(
-                (overview_inventory_workers or {}) if available and not result.get("paused") else {}, now,
-            )
+            if regular_connections is not None or hasattr(self, "regular_connections"):
+                from .regular_connections import ConnectionSnapshot
+                inventory = regular_connections if available and not result.get("paused") else None
+                self.regular_connections = self.overview_inventory = inventory or ConnectionSnapshot()
+            else:
+                self.overview_inventory.refresh(
+                    (overview_inventory_workers or {}) if available and not result.get("paused") else {}, now,
+                )
             self.neighbor_enabled=bool(neighbor_enabled)
             self.neighbor_views=dict(neighbor_views or {}) if available else {}
             self.client_enabled=bool(client_enabled)

@@ -56,7 +56,8 @@ class Staging(unittest.TestCase):
         self.assertEqual(self.device.monitor.requests,[("review",i) for i in self.ids[:3]])
         for action in ("test_one","preflight_one","retry_collection"):
             with self.assertRaises(ValueError):
-                self.device.dispatch({"action":action,"id":self.ids[0]})
+                guard = {"selection_token":self.device._selection_guard()} if action!="retry_collection" else {}
+                self.device.dispatch({"action":action,"id":self.ids[0],**guard})
         self.device.dispatch({"action":"start_all"})
         self.assertEqual(self.device.monitor.requests[-1],("WLC-1",False))
 

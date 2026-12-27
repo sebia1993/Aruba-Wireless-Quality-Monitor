@@ -121,11 +121,15 @@ class DashboardPublication:
         owner_refs = getattr(engine, "_ap_owner_references", ()) if available else ()
         area_refs = getattr(engine, "_ap_area_loss_references", ()) if available else ()
         desktop_ap_clients = desktop_ap_clients if available else None
-        signature = (available, current if available else (), obs_sig, client_sig,
+        connections = getattr(engine, "regular_connections", None)
+        snapshot = connections.snapshot if connections is not None and available else None
+        signature = (available, snapshot, current if available else (), obs_sig, client_sig,
                      cluster_sig, fb_sig, rf_sig, owner_site, owner_refs, area_refs, desktop_ap_clients)
         if signature == self.previous and now - self.last_publish < 5:
             return False
         proof_args = {"desktop_ap_clients":desktop_ap_clients} if desktop_ap_clients else {}
+        if snapshot is not None:
+            proof_args["regular_connections"] = snapshot
         self.view.publish(result, current, available=available,
                           quality=getattr(engine,"field_quality",{}),
                           client_views=getattr(engine,"live_client_views",()),

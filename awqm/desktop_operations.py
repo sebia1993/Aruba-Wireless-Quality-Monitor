@@ -725,8 +725,6 @@ class DesktopOperations:
             result["ap_stability_evidence"] = lookup
         if include_tables and callable(impact_lookup := getattr(self.diagnostics,"current_hang_packet_impact",None)):
             result["hang_packet_impact"]=impact_lookup
-        if include_tables and callable(inventory_status := getattr(self.diagnostics, "desktop_inventory_status", None)):
-            result["desktop_inventory_status"] = inventory_status
         if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
             result["ap_down_reports"] = lookup_down
         if include_ap_down and callable(lookup_identified := getattr(monitor, "down_inventory", None)):
@@ -1703,7 +1701,7 @@ class DesktopOperations:
                     return 409, {"error":"active_writer_required"}
                 self.diagnostics.check_ready()
                 return ap_stability_api.route(self.diagnostics._runtime.engine.store.stability, path,
-                                              fields["payload"], tray_consent=self.devices.alerts_enabled, **options)
+                                              fields["payload"], regular_only=True, **options)
         if path.path.startswith("/api/hang/"):
             return self._hang(path, request)
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):

@@ -101,7 +101,7 @@ class DesktopOnlyCollectionTests(unittest.TestCase):
                 self.assertEqual(len(calls), 2)
                 with lease():
                     with self.assertRaises(CollectionBusy):
-                        web.dispatch({"action":"test_one", "id":"WLC-1"})
+                        web.dispatch({"action":"test_one", "id":"WLC-1", "selection_token":web._selection_guard()})
                 self.assertEqual(len(calls), 2)
             finally:
                 release.set()

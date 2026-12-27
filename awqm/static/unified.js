@@ -2725,6 +2725,9 @@ window.AwqmUnified = (() => {
       !Number.isFinite(publication.ttl_seconds) || now < publication.published_at ||
       now-publication.published_at > publication.ttl_seconds)) return unknown;
     const sources = (isDesktop ? local.slots : data?.controllers) || [];
+    if (isDesktop && local.header_control?.tray_paused) return paused;
+    if (isDesktop && local.header_control?.state==="no_devices"&&!sources.length)
+      return {caption:"등록된 장비 없음",tone:"",issues:[]};
     if (!sources.length) return unknown;
     const active = isDesktop ? sources.filter(row=>row.running) : sources;
     const issues = [];
@@ -2750,8 +2753,10 @@ window.AwqmUnified = (() => {
         caption:"모니터링 PC 네트워크 확인 필요",tone:"warn",issues:[],sharedTransport:true};
     }
     if (issues.length) return {caption:"WLC 수집 연결 확인 필요",tone:"warn",issues};
+    if (isDesktop && !active.length && !local.testing && local.header_control?.state==="stopped")
+      return {caption:"정기 수집 시작 전",tone:"",issues};
     if (isDesktop && active.some(row=>row.current_command)) return {caption:"수집 중",tone:"",issues};
-    const healthy = isDesktop ? active.length > 0 && active.length === sources.length &&
+    const healthy = isDesktop ? active.length > 0 && (active.length === sources.length || local.header_control?.state==="running") &&
       active.every(row=>["연결 성공","SSH 인증 성공"].includes(row.connection) &&
         !row.stale && Number.isFinite(row.observed_at))
       : data?.available === true && publication.status === "ok" && !data.controllers_truncated &&
@@ -2760,7 +2765,8 @@ window.AwqmUnified = (() => {
     const due = active.map(row=>isDesktop ? row.next_poll_at : row.radio_next_due_at ?? row.next_due_at)
       .filter(at=>Number.isFinite(at) && at > now);
     const next = due.length === active.length ? Math.ceil(Math.min(...due)-now) : null;
-    return {caption:"최근 수집"+(next == null ? "" : " · 다음 수집 "+next+"초"),tone:"good",issues};
+    const caption=isDesktop&&active.length<sources.length?"선택한 "+active.length+"대 수집 중":"최근 수집";
+    return {caption:caption+(next == null ? "" : " · 다음 수집 "+next+"초"),tone:"good",issues};
   }
   function maintenanceDeadline(choice, now=Date.now()) {
     if(!Number.isFinite(now)||now<0)return null;
@@ -3988,7 +3994,12 @@ window.AwqmUnified = (() => {
         status.append(card);
       }
       summary.append(status);
-      actions.overviewApSummary?.(review);
+      const preview=node("section",null,"overview-review-preview");
+      preview.id="overview-review-preview";
+      preview.setAttribute("aria-label","먼저 확인할 AP");
+      preview.hidden=true;
+      summary.append(preview);
+      actions.overviewApSummary?.(review,preview);
       kpis.lastElementChild.remove();
       kpis.classList.add("inventory-summary");
     }

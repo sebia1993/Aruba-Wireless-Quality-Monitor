@@ -76,27 +76,21 @@ def populate(root, site="fixture"):
     return view
 
 
+def open_archive(page):
+    summary = page.locator("#ap-connection-archive > summary")
+    expect(summary).to_be_visible()
+    if not summary.evaluate("el => el.parentElement.open"):
+        summary.click()
+
+
 def exercise(page, role):
     panel = page.locator("#availability-board")
+    if role=="desktop":
+        open_archive(page)
     expect(panel.get_by_role("heading", name="AP 연결 상태", exact=True)).to_be_visible()
-    watch = panel.get_by_role("button", name="AP 연결 감시", exact=True)
-    popup = panel.get_by_role("button", name="AP 장애·복구 팝업 받기", exact=True)
-    expect(watch).to_have_attribute("aria-pressed", "true")
-    if role != "desktop":
-        expect(popup).to_have_count(0)
-    if role == "operator":
-        expect(watch).to_be_disabled()
-        expect(panel.get_by_text("관리자만 변경할 수 있습니다.", exact=True)).to_be_visible()
-    if role == "desktop":
-        expect(popup).to_be_disabled()
-        expect(watch).to_be_disabled()
-        expect(panel.get_by_text("현황에서 정기 수집을 시작한 뒤", exact=False)).to_be_visible()
-    if role == "admin":
-        watch.click()
-        expect(watch).to_have_attribute("aria-pressed", "false")
-        expect(panel.get_by_text("AP 연결 감시가 꺼져 있습니다.", exact=True)).to_be_visible()
-        watch.click()
-        expect(watch).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#ap-connection-controls")).to_have_count(0)
+    expect(page.get_by_role("button", name="AP 연결 감시", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="AP 장애·복구 팝업 받기", exact=True)).to_have_count(0)
     expect(panel.get_by_text("반복 이력 확인", exact=False)).to_be_visible()
     row = panel.locator(".ap-connection-row").first
     expect(row.get_by_text("연결됨", exact=True)).to_be_visible()
@@ -121,16 +115,19 @@ def exercise(page, role):
         assert first_row.evaluate("(node) => node.isConnected"), "passive refresh replaced the active row"
         page.locator("#nav [data-view=observations]").click()
         page.locator("#nav [data-view=overview]").click()
+        open_archive(page)
         expect(row.get_by_text("연결 확인", exact=True)).to_be_visible(timeout=2500)
         expect(summary).not_to_be_focused()
         only_wlc = page.locator("#global-wlc")
         only_wlc.select_option("WLC-1")
         expect(only_wlc).to_have_value("WLC-1")
+        open_archive(page)
         expect(row).to_be_visible()
         assert not row.evaluate("node => node.open"), "a different scope reopened a former history"
         all_wlcs = page.locator("#global-wlc")
         all_wlcs.select_option("")
         expect(all_wlcs).to_have_value("")
+        open_archive(page)
         expect(row).to_be_visible()
         assert not row.evaluate("node => node.open"), "a cleared selection reappeared"
     more = panel.locator("details").filter(has=page.locator("summary",has_text="기존 가용성 조회"))
@@ -150,6 +147,7 @@ def exercise(page, role):
         page.get_by_role("button",name="관제 상세",exact=True).click()
         expect(panel.get_by_role("heading", name="AP 연결 상태", exact=True)).to_be_visible()
         page.locator("#noc-mode").click()
+        open_archive(page)
     if not more.evaluate("node => node.open"):
         more.locator(":scope > summary").click()
     panel.locator('[data-availability="repeat"]').click()
@@ -218,18 +216,9 @@ def exercise(page, role):
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()
     open_settings_category(page, "감시 및 알림")
-    page.locator("#ap-watch-conditions > summary").click()
-    settings = page.locator("#availability-settings")
-    expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
-    if role == "admin":
-        settings.get_by_label("관리자 상세 조회 허용").check()
-        settings.get_by_label("의심 AP 자동 상세 진단").check()
-        settings.get_by_label("변경 사유").fill("합성 검증")
-        settings.get_by_role("button", name="AP 설정 저장").click()
-        expect(settings).to_contain_text("저장 완료")
-        expect(settings.get_by_label("의심 AP 자동 상세 진단")).to_be_checked()
-    elif role == "desktop":
-        expect(settings).to_contain_text("AWQM 전체 알림")
+    expect(page.locator("#availability-settings,#ap-watch-conditions,#ap-popup-readiness")).to_have_count(0)
+    if role == "desktop":
+        expect(page.locator("#alerts-settings")).to_contain_text("AWQM 전체 알림")
     open_settings_category(page, "데이터 관리")
     page.locator("#settings-retention-reference > summary").click()
     retention = page.locator("#availability-retention")
@@ -320,6 +309,7 @@ def exercise_simultaneous_down(page, base, token, view):
                 segment=f"segment-fixture-{index}", previous_at=onset-60,
             ))
     page.goto(base + "#settings=" + token)
+    open_archive(page)
     panel = page.locator("#availability-board")
     heading = panel.get_by_role("heading", name="같은 시각에 확인된 끊김 2대", exact=False)
     expect(heading).to_have_count(1)
@@ -357,48 +347,15 @@ def exercise_desktop_popup_consent(page, base, token, view, devices):
     devices.dispatch({"action": "alerts", "enabled": False})
     with patch.object(diagnostics, "_runtime", runtime), patch.object(diagnostics, "check_ready"):
         page.goto(base + "#settings=" + token)
-        panel = page.locator("#availability-board")
-        popup = panel.get_by_role("button", name="AP 장애·복구 팝업 받기", exact=True)
-        expect(popup).to_be_disabled()
-        expect(panel.get_by_text("AWQM 전체 알림을 먼저 켜세요", exact=False)).to_be_visible()
+        open_archive(page)
+        expect(page.locator("#ap-connection-controls")).to_have_count(0)
         devices.dispatch({"action": "alerts", "enabled": True})
         page.reload()
-        expect(popup).to_be_enabled()
-        expect(popup).to_have_attribute("aria-pressed", "false")
-
-        def quick_response(response):
-            request = response.request
-            if request.method != "POST" or not request.url.endswith("/api/desktop/analysis"):
-                return False
-            try:
-                envelope = request.post_data_json
-                return json.loads(envelope.get("fields", {}).get("payload", "{}")).get("action") == "quick_settings"
-            except (TypeError, ValueError):
-                return False
-
-        with page.expect_response(quick_response) as opted_in:
-            popup.press("Enter")
-        assert opted_in.value.ok
-        expect(popup).to_have_attribute("aria-pressed", "true")
+        open_archive(page)
+        expect(page.locator("#ap-connection-controls")).to_have_count(0)
         with stability.read() as tx:
-            after = tx.settings()
-            assert after["tray"] is True and after["version"] == before["version"] + 1
-            assert all(after[key] == before[key] for key in before
-                       if key not in {"tray", "version", "updated_at"})
-            assert not tx.rows("notifications")
-
-        devices.dispatch({"action": "alerts", "enabled": False})
-        page.reload()
-        expect(popup).to_have_attribute("aria-pressed", "true")
-        expect(popup).to_be_enabled()  # Always allow withdrawing saved consent.
-        with page.expect_response(quick_response) as opted_out:
-            popup.click()
-        assert opted_out.value.ok
-        expect(popup).to_have_attribute("aria-pressed", "false")
-        expect(popup).to_be_disabled()
-        with stability.read() as tx:
-            assert tx.settings()["tray"] is False
-            assert not tx.rows("notifications")
+            assert tx.settings() == before and not tx.rows("notifications")
+        assert not devices.poll_alerts()
 
 
 def run():

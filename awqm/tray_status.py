@@ -87,6 +87,10 @@ class LocalTraySnapshot:
     devices: tuple[dict[str, Any], ...] = ()
     disk_protection: bool = False
     paused: bool = False
+    paused_ids: tuple[str,...] = ()
+    collection_epoch: int = 0
+    scope_revision: int = 0
+    previously_started: bool = False
     registered_ids: tuple[str, ...] = ()
     disk_warning: bool = False
     backup_summary: str | None = None
@@ -104,6 +108,7 @@ class TrayInput:
     local: LocalTraySnapshot | None = None
     snapshot_stale: bool = False
     now: float | None = None
+    shutdown_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -381,6 +386,14 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
 
     # 1. Explicit app shutdown takes highest priority.
     if value.app_stopping:
+        if value.shutdown_status=="failed":
+            return _make_presentation(phase="ERROR",icon_key="error",reason_code="shutdown_unconfirmed",
+                tooltip="AWQM · 종료 확인 실패 · 아이콘을 눌러 진단 기록 확인",
+                summary="종료 확인 실패 · AWQM 창에서 종료 진단 기록 보기",checked_at=now)
+        if value.shutdown_status=="delayed":
+            return _make_presentation(phase="STOPPING",icon_key="warning",reason_code="shutdown_delayed",
+                tooltip="AWQM · 종료 지연 · 저장이 끝날 때까지 기다리세요",
+                summary="종료 지연 · 장비 연결 종료와 데이터 저장을 기다리고 있습니다.",checked_at=now)
         return _make_presentation(
             phase="STOPPING",
             icon_key="idle",
@@ -441,7 +454,9 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     if local is not None and local.paused:
         return _make_presentation(
             phase="PAUSED", icon_key="idle", tooltip="AWQM · 수집 일시정지",
-            summary="수집 일시정지 · 트레이에서 재개", reason_code="operator_pause", checked_at=now,
+            summary=f"정기 수집 일시정지 {len(local.paused_ids)}대 · 트레이에서 재개" if local.paused_ids else
+                    "정기 수집 일시정지 · 트레이에서 재개",
+            target_count=len(local.paused_ids),reason_code="operator_pause", checked_at=now,
         )
 
     # 4. Show every requested local monitoring target, including those still waiting.
@@ -526,7 +541,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             first_error_reason = next(r for v, r, _, _ in verdicts if v == "error")
             first_error_label = next(lbl for v, _, lbl, _ in verdicts if v == "error")
             tooltip = "AWQM · 수집 실패 · 상세 상태 확인"
-            summary = f"수집 실패 {error_count}/{target_count} · {first_error_label}{reg_note}"
+            summary = f"수집 실패 {error_count}/{target_count} · {first_error_label}{reg_note} · 현황에서 장비 확인"
             return _make_presentation(
                 phase="ERROR",
                 icon_key="error",
@@ -602,11 +617,12 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             checked_at=now,
         )
     reg_suffix = f" (등록 {local.registered_count}대)" if local is not None and local.registered_count > 0 else ""
+    state = "정기 수집 중지" if local and local.previously_started else "정기 수집 시작 전"
     return _make_presentation(
         phase="IDLE",
         icon_key="idle",
-        tooltip="AWQM · 실행 중 · 정기 수집 중지",
-        summary=f"실행 중 · 정기 수집 중지{reg_suffix}",
+        tooltip=f"AWQM · 실행 중 · {state}",
+        summary=f"실행 중 · {state}{reg_suffix} · 현황에서 수집 대상 선택",
         reason_code="monitoring_stopped",
         checked_at=now,
     )

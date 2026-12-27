@@ -207,6 +207,36 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_manual_investigation(self.view, **dict(q, report_at=q["end"]))
 
+    def test_report_time_ap_recent_uses_same_radio_and_owner_or_marks_delay(self):
+        ap = "site:" + self.mac1
+        at = self.now - 600
+        second = _radio(ap+":0", ap, "AP-VOC-1", "WLC-1", "2.4GHz", 6, at, 0, 13, -96)
+        now = [_radio(ap+":1", ap, "AP-VOC-1", "WLC-1", "5GHz", 44, self.now, 0, 8, -95),
+               _radio(ap+":0", ap, "AP-VOC-1", "WLC-1", "2.4GHz", 11, self.now, 75, 0, -92)]
+        for sample in [second, *now]:
+            self.store.save(sample)
+        self.view.publish({"registered_controllers":["WLC-1"]}, [(s.radio_id, self.now) for s in now])
+        args = dict(target_kind="ap", target_id=self.view.token("obs-ap\0"+ap), controller="WLC-1",
+                    source="desktop", start=at-900, end=at+450, report_at=at)
+        def read():
+            return {r["band"]: r for r in run_manual_investigation(self.view, **args)["findings"]}
+        rows = read()
+        self.assertEqual([p["offset"] for p in rows["5GHz"]["report_samples"]], ["before","after"])
+        self.assertEqual(rows["2.4GHz"]["report_samples"][0]["utilization"], 0)
+        self.assertEqual(rows["2.4GHz"]["report_samples"][0]["channel"], 6)
+        self.assertEqual(rows["2.4GHz"]["recent"]["channel"], 11)
+        self.assertEqual(rows["2.4GHz"]["recent"]["interference"], 0)
+        self.assertEqual(rows["5GHz"]["recent"]["at"], self.now)
+        self.assertEqual(rows["5GHz"]["recent"]["channel"], 44)
+        self.assertEqual(rows["5GHz"]["recent"]["utilization"], 0)
+        with self.assertRaises(ValueError):
+            run_manual_investigation(self.view, **{**args, "controller": "WLC-2"})
+        self.now += 300
+        inactive = read()["5GHz"]["recent"]
+        self.assertEqual(inactive["status"], "delayed")
+        self.assertNotIn("utilization", inactive)
+        self.assertEqual(inactive["at"], self.now - 300)
+
     def test_controller_scope_precedes_raw_history_limit(self):
         radio_id = self.samples_r1[-1].radio_id
         self.store.save_cycle([

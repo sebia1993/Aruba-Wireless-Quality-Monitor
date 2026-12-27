@@ -77,15 +77,21 @@ def verify(browser):
             assert probes == [HOST] and not starts and not devices.profiles.list()
             expect(page.locator("#wizard-review-rows")).to_contain_text("조회 확인" if approved else "로그인 거부")
             confirm.press("Enter")
-            expect(page.locator("#registration-overview")).to_be_visible()
             expect(page.locator("#password")).to_have_value("")
             assert not starts
-            page.locator("#registration-overview").press("Enter")
+            if approved:
+                page.locator("#registration-overview").press("Enter")
+            else:
+                expect(page.locator("#registration-overview")).to_be_hidden()
+                page.locator("#settings-device-overview").click()
             expect(wizard).to_be_hidden()
             expect(page.locator("#collection-slot")).to_have_value("WLC-1")
-            begin = page.locator("#start-selected-one")
+            begin = page.locator("#start-selected")
+            expect(begin).to_be_disabled()
             assert not starts
             if approved:
+                page.locator("#overview-start-options input").check()
+                assert not starts
                 begin.press("Enter")
                 expect(page.locator("#device-control-state")).to_contain_text("첫 수집 완료", timeout=12000)
                 assert starts == ["WLC-1"]

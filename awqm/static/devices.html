@@ -12,11 +12,20 @@
     <p id="overview-start-hold" role="status" hidden></p>
     <div class="device-control-grid">
       <section>
-        <h3>장비 상세</h3>
+        <h3 id="collection-target-title" tabindex="-1">정기 수집 대상 선택</h3>
+        <p id="overview-start-count" role="status"></p>
+        <div id="overview-start-options" role="group" aria-label="정기 수집 시작 대상"></div>
+        <div class="actions">
+          <button type="button" id="start-selected" class="primary" disabled>선택한 0대 수집 시작</button>
+          <button type="button" id="start-clear">선택 해제</button>
+        </div>
+        <p id="device-control-result" role="status"></p>
+      </section>
+      <section>
+        <h3>장비별 작업</h3>
         <label>대상 장비<select id="collection-slot"></select></label>
         <p id="device-control-state" role="status"></p>
         <div class="actions">
-          <button type="button" class="primary" id="start-selected-one" disabled>정기 수집 시작</button>
           <button type="button" id="retry">선택 장비 연결 한 번 확인</button>
           <button type="button" id="stop">정기 수집 중지</button>
           <button type="button" id="pause-wlc" disabled>선택 WLC 수집 일시정지</button>
@@ -28,14 +37,7 @@
           <button type="button" id="open-device-diagnostics">수집 진단 보기</button>
         </div>
       </section>
-      <section>
-        <h3>여러 장비 정기 수집 시작</h3>
-        <p id="overview-start-count"></p>
-        <div id="overview-start-options" role="group" aria-label="정기 수집 시작 대상"></div>
-        <button type="button" id="start-selected" class="primary" disabled>선택 장비 정기 수집 시작</button>
-      </section>
     </div>
-    <p id="device-control-result" role="status"></p>
   </details>
   <dialog id="start-selected-credential" aria-labelledby="start-selected-title">
     <form id="start-selected-form">
@@ -52,7 +54,12 @@
   <section id="registration-complete" hidden aria-labelledby="registration-message">
     <h3 id="registration-message" tabindex="-1"></h3>
     <p id="registration-defaults"></p>
-    <button type="button" id="registration-overview" class="primary">현황으로 이동</button>
+    <p id="registration-counts" role="status"></p>
+    <div class="actions">
+      <button type="button" id="registration-overview" class="primary" hidden>현황에서 수집 대상 선택</button>
+      <button type="button" id="registration-account" hidden>공통 계정 확인</button>
+      <button type="button" id="registration-attention" hidden>확인 필요 장비 보기</button>
+    </div>
   </section>
   <div id="device-configuration-heading">
     <h3>등록 장비</h3>
@@ -249,7 +256,7 @@
 <p id="local-period-preview" role="status"></p>
 <div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
 </details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p></div>
-<div id="alerts-settings"><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 전체 알림</label><button type="button" id="save-alerts" disabled>알림 설정 적용</button><button type="button" id="cancel-alerts" disabled>알림 변경 취소</button><p id="alerts-save-state" role="status"></p><p id="ap-popup-readiness" role="status">AP 장애·복구 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 장애·복구 팝업은 아래에서 별도로 켜세요. Windows 알림 설정에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+<div id="alerts-settings"><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 전체 알림</label><div class="actions"><button type="button" id="save-alerts" disabled>알림 설정 적용</button><button type="button" id="cancel-alerts" disabled>알림 변경 취소</button></div><p id="alerts-save-state" role="status"></p><p>AP 연결 상태와 최근 24시간 끊김 횟수는 정기 수집 후 AP 상태에서 확인하세요. Windows 알림 설정에 따라 알림이 표시되지 않을 수 있습니다.</p><details id="settings-collection-errors"><summary>수집 오류 이력</summary><p>SSH·CLI 오류와 갱신 지연의 상태 변경을 표시합니다. 연결 테스트와 직접 중지·삭제한 장비는 알림에서 제외됩니다.</p><div id="alert-history"></div></details></div>
 <div id="data-settings">
 <h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl>
 <div id="storage-policy"></div>

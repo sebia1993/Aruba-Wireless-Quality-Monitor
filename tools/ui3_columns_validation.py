@@ -80,7 +80,7 @@ def check_observations(browser, url):
         open_all_ap(page)
         physical=page.locator('table[data-column-schema="obs-ap"]')
         expect(physical.locator("thead th:visible")).to_have_text([
-            "AP명","대역 / 채널","채널 사용률 (%)","간섭률 (%)","AP 연결 단말 수","관측 상태"])
+            "AP명","확인 사유·상태","AP 연결 단말 수"])
         assert physical.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
             "n => n.scrollWidth <= n.clientWidth + 1"), "default AP columns overflow at 1366px"
         expect(page.locator(".obs-radio-count")).to_contain_text("선택 범위에서 식별된 AP")
@@ -206,7 +206,7 @@ def check_new_defaults(browser):
         page.set_content('<body data-host="service"></body>')
         page.add_script_tag(path=Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js")
         defaults = {
-            "obs-wlc": (10, [6, 7]), "obs-ap": (11, [0, 2, 3, 4, 5, 6]),
+            "obs-wlc": (10, [6, 7]), "obs-ap": (11, [0, 1, 2]),
             "obs-ssids": (9, [5, 7]), "obs-client": (15, [4, 5, 6, 9]),
             "obs-radios": (14, [0, 2, 4, 5, 7, 8]),
         }

@@ -11,20 +11,25 @@ const source = fs.readFileSync(process.argv[1], "utf8");
 const start = source.indexOf("async function refresh(force=false){");
 const end = source.indexOf("\nfunction clearDetail(){", start);
 assert(start !== -1 && end > start);
-const requests = [], publications = [], noticeFrames = [];
+const requests = [], publications = [], noticeFrames = [], notices = [];
 const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
   awaitBookmarkScope:()=>false, primaryScopeSelected:()=>false,
   view:"noc", desktopHost:true, nocDetailed:false, refreshPaused:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
+  operatorLocal:null, kst:t=>"T"+t,
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
   operatorNotificationEpoch:0, operatorNotificationsReady:()=>false,
   resetOperatorNotifications(){}, checkOperatorNotifications(data){noticeFrames.push(data.published_at);},
   unified:{}, role:"operator", $:id=>id==="content"?el:id==="role"?{dataset:{role:page.role}}:null, boardView:v=>v==="noc"||v==="overview",
   listView:()=>false, deviceSection:()=>false, scopeParams: filters=>new URLSearchParams(filters),
-  render:()=>publications.push(page.overviewData.published_at), notice(){}, syncGlobalWlcOptions(){}, updateScopeBar(){},
+  render:()=>publications.push(page.overviewData.published_at), notice:value=>notices.push(value), syncGlobalWlcOptions(){}, updateScopeBar(){},
   request:key=>new Promise(resolve=>requests.push({key,resolve})),
 });
+const linkStart = source.indexOf("function browserTransportError(");
+const linkEnd = source.indexOf("\nfunction showBrowserLink(",linkStart);
+assert(linkStart !== -1 && linkEnd > linkStart);
+vm.runInContext(source.slice(linkStart,linkEnd),page);
 vm.runInContext(source.slice(start,end),page);
 (async()=>{
   const automatic=page.refresh();
@@ -109,6 +114,26 @@ vm.runInContext(source.slice(start,end),page);
       visible,role+" current evidence request");
     req.resolve({available:true,published_at:1100});
     await checked;
+  }
+  // A restored record is dated evidence, never a live success. Test both
+  // Desktop boards while preserving the real storage-error precedence.
+  page.desktopHost=true;
+  page.operatorLocal={seenAt:Date.now()/1000, header_control:{state:"stopped"}};
+  for(const view of ["overview","noc"]){
+    page.view=view;
+    async function restored(at,status="paused"){
+      const pull=page.refresh(true);
+      requests.at(-1).resolve({available:false,paused:true,published_at:1400,last_saved_radio_at:at,
+        radio_observation:{publication:{status,reason:status}}});
+      await pull;
+      return notices.at(-1);
+    }
+    assert.strictEqual(await restored(1300),"정기 수집 시작 전 · 마지막 Radio 측정 T1300 KST");
+    assert.strictEqual(await restored(null),"정기 수집 시작 전");
+    assert((await restored(1300,"storage_failed")).includes("저장 실패"));
+    page.operatorLocal.header_control.tray_paused=true;
+    assert.strictEqual(await restored(1300),"정기 수집 일시정지 · 마지막 Radio 측정 T1300 KST");
+    page.operatorLocal.header_control.tray_paused=false;
   }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

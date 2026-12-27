@@ -34,12 +34,14 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     expect(ledger).to_have_count(1)
     expect(ledger).to_contain_text("AP 연결 끊김")
     expect(ledger).to_contain_text("미측정")
-    link=ledger.get_by_role("button",name="연결 이력 보기")
+    link=ledger.get_by_role("button",name="Ledger fixture Down",exact=True)
     expect(link).to_be_visible()
     link.click()
-    expect(ledger.locator("#availability-detail")).to_contain_text("Ledger fixture Down")
-    expect(ledger.locator("#availability-detail")).to_contain_text("현재 RF 관측")
-    ledger.locator("#availability-detail").get_by_role("button",name="닫기",exact=True).click()
+    historical=page.locator("#detailBody #availability-detail")
+    expect(historical).to_contain_text("Ledger fixture Down")
+    expect(historical).to_contain_text("현재 RF 관측")
+    page.locator("#close").click()
+    expect(link).to_be_focused()
     def capture(name):
         if evidence:
             page.screenshot(path=str(evidence / (name+".png")),full_page=True)

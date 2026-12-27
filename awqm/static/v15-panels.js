@@ -907,31 +907,26 @@ window.AwqmV15Panels = (() => {
     if (headerPending) throw Error("요청 처리 중입니다.");
     headerPending = true;
     try {
-      if(data.action==="startup_begin")++startupEpoch;
       const result=await window.awqmDeviceApi({...data, header_revision:hc.revision});
-      if(data.action==="startup_begin"&&result?.startup){startupReceipt=result.startup;paintStartup();}
       return result;
     } finally {
-      try { if(data.action==="startup_begin")void window.awqmRefreshDevices();else {await window.awqmRefreshDevices();void pollStartup(true);} }
+      try { await window.awqmRefreshDevices();void pollStartup(true); }
       catch { /* keep the original action result; refresh never repeats the command */ }
       finally { headerPending = false; }
     }
   }
 
-  function startFeedback(result) {
-    if (result?.resumed) return "기존 WLC 정기 수집을 재개했습니다.";
-    switch (result?.start_state) {
-      case "already_starting": return "WLC 연결을 이미 시작하는 중입니다.";
-      case "already_running": return "대상 WLC가 이미 수집 중입니다.";
-      case "all_paused": return "모든 대상이 일시정지 상태입니다. 일시정지를 해제해 주세요.";
-      default: return "WLC 순차 연결을 요청했습니다.";
-    }
-  }
+  window.awqmShowStartReceipt = receipt => {
+    ++startupEpoch;
+    startupReceipt=receipt;
+    paintStartup();
+    void pollStartup(true);
+  };
 
   const startupPhases={checking:"확인 중",ready:"정기 수집 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
     database:"DB 검사 중",recovering:"자동 복구 중",authentication:"장비 인증 중",first_collection:"첫 수집 진행 중",waiting_result:"첫 수집 결과 확인 대기",
     cancelling:"시작 취소 처리 중",cancelled:"정기 수집 시작 취소",blocked:"정기 수집 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
-  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝난 뒤 복구 후 다시 시작하세요.",
+  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝나면 대상을 확인하고 다시 시작하세요.",
     owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"이 PC의 구버전 설치 상태를 관리자에게 확인하세요.",
     close_unconfirmed:"기존 SSH 연결 종료를 확인할 수 없습니다.",handoff_pending:"수집 연결 종료 중입니다.",storage_check_timeout:"DB 검사 미완료. 손상으로 확인된 것은 아닙니다.",
     database_integrity_failed:"DB 무결성 검사 실패. 원본을 보존하고 복구 절차를 확인하세요.",disk_protection:"저장 공간 부족. 필요한 공간을 확보하세요. 이력은 자동 삭제하지 않습니다.",
@@ -1003,7 +998,7 @@ window.AwqmV15Panels = (() => {
     if(r.reason)children.push(el("p",startupReason[r.reason]||"현재 단계와 오류 코드, 저장소 및 수집 상태를 확인하세요."));
     if(phase==="blocked"){
       children.push(el("p",`${r.reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
-      const recoverable={storage_locked:"복구 후 다시 시작",storage_check_timeout:"무결성 다시 검사 후 시작",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
+      const recoverable={storage_locked:"다시 시작할 대상 확인",storage_check_timeout:"다시 시작할 대상 확인",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
       if(recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
         if(recoverable[r.reason]==="상태 다시 확인"){
           ++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_recheck"});startupReceipt=result.startup;paintStartup();
@@ -1095,112 +1090,21 @@ window.AwqmV15Panels = (() => {
       return;
     }
 
-    // Stopped / paused -> [▶ 정기 수집 시작]
-    const startBtn = btn("▶ 정기 수집 시작", async () => {
+    // Every new start and every password-assisted resume goes through the
+    // same reviewed roster. Opening the panel never sends a collection action.
+    const startBtn = btn(hc.tray_paused ? "재개 대상 선택" : "정기 수집 시작 · 대상 선택", () => {
       if (headerPending || startupActive()) return;
       if (window.awqmHasUnsavedDeviceDraft?.()) {
-        opts.onNotify?.("장비 및 계정 탭에 저장하지 않은 편집 초안이 있습니다. 먼저 저장하거나 취소한 뒤 정기 수집을 시작하세요.");
+        opts.onNotify?.("장비 및 계정에서 작성한 내용을 저장하거나 취소한 뒤 수집 대상을 선택하세요.");
         opts.onOpenDevices?.();
         return;
       }
-      if (hc?.has_password || hc?.tray_paused) {
-        startBtn.disabled = true;
-        startBtn.textContent = "정기 수집 준비 중…";
-        try {
-          const result = await sendHeaderAction(hc, { action: "startup_begin" });
-          opts.onNotify?.(startFeedback(result));
-        } catch (err) {
-          if (!err?.startReported) opts.onNotify?.(err?.message || "정기 수집 시작에 실패했습니다.");
-        } finally {
-          startBtn.textContent = "▶ 정기 수집 시작";
-          startBtn.disabled = Boolean(startupActive());
-        }
-      } else {
-        openSessionPasswordPopover(startBtn, hc, opts);
-      }
+      window.awqmOpenCollectionTargets?.();
     }, "v15-header-btn primary");
     startBtn.id = "header-collection-action";
     startBtn.dataset.collectionAction="start";
     startBtn.disabled=headerPending||Boolean(startupActive());
     host.replaceChildren(startBtn);
-  }
-
-  function openSessionPasswordPopover(anchorBtn, hc, opts) {
-    if (headerPop) { closeHeaderPopover(anchorBtn); return; }
-    const pop = el("section", null, "v15-popover v15-password-popover");
-    pop.id = "header-session-password-popover";
-    pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "세션 비밀번호 입력 후 정기 수집 시작");
-
-    const form = el("form");
-    const userRow = el("p", "공통 조회 계정으로 정기 수집을 시작합니다.", "obs-note");
-    const pwLbl = el("label", "비밀번호 ");
-    const pwInput = el("input");
-    pwInput.type = "password";
-    pwInput.autocomplete = "current-password";
-    pwInput.required = true;
-    pwInput.maxLength = 1024;
-    pwInput.id = "header-session-password";
-    pwLbl.append(pwInput);
-
-    const remInput = el("input");
-    remInput.type = "checkbox";
-    remInput.checked = Boolean(hc?.remember);
-    const remLbl = el("label", " 이 Windows 계정에 비밀번호 저장 (DPAPI)");
-    remLbl.prepend(remInput);
-
-    const status = el("p", "", "obs-note");
-    const submit = el("button", "정기 수집 시작", "v15-header-btn primary");
-    submit.type = "submit";
-    const cancel = btn("취소", () => closeHeaderPopover(anchorBtn));
-    const btnRow = el("div", null, "panel-tools");
-    btnRow.append(submit, cancel);
-
-    form.append(el("h4", "세션 비밀번호 입력"), userRow, pwLbl, remLbl, status, btnRow);
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      if (headerPending || submit.disabled) return;
-      if (window.awqmHasUnsavedDeviceDraft?.()) {
-        status.textContent = "먼저 장비 설정을 저장하거나 취소하세요.";
-        return;
-      }
-      const pw = pwInput.value;
-      if (!pw) { status.textContent = "비밀번호를 입력하세요."; return; }
-      submit.disabled = true;
-      status.textContent = "장비별로 정기 수집을 시작하는 중…";
-      try {
-        const result = await sendHeaderAction(hc, {
-          action: "startup_begin",
-          password: pw,
-          remember: remInput.checked,
-        });
-        pwInput.value = "";
-        closeHeaderPopover(anchorBtn);
-        opts.onNotify?.(startFeedback(result));
-      } catch (err) {
-        pwInput.value = "";
-        status.textContent = err?.message || "정기 수집을 시작하지 못했습니다.";
-        if (!err?.startReported) opts.onNotify?.(status.textContent);
-        submit.disabled = false;
-      }
-    });
-
-    pop.append(form);
-    const rect = anchorBtn.getBoundingClientRect();
-    pop.style.top = Math.min(window.innerHeight - 200, rect.bottom + 6) + "px";
-    pop.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - 340)) + "px";
-    document.body.appendChild(pop);
-    headerPop = pop;
-    pwInput.focus({ preventScroll: true });
-
-    headerPopOutside = (ev) => {
-      if (headerPop && !headerPop.contains(ev.target) && !anchorBtn.contains(ev.target)) closeHeaderPopover();
-    };
-    headerPopKey = (ev) => {
-      if (ev.key === "Escape") { ev.preventDefault(); closeHeaderPopover(anchorBtn); }
-    };
-    document.addEventListener("pointerdown", headerPopOutside, true);
-    document.addEventListener("keydown", headerPopKey, true);
   }
 
   function openStopPopover(anchorBtn, hc, opts) {

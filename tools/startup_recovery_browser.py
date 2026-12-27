@@ -67,6 +67,7 @@ def verify_unknown_service(browser):
         expect(panel).to_contain_text('로컬 수집 확인 필요')
         expect(panel).not_to_contain_text('Windows 서비스')
         page.locator('#header-collection-action').click()
+        page.locator('#start-selected').click()
         expect(panel).to_contain_text('정기 수집 시작 보류')
         expect(panel).to_contain_text('service_unknown')
         assert not test.logins
@@ -104,6 +105,7 @@ def verify_polling_cadence(browser):
             writer.execute('BEGIN IMMEDIATE')
             started=time.monotonic()
             first.locator('#header-collection-action').click()
+            first.locator('#start-selected').click()
             expect(panel).to_contain_text('자동 복구 중',timeout=5000)
             assert time.monotonic()-started<5
             count=len(seen[1])
@@ -146,12 +148,16 @@ def verify(browser,output=None):
         expect(panel).to_contain_text('정기 수집 준비 완료');assert not test.logins;capture(page,'ready')
         with closing(sqlite3.connect(test.core)) as writer:
             writer.execute('BEGIN IMMEDIATE');start.click()
+            page.locator('#start-selected').click()
             expect(panel).to_contain_text('DB 검사 중');capture(page,'db')
             expect(panel).to_contain_text('자동 복구 중');capture(page,'auto')
             expect(panel).to_contain_text('정기 수집 시작 보류',timeout=10000)
             expect(panel).to_contain_text('storage_locked');expect(panel).to_contain_text('2/2');capture(page,'fail')
             assert not test.logins;writer.rollback()
-        panel.get_by_role('button',name='복구 후 다시 시작').click()
+        panel.get_by_role('button',name='다시 시작할 대상 확인').click()
+        page.locator('#overview-start-options input:enabled').check()
+        assert not test.logins
+        page.locator('#start-selected').click()
         expect(panel).to_contain_text('첫 수집 완료 1/1대',timeout=10000)
         assert len(test.logins)==1;test._assert_preserved();capture(page,'actual-lock-result')
         page.set_viewport_size({'width':390,'height':750})

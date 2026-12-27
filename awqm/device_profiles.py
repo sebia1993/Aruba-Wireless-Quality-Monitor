@@ -947,6 +947,17 @@ class Profiles:
         with self._lock, self._database() as db:
             return self._read_shared(db)
 
+    def collection_identities(self):
+        """Read only registration and account generations, never credential bytes."""
+        if not (self.root / "devices.sqlite3").exists():
+            return {}
+        with self._lock, self._database() as db:
+            rows = db.execute("""SELECT p.id,p.host,p.revision,a.revision,e.revision
+                FROM profiles AS p LEFT JOIN shared_account AS a ON a.id=1
+                LEFT JOIN wlc_account_exceptions AS e ON e.id=p.id AND e.host=p.host""")
+            return {slot: (host, device, account, override)
+                    for slot, host, device, account, override in rows}
+
     def bind_session_password(self, username, password, profiles):
         """Reuse the current account revision only when no credential needs to be removed."""
         _validate_username(username)

@@ -144,7 +144,8 @@ class DesktopBrowser:
         try:
             if self.closed.is_set():
                 return False
-            if self.opened_at is not None:
+            # Activating a previously-open tab cannot route it to a new roster.
+            if self.opened_at is not None and not url.endswith("&collection=targets"):
                 # Repeated clicks during shell launch can arrive before the tab exists.
                 if time.monotonic() - self.opened_at < 1.5:
                     return True

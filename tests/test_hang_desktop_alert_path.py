@@ -130,7 +130,7 @@ class DesktopHangAlertPath(TestCase):
                 round((0, 1, 2))
             window.tick()
             self.assertEqual(window.tray_icon.show_alert.call_count, 2)
-            self.assertFalse(device._stability_notices)
+            self.assertFalse(device._hang_notices)
             self.assertEqual(len(store.hang.list_incidents()), 3)
             self.assertFalse(re.search(r"192\.0\.2\.|02:00:00:|LAB-AP",
                 repr(window.tray_icon.show_alert.call_args_list)))
@@ -173,7 +173,7 @@ class DesktopHangAlertPath(TestCase):
         window.show_alert(dict(id="W1",status="수집 지연"))
         window._open_balloon_deep_link()
         window.open.assert_called_once_with(hang_incident="a"*32)
-        window.dashboard.devices.note_hang_tray_accepted.assert_called_once_with(current)
+        self.assertEqual(window.tray_icon.show_alert.call_count, 3)
 
     def test_recent_hang_never_falls_back_to_unrelated_service_dashboard(self):
         window = object.__new__(DesktopWindow)
@@ -198,6 +198,8 @@ class DesktopHangAlertPath(TestCase):
         device.monitored.add(profile.id)
         with patch("awqm.device_web.time.time", return_value=1_800_000_000), \
                 patch.object(device, "_saved", return_value={"W1": profile}), \
+                patch.object(device, "_collection_identities", return_value={"W1": "fixture"}), \
+                patch.object(device.profiles, "shared_credentials", return_value=("fixture", "session-only", False)), \
                 patch.object(device, "_ownership", return_value="idle"), \
                 patch.object(device, "_begin_sequence") as resume, \
                 patch.object(device, "_record_intervention"), \
@@ -205,11 +207,10 @@ class DesktopHangAlertPath(TestCase):
             self.assertTrue(device._accept_hang_notice({
                 "kind": "hang_suspect", "expires_at": 1_800_000_060,
             }))
-            self.assertTrue(device._accept_stability_notice("fixture stability"))
+            self.assertFalse(device._accept_hang_notice({"kind":"ap_stability"}))
             device.toggle_collection_pause()
             device.toggle_collection_pause()
-            resume.assert_called_once_with("resume", None, targets=[profile])
-            self.assertEqual([event["kind"] for event in device.poll_alerts()], ["ap_stability"])
+            resume.assert_called_once_with("resume", None, targets=(profile,))
             self.assertEqual(device.poll_alerts(), [])
 
     def test_t13_confirmed_down_keeps_hang_evidence_but_suppresses_second_action(self):
@@ -377,125 +378,35 @@ class DesktopHangAlertPath(TestCase):
         deliver(store.stability, t+542, fallback, publish_connection=exact)
         exact.assert_called_once()
 
-        # Drive the exact ledger-derived notice through the production
-        # Desktop queue, panel log, and balloon navigation, not a hand-built
-        # Down event. The shell itself is a test double.
-        from collections import deque
-        from awqm.desktop_panels import DesktopPanels
-
+        # Old links still identify the observation, but no legacy publisher
+        # is wired to the Desktop. Even a stale notice cannot replace Hang.
+        self.assertEqual(store.hang.detail(case)["incident_id"], case)
         device = DeviceWeb(Profiles(Path(directory)/"desktop"))
         self.addCleanup(device.close)
         device.alerts_enabled = True
-        panel = object.__new__(DesktopPanels)
-        panel.latest_hang = None
-        panel.hang_log_keys = deque(maxlen=200)
-        panel.record = Mock()
-        panel._sync_hang_actions = Mock()
+        self.assertFalse(hasattr(device, "_accept_connection_tray_notice"))
+        self.assertFalse(hasattr(device, "_accept_stability_notice"))
+        self.assertEqual(device.poll_alerts(), [])
+
+    def test_legacy_popup_cannot_suppress_or_replace_fresh_hang(self):
+        device = DeviceWeb(Profiles(Path(self.enterContext(TemporaryDirectory()))))
+        self.addCleanup(device.close)
+        device.alerts_enabled = True
         window = object.__new__(DesktopWindow)
-        window.dashboard = SimpleNamespace(devices=device)
         window.tray_icon = Mock(registered=True)
         window.tray_icon.show_alert.return_value = True
         window.open = Mock()
-        with patch("awqm.device_web.time.time", return_value=t+541):
-            self.assertTrue(device._accept_connection_tray_notice(routed))
-            events = device.poll_alerts()
-            self.assertEqual(len(events), 1)
-            event = events[0]
-            self.assertEqual((event["incident_id"], event["at"]), (links[0]["incident"], t+40))
-            panel.record_linked_connection_notice(event)
-            panel.record_linked_connection_notice(event)
-            panel.record.assert_called_once_with("AP 연결 장애 확인 · 연결된 Hang 근거", t+40)
-            self.assertEqual(panel.latest_hang, (t+40, case))
-            window.show_alert(event)
-            window._open_balloon_deep_link()
-            window.open.assert_called_once_with(hang_incident=case)
-            self.assertEqual(device.poll_alerts(), [])
-        self.assertEqual(store.hang.detail(case)["incident_id"], case)
-
-
-    def test_t13_replaces_only_the_exact_queued_hang_with_representative_down(self):
-        from awqm.ap_stability_alerts import ConnectionTrayNotice
-
-        tmp = self.enterContext(TemporaryDirectory())
-        device = DeviceWeb(Profiles(Path(tmp)/"desktop"))
-        self.addCleanup(device.close)
-        now = 1_800_000_000
-        device.alerts_enabled = True
-        hang_a = dict(kind="hang_suspect", incident_id="a"*32, observed_at=now-10,
-                      expires_at=now+20)
-        hang_b = dict(kind="hang_suspect", incident_id="b"*32, observed_at=now-10,
-                      expires_at=now+20)
-        with patch("awqm.device_web.time.time", return_value=now):
-            self.assertTrue(device._accept_hang_notice(hang_a))
-            self.assertTrue(device._accept_hang_notice(hang_b))
-            notice = ConnectionTrayNotice("c"*32, now-5, now+20, ((hang_a["incident_id"],now-10),),"fixture down")
-            self.assertTrue(device._accept_connection_tray_notice(notice))
-            result = [*device.poll_alerts(), *device.poll_alerts(), *device.poll_alerts()]
-        self.assertEqual([event["kind"] for event in result], ["ap_stability","hang_suspect"])
-        self.assertEqual([event["incident_id"] for event in result], ["c"*32,"b"*32])
-        self.assertEqual(result[0]["hang_refs"], (("a"*32,now-10),))
-
-    def test_confirmed_down_popup_opens_only_its_unambiguous_local_evidence(self):
-        now=1800000000
-        event=dict(kind="ap_stability",id="AP",status="Down",incident_id="d"*32,
-                   at=now-5,expires_at=now+60,hang_refs=(("a"*32,now-6),))
-        window=object.__new__(DesktopWindow)
-        window.tray_icon=Mock(registered=True)
-        window.tray_icon.show_alert.return_value=True
-        window.open=Mock()
-        with patch("awqm.desktop_app.time.time",return_value=now):
-            window.show_alert(event)
-            window._open_balloon_deep_link()
-            window.show_alert(dict(event,hang_refs=event["hang_refs"]+(("b"*32,now-7),)))
-            window._open_balloon_deep_link()
-        self.assertEqual([c.kwargs for c in window.open.call_args_list],[{"hang_incident":"a"*32},{}])
-
-
-    def test_t13_same_hang_id_at_different_observation_does_not_hide_new_popup(self):
-        from awqm.ap_stability_alerts import ConnectionTrayNotice
-
-        tmp = self.enterContext(TemporaryDirectory())
-        device = DeviceWeb(Profiles(Path(tmp)/"desktop"))
-        self.addCleanup(device.close)
-        now = 1_800_000_000
-        device.alerts_enabled = True
-        hang = dict(kind="hang_suspect", incident_id="a"*32, observed_at=now-4,
-                    expires_at=now+20)
-        with patch("awqm.device_web.time.time", return_value=now):
-            self.assertTrue(device._accept_hang_notice(hang))
-            notice = ConnectionTrayNotice("c"*32,now-2,now+20,(("a"*32,now-5),),"fixture down")
-            self.assertTrue(device._accept_connection_tray_notice(notice))
-            result = [*device.poll_alerts(), *device.poll_alerts()]
-        self.assertEqual([event["kind"] for event in result], ["hang_suspect","ap_stability"])
-
-    def test_t13_delivered_exact_hang_consumes_down_popup_but_failed_native_delivery_does_not(self):
-        from awqm.ap_stability_alerts import ConnectionTrayNotice
-
-        tmp = self.enterContext(TemporaryDirectory())
-        device = DeviceWeb(Profiles(Path(tmp)/"desktop"))
-        self.addCleanup(device.close)
-        t = 1_800_000_000
-        device.alerts_enabled = True
-        event = dict(kind="hang_suspect", incident_id="a"*32, observed_at=t-15,expires_at=t+60)
-        payload = dict(kind="hang_suspect", incident_id="b"*32, observed_at=t-12,expires_at=t+60)
-        window = object.__new__(DesktopWindow)
-        window.dashboard = SimpleNamespace(devices=device)
-        window.tray_icon = Mock()
-        window.tray_icon.show_alert.side_effect = (True,False)
-        window.tray_icon.registered = True
-        with patch("awqm.device_web.time.time", return_value=t):
-            window.show_alert(event)
-            window.show_alert(payload)
-        later = t+480
-        with patch("awqm.device_web.time.time", return_value=later):
-            self.assertTrue(device._accept_connection_tray_notice(
-                ConnectionTrayNotice("c"*32,t+30,later+20,(("a"*32,t-15),),"later linked down")))
-            self.assertEqual(device.poll_alerts(),[])
-            [evidence] = device.poll_linked_connection_evidence()
-            self.assertEqual((evidence["incident_id"],evidence["hang_refs"]),("c"*32,(("a"*32,t-15),)))
-            self.assertEqual(device.poll_linked_connection_evidence(),())
-            self.assertNotIn("hang_refs",device.alert_history[0])
-            self.assertTrue(device._accept_connection_tray_notice(
-                ConnectionTrayNotice("d"*32,t+31,later+20,(("b"*32,t-12),),"native failure fallback")))
-            [fallback] = device.poll_alerts()
-            self.assertEqual(fallback["incident_id"],"d"*32)
+        window._last_balloon_fragment = None
+        old = dict(kind="ap_stability", id="AP", status="Down", expires_at=1_800_000_060)
+        with patch("awqm.device_web.time.time", return_value=1_800_000_000):
+            for when in (1_799_999_990, 1_800_000_000):
+                hang = dict(kind="hang_suspect", incident_id="a"*32, observed_at=when,
+                            expires_at=1_800_000_060, symptom_type="join_fail")
+                self.assertTrue(device._accept_hang_notice(hang))
+                self.assertFalse(device._accept_hang_notice(old))
+                self.assertEqual(device.poll_alerts(), [hang])
+                window.show_alert(hang)
+                window.show_alert(old)
+        self.assertEqual(window.tray_icon.show_alert.call_count, 2)
+        window._open_balloon_deep_link()
+        window.open.assert_called_once_with(hang_incident="a"*32)

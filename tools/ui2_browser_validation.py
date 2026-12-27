@@ -315,6 +315,14 @@ def verify(output):
             context = browser.new_context()
             page = context.new_page()
             page.goto(url)
+            expect(page.locator("#notice")).to_contain_text("정기 수집 시작 전 · 마지막 Radio 측정")
+            # A running collector with the identical expired publication
+            # still reports the real delay, even with an older measurement.
+            devices.monitor.states[devices.profiles.list()[0].id] = dict(
+                running=True,connection="연결 성공",stale=True,observed_at=original_clock())
+            page.goto(url)
+            expect(page.locator("#operator-collection-status")).not_to_contain_text("정기 수집 시작 전")
+            page.evaluate("() => refresh(true)")
             expect(page.locator("#notice")).to_contain_text("최근 관측 확인 불가")
             overview_distribution(page, measured=False)
             page.locator("#noc-mode").click()

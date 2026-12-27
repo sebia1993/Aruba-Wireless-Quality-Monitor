@@ -201,10 +201,14 @@ def offer_native_reset_recovery(*, background=False):
     mode = "수집 이력 초기화" if candidate.mode is Mode.HISTORY else "전체 초기화"
     outcome = {"commit":"기존 초기화 완료 처리","rollback":"기존 원복 완료 처리","disarm":"초기화 예약 해제 · 원본 유지"}[candidate.disposition]
     phase = {"pre_custody":"원본 이동 전 예약 해제","sealed":"보관된 원본 원복", "terminal":"검증된 정리", "closeout":"최종 정리"}[candidate.phase]
-    if g.MessageBox(0, f"작업 ID: {candidate.operation_id}\n유형: {mode}\n"
-                      f"단계: {phase}\n처리: {outcome}\n\n"
-                      "표시된 복구 단계만 계속할까요? "
-                      "아니요를 누르면 복구 기록과 시작 차단 상태를 유지합니다.",
+    retained = ("등록 장비와 설정, 외부 폴더의 자료는 유지합니다." if candidate.mode is Mode.HISTORY
+                else "외부 지정 폴더와 직접 내보낸 파일은 유지합니다.")
+    decision = {"commit":f"{mode}를 마무리할까요? 초기화 대상은 삭제됩니다.",
+                "rollback":"중단된 초기화를 취소하고 기존 자료를 유지하도록 복구를 마칠까요?",
+                "disarm":"초기화 예약을 취소하고 원본을 그대로 둘까요?"}[candidate.disposition]
+    if g.MessageBox(0, f"{retained}\n{decision}\n"
+                      "아니요를 누르면 현재 상태로 종료합니다. AWQM을 다시 열어 복구를 진행하세요.\n\n"
+                      f"유형: {mode}\n단계: {phase}\n처리: {outcome}\n작업 ID: {candidate.operation_id}",
                       title, c.MB_YESNO | c.MB_DEFBUTTON2 | c.MB_ICONWARNING) != c.IDYES:
         return False
     def approved(id_, phase, disposition):

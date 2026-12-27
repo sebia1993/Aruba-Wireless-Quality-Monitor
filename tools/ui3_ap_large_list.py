@@ -36,7 +36,10 @@ def ap_source(request):
     if url.path.endswith("/api/desktop/analysis") and request.method == "POST":
         body = request.post_data_json
         url = urlsplit(body.get("source", "") if isinstance(body, dict) else "")
-    return parse_qs(url.query) if url.path == "/api/observations/aps" else None
+    params = parse_qs(url.query)
+    # Returning from detail can look up recent AP labels when the WLC changes.
+    # This independent request carries IDs, no paging or result table.
+    return params if url.path == "/api/observations/aps" and "recent" not in params else None
 
 
 def check(page, *, service=False):
@@ -63,8 +66,8 @@ def check(page, *, service=False):
 
     expect(rows).to_have_count(25)
     expect(pager).to_contain_text("1 / 25 · 624건")
-    # The overview card may finish its single-row summary while AP status opens.
-    if calls and calls[0].get("size") == ["1"]:
+    # The overview may finish its three-AP preview while AP status opens.
+    if calls and calls[0].get("size") == ["3"]:
         summary = calls.pop(0)
         assert summary["review"] == ["review"] and summary["page"] == ["1"], summary
     assert calls and all(p["size"] == ["25"] for p in calls), calls
@@ -88,6 +91,15 @@ def check(page, *, service=False):
     expect(rows.last.locator("[data-physical-ap]")).to_have_text("SITE-AP-0624")
     expect(pager.get_by_role("button", name="다음")).to_be_disabled()
     measure(lambda: pager.get_by_role("button", name="이전").click(), 50, "12 / 13 · 624건")
+    query = page.locator("#obs-hub-query")
+    measure(lambda: query.fill("SITE-AP-0624"), 1, "1 / 1 · 1건")
+    button = rows.first.locator("[data-physical-ap]")
+    button.click()
+    expect(page.locator(".ap-detail-heading")).to_contain_text("SITE-AP-0624")
+    page.keyboard.press("Escape")
+    expect(button).to_be_focused()
+    expect(query).to_have_value("SITE-AP-0624")
+    measure(lambda: query.fill(""), 50, "12 / 13 · 624건")
 
     page.locator("#obs-radio-filter-details summary").click()
     sort = page.locator("#obs-hub-radio-sort")
@@ -234,6 +246,13 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
     if edit_columns:
         editor = page.locator('.column-settings[data-schema="obs-ap"]')
         dialog = page.locator("dialog.column-editor")
+        editor.click()
+        for label in ("대역 / 채널","채널 사용률 (%)","간섭률 (%)"):
+            field=dialog.get_by_role("checkbox",name=label,exact=True)
+            expect(field).not_to_be_checked()
+            field.check()
+        dialog.get_by_role("button",name="적용",exact=True).click()
+        expect(table.get_by_role("columnheader",name="간섭률 (%)")).to_be_visible()
         editor.click()
         dialog.get_by_role("checkbox",name="간섭률 (%)",exact=True).press("Space")
         dialog.get_by_role("button",name="적용",exact=True).click()

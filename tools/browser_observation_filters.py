@@ -244,8 +244,12 @@ def verify(browser, server):
             expect(action).to_contain_text("정기 수집 시작")
             starts = []
             page.on("request", lambda r: starts.append(1) if r.url.endswith("/api/desktop/devices")
-                    and r.post_data_json.get("action") == "startup_begin" else None)
-            action.evaluate("button => {button.click(); button.click();}")
+                    and r.post_data_json.get("action") in ("startup_begin","start_selected") else None)
+            action.click()
+            confirm = page.locator("#start-selected")
+            expect(confirm).to_be_enabled()
+            assert not starts and not devices.monitor.requests
+            confirm.evaluate("button => {button.click(); button.click();}")
             expect(action).to_contain_text("정기 수집 중지")
             assert len(starts) == 1, starts
             page.locator("#nav [data-view=observations]").click()

@@ -32,7 +32,7 @@ class Monitor:
     def state(self, id):
         return self.states.get(id, {})
 
-    def tray_metadata(self, ids):
+    def tray_metadata(self, ids, *, blocking=True):
         return tuple({"id": dev_id, **{k: self.state(dev_id).get(k) for k in (
             "memory", "hostname", "hostname_status", "running", "status", "connection", "observed_at")},
             "sources": self.state(dev_id).get("sources", ())} for dev_id in ids)

@@ -239,7 +239,7 @@ class SharedAccountTests(unittest.TestCase):
             self.assertEqual(reader()["slots"][0]["observed_at"],first)
             self.assertTrue(reader()["slots"][0]["stale"])
             self.assertTrue(all(x[0]=="WLC-1" and x[1]==HOSTS[0] for x in attempts))
-            web.dispatch({"action":"test_one","id":"WLC-2"})
+            web.dispatch({"action":"test_one","id":"WLC-2", "selection_token":web._selection_guard()})
             until(lambda:not reader()["testing"])
             self.assertEqual(attempts[-1],("WLC-2",HOSTS[1],"common","shared-password"))
             web.dispatch({"action":"revert_wlc_exception","id":"WLC-1"})

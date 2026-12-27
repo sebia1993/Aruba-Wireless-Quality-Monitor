@@ -74,7 +74,8 @@ def exercise(page, role):
                 expect(interval).to_be_disabled()
             expect(page.locator("#interval,#alerts-enabled:visible,#v15-hang-advanced-details")).to_have_count(0)
         if key=="quality":
-            for selector in ("#ap-watch-conditions","#settings-collection-quality","#v15-hang-advanced-details"):
+            expect(page.locator("#availability-settings,#ap-watch-conditions,#settings-watch-link")).to_have_count(0)
+            for selector in ("#settings-collection-quality","#v15-hang-advanced-details"):
                 panel=page.locator(selector)
                 expect(panel).not_to_have_attribute("open","")
                 panel.locator(":scope > summary").press("Enter")

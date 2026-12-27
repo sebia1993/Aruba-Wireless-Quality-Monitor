@@ -89,8 +89,7 @@ class Engine:
         self._ap_area_loss_registry=APAreaLossRegistry()
         self._ap_area_loss_references=()
         self.rf_collector=rf_collector;self.rf_last_ingest=None
-        from .ap_stability_runtime import StabilityRuntime
-        self.stability_runtime=StabilityRuntime(store)
+        self.regular_connections = None
         self.hang_detector=hang_detector
         self.hang_errors=set()
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
@@ -470,16 +469,16 @@ class Engine:
             aligned_tables=[]
             fresh_assoc_by_ctrl={}
             wall=int(self.wall())
-            if not self.error and not self.paused:
+            if self.regular_connections is not None:
                 try:
-                    self.stability_runtime.tick(self.workers,wall)
+                    if self.error or self.paused:
+                        self.regular_connections.clear()
+                    else:
+                        self.regular_connections.tick(self.workers, wall)
                 except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError) as exc:
                     # A failed AP transaction must never stall the Radio ledger.
-                    self.store.stability.problem="AP_STORAGE_OR_INPUT_UNAVAILABLE"
-                    self.stability_runtime.suspend_inventory_rechecks()
-                    record_suppressed_exception("engine.ap_stability",exc)
-            else:
-                self.stability_runtime.suspend_inventory_rechecks()
+                    self.regular_connections.clear()
+                    record_suppressed_exception("engine.regular_connections", exc)
             for name,s in self.snapshots.items():
                 if name in maintenance_blocked:continue
                 if s is None:continue
