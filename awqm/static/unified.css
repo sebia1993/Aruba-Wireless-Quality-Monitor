@@ -1423,3 +1423,42 @@ body[data-screen=settings] #notice:empty {display:none}
 #workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"]) {display:flex;gap:.6rem 1rem;align-items:center;flex-wrap:wrap;padding:.55rem .85rem}
 #workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"])[hidden]{display:none}
 #workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"]) p {margin:0;font-size:.8rem}
+
+/* Leave the AP names and current readings in reach on a 1366 × 768 display. */
+#workspace-panels #overview:has(> #overview-device-control:not([open])) {
+  margin:0 0 .5rem;
+  padding:0;
+  border:0;
+}
+#overview-device-control:not([open]) {margin:0;padding:.15rem .75rem}
+@media screen and (min-width: 900px) {
+  body:is([data-screen=observations],[data-screen=incidents]:has(#incident-rf-filters))
+    #global-search:not(:has(#global-search-advanced[open])) #scope-bar {
+    flex:1 1 28rem;
+    border-top:0;
+    padding-top:0;
+  }
+  #obs-hub:has(> .ap-status-actions:not([hidden])) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:start;
+    column-gap:.6rem;
+  }
+  #obs-hub:has(> .ap-status-actions:not([hidden])) > * {grid-column:1/-1;min-width:0}
+  #workspace #obs-hub:has(> .ap-status-actions:not([hidden])) > .obs-hub-top {
+    grid-area:1/2;
+    align-self:center;
+    padding:0;
+  }
+  #obs-hub:has(> .ap-status-actions:not([hidden])) > .ap-status-actions {
+    grid-area:1/1;
+    align-self:center;
+    margin:0;
+  }
+  #obs-hub .ap-primary-toolbar:not(:has(details[open])) {flex:1 1 29rem}
+  #obs-hub .ap-primary-toolbar:not(:has(details[open])) > label:first-child {flex:1 1 16rem}
+  #obs-hub table[data-column-schema=obs-ap] td {vertical-align:top}
+  #obs-hub table[data-column-schema=obs-ap] th:nth-child(3) {min-width:6.5rem}
+  #obs-hub .obs-hub-body > .hang-observation-coverage {margin:.4rem 0}
+  #obs-hub .obs-hub-body > .ap-metadata-filters {padding:.25rem .5rem;margin:.35rem 0}
+}

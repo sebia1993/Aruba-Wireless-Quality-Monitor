@@ -6634,7 +6634,7 @@ async function renderObservationsHub(parent){
       }else if(obsHubState.tab==="ap"){
         if(obsHubState.apSubView==="physical"){
           statusLine.textContent="AP 목록 (물리 AP) · "+(data.areas?"선택 구역 "+data.total+"대 / 전체 조건 "+data.areas.matched_total+"대":
-            "확인 물리 AP "+data.total+"대")+" · 게시 "+kst(data.published_at)+" (미식별 출처 관측 별도 분리)";
+            "조회 결과 "+data.total+"대")+" · 게시 "+kst(data.published_at)+" (미식별 출처 관측 별도 분리)";
           obsHubState.radioBands=data.operator_summary?.bands || [];
           if(data.areas?.selected && obsHubState.areaChannel==null){
             if(obsHubState.areaId!==data.areas.selected){obsHubState.areaCollapsed=false;obsHubState.areaPicked=false;}
@@ -7264,7 +7264,7 @@ async function renderObservationsHub(parent){
       });
       out.push(metadata);
     }
-    out.push(el("p","Wired MAC·AAC 기반으로 물리 식별이 확인된 AP 목록입니다. 이름·IP만으로 임의 병합하지 않습니다.","obs-legacy-note"));
+    const basis=[el("p","Wired MAC·AAC로 확인된 AP만 표시합니다. 이름이나 IP만으로 합치지 않습니다.","obs-legacy-note")];
     const reference=data.rf_reference;
     if(reference){
       const t=reference.thresholds;
@@ -7273,7 +7273,10 @@ async function renderObservationsHub(parent){
         : `${reference.state==="standard"?"표준":"저장된"} 공통 기준 · 현재 Radio 관측 · 사용률 ${t.utilization.watch}/${t.utilization.danger}% 이상 · 간섭률 ${t.interference.watch}/${t.interference.danger}% 이상 · NF ${t.noise.watch}/${t.noise.danger} dBm 초과. 1시간 평균과 화면의 참고 색상은 별도입니다.`;
       const note=el("p",label+(!data.available||data.paused?" · 현재 관측 자료를 확인하지 못해 평가를 보류합니다.":""),"obs-note");
       note.dataset.apRfReference=reference.state;
-      out.push(note);
+      // Missing evidence changes how a reading should be interpreted. Keep
+      // that warning above the result and put ordinary thresholds after it.
+      if(reference.state==="unverified"||!t||!data.available||data.paused)out.push(note);
+      else basis.push(note);
     }
     const rows=data.rows||[];
     const availableIds=new Set(rows.map(row=>row.id));
@@ -7535,7 +7538,7 @@ async function renderObservationsHub(parent){
       }
       out.push(region);
     }else out.push(...list);
-    out.push(renderInventorySummary(data));
+    out.push(...basis,renderInventorySummary(data));
     target.replaceChildren(...out);
   }
 
@@ -13501,10 +13504,19 @@ function navigate(v,push=true,internal=false){
         const offset=previous.tableScroll[i];
         if(offset){n.scrollLeft=offset[0];n.scrollTop=offset[1];}
       });
-      window.scrollTo(0,previous.scroll);
-      if(afterExit)requestAnimationFrame(()=>{
-        if(revision===visit&&view===v)window.scrollTo(0,previous.scroll);
-      });
+      const restoreScroll=()=>{
+        if(revision!==visit||view!==v)return;
+        window.scrollTo(0,previous.scroll);
+        // After a short scroll to a card on a scaled desktop, the restored
+        // fullscreen action can land underneath the sticky application bar.
+        if(v==="overview"&&previous.scroll>0){
+          const button=$("noc-mode").getBoundingClientRect();
+          const bar=document.querySelector(".topbar")?.getBoundingClientRect();
+          if(bar&&button.bottom>0&&button.top<bar.bottom)window.scrollTo(0,0);
+        }
+      };
+      restoreScroll();
+      if(afterExit)requestAnimationFrame(restoreScroll);
     });
   }
 }

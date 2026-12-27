@@ -8,9 +8,68 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from awqm.diagnostic_view import DiagnosticView
+from awqm.incidents import Incidents
 from awqm.model import Radio
+from awqm.storage import Store
 from tests.test_incident_workspace import synthetic_inventory
 from tools.browser_device_validation import server
+
+
+def exercise_cards(root, browser):
+    """One missing controller and one AP with two risky Radios do not imply an incident."""
+    now = int(time())
+    slots = ["WLC-"+str(i) for i in range(1, 5)]
+    store = Store(root/"data", mode="diagnostic")
+    view = DiagnosticView(store, lambda: now, incidents=Incidents(store))
+    rows = []
+    for i in range(12):
+        ap = f"site:02:00:00:00:00:{i+1:02x}"
+        for k, (band, channel) in enumerate((("5GHz", 44), ("2.4GHz", 6))):
+            rows.append(Radio(f"{ap}:{k}", ap, "AP-"+str(201+i), slots[i//4], band, channel,
+                              now, 88 if i == 0 else 21+i, 2, -94, 7, source="aos8-cli-unvalidated"))
+    store.save_batch(rows)
+    pipeline = {"mode": "standard", "generation": 1, "connected": True,
+                "commands": {"show ap radio-summary": {"status": "success",
+                             "last_success_at": now, "last_success_generation": 1,
+                             "sample_interval": 60, "scheduled_interval": 60}}}
+    controllers = {slot: dict(pipeline=pipeline, strict_fresh=True, identified_count=8,
+                              last_db_commit_at=now) for slot in slots[:3]}
+    view.publish({"radio_observation": {"controllers": controllers},
+                  "coherent_controllers": 3, "expected_controllers": 4,
+                  "registered_controllers": slots}, current=[(r.radio_id, now) for r in rows])
+    try:
+        with server(root) as (base, token, devices):
+            devices.profiles.configure_shared("fixture", "fixture-only", False,
+                                              ["192.0.2."+str(i) for i in range(1, 5)])
+            with patch.object(devices.operations.diagnostics, "view", return_value=view):
+                page = browser.new_page(viewport={"width": 1366, "height": 768})
+                page.set_default_timeout(10000)
+                page.goto(base+"#settings="+token)
+                collection = page.locator("[data-focus-key=overview-collection]")
+                expect(collection).to_contain_text("1대 미수집")
+                expect(collection.locator("strong")).to_have_text("3 / 4대")
+                quality = page.locator("[data-focus-key=overview-quality]")
+                expect(quality.locator("strong")).to_have_text("1대")
+                expect(quality).to_contain_text("Radio 2개")
+                expect(page.locator("[data-focus-key=overview-incidents] strong")).to_have_text("0건")
+                collection.click()
+                missing = page.get_by_role("row").filter(has=page.locator("[data-focus-key=diag-slot-WLC-4]"))
+                expect(missing).to_contain_text("수집 대기")
+                page.locator("#nav [data-view=overview]").click()
+                quality.click()
+                expect(page.locator("#inc-current-candidates")).to_contain_text("AP-201")
+                page.locator("#nav [data-view=observations]").click()
+                first = page.locator("button[data-physical-ap]")
+                expect(first).to_have_count(1)
+                expect(first).to_have_text("AP-201")
+                expect(first).to_be_in_viewport(ratio=1)
+                first.click()
+                expect(page.locator("#detail")).to_contain_text("AP-201")
+                page.close()
+            assert not devices.monitor.requests
+    finally:
+        store.close()
 
 
 def exercise_report_and_search(root, browser):
@@ -153,5 +212,6 @@ def exercise_report_and_search(root, browser):
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp, sync_playwright() as pw, pw.chromium.launch(
             executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
-        exercise_report_and_search(Path(tmp), browser)
-    print("Desktop zero incidents, scoped report, 50/51 coverage, retained AP and scoped client ID PASS")
+        exercise_cards(Path(tmp)/"cards", browser)
+        exercise_report_and_search(Path(tmp)/"search", browser)
+    print("Desktop 3/4 WLC, one AP with two Radios, zero incidents, scoped report, 50/51 coverage, retained AP and scoped client ID PASS")

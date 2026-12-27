@@ -44,6 +44,9 @@ def exercise(page, role):
         page.keyboard.press("Home")
     if writable:
         account = page.locator("#settings-control-account")
+        # On first load the group is present but hidden until the registered
+        # device roster arrives. Enter on a hidden summary targets the old focus.
+        expect(account.locator(":scope > summary")).to_be_visible()
         expect(account).not_to_have_attribute("open","")
         account.locator(":scope > summary").press("Enter")
         expect(account.locator("#v15-control-account-slot")).to_be_visible()
