@@ -80,7 +80,7 @@ def exercise(page, role):
     panel = page.locator("#availability-board")
     expect(panel.get_by_role("heading", name="AP 연결 상태", exact=True)).to_be_visible()
     watch = panel.get_by_role("button", name="AP 연결 감시", exact=True)
-    popup = panel.get_by_role("button", name="장애·복구 팝업 받기", exact=True)
+    popup = panel.get_by_role("button", name="AP 장애·복구 팝업 받기", exact=True)
     expect(watch).to_have_attribute("aria-pressed", "true")
     if role != "desktop":
         expect(popup).to_have_count(0)
@@ -90,7 +90,7 @@ def exercise(page, role):
     if role == "desktop":
         expect(popup).to_be_disabled()
         expect(watch).to_be_disabled()
-        expect(panel.get_by_text("기존 점검 시작 버튼", exact=False)).to_be_visible()
+        expect(panel.get_by_text("현황에서 정기 수집을 시작한 뒤", exact=False)).to_be_visible()
     if role == "admin":
         watch.click()
         expect(watch).to_have_attribute("aria-pressed", "false")
@@ -229,7 +229,7 @@ def exercise(page, role):
         expect(settings).to_contain_text("저장 완료")
         expect(settings.get_by_label("의심 AP 자동 상세 진단")).to_be_checked()
     elif role == "desktop":
-        expect(settings).to_contain_text("데스크톱 전체 알림")
+        expect(settings).to_contain_text("AWQM 전체 알림")
     open_settings_category(page, "데이터 관리")
     page.locator("#settings-retention-reference > summary").click()
     retention = page.locator("#availability-retention")
@@ -358,9 +358,9 @@ def exercise_desktop_popup_consent(page, base, token, view, devices):
     with patch.object(diagnostics, "_runtime", runtime), patch.object(diagnostics, "check_ready"):
         page.goto(base + "#settings=" + token)
         panel = page.locator("#availability-board")
-        popup = panel.get_by_role("button", name="장애·복구 팝업 받기", exact=True)
+        popup = panel.get_by_role("button", name="AP 장애·복구 팝업 받기", exact=True)
         expect(popup).to_be_disabled()
-        expect(panel.get_by_text("데스크톱 전체 알림을 먼저 켜세요", exact=False)).to_be_visible()
+        expect(panel.get_by_text("AWQM 전체 알림을 먼저 켜세요", exact=False)).to_be_visible()
         devices.dispatch({"action": "alerts", "enabled": True})
         page.reload()
         expect(popup).to_be_enabled()

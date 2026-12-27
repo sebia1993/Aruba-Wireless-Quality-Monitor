@@ -292,7 +292,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertFalse(rep_empty["coverage"]["has_stored_history"])
         self.assertEqual(rep_empty["coverage"]["total_samples"], 0)
         self.assertEqual(rep_empty["findings"][0]["status"], "unmeasured")
-        self.assertTrue(any("저장된 Radio 이력이 없습니다" in m for m in rep_empty["missing_and_limits"]))
+        self.assertTrue(any("저장된 측정값이 없습니다" in m for m in rep_empty["missing_and_limits"]))
 
         # Expired / unknown temporary client token: never reconstructs historical client metrics
         rep_client = run_manual_investigation(
@@ -326,14 +326,17 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertIn("'=cmd|AP-MISSING", csv_text)
         self.assertIn("formal_incident_created,false", csv_text)
         self.assertIn("extra_ssh_triggered,false", csv_text)
-        self.assertIn("정식 장애/원인 확정 아님", csv_text)
+        self.assertIn("실제 이용 영향과 원인은 현장에서 확인해야 합니다", csv_text)
 
         html_text = manual_investigation_html(rep).decode("utf-8")
-        self.assertIn("AWQM 수동 조사 참고 보고서", html_text)
-        self.assertIn("추가 SSH 실행 0회", html_text)
-        self.assertIn("정식 장애(Incident)로 자동 등록되지 않으며", html_text)
+        self.assertIn("AWQM 시간대별 조회 보고서", html_text)
+        self.assertIn("장애 기록을 만들거나 장비에 추가로 접속하지 않았습니다", html_text)
+        self.assertIn("실제 이용 영향과 원인은 현장에서 확인해야 합니다", html_text)
+        self.assertIn("자료 집계 간격", html_text)
+        self.assertNotIn("해상도", html_text)
+        self.assertNotIn("미검증(false)", html_text)
         self.assertIn("=cmd|AP-MISSING", html_text)
-        self.assertIn("비활성:", html_text)
+        self.assertIn("일부 지표 미측정", html_text)
 
     def test_precision_eligibility_respects_existing_attestation_and_queue_guardrails(self):
         # Unattested radio is denied precision reservation
@@ -444,7 +447,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         st_html, payload_html = ops.dispatch({"source": f"/api/incidents/manual-investigation.html?{qs}"})
         self.assertEqual(st_html, 200)
         self.assertEqual(payload_html[1], "awqm-manual-investigation.html")
-        self.assertIn("AWQM 수동 조사 참고 보고서".encode("utf-8"), payload_html[2])
+        self.assertIn("AWQM 시간대별 조회 보고서".encode("utf-8"), payload_html[2])
         self.assertGreaterEqual(ops.audit_log().summary()["events"], 3)
 
         # 2) Service HTTPS path (direct GET + queued /api/report-jobs + 400/401/503 fail-closed)
@@ -507,7 +510,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
 
             st, html_raw, _ = req("GET", f"/api/incidents/manual-investigation.html?{qs}", cookie=cookie)
             self.assertEqual(st, 200)
-            self.assertIn("AWQM 수동 조사 참고 보고서".encode("utf-8"), html_raw)
+            self.assertIn("AWQM 시간대별 조회 보고서".encode("utf-8"), html_raw)
 
             # Queued /api/report-jobs export
             st, job_raw, _ = req(

@@ -139,8 +139,8 @@ function renderStorageWarning(overviewStorage) {
   if (suspended) {
     const cause = storage.failure ? desktopFailureText(storage.failure) : startFailure ||
       (storage.reason === "disk_low" ? "디스크 여유 공간 부족" : "저장소 쓰기·접근 확인 필요");
-    text = (startFailure ? "점검 시작 실패 · " : "") + "이력 저장 일시 중단 · " + cause + " · 마지막 관측은 참고용입니다.";
-  } else if (startFailure) text = "점검 시작 실패 · " + startFailure;
+    text = (startFailure ? "정기 수집 시작 실패 · " : "") + "이력 저장 일시 중단 · " + cause + " · 마지막 관측은 참고용입니다.";
+  } else if (startFailure) text = "정기 수집 시작 실패 · " + startFailure;
   else if (readFailure) text = "장비 상태 조회 실패 · " + readFailure;
   else if (["maintenance_state_invalid", "maintenance_state_unwritable"].includes(storage?.warning?.reason))
     text = "이력 저장 보호 · " + desktopFailureText(storage.warning);
@@ -203,12 +203,12 @@ async function api(data, client=false) {
   return writes?window.AwqmUnified.trackDesktopWrite(data.action,send):send();
 }
 const apPopupLabels={
-  windows_disabled:"이 PC의 AWQM 알림 꺼짐",
-  monitor_disabled:"AP 가용성 감시 꺼짐",
-  silent_observation:"무알림 관찰 켜짐",
-  ap_consent_missing:"AP 트레이 수신 동의 없음",
-  scope_unconfirmed:"현재 등록 장비와 일치하는 승인 범위 미확인",
-  monitor_inactive:"현재 로컬 관측 실행은 확인되지 않음",
+  windows_disabled:"AWQM 전체 알림이 꺼져 있습니다. 전체 알림을 켜세요.",
+  monitor_disabled:"AP 연결 감시를 켜세요.",
+  silent_observation:"‘기록만 남기고 팝업 끄기’를 해제하세요.",
+  ap_consent_missing:"‘AP 장애·복구 팝업 받기’를 켜세요.",
+  scope_unconfirmed:"감시할 WLC 그룹과 등록 장비가 일치하는지 확인하세요.",
+  monitor_inactive:"현황에서 정기 수집이 실행 중인지 확인하세요.",
   settings_ready:"수신 설정 조건 충족 · 실제 Windows 팝업 표시는 미확인",
   unverified:"AP 알림 설정을 확인하지 못함",
 };
@@ -216,7 +216,7 @@ let apPopupRead=null, apPopupSerial=0;
 function renderApPopupReadiness(){
   const output=$("ap-popup-readiness");
   if(!output||output.closest("[hidden]")||document.hidden)return;
-  const show=label=>{const value="AP 가용성 팝업 · "+label;if(output.textContent!==value)output.textContent=value;};
+  const show=label=>{const value="AP 장애·복구 팝업 · "+label;if(output.textContent!==value)output.textContent=value;};
   if(!token||!snapshot){show("저장된 설정 확인 전");return;}
   const key=`${snapshot.observation_scope_revision}|${snapshot.alerts_enabled}|${snapshot.handoff_pending}`;
   if(apPopupRead?.key!==key){apPopupRead=null;++apPopupSerial;}
@@ -333,7 +333,7 @@ function showDevicePanel(name, tab = "devices") {
   $("alerts-settings").hidden = !legacy && tab !== "quality";
   $("data-settings").hidden = !legacy && tab !== "data";
   if(unifiedShell){
-    const id="data-settings", wrapperId="settings-storage-details", label="저장 공간 및 보존 상태 자세히 보기";
+    const id="data-settings", wrapperId="settings-storage-details", label="저장 공간·보존 기간·날짜별 이력 삭제";
       const panel=$(id);let wrapper=$(wrapperId);
       if(!wrapper){wrapper=el("details");wrapper.id=wrapperId;wrapper.className="settings-secondary-disclosure";
         wrapper.append(el("summary",label));panel.before(wrapper);wrapper.append(panel);}
@@ -405,7 +405,7 @@ const registrationLabels = Object.freeze({
   identified_mm:"MM 유형 확인 · 조회 권한 확인 필요",
   identified_wlc:"WLC 유형 확인 · 조회 권한 확인 필요",
   role_unknown:"유형 확인 필요", auth_failed:"로그인 거부 · 공통 계정 확인 필요",
-  not_attempted:"미시도 대기", trust_required:"SSH 신뢰 확인 필요", role_blocked:"권한 확인 필요", role_conflict:"선택한 유형과 확인된 유형이 다름 · 수집 보류",
+  not_attempted:"아직 연결을 확인하지 않음", trust_required:"SSH 신뢰 확인 필요", role_blocked:"권한 확인 필요", role_conflict:"선택한 유형과 확인된 유형이 다름 · 수집 보류",
   unreachable:"응답 없음", close_failed:"연결 종료 확인 필요", connection_failed:"연결 확인 실패",
   start_failed:"수집 시작 실패 · 다시 확인"
 });
@@ -445,7 +445,6 @@ function syncAppendRegistration(blocked){
   $("append-cancel-review").hidden=!appendReview;
   const needs=Boolean(snapshot?.slots.length&&snapshot.account.username&&!snapshot.account.has_password);
   $("append-credential").hidden=!needs;
-  $("append-devices").textContent="연결 확인";
   $("append-devices").disabled=blocked||edited||!snapshot?.slots.length||!$("append-device-hosts").value.trim()||
     (needs&&!$("append-device-password").value);
   $("append-confirm-review").hidden=!appendReview;
@@ -472,7 +471,6 @@ function renderRegistrationWizard(wizard) {
   $("wizard-next").disabled=blocked||checkingAddresses||!$("hosts").value.trim();
   $("wizard-back").hidden=step===1;
   $("wizard-back").disabled=blocked;
-  $("wizard-test").textContent="연결 확인";
   $("wizard-test").hidden=step!==2;
   $("wizard-test").disabled=blocked||!$("hosts").value.trim()||
     (existing ? $("username").value.trim()!==snapshot.account.username :
@@ -482,7 +480,7 @@ function renderRegistrationWizard(wizard) {
   $("wizard-start").textContent=registrationActionLabel(wizardReview);
   $("wizard-review").hidden=!reviewing;
   $("wizard-status").textContent=step===1?"줄바꿈, 쉼표, 탭으로 구분한 관리 IP를 붙여넣으세요.":
-    step===3?"새 주소를 모두 등록합니다. 정기 점검은 등록 후 현황에서 시작하세요.":
+    step===3?"목록에 저장해도 정기 수집은 시작되지 않습니다.":
     busy?"신규 장비의 연결 응답을 확인 중입니다.":
     "공통 조회 계정으로 연결을 확인합니다. 아직 장비를 등록하지 않습니다.";
 }
@@ -510,14 +508,22 @@ function registrationRows(result, list){
   const need=outcomes.filter(row=>!row.verified);
   list.replaceChildren(...[...need,...outcomes.filter(row=>row.verified)].map(row=>
     el("li",row.address+" · "+registrationLabels[row.code])));
-  const protection=outcomes.some(row=>row.code==="close_failed")?" · 연결 종료 미확인으로 추가 접속 보류":
-    outcomes.some(row=>row.code==="auth_failed")?" · 계정 보호로 추가 로그인 보류":"";
+  const closeFailed=result.statuses.includes("close_failed"), authFailed=result.statuses.includes("auth_failed");
   const count=outcomes.length, verified=count-need.length;
-  const message="연결 확인 완료 "+verified+"대 · 확인 필요 "+need.length+"대"+protection;
-  return {count,message};
+  let message="연결 확인 완료 "+verified+"대 · 확인 필요 "+need.length+"대";
+  if(closeFailed)message+=" · 연결 종료 미확인으로 추가 접속 보류";
+  else if(authFailed)message+=" · 계정 보호로 추가 로그인 보류";
+  if(need.length)message+=" · 연결 확인이 필요한 "+need.length+"대도 포함됩니다.";
+  else message+=".";
+  if(result.statuses.includes("not_attempted")){
+    message+=closeFailed?" 앞 장비의 연결 종료를 확인한 뒤 다시 시도하세요.":
+      authFailed?" 앞 장비의 계정 문제를 해결한 뒤 다시 확인하세요.":
+      " 아직 확인하지 않은 장비의 연결을 다시 확인하세요.";
+  }
+  return {count,message:message+" 정기 수집은 현황에서 시작하세요."};
 }
 function registrationActionLabel(review){
-  return review?review.count+"대 모두 등록":"모두 등록";
+  return review?review.count+"대 목록에 저장":"목록에 저장";
 }
 function showWizardReview(result, revision){
   const {count,message}=registrationRows(result,$("wizard-review-rows"));
@@ -529,7 +535,7 @@ function showWizardReview(result, revision){
 function registrationComplete(saved, count){
   if(saved.registered!==count)throw Error("저장 확정 여부를 확인할 수 없습니다. 다시 저장하기 전에 최신 장비 목록을 확인하세요.");
   const receipt=registrationReceipt={revision:saved.revision,ids:saved.added.map(row=>row.id),backup:"확인 중"};
-  $("registration-message").textContent="장비 "+count+"대를 등록했습니다. 현황에서 점검할 장비를 선택하세요.";
+  $("registration-message").textContent="장비 "+count+"대를 등록했습니다. 현황에서 수집할 장비를 선택하세요.";
   window.AwqmUnified.localResponse("/api/operations/backup-schedule").then(response=>{
     if(!response.ok)throw Error("unavailable");
     return response.json();
@@ -542,8 +548,8 @@ function registrationComplete(saved, count){
 function renderRegistrationDefaults(){
   if(!snapshot||!registrationReceipt)return;
   const seconds=snapshot.quiet_collection?.effective_seconds||snapshot.interval;
-  $("registration-defaults").textContent="현재 수집 간격 "+seconds+"초 · 이 PC의 트레이 알림 "+
-    (snapshot.alerts_enabled?"켜짐":"꺼짐")+" · 예약 백업 "+registrationReceipt.backup+" · 정기 점검은 자동으로 시작되지 않습니다.";
+  $("registration-defaults").textContent="현재 수집 간격 "+seconds+"초 · AWQM 전체 알림 "+
+    (snapshot.alerts_enabled?"켜짐":"꺼짐")+" · 예약 백업 "+registrationReceipt.backup+" · 정기 수집은 자동으로 시작되지 않습니다.";
 }
 function noteEdit() {
   if(wizardVisible()){
@@ -625,13 +631,13 @@ function deviceControlState(slot){
   if(slot.collection_paused)return "사용자 일시정지";
   if(slot.running){
     if(slot.observed_at&&!slot.stale&&slot.observation==="정상 관측")return "첫 수집 완료 · "+observationText(slot);
-    return "점검 중 · "+connectionText(slot)+" · "+observationText(slot);
+    return "정기 수집 중 · "+connectionText(slot)+" · "+observationText(slot);
   }
   if(needsRegistrationAttention(slot))return attentionLabel(deviceAttentionState(slot));
   if(slot.status==="중지됨"&&!slot.registration_review)return eligibleForStart(slot)?
-    "점검 중지 · 이 장비를 다시 수집하려면 점검 시작을 누르세요.":"점검 중지 · 시작 조건을 확인하세요.";
-  if(verifiedConnection(slot))return "연결 확인 완료 · 점검 시작 전";
-  return "점검 중지 · "+connectionText(slot);
+    "정기 수집 중지 · 이 장비를 다시 수집하려면 정기 수집 시작을 누르세요.":"정기 수집 중지 · 시작 조건을 확인하세요.";
+  if(verifiedConnection(slot))return "연결 확인 완료 · 정기 수집 시작 전";
+  return "정기 수집 중지 · "+connectionText(slot);
 }
 function renderDeviceControl(slot,blocked){
   const panel=$("overview-device-control");
@@ -690,7 +696,7 @@ function renderDeviceControl(slot,blocked){
   $("overview-start-count").textContent=eligible.length?
     "시작 가능 "+eligible.length+"대 · 선택 "+selectedStarts.size+"대 (최대 20대)":"현재 시작할 수 있는 장비가 없습니다.";
   $("start-selected").disabled=blocked||pendingStart||!selectedStarts.size;
-  $("start-selected").textContent=selectedStarts.size?"선택한 "+selectedStarts.size+"대 점검 시작":"선택 장비 점검 시작";
+  $("start-selected").textContent=selectedStarts.size?"선택한 "+selectedStarts.size+"대 정기 수집 시작":"선택 장비 정기 수집 시작";
 }
 function requestSelectedStart(ids){
   if(busy||pendingStart||!snapshot||view!=="overview"||!ids.length||ids.length>20)return;
@@ -699,7 +705,7 @@ function requestSelectedStart(ids){
   const request={action:"start_selected",ids,revision:snapshot.observation_scope_revision};
   if(!snapshot.account.has_password&&rows.some(row=>!row.account_exception)){
     startPrompt=request;
-    $("start-selected-summary").textContent="선택한 "+ids.length+"대 점검에 사용할 공통 조회 계정의 비밀번호를 입력하세요. 이 PC에 저장하지 않습니다.";
+    $("start-selected-summary").textContent="선택한 "+ids.length+"대의 정기 수집에 사용할 공통 조회 계정 비밀번호를 입력하세요. 이 PC에 저장하지 않습니다.";
     $("start-selected-credential").showModal();
     return;
   }
@@ -709,15 +715,15 @@ async function beginSelectedStart(request){
   if(!request||busy||pendingStart||view!=="overview"||!snapshot||request.revision!==snapshot.observation_scope_revision)return;
   pendingStart=true;
   const feedback=$("device-control-result");
-  feedback.textContent="선택한 "+request.ids.length+"대 점검 시작 요청 중";
+  feedback.textContent="선택한 "+request.ids.length+"대 정기 수집 시작 요청 중";
   try{
     await act(async()=>{
       try{
         const reply=await api(request);
-        if(reply.start_state==="already_starting")throw Error("다른 점검 시작 요청을 처리하고 있습니다. 진행 상태를 확인하세요.");
-        if(!reply.ok)throw Error("점검 요청 결과를 확인하지 못했습니다. 현재 상태를 확인하세요.");
+        if(reply.start_state==="already_starting")throw Error("다른 정기 수집 시작 요청을 처리하고 있습니다. 진행 상태를 확인하세요.");
+        if(!reply.ok)throw Error("정기 수집 시작 요청 결과를 확인하지 못했습니다. 현재 상태를 확인하세요.");
         selectedStarts.clear();
-        feedback.textContent="선택한 "+request.ids.length+"대 점검 시작 요청 · 인증 및 첫 수집 결과는 장비별로 확인하세요.";
+        feedback.textContent="선택한 "+request.ids.length+"대 정기 수집 시작 요청 · 인증 및 첫 수집 결과는 장비별로 확인하세요.";
       }catch(error){
         if(!error.sessionClosed)feedback.textContent=error.message;
         throw error;
@@ -777,7 +783,7 @@ $("recheck-device").onclick=()=>{
   const payload={action:"verify_device_batch",ids:[selected],revision:snapshot.observation_scope_revision};
   if(!$("recheck-credential").hidden)payload.password=$("recheck-password").value;
   $("recheck-password").value="";
-  act(payload,"선택한 장비만 다시 확인합니다. 정기 점검은 현황에서 시작하세요.");
+  act(payload,"선택한 장비만 다시 확인합니다. 정기 수집은 현황에서 시작하세요.");
 };
 
 function renderControls() {
@@ -792,7 +798,7 @@ function renderControls() {
     &&(snapshot.account.has_password||snapshot.slots.some(slot=>slot.account_exception?.has_password));
   $("test-all-saved").disabled=$("preflight").disabled=!checkable;
   if(edited){
-    savedCheckNote.textContent="저장하지 않은 변경이 있습니다. 먼저 저장한 후 전체 점검을 선택하세요.";
+    savedCheckNote.textContent="저장하지 않은 변경이 있습니다. 저장한 뒤 전체 로그인 확인 또는 전체 수집 권한 사전 점검을 선택하세요.";
     savedCheckNote.dataset.draft="true";
   }else if(savedCheckNote.dataset.draft){
     savedCheckNote.textContent="";
@@ -880,7 +886,7 @@ function renderExceptionControls(blocked){
   }
   const override=slot?.account_exception;
   const state=slot?.exception_status;
-  const labels={testing:"선택 WLC 인증 확인 중",collect_waiting:"인증 성공 · 현황에서 점검 시작 가능",
+  const labels={testing:"선택 WLC 인증 확인 중",collect_waiting:"인증 성공 · 현황에서 정기 수집 시작 가능",
     collect_starting:"인증 성공 · 수집 시작 중",collect_started:"수집 연결 확인 · 첫 관측 대기",
     collect_failed:"인증 성공 · 수집 시작 실패",
     auth_failed:"인증 실패 · 기존 설정 유지",key_changed:"SSH 키 변경 · 기존 설정 유지",
@@ -1024,14 +1030,14 @@ function attentionLabel(state){
 }
 function attentionInstruction(state){
   if(state==="auth_failed")return "선택 장비의 개별 계정 또는 공통 계정을 확인하세요.";
-  if(state==="not_attempted")return "공통 계정 확인 후 남은 장비만 재확인하세요.";
+  if(state==="not_attempted")return "앞 장비의 연결 문제를 해결한 뒤 이 장비의 연결을 다시 확인하세요.";
   if(state==="role_unknown"||state==="role_conflict")return "장비 유형을 확인한 다음 조회 권한을 재확인하세요.";
   if(state==="trust_required")return "장비 SSH 키를 직접 확인한 다음 연결을 재검증하세요.";
   if(state==="identified_mm"||state==="identified_wlc"||state==="role_blocked")return "장비의 읽기 전용 조회 권한을 확인하세요.";
   if(state==="close_failed")return "장비 연결 종료를 확인한 뒤 다시 조회하세요.";
   if(state==="ssh_algorithm_incompatible")return "장비의 SSH 알고리즘 호환성을 확인하세요.";
   if(state==="unreachable")return "장비 IP 및 네트워크 응답을 확인하세요.";
-  return state?"선택 장비의 연결 상태를 재확인하세요.":"점검 시작과 수집 관리는 이 장비의 현황에서 진행하세요.";
+  return state?"선택 장비의 연결 상태를 재확인하세요.":"현황에서 이 장비의 정기 수집을 시작하거나 중지하세요.";
 }
 const deviceTableCollator=new Intl.Collator("ko",{numeric:true});
 function renderTestResults() {
@@ -1323,7 +1329,7 @@ function diagnosticsCell(slotId, source) {
     "제목/머리글: 제목 " + metric(safe.title_count, "회") + linesText + " · 머리글 " + metric(safe.header_count, "회") + " · 열 " + metric(safe.header_column_count, "개"),
     "행수/합계: 수신 " + metric(safe.received_row_count, "행") + " / 합계 " + metric(safe.declared_row_count, "행") + " · 부가 합계: " + (secondaryLabels[safe.secondary_consistency] || "미확인"),
     "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
-    "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
+    "출처: " + (safe.source_kind || "미확인") + " · 현장 검증을 거치지 않은 자료입니다."
   ];
   for (const text of items.concat(deviceStructureLines(safe.structure))) list.append(el("li", text));
   details.append(list);
@@ -1347,7 +1353,7 @@ function connectionText(slot) {
   return slot.connection;
 }
 function observationText(slot) {
-  if (slot.status === "중지됨") return slot.observed_at ? "점검 중지 · 이전 값" : "점검 중지 · 미측정";
+  if (slot.status === "중지됨") return slot.observed_at ? "정기 수집 중지 · 이전 값" : "정기 수집 중지 · 미측정";
   if (slot.stale && slot.observed_at) {
     if (!slot.running || slot.retry_at || slot.status === "재접속 중") return "관측 중단 · 이전 값";
     if (!slot.current_command) return "갱신 지연 · 이전 값";
@@ -1473,7 +1479,7 @@ function render() {
   observationFilters.render(data.name, data);
   $("observed").textContent=data.scope==="all"?"전체 WLC 검색 · 출처별 관측 (통합/장애 확정 아님)":s
     ? [deviceName(s),connectionText(s),observationText(s),
-      s.next_poll_at && s.running && !s.retry_at ? "다음 점검 " + timestamp(s.next_poll_at) : ""].filter(Boolean).join(" · ")
+      s.next_poll_at && s.running && !s.retry_at ? "다음 수집 " + timestamp(s.next_poll_at) : ""].filter(Boolean).join(" · ")
     : "등록된 WLC가 없습니다.";
   renderSources(s, data);
   const table=$("readings");table.replaceChildren();
@@ -1771,8 +1777,8 @@ async function configure() {
           if(reordered && !c.added && !c.removed)diff.push("장비 순서 변경");
           diff.push("해제될 표시 그룹 "+c.lost_groups+"개", "해제될 개별 계정 예외 "+c.lost_exceptions+"개");
           if(preview.removed_running) diff.push("삭제 대상 중 수집 실행 "+preview.removed_running+"대");
-          if(preview.batch_cancelled_if_applied) diff.push("진행 중인 일괄 점검 취소");
-          if(preview.probe_cancelled_if_applied) diff.push("진행 중인 개별 계정 점검 취소");
+          if(preview.batch_cancelled_if_applied) diff.push("진행 중인 일괄 연결 확인 취소");
+          if(preview.probe_cancelled_if_applied) diff.push("진행 중인 개별 계정 확인 취소");
         } else {
           diff.push("이 목록은 상세 영향 미리보기 범위를 초과했습니다.");
         }
@@ -1793,7 +1799,7 @@ async function configure() {
       // Summarize the edit without rendering addresses, account names or credentials.
       if(!confirm(diff.join(" · ")+"\n"+action))return;
     }
-    await act(data,"공통 계정과 WLC 목록을 저장했습니다. 점검은 현황에서 시작하세요.");
+    await act(data,"공통 계정과 WLC 목록을 저장했습니다. 정기 수집은 현황에서 시작하세요.");
   } catch (error) { status(error.message); }
 }
 /* Display groups stay local to this Windows profile. Opening this editor never
@@ -2150,7 +2156,7 @@ function setDeviceRole(role){
   if(!window.confirm(deviceName(slot)+"의 등록 유형을 "+role.toUpperCase()+"로 바꿀까요? 이 장비의 연결과 예약을 중지하고 임시 관측 자료를 지웁니다.")){
     renderControls();return;
   }
-  act({action:"device_role",id:slot.id,host:slot.profile.host,role}, "장비 유형을 변경했습니다. 연결 진단 후 점검을 시작하세요.");
+  act({action:"device_role",id:slot.id,host:slot.profile.host,role}, "장비 유형을 변경했습니다. 연결을 확인한 뒤 정기 수집을 시작하세요.");
 }
 $("device-role")?.addEventListener("change",()=>setDeviceRole($("device-role").value));
 $("device-role-switch")?.addEventListener("click",()=>setDeviceRole(active()?.role_check?.observed));
@@ -2179,7 +2185,7 @@ $("next").addEventListener("click",()=>{page++;refresh();});
 if (!unifiedShell) $("refresh").addEventListener("click",refresh);
 if (unifiedShell) window.awqmRefreshDevices = refresh;
 $("save").addEventListener("click",configure);
-$("retry").addEventListener("click", () => act({action:"test_one",id:selected}, "선택한 WLC의 연결 진단을 요청했습니다."));
+$("retry").addEventListener("click", () => act({action:"test_one",id:selected}, "선택한 WLC의 연결을 한 번 확인합니다."));
 async function retryRunningCollection(id){
   const slot=snapshot?.slots.find(s=>s.id===id);
   if(!slot?.running||slot.collection_paused||snapshot.handoff_pending)
@@ -2220,7 +2226,7 @@ $("pause-wlc").addEventListener("click",()=>{
   if(!slot?.profile||$("pause-wlc").disabled)return;
   if(!slot.collection_paused)return interruptCollection(slot,"pause_wlc");
   act({action:"resume_wlc",id:slot.id,header_revision:snapshot.observation_scope_revision},
-      slot.registration_review?"일시정지를 해제했습니다. 연결 확인을 마친 후 점검 시작을 누르세요.":
+      slot.registration_review?"일시정지를 해제했습니다. 연결 확인을 마친 후 정기 수집 시작을 누르세요.":
       "선택 WLC에 수집 재개를 요청했습니다.");
 });
 $("wizard-next").addEventListener("click", async () => {
@@ -2258,7 +2264,7 @@ function runSavedCheck(action){
     const scope=result?.check_scope;
     $("saved-check-scope").textContent=scope?
       "마지막 요청: "+scope.scheduled+"대 · 건너뜀: 수집 중 "+scope.running+"대 · 일시정지 "+scope.paused+"대":
-      "저장된 장비의 점검을 요청했습니다. 장비별 상태에서 결과를 확인하세요.";
+      "저장된 장비에 대한 일회성 확인을 요청했습니다. 장비별 상태에서 결과를 확인하세요.";
   },login?"저장된 장비의 SSH 로그인 확인을 요청했습니다. 정기 수집은 시작하지 않습니다.":
           "저장된 장비의 기본 조회 권한을 확인합니다. 정기 수집은 시작하지 않습니다.");
 }
@@ -2299,7 +2305,7 @@ $("wizard-start").addEventListener("click", async () => {
       $("password").value="";
       delete payload.password;
     }
-  },()=>"장비 "+count+"대를 등록했습니다. 현황에서 점검을 시작하세요.");
+  },()=>"장비 "+count+"대를 등록했습니다. 현황에서 정기 수집을 시작하세요.");
   if(registrationReceipt&&!$("registration-complete").hidden)$("registration-message").focus();
 });
 $("stop").addEventListener("click",()=>{
@@ -2372,7 +2378,7 @@ $("append-confirm-review").addEventListener("click",async()=>{
     try{
       registrationComplete(await api(payload),count);
       $("append-device-hosts").value="";
-      output.textContent=count+"대 등록 · 기존 장비와 계정 유지 · 현황에서 점검 시작";
+      output.textContent=count+"대 등록 · 기존 장비와 계정 유지 · 현황에서 정기 수집 시작";
       appendVisible=false;
     }catch(error){
       if(!error.sessionClosed)output.textContent=error.message;

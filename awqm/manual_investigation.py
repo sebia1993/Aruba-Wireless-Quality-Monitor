@@ -9,6 +9,11 @@ import csv
 import html
 import io
 import re
+import secrets
+import sqlite3
+from copy import deepcopy
+from dataclasses import dataclass, field
+from time import monotonic
 
 from .diagnostic_view import WINDOWS, _BAND_ORDER, _quality_visible
 from .incident_reports import CANDIDATES, STATES, line, time_label
@@ -28,14 +33,18 @@ from .search_filters import validate_filters
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _TARGET_KINDS = frozenset(("wlc", "ap", "radio", "client"))
 _MAX_WLC_RADIOS = 50
+_MAX_SNAPSHOTS = 4
+_SNAPSHOT_IDLE_SECONDS = 15 * 60
+_INTERVALS = {"raw": "원본 측정값", "5m": "5분", "1h": "1시간"}
+_RELATED_LIMIT = 50
 _PRECISION_REASON_LABELS = {
-    "manual_detail_disabled": "수동 정밀 조회(Client Table) 정책이 비활성화되어 있습니다.",
-    "observation_unavailable": "현재 최신 게시 관측이 유효하지 않거나 수집이 일시 중지되었습니다.",
-    "current_attested_congestion_required": "현재 관측된 지속 혼잡(PERSISTENT · 사용률 75% 이상) Radio만 정밀 조회를 예약할 수 있습니다.",
-    "physical_ap_identity_unavailable": "물리 AP 식별자(Wired MAC)를 확인할 수 없어 정밀 조회를 예약할 수 없습니다.",
-    "client_attestation_unavailable": "단말 정밀 조회가 비활성화되었거나 현재 연결에서 사용할 수 없습니다.",
-    "collection_paused": "대상 WLC 수집이 일시 중지되어 있습니다.",
-    "eligible": "현재 관측된 지속 혼잡 조건을 충족합니다 (실제 실행 시 기존 대기열·CPU 보호·쿨다운을 재확인합니다).",
+    "manual_detail_disabled": "설정에서 단말 정보 추가 조회가 꺼져 있습니다.",
+    "observation_unavailable": "최근 측정값을 확인할 수 없거나 수집을 일시 중지했습니다.",
+    "current_attested_congestion_required": "현재 채널 사용률이 75% 이상이고 혼잡이 지속되는 Radio만 추가 조회를 예약할 수 있습니다.",
+    "physical_ap_identity_unavailable": "AP의 유선 MAC 주소를 확인할 수 없어 추가 조회를 예약할 수 없습니다.",
+    "client_attestation_unavailable": "단말 정보 추가 조회가 꺼져 있거나 현재 연결에서 지원되지 않습니다.",
+    "collection_paused": "이 WLC의 수집을 일시 중지했습니다.",
+    "eligible": "승인하면 추가 조회를 예약합니다. 실행 전 대기 순서와 CPU 부하, 재조회 가능 시간을 확인합니다.",
 }
 
 
@@ -84,6 +93,16 @@ def _check_precision_eligibility(view, radio_token, manual_available):
     }
 
 
+def _radio_order(row):
+    return (-int(row.get("observed_at") or 0), row["ap_name"].casefold(),
+            _BAND_ORDER.get(row["band"], 3), row["id"])
+
+
+def _ap_token(view, row):
+    physical = view.ap_index.get(row["id"])
+    return view.token("obs-ap\0" + physical) if physical else None
+
+
 def run_manual_investigation(
     view,
     *,
@@ -97,9 +116,14 @@ def run_manual_investigation(
     manual_available=None,
     controller="",
     report_at=None,
+    _batch_rows=None,
+    _related=None,
+    _contexts=None,
 ):
     """Analyze retained historical Radio data and overlapping Incidents without SSH or DB writes."""
     validate_filters(controller, "")
+    if role not in ("operator", "admin"):
+        raise ValueError("unauthorized investigation")
     if target_kind not in _TARGET_KINDS:
         raise ValueError("invalid target_kind")
     if resolution not in WINDOWS:
@@ -144,15 +168,8 @@ def run_manual_investigation(
         clients_on_target = []
 
         if target_kind == "wlc":
-            matching = [r for r in view.rows if r["controller"] == target_id]
-            matching.sort(
-                key=lambda r: (
-                    -int(r.get("observed_at") or 0),
-                    r["ap_name"].casefold(),
-                    _BAND_ORDER.get(r["band"], 3),
-                    r["id"],
-                )
-            )
+            matching = (_batch_rows if _batch_rows is not None else
+                        sorted((r for r in view.rows if r["controller"] == target_id), key=_radio_order))
             radios_in_scope = len(matching)
             radios_truncated = radios_in_scope > _MAX_WLC_RADIOS
             selected_rows = matching[:_MAX_WLC_RADIOS]
@@ -226,6 +243,7 @@ def run_manual_investigation(
         if controller and target_info["controller"] != controller:
             raise ValueError("target outside controller scope")
         radio_ids = {view.index[r["id"]] for r in selected_rows if r["id"] in view.index}
+        physical_tokens = {row["id"]: _ap_token(view, row) for row in selected_rows}
 
     # Read retained SQLite history for each resolved Radio (read-only, zero SSH).
     raw = resolution == "raw"
@@ -237,7 +255,8 @@ def run_manual_investigation(
     all_first = []
     all_last = []
     all_sources = set()
-    all_contexts = set()
+    all_contexts = set() if _contexts is None else _contexts
+    history_basis = getattr(view, "history_basis", "recorded_controller" if raw else "current_membership")
     any_history_truncated = False
     any_incomplete = False
     any_attested_radio = False
@@ -252,6 +271,8 @@ def run_manual_investigation(
         hist = view.history(row["id"], start, end, resolution, controller=controller if raw else "",
                             include_radio_clients=source == "desktop" and report_at is not None)
         h_rows = hist["rows"]
+        if hist.get("history_basis") == "membership_unconfirmed":
+            history_basis = "membership_unconfirmed"
         if hist["truncated"]:
             any_history_truncated = True
         cov = hist["coverage"]
@@ -324,9 +345,9 @@ def run_manual_investigation(
                 "code": "RF04",
                 "label": CANDIDATES["RF04"],
                 "level": level,
-                "basis": f"저장 이력 최대 사용률 {round(max_util, 1)}% (기준선 50/75%, 위험 {danger_samples}·주의 {watch_samples}표본)",
+                "basis": f"최대 채널 사용률 {round(max_util, 1)}% (주의 50% 이상, 위험 75% 이상)",
                 "formal_verdict": False,
-                "caveat": "관측 기반 기준선 참고이며 원인 확정·실제 서비스 장애 판정이 아닙니다.",
+                "caveat": "채널 사용률만으로 실제 이용 영향이나 원인을 판단할 수 없습니다.",
             })
         if (max_interf is not None and max_interf >= INTERF_WATCH) or (worst_noise is not None and worst_noise > NOISE_WATCH):
             level = "danger" if ((max_interf is not None and max_interf >= INTERF_DANGER) or (worst_noise is not None and worst_noise > NOISE_DANGER)) else "watch"
@@ -334,14 +355,14 @@ def run_manual_investigation(
             if max_interf is not None:
                 parts.append(f"최대 간섭률 {round(max_interf, 1)}%")
             if worst_noise is not None:
-                parts.append(f"최대 NF {round(worst_noise, 1)} dBm")
+                parts.append(f"최대 잡음 {round(worst_noise, 1)} dBm")
             candidates.append({
                 "code": "RF07",
                 "label": CANDIDATES["RF07"],
                 "level": level,
-                "basis": "저장 이력 " + " · ".join(parts) + " (기준선 간섭 10/30% · NF >-90/>-80 dBm)",
+                "basis": " · ".join(parts) + " (간섭률은 주의 10%·위험 30% 이상, 잡음은 주의 -90·위험 -80 dBm 초과)",
                 "formal_verdict": False,
-                "caveat": "인접 Wi-Fi 경합(RF05/RF06) 배제 여부는 별도 Neighbor 관측이 필요하며 원인 확정이 아닙니다.",
+                "caveat": "주변 Wi-Fi의 채널 사용이 영향을 줬는지 확인하려면 인접 AP의 측정값이 필요합니다.",
             })
         if not h_rows:
             finding_status = "unmeasured"
@@ -351,12 +372,12 @@ def run_manual_investigation(
             finding_status = "watch"
         elif incomplete_samples > 0:
             finding_status = "incomplete"
-            withheld.append("일부 저장 표본의 RF 지표가 누락되어 정상으로 간주하지 않습니다.")
+            withheld.append("일부 무선 지표를 측정하지 못해 전체 상태를 판단할 수 없습니다.")
         else:
             finding_status = "normal_reference"
 
         if not assessed:
-            withheld.append("현재 유효한 품질 평가가 없어 이력 표본만 표시합니다.")
+            withheld.append("현재 품질을 평가할 수 없어 저장된 측정값만 표시합니다.")
 
         precision = _check_precision_eligibility(view, row["id"], manual_available)
         precision_targets.append({
@@ -369,6 +390,7 @@ def run_manual_investigation(
 
         radio_findings.append({
             "radio_id": row["id"],
+            "physical_ap_id": physical_tokens[row["id"]],
             "ap_name": row["ap_name"],
             "controller": row["controller"],
             "band": row["band"],
@@ -397,20 +419,22 @@ def run_manual_investigation(
             "precision": precision,
         })
 
-    # Query overlapping existing formal Incidents in the same window (without creating any!).
-    related_incidents = []
-    if view.incidents is not None and target_info["controller"]:
-        inc_band = target_info["band"] or ""
-        inc_page = view.incident_list(
-            1,
-            "all",
-            start,
-            end,
-            size=50,
-            controller=target_info["controller"],
-            band=inc_band,
-            radio_ids=None if target_kind=="wlc" else radio_ids,
-        )
+    # This is a separate, WLC-wide query even when history is read in batches.
+    related_incidents, related_total = [], None
+    if _related is not None:
+        related_incidents, related_total = _related
+    elif view.incidents is not None and target_info["controller"] and (target_kind == "wlc" or radio_ids):
+        try:
+            inc_page = view.incident_list(
+                1, "all", start, end, size=_RELATED_LIMIT,
+                controller=target_info["controller"], band=target_info["band"] or "",
+                radio_ids=None if target_kind == "wlc" else radio_ids,
+            )
+        except (sqlite3.Error, OSError, RuntimeError):
+            # Missing RF records must not prevent viewing real historical measurements.
+            inc_page = {}
+        if getattr(view, "history_basis", None) != "membership_unconfirmed":
+            related_total = inc_page.get("total")
         for inc in inc_page.get("rows") or ():
             related_incidents.append({
                 "incident_id": inc["incident_id"],
@@ -427,34 +451,7 @@ def run_manual_investigation(
                 "review": inc.get("review"),
             })
 
-    missing_and_limits = [
-        "수동 조사 결과는 저장 이력 기반 참고 분석이며 정식 장애(Incident)로 자동 등록되지 않고 실제 서비스 영향·원인을 확정하지 않습니다.",
-        "빈 구간·미수집 구간은 무선 정상 상태나 서비스 복구를 의미하지 않습니다.",
-        "과거 단말별 시계열은 DB에 저장하지 않으므로 복원하지 않습니다. 단말별 Airtime도 수집·저장·추정하지 않습니다.",
-    ]
-    if target_kind == "client" and client_snapshot is None:
-        missing_and_limits.insert(
-            0,
-            "선택한 임시 단말 관측이 만료되었거나 현재 관측 목록에 없습니다. 미저장 과거 단말 데이터는 복원할 수 없습니다.",
-        )
-    if not target_info["resolved"] and target_kind != "client":
-        missing_and_limits.insert(0, "선택한 대상에 해당하는 현재 저장 Radio 관측을 찾을 수 없습니다.")
-    if total_samples == 0:
-        missing_and_limits.append("지정한 기간과 해상도에 저장된 Radio 이력이 없습니다 (미수집·미집계·보존기간 만료 가능).")
-    if not any_attested_radio and not any_observed_radio:
-        missing_and_limits.append("현재 유효한 품질 평가가 없어 이력 표본을 기준으로 분석했습니다.")
-    if any_incomplete:
-        missing_and_limits.append("일부 저장 표본에 사용률·간섭률·Noise 누락이 있으며 정상으로 간주하지 않았습니다.")
-    if radios_truncated or any_history_truncated:
-        missing_and_limits.append("조회 상한으로 일부 Radio 또는 과거 표본이 생략되었습니다. 대상을 좁히거나 기간을 줄여 확인하세요.")
-    if not related_incidents:
-        missing_and_limits.append("지정 기간에 자동 기록된 정식 장애 이력이 없습니다 (자동 이력 없이도 보유 자료 기반 수동 분석을 수행함).")
-    if controller and not raw:
-        missing_and_limits.insert(0, "선택 WLC에 현재 속한 Radio의 집계 이력입니다. 과거 집계에는 WLC 정보가 없어 소속 변경 전 표본도 포함될 수 있습니다.")
-    if resolution != "raw":
-        missing_and_limits.append("5분/1시간 집계는 완료된 과거 일자의 비무효 집계만 조회합니다.")
-
-    return {
+    report = {
         "investigation_type": "manual_reference_analysis",
         "source": source,
         "role": role,
@@ -478,6 +475,11 @@ def run_manual_investigation(
             "radios_in_scope": radios_in_scope,
             "radios_analyzed": len(radio_findings),
             "radios_truncated": radios_truncated,
+            "radios_with_history": sum(item["observed_samples"] > 0 for item in radio_findings),
+            "history_basis": history_basis,
+            "related_incidents_total": related_total,
+            "related_incidents_truncated": related_total is not None and related_total > len(related_incidents),
+            "incomplete_metrics": any_incomplete,
             "history_truncated": any_history_truncated,
             "total_samples": total_samples,
             "valid_samples": total_valid_samples if total_valid_known else None,
@@ -502,17 +504,207 @@ def run_manual_investigation(
         "current_clients": clients_on_target[:20],
         "current_attested_clients": [c for c in clients_on_target if c.get("scope") == "locally_attested_client_table"][:20],
         "precision_targets": precision_targets,
-        "missing_and_limits": missing_and_limits,
     }
+    report["missing_and_limits"] = _limitations(report)
+    return report
+
+
+def _limitations(report):
+    target, cov = report["target"], report["coverage"]
+    notes = []
+    if not target["resolved"] and target["kind"] == "client":
+        notes.append("현재 확인할 수 없는 단말입니다. 과거 단말별 기록은 복원할 수 없습니다.")
+    elif not cov["radios_in_scope"]:
+        notes.append("현재 선택한 범위에서 조회할 수 있는 Radio가 없습니다.")
+    elif cov["history_basis"] == "membership_unconfirmed":
+        notes.append("해당 기간의 WLC 소속을 확인할 수 없어 측정값을 표시하지 않습니다.")
+    elif not cov["has_stored_history"]:
+        notes.append("조회한 Radio에 이 기간과 자료 집계 간격으로 저장된 측정값이 없습니다. 수집 여부와 보관 기간을 확인하세요.")
+    if cov["radios_truncated"]:
+        notes.append(f"전체 Radio {cov['radios_in_scope']}개 중 {cov['radios_analyzed']}개를 조회했습니다. 나머지는 개별 AP로 조회하세요.")
+    if cov["history_truncated"]:
+        notes.append("일부 Radio는 저장값이 조회 한도를 넘어 일부만 표시합니다. 기간을 줄여 다시 조회하세요.")
+    if cov["incomplete_metrics"]:
+        notes.append("일부 지표 미측정은 주의·위험과 동시에 표시될 수 있습니다. 같은 측정값을 중복해서 더하지 마세요.")
+    if cov["related_incidents_total"] is None:
+        notes.append("같은 기간의 무선 위험 기록 건수를 확인할 수 없습니다.")
+    elif cov["related_incidents_truncated"]:
+        notes.append(f"같은 기간의 무선 위험 기록 {cov['related_incidents_total']}건 중 {_RELATED_LIMIT}건만 표시합니다. Radio 조회 수와 별개입니다.")
+    if cov["complete_days_only"]:
+        notes.append("5분·1시간 집계는 하루가 끝난 뒤 집계를 마친 자료만 표시합니다.")
+        if target["controller"] and cov["history_basis"] != "membership_unconfirmed":
+            notes.append("현재 선택한 WLC의 Radio 기준입니다. 과거 집계에는 WLC 정보가 없어 소속 변경 전 자료가 포함될 수 있습니다.")
+    notes.extend((
+        "저장된 자료로 분석한 결과입니다. 실제 이용 영향과 원인은 현장에서 확인해야 합니다.",
+        "측정값이 없는 구간은 정상 여부나 복구 여부를 판단할 수 없습니다.",
+        "과거 단말별 기록과 단말별 무선 사용 시간은 저장하지 않습니다.",
+    ))
+    return notes
+
+
+class InvestigationChanged(ValueError):
+    """A continuation or export can no longer prove the original authorized scope."""
+
+
+@dataclass
+class _Investigation:
+    binding: tuple
+    radios: tuple
+    pages: dict = field(default_factory=dict)
+    contexts: set = field(default_factory=set)
+    expires: float = 0
+
+    @property
+    def total(self):
+        return max(1, (len(self.radios) + _MAX_WLC_RADIOS - 1) // _MAX_WLC_RADIOS)
+
+    def result(self, token, index):
+        """Only the requested page goes over the wire. An export uses all completed pages."""
+        parts = [self.pages[i] for i in sorted(self.pages)]
+        complete = len(parts) == self.total
+        if index is None and not complete:
+            raise InvestigationChanged
+        report = dict(parts[0])
+        coverage = [part["coverage"] for part in parts]
+        cov = report["coverage"] = dict(coverage[0])
+        cov.update(radios_in_scope=len(self.radios), context_count=len(self.contexts),
+                   sources=sorted({s for c in coverage for s in c["sources"]}))
+        for key in ("total_samples", "valid_samples", "radios_analyzed", "radios_with_history"):
+            if cov[key] is not None:
+                cov[key] = sum(c[key] for c in coverage)
+        for key in ("history_truncated", "has_stored_history", "incomplete_metrics"):
+            cov[key] = any(c[key] for c in coverage)
+        for key, choose in (("first_at", min), ("last_at", max)):
+            stamp = cov[key] = choose((c[key] for c in coverage if c[key] is not None), default=None)
+            cov[key + "_kst"] = timestamp(stamp) if stamp is not None else "미확인"
+        states = {p["validation_state"]["field_quality"] for p in parts}
+        quality = next(q for q in ("attested_present", "aos8_observed", "unattested_or_expired") if q in states)
+        report["validation_state"] = dict(report["validation_state"], field_quality=quality)
+        for key in ("findings", "precision_targets"):
+            report[key] = (self.pages[index][key] if index is not None else
+                           [item for part in parts for item in part[key]])
+        report["missing_and_limits"] = _limitations(report)
+        if index is None:
+            return report
+        report["batch"] = dict(snapshot=token, index=index, total=self.total, complete=complete)
+        return deepcopy(report)
+
+
+def _binding(view, args, owner):
+    scope = getattr(view, "observation_scope", None)
+    identity = None
+    if scope:
+        if scope.problem or args["target_id"] not in scope.slots:
+            raise InvestigationChanged
+        identity = (scope.mode, scope.configured, scope.observed, scope.management_area, scope.slots)
+    # A normal collector refresh advances "now". Compare only authorization
+    # intervals for this WLC inside the requested historical window.
+    windows = getattr(view, "history_windows", None)
+    start, end = args["start"], args["end"]
+    allowed = None if windows is None else tuple(sorted(
+        (max(start, lo), min(end, hi)) for slot, lo, hi in windows
+        if slot == args["target_id"] and lo < end and start < hi))
+    return owner, identity, allowed, tuple(sorted(args.items()))
+
+
+def investigation_query(view, query, *, source, role, manual_available, owner=None, exporting=False):
+    """Validate the same query for a single read, a WLC continuation, or a report."""
+    args = dict(target_kind=query["target_kind"], target_id=query["target_id"],
+                controller=query.get("controller", ""), start=int(query["start"]), end=int(query["end"]),
+                report_at=int(query["report_at"]) if "report_at" in query else None,
+                resolution=query.get("resolution", "raw"), source=source, role=role)
+    if "batch" not in query and "snapshot" not in query:
+        return run_manual_investigation(view, manual_available=manual_available, **args)
+
+    token, number = query.get("snapshot"), query.get("batch")
+    if (args["target_kind"] != "wlc" or role not in ("operator", "admin")
+            or (token is not None and not _HEX32.fullmatch(token))
+            or (number is not None and not re.fullmatch(r"[1-9][0-9]{0,6}", number))
+            or exporting != (number is None) or (not token and number != "1")):
+        raise ValueError("invalid investigation continuation")
+    index = int(number) if number else None
+    controller = args["target_id"]
+    validate_filters(controller)
+    if not controller or (args["controller"] and args["controller"] != controller):
+        raise ValueError("invalid investigation controller")
+    binding = _binding(view, args, owner)
+    cache = view.investigation_snapshots
+    with view.lock:
+        for stale in [key for key, entry in cache.items() if entry.expires <= monotonic()]:
+            del cache[stale]
+        rows = {r["id"]: r for r in view.rows if r["controller"] == controller}
+        if token:
+            scan = cache.get(token)
+            if scan is None or scan.binding != binding or any(key not in rows for key in scan.radios):
+                raise InvestigationChanged
+            if exporting or index in scan.pages:
+                return scan.result(token, index)
+            if index > scan.total:
+                raise ValueError("invalid investigation batch")
+        else:
+            scan = _Investigation(binding, tuple(r["id"] for r in sorted(rows.values(), key=_radio_order)))
+        offset = (index - 1) * _MAX_WLC_RADIOS
+        selected = [rows[rid] for rid in scan.radios[offset:offset + _MAX_WLC_RADIOS]]
+        first = scan.pages.get(1)
+        related = (first["related_incidents"], first["coverage"]["related_incidents_total"]) if first else None
+
+    # Do not hold the publication lock during SQLite reads. A failed batch
+    # contributes neither rows nor counters, and can be retried independently.
+    contexts = set()
+    page = run_manual_investigation(view, **args, manual_available=manual_available,
+                                    _batch_rows=selected, _related=related, _contexts=contexts)
+    with view.lock:
+        if token:
+            if cache.get(token) is not scan:
+                raise InvestigationChanged
+        else:
+            token = secrets.token_hex(16)
+            if len(cache) >= _MAX_SNAPSHOTS:
+                del cache[min(cache, key=lambda key: cache[key].expires)]
+            cache[token] = scan
+        if index not in scan.pages:
+            scan.pages[index] = page
+            scan.contexts.update(contexts)
+        scan.expires = monotonic() + _SNAPSHOT_IDLE_SECONDS
+        return scan.result(token, index)
 
 
 _FINDING_STATUS_LABELS = {
-    "danger": "기준선 위험 참고",
-    "watch": "기준선 주의 참고",
-    "incomplete": "일부 지표 누락 (정상 아님)",
-    "normal_reference": "기준선 이내 (참고)",
-    "unmeasured": "저장 표본 없음",
+    "danger": "위험 기준 도달",
+    "watch": "주의 기준 도달",
+    "incomplete": "일부 지표 미측정",
+    "normal_reference": "기준 이내",
+    "unmeasured": "저장된 측정값 없음",
 }
+
+
+def _finding_label(item, cov):
+    if cov["history_basis"] == "membership_unconfirmed":
+        return "당시 WLC 소속 확인 불가"
+    label = _FINDING_STATUS_LABELS[item["status"]]
+    if item["incomplete_samples"] and item["status"] != "incomplete":
+        label += " · 일부 지표 미측정"
+    return label
+
+
+def _related_label(report):
+    total = report["coverage"]["related_incidents_total"]
+    if total is None:
+        return "집계 확인 불가"
+    if total > _RELATED_LIMIT:
+        return f"총 {total}건 중 {_RELATED_LIMIT}건 표시"
+    return f"{total}건"
+
+
+def _time_points(report):
+    """Project the very same three observations as the screen, never station identities."""
+    labels = {"before": "발생 전", "at": "발생 시각", "after": "발생 후"}
+    for item in report["findings"]:
+        for sample in item.get("report_samples", ()):
+            values = [sample.get(k) for k in ("channel", "clients", "utilization", "interference", "noise")]
+            yield (item["ap_name"], sample.get("controller") or item["controller"], item["band"],
+                   labels[sample["offset"]], timestamp(sample["at"]),
+                   *("미측정" if v is None else v for v in values))
 
 
 def manual_investigation_csv(report):
@@ -523,13 +715,16 @@ def manual_investigation_csv(report):
     cov = report["coverage"]
     w.writerow(["section", "field", "value"])
     for k, v in (
-        ("notice", "수동 참고 분석 · 정식 장애/원인 확정 아님 · 실제 서비스 영향 미확인 · 현장 미검증(false)"),
+        ("notice", "시간대별 조회 · 저장된 자료로 분석한 결과입니다. 실제 이용 영향과 원인은 현장에서 확인해야 합니다."),
         ("target_kind", t["kind"]),
         ("target_label", t["label"]),
         ("controller", t["controller"] or "미확인"),
         ("window_kst", f"{win['start_kst']} ~ {win['end_kst']}"),
         ("resolution", f"{win['resolution']} (최대 보존 {win['max_retention_days']}일)"),
+        ("interval_label", _INTERVALS[win["resolution"]]),
         ("radios_analyzed", f"{cov['radios_analyzed']} / {cov['radios_in_scope']}"),
+        ("radios_with_history", cov["radios_with_history"]),
+        ("related_incidents", _related_label(report)),
         ("total_samples", cov["total_samples"]),
         ("data_range_kst", f"{cov['first_at_kst']} ~ {cov['last_at_kst']}"),
         ("sources", ", ".join(cov["sources"]) or "미확인"),
@@ -538,6 +733,8 @@ def manual_investigation_csv(report):
         ("extra_ssh_triggered", "false"),
     ):
         w.writerow(["summary", k, cell(v)])
+    if "report_at" in win:
+        w.writerow(["summary", "report_at_kst", timestamp(win["report_at"])])
     for idx, note in enumerate(report["missing_and_limits"], 1):
         w.writerow(["limits", f"limit_{idx}", cell(note)])
 
@@ -549,13 +746,13 @@ def manual_investigation_csv(report):
         "peak_at_kst", "reference_candidates", "precision_eligible", "precision_reason",
     ])
     for item in report["findings"]:
-        cand_text = "; ".join(f"{c['code']}({c['label']}): {c['basis']}" for c in item["candidates"]) or "기준선 초과 참고 후보 없음"
+        cand_text = " · ".join(f"{c['label']} ({c['basis']})" for c in item["candidates"]) or "해당 없음"
         w.writerow([
             cell(item["ap_name"]),
             cell(item["controller"]),
             cell(item["band"]),
             cell(item["channel"]),
-            cell(_FINDING_STATUS_LABELS.get(item["status"], item["status"])),
+            cell(_finding_label(item, cov)),
             item["samples"],
             item["danger_samples"],
             item["watch_samples"],
@@ -569,10 +766,16 @@ def manual_investigation_csv(report):
             cell(item["precision"]["reason_label"]),
         ])
 
+    if "report_at" in win:
+        w.writerow([])
+        w.writerow(["ap_name", "controller", "band", "offset", "at_kst", "channel", "radio_clients",
+                    "utilization_pct", "interference_pct", "noise_dbm"])
+        for point in _time_points(report):
+            w.writerow([cell(v) for v in point])
     w.writerow([])
     w.writerow(["related_incident_id", "ap_name", "controller", "band", "first_at_kst", "last_at_kst", "display_state", "candidates"])
     if not report["related_incidents"]:
-        w.writerow(["없음", "", "", "", "", "", "지정 기간 자동 기록 정식 장애 없음", ""])
+        w.writerow(["", "", "", "", "", "", _related_label(report), ""])
     else:
         for inc in report["related_incidents"]:
             w.writerow([
@@ -603,19 +806,32 @@ def manual_investigation_html(report):
                 item["controller"],
                 item["band"],
                 item["channel"],
-                _FINDING_STATUS_LABELS.get(item["status"], item["status"]),
-                f"{item['samples']} (위험 {item['danger_samples']} / 주의 {item['watch_samples']} / 누락 {item['incomplete_samples']})",
+                _finding_label(item, cov),
+                f"{item['samples']} (위험 {item['danger_samples']} / 주의 {item['watch_samples']} / 일부 미측정 {item['incomplete_samples']})",
                 "미측정" if item["max_utilization"] is None else f"{item['max_utilization']}%",
                 "미측정" if item["max_interference"] is None else f"{item['max_interference']}%",
                 "미측정" if item["worst_noise"] is None else f"{item['worst_noise']} dBm",
                 time_label(item["peak_at"]),
-                "; ".join(f"{c['code']} {c['basis']}" for c in item["candidates"]) or "참고 후보 없음",
-                ("예약 가능" if item["precision"]["eligible"] else "비활성: " + item["precision"]["reason_label"]),
+                " · ".join(c["basis"] for c in item["candidates"]) or "해당 없음",
+                ("승인 후 예약 가능" if item["precision"]["eligible"] else item["precision"]["reason_label"]),
             )
         )
         + "</tr>"
         for item in report["findings"]
-    ) or '<tr><td colspan="12">분석 대상 저장 Radio가 없습니다.</td></tr>'
+    ) or '<tr><td colspan="12">조회할 Radio가 없습니다.</td></tr>'
+
+    comparison = ""
+    if "report_at" in win:
+        points = "".join("<tr>" + "".join(f"<td>{e(line(v))}</td>" for v in point) + "</tr>"
+                         for point in _time_points(report))
+        comparison = (
+            f"<h2>발생 시각 {e(timestamp(win['report_at']))} 전후 측정값</h2>"
+            "<p>각 Radio에서 발생 시각에 가장 가까운 값입니다. 단말 수는 해당 Radio에서 측정한 수입니다.</p>"
+            "<table><thead><tr><th>AP</th><th>WLC</th><th>대역</th><th>구간</th><th>측정 시각 KST</th>"
+            "<th>채널</th><th>단말 수</th><th>사용률 %</th><th>간섭률 %</th><th>잡음 dBm</th></tr></thead>"
+            f"<tbody>{points}</tbody></table>" if points else
+            f"<p>발생 시각 {e(timestamp(win['report_at']))} 전후에 표시할 측정값이 없습니다.</p>"
+        )
 
     inc_rows = "".join(
         "<tr>"
@@ -634,31 +850,32 @@ def manual_investigation_html(report):
         )
         + "</tr>"
         for inc in report["related_incidents"]
-    ) or '<tr><td colspan="8">지정 기간에 자동 기록된 정식 장애 이력이 없습니다.</td></tr>'
+    ) or f'<tr><td colspan="8">{_related_label(report)}</td></tr>'
 
     return (
         "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
-        "<title>AWQM 수동 조사 참고 보고서</title>"
+        "<title>AWQM 시간대별 조회 보고서</title>"
         "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111;line-height:1.5}"
         "table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px}"
         "th,td{border:1px solid #bbb;padding:6px 8px;text-align:left}th{background:#f2f5f7}"
         ".warn{border-left:4px solid #9a5b00;padding:8px 12px;background:#fff8eb}</style></head><body>"
-        f"<h1>AWQM 수동 조사 참고 보고서 · {e(line(t['label']))}</h1>"
-        "<div class='warn'><strong>주의:</strong> 본 보고서는 보유 저장 이력 기반의 참고 분석입니다. "
-        "정식 장애(Incident)로 자동 등록되지 않으며, 실제 서비스 영향·근본 원인·현장 품질 승인을 확정하지 않습니다. "
-        "과거 단말 시계열과 단말별 Airtime은 저장·복원하지 않습니다. 추가 SSH 실행 0회.</div>"
-        "<h2>1. 조사 범위 및 보유 자료</h2><ul>"
-        f"<li>대상: {e(line(t['kind']))} · {e(line(t['label']))} (WLC: {e(line(t['controller'] or '미확인'))})</li>"
-        f"<li>조회 기간 (KST): {e(win['start_kst'])} ~ {e(win['end_kst'])} · 해상도 {e(win['resolution'])} (최대 보존 {win['max_retention_days']}일)</li>"
-        f"<li>분석 Radio: {cov['radios_analyzed']} / {cov['radios_in_scope']} · 저장 표본 {cov['total_samples']}건 · 자료 범위 {e(cov['first_at_kst'])} ~ {e(cov['last_at_kst'])}</li>"
-        f"<li>데이터 출처: {e(', '.join(cov['sources']) or '미확인')} · 현장 검증: 미검증(false)</li>"
+        f"<h1>AWQM 시간대별 조회 보고서 · {e(line(t['label']))}</h1>"
+        "<div class='warn'>이 조회로 장애 기록을 만들거나 장비에 추가로 접속하지 않았습니다.</div>"
+        "<h2>조회 범위</h2><ul>"
+        f"<li>WLC {e(line(t['controller'] or '미확인'))}</li>"
+        f"<li>조회 기간 (KST) {e(win['start_kst'])} ~ {e(win['end_kst'])} (종료 시각 제외)</li>"
+        f"<li>자료 집계 간격 {_INTERVALS[win['resolution']]} · 최대 보관 {win['max_retention_days']}일</li>"
+        f"<li>Radio {cov['radios_in_scope']}개 중 {cov['radios_analyzed']}개 조회 · 저장값이 있는 Radio {cov['radios_with_history']}개</li>"
+        f"<li>저장된 측정값 {cov['total_samples']}건 · 측정 기간 {e(cov['first_at_kst'])} ~ {e(cov['last_at_kst'])}</li>"
+        f"<li>자료 출처 {e(', '.join(cov['sources']) or '미확인')}</li>"
+        f"<li>같은 기간의 무선 위험 기록 {_related_label(report)}</li>"
         "</ul>"
-        f"<h2>2. 부족 정보 및 미확인 한계</h2><ul>{limits_li}</ul>"
-        "<h2>3. 저장 이력 기반 Radio 참고 분석 및 정밀 조회 가능 여부</h2>"
-        "<table><thead><tr><th>AP</th><th>WLC</th><th>대역</th><th>채널</th><th>참고 상태</th><th>표본(위험/주의/누락)</th>"
-        "<th>최대 사용률</th><th>최대 간섭률</th><th>최대 NF</th><th>피크 시각 KST</th><th>관측 기반 참고 후보</th><th>정밀 조회(Client Table)</th></tr></thead>"
+        f"<h2>결과를 읽을 때</h2><ul>{limits_li}</ul>{comparison}"
+        "<h2>Radio별 무선 품질</h2>"
+        "<table><thead><tr><th>AP</th><th>WLC</th><th>대역</th><th>최근 채널</th><th>무선 지표</th><th>조회한 자료 수</th>"
+        "<th>최대 사용률</th><th>최대 간섭률</th><th>최대 잡음</th><th>주의·위험 참고 시각 KST</th><th>판단 근거</th><th>단말 정보 추가 조회</th></tr></thead>"
         f"<tbody>{finding_rows}</tbody></table>"
-        "<h2>4. 동일 기간 기존 정식 장애 이력 (참고 연계)</h2>"
+        "<h2>같은 기간의 무선 위험 기록</h2>"
         "<table><thead><tr><th>이력 ID</th><th>AP</th><th>WLC</th><th>대역</th><th>최초 관측</th><th>마지막 관측</th><th>상태</th><th>후보</th></tr></thead>"
         f"<tbody>{inc_rows}</tbody></table></body></html>"
     ).encode("utf-8")

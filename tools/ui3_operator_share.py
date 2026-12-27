@@ -58,7 +58,7 @@ def verify_service_wlc(pw):
             open_ap_mode(page, "ap")
             open_all_ap(page)
             page.locator("#content").get_by_role("button", name="TEST-FIRST-AP", exact=True).click()
-            page.locator("#detailBody").get_by_role("button", name="이력·조치", exact=True).click()
+            page.locator("#detailBody").get_by_role("button", name="장애 이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             context.close()
 
@@ -109,7 +109,7 @@ def verify(browser):
             assert sections["ssids"]["available"], (name, sections["ap_name"],
                 sections["controller"], devices.operations.desktop_observation_cache()["bss_rows"])
             expect(out.locator(".operator-rf-brief")).to_be_visible()
-            out.get_by_role("button", name="이력·조치", exact=True).click()
+            out.get_by_role("button", name="장애 이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             out.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
             out.locator(".ap-ssid-details > summary").click()

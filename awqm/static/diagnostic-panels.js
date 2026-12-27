@@ -1585,6 +1585,9 @@ window.AwqmDiagnosticPanels = (() => {
       recurrentButton.onclick=()=>readWeekly("recurrent");
 
       const reasonMap = window.AwqmUnified?.radioReasonLabel || (c => c || "미확인");
+      const resolutionLabel = value => String(value || "raw").split("+").map(
+        part => ({raw: "원본 측정값", "5m": "5분", "1h": "1시간", "1d": "1일"})[part] || "미확인"
+      ).join(" + ");
       const presetLabels = {
         live: "실시간 (15분)",
         "1h": "1시간",
@@ -1745,7 +1748,7 @@ window.AwqmDiagnosticPanels = (() => {
           if(data.business_hours!==weeklyBiz.checked) throw Error("RF business hours scope mismatch");
           if (background && root.contains(document.activeElement)) return false;
           state.lastRanking = data;
-          headStatus.textContent = data.label + " · " + data.band + " · " + (presetLabels[data.preset] || data.preset) + " · 해상도 " + (data.resolution || "raw");
+          headStatus.textContent = data.label + " · " + data.band + " · " + (presetLabels[data.preset] || data.preset) + " · 자료 집계 간격 " + resolutionLabel(data.resolution);
           if (background && resultsHost) {
             const scroll = [...resultsHost.querySelectorAll(".table-wrap")].map(n => n.scrollLeft);
             resultsHost.replaceChildren(...renderResults(state.groupsData, data).childNodes);
@@ -2009,7 +2012,7 @@ window.AwqmDiagnosticPanels = (() => {
             strip.append(box);
           };
           addItem("확인 / 수집 WLC", "확인 " + (cov.members ?? 0) + "대 · 수집 " + (cov.observed_members ?? 0) + "/" + (cov.members ?? 0) + " (등록 전체 " + (cov.registered_controllers ?? cov.members ?? 0) + "대)");
-          addItem("조회 구간 (KST · 종료 미포함)", (ranking.start_kst || "미확인") + " ~ " + (ranking.end_kst || "미확인") + " · " + (ranking.resolution || "raw"));
+          addItem("조회 구간 (KST · 종료 미포함)", (ranking.start_kst || "미확인") + " ~ " + (ranking.end_kst || "미확인") + " · 자료 집계 간격 " + resolutionLabel(ranking.resolution));
           let gcpText = "미측정";
           if (gcp.status === "complete" && gcp.max != null) {
             gcpText = gcp.max + "대 (" + (gcp.at_kst || "미확인") + " · " + gcp.observed_members + "/" + gcp.expected_members + " WLC)";

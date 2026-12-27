@@ -90,7 +90,7 @@ begin
     Result := '기존 AWQM 서비스가 등록되어 있습니다. 중복 수집을 방지하려면 관리자에게 기존 버전의 서비스 등록 해제를 요청하세요.'
   { The launcher already requested a clean exit. Catch a restart during setup startup. }
   else if FindWindowByClassName('AWQM.Desktop') <> 0 then
-    Result := 'AWQM이 실행 중입니다. 트레이에서 AWQM 종료를 선택한 뒤 업데이트를 다시 실행하세요.';
+    Result := 'AWQM이 실행 중입니다. 작업 표시줄 시계 옆 AWQM 아이콘을 오른쪽 클릭하고 ‘AWQM 종료’를 선택한 뒤 설치 파일을 다시 실행하세요.';
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

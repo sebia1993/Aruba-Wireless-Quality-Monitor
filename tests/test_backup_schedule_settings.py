@@ -27,6 +27,15 @@ class SettingsTests(TestCase):
         if fields is not None:req["fields"]=fields
         with patch("time.time",return_value=self.clock):
             return self.ops.dispatch(req,restore_owner="session",authorize_restore=guard)
+    def test_recovery_means_a_new_verified_backup(self):
+        from awqm.backup_schedule import BackupRun, backup_event_text, backup_schedule_transition
+        failed=backup_schedule_transition(None,BackupRun("failed"),at=self.clock,due=self.clock,next_at=None)
+        recovered=backup_schedule_transition(failed,BackupRun("verified"),
+                                             at=self.clock+1,due=self.clock,next_at=None)
+        self.assertEqual(recovered["state"],"recovered")
+        self.assertIn("예약 백업 정상화 · 새 백업 검증 완료",backup_event_text(recovered))
+        self.assertNotIn("복원",backup_event_text(recovered))
+
     def test_default_read_then_explicit_opt_in_replay_disable(self):
         status,value=self.call()
         self.assertEqual(status,200)

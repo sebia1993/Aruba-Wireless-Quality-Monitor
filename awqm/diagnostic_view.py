@@ -122,6 +122,8 @@ class DiagnosticView:
         self.operator_rf_episodes=OperatorRFEpisodes();self.operator_rf_continuity=OperatorRFContinuity()
         self.operator_radio_duration=OperatorRadioDuration()
         self.incident_radio_review=RadioReviewFrames()
+        # Request-local scoped copies share this bounded, in-memory cache and lock.
+        self.investigation_snapshots = {}
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
         self._radio_scores = {}
         self._ap_owner_refs={}
@@ -1292,7 +1294,9 @@ class DiagnosticView:
                             "observed_samples":len(rows) if resolution=="raw" else sum(r["observed"] for r in rows),
                             "valid_samples":None if resolution=="raw" else sum(r["valid"] for r in rows),
                             "complete_days_only":resolution!="raw"},
-                "note":"Field-unvalidated observations. Aggregates cover completed, non-invalidated closed days only; missing intervals are not zero or service recovery. Risk counts are threshold-matching samples, not incident counts, durations or confirmed impact."}
+                "note":("현장 검증 전 자료입니다. 집계에는 하루가 끝나고 유효성이 유지된 날짜의 기록만 포함합니다. "
+                        "수집 기록이 비어 있어도 측정값이 0이거나 서비스가 정상화됐다고 판단할 수 없습니다. "
+                        "위험 횟수는 기준을 충족한 측정값의 수입니다. 장애 건수나 지속 시간, 실제 이용 영향을 뜻하지 않습니다.")}
     
     def current_incidents(self):
         with self.lock:

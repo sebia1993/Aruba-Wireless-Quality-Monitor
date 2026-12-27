@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -47,18 +48,18 @@ def exercise_cards(root, browser):
                 page.set_default_timeout(10000)
                 page.goto(base+"#settings="+token)
                 collection = page.locator("[data-focus-key=overview-collection]")
-                expect(collection).to_contain_text("1대 미수집")
+                expect(collection).to_contain_text("1대 최신 자료 확인 필요")
                 expect(collection.locator("strong")).to_have_text("3 / 4대")
                 quality = page.locator("[data-focus-key=overview-quality]")
                 expect(quality.locator("strong")).to_have_text("1대")
-                expect(quality).to_contain_text("Radio 2개")
-                expect(page.locator("[data-focus-key=overview-incidents] strong")).to_have_text("0건")
+                expect(quality).to_contain_text("확인 필요 AP")
+                expect(page.locator("[data-focus-key=overview-incidents]")).to_have_count(0)
                 collection.click()
                 missing = page.get_by_role("row").filter(has=page.locator("[data-focus-key=diag-slot-WLC-4]"))
                 expect(missing).to_contain_text("수집 대기")
                 page.locator("#nav [data-view=overview]").click()
                 quality.click()
-                expect(page.locator("#inc-current-candidates")).to_contain_text("AP-201")
+                expect(page.locator("#quality-suspect-count")).to_contain_text("1대")
                 page.locator("#nav [data-view=observations]").click()
                 first = page.locator("button[data-physical-ap]")
                 expect(first).to_have_count(1)
@@ -102,38 +103,69 @@ def exercise_report_and_search(root, browser):
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(base+"#settings="+token)
-            step=page.locator("[data-focus-key=overview-incidents]")
-            expect(step.locator("strong")).to_have_text("0건")
             scope=page.locator("#global-wlc")
             scope.select_option("WLC-1")
-            expect(step.locator("strong")).to_have_text("0건")
-            step.click()
-            page.get_by_role("button", name="신고 시각 조사", exact=True).click()
+            page.locator("#nav [data-view=observations]").click()
+            page.locator("#ap-time-search").click()
             expect(page.locator("#manual-target-select")).to_have_value("WLC-1")
             report = page.locator("#manual-report-at")
             report.fill(datetime.fromtimestamp(at, kst).strftime("%Y-%m-%dT%H:%M"))
-            page.get_by_role("button", name="신고 전후 조회").click()
+            # A transient failure on the final Radio must not publish a partial report.
+            batches = []
+            def fail_last_once(route):
+                source = urlsplit(route.request.post_data_json["source"])
+                if source.path == "/api/incidents/manual-investigation":
+                    batch = parse_qs(source.query).get("batch", [""])[0]
+                    batches.append(batch)
+                    if batches == ["1", "2"]:
+                        route.fulfill(status=500, json={"error": "fixture"})
+                        return
+                route.continue_()
+            page.route("**/api/desktop/analysis", fail_last_once)
+            page.get_by_role("button", name="발생 시각 전후 조회").click()
             comparison = page.locator("#manual-report-comparison")
             result = page.locator("#manual-inv-result")
-            expect(result).to_contain_text("전체 51개 중 50개 Radio 분석")
+            expect(page.locator(".ap-investigation-progress")).to_contain_text("50개 조회 성공 · 1개 조회 실패")
+            expect(result.locator("[data-manual-export]")).to_have_count(0)
             expect(comparison).not_to_contain_text("사용률 98%")
+            page.get_by_role("button", name="실패한 항목 다시 조회").click()
+            expect(page.locator(".ap-investigation-progress")).to_contain_text("51 / 51개 조회 완료")
+            page.unroute("**/api/desktop/analysis", fail_last_once)
+            assert batches == ["1", "2", "2"], batches
+            for ext in ("csv", "html"):
+                with page.expect_download() as download:
+                    result.locator(f"[data-manual-export={ext}]").click()
+                contents = download.value.path().read_text(encoding="utf-8-sig")
+                assert "TEST-AP-0051" in contents and same_name in contents
+
+            expect(comparison).to_contain_text("사용률 98%")
             expect(comparison).to_contain_text("사용률 32%")
             expect(comparison).to_contain_text("WLC-1 · 채널 44 · 단말 7대")
             expect(comparison).to_contain_text("사용률 42%")
             expect(comparison).not_to_contain_text("사용률 99%")
-            expect(comparison).to_contain_text("관측 없음")
+            expect(comparison).to_contain_text("저장된 측정값 없음")
             expect(comparison.get_by_role("row").filter(has_text=same_name)).to_have_count(1)
-            # Only AP 51 has an irregular reading. The WLC cap may not hide it
-            # from direct AP investigation, even if it is no longer observed.
+            # A same-named AP on another WLC must not be used on drill-down.
+            ap_link = comparison.get_by_role("button", name=same_name + " · 5GHz", exact=True)
+            ap_link.click()
+            expect(page.locator("#ap-manual-report-at")).to_have_value(report.input_value())
+            detail = page.locator("#ap-manual-report-comparison")
+            expect(detail).to_contain_text("사용률 32%")
+            expect(detail).to_contain_text("사용률 42%")
+            expect(detail).not_to_contain_text("사용률 99%")
+            page.keyboard.press("Escape")
+            expect(ap_link).to_be_focused()
+            expect(comparison).to_contain_text("사용률 98%")
+            # A retained AP outside the first 50 remains directly searchable.
             page.locator("#manual-target-kind").select_option("ap")
             target = page.locator("#manual-target-query")
             target.fill("TEST-AP-0051")
             target.press("Enter")
             expect(page.locator("#manual-target-select")).to_contain_text("보존 이력")
             expect(page.locator("#manual-target-select")).to_have_value(view.token("obs-ap\0"+last))
-            page.get_by_role("button", name="신고 전후 조회").click()
+            page.get_by_role("button", name="발생 시각 전후 조회").click()
             expect(comparison).to_contain_text("사용률 98%")
-            expect(comparison).to_contain_text("관측 없음")
+            expect(comparison).to_contain_text("저장된 측정값 없음")
             page.locator("#nav [data-view=observations]").click()
             review = page.locator("[data-ap-review-mode=review]")
             expect(review).to_have_attribute("aria-pressed","true")
@@ -157,10 +189,10 @@ def exercise_report_and_search(root, browser):
             expect(evidence).to_contain_text(clients[0]["id"][:16])
             expect(evidence).not_to_contain_text(clients[1]["id"][:16])
             page.get_by_role("button", name="AP 요약으로 돌아가기").click()
-            page.get_by_role("button", name="신고 시각 조사", exact=True).click()
-            expect(page.locator("#manual-target-kind")).to_have_value("ap")
-            expect(page.locator("#manual-target-select")).to_have_value(view.token("obs-ap\0"+first))
-            page.get_by_role("button", name="이전 화면으로 돌아가기",exact=True).click()
+            page.get_by_role("button", name="발생 시각 전후 조회", exact=True).click()
+            expect(page.locator("#ap-manual-target-kind")).to_have_value("ap")
+            expect(page.locator("#ap-manual-target-select")).to_have_value(view.token("obs-ap\0"+first))
+            page.get_by_role("button", name="AP 요약으로 돌아가기",exact=True).click()
             expect(page.locator(".ap-detail-heading")).to_contain_text(same_name)
             # Opening the disclosure or adding a timestamped report is a
             # local action. It must never approve a single-AP investigation.
@@ -177,22 +209,33 @@ def exercise_report_and_search(root, browser):
             assert not manager.list_investigations()
             record.get_by_label("실제 신고 시각", exact=False).fill(
                 datetime.fromtimestamp(at, kst).strftime("%Y-%m-%dT%H:%M"))
-            record.get_by_role("button", name="수동 신고 등록", exact=False).click()
-            expect(record.get_by_role("button", name="조사 시작", exact=False)).to_have_count(2)
+            expect(record.get_by_label("접수 경로")).to_have_value("voc")
+            expect(record.get_by_role("option", name="사용자 신고")).to_have_count(1)
+            expect(record).to_contain_text("장비에 추가로 접속하지 않습니다.")
+            record.get_by_role("button", name="신고만 기록", exact=True).click()
+            expect(record.get_by_role("button", name="이 AP의 단말 정보 추가 조회 승인", exact=True)).to_have_count(2)
             incident, = manager.list_incidents(physical_ap_id=view.token("obs-ap\0"+first))
             assert incident["physical_ap_id"] == view.token("obs-ap\0"+first)
             assert incident["first_report_utc"] == at and not manager.list_investigations()
+            new_row = record.locator("li").filter(has_text=incident["incident_id"])
+            expect(new_row).to_contain_text("통신 정지 의심 · 신고 접수")
+            expect(new_row).not_to_contain_text("OPEN_MANUAL")
+            expect(new_row).not_to_contain_text("comm_stall")
             old_row = record.locator("li").filter(has_text=legacy)
-            old_row.get_by_role("button", name="조사 시작", exact=False).click()
-            expect(record).to_contain_text("단일 AP 조사 승인·대기열 등록 완료")
+            old_row.get_by_role("button", name="이 AP의 단말 정보 추가 조회 승인", exact=True).click()
+            expect(record).to_contain_text("단말 정보 추가 조회 대기 중")
             job, = manager.list_investigations()
             assert (job["incident_id"], job["owner_wlc_id"]) == (legacy, "WLC-1")
-            page.once("dialog", lambda dialog: dialog.dismiss())
-            old_row.get_by_role("button", name="현장 복구 확인", exact=True).click()
+            def check_cancelled(dialog):
+                assert "이 사건의 대기 중인 추가 조사도 취소됩니다." in dialog.message
+                dialog.dismiss()
+            page.once("dialog", check_cancelled)
+            old_row.get_by_role("button", name="복구 확인 후 사건 종료", exact=True).click()
             assert manager.get_incident(legacy)["state"] == "OPEN_MANUAL"
             page.once("dialog", lambda dialog: dialog.accept())
-            old_row.get_by_role("button", name="현장 복구 확인", exact=True).click()
-            expect(record).to_contain_text("현장 복구 확인 완료")
+            old_row.get_by_role("button", name="복구 확인 후 사건 종료", exact=True).click()
+            expect(record).to_contain_text("복구를 확인하고 사건을 종료했습니다.")
+            expect(old_row).to_contain_text("복구 확인 후 종료")
             assert manager.get_incident(legacy)["state"] == "RECOVERED_CONFIRMED"
             assert manager.list_investigations()[0]["state"] == "CANCELLED"
             assert all(manager.get_incident(i)["state"] == "OPEN_MANUAL"
@@ -214,4 +257,4 @@ if __name__ == "__main__":
             executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser:
         exercise_cards(Path(tmp)/"cards", browser)
         exercise_report_and_search(Path(tmp)/"search", browser)
-    print("Desktop 3/4 WLC, one AP with two Radios, zero incidents, scoped report, 50/51 coverage, retained AP and scoped client ID PASS")
+    print("Desktop 3/4 WLC, one AP with two Radios, zero incidents, scoped report, 51/51 coverage, retained AP and scoped client ID PASS")

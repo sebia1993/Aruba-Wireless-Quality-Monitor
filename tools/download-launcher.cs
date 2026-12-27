@@ -62,6 +62,7 @@ internal sealed class InstallCheck
 
 internal static class DownloadLauncher
 {
+    private const string ExitBeforeInstall = "작업 표시줄 시계 옆 AWQM 아이콘을 오른쪽 클릭하고 ‘AWQM 종료’를 선택한 뒤 설치 파일을 다시 실행하세요.";
     private const string Title = "Aruba Wireless Quality Monitor";
     private const string ServiceRegistryKey = @"SYSTEM\CurrentControlSet\Services\AWQM";
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -128,7 +129,7 @@ internal static class DownloadLauncher
             }
         }
         if (status != 0)
-            throw new InvalidOperationException("실행 중인 AWQM을 종료할 수 없어 설치를 중단했습니다. 앱과 권한을 확인하세요.");
+            throw new InvalidOperationException("실행 중인 AWQM을 종료할 수 없어 설치를 중단했습니다. " + ExitBeforeInstall);
         uint code = exitCode();
         if (code != 0 && !(forced && code == ForcedUpdateExit))
             throw new InvalidOperationException("기존 AWQM이 예기치 않게 종료되었습니다. 이력 저장 상태를 확인한 뒤 다시 시도하세요.");
@@ -163,7 +164,7 @@ internal static class DownloadLauncher
         }
         if (hwnd == IntPtr.Zero) return;
 
-        const string unverified = "실행 중인 AWQM의 설치 경로나 계정을 확인할 수 없습니다. 트레이에서 AWQM 종료를 선택한 뒤 다시 시도하세요.";
+        const string unverified = "실행 중인 AWQM의 설치 경로나 계정을 확인할 수 없습니다. " + ExitBeforeInstall;
         uint pid;
         if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0)
             throw new InvalidOperationException(unverified);
@@ -201,7 +202,7 @@ internal static class DownloadLauncher
                 return code;
             });
             if (FindWindow("AWQM.Desktop", Title) != IntPtr.Zero || DesktopMutexExists(user.Value))
-                throw new InvalidOperationException("다른 AWQM이 실행 중이어서 설치를 중단했습니다. 앱을 닫고 다시 시도하세요.");
+                throw new InvalidOperationException("AWQM이 실행 중이어서 설치를 중단했습니다. " + ExitBeforeInstall);
         }
     }
 

@@ -64,7 +64,9 @@ def main():
                 assert not first["enabled"] and not first["scopes"]
                 panel=open_watch(page)
                 expect(panel.locator("[data-ap-watch-readiness]")).to_contain_text("감시 꺼짐")
-                panel.get_by_label("가용성 감시",exact=True).check()
+                expect(panel.get_by_label("기록만 남기고 팝업 끄기",exact=True)).to_be_visible()
+                expect(panel.get_by_label("AP 장애·복구 팝업 받기",exact=True)).to_be_visible()
+                panel.get_by_label("AP 연결 감시",exact=True).check()
                 panel.get_by_label("변경 사유").fill("synthetic enable without scope")
                 panel.get_by_role("button",name="AP 설정 저장").click()
                 expect(panel.locator("[data-ap-watch-readiness]")).to_contain_text("감시 준비 필요")
@@ -72,10 +74,10 @@ def main():
 
                 panel.get_by_role("button",name="범위 추가").click()
                 panel.get_by_label("사이트",exact=True).fill("synthetic")
-                panel.get_by_label("소유 범위",exact=True).fill("approved")
+                panel.get_by_label("담당 WLC 그룹 이름",exact=True).fill("approved")
                 panel.get_by_label("WLC ID (쉼표 구분)").fill(",".join(p.id for p in profiles[:4]))
-                panel.get_by_label("허용 시차(초)").fill("30")
-                panel.get_by_label("가동시간 의미 검증").check()
+                panel.get_by_label("같은 회차의 WLC 간 수집 시각 차이 허용값(초)").fill("30")
+                panel.get_by_label("이 값이 AP 자체 가동시간임을 확인했습니다").check()
                 panel.get_by_label("변경 사유").fill("synthetic four-slot evidence")
                 clock[0]+=2
                 panel.get_by_role("button",name="AP 설정 저장").click()
@@ -108,7 +110,7 @@ def main():
                         if r.method=="POST" and r.url.endswith("/api/desktop/analysis")
                         and "fields" in (r.post_data_json or {})
                         and r.post_data_json.get("source")=="/api/ap-availability" else None)
-                panel.get_by_label("가용성 감시",exact=True).uncheck()
+                panel.get_by_label("AP 연결 감시",exact=True).uncheck()
                 expect(panel.get_by_label("변경 사유")).to_have_value("")
                 panel.get_by_role("button",name="AP 설정 저장").click()
                 expect(panel.locator("[data-ap-watch-readiness]")).to_contain_text("감시 꺼짐")
@@ -123,7 +125,7 @@ def main():
                 assert send({**payload,"request_id":uuid4().hex,"version":after["version"],
                              "changes":{"scopes":[{**after["scopes"][0],"controllers":["unregistered-fixture"]}]}}).status==400
                 assert send({**payload,"request_id":uuid4().hex},credential="invalid").status in (401,403)
-                other.get_by_label("가용성 감시",exact=True).uncheck()
+                other.get_by_label("AP 연결 감시",exact=True).uncheck()
                 other.get_by_role("button",name="AP 설정 저장").click()
                 expect(other.get_by_role("status")).to_contain_text("대상이나 설정이 변경되었습니다")
                 # A stale legacy client still cannot overwrite the changed

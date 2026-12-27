@@ -616,7 +616,7 @@ def _native_selector_role(text, kind, style):
         return {
             "A. 프로그램만 제거 (장비·설정·수집 이력 보존)":1101,
             "B. 프로그램과 수집 이력 제거 (장비·설정 보존)":1102,
-            "C. 프로그램과 모든 AWQM 데이터 제거":1103,
+            "C. 현재 사용자의 프로그램과 앱 내부 데이터 삭제":1103,
         }.get(text)
     if style in (0,1):  # BS_PUSHBUTTON / BS_DEFPUSHBUTTON
         if text=="선택한 범위로 계속":
@@ -970,7 +970,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
     def second_confirmation(helper):
         if data_choice is None:
             return None
-        title={"B":"수집 이력 삭제 후 제거","C":"모든 데이터 삭제 후 제거"}[data_choice]
+        title={"B":"수집 이력 삭제 후 제거","C":"현재 사용자의 앱 내부 데이터 삭제 후 제거"}[data_choice]
         h=user.FindWindowW(None,title)
         if not h:
             return None
@@ -1009,7 +1009,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                 caption=ctypes.create_unicode_buffer(512)
                 user.GetWindowTextW(hwnd,caption,len(caption))
                 label={"AWQM 제거 범위 선택":"selector","수집 이력 삭제 후 제거":"history",
-                       "모든 데이터 삭제 후 제거":"full"}.get(caption.value,"other")
+                       "현재 사용자의 앱 내부 데이터 삭제 후 제거":"full"}.get(caption.value,"other")
                 rows=children(hwnd,pid)
                 code=None; controls=[]; classification=[]
                 for control,ident,value in rows:

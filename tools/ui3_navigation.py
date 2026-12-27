@@ -40,7 +40,7 @@ def verify_kpi_scope(p):
     expand_incident_tools(p)
     p.locator("[data-inc-panel=manual]").click()
     overview.click()
-    p.locator('[data-focus-key="overview-incidents"]').click()
+    open_secondary(p, "incidents")
     expect(p.locator("[data-inc-tab=current]")).to_have_attribute("aria-selected", "true")
     expect(p.locator("#global-wlc")).to_have_value("WLC-1")
     overview.click()
@@ -82,7 +82,7 @@ def verify_operator_collection(page, devices):
     monitor.request_poll.assert_called_once_with("WLC-2")
     monitor.states.clear()
     page.evaluate("window.awqmRefreshDevices()")
-    expect(badge).to_have_text("수집 상태 미확인")
+    expect(badge).to_have_text("PC 수집기 상태 확인 필요")
 
 
 def verify():

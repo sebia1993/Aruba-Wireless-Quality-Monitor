@@ -33,11 +33,11 @@ TRAY_HELP_TEXT = (
     "또는 Windows 설정 → 개인 설정 → 작업 표시줄 → 다른 시스템 트레이 아이콘에서 "
     "AWQM 표시를 켜세요. 표시 이름은 설치된 앱에 따라 확인하세요.\n\n"
     "아이콘 상태 안내\n"
-    "• 초록(✓): 이번 로컬 점검의 기본 관측 정상 갱신\n"
+    "• 초록(✓): 정기 수집의 기본 항목 갱신 완료\n"
     "• 노랑(!): 일부 명령 실패·갱신 지연·CPU 보호·상태 미확인\n"
     "• 빨강(×): 전체 대상 수집 실패 또는 로컬 기능 오류\n"
     "• 파랑(i): 첫 관측 대기\n"
-    "• 회색(■): 실행 중 · 점검 중지 또는 종료 중\n\n"
+    "• 회색(■): 실행 중 · 정기 수집 중지 또는 종료 중\n\n"
     "창 닫기(X)와 브라우저 닫기는 로컬 수집을 유지합니다.\n"
     "AWQM 종료를 선택하면 데스크톱 앱과 로컬 수집이 종료되고 트레이 아이콘이 제거됩니다."
 )
@@ -555,7 +555,7 @@ class DesktopWindow:
             child("BUTTON", self.UPDATE, "최신 릴리스 보기", 265, 93, 154, 27, c.WS_TABSTOP)
             child("STATIC", self.NOTICE, "", 18, 129, 533, 40)
             child("BUTTON", self.FALLBACK, "실행·관리 메뉴", 18, 173, 150, 27, c.WS_TABSTOP)
-            child("BUTTON", self.HIDE, "닫기", 468, 173, 83, 27, c.WS_TABSTOP)
+            child("BUTTON", self.HIDE, "창 숨기기", 468, 173, 83, 27, c.WS_TABSTOP)
             g.EnableWindow(self.controls[self.COPY_ADDRESS], False)
             self.panels = DesktopPanels(self.hwnd, self.instance, self.open)
         except Exception:
@@ -700,9 +700,10 @@ class DesktopWindow:
         except OSError:
             startup_enabled, startup_available = None, False
         startup = (
-            (self.TRAY_SUMMARY, "현재 사용자: " + {True: "켜짐", False: "꺼짐", None: "확인 불가"}[startup_enabled], False),
-            (self.AUTOSTART_ON, "로그인 시 트레이 실행 켜기", startup_available and not startup_enabled),
-            (self.AUTOSTART_OFF, "로그인 시 트레이 실행 끄기", startup_available and startup_enabled),
+            (self.TRAY_SUMMARY, "Windows 로그인 시 AWQM 실행 · " + {True: "켜짐", False: "꺼짐", None: "확인 불가"}[startup_enabled], False),
+            (self.AUTOSTART, "장비 수집은 직접 시작하세요.", False),
+            (self.AUTOSTART_ON, "Windows 로그인 시 AWQM 실행 켜기", startup_available and not startup_enabled),
+            (self.AUTOSTART_OFF, "Windows 로그인 시 AWQM 실행 끄기", startup_available and startup_enabled),
         )
         return (startup,)
 
@@ -713,7 +714,7 @@ class DesktopWindow:
         menu = g.CreatePopupMenu()
         try:
             g.AppendMenu(menu, c.MF_STRING, self.OPEN, "대시보드 열기")
-            g.AppendMenu(menu, c.MF_STRING, self.SETTINGS, "로컬 웹 설정")
+            g.AppendMenu(menu, c.MF_STRING, self.SETTINGS, "장비 및 계정 설정 열기")
             for label, items in zip(("시작 옵션",), self.management_menu_items()):
                 submenu = g.CreatePopupMenu()
                 g.AppendMenu(menu, c.MF_POPUP, submenu, label)
@@ -724,10 +725,10 @@ class DesktopWindow:
             can_pause = bool(local and not local.handoff_pending and
                              (paused or local.monitored_ids or local.pending_monitor_ids))
             g.AppendMenu(menu, c.MF_STRING | (0 if can_pause else c.MF_GRAYED), self.PAUSE,
-                         "수집 재개" if paused else "수집 멈춤")
+                         "정기 수집 재개" if paused else "정기 수집 일시정지")
             g.AppendMenu(menu, c.MF_STRING, self.LOG, "실시간 로그 보기")
             g.AppendMenu(menu, c.MF_STRING, self.WIDGET, "미니 상태 위젯")
-            g.AppendMenu(menu, c.MF_STRING, self.SHOW, "실행 설정")
+            g.AppendMenu(menu, c.MF_STRING, self.SHOW, "대시보드 주소·포트와 버전")
             g.AppendMenu(menu, c.MF_STRING | c.MF_GRAYED, self.TRAY_SUMMARY, pres.summary)
             g.AppendMenu(menu, c.MF_STRING, self.CLOSE, "AWQM 종료")
             if from_window:
@@ -760,7 +761,7 @@ class DesktopWindow:
                 g.SetWindowText(self.controls[self.NOTICE], "브라우저를 열 수 없습니다. 대시보드 주소를 확인하세요.")
         except (OSError, RuntimeError, ValueError, webbrowser.Error):
             self._local_web_failed = not self.dashboard.local_web_alive()
-            g.SetWindowText(self.controls[self.NOTICE], "로컬 웹 설정을 열 수 없습니다.")
+            g.SetWindowText(self.controls[self.NOTICE], "장비 및 계정 설정을 열 수 없습니다.")
         self._sync_tray()
 
     def _set_notice(self, text, *, priority=0):
@@ -778,7 +779,7 @@ class DesktopWindow:
             if self.url:
                 registered = bool(self.dashboard.devices.profiles.list()) if not self.smoke else False
                 self._first_controller = not self.smoke and not registered
-                mode = "실제 장비 · 로컬 웹 관제" if registered else "로컬 웹 설정 · WLC 등록 필요"
+                mode = "실제 장비 · 로컬 웹 관제" if registered else "장비 및 계정 설정 · WLC 등록 필요"
             else:
                 mode = "로컬 대시보드를 시작할 수 없습니다."
         except (OSError, RuntimeError, ValueError):
@@ -846,7 +847,7 @@ class DesktopWindow:
                 desktop_preferences.set_startup(enabled)
                 if desktop_preferences.startup_enabled() != enabled:
                     raise OSError("자동 실행 값 확인 실패")
-                g.SetWindowText(self.controls[self.NOTICE], "현재 사용자의 자동 실행 설정을 저장했습니다.")
+                g.SetWindowText(self.controls[self.NOTICE], "자동 실행 설정을 저장했습니다. 장비 수집은 직접 시작하세요.")
             elif control == self.COPY_ADDRESS:
                 address = desktop_preferences.base_display_address(self.url)
                 if not address:
@@ -917,7 +918,7 @@ class DesktopWindow:
             return
         self._shutting_down = True
         self.browser.closed.set()
-        self._set_notice("AWQM 종료 요청을 받았습니다. 로컬 수집과 DB를 정리합니다.", priority=2)
+        self._set_notice("수집을 중지하고 데이터베이스 연결을 닫는 중입니다. 종료될 때까지 기다리세요.", priority=2)
         request_shutdown = getattr(self.dashboard, "request_shutdown", None)
         if request_shutdown:
             request_shutdown()
@@ -944,7 +945,7 @@ class DesktopWindow:
         if self._shutting_down:
             if not self._shutdown_delay_shown and self._shutdown.timed_out:
                 self._shutdown_delay_shown = True
-                self._set_notice("SSH 종료·DB 저장 확인이 지연되고 있습니다. 완료를 기다립니다.", priority=2)
+                self._set_notice("장비 연결 종료와 데이터 저장이 지연되고 있습니다. 종료될 때까지 기다리세요.", priority=2)
                 self.show_window()
             return
         if self.dashboard.devices is not None:
@@ -1000,7 +1001,7 @@ class DesktopWindow:
                 if self._shutdown.completed:
                     g.DestroyWindow(hwnd)
                 elif self._shutdown.failed:
-                    self._set_notice("SSH 종료 또는 DB 저장을 확인하지 못했습니다. 자동 재시작하지 않습니다.", priority=3)
+                    self._set_notice("장비 연결 종료 또는 데이터 저장 여부를 확인하지 못했습니다. AWQM을 자동으로 다시 시작하지 않습니다.", priority=3)
                     self.show_window()
             return 0
         if msg == self.BROWSER_DONE_MESSAGE:

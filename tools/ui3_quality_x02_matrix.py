@@ -1,4 +1,5 @@
 """X02: real four-screen Desktop journeys; DPR is browser emulation, not Win11 DPI."""
+from tools.ui3_routes import open_secondary
 import argparse
 from datetime import datetime, timezone
 import json
@@ -78,7 +79,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
     expect(page.locator("#quality-pages")).to_have_count(0)
     reachable(page.locator("#nav [data-view=observations]"))
     controls = page.get_by_role("group", name="AP 상태별 조회")
-    for name in ("확인 필요 AP", "장애 확정 AP", "전체 AP"):
+    for name in ("확인 필요 AP", "서비스 영향 확인 AP", "전체 AP"):
         reachable(controls.get_by_role("button", name=name, exact=True))
     no_page_overflow()
     activate(controls.get_by_role("button", name="전체 AP", exact=True))
@@ -105,7 +106,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
             route.continue_()
     if delay_cases:
         page.route("**/api/desktop/analysis",delay_case)
-    activate(page.locator("[data-focus-key=overview-incidents]"))
+    open_secondary(page, "incidents")
     summary=page.locator("#incident-investigation-tools > summary")
     if delay_cases:
         # Hold the real index response until the operator reaches the

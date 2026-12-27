@@ -116,6 +116,8 @@ class TestIncidentComparisonUI018(unittest.TestCase):
             names = set(zf.namelist())
             self.assertIn("xl/worksheets/sheet1.xml", names)
             self.assertIn("xl/worksheets/sheet2.xml", names)
+            sheet1 = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            self.assertIn("기준 시각의 기록은 이후 구간에 포함합니다.", sheet1)
             sheet2 = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
             self.assertIn("+61%p", sheet2)
             self.assertIn("+27%p", sheet2)
@@ -125,6 +127,7 @@ class TestIncidentComparisonUI018(unittest.TestCase):
 
         html_bytes = export_comparison_html(res)
         html_text = html_bytes.decode("utf-8")
+        self.assertIn("기준 시각의 기록은 이후 구간에 포함합니다.", html_text)
         self.assertIn("+61%p", html_text)
         self.assertIn("+27%p", html_text)
         self.assertIn("+17대", html_text)
@@ -377,7 +380,8 @@ class TestLiveHookAndStaticInvariantsStage3(unittest.TestCase):
         self.assertIn('data-view="observations"', diag_html)
         self.assertNotIn('id="quality-client"', diag_html)
         self.assertNotIn('id="quality-incidents"', diag_html)
-        self.assertIn('actions.openCurrentIncidents(false)', unified_js)
+        self.assertNotIn('actions.openCurrentIncidents(false)', unified_js)
+        self.assertIn('actions.openReviewAps', unified_js)
         self.assertNotIn('id="quality-observations"', diag_html)
         self.assertIn('/v15-panels.js', diag_html)
 

@@ -241,7 +241,7 @@ def login(page,url,role,fragment=""):
     page.locator('input[name="username"]').fill("fixture-"+role)
     page.locator('input[name="password"]').fill(PASSWORD)
     submit_form(page,url,"/auth/login",page.get_by_role("button",name="로그인",exact=True))
-    expect(page.locator("#role")).to_have_text("권한: "+role)
+    expect(page.locator("#role")).to_have_text("권한: "+{"operator":"운영자","admin":"관리자","viewer":"조회 전용"}[role])
     if not fragment:expect(page.locator("#nav")).to_be_visible()
 
 
@@ -723,7 +723,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                                "현재 장애", "지난 장애 · 이력 조사"])
+                                "미종결 기록", "기간별 기록"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             cutoff_field = page.get_by_label("조회 기준 시각 KST",exact=True)

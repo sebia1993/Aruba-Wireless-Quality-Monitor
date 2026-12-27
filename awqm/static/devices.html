@@ -8,7 +8,7 @@
 <!-- DEVICE WORKSPACE -->
 <section id="overview" hidden>
   <details id="overview-device-control" class="settings-secondary-disclosure" hidden>
-    <summary>장비별 점검</summary>
+    <summary>장비별 수집 관리</summary>
     <p id="overview-start-hold" role="status" hidden></p>
     <div class="device-control-grid">
       <section>
@@ -16,9 +16,9 @@
         <label>대상 장비<select id="collection-slot"></select></label>
         <p id="device-control-state" role="status"></p>
         <div class="actions">
-          <button type="button" class="primary" id="start-selected-one" disabled>점검 시작</button>
-          <button type="button" id="retry">선택 장비 연결 진단</button>
-          <button type="button" id="stop">점검 중지</button>
+          <button type="button" class="primary" id="start-selected-one" disabled>정기 수집 시작</button>
+          <button type="button" id="retry">선택 장비 연결 한 번 확인</button>
+          <button type="button" id="stop">정기 수집 중지</button>
           <button type="button" id="pause-wlc" disabled>선택 WLC 수집 일시정지</button>
           <button type="button" id="manual-wlc-refresh" aria-describedby="manual-wlc-refresh-status" disabled>선택 WLC 지금 수집</button>
           <span id="manual-wlc-refresh-status" role="status" aria-live="polite"></span>
@@ -29,10 +29,10 @@
         </div>
       </section>
       <section>
-        <h3>여러 장비 점검 시작</h3>
+        <h3>여러 장비 정기 수집 시작</h3>
         <p id="overview-start-count"></p>
-        <div id="overview-start-options" role="group" aria-label="점검 시작 대상"></div>
-        <button type="button" id="start-selected" class="primary" disabled>선택 장비 점검 시작</button>
+        <div id="overview-start-options" role="group" aria-label="정기 수집 시작 대상"></div>
+        <button type="button" id="start-selected" class="primary" disabled>선택 장비 정기 수집 시작</button>
       </section>
     </div>
     <p id="device-control-result" role="status"></p>
@@ -42,7 +42,7 @@
       <h3 id="start-selected-title">공통 조회 계정 확인</h3>
       <p id="start-selected-summary"></p>
       <label>세션 비밀번호<input id="selected-password" required type="password" maxlength="1024" autocomplete="new-password"></label>
-      <div class="actions"><button type="submit" class="primary">점검 시작</button><button type="button" id="cancel-start-selected">취소</button></div>
+      <div class="actions"><button type="submit" class="primary">정기 수집 시작</button><button type="button" id="cancel-start-selected">취소</button></div>
     </form>
   </dialog>
   <div id="cards" class="kpis" hidden></div>
@@ -68,8 +68,8 @@
       <input id="append-device-password" type="password" maxlength="1024" autocomplete="new-password">
     </label>
     <button type="button" id="preview-device-batch">주소 먼저 확인</button>
-    <button type="button" class="primary" id="append-devices">연결 확인</button>
-    <button type="button" class="primary" id="append-confirm-review" hidden disabled>모두 등록</button>
+    <button type="button" class="primary" id="append-devices">연결 한 번 확인</button>
+    <button type="button" class="primary" id="append-confirm-review" hidden disabled>목록에 저장</button>
     <button type="button" id="append-cancel-review" hidden>연결 확인 취소</button>
     <p id="append-device-result" role="status"></p>
     <ol id="append-review-rows" aria-label="신규 장비 연결 확인 결과" hidden></ol>
@@ -107,14 +107,14 @@
   <div id="wizard-actions" class="actions" hidden>
       <button type="button" id="wizard-next" class="primary">계정 입력으로</button>
       <button type="button" id="wizard-back">관리 IP로 돌아가기</button>
-      <button type="button" id="wizard-test" class="primary">연결 확인</button>
-      <button type="button" id="wizard-start" class="primary">모두 등록</button>
+      <button type="button" id="wizard-test" class="primary">연결 한 번 확인</button>
+      <button type="button" id="wizard-start" class="primary">목록에 저장</button>
 
     </div>
   <div class="actions" id="manual-device-actions">
     <button type="button" id="save">계정과 전체 목록 저장</button>
     <fieldset id="saved-check-actions" class="config-group">
-      <legend>전체 점검 · 저장된 장비만</legend>
+      <legend>한 번만 확인 · 저장된 장비만</legend>
       <button type="button" id="test-all-saved" disabled>전체 로그인 확인</button>
       <button type="button" id="preflight" disabled>전체 수집 권한 사전 점검</button>
       <p>로그인 확인은 기본 장비 식별까지, 수집 권한 사전 점검은 역할에 따라 추가 조회를 확인합니다. 둘 다 정기 수집을 시작하지 않습니다.</p>
@@ -249,7 +249,7 @@
 <p id="local-period-preview" role="status"></p>
 <div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
 </details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p></div>
-<div id="alerts-settings"><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 트레이 알림 사용</label><button type="button" id="save-alerts" disabled>알림 설정 적용</button><button type="button" id="cancel-alerts" disabled>알림 변경 취소</button><p id="alerts-save-state" role="status"></p><p id="ap-popup-readiness" role="status">AP 가용성 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 가용성 팝업은 별도 조건을 따르며 Windows 알림 정책에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+<div id="alerts-settings"><h3>이 PC의 Windows 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> AWQM 전체 알림</label><button type="button" id="save-alerts" disabled>알림 설정 적용</button><button type="button" id="cancel-alerts" disabled>알림 변경 취소</button><p id="alerts-save-state" role="status"></p><p id="ap-popup-readiness" role="status">AP 장애·복구 팝업 · 저장된 설정 확인 전</p><p>아래 수집 오류 이력에는 SSH·CLI 오류와 갱신 지연의 상태 변경만 남습니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP 장애·복구 팝업은 아래에서 별도로 켜세요. Windows 알림 설정에 따라 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
 <div id="data-settings">
 <h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl>
 <div id="storage-policy"></div>

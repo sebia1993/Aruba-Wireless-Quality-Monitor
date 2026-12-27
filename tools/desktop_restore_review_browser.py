@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -38,17 +39,21 @@ def main():
             page.goto(base+"#settings="+key)
             data(page)
             panel=page.locator("#desktop-restore-review")
-            field=panel.get_by_label("희망 복원 시각 (한국 시간)")
+            field=panel.get_by_label("이 시각까지 생성된 백업 찾기 (한국 시간)")
             review=panel.get_by_role("button",name="검증된 백업 시점 확인")
             outcome=panel.get_by_role("status",name="시점 복원 상태")
             field.fill("2026-12-22T18:30")
             review.click()
-            expect(outcome).to_contain_text("요청보다 90분 이전")
+            expect(outcome).to_contain_text("입력한 시각보다 90분 이전")
+            expect(outcome.locator("strong")).to_contain_text(re.compile(r"(오후\s*5|17):00"))
             expect(outcome).to_contain_text("제한 보호본 1개 · 확인 실패 1개")
             expect(panel.get_by_role("button",name="복원 실행")).to_have_count(0)
+            field.fill("2026-12-22T17:00")
+            review.click()
+            expect(outcome).to_contain_text("입력한 시각과 일치")
             field.fill("2026-12-22T16:00")
             review.click()
-            expect(outcome).to_contain_text("요청 시각 이전에 확인된 전체 관측 이력 백업이 없습니다.")
+            expect(outcome).to_contain_text("입력한 시각까지 생성된 전체 관측 이력 백업 중 검증을 통과한 백업이 없습니다.")
             assert not devices.monitor.requests
         assert read_files()==before
         assert not (root/"config/storage-locations.json").exists()
@@ -81,9 +86,10 @@ def verify_bound_confirm():
             data(page)
             panel=page.locator("#desktop-restore-review")
             point=(datetime.now(timezone(timedelta(hours=9)))+timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
-            panel.get_by_label("희망 복원 시각 (한국 시간)").fill(point)
+            panel.get_by_label("이 시각까지 생성된 백업 찾기 (한국 시간)").fill(point)
             panel.get_by_role("button",name="검증된 백업 시점 확인").click()
             expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("복원 위치를 선택하고 범위를 미리보세요.")
+            expect(panel.get_by_role("status",name="시점 복원 상태").locator("strong")).to_contain_text("실제 복원 시점")
             expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("이 시점 읽기 전용 AP Hang 이력: 사건 1건, 종료 조사 1건")
             panel.get_by_text("선택한 백업의 읽기 전용 AP Hang 이력 (최근 사건·종료 조사 각 최대 20개)",exact=True).click()
             expect(panel.get_by_text("익명 역사 자료입니다.",exact=False)).to_be_visible()
@@ -92,13 +98,14 @@ def verify_bound_confirm():
             panel.get_by_role("button",name="복원 범위 미리보기").click()
             expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("기존 원본은 보존됩니다.")
             expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("현재 조사·승인 기록은 유지됩니다.")
+            expect(panel.get_by_role("status",name="시점 복원 상태").locator("strong")).to_contain_text("실제 복원 시점")
             assert list(fixture.target.iterdir())==[]
             page.once("dialog",lambda d:d.dismiss())
             panel.get_by_role("button",name="이번만 복원 승인").click()
             assert list(fixture.target.iterdir())==[]
             page.once("dialog",lambda d:d.accept())
             panel.get_by_role("button",name="이번만 복원 승인").click()
-            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("AWQM을 닫고 다시 시작하세요.",timeout=15000)
+            expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("트레이에서 ‘AWQM 종료’를 선택한 뒤 다시 실행하세요.",timeout=15000)
             assert resolve_runtime_storage_locations(fixture.state,owner="desktop").collection==fixture.target/"AWQM-data"
             assert (fixture.target/"AWQM-data"/"core.db").read_bytes()==(fixture.bound/"core.db").read_bytes()
             assert (fixture.data/"core.db").is_file()
@@ -111,7 +118,7 @@ def verify_bound_confirm():
             page.goto(f"http://127.0.0.1:{fixture.server.server_port}/#settings=fixture")
             data(page)
             panel=page.locator("#desktop-restore-review")
-            panel.get_by_label("희망 복원 시각 (한국 시간)").fill(point)
+            panel.get_by_label("이 시각까지 생성된 백업 찾기 (한국 시간)").fill(point)
             panel.get_by_role("button",name="검증된 백업 시점 확인").click()
             expect(panel.get_by_role("status",name="시점 복원 상태")).to_contain_text("현재 보유한 복원 이력(읽기 전용)")
             panel.get_by_text("현재 복원된 읽기 전용 AP Hang 이력 (최근 사건·종료 조사 각 최대 20개)",exact=True).click()

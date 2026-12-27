@@ -1,4 +1,5 @@
 """Verify the AP D-2 disclosure and page-size placement with a synthetic Desktop."""
+from tools.ui3_routes import open_secondary
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -59,7 +60,7 @@ def check(page, base, token, width):
     cards = page.get_by_role("group", name="AP 상태별 조회")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_contain_text("5대")
     expect(cards.get_by_role("button")).to_have_count(4)
-    for label in ("확인 필요 AP","장애 확정 AP","수집 미확인"):
+    for label in ("확인 필요 AP","서비스 영향 확인 AP","자료가 부족한 AP"):
         expect(cards.get_by_role("button",name=label,exact=True)).to_be_visible()
     down=page.locator("#obs-open-down")
     summary.press("Enter")
@@ -131,17 +132,17 @@ def check(page, base, token, width):
     expect(page.locator("#global-wlc")).to_have_value("WLC-1")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
     expect(ap_rows).to_have_count(5)
-    cards.get_by_role("button", name="장애 확정 AP", exact=True).press("Enter")
-    expect(cards.get_by_role("button",name="장애 확정 AP",exact=True)).to_have_attribute("aria-pressed","true")
+    cards.get_by_role("button", name="서비스 영향 확인 AP", exact=True).press("Enter")
+    expect(cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True)).to_have_attribute("aria-pressed","true")
     summary.press("Enter")
     page.locator("#nav [data-view=overview]").click()
-    page.locator("[data-focus-key=overview-incidents]").click()
+    open_secondary(page, "incidents")
     page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
     expect(page.locator("#incident-index")).to_contain_text("장애 AP · 서비스 영향 확인 기록")
     expect(page.locator("#incidents-hub").get_by_role("button", name="새로고침", exact=True)).to_be_visible()
-    expect(page.get_by_role("tab", name="현재 장애")).to_have_attribute("aria-selected","true")
+    expect(page.get_by_role("tab", name="미종결 기록")).to_have_attribute("aria-selected","true")
     expect(page.locator("#incident-index")).to_be_visible()
-    expect(page.get_by_role("tab", name="지난 장애 · 이력 조사")).to_be_visible()
+    expect(page.get_by_role("tab", name="기간별 기록")).to_be_visible()
 
 
 
@@ -164,13 +165,13 @@ def check_http_failure(page):
     with patch("awqm.incident_workspace._hang",return_value=[hit,pending,outside]):
         page.locator("#ap-secondary-tools > summary").click()
         page.locator("#nav [data-view=overview]").click()
-        page.locator("[data-focus-key=overview-incidents]").click()
+        open_secondary(page, "incidents")
         with page.expect_response(lambda res: "/api/incidents/cases?" in res.url and
                                   "section=current" in res.url and "impact=confirmed" in res.url and
                                   "controller=WLC-1" in res.url) as response:
             page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
         assert [(row["id"],row["impact"]) for row in response.value.json()["rows"]]==[("fixture-confirmed",True)]
-        expect(page.get_by_role("tab",name="현재 장애")).to_have_attribute("aria-selected","true")
+        expect(page.get_by_role("tab",name="미종결 기록")).to_have_attribute("aria-selected","true")
         index=page.locator("#incident-index")
         expect(index.locator("tbody tr")).to_have_count(1)
         expect(index.locator("tbody tr")).to_contain_text("AP-3F-01")

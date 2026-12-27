@@ -1401,7 +1401,7 @@ body[data-screen=settings] #notice:empty {display:none}
 #scope-bar label {display:flex;align-items:center;gap:.45rem;min-width:0;max-width:100%;margin:0}
 #scope-bar select {max-width:min(21rem,63vw);min-width:0;text-overflow:ellipsis}
 #scope-bar :is(#scope-summary,#scope-note):empty {display:none}
-.status-cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-block:.7rem}
+.status-cards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-block:.7rem}
 .status-cards button.ui-kpi {position:relative;padding:1rem 1.15rem;min-height:8rem;text-align:left}
 .status-cards .ui-kpi small {font-size:.92rem;font-weight:650;color:var(--text)}
 .status-cards .ui-kpi::after {content:"→";position:absolute;inset:.75rem 1rem auto auto;color:var(--accent);font-size:1.15rem}
@@ -1465,3 +1465,19 @@ body[data-screen=settings] #notice:empty {display:none}
 #ap-secondary-tools .ap-mode-actions {min-width:0;max-width:100%}
 #ap-compare-search:not([open]) > .panel-tools {display:none}
 #ap-compare-search .panel-tools button {max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere}
+
+.ap-review-tools:not(:empty) {margin-block:.65rem;scroll-margin-top:6rem}
+.ap-review-tools .inc-hub {border-color:var(--line);background:var(--panel)}
+.ap-review-tools .obs-hub-top {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem}
+.ap-review-tools .obs-hub-top h3 {margin:0;font-size:1rem}
+.ap-investigation-progress {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;line-height:1.5}
+.ap-investigation-progress progress {width:min(14rem,100%);accent-color:var(--accent)}
+.ap-investigation-progress:empty {display:none}
+.ap-history-form {min-width:0;max-width:100%}
+.ap-history-form .kpis {grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}
+.ap-history-form :is(.manual-inv-form,.manual-inv-actions) {padding-inline:.4rem}
+.ap-history-form [hidden] {display:none!important}
+.ap-history-form .table-wrap {max-width:100%;overflow:auto}
+.ap-history-form .kpis .ui-kpi {min-width:0;overflow-wrap:anywhere}
+.ap-history-form .manual-inv-form label {max-width:100%}
+.ap-history-form .panel-tools {flex-wrap:wrap;min-width:0}

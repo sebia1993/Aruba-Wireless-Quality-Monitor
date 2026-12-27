@@ -67,7 +67,9 @@ def verify(page, *, service):
     primary = page.locator("#global-cluster-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     try:
-        expect(page.locator("#content .ui-kpi")).to_have_count(7)
+        expect(page.locator("#content .ui-kpi")).to_have_count(6)
+        expect(page.locator("[data-focus-key=overview-quality]")).to_contain_text("확인 필요 AP")
+        expect(page.locator("[data-focus-key=overview-incidents]")).to_have_count(0)
         if service:
             # Hold the genuine initial review request. The selected status must
             # reflect actual review mode even before the inventory arrives.

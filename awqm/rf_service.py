@@ -10,6 +10,7 @@ import sqlite3
 
 from .cluster import MEMBERSHIP_MAX_AGE
 from .model import number
+from .reporting import resolution_label
 from .rf_metrics import RF_EXPORT_ROW_CAP
 from .rf_reports import SOURCE_LABELS, csv_report, html_report, xlsx_report
 from .rf_store import RFStore
@@ -738,7 +739,7 @@ def render_rf_report(ranked, fmt):
                      f"Top {ranked['top']} (정렬: {ranked['order']})"),
         ("멤버 WLC 필터", ranked["controller"] or "전체 멤버"),
         ("채널 필터", ranked["channel"] if ranked["channel"] is not None else "전체 채널"),
-        ("집계 해상도", ranked.get("resolution") or "raw"),
+        ("자료 집계 간격", resolution_label(ranked.get("resolution"))),
         ("최근 멤버십 확인(KST)", cov.get("last_confirmed_kst") or "미확인"),
         ("최근 대시보드 게시(KST)", cov.get("published_kst") or "미확인"),
         ("그룹 동시 접속 단말 피크(M05)", gcp_text),

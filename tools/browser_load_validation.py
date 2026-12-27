@@ -283,7 +283,7 @@ async def login(context, url, number, signal, report):
     report["login_stage"] = "initial_publication_sse"
     await asyncio.wait_for(signal.ready.wait(), 8)
     report["login_stage"] = "operator_identity"
-    require(await page.locator("#role").inner_text() == "권한: operator", "operator identity missing")
+    require(await page.locator("#role").inner_text() == "권한: 운영자", "operator identity missing")
     report["login_stage"] = "complete"
     return page
 

@@ -1,4 +1,5 @@
 """Q01: distinguish general entry, RF candidates, and confirmed service impact."""
+from tools.ui3_routes import open_secondary
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,7 +39,7 @@ def exercise(page):
     page.locator("#global-wlc").select_option("WLC-1")
     cards=page.get_by_role("group",name="AP 상태별 조회")
     suspected=cards.get_by_role("button",name="확인 필요 AP",exact=True)
-    confirmed_card=cards.get_by_role("button",name="장애 확정 AP",exact=True)
+    confirmed_card=cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True)
     expect(suspected).to_have_attribute("aria-pressed","true")
     expect(cards.get_by_role("button",name="전체 AP",exact=True).locator("[data-quality-count]")).to_contain_text("5대")
     expect(page.locator('table[data-column-schema="obs-ap"] tbody')).not_to_contain_text("AP-3F-03")
@@ -46,12 +47,12 @@ def exercise(page):
     # review card now represents the joined AP cohort, not raw RF counts.
     page.locator("#ap-secondary-tools > summary").click()
     page.locator("#nav [data-view=overview]").click()
-    page.locator("[data-focus-key=overview-incidents]").click()
+    open_secondary(page, "incidents")
     page.locator("#incident-investigation-tools > summary").click()
     scope=page.locator("#inc-current-candidates")
     expect(scope).to_be_visible()
     expect(scope).to_contain_text("장애 판정 아님")
-    expect(page.locator("#nav [data-view=overview]")).to_have_attribute("aria-current","page")
+    expect(entry).to_have_attribute("aria-current","page")
     entry.click()
     expect(page.locator('table[data-column-schema="obs-ap"] tbody')).to_contain_text("AP-3F-01")
     hit={"id":"fixture-confirmed","physical":"fixture:02:00:00:00:00:01",
@@ -77,7 +78,7 @@ def exercise(page):
         # Preserve the existing case index path and its independent total.
         page.locator("#ap-secondary-tools > summary").click()
         page.locator("#nav [data-view=overview]").click()
-        page.locator("[data-focus-key=overview-incidents]").click()
+        open_secondary(page, "incidents")
         with page.expect_response(lambda r:scoped_response(
                 r,"/api/incidents/cases",{"controller":"WLC-1","section":"current","impact":"confirmed"})) as case_reply:
             page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()

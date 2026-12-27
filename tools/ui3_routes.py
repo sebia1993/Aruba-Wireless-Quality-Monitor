@@ -53,8 +53,10 @@ def expand_advanced_settings(page):
 
 def open_secondary(page, view):
     if view == "incidents":
-        page.locator("#nav [data-view=overview]").click()
-        page.locator("[data-focus-key=overview-incidents]").click()
+        page.locator("#nav [data-view=observations]").click()
+        expand_ap_secondary(page)
+        page.locator("#ap-record-search").click()
+        page.locator("#obs-hub #incident-index").wait_for()
     elif view == "diagnostics":
         page.locator("#nav [data-view=overview]").click()
         page.locator("[data-focus-key=overview-collection]").click()
@@ -175,7 +177,7 @@ def start_existing_devices(page):
     from playwright.sync_api import expect
     page.locator("#nav [data-view=overview]").click()
     start = page.locator("#header-collection-action")
-    expect(start).to_contain_text("점검 시작")
+    expect(start).to_contain_text("정기 수집 시작")
     with page.expect_response(lambda r: r.request.method == "POST"
             and r.url.endswith("/api/desktop/devices")
             and r.request.post_data_json.get("action") == "startup_begin") as pending:

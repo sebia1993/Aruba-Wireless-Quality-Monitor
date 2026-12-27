@@ -158,7 +158,7 @@ def verify_capture(browser):
         page.locator("#nav [data-view=overview]").click()
         toggle = page.locator("#header-collection-action")
         expect(toggle).to_be_enabled()
-        if "점검 중지" in toggle.inner_text():
+        if "정기 수집 중지" in toggle.inner_text():
             toggle.click()
             with page.expect_response(lambda r: action_response(r, "/api/desktop/devices", "stop_all")) as stop:
                 page.locator("#header-stop-all-confirm").click()
@@ -335,12 +335,12 @@ def verify_capture(browser):
             open_device_control(second, "WLC-1")
             second.locator("#stop").click()
             # Busy also disables Stop. Wait for both tabs to render the stopped slot before opening its snapshot.
-            expect(second.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
+            expect(second.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("정기 수집 중지 · 이전 값")
             expect(second.locator("#stop")).to_be_disabled()
             page.evaluate("window.awqmRefreshDevices()")
-            expect(page.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
+            expect(page.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("정기 수집 중지 · 이전 값")
             opener.click()
-            expect(page.locator("#capture-notice")).to_contain_text("점검 중지 · 마지막 수집 원문")
+            expect(page.locator("#capture-notice")).to_contain_text("정기 수집 중지 · 마지막 수집 원문")
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
             page.locator("#capture-close").click()
 
@@ -901,7 +901,7 @@ def verify(output):
             expect(page.locator('.controller-card[data-controller="WLC-5"] .wlc-host-line')).to_have_text("fixture-WLC-5")
             expect(page.locator("#cards")).to_be_empty()
             expect(page.locator("#overview-device-control > summary")).to_be_visible()
-            expect(page.locator("#header-collection-action")).to_contain_text("점검 중지")
+            expect(page.locator("#header-collection-action")).to_contain_text("정기 수집 중지")
             open_settings_category(page, "장비 관리")
             if not page.locator("#slot").is_visible():
                 page.locator("#test-results .settings-device-choice").first.click()
@@ -951,7 +951,7 @@ def verify(output):
             expect(interval).to_have_value("60")
             interval.fill("120")
             save.click()
-            expect(page.locator("#v15-collection-policy-panel")).to_contain_text("수집 정책 저장 확인")
+            expect(page.locator("#v15-collection-policy-panel")).to_contain_text("수집 주기를 저장했습니다.")
             page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#local-period-rows tr").filter(has_text="show ap database long")).to_contain_text("1200초")
             if devices.profiles.poll_interval() != 120 or devices.monitor.interval != 120:
@@ -969,7 +969,7 @@ def verify(output):
             page.locator("#settings-device-overview").click()
             page.locator("#stop").click()
             expect(page.locator("#stop")).to_be_disabled()
-            expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("점검 중지")
+            expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("정기 수집 중지")
             if devices.monitor.state("WLC-2")["running"]:
                 raise RuntimeError("Stop did not reach collector")
             open_settings_category(page, "감시 및 알림")

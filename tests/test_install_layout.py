@@ -18,6 +18,10 @@ class DesktopInstallTests(unittest.TestCase):
         cls.build = (ROOT / "tools/build-installer.ps1").read_text(encoding="utf-8")
         cls.workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
 
+    def test_blocked_update_explains_how_to_exit_from_the_tray(self):
+        for source in (self.setup, self.launcher):
+            self.assertIn("작업 표시줄 시계 옆 AWQM 아이콘을 오른쪽 클릭하고 ‘AWQM 종료’를 선택한 뒤 설치 파일을 다시 실행하세요.", source)
+
     def test_only_personal_installer_has_no_service_payload(self):
         self.assertIn("PrivilegesRequired=lowest", self.setup)
         self.assertNotIn("PrivilegesRequiredOverridesAllowed", self.setup)

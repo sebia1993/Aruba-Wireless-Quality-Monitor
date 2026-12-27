@@ -798,8 +798,8 @@ window.AwqmUnified = (() => {
     box.classList.add("radio-obs-panel");
     const pub = obs.publication || {};
     const pubText = pub.status === "ok"
-      ? "게시 정상 · 마지막 게시 " + time(pub.published_at)
-      : (radioObsLabels[pub.status] || "게시 지연") + " · " + radioReasonLabel(pub.reason) + " · 마지막 게시 " + time(pub.published_at);
+      ? "화면 데이터 갱신 정상 · 화면 데이터 갱신 시각 " + time(pub.published_at)
+      : (radioObsLabels[pub.status] || "게시 지연") + " · " + radioReasonLabel(pub.reason) + " · 화면 데이터 갱신 시각 " + time(pub.published_at);
     box.append(node("p", pubText, "obs-pub-line"));
     box.append(node("p", "관측 성공과 품질 평가는 별도 집계입니다. 자동 평가는 현장 미검증 상태입니다. 화면 표시·수집·게시 지연은 실제 무선 또는 장비 장애 판정이 아닙니다.", "obs-note"));
 
@@ -993,11 +993,11 @@ window.AwqmUnified = (() => {
     return box;
   }
   function stateLabel(state) {
-    const local=["수집 대기","연결 중","조회 중","연결 성공","정상 관측","점검 중지","미연결","조회 실패","SSH 연결 실패","SSH 알고리즘 불일치","SSH 종료 확인 실패","부분 관측"];
+    const local=["수집 대기","연결 중","조회 중","연결 성공","정상 관측","정기 수집 중지","미연결","조회 실패","SSH 연결 실패","SSH 알고리즘 불일치","SSH 종료 확인 실패","부분 관측"];
     if(local.includes(state))return state;
     if(radioObsLabels[state])return radioObsLabels[state];
     return ({self_only:"자체 관측",peer_only:"Peer 관측",peer_disagreement:"Peer 관측 상충",time_unaligned:"시각 불일치",peer_issue_observed:"Peer 상태 확인 필요",self_issue_observed:"자체 상태 확인 필요",connected_observed:"멤버십 관측",running:"점검 중",observed:"최근 관측",fresh:"최근 관측",stale:"갱신 지연",partial:"부분 관측",error:"수집 오류",offline:"연결 중단",
-      unavailable:"미관측",unknown:"미확인",pending:"첫 수집 대기",stopped:"점검 중지",collecting:"갱신 중",
+      unavailable:"미관측",unknown:"미확인",pending:"첫 수집 대기",stopped:"정기 수집 중지",collecting:"갱신 중",
       unobserved:"미관측",unverified:"미검증",stale_or_unconfirmed:"오래됨 / 확인 불가"})[state] || "확인 불가";
   }
   function stateMark(state) {
@@ -2716,7 +2716,7 @@ window.AwqmUnified = (() => {
     return details;
   }
   function operatorCollectionStatus(data, local, isDesktop, now=Date.now()/1000) {
-    const unknown = {caption:"수집 상태 미확인", tone:"", issues:[]};
+    const unknown = {caption:isDesktop?"PC 수집기 상태 확인 필요":"수집기 상태 확인 필요", tone:"", issues:[]};
     const paused = {caption:"수집 일시 중지", tone:"", issues:[]};
     if (isDesktop && (!local || !Number.isFinite(local.seenAt) || now-local.seenAt > 10 || now < local.seenAt)) return unknown;
     if (isDesktop && local.handoff || !isDesktop && data?.paused) return paused;
@@ -3320,8 +3320,8 @@ window.AwqmUnified = (() => {
     root.dataset.listed=f.listed||0;
     const [label,tone]=f.state==="candidates"
       ? (f.summary.disconnected>0?["연결 끊김 확인","bad"]:
-         f.items.some(row=>row.hang)?["Hang 의심 확인 필요","warn"]:
-         f.danger>0?["위험 참고 후보","bad"]:f.watch>0?["주의 참고 후보","warn"]:["연결 상태 확인 필요","muted"])
+         f.items.some(row=>row.hang)?["통신 정지 의심(Hang) 확인 필요","warn"]:
+         f.danger>0?["위험 참고 후보","bad"]:f.watch>0?["주의 참고 후보","warn"]:["확인할 AP가 있습니다","muted"])
       : ({clear:["관측 기준 초과 없음","good"],partial:["일부 관측 또는 범위 제한","muted"],
           stale:["관측 자료 오래됨","muted"],unknown:["현재 관측 확인 불가","muted"]}[f.state]);
     const signal=node("div",null,"operator-noc-signal");signal.dataset.tone=tone;
@@ -3344,7 +3344,7 @@ window.AwqmUnified = (() => {
     for(const [name,value] of [
       ["수집 WLC",pair(numbers.observed,numbers.expected)],
       ["연결 / 감시 AP",pair(numbers.connected,numbers.monitored)],
-      ["AP 끊김",number(numbers.disconnected)],["Hang 의심",number(numbers.hang)],
+      ["AP 끊김",number(numbers.disconnected)],["통신 정지 의심(Hang)",number(numbers.hang)],
       ["RF 후보",number(numbers.rf)],["연결 확인 불가",number(numbers.unavailable)]]){
       const metricGroup=node("div");metricGroup.append(node("dt",name),node("dd",value));stats.append(metricGroup);
     }
@@ -3426,7 +3426,7 @@ window.AwqmUnified = (() => {
         const nextSteps=compact?node("div",null,"operator-noc-row-next"):card;
         if(compact)card.append(observed,nextSteps);
         if(row.review){
-          const labels={impact:"서비스 영향 확인",down:"AP 끊김",hang:"Hang 의심",repeat:"반복 연결",rf_danger:"RF 위험",rf_watch:"RF 연속 주의"};
+          const labels={impact:"서비스 영향 확인",down:"AP 끊김",hang:"통신 정지 의심(Hang)",repeat:"반복 연결",rf_danger:"RF 위험",rf_watch:"RF 연속 주의"};
           const next={impact:"현장 조치 확인",down:"AP 전원과 포트 확인",hang:"서비스 영향 확인",repeat:"최근 연결 이력 확인",rf_danger:"RF 근거 검토",rf_watch:"추가 관측 확인"};
           const kind=row.review.representative;
           if(["impact","down","rf_danger"].includes(kind))card.dataset.tone="bad";
@@ -3488,7 +3488,7 @@ window.AwqmUnified = (() => {
           }
         }
         if(row.hang){
-          observed.append(node("span","Hang 의심 · "+row.hang.controller+" · 최근 근거 "+time(row.hang.observed_at)));
+          observed.append(node("span","통신 정지 의심(Hang) · "+row.hang.controller+" · 최근 근거 "+time(row.hang.observed_at)));
           nextSteps.append(node("span","다음 조치: AP의 서비스 영향 확인"));
           if(actions.openNocHang&&operatorApToken(row.hang.incident_id)){
             const target=row.hang.incident_id;
@@ -3566,7 +3566,7 @@ window.AwqmUnified = (() => {
       signal.append(node("p","최신 관측을 확인할 수 없습니다."));
       return;
     }
-    signal.append(node("p","마지막 게시 "+time(f.at)+" · 실제 장애 판정 아님"));
+    signal.append(node("p","화면 데이터 갱신 시각 "+time(f.at)+" · 실제 장애 판정 아님"));
     const list=node("ul",null,"operator-noc-cards");
     if(screen==="wlc"){
       for(const row of (data.controllers||[]).filter(row=>row.matches_filter!==false).slice(0,12)){
@@ -3783,7 +3783,7 @@ window.AwqmUnified = (() => {
       .map(row=>row.last_radio_success_at).filter(at=>Number.isFinite(at)&&at>0&&at<=Date.now()/1000);
     const excluded=data.rf_candidates?(data.rf_candidates.maintenance_excluded??0):null;
     line.append(node("strong",text),
-      node("span","마지막 게시 "+time(data.published_at)+" · 마지막 관측 "+(samples.length?time(Math.max(...samples)):"미확인")),
+      node("span","화면 데이터 갱신 시각 "+time(data.published_at)+" · 마지막 관측 "+(samples.length?time(Math.max(...samples)):"미확인")),
       node("span","점검 제외 "+(Number.isSafeInteger(excluded)?excluded+"대":"미확인")),
     );
     // Distinguish the published inventory from live RF measurements. Keep
@@ -3974,27 +3974,21 @@ window.AwqmUnified = (() => {
       const {observed,expected}=operatorOverview(data,actions.limited);
       const known=expected>0&&observed!=null&&observed<=expected;
       const partial=known&&observed<expected;
-      const coverageText=partial?(expected-observed)+"대 미수집 · 상태 확인":known?"WLC 수집 내역 보기":
+      const coverageText=partial?(expected-observed)+"대 최신 자료 확인 필요":known?"최근 수집 내역 보기":
         expected===0?"WLC 등록하기":"마지막 수집 확인";
-      const collection=kpi("수집 상태",known?observed+" / "+expected+"대":expected===0?"미등록":"미확인",
+      const collection=kpi("WLC 수집 상태",known?observed+" / "+expected+"대":expected===0?"미등록":"미확인",
         coverageText,partial?"warn":known?"good":"",true);
-      const rf=data.rf_candidates;
-      const n=data.available&&!data.paused?rf?.suspected_aps?.total:null;
-      const qty=Number.isSafeInteger(n);
-      const quality=kpi("무선 품질",qty?measure(n)+"대":"미측정",
-        (qty?"이상 징후 AP · Radio "+measure(rf.candidate_total,"개"):"관측 자료 확인")+
-        (partial||rf?.coverage_status==="partial"?" · 일부 관측":""),n>0?"warn":"",true);
-      quality.title="무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.";
-      const incident=kpi("장애 현황","확인 중","미종결 기록 · 신고 시각 조사","",true);
+      const review=kpi("확인 필요 AP","조회 중","AP 상태 보기","",true);
+      review.title="연결 끊김, 통신 정지 의심, 반복 끊김 또는 무선 품질 이상 등으로 확인이 필요한 AP입니다.";
       const status=node("div",null,"status-cards");
       for(const [card,key,open] of [[collection,"collection",actions.collectionDetail],
-        [quality,"quality",()=>actions.kpi("suspected-ap")],[incident,"incidents",()=>actions.openCurrentIncidents(false)]]){
+        [review,"quality",actions.openReviewAps]]){
         card.dataset.focusKey="overview-"+key;
         card.addEventListener("click",open);
         status.append(card);
       }
       summary.append(status);
-      actions.overviewIncidentSummary?.(incident);
+      actions.overviewApSummary?.(review);
       kpis.lastElementChild.remove();
       kpis.classList.add("inventory-summary");
     }

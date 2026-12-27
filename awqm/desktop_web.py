@@ -26,6 +26,7 @@ from .local_diagnostics import DesktopStorageUnavailable
 from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
+from .manual_investigation import InvestigationChanged
 from .incidents import ReviewConflict
 from .manual_jobs import ReservationRejected
 from .storage import ObservationDiskProtection
@@ -400,13 +401,17 @@ class DesktopHandler(BaseHTTPRequestHandler):
                     return self._json(200,result)
                 from .ap_detail_host import USAGE_ROUTES
                 if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/data-reset-review", "/api/operations/backup-schedule", "/api/operations/storage-threshold", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location", "/api/operations/collection-location", "/api/operations/observation-restore", "/api/operations/observation-restore-review", "/api/operations/backup-delete")
-                                                or source.partition("?")[0] in USAGE_ROUTES):
+                                                or source.partition("?")[0] in USAGE_ROUTES
+                                                or source.partition("?")[0] in ("/api/incidents/manual-investigation",
+                                                    "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html")):
                     server, owner = self.server, self.server.client_owner
                     def authorize_restore():
                         if (not owner or owner != server.client_owner or server.lifecycle() != "running"
                         or not hmac.compare_digest(supplied, server.settings_token)):
                             raise ExportDenied("local session changed")
                     status, data = operations.dispatch(request, restore_owner=owner, authorize_restore=authorize_restore)
+                    if source.startswith("/api/incidents/manual-investigation"):
+                        authorize_restore()
                 else:
                     status, data = operations.dispatch(request)
                 if isinstance(data, tuple):
@@ -446,6 +451,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(error.status, {"error": error.reason})
         except ExportDenied:
             return self._json(403, {"error": "access_denied"})
+        except InvestigationChanged:
+            return self._json(409, {"error": "investigation_snapshot_changed"})
         except ReservationRejected as error:
             return self._json(409, {"error": str(error)})
         except ReviewConflict:

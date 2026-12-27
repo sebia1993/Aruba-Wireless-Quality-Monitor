@@ -396,7 +396,7 @@
     } else if (result.status === "parse_error" && ownerSource?.last_success_at) {
       lead = "최근 시도는 파싱 실패 · 관측 표는 마지막 정상값을 표시 중";
     } else if (isStopped) {
-      lead = "점검 중지 · 마지막 수집 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
+      lead = "정기 수집 중지 · 마지막 수집 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     } else if (result.mode === "once") {
       lead = "1회 실행에서 수집한 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     } else {

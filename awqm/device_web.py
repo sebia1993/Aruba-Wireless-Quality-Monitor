@@ -1711,7 +1711,7 @@ class DeviceWeb:
             if "password" in data:allowed|={"password","remember"}
             if (set(data)!=allowed or type(data.get("header_revision")) is not int
                     or ("password" in data and (type(data["password"]) is not str or not 1<=len(data["password"])<=1024 or type(data["remember"]) is not bool))):
-                raise ValueError("점검 시작 요청을 확인하세요.")
+                raise ValueError("정기 수집 시작 요청을 확인하세요.")
             return self.startup.begin(data)
         from .startup_recovery import CURRENT
         if action in ("header_start","start_with_session_password","start_all","start_one","configure_start","resume_wlc") and CURRENT.get() is None and self.startup.pending():
@@ -1880,10 +1880,10 @@ class DeviceWeb:
             id = data.get("id")
             if action == "stop_all":
                 if not set(data) <= {"action", "confirm_reboot_observation"}:
-                    raise ValueError("전체 점검 중지 요청을 확인하세요.")
+                    raise ValueError("전체 정기 수집 중지 요청을 확인하세요.")
                 confirm_reboot = data.get("confirm_reboot_observation", False)
                 if type(confirm_reboot) is not bool:
-                    raise ValueError("전체 점검 중지 요청을 확인하세요.")
+                    raise ValueError("전체 정기 수집 중지 요청을 확인하세요.")
                 blocking = []
                 try:
                     ops = getattr(self, "operations", None)
@@ -1919,7 +1919,7 @@ class DeviceWeb:
                         target="ALL",
                         targets=active_ids,
                         interrupted_commands=interrupted,
-                        detail="사용자 전체 점검 중지",
+                        detail="사용자 전체 정기 수집 중지",
                     )
                 recorded = self._record_desktop_audit("desktop_collection_stopped", "all")
                 return {"ok": True, "stopped": True} if recorded else {"ok": True, "stopped": True, "audit_recorded": False}
@@ -1953,7 +1953,7 @@ class DeviceWeb:
                             target=id,
                             targets=[id],
                             interrupted_commands=interrupted,
-                            detail="사용자 개별 장비 점검 중지",
+                            detail="사용자 개별 장비 정기 수집 중지",
                         )
                 else:
                     self.captures.invalidate_owner(id)
@@ -2007,7 +2007,7 @@ class DeviceWeb:
                 return result if recorded else {**result, "audit_recorded": False}
             if action == "header_start":
                 if set(data) != {"action"}:
-                    raise ValueError("점검 시작 요청을 확인하세요.")
+                    raise ValueError("정기 수집 시작 요청을 확인하세요.")
                 if self._paused_targets:
                     self.toggle_collection_pause()
                     recorded = self._record_desktop_audit("desktop_collection_started", "resume_tray")

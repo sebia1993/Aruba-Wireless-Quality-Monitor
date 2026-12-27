@@ -27,12 +27,12 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     labels = cards.get_by_role("button").all_text_contents()
     initial = listing.inner_text()
     suspected=listing.get_by_role("row").filter(has_text="AP-3F-02")
-    expect(suspected).to_contain_text("Hang 의심")
+    expect(suspected).to_contain_text("통신 정지 의심(Hang)")
     expect(suspected).to_contain_text("유효 관측 11분")
 
     ledger=listing.get_by_role("row").filter(has_text="Ledger fixture Down")
     expect(ledger).to_have_count(1)
-    expect(ledger).to_contain_text("AP Down")
+    expect(ledger).to_contain_text("AP 연결 끊김")
     expect(ledger).to_contain_text("미측정")
     link=ledger.get_by_role("button",name="연결 이력 보기")
     expect(link).to_be_visible()
@@ -60,24 +60,24 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     page.keyboard.press("Escape")
     listing.get_by_role("button",name="AP-3F-01",exact=True).click()
     expect(drawer.get_by_role("heading",name="AP-3F-01 · AP 요약")).to_be_visible()
-    expect(summary).to_contain_text("AP Down")
+    expect(summary).to_contain_text("AP 연결 끊김")
     expect(summary).not_to_contain_text("영향 확인 시각 미확인")
     expect(summary).to_contain_text("미측정")
     capture("app-02-composite")
     page.keyboard.press("Escape")
     open_secondary(page,"incidents")
-    expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
+    expect(page.get_by_role("tab",name="미종결 기록")).to_be_visible()
     expect(page.locator("#incident-index")).to_be_visible()
     index=page.locator("#incident-index")
     expect(index.get_by_role("columnheader",name="다음 조치 · 당시 근거")).to_be_visible()
     expect(index.get_by_role("row").filter(has_text="fixture-closed-check")).to_have_count(0)
     index.locator("#incident-open-followup").click()
-    expect(page.get_by_role("tab",name="지난 장애 · 이력 조사")).to_have_attribute("aria-selected","true")
+    expect(page.get_by_role("tab",name="기간별 기록")).to_have_attribute("aria-selected","true")
     expect(index.get_by_role("row").filter(has_text="종료 · 남은 점검")).to_have_count(1)
     expect(index.get_by_role("row").filter(has_text="종료 · 남은 점검")).to_contain_text("fixture-operator")
     capture("app-03-follow-up")
-    page.get_by_role("tab",name="현재 장애").click()
-    expect(page.get_by_role("tab",name="현재 장애")).to_have_attribute("aria-selected","true")
+    page.get_by_role("tab",name="미종결 기록").click()
+    expect(page.get_by_role("tab",name="미종결 기록")).to_have_attribute("aria-selected","true")
     capture("app-03")
     page.locator("#nav [data-view=observations]").click()
     cards.get_by_role("button",name="전체 AP",exact=False).click()
@@ -123,7 +123,7 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
             page.evaluate("() => window.awqmRefreshOverview()")
         expect(impact).to_contain_text(confirmed_case)
     hang_card=noc.locator(".operator-noc-card").filter(has_text="AP-3F-02")
-    expect(hang_card).to_contain_text("Hang 의심")
+    expect(hang_card).to_contain_text("통신 정지 의심(Hang)")
     expect(hang_card).to_contain_text("관측 경과 11분")
     card=noc.locator(".operator-noc-card").filter(has_text="Ledger fixture Down")
     expect(card).to_have_count(1)
@@ -171,7 +171,7 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     page.go_back()
     expect(noc).to_be_visible()
     noc.get_by_role("button",name="조치 필요 보기",exact=True).click()
-    expect(page.get_by_role("tab",name="현재 장애")).to_be_visible()
+    expect(page.get_by_role("tab",name="미종결 기록")).to_be_visible()
     expect(page.get_by_role("group",name="현재 사건 처리 단계").get_by_role("button",name="조치 필요",exact=False)).to_have_attribute("aria-pressed","true")
     # The requested initial default is the review set, not all APs. A
     # measured normal AP is a negative control; it remains on explicit All.
@@ -179,7 +179,7 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
         "A05/A06 baseline: normal AP is shown on initial AP list; "
         f"existing entry labels: {labels!r}")
     assert any("확인 필요" in label for label in labels), labels
-    assert any("장애 확정" in label for label in labels), labels
+    assert any("서비스 영향 확인" in label for label in labels), labels
 
 
 def check_noc_case_band_scope(page):

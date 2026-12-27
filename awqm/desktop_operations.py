@@ -47,6 +47,19 @@ class OfflinePreviewChanged(ValueError):
     """The entitled local export needs a fresh preview."""
 
 
+class _QueryInterests:
+    """Defer creating the per-install identity key until a query has an AP."""
+
+    def __init__(self, operations):
+        self._operations = operations
+        self._store = None
+
+    def ap_fingerprint(self, physical):
+        if self._store is None:
+            self._store = self._operations.interests
+        return self._store.ap_fingerprint(physical)
+
+
 class DesktopOperations:
     def __init__(self, devices, diagnostics, *, startup_storage=None):
         self.devices = devices
@@ -1948,7 +1961,7 @@ class DesktopOperations:
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 incident_context=self._incident_context() if path.path in
                 ("/api/incidents/targets", "/api/incidents/cases", "/api/observations/aps", "/api/observations/ap") else None,
-                interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
+                interests=_QueryInterests(self) if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root, profiles=self.devices.profiles.list()),
                 source="desktop", role="operator",
                 desktop_cache=cache,
@@ -1964,7 +1977,7 @@ class DesktopOperations:
                                  if path.path in ("/api/observations/aps", "/api/observations/ap") else None),
                 ap_intermittent_events=(getattr(self.devices.monitor, "ap_intermittent_events", None)
                                         if path.path == "/api/observations/aps" else None),
-                manual_available=manual_enabled,
+                manual_available=manual_enabled, investigation_owner=restore_owner,
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
@@ -2020,7 +2033,7 @@ class DesktopOperations:
             manual_enabled = self._manual_available() if path.path.startswith("/api/incidents/manual-investigation.") else None
             event, target, render = prepare_export(
                 request["source"], "operator", view, query_fields,
-                host_source="desktop", manual_available=manual_enabled,
+                host_source="desktop", manual_available=manual_enabled, investigation_owner=restore_owner,
                 rf_context=self.rf_context,
             )
             self.record(event, target)

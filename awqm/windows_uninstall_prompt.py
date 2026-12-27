@@ -59,11 +59,11 @@ def _ask(title, message):
 
 def _confirmation(choice, review):
     history = choice is Choice.B
-    title = "수집 이력 삭제 후 제거" if history else "모든 데이터 삭제 후 제거"
-    mixed = ("\n공유 데이터베이스 일부 기록을 정리합니다. 아래 용량은 이 기록의 크기를 포함하지 않습니다."
+    title = "수집 이력 삭제 후 제거" if history else "현재 사용자의 앱 내부 데이터 삭제 후 제거"
+    mixed = ("\n여러 종류의 기록을 담은 파일에서는 삭제 대상 기록만 지웁니다. 이 기록은 위 용량에 포함되지 않습니다."
              if review.mixed_database_count else "")
-    note = ("기존 백업에 과거 이력이 포함될 수 있습니다."
-            if history else "선택한 범위의 AWQM 데이터를 제거합니다. 되돌릴 수 없습니다.")
+    note = ("기존 백업은 유지되며 과거 수집 이력이 남아 있을 수 있습니다."
+            if history else "현재 사용자의 앱 내부 데이터와 내부 백업을 삭제합니다. 되돌릴 수 없습니다.")
     return title, (
         f"현재 사용자 데이터 폴더: {review.root}\n"
         f"삭제 대상 파일: {review.file_count}개 / 예정 용량: {review.reclaim_bytes:,}바이트"

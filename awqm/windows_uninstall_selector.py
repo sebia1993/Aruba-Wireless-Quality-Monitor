@@ -45,7 +45,7 @@ def select_native_uninstall_choice():
         api.restype=ct.c_long
         labels=("A. 프로그램만 제거 (장비·설정·수집 이력 보존)",
                 "B. 프로그램과 수집 이력 제거 (장비·설정 보존)",
-                "C. 프로그램과 모든 AWQM 데이터 제거")
+                "C. 현재 사용자의 프로그램과 앱 내부 데이터 삭제")
         radios=(Button*3)(*(Button(ident,label+(" (현재 사용할 수 없음)" if _OPTIONS[ident] not in allowed else ""))
             for ident,label in zip(_OPTIONS,labels,strict=True)))
         buttons=(Button*1)(Button(_CONTINUE,"선택한 범위로 계속"))
@@ -55,7 +55,7 @@ def select_native_uninstall_choice():
         spec.common=0x0008 # TDCBF_CANCEL_BUTTON
         spec.title=_TITLE
         spec.instruction="어디까지 제거할까요?"
-        spec.content="현재 Windows 사용자의 AWQM 설치입니다. B/C는 삭제 범위를 다시 확인한 뒤에만 실행합니다."
+        spec.content="외부 지정 폴더와 직접 내보낸 파일은 유지됩니다. 다른 Windows 계정의 자료도 남습니다. B와 C는 삭제 범위를 다시 확인합니다."
         spec.button_count=len(buttons);spec.buttons=buttons
         spec.default_button=2 # IDCANCEL
         spec.radio_count=len(radios);spec.radios=radios

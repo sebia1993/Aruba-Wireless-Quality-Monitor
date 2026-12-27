@@ -334,9 +334,9 @@ def check_ap_detail_summary(page):
     expect(summary).to_be_hidden()
     drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
     expect(clients).to_be_focused()
-    history=summary.get_by_role("button",name="이력·조치",exact=True)
+    history=summary.get_by_role("button",name="장애 이력·조치",exact=True)
     history.click()
-    expect(drawer.get_by_role("heading",name="이력·조치",exact=True)).to_be_focused()
+    expect(drawer.get_by_role("heading",name="장애 이력·조치",exact=True)).to_be_focused()
     drawer.locator("#v15-manual-ap-reboot-panel > summary").click()
     expect(drawer.get_by_role("button",name="단일 AP 수동 재부팅 요청 (최종 확인 필요)")).to_be_disabled()
     page.keyboard.press("Escape")
@@ -423,7 +423,7 @@ def check_ap_detail_scope(page):
                          "state":"OPEN_MANUAL","recorded_at":now}]})
     page.route(re.compile(r"/api/v15/hang/incidents\?"),incident_page)
     page.route(re.compile(r"/api/hang/ap\?"),lambda r:r.fulfill(json={"rows":[],"observation_quality":"OBSERVED","offset":0,"has_next":False}))
-    history=drawer.get_by_role("button",name="이력·조치",exact=True)
+    history=drawer.get_by_role("button",name="장애 이력·조치",exact=True)
     history.focus()
     expect(history).to_be_focused()
     assert not formal
@@ -482,7 +482,7 @@ def check_real_history(page,view,manager,*,desktop=False):
         expect(drawer.locator("#ap-traffic-evidence")).to_be_visible()
         drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
         reads.clear()  # Optional client reads are independently verified.
-    history=drawer.get_by_role("button",name="이력·조치",exact=True)
+    history=drawer.get_by_role("button",name="장애 이력·조치",exact=True)
     history.focus()
     expect(history).to_be_focused()
     assert not reads

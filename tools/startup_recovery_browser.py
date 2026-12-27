@@ -28,7 +28,7 @@ def verify_startup_capability(browser):
         try:
             page.goto(base+'#settings='+test.token)
             panel=page.locator('#startup-recovery-panel')
-            expect(panel).to_contain_text('점검 준비 완료')
+            expect(panel).to_contain_text('정기 수집 준비 완료')
             # Send the next real status request with a revoked grant. The
             # unchanged HTTP auth policy must return 403 and retire the panel.
             def revoke(route):
@@ -63,11 +63,11 @@ def verify_unknown_service(browser):
     try:
         page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
         panel=page.locator('#startup-recovery-panel')
-        expect(panel).to_contain_text('점검 준비 확인 필요')
+        expect(panel).to_contain_text('정기 수집 준비 확인 필요')
         expect(panel).to_contain_text('로컬 수집 확인 필요')
         expect(panel).not_to_contain_text('Windows 서비스')
         page.locator('#header-collection-action').click()
-        expect(panel).to_contain_text('점검 시작 보류')
+        expect(panel).to_contain_text('정기 수집 시작 보류')
         expect(panel).to_contain_text('service_unknown')
         assert not test.logins
         test._assert_preserved()
@@ -92,7 +92,7 @@ def verify_polling_cadence(browser):
                     records.append(time.monotonic())
             page.on('request',observe)
             page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
-            expect(page.locator('#startup-recovery-panel')).to_contain_text('점검 준비 완료')
+            expect(page.locator('#startup-recovery-panel')).to_contain_text('정기 수집 준비 완료')
         first,other=pages
         panel=other.locator('#startup-recovery-panel')
         # Warm, identical 4.3s real-time windows: at most three idle reads,
@@ -112,8 +112,8 @@ def verify_polling_cadence(browser):
             active=len(seen[1])-count
             assert active>=1,('active startup polling',active)
             panel.get_by_role('button',name='자동 복구 취소').click()
-            expect(panel).to_contain_text('점검 시작 취소')
-            expect(first.locator('#startup-recovery-panel')).to_contain_text('점검 시작 취소')
+            expect(panel).to_contain_text('정기 수집 시작 취소')
+            expect(first.locator('#startup-recovery-panel')).to_contain_text('정기 수집 시작 취소')
             assert not test.logins
             writer.rollback()
         count=len(seen[1]);other.wait_for_timeout(4300)
@@ -143,12 +143,12 @@ def verify(browser,output=None):
         page.on('pageerror',lambda error:errors.append(type(error).__name__))
         page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
         panel=page.locator('#startup-recovery-panel');start=page.locator('#header-collection-action')
-        expect(panel).to_contain_text('점검 준비 완료');assert not test.logins;capture(page,'ready')
+        expect(panel).to_contain_text('정기 수집 준비 완료');assert not test.logins;capture(page,'ready')
         with closing(sqlite3.connect(test.core)) as writer:
             writer.execute('BEGIN IMMEDIATE');start.click()
             expect(panel).to_contain_text('DB 검사 중');capture(page,'db')
             expect(panel).to_contain_text('자동 복구 중');capture(page,'auto')
-            expect(panel).to_contain_text('점검 시작 보류',timeout=10000)
+            expect(panel).to_contain_text('정기 수집 시작 보류',timeout=10000)
             expect(panel).to_contain_text('storage_locked');expect(panel).to_contain_text('2/2');capture(page,'fail')
             assert not test.logins;writer.rollback()
         panel.get_by_role('button',name='복구 후 다시 시작').click()
@@ -158,8 +158,8 @@ def verify(browser,output=None):
         expect(panel).to_be_visible();assert panel.evaluate('n=>n.scrollWidth<=n.clientWidth+1')
         capture(page,'narrow')
         # Normal host controls remain active and the receipt is retired on stop.
-        expect(start).to_contain_text('점검 중지');start.click()
-        page.locator('#header-stop-all-confirm').click();expect(start).to_contain_text('점검 시작')
+        expect(start).to_contain_text('정기 수집 중지');start.click()
+        page.locator('#header-stop-all-confirm').click();expect(start).to_contain_text('정기 수집 시작')
         expect(panel).not_to_contain_text('첫 수집 완료 1/1대')
         assert not errors,errors
         page.close()
@@ -182,7 +182,7 @@ def verify(browser,output=None):
         try:
             page.goto(url+'#settings='+key);panel=page.locator('#startup-recovery-panel')
             expect(panel).to_contain_text('인증 완료 10대 · 첫 수집 완료 10/10대')
-            expect(panel.get_by_text('장비별 수집 결과')).to_be_visible();expect(page.locator('#header-collection-action')).to_contain_text('점검 중지')
+            expect(panel.get_by_text('장비별 수집 결과')).to_be_visible();expect(page.locator('#header-collection-action')).to_contain_text('정기 수집 중지')
             capture(page,'ok')
         finally:page.close()
     exercise_cohort(unittest.TestCase(),on_complete=complete)

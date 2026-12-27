@@ -406,8 +406,8 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
         return _make_presentation(
             phase="ERROR",
             icon_key="error",
-            tooltip="AWQM · 로컬 웹 오류 · 상세 상태 확인",
-            summary="로컬 웹 서버 오류 · 상세 상태 확인",
+            tooltip="AWQM · 대시보드 오류 · 주소와 포트 확인",
+            summary="대시보드 오류 · 대시보드 주소·포트와 버전에서 확인",
             reason_code=reason,
             checked_at=now,
         )
@@ -605,8 +605,8 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     return _make_presentation(
         phase="IDLE",
         icon_key="idle",
-        tooltip="AWQM · 실행 중 · 점검 중지",
-        summary=f"실행 중 · 점검 중지{reg_suffix}",
+        tooltip="AWQM · 실행 중 · 정기 수집 중지",
+        summary=f"실행 중 · 정기 수집 중지{reg_suffix}",
         reason_code="monitoring_stopped",
         checked_at=now,
     )

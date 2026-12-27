@@ -65,6 +65,7 @@ def incidents(p, view):
     expect(loc("#manual-run-btn")).to_be_enabled()
     expect(loc("#manual-inv-result")).not_to_contain_text("분석 중")
     p.unroute("**/api/desktop/analysis", delay)
+    open_secondary(p, "incidents")
     loc("button[data-inc-tab=history]").click()
     expand_incident_tools(p)
     target = host.locator("tbody button").first
@@ -91,13 +92,13 @@ def incidents(p, view):
         expect(loc("#detail")).to_be_hidden()
         expect(target).to_be_focused()
         expect(loc("#global-wlc")).to_have_value("WLC-1")
-    # The overview card now opens records directly, without an intermediate AP page.
+    # Records share the AP status history entry.
     p.evaluate("document.body.dataset.testHistoryDocument='original'")
     p.go_back()
     expect(loc("body")).to_have_attribute("data-screen", "overview")
     expect(loc("body")).to_have_attribute("data-test-history-document", "original")
     p.go_forward()
-    expect(loc("body")).to_have_attribute("data-screen", "incidents")
+    expect(loc("body")).to_have_attribute("data-screen", "observations")
     expect(loc("body")).to_have_attribute("data-test-history-document", "original")
     p.go_back()
     expect(loc("body")).to_have_attribute("data-screen", "overview")

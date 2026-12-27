@@ -61,7 +61,7 @@ def scenario(*,refused,early=False):
     assert not early or refused
     expected_attempts=list(HOSTS[:-1] if early else HOSTS)
     first_issue='로그인 거부' if early else '유형 확인 필요'
-    second_issue='미시도 대기' if early else '로그인 거부' if refused else '응답 없음'
+    second_issue='아직 연결을 확인하지 않음' if early else '로그인 거부' if refused else '응답 없음'
     suffix="-held" if early else "-blocked" if refused else ""
     evidence=Path(os.environ["AWQM_SETTINGS_EVIDENCE"]) if os.environ.get("AWQM_SETTINGS_EVIDENCE") else None
     if evidence:
@@ -112,9 +112,9 @@ def scenario(*,refused,early=False):
             expect(page.locator('#wizard-next')).to_be_in_viewport(ratio=.99)
             page.locator('#wizard-next').click()
             page.locator('#username').fill(USER);page.locator('#password').fill(PASSWORD)
-            page.get_by_role('button',name='연결 확인',exact=True).click()
+            page.get_by_role('button',name='연결 한 번 확인',exact=True).click()
             expect(page.locator('#wizard-review-summary')).to_contain_text('연결 확인 완료 8대 · 확인 필요 2대')
-            expect(page.locator('#wizard-start')).to_have_text('10대 모두 등록')
+            expect(page.locator('#wizard-start')).to_have_text('10대 목록에 저장')
             capture(page,'registration-preview')
             assert not devices.profiles.list() and attempts==expected_attempts
             if early:

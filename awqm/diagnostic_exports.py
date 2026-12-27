@@ -3,7 +3,8 @@ from urllib.parse import urlsplit
 
 from .incident_reports import incident_csv, incident_html
 from .observation_scope import bind_scope
-from .manual_investigation import manual_investigation_csv, manual_investigation_html, run_manual_investigation
+from .manual_investigation import (InvestigationChanged, investigation_query, manual_investigation_csv,
+                                   manual_investigation_html)
 from .reporting import cl02_page_report, csv_report, html_report
 from .rf_service import query_rf_rankings, render_rf_report
 
@@ -12,7 +13,8 @@ class ExportDenied(Exception):
     pass
 
 
-def prepare_export(source, role, view, parse_query, *, host_source="service", manual_available=None, rf_context=None):
+def prepare_export(source, role, view, parse_query, *, host_source="service", manual_available=None, rf_context=None,
+                   investigation_owner=None):
     path = urlsplit(source)
     if path.scheme or path.netloc or path.fragment or not source.startswith("/api/"):
         raise ValueError("Local export required")
@@ -21,8 +23,12 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
         raise ValueError("Unknown export format")
     if route != "/api/rf/export" and fmt == "xlsx":
         raise ValueError("Unknown export format")
+    if route == "/api/incidents/manual-investigation" and role not in ("operator", "admin"):
+        raise ExportDenied("Operator required")
     path, view, selection = bind_scope(path, view, rf_context)
     if selection is not None and selection.problem:
+        if route == "/api/incidents/manual-investigation":
+            raise InvestigationChanged
         raise ExportDenied("Observation scope unavailable")
     target = None
     if route == "/api/rf/export":
@@ -83,24 +89,11 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
             report = view.incident_detail(target)
             return incident_csv(report) if fmt == "csv" else incident_html(report)
     elif route == "/api/incidents/manual-investigation":
-        query = parse_query(path, {"target_kind", "target_id", "start", "end"}, ("resolution", "controller"))
-        target_kind = query["target_kind"]
-        target_id = query["target_id"]
-        start, end = int(query["start"]), int(query["end"])
-        resolution = query.get("resolution", "raw")
+        query = parse_query(path, {"target_kind", "target_id", "start", "end"},
+                            ("resolution", "controller", "report_at", "snapshot"))
         # Validate eagerly so malformed requests return 400 before queueing a report job.
-        preview = run_manual_investigation(
-            view,
-            target_kind=target_kind,
-            target_id=target_id,
-            controller=query.get("controller", ""),
-            start=start,
-            end=end,
-            resolution=resolution,
-            source=host_source,
-            role=role,
-            manual_available=manual_available,
-        )
+        preview = investigation_query(view, query, source=host_source, role=role, exporting=True,
+                                      manual_available=manual_available, owner=investigation_owner)
         event, filename = "manual_investigation_" + fmt, "awqm-manual-investigation." + fmt
 
         def render():

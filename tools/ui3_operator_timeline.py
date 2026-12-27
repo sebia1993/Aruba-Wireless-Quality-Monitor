@@ -106,7 +106,7 @@ def exercise(page, token, *, desktop):
     open_ap_mode(page, "ap")
     open_all_ap(page)
     page.locator('table[data-column-schema="obs-ap"]').get_by_role("button",name="FixtureAP",exact=True).click()
-    page.locator("#detailBody").get_by_role("button",name="이력·조치",exact=True).click()
+    page.locator("#detailBody").get_by_role("button",name="장애 이력·조치",exact=True).click()
     expect(panel.get_by_role("button",name="최근 24시간 타임라인 보기")).to_be_enabled()
     assert len(seen)==1
     trigger.click()
@@ -146,7 +146,7 @@ def exercise(page, token, *, desktop):
     }""",{"desktop":desktop,"path":WEEKDAY_ROUTE,"token":token,"peer":PEER})
     assert scope==[404,400,"no-store",None if desktop else 403],scope
     ap_detail.get_by_role("button",name="AP 요약으로 돌아가기").click()
-    ap_detail.get_by_role("button",name="이력·조치",exact=True).click()
+    ap_detail.get_by_role("button",name="장애 이력·조치",exact=True).click()
     machine=page.locator("#operator-ap-asof")
     assert not asof_reads
     machine.get_by_text("과거 AP 상태 보기",exact=True).click()

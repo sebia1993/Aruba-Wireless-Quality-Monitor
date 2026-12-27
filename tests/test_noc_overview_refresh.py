@@ -20,7 +20,7 @@ const page = vm.createContext({
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
   operatorNotificationEpoch:0, operatorNotificationsReady:()=>false,
   resetOperatorNotifications(){}, checkOperatorNotifications(data){noticeFrames.push(data.published_at);},
-  unified:{}, roleLabel:"권한: operator", $:id=>id==="content"?el:id==="role"?{textContent:page.roleLabel}:null, boardView:v=>v==="noc"||v==="overview",
+  unified:{}, role:"operator", $:id=>id==="content"?el:id==="role"?{dataset:{role:page.role}}:null, boardView:v=>v==="noc"||v==="overview",
   listView:()=>false, deviceSection:()=>false, scopeParams: filters=>new URLSearchParams(filters),
   render:()=>publications.push(page.overviewData.published_at), notice(){}, syncGlobalWlcOptions(){}, updateScopeBar(){},
   request:key=>new Promise(resolve=>requests.push({key,resolve})),
@@ -102,7 +102,7 @@ vm.runInContext(source.slice(start,end),page);
   page.nocDetailed=false;
   page.desktopHost=false;
   for(const [role,visible] of [["viewer",false],["operator",true],["admin",true],["anonymous",false]]){
-    page.roleLabel="권한: "+role;
+    page.role=role;
     const checked=page.refresh(true);
     const req=requests.at(-1);
     assert.strictEqual(new URL(req.key,"https://example.invalid").searchParams.has("noc_current"),

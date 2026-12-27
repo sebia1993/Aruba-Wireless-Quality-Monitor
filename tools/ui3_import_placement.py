@@ -1,4 +1,5 @@
 """AWQM-IMPORT-01: count actual entries, including hidden DOM copies."""
+from tools.ui3_routes import open_secondary
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -79,8 +80,8 @@ def desktop(browser, url, token, devices, width=390):
         wait_view(page, "observations")
         count(page, "Desktop quality and incidents", 0)
         page.locator("#nav [data-view=overview]").click()
-        page.locator("[data-focus-key=overview-incidents]").click()
-        wait_view(page, "incidents")
+        open_secondary(page, "incidents")
+        wait_view(page, "observations")
         count(page, "Desktop incident management", 0)
         page.locator("#nav [data-view=overview]").click()
         page.locator("#noc-mode").click()

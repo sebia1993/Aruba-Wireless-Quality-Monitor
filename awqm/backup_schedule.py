@@ -253,10 +253,10 @@ def backup_event_text(value):
         return None
     def kst(stamp):
         return datetime.fromtimestamp(stamp,timezone(timedelta(hours=9))).strftime("%m-%d %H:%M KST")
-    label={"failed":"검증 실패","owner_unavailable":"소유권 확인 필요","location_unavailable":"백업 위치 사용 불가",
-           "pending_writes":"대기 기록 처리 필요","disk_protection":"백업 공간 부족","verified":"검증 완료"}[event["cause"]]
+    label={"failed":"검증 실패","owner_unavailable":"수집 저장소 사용 가능 여부 미확인","location_unavailable":"백업 위치 사용 불가",
+           "pending_writes":"수집 기록 저장 중이라 백업 보류","disk_protection":"백업 공간 부족","verified":"검증 완료"}[event["cause"]]
     if event["state"]=="recovered":
-        label="복구 확인"
+        label="정상화 · 새 백업 검증 완료"
     action=("조건이 회복되면 재확인" if event["retry"]=="when_available" else
             "당시 다음 예약 "+kst(event["next_at"]) if event["next_at"] is not None else "다음 시각 미확인")
     return f"예약 백업 {label} · {kst(event['at'])} · {action}"

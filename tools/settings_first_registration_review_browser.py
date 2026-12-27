@@ -70,8 +70,10 @@ def run(*, commit, transfer=False):
         page.locator("#password").fill("fixture-only")
         confirm = page.locator("#wizard-start")
         expect(confirm).to_be_hidden()
-        page.get_by_role("button", name="연결 확인", exact=True).click(timeout=3000)
+        page.get_by_role("button", name="연결 한 번 확인", exact=True).click(timeout=3000)
         expect(page.locator("#wizard-review-summary")).to_contain_text("연결 확인 완료 8대 · 확인 필요 2대")
+        expect(page.locator("#wizard-review-summary")).to_contain_text("연결 확인이 필요한 2대도 포함됩니다.")
+        expect(page.locator("#wizard-status")).to_contain_text("정기 수집은 시작되지 않습니다.")
         expect(page.locator("#wizard-review-rows li").first).to_contain_text("유형 확인 필요")
         expect(page.locator("#wizard-review-rows li").nth(1)).to_contain_text("로그인 거부")
         assert profiles.list() == [] and profiles.default_username() == ""
@@ -80,7 +82,7 @@ def run(*, commit, transfer=False):
 
         assert seen == ADDRESSES
         if commit:
-            expect(confirm).to_have_text("10대 모두 등록")
+            expect(confirm).to_have_text("10대 목록에 저장")
             confirm.click()
             expect(page.locator("#notice")).to_contain_text("장비 10대를 등록했습니다")
             expect(page.locator("#first-controller-wizard")).to_be_hidden()
@@ -91,6 +93,7 @@ def run(*, commit, transfer=False):
             expect(displayed.first).to_contain_text("유형 확인 필요")
             expect(displayed.nth(1)).to_contain_text("로그인 거부")
             expect(page.locator("#registration-overview")).to_be_visible()
+            expect(page.locator("#registration-defaults")).to_contain_text("AWQM 전체 알림")
             expect(page.locator("#registration-defaults")).to_contain_text("예약 백업")
             expect(displayed.nth(2)).to_contain_text("수집 시작 전")
             page.reload()
@@ -172,7 +175,7 @@ def run_existing(*, missing_session=False, leave_review=False):
         expect(result).to_contain_text("신규 1대 · 이미 등록 1건 · 입력 중복 1건")
         assert not requests
         field=page.locator("#append-device-password")
-        connect=page.locator("#append-device-inputs").get_by_role("button",name="연결 확인",exact=True)
+        connect=page.locator("#append-device-inputs").get_by_role("button",name="연결 한 번 확인",exact=True)
         if missing_session:
             expect(field).to_be_visible()
             expect(connect).to_be_disabled()
@@ -199,7 +202,7 @@ def run_existing(*, missing_session=False, leave_review=False):
                 dialog.dismiss()
             page.once("dialog",stay_with_review)
             collection_tab.click()
-            expect(page.get_by_role("button",name="1대 모두 등록")).to_be_visible()
+            expect(page.get_by_role("button",name="1대 목록에 저장")).to_be_visible()
             assert not shell.close.called
             page.once("dialog",lambda dialog: dialog.accept())
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
@@ -233,7 +236,7 @@ def run_existing(*, missing_session=False, leave_review=False):
                                 and "commit_device_registration" in (r.post_data or "")) as reply):
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
                                     and "commit_device_registration" in (r.request.post_data or "")) as saved_request:
-                page.get_by_role("button",name="1대 모두 등록").click(timeout=3000)
+                page.get_by_role("button",name="1대 목록에 저장").click(timeout=3000)
             assert saved_request.value.json().get("scheduled",0)==0
             expect(page.locator("#registration-overview")).to_be_visible()
             expect(page.locator("#test-results tr").filter(has_text=candidate)).to_contain_text("수집 시작 전")

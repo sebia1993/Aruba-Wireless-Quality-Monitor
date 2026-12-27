@@ -1,4 +1,5 @@
 """Synthetic MM scope must survive every AP status shortcut without exposing outside APs."""
+from tools.ui3_routes import open_secondary
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,7 +38,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp)/"des
         cards.get_by_role("button",name="전체 AP",exact=False).press("Enter")
         expect(picker).to_have_value("management:"+scope)
         page.locator("#nav [data-view=overview]").click()
-        page.locator("[data-focus-key=overview-incidents]").press("Enter")
+        open_secondary(page, "incidents")
         from tools.ui3_routes import expand_incident_tools
         expand_incident_tools(page)
         section=page.locator("#inc-current-candidates")
@@ -48,10 +49,10 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp)/"des
         expect(picker).to_have_value("management:"+scope)
         hit={"id":"fixture-confirmed-other-area","physical":"fixture:02:00:00:00:00:01","controller":outside.id,"started":now-60,"updated":now-5,"impact":True,"name":"WRONG-MM-AP","state":"OPEN"}
         with patch("awqm.incident_workspace._hang",return_value=[hit]):
-            cards.get_by_role("button",name="장애 확정 AP",exact=True).press("Enter")
-            expect(cards.get_by_role("button",name="장애 확정 AP",exact=True)).to_have_attribute("aria-pressed","true")
+            cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True).press("Enter")
+            expect(cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True)).to_have_attribute("aria-pressed","true")
             page.locator("#nav [data-view=overview]").click()
-            page.locator("[data-focus-key=overview-incidents]").press("Enter")
+            open_secondary(page, "incidents")
             page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()
             index=page.locator("#incident-index")
             expect(index).to_contain_text("장애 AP · 서비스 영향 확인 기록")

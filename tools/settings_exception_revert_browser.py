@@ -61,8 +61,8 @@ def exercise():
         page.locator("#wizard-next").click()
         page.locator("#username").fill("fixture-shared")
         page.locator("#password").fill("fixture-common")
-        page.get_by_role("button",name="연결 확인",exact=True).click()
-        expect(page.locator("#wizard-start")).to_have_text("2대 모두 등록")
+        page.get_by_role("button",name="연결 한 번 확인",exact=True).click()
+        expect(page.locator("#wizard-start")).to_have_text("2대 목록에 저장")
         page.locator("#wizard-start").click()
         expect(page.locator("#notice")).to_contain_text("장비 2대를 등록했습니다")
         focus=page.locator("#wlc-exception-slot")
@@ -83,7 +83,7 @@ def exercise():
         assert devices.profiles.exception_metadata()=={}
         panel.locator("#wlc-exception-password").fill("fixture-valid")
         panel.locator("#wlc-exception-apply").click()
-        expect(status).to_contain_text("인증 성공 · 현황에서 점검 시작 가능")
+        expect(status).to_contain_text("인증 성공 · 현황에서 정기 수집 시작 가능")
         assert devices.profiles.account_override(selected)[0].username=="fixture-alt"
         expect(panel.locator("#wlc-exception-revert")).to_be_enabled()
         panel.locator("#wlc-exception-revert").click()

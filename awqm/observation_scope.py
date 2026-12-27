@@ -309,7 +309,8 @@ def bind_scope(path, view, context):
         raise ValueError("duplicate query field")
     # Incident search also accepts direct links with no filter. The default
     # service set must still exclude MM and retired registrations.
-    if (not SCOPE_KEYS.intersection(fields)
+    batch = route == "/api/incidents/manual-investigation" and ("batch" in fields or "snapshot" in fields)
+    if (not batch and not SCOPE_KEYS.intersection(fields)
             and route not in ("/api/incidents/targets", "/api/incidents/cases")
             and not (route in AP_CLIENT_USAGE_ROUTES and "controller" in fields)):
         return path, view, None
@@ -324,7 +325,10 @@ def bind_scope(path, view, context):
         removable = removable | {"controller"}
     stripped = path._replace(query=urlencode([(k, v) for k, v in pairs if k not in removable]))
     selected = scoped_view(view, scope)
-    if route in HISTORY_ROUTES:
+    # When no group was requested, a WLC scan still requires an authorized
+    # current inventory. Preserve the single-WLC history policy and enforce
+    # the actual controller column on raw readings in manual_investigation.
+    if route in HISTORY_ROUTES and (not batch or SCOPE_KEYS.intersection(fields)):
         selected.history_windows, selected.history_basis = _history_windows(view, scope)
     return stripped, selected, scope
 

@@ -433,6 +433,24 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(admin_wlcs["rows"][0]["management_ip"], "192.0.2.11")
         self.assertEqual(self.ssh_calls, [])
 
+    def test_empty_ap_query_does_not_create_pin_data_and_real_aps_keep_their_tokens(self):
+        database = self.ops.storage_paths.collection / "interests.db"
+        empty_store = self.enterContext(Store(self.root / "empty-data", mode="diagnostic"))
+        empty = DiagnosticView(empty_store, lambda: self.now, key=b"no-ap")
+        empty.publish({}, [])
+        self.diagnostics.view.return_value = empty
+        status, result = self.ops.dispatch({"source": "/api/observations/aps"})
+        self.assertEqual((status, result["rows"]), (200, []))
+        self.assertFalse(database.exists())
+
+        self.diagnostics.view.return_value = self.view
+        status, result = self.ops.dispatch({"source": "/api/observations/aps"})
+        self.assertEqual(status, 200)
+        west = next(row for row in result["rows"] if row["ap_name"] == "AP-WEST")
+        self.assertTrue(database.exists())
+        fingerprint = self.ops.interests.ap_fingerprint(f"site:{self.mac2}")
+        self.assertEqual(west["interest_group_id"], self.view.token("physical-ap\0" + fingerprint))
+
     def test_ap_saved_pin_order_is_bounded_and_scope_preserving_before_pagination(self):
         class InterestFingerprint:
             def ap_fingerprint(self, physical):

@@ -1,4 +1,5 @@
 """X03: compare the scheduled Desktop wire with and without a four-screen browser tour."""
+from tools.ui3_routes import open_secondary
 import base64
 from collections import Counter
 from contextlib import contextmanager
@@ -154,7 +155,7 @@ def tour(page, base, token, scheduled_round):
         page.keyboard.press("Escape")
         page.locator("#nav [data-view=observations]").click()
         page.locator("#nav [data-view=overview]").click()
-        page.locator("[data-focus-key=overview-incidents]").click()
+        open_secondary(page, "incidents")
         expect(page.locator("#incidents-hub")).to_be_visible()
         page.locator("#nav [data-view=overview]").click()
         page.locator("#noc-mode").click()

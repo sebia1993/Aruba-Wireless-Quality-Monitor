@@ -149,7 +149,7 @@ class UiUxImprovementsTests(unittest.TestCase):
                 target="ALL",
                 targets=["wlc-1", "wlc-2"],
                 started_at=1000.0,
-                detail="사용자 점검 중지",
+                detail="사용자 정기 수집 중지",
             )
             self.assertIsInstance(row_id, int)
             open_rows = store.list_events(kind="stop_all")
@@ -199,7 +199,7 @@ class UiUxImprovementsTests(unittest.TestCase):
         devices_js = _strip_js_line_comments((REPO_ROOT / "awqm/static/devices.js").read_text(encoding="utf-8"))
 
         # #1 explicit state-dependent controls in overview
-        self.assertIn("점검 중지", devices_js)
+        self.assertIn("정기 수집 중지", devices_js)
         self.assertIn('$("stop").hidden=!slot.running', devices_js)
         self.assertIn('$("start-selected-one").hidden=slot.running||slot.collection_paused', devices_js)
         # #2 NOC 12-per-page + manual/auto turn

@@ -16,7 +16,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
   const help=s=>el("p",s,"obs-note");
   function error(e){
     return ({400:"입력값과 사유, 정리 미리보기를 확인하세요.",403:"현재 권한으로 실행할 수 없습니다.",
-      409:"대상이나 설정이 변경되었습니다. 새로 고침 후 다시 확인하세요.",503:"저장소 또는 수집 소유권을 확인하세요. 서비스 실행 중에는 서비스 화면을 사용하세요."})[e.status]
+      409:"대상이나 설정이 변경되었습니다. 새로 고침 후 다시 확인하세요.",503:"지금은 AP 자료를 사용할 수 없습니다. AWQM의 수집 상태와 저장 공간을 확인한 뒤 다시 시도하세요."})[e.status]
       ||"저장된 AP 자료를 불러오지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.";
   }
   function section(id,title){
@@ -172,7 +172,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
               events.slice(0,12).map(event=>[stamp(event.at),connectionEventLabel(event)])));
           }
           else pane.append(help("최근 24시간 안에 확인된 연결 이력이 없습니다."));
-          pane.append(button("장애 관리에서 자세히 보기",()=>{entry={ref:row.ref,snapshot:data.snapshot};show();}));
+          pane.append(button("AP 상세에서 이력 보기",()=>{entry={ref:row.ref,snapshot:data.snapshot};show();}));
           pane.dataset.loaded="complete";
         }catch(e){
           if(valid(line)){delete pane.dataset.loaded;pane.replaceChildren(help(error(e)));}
@@ -186,10 +186,10 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     administrator_required:"관리자만 변경할 수 있습니다.",
     storage_unavailable:"설정 자료를 확인할 수 없습니다.",
     scope_required:"승인한 WLC 범위가 없습니다. 환경 설정의 감시 및 알림에서 확인하세요.",
-    writer_required:"기존 점검 시작 버튼으로 수집을 시작한 뒤 설정을 바꿀 수 있습니다.",
+    writer_required:"현황에서 정기 수집을 시작한 뒤 설정을 변경하세요.",
     monitor_disabled:"AP 연결 감시를 먼저 켜세요.",
-    silent_observation:"무알림 관찰 중입니다. 감시 및 알림에서 정책을 확인하세요.",
-    windows_disabled:"환경 설정에서 데스크톱 전체 알림을 먼저 켜세요."
+    silent_observation:"감시 및 알림에서 ‘기록만 남기고 팝업 끄기’를 해제하세요.",
+    windows_disabled:"설정의 감시 및 알림에서 AWQM 전체 알림을 먼저 켜세요."
   };
   let quickSaving=false;
   function quickControls(data,onChanged){
@@ -224,7 +224,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       box.append(control);
     };
     make("enabled","AP 연결 감시",data.quick.watch);
-    if(data.quick.popup)make("tray","장애·복구 팝업 받기",data.quick.popup);
+    if(data.quick.popup)make("tray","AP 장애·복구 팝업 받기",data.quick.popup);
     const reasons=[data.quick.watch.reason,data.quick.popup?.reason].filter(Boolean);
     status.textContent=[...new Set(reasons)].map(key=>quickReasons[key]).filter(Boolean).join(" ");
     box.append(status);
@@ -492,7 +492,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       availabilityReadiness.textContent=(labels[summary.state]||labels.unverified)+
         " · 등록 "+count(summary.registered)+" / 저장 승인 "+count(summary.approved)+
         " / 검증된 현재 자료 "+count(summary.verified)+" / 저장 관측 확인 "+count(summary.observed)+
-        (summary.shadow===true?" · 무알림 관찰 설정 켜짐":"")+
+        (summary.shadow===true?" · 기록만 남기고 팝업 끄기 선택됨":"")+
         " · 저장 승인은 등록 ID 기준이며 정상 또는 장애 확정이 아닙니다.";
     }).catch(()=>{if(valid(box))availabilityReadiness.textContent="감시 대상 확인 불가 · 정상 또는 장애로 판단하지 않습니다.";});
     query({view:"settings"}).then(d=>{
@@ -500,17 +500,17 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       const options=d.settings, form=el("fieldset"), controls={}, groups=el("div"), membership=[];
       form.disabled=!d.admin||!d.writable;
       status.textContent=!d.admin?"관리자만 설정을 변경할 수 있습니다.":!d.writable?
-        "점검을 시작하면 설정을 변경할 수 있습니다.":"적용 시각 "+stamp(options.updated_at)+" KST";
+        "현황에서 정기 수집을 시작하면 설정을 변경할 수 있습니다.":"적용 시각 "+stamp(options.updated_at)+" KST";
       conditions.append(policy(d),help("DOWN 관찰 5분부터 경고, 15분부터 긴급 · 60분 내 유효 발생 2건이면 우선 점검합니다. 현재 UP이어도 점검은 유지됩니다."));
       const switches=el("div",null,"availability-switches");
-      for(const [key,title] of Object.entries({enabled:"가용성 감시",shadow:"무알림 관찰",tray:"트레이 수신 동의",
+      for(const [key,title] of Object.entries({enabled:"AP 연결 감시",shadow:"기록만 남기고 팝업 끄기",tray:"AP 장애·복구 팝업 받기",
           deep:"관리자 상세 조회 허용",auto:"의심 AP 자동 상세 진단"})){
         if(key==="tray"&&d.tray_consent===null)continue;
         controls[key]=input("checkbox",options[key]);
         switches.append(field(title,controls[key]));
       }
       const consent=d.tray_consent===null?"트레이 팝업은 데스크톱에서만 지원합니다.":
-        "데스크톱 전체 알림 "+(d.tray_consent?"ON":"OFF")+" · 전체 알림과 트레이 수신에 동의하고 무알림 관찰을 끈 경우에만 팝업을 보냅니다.";
+        "AWQM 전체 알림 "+(d.tray_consent?"켜짐":"꺼짐")+" · AP 연결 감시와 ‘AP 장애·복구 팝업 받기’를 모두 켜세요. ‘기록만 남기고 팝업 끄기’를 선택하면 팝업을 보내지 않습니다.";
       form.append(switches,help(consent),help("신규 상세 명령은 현장 확인 전까지 보류하며 기존에 승인된 포트 자료만 재사용합니다."),
         help("장애 이력과 상세 근거의 이전 보관 기준은 데이터 및 백업에서 확인할 수 있으며 자동 정리하지 않습니다."));
       if(!d.admin){conditions.append(form);return;}
@@ -521,21 +521,23 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           controllers:input("text",(scope.controllers||[]).join(",")),skew:input("number",scope.skew??""),
           verified:input("checkbox",scope.uptime_verified)};
         group.skew.min="0";
-        const row=tools(field("사이트",group.site),field("소유 범위",group.scope),field("WLC ID (쉼표 구분)",group.controllers),
-          field("허용 시차(초)",group.skew),field("가동시간 의미 검증",group.verified),
+        const row=tools(field("사이트",group.site),field("담당 WLC 그룹 이름",group.scope),field("WLC ID (쉼표 구분)",group.controllers),
+          field("같은 회차의 WLC 간 수집 시각 차이 허용값(초)",group.skew),
+          field("이 값이 AP 자체 가동시간임을 확인했습니다",group.verified),
           button("범위 제거",()=>{membership.splice(membership.indexOf(group),1);row.remove();reset();}));
         membership.push(group);groups.append(row);
       }
       const normalizeScope=({site,scope,skew,controllers,uptime_verified})=>({site,scope,skew,controllers,uptime_verified});
       options.scopes.forEach(addScope);
       form.append(el("h4","승인한 WLC 범위"),help("등록된 WLC ID · "+(d.controllers.join(", ")||"없음")),
-        help("동일 사이트의 실제 담당 가능 WLC만 묶으세요. 신뢰 키와 역할 확인이 필요합니다. 시차는 실제 수집 편차를 기준으로 입력하세요."),
+        help("같은 사이트에서 동일한 AP를 담당할 수 있는 WLC만 묶으세요. SSH 키와 장비 역할을 확인하고, 수집 시각 차이는 실제 측정값을 기준으로 입력하세요."),
+        help("WLC에서 표시하는 가동시간이 AP 자체의 가동시간인지 확인한 경우에만 확인란을 선택하세요."),
         groups,button("범위 추가",()=>{addScope();reset();}),tools(field("변경 사유",reason),save));
       form.oninput=reset;
       conditions.append(form);
       if(d.changes.length){
         const labels={history_days:"이력",evidence_days:"상세",enabled:"감시",auto:"자동 진단",deep:"상세 조회",
-          tray:"트레이",shadow:"무알림",retention:"이전 보관 설정(참고)",scopes:"승인 범위"};
+          tray:"AP 장애·복구 팝업 받기",shadow:"기록만 남기고 팝업 끄기",retention:"이전 보관 설정(참고)",scopes:"승인 범위"};
         const text=v=>typeof v==="boolean"?(v?"ON":"OFF"):Array.isArray(v)?v.length+"개":String(v);
         conditions.append(table(["적용 (KST)","작업자","변경","사유"],d.changes.map(c=>[stamp(c.at),c.actor,
           c.values.map(v=>labels[v.field]+" "+text(v.before)+" → "+text(v.after)).join(" · ")||c.kind,c.reason])));
@@ -554,7 +556,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           &&scope.controllers.every(id=>d.controllers.includes(id)));
         const onlyWatch=Object.keys(changes).length===1&&Object.hasOwn(changes,"enabled");
         const reasonText=reason.value.trim()||(onlyWatch&&savedScope?
-          "가용성 감시 "+(changes.enabled?"켜기":"끄기")+" (기존 승인 범위 유지)":"");
+          "AP 연결 감시 "+(changes.enabled?"켜기":"끄기")+" (기존 승인 범위 유지)":"");
         if(!reasonText){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
         form.disabled=true;box.dataset.settingsSaving="true";
         try{

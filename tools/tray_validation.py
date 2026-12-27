@@ -349,7 +349,8 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                 startup, = window.management_menu_items()
                 if any("서비스" in label for _, label, _ in startup):
                     raise RuntimeError("Retired service controls remain in the desktop menu")
-                if not any(ident == DesktopWindow.AUTOSTART_ON for ident, _, _ in startup):
+                if not any(ident == DesktopWindow.AUTOSTART_ON and label == "Windows 로그인 시 AWQM 실행 켜기"
+                           for ident, label, _ in startup):
                     raise RuntimeError("Current-user startup controls are missing")
                 if g.IsWindowVisible(window.controls[DesktopWindow.FALLBACK]):
                     raise RuntimeError("Fallback menu is visible while tray icon is registered")

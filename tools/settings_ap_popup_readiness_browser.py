@@ -40,16 +40,16 @@ def main():
                 with patch.object(diagnostics,"view",return_value=view), patch.object(
                         diagnostics,"status",side_effect=lambda:{**responses(),"writer_active":True}):
                     page.goto(url+"#settings="+key)
-                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    check(page,"AWQM 전체 알림이 꺼져 있습니다.")
                     draft=page.locator("#alerts-save-state")
-                    change=page.locator("#alerts-enabled")
+                    change=page.get_by_role("checkbox",name="AWQM 전체 알림",exact=True)
                     save=page.locator("#save-alerts")
                     cancel=page.locator("#cancel-alerts")
                     expect(cancel).to_be_disabled()
                     expect(save).to_be_disabled()
                     change.check()
                     expect(draft).to_contain_text("저장하지 않은 변경")
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("AWQM 전체 알림이 꺼져 있습니다.")
                     with patch.object(devices.profiles,"set_alerts_enabled",side_effect=OSError("synthetic write")):
                         save.click()
                         expect(draft).to_contain_text("저장 확인 불가")
@@ -66,13 +66,13 @@ def main():
                     change.check()
                     save.click()
                     expect(draft).to_contain_text("저장했습니다")
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("무알림 관찰 켜짐")
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("‘기록만 남기고 팝업 끄기’를 해제하세요.")
                     with stability.read() as tx:
                         assert tx.settings()==initial
                         assert not tx.rows("notifications")
                     previous=stability.configure({"shadow":False},version=initial["version"],**opts)
                     page.reload()
-                    check(page,"AP 트레이 수신 동의 없음")
+                    check(page,"‘AP 장애·복구 팝업 받기’를 켜세요.")
                     expected=stability.configure({"tray":True},version=previous["version"],**opts)
                     page.reload()
                     check(page,"수신 설정 조건 충족 · 실제 Windows 팝업 표시는 미확인")
@@ -83,12 +83,12 @@ def main():
                     page.locator("#alerts-enabled").uncheck()
                     expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
                     page.locator("#save-alerts").click()
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
+                    expect(page.locator("#ap-popup-readiness")).to_contain_text("AWQM 전체 알림이 꺼져 있습니다.")
                     assert devices.profiles.alerts_enabled() is False
                     assert not devices._stability_notices and not devices.poll_alerts()
                     assert not devices._accept_stability_notice("synthetic during global off")
                     page.reload()
-                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    check(page,"AWQM 전체 알림이 꺼져 있습니다.")
                     expect(page.locator("#alerts-enabled")).not_to_be_checked()
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")

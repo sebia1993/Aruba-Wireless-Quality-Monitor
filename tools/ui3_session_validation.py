@@ -27,8 +27,8 @@ def logout(page, url):
 
 def assert_revoked(page):
     expect(page.locator("#content")).to_contain_text("인증 만료")
-    expect(page.locator("#role")).not_to_contain_text("admin")
-    expect(page.locator("#role")).not_to_contain_text("operator")
+    expect(page.locator("#role")).to_have_text("인증 만료")
+    assert page.locator("#role").get_attribute("data-role") is None
     expect(page.locator("#cl02-history, .column-editor, #obs-hub-query")).to_have_count(0)
     expect(page.locator("#global-query")).to_have_value("")
     expect(page.locator("#theme-toggle")).to_be_disabled()
@@ -77,7 +77,7 @@ def exercise(context, url, cert, auth):
     expect(history).to_be_visible()
     other = context.new_page()
     other.goto(url)
-    expect(other.locator("#role")).to_contain_text("admin")
+    expect(other.locator("#role")).to_have_text("권한: 관리자")
     logout(other, url)
     assert_revoked(old)
     login(other, url, "operator")
@@ -122,7 +122,7 @@ def exercise(context, url, cert, auth):
     other.evaluate("window.dispatchEvent(new Event('focus'))")
     assert_revoked(other)
     other.reload()
-    expect(other.locator("#role")).to_contain_text("operator")
+    expect(other.locator("#role")).to_have_text("권한: 운영자")
     # Session probes must not extend the idle lifetime.
     token = context.cookies(url)[0]["value"]
     touched = auth.session(token, touch=False).touched
