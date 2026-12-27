@@ -1462,3 +1462,6 @@ body[data-screen=settings] #notice:empty {display:none}
   #obs-hub .obs-hub-body > .hang-observation-coverage {margin:.4rem 0}
   #obs-hub .obs-hub-body > .ap-metadata-filters {padding:.25rem .5rem;margin:.35rem 0}
 }
+#ap-secondary-tools .ap-mode-actions {min-width:0;max-width:100%}
+#ap-compare-search:not([open]) > .panel-tools {display:none}
+#ap-compare-search .panel-tools button {max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere}

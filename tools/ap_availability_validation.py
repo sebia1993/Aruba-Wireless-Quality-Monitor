@@ -205,6 +205,9 @@ def exercise(page, role):
     else:
         expect(focus).to_be_visible()
     if role == "operator":
+        expect(details.get_by_label("점검 메모·사유")).to_be_hidden()
+        details.get_by_text("현장 기록", exact=True).click()
+        details.get_by_text("담당자와 점검 상태", exact=True).click()
         details.get_by_label("점검 메모·사유").fill("확인했습니다")
         details.get_by_role("button", name="확인 기록").click()
         expect(details).to_contain_text("확인 완료")

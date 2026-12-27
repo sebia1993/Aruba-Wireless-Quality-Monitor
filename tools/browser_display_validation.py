@@ -55,7 +55,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
-        parent = {"incidents":"observations", "diagnostics":"overview"}.get(view,view)
+        parent = {"incidents":"overview", "diagnostics":"overview"}.get(view,view)
         menu = page.locator(f'#nav [data-view="{parent}"]')
         if view in ("incidents","diagnostics"):
             open_secondary(page,view)

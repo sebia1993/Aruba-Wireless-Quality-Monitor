@@ -400,7 +400,7 @@ def verify(browser, server):
                     expect(page.locator(".operator-noc-signal")).to_be_visible()
                     _scroll_check(page)
                     page.locator("#noc-detail-mode").click()
-                    expect(page.locator("#content .ui-kpi")).to_have_count(7)
+                    expect(page.locator("#content .ui-kpi")).to_have_count(5)
                     _scroll_check(page)
                     page.locator("#noc-mode").click()
                     expect(page.locator("#header-collection-action")).to_be_visible()

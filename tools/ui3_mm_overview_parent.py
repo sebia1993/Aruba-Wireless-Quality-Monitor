@@ -257,9 +257,9 @@ def verify_demo_telemetry(root, browser, output):
                 actual = (group["kpis"]["aps"], group["kpis"]["radios"],
                           group["client_count"]["full"]["active_clients"], group["rf_candidates"]["suspected_aps"]["total"])
                 assert actual == counts, actual
-                for key, value in zip(("ap","radios","client","incidents"),
+                for key, value in zip(("kpi-ap","kpi-radios","kpi-client","overview-quality"),
                                       (f"{counts[0]:,}",f"{counts[1]:,}",f"{counts[2]:,}",f"{counts[3]}대"),strict=True):
-                    expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
+                    expect(page.locator(f'[data-focus-key="{key}"] strong')).to_have_text(value)
             with page.expect_response(lambda res: overview(res) and
                     "rf_group=" not in res.request.post_data_json["source"]):
                 scope.select_option("all")
@@ -271,8 +271,8 @@ def verify_demo_telemetry(root, browser, output):
             single = observed.value.json()
             assert (single["kpis"]["aps"], single["kpis"]["radios"],
                     single["operator_integrated_summary"]["clients"]) == (156,312,1122), single["kpis"]
-            for key,value in (("ap","156"),("radios","312"),("client","1,122"),("incidents","1대")):
-                expect(page.locator(f'[data-focus-key="kpi-{key}"] strong')).to_have_text(value)
+            for key,value in (("kpi-ap","156"),("kpi-radios","312"),("kpi-client","1,122"),("overview-quality","1대")):
+                expect(page.locator(f'[data-focus-key="{key}"] strong')).to_have_text(value)
             assert not devices.monitor.requests
             page.close()
 
