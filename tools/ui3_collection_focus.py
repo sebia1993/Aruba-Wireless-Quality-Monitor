@@ -50,13 +50,13 @@ def verify():
                 except CollectionBusy as exc:
                     assert exc.reason == "owner_active", exc.reason
                 button.click()
-                expect(button).to_have_text("선택 WLC 집중 관찰 종료")
+                expect(button).to_have_text("이 장비 집중 관찰 종료")
                 expect(status).to_contain_text("CPU·Radio 집중 관찰 중")
                 page.locator("#collection-slot").select_option("WLC-2")
                 expect(button).to_be_disabled()
                 page.locator("#collection-slot").select_option(p.id)
                 button.click()
-                expect(button).to_have_text("선택 WLC 15분 집중 관찰")
+                expect(button).to_have_text("이 장비 15분 집중 관찰")
                 assert not web.monitor.state(p.id)["collection_focus"]["active"]
                 assert len(wires)==1,len(wires)
                 assert not errors,errors

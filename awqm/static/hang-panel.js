@@ -393,7 +393,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     const caption=labels[status.state]||"AP 통신 정지 감시 자료 상태를 확인할 수 없습니다.";
     const counts=status.state==="limited"&&Number.isSafeInteger(status.observed_on_page)&&
       Number.isSafeInteger(status.rows_on_page)&&status.rows_on_page>0
-      ? " 이 페이지의 "+status.rows_on_page+"개 항목 중 "+status.observed_on_page+"개만 확인했습니다." : "";
+      ? " 이 페이지에서 통신 정지 여부를 확인할 수 있는 항목은 "+status.rows_on_page+"개 중 "+status.observed_on_page+"개입니다." : "";
     return el("p",caption+counts+" 자료가 없으면 정상 여부를 판단할 수 없습니다.","obs-note hang-observation-coverage");
   }
   return {list,settings,time,rowStatus,coverageNotice,detail,label};

@@ -157,6 +157,13 @@ def scenario(*,refused,early=False):
                 for index in (0,2,7):
                     options.nth(index).check()
                 expect(page.locator("#start-selected")).to_have_text("선택한 3대 수집 시작")
+                first_target = page.locator("#overview-start-options label strong").first
+                expect(first_target).to_contain_text(HOSTS[0]+" · MM")
+                expect(first_target).not_to_contain_text("WLC-1")
+                page.locator("#collection-slot").select_option(profiles[0].id)
+                expect(page.locator("#collection-slot option:checked")).to_have_text(first_target.inner_text())
+                for control in ("#pause-wlc", "#collection-focus", "#stop", "#manual-wlc-refresh"):
+                    expect(page.locator(control)).to_be_hidden()
                 capture(page,"ten-device-selection")
                 assert not collected
                 with page.expect_request(lambda req:req.url.endswith("/api/desktop/devices") and

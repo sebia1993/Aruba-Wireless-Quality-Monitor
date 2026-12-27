@@ -96,8 +96,9 @@ function identityStatus(slot) {
 }
 function syncDeviceMenus() {
   const devices = snapshot.slots;
-  const labels = devices.map(deviceName);
+  const names = devices.map(deviceName);
   for (const select of [$("slot"), $("observed-slot"), $("collection-slot"), $("wlc-exception-slot")].filter(Boolean)) {
+    const labels = select.id === "collection-slot" ? devices.map(targetCaption) : names;
     if (!devices.length) {
       if (select.value !== "" || select.options.length !== 1 || select.options[0].text !== "등록된 장비 없음") {
         select.replaceChildren(new Option("등록된 장비 없음", ""));
@@ -631,9 +632,9 @@ function deviceControlState(slot){
   return "정기 수집 시작 전";
 }
 function targetCaption(slot){
-  const name=slot.hostname&&slot.hostname_status!=="key_changed"?slot.hostname:slot.id;
+  const name=slot.hostname&&slot.hostname_status!=="key_changed"?slot.hostname:"";
   const role=slot.device_role||slot.registration_review?.state?.replace(/^verified_/,"");
-  return name+" · "+slot.profile.host+(["wlc","mm"].includes(role)?" · "+role.toUpperCase():"");
+  return (name?name+" · ":"")+slot.profile.host+(["wlc","mm"].includes(role)?" · "+role.toUpperCase():"");
 }
 function renderDeviceControl(slot,blocked){
   const panel=$("overview-device-control");
@@ -881,8 +882,9 @@ function renderControls() {
       change.textContent=check?.mismatch ? check.observed.toUpperCase()+"로 전환" : "";
     }
   }
-  pause.textContent=paused?"선택 WLC 수집 재개":"선택 WLC 수집 일시정지";
-  pause.disabled=blocked||edited||!slot?.profile||snapshot.testing||Boolean(snapshot.header_control?.tray_paused)||
+  pause.hidden=!paused&&!slot?.running;
+  pause.textContent=paused?(slot.registration_review?"이 장비 일시정지 해제":"이 장비만 수집 재개"):"이 장비만 수집 일시정지";
+  pause.disabled=pause.hidden||blocked||edited||!slot?.profile||snapshot.testing||Boolean(snapshot.header_control?.tray_paused)||
     Boolean(paused&&snapshot.login_blocked&&!slot.account_exception);
   const refreshButton=$("manual-wlc-refresh"), statusNode=$("manual-wlc-refresh-status");
   const refresh=slot?.manual_refresh;
@@ -895,16 +897,18 @@ function renderControls() {
     cooldown:"다시 요청 가능까지 "+seconds+"초",
     quiet_schedule:"저빈도 수집 시간 · 다음 자동 수집 대기",
   };
-  const caption=paused?"선택 WLC 수집 일시정지":(messages[phase]||"");
+  const caption=paused?"이 장비만 일시정지":(messages[phase]||"");
   if(statusNode.textContent!==caption)statusNode.textContent=caption;
   const spinning=phase==="queued"||phase==="collecting";
   statusNode.classList.toggle("device-refresh-pending",spinning&&!paused);
   refreshButton.disabled=blocked||edited||paused||!slot?.running||phase!=="ready"||snapshot.testing;
   const focusButton=$("collection-focus"), focusState=slot?.collection_focus;
   const focusing=focusState?.active===true;
-  focusButton.textContent=focusing?"선택 WLC 집중 관찰 종료":"선택 WLC 15분 집중 관찰";
+  focusButton.hidden=!focusing&&(!slot?.running||paused);
+  focusButton.textContent=focusing?"이 장비 집중 관찰 종료":"이 장비 15분 집중 관찰";
   focusButton.disabled=blocked||edited||paused||!focusState?.eligible||snapshot.testing;
   const focusStatus=$("collection-focus-status");
+  focusStatus.hidden=focusButton.hidden&&!focusState?.reason;
   const focusMessages={expired:"15분 집중 관찰 종료 · 기본 주기 복귀",cpu_protection:"CPU 보호로 집중 관찰 종료",
     quiet_schedule:"저빈도 수집 시간 · 집중 관찰 종료",collection_stopped:"수집 중단으로 집중 관찰 종료"};
   const focusText=focusing?"CPU·Radio 집중 관찰 중 · 약 "+Math.ceil(focusState.remaining_seconds/60)+"분 남음":
@@ -2240,7 +2244,7 @@ async function retryRunningCollection(id){
 $("manual-wlc-refresh").addEventListener("click",()=>{
   const slot=active();
   if(!slot?.profile||$("manual-wlc-refresh").disabled)return;
-  act(()=>retryRunningCollection(slot.id),"선택 WLC 수집 상태를 확인하고 있습니다.");
+  act(()=>retryRunningCollection(slot.id),"이 장비의 수집 상태를 확인하고 있습니다.");
 });
 $("collection-focus").addEventListener("click",()=>{
   const slot=active();
@@ -2253,7 +2257,7 @@ function interruptCollection(slot,action){
   const request={action,id:slot.id,header_revision:snapshot.observation_scope_revision,confirm_reboot_observation:false};
   const pausing=action==="pause_wlc";
   if(pausing)request.selection_token=snapshot.selection_token;
-  let message=pausing?"선택 WLC를 일시정지했습니다.":"조회 중지를 요청했습니다.";
+  let message=pausing?"이 장비의 수집을 일시정지했습니다.":"조회 중지를 요청했습니다.";
   act(async()=>{
     let reply=await api(request);
     if(reply.requires_reboot_confirmation){
@@ -2273,7 +2277,7 @@ $("pause-wlc").addEventListener("click",()=>{
   if(!slot.collection_paused)return interruptCollection(slot,"pause_wlc");
   act({action:"resume_wlc",id:slot.id,header_revision:snapshot.observation_scope_revision,selection_token:snapshot.selection_token},
       slot.registration_review?"일시정지를 해제했습니다. 연결 확인을 마친 후 정기 수집 시작을 누르세요.":
-      "선택 WLC에 수집 재개를 요청했습니다.");
+      "이 장비의 수집 재개를 요청했습니다.");
 });
 $("wizard-next").addEventListener("click", async () => {
   if (!wizardVisible() || $("wizard-next").disabled) return;

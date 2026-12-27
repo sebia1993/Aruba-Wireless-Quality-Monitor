@@ -923,7 +923,7 @@ window.AwqmV15Panels = (() => {
     void pollStartup(true);
   };
 
-  const startupPhases={checking:"확인 중",ready:"정기 수집 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
+  const startupPhases={checking:"저장소와 로컬 수집 상태 확인 중",ready:"정기 수집 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
     database:"DB 검사 중",recovering:"자동 복구 중",authentication:"장비 인증 중",first_collection:"첫 수집 진행 중",waiting_result:"첫 수집 결과 확인 대기",
     cancelling:"시작 취소 처리 중",cancelled:"정기 수집 시작 취소",blocked:"정기 수집 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
   const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝나면 대상을 확인하고 다시 시작하세요.",
@@ -985,7 +985,7 @@ window.AwqmV15Panels = (() => {
     startupHost.dataset.phase=phase;
     const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
     const children=[headline];
-    if(["checking","ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"}`));
+    if(["ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"}`));
     if(startupActive()){
       const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup(true);});cancel.disabled=phase==="cancelling";headline.append(cancel);
       const e=el("span",`경과 ${r.elapsed||0}초`);e.dataset.startupElapsed="";headline.append(e);
