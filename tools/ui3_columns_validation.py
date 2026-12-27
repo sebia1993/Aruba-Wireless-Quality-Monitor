@@ -178,7 +178,19 @@ def check_desktop_profile(browser, root, view):
                     page.route("**/api/desktop/devices", hold_profile)
                 page.goto(url + "#settings=" + token)
                 page.locator('#nav [data-view="observations"]').click()
-                open_ap_mode(page, "radios")
+                # Finish the initial AP render before switching tables. Hold only
+                # the display profile, so a late AP response cannot move the
+                # comparison controls during the keyboard/mouse interaction.
+                body = page.locator("#obs-hub .obs-hub-body")
+                expect(body).to_have_attribute("aria-busy", "false")
+                with page.expect_response(lambda response:
+                        response.url.endswith("/api/desktop/analysis") and
+                        response.request.method == "POST" and
+                        response.request.post_data_json.get("source", "").startswith("/api/radios?")) as radio_reply:
+                    open_ap_mode(page, "radios")
+                assert radio_reply.value.ok, ("Radio list status", radio_reply.value.status)
+                expect(page.locator("#ap-mode-radios")).to_have_attribute("aria-pressed", "true")
+                expect(body).to_have_attribute("aria-busy", "false")
                 button = page.locator('.column-settings[data-schema="obs-radios"]')
                 noise = page.locator('table[data-column-schema="obs-radios"] th', has_text="NF dBm")
                 expect(noise).to_be_attached()
