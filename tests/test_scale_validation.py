@@ -8,6 +8,16 @@ from awqm.aos8 import radio_summary,associations,inventory,active_details
 from awqm.client import bss_table
 
 class ScaleValidationTests(unittest.TestCase):
+    def test_late_publication_counts_once_and_never_replaces_on_time_credit(self):
+        from tools.cadence_validation import credit_publication
+        on_time, late = [set(), set()], [set(), set()]
+        for rid, observed, committed in (("A", 74, 75), ("A", 74, 76), ("A", 75, 76),
+                                         ("B", 20, 25), ("B", 73, 82), ("C", 75, 74),
+                                         ("D", 135, 140), ("E", 14, 15)):
+            credit_publication(rid, observed, committed, 15, on_time, late)
+        self.assertEqual(on_time, [{"B"}, {"A"}])
+        self.assertEqual(late, [{"A"}, set()])
+
     def test_cadence_credits_only_exact_valid_committed_radios(self):
         from dataclasses import replace
         from tools.cadence_validation import valid_publications

@@ -14076,21 +14076,66 @@ function showOperatorTab(collection){
   const path={good:"/tab-good.svg",warn:"/tab-warn.svg",bad:"/tab-bad.svg"}[state.tone]||"/app.ico";
   if(icon.getAttribute("href")!==path)icon.setAttribute("href",path);
 }
+function showRestartHistory(data){
+  const panel=$("operator-restart-gap");
+  if(!panel)return;
+  const status=$("operator-restart-status"), records=$("operator-restart-records");
+  const health=data?.collector_health, gap=health?.restart_gap;
+  const host=desktopHost?"desktop":"service";
+  const storage=desktopHost?health?.history_storage:null;
+  const conflict=storage?.failure?.reason==="storage_recovery_conflict";
+  const stamp=at=>unified.operatorAbsoluteKst(at);
+  const valid=gap?.source===host&&stamp(gap.last_at)&&stamp(gap.resumed_at)&&
+    gap.seconds===gap.resumed_at-gap.last_at&&gap.seconds>=120;
+  // Whole-collector evidence cannot follow a device, filter or session switch.
+  if(data?.source!==host||(!valid&&!conflict)||primaryScopeSelected()||
+      boardFilters.controller||boardFilters.band||boardFilters.q||boardFilters.freshness||boardFilters.risk_status){
+    if(!panel.hidden){
+      panel.hidden=true;panel.open=false;
+      status.textContent="";records.replaceChildren();delete panel.dataset.restart;
+    }
+    return;
+  }
+  const publication=data.radio_observation?.publication;
+  const pending=publication?.reason==="pending_writes";
+  const failed=storage?.suspended||publication?.status==="storage_failed"||
+    data.controllers?.some(row=>row.radio_db_status==="commit_failed");
+  const first=valid&&stamp(gap.first_at)&&gap.first_at>=gap.resumed_at&&
+    gap.first_at>(gap.replayed_last_at??gap.last_at)?gap.first_at:null;
+  const current=conflict?"저장 중단":pending?"저장 대기 중":failed?"저장 중단":
+    data.paused?"수집 일시 중지":first?"새 기록 저장 확인":"새 기록 확인 중";
+  const message=current+(conflict?" · 이전 기록 복구 미확인":" · 이전 기록 일부 미확인");
+  if(status.textContent!==message)status.textContent=message;
+  const key=conflict?"conflict":JSON.stringify(gap);
+  if(panel.dataset.restart!==key){
+    const item=(label,at)=>{
+      const line=el("li"), date=stamp(at);
+      const value=el(date?"time":"span",date||"미확인");
+      if(date)value.dateTime=new Date(at*1000).toISOString();
+      line.append(el("span",label+" "),value);
+      return line;
+    };
+    const lines=conflict?[el("li","저장 대기 자료를 다시 처리하지 못했습니다. 기존 기록을 보존하고 이력 저장 상태를 확인하세요.")]:[
+      item("재시작 전 마지막으로 저장한 측정",gap.last_at),
+      item("수집 재시작",gap.resumed_at),
+      item("새로 저장된 첫 측정",first),
+      Number.isSafeInteger(gap.replayed)&&gap.replayed>0&&stamp(gap.replayed_last_at)
+        ?item("대기 자료 "+gap.replayed.toLocaleString("ko-KR")+"건 재처리 확인 · 마지막 측정",gap.replayed_last_at)
+        :item("이전 기록 복구",null)
+    ];
+    records.replaceChildren(...lines);
+    panel.dataset.restart=key;
+  }
+  panel.hidden=false;
+}
 function showCollectorHealth(){
   const panel=$("operator-collector-health");
   if(!panel)return;
-  const value=!expired&&desktopHost&&view==="overview"?overviewData?.collector_health:null;
+  const data=!expired&&view==="overview"?overviewData:null;
+  showRestartHistory(data);
+  const value=desktopHost?data?.collector_health:null;
   panel.hidden=!value;
   if (desktopHost) window.awqmRenderStorageWarning?.(value?.history_storage);
-  const restart=$("operator-restart-gap");
-  const gap=value?.restart_gap;
-  const duration=gap?.seconds;
-  restart.hidden=!(Number.isFinite(duration)&&duration>=120&&Number.isFinite(gap.last_at)&&Number.isFinite(gap.resumed_at));
-  if(!restart.hidden){
-    const label="재시작 전 기록 공백 약 "+Math.floor(duration/60).toLocaleString("ko-KR")+"분 · 마지막 저장 "+
-      kst(gap.last_at)+" KST · 수집 재시작 "+kst(gap.resumed_at)+" KST";
-    if(restart.textContent!==label)restart.textContent=label;
-  }
   if(!value)return;
   const mib=bytes=>Number.isFinite(bytes)&&bytes>=0?
     (bytes/1048576).toLocaleString("ko-KR",{maximumFractionDigits:1})+" MiB":"미확인";

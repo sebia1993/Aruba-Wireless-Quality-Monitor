@@ -969,6 +969,10 @@ dialog.operator-tour {
 }
 .operator-collector-health > summary { cursor:pointer; }
 .operator-collector-health > ol { max-block-size:12rem; overflow:auto; }
+#operator-restart-records { padding:0; margin-block:.65rem .4rem; color:var(--fg); }
+#operator-restart-records li { display:flex; flex-wrap:wrap; gap:.1rem .75rem; }
+#operator-restart-records li > :first-child { flex:0 1 16rem; color:var(--muted); }
+#operator-restart-gap p { margin:0; }
 
 .wlc-collection-success { font-size: .79rem; }
 .wlc-collection-success[data-tone="warn"] { color: var(--warn); font-weight: 700; }
@@ -1394,3 +1398,9 @@ body[data-screen=settings] #notice:empty {display:none}
 @media(forced-colors:active) {
   #settings-tabs button[aria-selected=true] {outline:2px solid Highlight;outline-offset:-3px}
 }
+
+/* Keep a missed Radio reading distinct from the board's publication clock. */
+.wlc-channel-usage time { display:inline-block; }
+.wlc-channel-usage:is([data-usage-state="delayed"],[data-usage-state="expired"]) { color:var(--warn); }
+.noc-channel-delay { display:flex; flex-wrap:wrap; gap:.25rem 1rem; max-height:5em; overflow:auto; margin:.3rem 0; }
+.noc-channel-delay .wlc-channel-usage { font-size:clamp(.86rem,1.15vw,1.4rem); overflow-wrap:anywhere; }

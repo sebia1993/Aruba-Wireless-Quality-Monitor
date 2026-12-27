@@ -37,7 +37,11 @@
 <p id="operator-browser-link-status" class="operator-collection-alert" role="status" hidden></p>
 <div id="operator-collection-alert" class="operator-collection-alert" hidden></div>
 <p id="operator-history-storage-warning" class="operator-collection-alert" role="status" hidden></p>
-<p id="operator-restart-gap" class="operator-collection-alert" hidden></p>
+<details id="operator-restart-gap" class="operator-collector-health operator-collection-alert" hidden>
+  <summary><span id="operator-restart-status" role="status"></span> · 자세히 보기</summary>
+  <ul id="operator-restart-records" aria-label="수집 재시작 기록"></ul>
+  <p>전체 장비 기준입니다. 시간 차이만으로는 장비별 누락 건수나 장애 여부를 알 수 없습니다.</p>
+</details>
 <details id="operator-collector-health" class="operator-collector-health" hidden>
   <summary id="operator-collector-summary">로컬 수집기 상태</summary>
   <p id="operator-collector-gap-note">시계 차이로 추정한 수집 공백입니다. PC 절전 또는 시각 조정일 수 있으며, 장비 장애 판정이 아닙니다.</p>

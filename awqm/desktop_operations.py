@@ -25,6 +25,7 @@ from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
+from .collection_restart import full_restart_scope
 from .management_areas import project_overview_groups
 from .operations_queries import (
     AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, local_path, note_identity_payload, previous_rf_query, query_fields, read_query,
@@ -522,7 +523,13 @@ class DesktopOperations:
                 "next_due_at": item.get("next_poll_at") if item.get("running") else None,
                 "recent_error": latest_error.get("reason_code"),
             })
-        storage = self.diagnostics.status()
+        overview_snapshot = getattr(self.diagnostics, "overview_snapshot", None)
+        if callable(overview_snapshot):
+            storage, snapshot = overview_snapshot()
+        else:
+            storage = self.diagnostics.status()
+            health = getattr(self.diagnostics, "collector_health", None)
+            snapshot = health() if callable(health) else None
         captures = getattr(self.devices, "captures", None)
         capture_lookup = None
         if captures is not None and hasattr(captures, "source_sidecar"):
@@ -547,9 +554,10 @@ class DesktopOperations:
             groups = project_overview_groups(management_overview, allowed)
             if groups:
                 result["management_area_groups"] = groups
-        health=getattr(self.diagnostics,"collector_health",None)
-        if callable(health):
-            result["collector_health"] = health()
+        if snapshot is not None:
+            if not full_restart_scope(view, filters):
+                snapshot = {k: v for k, v in snapshot.items() if k != "restart_gap"}
+            result["collector_health"] = snapshot
         state = self._service_state()
         if (filters.get("noc_current") == "1" and state in ("stopped", "missing")
                 and not getattr(self.devices, "handoff_pending", False)):

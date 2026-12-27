@@ -172,6 +172,7 @@ def observe_synthetic_history(trace):
           patch.object(Profiles,"management_overview_groups",instrument(Profiles.management_overview_groups,"overview_management_groups",from_overview)),
           patch.object(DeviceMonitor,"overview_metadata",instrument(DeviceMonitor.overview_metadata,"overview_monitor",from_overview)),
           patch.object(LocalDiagnostics,"status",instrument(LocalDiagnostics.status,"overview_storage_status",from_overview)),
+          patch.object(LocalDiagnostics,"overview_snapshot",instrument(LocalDiagnostics.overview_snapshot,"overview_storage_snapshot",from_overview)),
           patch.object(LocalDiagnostics,"collector_health",instrument(LocalDiagnostics.collector_health,"overview_storage_health",from_overview)),
           patch.object(Capacity,"report",instrument(Capacity.report,"overview_capacity",from_overview)),
           patch.object(desktop_operations,"summarize",instrument(desktop_operations.summarize,"overview_summary",from_overview)),

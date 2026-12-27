@@ -18,6 +18,18 @@ def cadence_slot(observed, committed, offset, cycles):
     return None
 
 
+def credit_publication(rid, observed, committed, offset, on_time, late):
+    """Credit one durable observation per Radio and cycle, preferring on-time."""
+    slot = cadence_slot(observed, committed, offset, len(on_time))
+    if slot is not None:
+        on_time[slot].add(rid)
+        late[slot].discard(rid)
+        return
+    slot = (observed - offset) // 60
+    if 0 <= slot < len(on_time) and committed >= observed and rid not in on_time[slot]:
+        late[slot].add(rid)
+
+
 def valid_publications(snapshot, published):
     """Match a new publication to its exact durable WLC, sample and RF data."""
     if snapshot["pending_writes"]:
@@ -54,6 +66,7 @@ def cadence_test(root):
     owners = {f"{site}:{mac(2, n)}:{radio}": (n - 1) // 500
               for n in range(1, 2001) for radio in (0, 1)}
     slots = [[set() for _ in range(cycles)] for _ in fleet]
+    late = [[set() for _ in range(cycles)] for _ in fleet]
     seen = {}
     delays = {}
     failures = set()
@@ -84,19 +97,19 @@ def cadence_test(root):
                 observed = observed_at - epoch
                 batch = index, observed
                 delays[batch] = max(delays.get(batch, 0), committed - observed)
-                slot = cadence_slot(observed, committed, index * 15, cycles)
-                if slot is not None:
-                    slots[index][slot].add(rid)
+                credit_publication(rid, observed, committed, index * 15, slots[index], late[index])
             time.sleep(.1)
         data = store.snapshot()
         anomalies = len({r["ap_id"] for r in data["radios"] if r["utilization"] == 80})
         counts = [[len(bucket) for bucket in series] for series in slots]
         total = sum(map(sum, counts))
+        late_total = sum(len(bucket) for series in late for bucket in series)
         expected = len(owners) * cycles
         latency = p95(list(delays.values()))
         report = {"kind": "synthetic_real_elapsed_radio_cadence", "elapsed_seconds": round(clock(), 3),
                   "slot_seconds": 60, "cycles": cycles, "controller_offsets_seconds": [0, 15, 30, 45],
                   "expected_radio_slots": expected, "valid_on_time": total, "missing_or_late": expected - total,
+                  "valid_late": late_total, "unconfirmed_at_end": expected - total - late_total,
                   "unqualified_publications": unqualified,
                   "on_time_ratio": total / expected, "valid_counts_by_wlc_and_cycle": counts,
                   "observed_radio_failures": len(failures),

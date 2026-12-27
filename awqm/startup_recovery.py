@@ -28,6 +28,8 @@ class Attempt:
         self.phase='preflight';self.reason=None;self.at=int(time.time());self.retry=0;self.blocked_stage=None;self.failure_at=None
         self.targets={};self.events=deque(maxlen=32);self.preflight={};self.recheck_owner=lambda:None;self.stops=set();self.retired=Event();self.retired_targets=set()
         self.selected_ids = ()
+        self.selected_hosts = ()
+        self.selected_owner = None
         self.selection_ready = {}  # First-poll barriers only, no browser or grant references.
         self.registration_proofs = {}  # Private (role, host key) pairs, never part of a receipt.
         self.event('preflight')
@@ -57,7 +59,7 @@ class Attempt:
     def snapshot(self):
         with self.lock:
             rows=[dict(id=k,**v) for k,v in self.targets.items()]
-            return {'id':self.id,'phase':self.phase,'reason':self.reason,'at':self.at,'blocked_stage':self.blocked_stage,'failure_at':self.failure_at,
+            return {'id':self.id,'selected':bool(self.selected_ids),'phase':self.phase,'reason':self.reason,'at':self.at,'blocked_stage':self.blocked_stage,'failure_at':self.failure_at,
                 'elapsed':max(0,int(time.monotonic()-self.started)), 'retry':self.retry,'max_retries':RETRIES,
                 'preflight':dict(self.preflight),'targets':rows,'authenticated':sum(r.get('authenticated',False) for r in rows),
                 'first_results':sum(r.get('first_at') is not None for r in rows),
@@ -68,8 +70,44 @@ class Attempt:
         return self.started+PREPARATION_SECONDS
 
 class StartupRecovery:
+    RECEIPT_LIMIT = 128
+
     def __init__(self,web):
         self.web=web;self.lock=RLock();self.probe_lock=Lock();self.attempt=None;self.preflight=None;self.preflight_pending=False
+        # Bounded process-local acknowledgements, never payloads, grants or credentials.
+        self._selected_receipts = {}
+        # Retain only the 16-byte identifiers after expiry. An expired key
+        # cannot become a fresh start in the same Desktop session.
+        self._expired_keys = {}
+
+    def clear_selected_receipts(self, owner):
+        with self.lock:
+            self._expired_keys.pop(owner, None)
+            for pair in tuple(self._selected_receipts):
+                if pair[0] == owner:
+                    del self._selected_receipts[pair]
+
+    def selected_receipt(self, owner, key, scope=None):
+        with self.lock:
+            receipt = self._selected_receipts.get((owner, key))
+            if receipt is None:
+                if scope is not None and bytes.fromhex(key) in self._expired_keys.get(owner, ()):
+                    raise ValueError("접수 기록이 만료됐습니다. 현재 장비 상태를 확인한 뒤 다시 선택하세요.")
+                return None
+            expected, attempt_id = receipt
+            if scope is not None and scope != expected:
+                raise ValueError("같은 요청 번호로 점검 대상을 변경할 수 없습니다.")
+            return {"ok":True, "start_state":"accepted", "attempt_id":attempt_id}
+
+    def retry_selection(self, owner, previous):
+        with self.lock:
+            a = self.attempt
+            if (not a or a.id != previous or not a.selected_ids or a.selected_owner != owner
+                    or a.phase != "blocked" or a.retired.is_set()):
+                raise ValueError("이전 점검 대상을 확인할 수 없습니다. 현황에서 다시 선택하세요.")
+            with a.lock:
+                return tuple((id, host) for id, host in zip(a.selected_ids, a.selected_hosts)
+                             if id not in a.retired_targets)
     def _probe(self):
         with self.probe_lock:return self._probe_once()
     def _probe_once(self):
@@ -120,14 +158,31 @@ class StartupRecovery:
         with self.lock:
             if not self.pending():self.attempt=None;self.preflight=None
         return self.status()
-    def begin(self,data):
+    def begin(self,data,*,owner=None,request_id=None,selected_hosts=(),retry_of=None):
         with self.lock:
+            if retry_of is not None:
+                self.retry_selection(owner, retry_of)
             if self.attempt and self.attempt.phase not in ('complete','blocked','cancelled','unchanged'):
                 return {'ok':True,'start_state':'already_starting','startup':self.attempt.snapshot()}
-            attempt=Attempt(); self.attempt=attempt
+            previous = self.attempt
+            attempt=Attempt()
             if data.get("action") == "start_selected":
-                attempt.selected_ids = data["ids"]
-            Thread(target=self._run,args=(attempt,dict(data)),daemon=True,name='AWQM-startup-recovery').start()
+                attempt.selected_ids = tuple(data["ids"])
+                attempt.selected_owner = owner
+                attempt.selected_hosts = selected_hosts
+            self.attempt = attempt
+            try:
+                Thread(target=self._run,args=(attempt,dict(data)),daemon=True,name='AWQM-startup-recovery').start()
+            except RuntimeError:
+                self.attempt = previous
+                raise
+            if request_id is not None:
+                scope = (attempt.selected_ids, data["header_revision"], retry_of)
+                self._selected_receipts[owner, request_id] = (scope, attempt.id)
+                if len(self._selected_receipts) > self.RECEIPT_LIMIT:
+                    session, key = next(iter(self._selected_receipts))
+                    self._expired_keys.setdefault(session, set()).add(bytes.fromhex(key))
+                    del self._selected_receipts[session, key]
             return {'ok':True,'start_state':'starting','startup':attempt.snapshot()}
     def cancel_current(self,request_id=None):
         with self.lock:
@@ -146,6 +201,11 @@ class StartupRecovery:
         with self.lock:
             a=self.attempt
             if a is None:return
+            if a.selected_ids and a.phase == "blocked":
+                # A paused/stopped peer must not erase the other retry candidates.
+                with a.lock:
+                    a.retired_targets.add(id)
+                return
             if not self.pending():self.attempt=None;self.preflight=None;return
             with a.lock:
                 if id in a.selected_ids and not a.targets:

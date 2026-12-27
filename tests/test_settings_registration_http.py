@@ -719,6 +719,13 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.profiles.configure_shared("fixture","fixture-password",False,existing)
         request = {k:v for k,v in self.body.items() if k not in ("username","password","remember")}
         request["raw"] = "192.0.2.60"
+        self._assert_single_registration(request, existing)
+
+    def test_simultaneous_first_registration_consumes_receipt_once(self):
+        self._assert_single_registration(self.body, [])
+
+    def _assert_single_registration(self, request, existing):
+        added = request["raw"].splitlines()
         with patch("awqm.device_web.inspect_unregistered_connection",return_value=("unreachable",None)) as inspect, \
              patch.object(self.monitor,"stop",wraps=self.monitor.stop) as stop, \
              patch.object(self.monitor,"start") as start:
@@ -734,8 +741,8 @@ class DesktopRegistrationReview(unittest.TestCase):
             statuses = [save.result(8) for save in saves]
             self.assertEqual(statuses.count(200),1,statuses)
             self.assertTrue(all(status in (200,400,409) for status in statuses),statuses)
-            self.assertEqual([p.host for p in self.profiles.list()],existing+["192.0.2.60"])
-            self.assertEqual(inspect.call_count,1)
+            self.assertEqual([p.host for p in self.profiles.list()],existing+added)
+            self.assertEqual(inspect.call_count,len(added))
             stop.assert_not_called()
             start.assert_not_called()
 

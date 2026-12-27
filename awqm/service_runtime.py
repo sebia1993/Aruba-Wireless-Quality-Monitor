@@ -36,6 +36,7 @@ from .diagnostic_web import create_listener
 from .collector import PinnedSSH
 from .hang_roles import RoleGate
 from .collection_owner import collection_lease
+from .collection_restart import begin_history, recover_at_startup
 from .fs_safe import cleanup_stale_temp_files
 from .health_metrics import HealthSampler
 from .ssh_shell import ShellSession
@@ -439,7 +440,7 @@ def _service_runtime_storage(cfg, *, verified_sid=None):
 
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
                              rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None, desktop=False,
-                             backup_owner_authorized=None, startup_storage=None):
+                             backup_owner_authorized=None, startup_storage=None, desktop_poll_interval=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
     from .storage_locations import (resolve_runtime_storage_locations,
                                     require_desktop_startup_storage,_SELECTION_LOCK)
@@ -545,14 +546,13 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         rf = V15Services(cfg.root, storage_paths.collection, owner="desktop" if cfg.site == "desktop" else "service")
         resources.callback(rf.close)
         opened.on_radio_recovered = lambda samples: rf.ingest_radios(samples, maintenance_store=maintenance_store)
-        opened.recover()
-        return opened, rf
+        return opened, rf, recover_at_startup(opened)
     if desktop:
         with _SELECTION_LOCK:
             require_desktop_startup_storage(cfg.root,storage_paths)
-            store,v15_services=open_store()
+            store,v15_services,recovery=open_store()
     else:
-        store,v15_services=open_store()
+        store,v15_services,recovery=open_store()
     # Nominal service radio period; the worker still owns effective intervals.
     offsets = stagger_offsets(len(cfg.targets), 60)
     effective_mode = profile if (safe_path(cfg.root, "config/collection.json").exists()) else collection_policy.cadence_profile
@@ -604,6 +604,20 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
                   normalized_cause_inputs=cause_input_provider,
                   rf_collector=rf_collector)
     resources.callback(engine.close)
+    previous_at, _, _ = recovery
+    now = int(time.time())
+    if previous_at is not None and previous_at <= now:
+        try:
+            if desktop:
+                interval = desktop_poll_interval() if desktop_poll_interval else None
+            else:
+                # Respect the longer scheduled period at a quiet-hours transition.
+                interval = int(max(workers[0].schedule.nominal_interval("show ap radio-summary", at)
+                                   for at in (now, previous_at)))
+            begin_history(store, storage_owner, recovery, now, interval)
+        except (OSError, RuntimeError, ValueError, OverflowError, sqlite3.Error) as exc:
+            # A missing cadence must not block the writer or invent a gap.
+            record_suppressed_exception("collection_restart.interval", exc)
     backup_root=storage_paths.backup;audit_path=safe_path(cfg.root,"logs/web-audit.db")
     maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
         retention=Retention(store,backup_root,audit_path) if retention_enabled else None,

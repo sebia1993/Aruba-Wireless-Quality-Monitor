@@ -909,7 +909,7 @@ window.AwqmV15Panels = (() => {
     try {
       if(data.action==="startup_begin")++startupEpoch;
       const result=await window.awqmDeviceApi({...data, header_revision:hc.revision});
-      if(data.action==="startup_begin"&&result?.startup){startupReceipt=result.startup;paintStartup();}
+      if(data.action==="startup_begin"&&result?.startup){selectedAttempt=null;startupReceipt=result.startup;paintStartup();}
       return result;
     } finally {
       try { if(data.action==="startup_begin")void window.awqmRefreshDevices();else {await window.awqmRefreshDevices();void pollStartup(true);} }
@@ -943,6 +943,12 @@ window.AwqmV15Panels = (() => {
   const startupRows={waiting:"연결 대기",authenticating:"인증 중",collecting:"첫 수집 중",waiting_result:"첫 결과 미확인 · 다음 관측 대기",complete:"수집 완료",reconnecting:"첫 결과 확인 · 재접속 대기",failed:"실패",held:"보류"};
   const startupRowReasons={auth_failed:"공통 계정 인증 거부 · 계정 확인",auth_blocked:"공통 계정 확인 대기",key_changed:"SSH 키 불일치 · 관리자 확인",role_held:"장비 역할 확인 필요",skipped:"앞선 연결 결과에 따라 보류",user_stopped:"사용자가 중지한 장비",close_failed:"SSH 종료 확인 필요",storage_error:"저장소 확인 필요",first_result_unconfirmed:"첫 명령 결과 미확인 · 기존 수집 주기에 따라 다음 관측 확인",unreachable:"연결 실패",failed:"수집 실패"};
   let startupReceipt=null,startupHost=null,startupOpts=null,startupTimer=null,startupPolling=false,startupPaintKey="",startupEpoch=0,startupPollAt=-Infinity;
+  let selectedAttempt=null;
+  window.awqmSelectedAttempt=id=>{
+    selectedAttempt=id;
+    ++startupEpoch;
+    void pollStartup(true);
+  };
   function startupActive(){return startupReceipt&&!["checking","ready","blocked","complete","cancelled","unchanged"].includes(startupReceipt.phase);}
   function startupUnavailable(opts){
     return !opts||opts.expired||opts.hidden||opts.kioskActive||opts.view==="noc";
@@ -980,13 +986,15 @@ window.AwqmV15Panels = (() => {
     startupHost.hidden=Boolean(startupOpts?.expired||startupOpts?.hidden||startupOpts?.kioskActive||startupOpts?.view==="noc"||
       (startupOpts?.view!=="overview"&&!startupActive()&&phase!=="blocked"));
     if(startupHost.hidden)return;
-    const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,p,startupOpts?.headerControl?.state]);
+    const otherRequest=Boolean(selectedAttempt&&r.id&&selectedAttempt!==r.id);
+    const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,p,startupOpts?.headerControl?.state,otherRequest]);
     const elapsed=startupHost.querySelector('[data-startup-elapsed]');if(elapsed)elapsed.textContent=`경과 ${r.elapsed||0}초`;
     if(key===startupPaintKey)return;
     startupPaintKey=key;
     const oldDetails=startupHost.querySelector('details[open]')?.dataset.startupDetails;
     const previousFocus=startupHost.contains(document.activeElement)?document.activeElement.textContent:null;
     const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local)||!["missing","stopped","not_applicable"].includes(p.service))?"점검 준비 확인 필요":startupPhases[phase]||"확인 중");
+    if(otherRequest)title.textContent="다른 점검 요청 · "+title.textContent;
     startupHost.dataset.phase=phase;
     const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
     const children=[headline];
@@ -1004,7 +1012,10 @@ window.AwqmV15Panels = (() => {
     if(phase==="blocked"){
       children.push(el("p",`${r.reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
       const recoverable={storage_locked:"복구 후 다시 시작",storage_check_timeout:"무결성 다시 검사 후 시작",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
-      if(recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
+      if(r.selected){
+        // The header can start the whole roster. A selection must never fall through to it.
+        children.push(btn(otherRequest?"다른 요청의 장비 확인":"선택한 장비 다시 확인",()=>window.awqmPreviewSelectedRetry?.(r.id)));
+      }else if(recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
         if(recoverable[r.reason]==="상태 다시 확인"){
           ++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_recheck"});startupReceipt=result.startup;paintStartup();
         }else document.getElementById("header-collection-action")?.click();

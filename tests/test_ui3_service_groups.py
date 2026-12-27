@@ -42,6 +42,9 @@ class ServiceGroups(unittest.TestCase):
             auth = Auth({"op": "operator", "admin": "admin"}, lambda user, password: password == "fixture",
                         audit_sink=audit.auth_event)
             view = DiagnosticView(Store(root/"data", mode="diagnostic"), time.time, key=b"fixture")
+            at = int(time.time())
+            view.store.restart_gap = dict(source="service", last_at=at-600, resumed_at=at, seconds=600,
+                                          replayed=1, replayed_last_at=at-300, first_at=None)
             view.publish({"coherent_controllers": 0, "expected_controllers": 2}, ())
             handler = handler_for(view, auth, audit, cfg, service_targets=targets, display_groups=groups)
             with RestrictedTLS(cfg, handler, tls_context(cert, key)) as http:
@@ -50,11 +53,13 @@ class ServiceGroups(unittest.TestCase):
                 worker = threading.Thread(target=http.serve_forever, daemon=True)
                 worker.start()
 
-                def request(path, body=None, cookie=""):
+                def request(path, body=None, cookie="", session_view=None):
                     conn = HTTPSConnection("127.0.0.1", http.server_port, context=trust, timeout=5)
                     try:
                         headers = {"Origin": "https://" + cfg.authority, "Cookie": cookie,
                                    "Content-Type": "application/x-www-form-urlencoded"}
+                        if session_view:
+                            headers["X-AWQM-View"] = session_view
                         conn.request("POST" if body is not None else "GET", path, body=body, headers=headers)
                         response = conn.getresponse()
                         return response.status, response.getheader("Set-Cookie"), response.read()
@@ -69,6 +74,19 @@ class ServiceGroups(unittest.TestCase):
                         status, header, _ = request("/auth/login", urlencode({"username": user, "password": "fixture"}))
                         self.assertEqual(status, 303)
                         cookie = header.split(";", 1)[0]
+                        bound = auth.session(cookie.split("=",1)[1]).view_id
+                        overview = "/api/operations/overview"
+                        data = json.loads(request(overview, cookie=cookie, session_view=bound)[2])
+                        self.assertEqual(data["collector_health"], {"restart_gap":view.store.restart_gap})
+                        view.store.restart_gap["source"] = "desktop"
+                        other = json.loads(request(overview, cookie=cookie, session_view=bound)[2])
+                        self.assertNotIn("collector_health", other)
+                        view.store.restart_gap["source"] = "service"
+                        self.assertNotIn("collector_health", json.loads(request(overview, cookie=cookie)[2]))
+                        narrowed = request(overview+"?controller=w1", cookie=cookie, session_view=bound)
+                        self.assertEqual(narrowed[0], 200)
+                        self.assertNotIn("collector_health", json.loads(narrowed[2]))
+                        self.assertEqual(request(overview, cookie=cookie, session_view="expired")[0], 401)
                         for route, key in routes:
                             status, _, body = request(route, cookie=cookie)
                             self.assertEqual(status, 200)

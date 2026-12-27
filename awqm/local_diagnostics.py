@@ -16,6 +16,7 @@ import time
 
 from .association_history import AssociationHistory
 from .cli_response import receive_reply
+from .collection_restart import restart_collection_gap
 from .cluster import (
     CLUSTER_COMMANDS,
     MEMBERSHIP, AP_LOAD, CLIENT_LOAD,
@@ -419,17 +420,6 @@ def _no_connection(target):
     raise RuntimeError("a desktop diagnostic worker requires its existing device slot")
 
 
-def restart_collection_gap(last_at, now, interval):
-    if type(last_at) is not int or type(now) is not int or not 0 <= last_at <= now <= 253402300799:
-        return None
-    if type(interval) is not int or not 60 <= interval <= 600:
-        interval=60
-    elapsed=now-last_at
-    if elapsed < interval*2:
-        return None
-    return {"last_at":last_at,"resumed_at":now,"seconds":elapsed}
-
-
 class LocalDiagnostics:
     _receives_routine_receipts = True
 
@@ -477,7 +467,6 @@ class LocalDiagnostics:
         self._last_status = {}
         self._health = HealthSampler("desktop")
         self._collection_gaps = CollectionGapHistory(self.root)
-        self._restart_gap = None
         self._poll_interval = lambda:60
         self._bindings = {}
         self._desktop_inventory = {}
@@ -544,19 +533,25 @@ class LocalDiagnostics:
 
     def status(self):
         with self._lock:
-            return {**self._last_status, "root":str(self.root), "disk_level":self._level,
-                    "storage_error":self._error, "writer_active":self._runtime is not None,
-                    "resume_state":self._resume_state}
+            return self._storage_status(self._last_status, self._runtime, self._error, self._resume_state)
+
+    def _storage_status(self, stats, runtime, error, resume_state):
+        return {**stats, "root":str(self.root), "disk_level":self._level,
+                "storage_error":error, "writer_active":runtime is not None,
+                "resume_state":resume_state}
 
     def history_storage(self):
         """Public, path-free storage state for read-only operator surfaces."""
         # DeviceWeb reads this while holding its own lock. Never wait on
         # writer setup or on a publication that may need the monitor lock.
-        error, failure, runtime = self._error, self._storage_failure, self._runtime
+        return self._history_storage(self._error, self._storage_failure, self._runtime, self._resume_state)
+
+    @staticmethod
+    def _history_storage(error, failure, runtime, resume_state):
         disk_low = error == "disk_protection" or (failure and failure[0] == "disk_protection")
         state = {"suspended": error is not None,
                  "reason": "disk_low" if disk_low else "write_unavailable" if error is not None else None}
-        if disk_low and self._resume_state == "checking_storage":
+        if disk_low and resume_state == "checking_storage":
             state["resume_state"] = "checking_storage"
         if error and failure:
             state["failure"] = {"reason": failure[0], "error": failure[1]}
@@ -571,17 +566,27 @@ class LocalDiagnostics:
 
     def collector_health(self):
         """Small cached DTO for the local status bar, without paths/DB reads."""
+        return self.overview_snapshot()[1]
+
+    def overview_snapshot(self):
+        """Read a completed publication without waiting for disk work.
+
+        Only for display. Writer/backup decisions still use locked status().
+        Keep local references so a concurrent restart cannot invalidate them.
+        """
         def count(value):
             return value if type(value) is int and 0 <= value < 2**53 else None
-        with self._lock:
-            stats=self._last_status
-            health=stats.get("health") or {}
-            return {"database_bytes":count(stats.get("database_bytes")),
-                    "rss_bytes":count(health.get("rss_bytes")),
-                    "rss_warning":health.get("rss_warning") is True,
-                    "gap_history":self._collection_gaps.snapshot(),
-                    "history_storage":self.history_storage(),
-                    **({"restart_gap":dict(self._restart_gap)} if self._restart_gap else {})}
+        stats, runtime = self._last_status, self._runtime
+        error, failure, resume = self._error, self._storage_failure, self._resume_state
+        storage = self._storage_status(stats, runtime, error, resume)
+        health = stats.get("health") or {}
+        gap = runtime.engine.store.restart_gap if runtime else None
+        return storage, {"database_bytes":count(stats.get("database_bytes")),
+                         "rss_bytes":count(health.get("rss_bytes")),
+                         "rss_warning":health.get("rss_warning") is True,
+                         "gap_history":self._collection_gaps.snapshot(),
+                         "history_storage":self._history_storage(error, failure, runtime, resume),
+                         **({"restart_gap":dict(gap)} if gap else {})}
 
     def tray_disk_protection(self):
         # Atomic reference read; do not block the Windows UI on storage locks.
@@ -788,6 +793,7 @@ class LocalDiagnostics:
                             cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
                                 _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
                             rf_proof_provider=proof, core_only=self.core_only, desktop=True,
+                            desktop_poll_interval=self._poll_interval,
                             backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
                         )
                     finally:STORAGE_CURRENT.reset(storage_context)
@@ -875,13 +881,9 @@ class LocalDiagnostics:
                     h = runtime.history
                     self._view.association_history = AssociationHistory(self._reader,h.site,h.key,h.approvals,initialize=False) if h else None
                     self._publication = DashboardPublication(self._view)
-                    if starting:
-                        self._restart_gap = None
-                        try:
-                            self._restart_gap = restart_collection_gap(
-                                runtime.engine.store.last_saved_observation(),int(time.time()),self._poll_interval())
-                        except (OSError,RuntimeError,ValueError,sqlite3.Error) as exc:
-                            record_suppressed_exception("local_diagnostics.restart_gap",exc)
+                    if not starting:
+                        # Rebuilding grants after an edit is not a collector restart.
+                        runtime.engine.store.restart_gap = None
                     from .desktop_ap_policy import load_policy
                     policy = None if self.core_only else load_policy(cfg)
                     if policy is not None:
@@ -1014,10 +1016,11 @@ class LocalDiagnostics:
                                          desktop_ap_clients=self._desktop_client_publication(engine, int(time.time())))
         maintenance = self._runtime.maintenance
         maintenance.tick()
-        self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
-        if self._last_status.get("scheduled_backup_event") is not None:
-            self._persisted_backup_event=self._last_status["scheduled_backup_event"]
-        self._last_status["health"] = self._health.sample(self.root)
+        stats = dict(maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days))
+        stats["health"] = self._health.sample(self.root)
+        if stats.get("scheduled_backup_event") is not None:
+            self._persisted_backup_event=stats["scheduled_backup_event"]
+        self._last_status = stats
         self._collection_gaps.observe(time.time(),awake_monotonic(),persist=self._level=="normal")
         return engine.store.new_sample_keys
 

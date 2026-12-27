@@ -55,7 +55,7 @@ def scenario(pw, case):
 
     rechecked=[]
     def inspect_one(watch, profile, password):
-        assert case=="none" and profile.host==HOSTS[1] and password=="fixture-only"
+        assert profile.host=={"none":HOSTS[1],"first-refused":HOSTS[0]}[case] and password=="fixture-only"
         rechecked.append(profile.id)
         with devices.profiles._database() as db:
             db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)", (profile.host,PIN))
@@ -126,11 +126,17 @@ def scenario(pw, case):
             expect(page.locator("#test-summary")).to_contain_text("확인 필요 0대")
         else:
             expect(page.locator("#test-summary")).to_contain_text("확인 필요 3대")
-        if case=="none":
-            # A failed address can be verified separately without retrying peers.
-            target=devices.profiles.list()[1]
-            page.locator("#collection-slot").select_option(target.id)
+        if case in ("none","first-refused"):
+            # Rechecking a rejected account is explicit and does not log in to
+            # devices that were held back by the original refusal.
+            target=devices.profiles.list()[0 if case=="first-refused" else 1]
+            if case=="none":
+                page.locator("#collection-slot").select_option(target.id)
             page.locator("#open-device-account").click()
+            if case=="first-refused":
+                page.locator("#registration-account").click()
+                expect(page.locator("#registration-breakdown")).to_contain_text("로그인 거부 1대 · 미시도 2대")
+                assert devices.monitor.login_blocked and not rechecked
             expect(page.locator("#slot")).to_have_value(target.id)
             page.locator("#device-attention-only").click()
             with page.expect_request(lambda r:r.url.endswith("/api/desktop/devices") and
@@ -141,6 +147,10 @@ def scenario(pw, case):
             expect(rows).to_have_count(2)
             expect(page.locator("#recheck-device")).to_be_hidden()
             assert rechecked==[target.id]
+            if case=="first-refused":
+                expect(page.locator("#registration-account")).to_be_hidden()
+                assert not devices.monitor.login_blocked
+                assert [row["state"] for row in devices.profiles.device_batch_reviews().values()].count("not_attempted")==2
         assert len(devices.profiles.list()) == 3
         assert tuple(seen) == (HOSTS[:1] if case == "first-refused" else HOSTS)
         assert tuple(started) == {"all":HOSTS,"one-start-failed":(HOSTS[0],HOSTS[2])}.get(case,())

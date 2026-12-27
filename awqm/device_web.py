@@ -1091,6 +1091,21 @@ class DeviceWeb:
             raise ValueError("연결 확인이 완료된 장비와 공통 계정 보호 상태를 다시 확인하세요.")
         return tuple(saved[i] for i in ids)
 
+    def _retry_ids(self, owner, previous):
+        original = self.startup.retry_selection(owner, previous)
+        saved = self._saved()
+        if any(i not in saved or saved[i].host != host for i,host in original):
+            raise ValueError("등록 장비가 바뀌었습니다. 현황에서 대상을 다시 선택하세요.")
+        if (self.batch or self._exception_probe or not self._registration_available()
+                or self._ownership() in ("draining","close_unconfirmed")):
+            return ()
+        reviews = self.profiles.device_batch_reviews()
+        paused = self._paused_hosts()
+        exceptions = self.profiles.exception_metadata()
+        blocked = getattr(self.monitor, "login_blocked", False)
+        return tuple(i for i,host in original if self._eligible_for_selection(
+            reviews.get(i), self.monitor.state(i), host in paused, exceptions.get(i), blocked))
+
     def _begin_registration(self, data, *, authorized=None, preserve_hold=False):
         ids = self._selection(data)
         saved = self._saved()
@@ -1702,10 +1717,21 @@ class DeviceWeb:
             changed = restorer(verified, raw, mode, revision)
             return {**self._saved_settings_result("desktop_wlc_metadata_restored", changed), "changed": changed}
 
-    def dispatch(self, data, *, authorized=None):
+    def dispatch(self, data, *, authorized=None, owner=None):
         if type(data) is not dict or not isinstance(data.get("action"), str):
             raise ValueError("요청 형식을 확인하세요.")
         action = data["action"]
+        if action in ("start_selected", "selected_start_status", "selected_start_preview"):
+            if any(type(data[k]) is not str or not re.fullmatch("[0-9a-f]{32}",data[k])
+                   for k in ("request_id","retry_of") if k in data):
+                raise ValueError("점검 요청 번호를 확인하세요.")
+            if action == "selected_start_status":
+                if set(data) != {"action","request_id"}:
+                    raise ValueError("점검 요청 번호를 확인하세요.")
+                if authorized is not None and not authorized():
+                    raise ExportDenied("local session changed")
+                return (self.startup.selected_receipt(owner, data["request_id"])
+                        or {"ok":True,"start_state":"unknown"})
         if action=="startup_status" and set(data)=={"action"}:return self.startup.status()
         if action=="startup_recheck" and set(data)=={"action"}:return self.startup.recheck()
         if action=="startup_cancel" and set(data)=={"action","request_id"} and type(data["request_id"]) is str:
@@ -2059,16 +2085,36 @@ class DeviceWeb:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
+            if action == "selected_start_preview":
+                if set(data) != {"action","retry_of"}:
+                    raise ValueError("복구할 점검 요청을 확인하세요.")
+                return {"ok":True, "revision":self.observation_scope_revision,
+                        "ids":list(self._retry_ids(owner, data["retry_of"]))}
             if action == "start_selected":
+                data = dict(data)
+                key = data.pop("request_id", None)
+                previous = data.pop("retry_of", None)
+                if key is not None:
+                    # Check a replay before testing the *current* revision or binding
+                    # credentials. An admitted start can itself advance the revision.
+                    if (not {"action","ids","revision"} <= data.keys() <= {"action","ids","revision","password"}
+                            or type(data["ids"]) is not list or type(data["revision"]) is not int):
+                        raise ValueError("점검 요청을 확인하세요.")
+                    receipt = self.startup.selected_receipt(owner, key, (tuple(data["ids"]),data["revision"],previous))
+                    if receipt is not None:
+                        return receipt
                 ids = self._selection(data)
-                self._selected_targets(ids)
+                if previous is not None and ids != self._retry_ids(owner, previous):
+                    raise ValueError("복구 대상이 변경됐습니다. 시작 가능한 장비를 다시 확인하세요.")
+                targets = self._selected_targets(ids)
                 exceptions = self.profiles.exception_metadata()
                 shared = any(i not in exceptions for i in ids)
                 self._selection_password(data, self._saved(), shared=shared)
                 if shared and not self.profiles.shared_credentials()[1]:
                     raise ValueError("공통 조회 계정의 비밀번호를 입력하세요.")
                 return self.startup.begin({"action":action, "ids":ids, "header_revision":data["revision"],
-                                           "authorized":authorized})
+                                           "authorized":authorized}, owner=owner, request_id=key,
+                                          selected_hosts=tuple(p.host for p in targets), retry_of=previous)
             if action == "start_with_session_password":
                 if not set(data) <= {"action", "password", "remember"} or "password" not in data:
                     raise ValueError("세션 비밀번호 요청을 확인하세요.")

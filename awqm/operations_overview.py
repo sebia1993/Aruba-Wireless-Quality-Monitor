@@ -9,7 +9,7 @@ from .daily_cpu_peak import project_daily_cpu
 from .diagnostic_view import _quality_visible
 from .radio_attention import evaluate_current_candidate, evaluate_radio_observation_attention, summarize_radio_attention
 from .radio_observation_status import (
-    ACTIVE_COMMAND, DISPLAY_GRACE_SECONDS, INVENTORY_COMMAND, OBSERVATION_STATUSES, classify_radio_row,
+    ACTIVE_COMMAND, DISPLAY_GRACE_SECONDS, INVENTORY_COMMAND, OBSERVATION_STATUSES, RADIO_COMMAND, classify_radio_row,
 )
 from .search_filters import ap_name_matcher, maintenance_id, maintenance_ids, matches
 
@@ -235,6 +235,66 @@ def operator_notification_snapshot(view, records, slots, states, *, now, availab
         return None
     return {"samples": [[view.token("operator-notice-wlc\0" + slot), at]
                         for slot, at in samples.items()], "danger": sorted(danger)}
+
+
+def _channel_usage(records, states, nodes, frames, *, now, published, matching, owners, conflicts):
+    """Per-WLC peak on the filtered, physically identified Radio sample.
+
+    Reuse the same publication as NOC. A heartbeat, another controller's commit
+    or a CPU response cannot advance this measurement. No browser cache or
+    unscoped history lookup survives a controller/scope change.
+    """
+    eligible = {}
+    for node in nodes:
+        slot = node["id"]
+        if (slot not in matching or node.get("planned_maintenance_seconds") or node.get("collection_role") == "unknown"
+                or (node.get("ssh_connection") or {}).get("status") in ("auth_blocked", "paused")):
+            continue
+        state = states.get(slot, {})
+        status = state.get("observation_status")
+        if status == "not_run" and state.get("reason") == "awaiting_first_collection":
+            node["channel_usage"] = {"status": "unmeasured"}
+            continue
+        cmd = state.get("commands", {}).get(RADIO_COMMAND, {})
+        if status != "observed" and not (
+                status == "delayed" and state.get("reason") in ("refresh_delayed", "reconnecting", "disconnected")
+                or status == "failed" and state.get("reason") != "auth_blocked"
+                and cmd.get("status") in ("transport_error", "parse_error", "worker_error", "partial")):
+            continue
+        at = state.get("last_radio_success_at")
+        if (type(at) is not int or not 0 < at <= published <= now or state.get("last_db_commit_at") != at
+                or state.get("db_status") == "commit_failed"):
+            continue
+        if cmd.get("generation") not in (None, state.get("generation")):
+            continue
+        eligible[slot] = (node, at, status)
+    for physical, row, _ in records:
+        entry = eligible.get(row["controller"])
+        if (not entry or not physical or physical in conflicts
+                or owners.get(physical, row["controller"]) != row["controller"]):
+            continue
+        node, at, status = entry
+        if row.get("observed_at") != at:
+            continue
+        value = row.get("utilization")
+        frame = frames.get(row["controller"])
+        if frame and frame["at"] == at:
+            if frame["delayed"]:
+                status = "delayed"
+            if value is None and row["id"] in frame["held"]:
+                at, value = frame["held"][row["id"]]
+                status = "delayed"
+        if now - at >= 180:
+            node.setdefault("channel_usage", {"status": "expired"})
+            continue
+        if type(value) not in (int, float) or not 0 <= value <= 100:
+            node.setdefault("channel_usage", {"status": "unmeasured"})
+            continue
+        previous = node.get("channel_usage", {})
+        if (previous.get("status") == "current", previous.get("value", -1)) >= (status == "observed", value):
+            continue
+        node["channel_usage"] = {"status": "current" if status == "observed" else "delayed",
+                                 "value": value, "observed_at": at}
 
 
 def operator_noc_candidates(records, *, available, now, proven_token=None, proven_ap_ref=None):
@@ -489,6 +549,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         candidate_records = []
         noc_records = []
         preview_ready = available and pub_state.get("status") == "ok" and not meta.get("paused") and candidate_page is None
+        # A replaced device may reuse a slot before a new sample is published.
+        channel_ready = preview_ready and source_revision > view._previous_rf_publication_floor
+        channel_frames = view._operator_channel_frames
+        delayed_slots = {slot for slot, frame in channel_frames.items() if frame["delayed"]}
         current_ap_owners = {}
         ap_preview_rows = {}
         for row in view.rows:
@@ -532,7 +596,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                             and (not freshness or freshness == (
                                 "observed" if available and row["freshness"] == "observed" else "stale_or_unconfirmed"))
                             and (not risk or cand_attested and row["risk_status"] == risk)):
-                        noc_records.append((view.ap_index.get(row["id"]), row, cand))
+                        # The candidate-review window can outlive a missed refresh.
+                        # Keep the wider review history separate from live NOC alerts.
+                        live = cand if (channel_ready and cstate and cstate["observation_status"] == "observed"
+                                        and row["controller"] not in delayed_slots) else {}
+                        noc_records.append((physical, row, live))
             if not matches(row, controller, band):
                 continue
             if not matches_query(row):
@@ -1062,7 +1130,15 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 note_ids[row["id"]] = maintenance_id(view, physical)
                 if callable(ap_note_ref) and (token := ap_note_ref(physical)):
                     stable_note_ids[row["id"]] = token
+    if channel_ready:
+        _channel_usage(noc_records, ctrl_map, wlc_nodes_only, channel_frames,
+                       now=now, published=meta["published_at"], matching=matching_ids,
+                       owners=current_ap_owners, conflicts=getattr(view, "outside_owner_conflicts", ()))
     with view.lock:
+        if source_revision <= view._previous_rf_publication_floor:
+            for node in wlc_nodes_only:
+                node.pop("channel_usage", None)
+            noc_records = []
         def current_noc_owner(physical, owner):
             return (preview_ready and source_revision == view.publication_revision
                     and owner and current_ap_owners.get(physical) == owner)

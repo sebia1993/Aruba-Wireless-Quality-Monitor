@@ -124,7 +124,7 @@ class CollectionGapHistory:
             return ()
 
     def snapshot(self):
-        return [dict(event) for event in self._events]
+        return [dict(event) for event in self._events.copy()]
 
     def reset_anchor(self):
         self._last = None

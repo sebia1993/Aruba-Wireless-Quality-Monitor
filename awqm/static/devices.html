@@ -36,7 +36,20 @@
       </section>
     </div>
     <p id="device-control-result" role="status"></p>
+    <div id="selected-start-check" hidden>
+      <button type="button" id="selected-check-status">상태 확인</button>
+      <button type="button" id="selected-check-reset">다시 선택</button>
+    </div>
   </details>
+  <dialog id="selected-recovery" aria-labelledby="selected-recovery-title">
+    <h3 id="selected-recovery-title">선택 점검 다시 시작</h3>
+    <p id="selected-recovery-note" role="status"></p>
+    <ul id="selected-recovery-list"></ul>
+    <div class="actions">
+      <button type="button" id="selected-recovery-confirm" class="primary" disabled>점검 다시 시작</button>
+      <button type="button" id="selected-recovery-cancel" autofocus>취소</button>
+    </div>
+  </dialog>
   <dialog id="start-selected-credential" aria-labelledby="start-selected-title">
     <form id="start-selected-form">
       <h3 id="start-selected-title">공통 조회 계정 확인</h3>
@@ -51,8 +64,14 @@
   <div id="device-configuration">
   <section id="registration-complete" hidden aria-labelledby="registration-message">
     <h3 id="registration-message" tabindex="-1"></h3>
+    <p id="registration-breakdown"></p>
+    <p id="registration-guidance" hidden></p>
+    <p id="registration-existing" hidden></p>
+    <div class="actions">
+      <button type="button" id="registration-account" class="primary" aria-describedby="registration-guidance" hidden></button>
+      <button type="button" id="registration-overview" class="primary">현황으로 이동</button>
+    </div>
     <p id="registration-defaults"></p>
-    <button type="button" id="registration-overview" class="primary">현황으로 이동</button>
   </section>
   <div id="device-configuration-heading">
     <h3>등록 장비</h3>
@@ -92,12 +111,14 @@
   <p id="configuration-draft" role="status" hidden>저장하지 않은 변경이 있습니다. 저장하면 계정과 장비 목록이 함께 적용됩니다.</p>
   <fieldset class="config-group" id="account-inputs" disabled>
     <legend>공통 조회 계정</legend>
+    <p id="shared-account-scope" hidden>개별 계정을 쓰는 장비를 제외한 모든 장비에 적용됩니다.</p>
     <div class="device-grid">
       <label>조회 계정명<input id="username" maxlength="128" autocomplete="off" spellcheck="false"></label>
       <label>비밀번호<input id="password" type="password" maxlength="1024" autocomplete="new-password"></label>
     </div>
     <label class="check"><input type="checkbox" id="remember"> 이 Windows 계정에 비밀번호 저장</label>
     <p id="credential-note"></p>
+    <button type="button" id="shared-account-back" hidden>선택 장비로 돌아가기</button>
   </fieldset>
   <fieldset class="config-group" id="host-inputs" disabled>
     <legend>WLC 관리 주소</legend>
@@ -134,6 +155,10 @@
     <h4>선택 장비 연결 확인</h4>
     <ol id="wlc-connection-stages"></ol>
   </section>
+  <div id="review-account-options" hidden>
+    <button type="button" id="review-shared-account">공통 계정 확인</button>
+    <button type="button" id="review-individual-account">이 장비의 개별 계정 확인</button>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>장비 이름 (관리 IP)</th><th>호스트네임 확인</th><th>SSH 연결</th><th>관측 상태</th></tr></thead>
     <tbody id="test-results"></tbody>
@@ -163,6 +188,7 @@
     </fieldset>
     <button id="wlc-exception-revert" type="button" disabled>공통 계정으로 복귀</button>
     <button id="wlc-exception-diag" type="button" disabled>수집 진단에서 확인</button>
+    <button id="individual-account-back" type="button" hidden>선택 장비로 돌아가기</button>
   </details>
   </div>
   <details id="group-panel" hidden>

@@ -1,5 +1,6 @@
 """Safe, locally bounded collection-health evidence."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from tempfile import TemporaryDirectory
 import json
 import unittest
@@ -11,6 +12,21 @@ from test_storage_lifecycle import row, T
 
 
 class CollectorHealthPanelTests(unittest.TestCase):
+    def test_overview_reads_last_publication_without_waiting_for_writer(self):
+        with TemporaryDirectory() as temp, ThreadPoolExecutor(max_workers=1) as pool:
+            state = LocalDiagnostics(Path(temp)/"data", profiles=lambda:())
+            state._last_status = {"database_bytes":456, "health":{"rss_bytes":123}}
+            with state._lock:
+                storage, panel = pool.submit(state.overview_snapshot).result(timeout=2)
+                state._last_status = {"database_bytes":789}
+                writer_check = pool.submit(state.status)
+                self.assertFalse(writer_check.done())
+            self.assertEqual(storage["database_bytes"], 456)
+            self.assertEqual(panel["database_bytes"], 456)
+            self.assertEqual(panel["rss_bytes"], 123)
+            self.assertNotIn(temp, json.dumps(panel))
+            self.assertEqual(writer_check.result(timeout=2)["database_bytes"], 789)
+
     def test_gap_is_durable_without_recording_wall_clock_rollback_or_healthy_interval(self):
         with TemporaryDirectory() as temp:
             root=Path(temp)

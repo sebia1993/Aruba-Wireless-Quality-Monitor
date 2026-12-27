@@ -113,6 +113,16 @@ assert.equal(f({...composed,ap_availability:{enabled:false}},false,0,2010).summa
 assert.equal(f({...composed,paused:true},false,0,2010).summary.hang,null);
 assert.equal(f(composed,false,0,2180).at,2000);
 assert.equal(f(composed,false,0,2180).summary.rf,null);
+assert.equal(f(composed,false,0,2180).summary.connected,126,"connection has a longer validity window");
+assert.equal(f(composed,false,0,2180).summary.hang,1,"RF expiry must not clear Hang evidence");
+const {channelUsage}=ctx.window.AwqmUnified;
+const freshBoard={...composed,published_at:2170,radio_observation:{publication:{status:"ok"}}};
+const prior={id:"A",channel_usage:{status:"delayed",observed_at:2000,value:82}};
+assert.match(channelUsage(prior,freshBoard,false,2179).text,/이전 82%/);
+assert.doesNotMatch(channelUsage(prior,freshBoard,true,2179).text,/82%/);
+assert.equal(channelUsage(prior,freshBoard,true,2180).status,"expired");
+assert.equal(channelUsage(prior,{...freshBoard,paused:true},true,2179),null);
+assert.equal(channelUsage({...prior,matches_filter:false},freshBoard,false,2179),null);
 const exact="a".repeat(32), other="b".repeat(32), ref="1".repeat(32);
 const combined={...composed,operator_noc:{candidate_total:2,items:[
   {...data.operator_noc.items[0],noc_match:exact,ap_name:"공통 이름"},
@@ -174,3 +184,30 @@ assert.equal(f({...clear,rf_candidates:{...clear.rf_candidates,maintenance_exclu
         self.assertNotIn(second, repr(result))
         view.meta["published_at"] = 1989
         self.assertEqual(link_current_connection_rows(view, source),source)
+
+
+class NocChannelDelayTests(unittest.TestCase):
+    def test_delayed_observation_is_not_a_current_alert_even_if_candidate_window_is_open(self):
+        from tempfile import TemporaryDirectory
+        from awqm.storage import Store
+        from tools.ui3_radio_delay import ChannelFixture
+
+        with TemporaryDirectory() as tmp, Store(Path(tmp)/"data", mode="diagnostic") as store:
+            fixture = ChannelFixture(store)
+            fixture.publish(0, value=82)
+            fixture.publish(105, second=96)
+            board = operations_overview.summarize(fixture.view, {}, source="service")
+            self.assertEqual([item["utilization"] for item in board["operator_noc"]["items"]], [96])
+            self.assertEqual(board["operator_noc"]["danger_count"], 1)
+            self.assertIsNone(board["operator_noc"]["clear_observed_at"])
+            # The existing wider review window is independent of the live screen.
+            self.assertEqual(board["rf_candidates"]["candidate_total"], 2)
+            fixture.publish(106, value=82)
+            fixture.publish(110, command="transport_error")
+            fixture.publish(111)
+            repeated = operations_overview.summarize(fixture.view, {}, source="service")
+            self.assertEqual(repeated["operator_noc"]["danger_count"], 1,
+                             "a heartbeat cannot recover the previously failed sample")
+            fixture.publish(120, value=82)
+            restored = operations_overview.summarize(fixture.view, {}, source="service")
+            self.assertEqual(restored["operator_noc"]["danger_count"], 2)

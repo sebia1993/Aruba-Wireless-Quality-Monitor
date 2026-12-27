@@ -7,6 +7,7 @@ import json
 import sqlite3
 import shutil
 import sys
+import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from hashlib import sha256
@@ -187,6 +188,7 @@ class Store:
         self._stop_policy=stop_policy
         self.last_aggregate_chunk_ms = 0.0
         self.on_radio_recovered = None
+        self.restart_gap = None
         for suffix in ("", "-wal", "-shm", "-journal"):
             safe_path(self.root, "core.db" + suffix)
         core = self.root / "core.db"
@@ -774,6 +776,15 @@ class Store:
             c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
                 WHERE CAST(excluded.value AS INTEGER)>CAST(metadata.value AS INTEGER)""",(str(stamp),))
+        # Only the current owner arms this after startup replay. Use the actual
+        # durable measurement time, even when UI publication is delayed.
+        gap = self.restart_gap
+        if gap and gap["first_at"] is None:
+            now = int(time.time())
+            first = min((t for _, t, _, _ in items if gap["resumed_at"] <= t <= now
+                         and t > (gap["replayed_last_at"] or gap["last_at"])), default=None)
+            if first is not None:
+                self.restart_gap = dict(gap, first_at=first)
         return advanced
 
     def last_saved_observation(self):

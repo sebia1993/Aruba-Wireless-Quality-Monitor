@@ -778,6 +778,12 @@ jobs:
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Verify startup recovery through actual synthetic browser
         run: python -m tools.startup_recovery_browser
+      - name: Verify selected start confirmation and dropped replies
+        run: python -m tools.selected_recovery_browser
+      - name: Verify delayed Radio values on Desktop and HTTPS Service
+        run: python -m tools.ui3_radio_delay
+      - name: Verify restart history details on Desktop and HTTPS Service
+        run: python -m tools.ui3_record_gap
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
         run: python -m tools.aos810_replay_validation
       - name: Verify local AP client traffic and RF candidate evidence

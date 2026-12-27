@@ -20,6 +20,7 @@ from .radio_observation_status import (
     build_radio_observation_summary,
     classify_radio_row,
     evaluate_controller_radio_status,
+    evaluate_display_freshness,
     evaluate_publication_status,
 )
 from .client_count_aggregation import evaluate_client_count_view
@@ -110,6 +111,7 @@ class DiagnosticView:
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.station_controllers=None;self.neighbor_views={};self.neighbor_enabled=False
         self._operator_rf_frames={};self._operator_rf_comparisons={}
+        self._operator_channel_frames={}
         self._operator_rf_older={};self._operator_rf_trends={}
         self.operator_hourly_rf=OperatorHourlyRF();self._hourly_rf_watermarks={}
         self.operator_daily_clients=OperatorDailyClients()
@@ -234,6 +236,7 @@ class DiagnosticView:
             else:
                 self.rows=[dict(r,freshness="stale_or_unconfirmed") for r in self.rows]
             if not available:
+                self._operator_channel_frames={}
                 self._operator_rf_frames={}
                 self._operator_rf_comparisons={}
                 self._operator_rf_older={};self._operator_rf_trends={}
@@ -357,6 +360,7 @@ class DiagnosticView:
     def reset_operator_daily_peaks(self):
         """Forget memory-only summaries when the owning device scope changes."""
         with self.lock:
+            self._operator_channel_frames={}
             self.operator_daily_peak_epoch+=1
             self._previous_rf_publication_floor=self.publication_revision
             self._previous_rf_cache.clear()
@@ -403,9 +407,36 @@ class DiagnosticView:
                 and r["observed_at"] == fresh.get(r["controller"])
             ))
 
+    @staticmethod
+    def _channel_frame(previous, owner, at, measurements, now, delayed):
+        """Carry missing channel values only within one verified Radio identity.
+
+        The existing committed frame supplies the rows. Hold only missing fields,
+        never consult unscoped history and do not extend the RF comparison window.
+        """
+        held = {}
+        if previous and previous["owner"] == owner and previous["at"] <= at:
+            if at == previous["at"]:
+                delayed = delayed or previous["delayed"]
+            for token, (ap, context, value, _, _) in measurements.items():
+                if value is not None:
+                    continue
+                old = previous["rows"].get(token)
+                if (not old or old[:2] != (ap, context) or type(context[1]) is not int
+                        or context[1] <= 0 or context[2] is None):
+                    continue
+                retained = previous["held"].get(token)
+                if retained is None and old[2] is not None:
+                    retained = (previous["at"], old[2])
+                if retained is not None:
+                    stamp, prior = retained
+                    held[token] = (stamp, prior if 0 <= now-stamp < 180 else None)
+        return {"owner": owner, "at": at, "rows": measurements, "held": held, "delayed": delayed}
+
     def _advance_operator_rf(self, result, now, rows, ap_index, index, snapshots):
         """Keep at most three in-memory committed frames per controller. Never read history on row paint."""
         if result.get("paused") or result.get("storage_error"):
+            self._operator_channel_frames={}
             self._operator_rf_frames={}
             self._operator_rf_comparisons={}
             self._operator_rf_older={};self._operator_rf_trends={}
@@ -423,6 +454,7 @@ class DiagnosticView:
             by_controller[row["controller"]][row["id"]] = (
                 ap, context, number(row["utilization"], 0, 100), row["clients"], _level(row))
         frames, comparisons, older_frames, trends = {}, {}, {}, {}
+        channel_frames = {}
         for slot, info in raw.items():
             pipeline = info.get("pipeline") or {}
             command = (pipeline.get("commands") or {}).get(RADIO_COMMAND) or {}
@@ -434,6 +466,19 @@ class DiagnosticView:
             interval = number(command.get("sample_interval"), 1, 3600)
             measurements = by_controller[slot]
             skip_at = command.get("protection_skip_at")
+            if (instance and type(generation) is int and generation > 0
+                    and generation == command.get("last_success_generation")
+                    and type(at) is int and 0 < at <= now and at == info.get("last_db_commit_at")
+                    and info.get("db_status") != "commit_failed" and not pipeline.get("blocked")
+                    and not pipeline.get("paused") and not pipeline.get("maintenance")
+                    and RADIO_COMMAND not in (pipeline.get("disabled") or ())
+                    and command.get("status") in ("success", "transport_error", "worker_error", "partial", "parse_error")):
+                fresh, _, _ = evaluate_display_freshness(
+                    at, now, scheduled_interval=command.get("scheduled_interval"),
+                    mode=pipeline.get("mode", "safe"), next_due_at=command.get("next_due_at"))
+                channel_frames[slot] = self._channel_frame(
+                    self._operator_channel_frames.get(slot), (instance, generation), at, measurements, now,
+                    not fresh or command.get("status") != "success" or not pipeline.get("connected"))
             if (not pipeline.get("connected") or pipeline.get("blocked") or pipeline.get("paused")
                     or pipeline.get("maintenance") or RADIO_COMMAND in (pipeline.get("disabled") or ())
                     or command.get("status") != "success" or type(at) is not int or at <= 0
@@ -488,6 +533,7 @@ class DiagnosticView:
                     band_stable = cohort and current_groups[(ap, band)] == older_groups[(ap, band)]
                     ap_stable = current_groups[(ap, None)] == previous_groups[(ap, None)] == older_groups[(ap, None)]
                     trends[token] = (first[2:4], before[2:4], band_stable, ap_stable, older[0])
+        self._operator_channel_frames=channel_frames
         self._operator_rf_frames=frames
         self._operator_rf_comparisons=comparisons
         self._operator_rf_older=older_frames

@@ -416,7 +416,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.devices.wlc_metadata_backup(request))
             if (self.path == "/api/desktop/devices" and isinstance(request,dict)
                     and request.get("action") in ("precheck_device_registration","cancel_device_registration_review",
-                            "commit_device_registration","start_selected","verify_device_batch",
+                            "commit_device_registration","start_selected","selected_start_status",
+                            "selected_start_preview","verify_device_batch",
                             "verify_start_device_batch","recheck_device_batch_role","test_wlc_exception")):
                 server, owner = self.server, self.server.client_owner
                 def authorize_registration():
@@ -426,6 +427,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                                           "commit_device_registration"):
                     value = server.devices.registration_review_request(
                         request,owner=owner,authorized=authorize_registration)
+                elif request["action"] in ("start_selected","selected_start_status","selected_start_preview"):
+                    value = server.devices.dispatch(request,authorized=authorize_registration,owner=owner)
                 else:
                     value = server.devices.dispatch(request,authorized=authorize_registration)
                 if not authorize_registration():
@@ -535,6 +538,9 @@ def desktop_server(
             yield server
         finally:
             server.client_owner = None
+            clear_receipts = getattr(getattr(devices, "startup", None), "clear_selected_receipts", None)
+            if callable(clear_receipts):
+                clear_receipts(owner)
             cancel_review = getattr(devices,"cancel_registration_review",None)
             if callable(cancel_review):
                 cancel_review(owner)

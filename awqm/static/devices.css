@@ -391,8 +391,12 @@ body[data-host=desktop] #settings-reset-primary>summary{display:list-item;paddin
 #device-health>#test-summary{margin:.25rem 0 .7rem}
 #device-health-sort,#device-attention-only{margin:0 .4rem .7rem 0}
 #registration-complete{margin:.5rem 0;padding:.8rem 1rem;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:.5rem;background:var(--panel)}
-#registration-complete h3{margin-top:0}
-#device-configuration :is(#wizard-next,#wizard-test,#wizard-start,#show-append,#registration-overview,#append-devices,#append-confirm-review),
+#registration-complete :is(h3,p){margin:0 0 .45rem;overflow-wrap:anywhere;word-break:keep-all}
+#registration-complete #registration-defaults{margin:.65rem 0 0;font-size:.9em}
+#registration-guidance{color:var(--warn)}
+#review-account-options{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem}
+#device-configuration :is(#account-inputs,#wlc-exception-panel,.settings-device-detail){scroll-margin-top:8rem}
+#device-configuration :is(#wizard-next,#wizard-test,#wizard-start,#show-append,#registration-account,#registration-overview,#append-devices,#append-confirm-review),
 #overview-device-control :is(#start-selected,#start-selected-one){min-height:44px;padding:.6rem 1.2rem}
 #device-configuration .settings-device-detail .actions{align-items:flex-start}
 #device-configuration #test-results tr[data-attention=true] td:nth-child(3),#overview-start-hold{color:var(--warn);font-weight:600}
@@ -411,9 +415,15 @@ body[data-host=desktop] #settings-reset-primary>summary{display:list-item;paddin
 #overview-start-options{max-height:16rem;overflow-y:auto;margin-bottom:.75rem}
 #overview-start-options label{display:flex;align-items:center;gap:.5rem;min-height:44px;overflow-wrap:anywhere}
 #overview-start-options input{width:1.2rem;height:1.2rem;flex-shrink:0;margin:0}
-#start-selected-credential{background:var(--panel);color:var(--fg);width:min(28rem,85vw);border:1px solid var(--line);border-radius:.75rem}
-#start-selected-credential::backdrop{background:rgb(0 0 0 / 55%)}
+#start-selected-credential,#selected-recovery{background:var(--panel);color:var(--fg);width:min(28rem,85vw);border:1px solid var(--line);border-radius:.75rem}
+#start-selected-credential::backdrop,#selected-recovery::backdrop{background:rgb(0 0 0 / 55%)}
+#selected-recovery-list{max-height:40vh;overflow:auto;overflow-wrap:anywhere;padding-inline-start:1.25rem}
+#selected-recovery-note{word-break:keep-all;overflow-wrap:anywhere}
+#selected-recovery-list li{padding:.25rem 0}
+#selected-recovery button,#selected-start-check button{min-height:44px;white-space:normal}
+#start-selected-one{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 @media(max-width:700px){
+  #device-configuration :is(#registration-complete,#review-account-options) button{width:100%;white-space:normal;min-height:44px}
   #device-configuration.first-controller-active{padding:.75rem}
   #device-configuration.first-controller-active #wizard-actions{align-items:stretch}
   #device-configuration.first-controller-active #wizard-actions button{width:100%}
@@ -440,5 +450,5 @@ body[data-host=desktop] #settings-reset-primary>summary{display:list-item;paddin
 #device-configuration.first-controller-active #wizard-review-rows{padding-inline-start:1.5rem}
 #device-configuration.first-controller-active #wizard-review-title{margin-block-start:.75rem}
 #device-configuration.first-controller-active .primary:not(:disabled),#show-append:not(:disabled),
-#registration-overview,#overview-device-control .primary:not(:disabled),#append-device-inputs .primary:not(:disabled){
+#registration-complete .primary:not(:disabled),#overview-device-control .primary:not(:disabled),#append-device-inputs .primary:not(:disabled){
   background:var(--accent);color:var(--bg);font-weight:700}

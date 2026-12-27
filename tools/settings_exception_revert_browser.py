@@ -97,5 +97,50 @@ def exercise():
         print("S07 Desktop browser: isolated refusal, same-target apply and revert, unrelated pause preserved; zero real connections")
 
 
+def exercise_protected_append():
+    """Only the older, verified exception can start after the new login is refused."""
+    prior=("192.0.2.60","192.0.2.61")
+    attempts=[]
+    def review(_profiles, host, *args, **kwargs):
+        attempts.append(host)
+        return "auth_failed",None
+
+    def never(*args,**kwargs):
+        raise AssertionError("Unexpected connection")
+
+    with (TemporaryDirectory() as root,sync_playwright() as pw,
+          server(Path(root),monitor_factory=lambda _:DeviceMonitor(session_factory=never)) as (base,token,devices),
+          pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser,
+          patch("awqm.device_web.inspect_unregistered_connection",side_effect=review),
+          patch.object(DeviceMonitor,"start",side_effect=never) as start):
+        profiles=devices.profiles
+        profiles.configure_shared("fixture-shared","fixture-common",False,list(prior))
+        alternate=profiles.list()[1]
+        candidate,revision=profiles.exception_candidate(alternate,"fixture-alt","fixture-only")
+        profiles.save_verified_exception(alternate,candidate,"fixture-only",False,revision)
+        page=browser.new_page(viewport={"width":960,"height":900})
+        page.goto(base+"#settings="+token)
+        verify(page)
+        page.locator("#show-append").click()
+        page.locator("#append-device-hosts").fill("\n".join(HOSTS))
+        page.locator("#append-devices").click()
+        page.locator("#append-confirm-review").click()
+        receipt=page.locator("#registration-complete")
+        expect(receipt).to_contain_text("2대 등록 완료 · 지금 점검 가능 0대")
+        expect(receipt).to_contain_text("로그인 거부 1대 · 미시도 1대")
+        expect(receipt).to_contain_text("기존 장비 중 개별 계정 1대 점검 가능")
+        page.locator("#registration-account").click()
+        expect(page.locator("#slot")).to_have_value(profiles.list()[2].id)
+        page.locator("#registration-overview").click()
+        expect(page.locator("#collection-slot")).to_have_value(alternate.id)
+        options=page.locator("#overview-start-options input")
+        expect(options).to_have_count(1)
+        expect(options).to_have_value(alternate.id)
+        assert attempts==[HOSTS[0]] and devices.monitor.login_blocked
+        start.assert_not_called()
+        print("Protected append: 2 new, 0 eligible, 1 existing verified exception available")
+
+
 if __name__=="__main__":
     exercise()
+    exercise_protected_append()

@@ -1190,6 +1190,8 @@ window.AwqmUnified = (() => {
     if (row.status?.startsWith("CPU 보호")) return {text:"CPU 보호",tone:"warn"};
     if (summary.held) return {text:"수집 보류",tone:"warn"};
     if (summary.delayed) return {text:"수집 지연",tone:"warn"};
+    if (row.channel_usage?.status==="delayed") return {text:"Radio 지연",tone:"warn"};
+    if (row.channel_usage?.status==="expired") return {text:"Radio 만료",tone:"warn"};
     if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:data.published_at ? "warn" : ""};
     if (row.resource_collection?.cpu_status === "stale" || row.resource_collection?.memory_status === "stale")
       return {text:"자원 지연",tone:"warn"};
@@ -1243,11 +1245,47 @@ window.AwqmUnified = (() => {
     }
     return {reply,due,hint,validUntil:measured?timing.cpu_reply_valid_until:null,priorRadioAt,priorRadioUntil};
   }
+  function channelUsage(row,data,noc,now=Date.now()/1000){
+    const sample=row?.channel_usage, at=sample?.observed_at, publication=data?.published_at;
+    if(!sample||!data.available||data.paused||row.matches_filter===false||
+       data.radio_observation?.publication?.status!=="ok"||!Number.isFinite(publication)||publication>now||
+       ["auth_blocked","paused"].includes(row.ssh_connection?.status))return null;
+    const label="채널 최대 사용률 ";
+    if(sample.status==="unmeasured")return {status:"unmeasured",text:label+"미측정"};
+    if(sample.status==="expired")return {status:"expired",text:label+"기록 만료"};
+    if(!["current","delayed"].includes(sample.status)||!operatorAbsoluteKst(at)||at>publication||
+       !Number.isFinite(sample.value)||sample.value<0||sample.value>100)return null;
+    if(now-at>=180)return {status:"expired",text:label+"기록 만료"};
+    const delay=sample.status==="delayed";
+    const reading=delay?(noc?"":" · 이전 "+measure(sample.value,"%")):measure(sample.value,"%");
+    return {status:sample.status,at,text:label+(delay?"갱신 지연":"")+reading};
+  }
+  function channelLine(row,usage,prefix=false){
+    const line=node("span",(prefix?row.id+" · ":"")+usage.text,"wlc-channel-usage");
+    line.dataset.usageWlc=row.id;
+    line.dataset.usageState=usage.status;
+    if(usage.at){
+      line.dataset.channelAt=String(usage.at);
+      const at=node("time",operatorAbsoluteKst(usage.at));
+      at.dateTime=new Date(usage.at*1000).toISOString();
+      line.append(" · ",at);
+    }
+    if(prefix)line.dataset.channelHeading="true";
+    return line;
+  }
   function wlcCountdownText(due, now=Date.now()/1000) {
     if(!Number.isFinite(due)||due-now>7200)return "다음 수집 미확인";
     return due>now ? "다음 수집 "+Math.ceil(due-now)+"초" : "다음 수집 시각 확인 중";
   }
   function tickWlcCards(root, now=Date.now()/1000) {
+    for(const item of root?.querySelectorAll("[data-channel-at]")||[]){
+      if(item.dataset.channelAt&&now-Number(item.dataset.channelAt)>=180){
+        const label=item.dataset.channelHeading?item.dataset.usageWlc+" · ":"";
+        item.textContent=label+"채널 최대 사용률 기록 만료";
+        item.dataset.usageState="expired";
+        delete item.dataset.channelAt;
+      }
+    }
     for(const item of root?.querySelectorAll("[data-wlc-due]")||[]){
       const text=wlcCountdownText(item.dataset.wlcDue ? Number(item.dataset.wlcDue) : null, now);
       if(item.textContent!==text)item.textContent=text;
@@ -1982,7 +2020,10 @@ window.AwqmUnified = (() => {
           metaLine.append(node("span", "지점·건물: " + siteName, "card-scope-badge mm-site-badge"));
         }
       }
-      if(window.AwqmV15Panels?.maintenanceStatusBadge){
+      const showMaintenance=row.planned_maintenance_seconds>0||
+        (row.maintenance_status?.state&&row.maintenance_status.state!=="normal")||
+        !["delayed","expired","unmeasured"].includes(row.channel_usage?.status);
+      if(showMaintenance&&window.AwqmV15Panels?.maintenanceStatusBadge){
         metaLine.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
       }
       if(g.retained?.has(row.id))metaLine.append(node("span",g.retained.get(row.id),"card-scope-badge"));
@@ -2025,8 +2066,11 @@ window.AwqmUnified = (() => {
       const countdown=node("span",wlcCountdownText(compact.due));
       if(compact.due!=null)countdown.dataset.wlcDue=String(compact.due);
       line.append(countdown);
-      if(compact.hint)line.append(node("span",compact.hint,"wlc-card-hint"));
-      if(!isMm && compact.priorRadioAt!=null){
+      const usage=!isMm&&channelUsage(row,data,loadOptions?.noc);
+      if(compact.hint&&!(usage&&row.radio_observation_status==="delayed"&&row.ssh_connection?.status==="connected"))
+        line.append(node("span",compact.hint,"wlc-card-hint"));
+      if(usage)line.append(channelLine(row,usage));
+      else if(!isMm && compact.priorRadioAt!=null){
         const prior=node("span","직전 정상 Radio 수집 "+time(compact.priorRadioAt)+" (이전 관측)","wlc-card-hint");
         prior.dataset.wlcPriorUntil=String(compact.priorRadioUntil);
         line.append(prior);
@@ -2435,7 +2479,9 @@ window.AwqmUnified = (() => {
     const reasonText = obs?.reason ? radioReasonLabel(obs.reason) : "정책 주의·위험";
     return kpi("확인 대상", null, reasonText);
   }
-  function riskTable(rows, actions, ra, current) {
+  function riskTable(rows, actions, ra, current, controllers) {
+    const late=new Set((controllers||[]).filter(row=>["delayed","expired"].includes(row.channel_usage?.status))
+      .map(row=>row.id));
     const box = panel("우선 확인 대상");
     box.classList.add("radio-attention-panel");
     const obs = current || ra?.observation_candidates;
@@ -2481,7 +2527,8 @@ window.AwqmUnified = (() => {
           level.append(badge);
           const ack=actions.rfAck?.(r,badge,"reference");
           if(ack)level.append(document.createTextNode(" "),ack);
-          const triggerText = (r.triggers || []).map(x => x.summary).join(" · ");
+          const delayed=late.has(r.controller)||r.observation_status==="delayed"||Date.now()/1000-r.observed_at>=180;
+          const triggerText = delayed?"갱신 지연":(r.triggers || []).map(x => x.summary).join(" · ");
           const missingText = r.partial_metrics ? " · 누락(" + formatMissingMetrics(r.missing_fields) + ", 정상 간주 안 함)" : "";
           tr.insertCell().textContent = (triggerText || "미확인") + missingText;
           tr.insertCell().textContent = time(r.observed_at);
@@ -3352,6 +3399,14 @@ window.AwqmUnified = (() => {
       actions.limited?"선택 범위":"", numbers.coverage==="partial"||f.coverage==="partial"?"일부 관측":"",
       numbers.checking?"연결 확인 중 "+numbers.checking+"대":""].filter(Boolean).join(" · ");
     signal.append(stats);
+    const samples=(data?.controllers||[]).map(row=>[row,channelUsage(row,data,true)]).filter(([,usage])=>usage);
+    if(samples.length){
+      const delays=node("div",null,"noc-channel-delay");
+      delays.setAttribute("aria-label","장비별 채널 사용률");
+      samples.sort((a,b)=>Number(a[1].status==="current")-Number(b[1].status==="current"));
+      for(const [row,usage] of samples)delays.append(channelLine(row,usage,true));
+      signal.append(delays);
+    }
     if(meta)signal.append(node("p",meta));
     signal.append(node("small","출처별 AP 수는 중복될 수 있습니다. RF 후보는 실제 장애 판정이 아닙니다."));
     root.append(signal);
@@ -3993,7 +4048,7 @@ window.AwqmUnified = (() => {
     }else{
       const rfBox=rfClusterSummaryPanel(data.rf_clusters,v,actions);
       if(rfBox)parent.append(rfBox);
-      parent.append(riskTable(data.attention,actions,data.radio_attention,data.rf_candidates));
+      parent.append(riskTable(data.attention,actions,data.radio_attention,data.rf_candidates,data.controllers));
       parent.append(boardTrendGrid(data,actions));
     }
     storage(data.storage);
@@ -4012,7 +4067,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, offlineResponse, offlineCreateResponse, inspectDesktopResponse, assertDesktopRunning, trackDesktopWrite, desktopSaveUncertain, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
+      desktop, localResponse, offlineResponse, offlineCreateResponse, inspectDesktopResponse, assertDesktopRunning, trackDesktopWrite, desktopSaveUncertain, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, channelUsage, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,

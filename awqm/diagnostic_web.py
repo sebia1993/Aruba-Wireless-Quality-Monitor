@@ -33,6 +33,7 @@ from .operations_queries import (
 )
 from .operations_capacity import Capacity
 from .operations_overview import summarize
+from .collection_restart import full_restart_scope
 from .operations_shell import APP_ICON, operations_shell
 from .manual_jobs import ManualReservations,ReservationRejected,preset_snapshot
 from .operations import OperationConflict,OperationRejected
@@ -571,6 +572,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
                                          ap_note_ref=ap_note_ref, noc_link_allowed=s.role in ("operator","admin"))
+                        if expected and s.role in ("operator", "admin") and full_restart_scope(active_view, filters):
+                            gap = getattr(active_view.store, "restart_gap", None)
+                            if gap and gap["source"] == "service":
+                                result["collector_health"] = {"restart_gap": dict(gap)}
                         if (filters.get("noc_current") == "1" and expected and service_config is not None
                                 and s.role in ("operator", "admin")):
                             result.update(hang_web.noc_current(active_view, service_config.root, filters,

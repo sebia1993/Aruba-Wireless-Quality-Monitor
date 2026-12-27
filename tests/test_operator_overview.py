@@ -203,3 +203,72 @@ assert.equal(fake.textContent,"다음 수집 8초");
 assert.equal(invalid.textContent,"다음 수집 미확인");
 """
         subprocess.run(["node", "-e", script, str(SOURCE)], check=True, timeout=15)
+
+
+class ChannelDelayTests(unittest.TestCase):
+    def test_channel_peak_uses_the_measurement_clock_and_scoped_owner(self):
+        from tempfile import TemporaryDirectory
+        from awqm.operations_overview import summarize
+        from awqm.storage import Store
+        from tools.ui3_radio_delay import AT, ChannelFixture
+
+        with TemporaryDirectory() as tmp, Store(Path(tmp)/"data", mode="diagnostic") as store:
+            fixture = ChannelFixture(store)
+
+            def usage(**filters):
+                board = summarize(fixture.view, filters, source="desktop")
+                return {r["id"]: r.get("channel_usage") for r in board["controllers"]}
+
+            fixture.publish(-1)
+            self.assertEqual(usage()["WLC-1"], {"status":"unmeasured"})
+            fixture.publish(0, value=82)
+            self.assertEqual(usage()["WLC-1"]["status"], "current")
+            fixture.publish(105)
+            previous = usage()["WLC-1"]
+            self.assertEqual(previous["status"], "delayed")
+            self.assertEqual((previous["value"], previous["observed_at"]), (82, AT))
+            self.assertNotIn("02:00:", repr(previous))
+            self.assertIsNone(usage(controller="WLC-2")["WLC-1"])
+            self.assertIsNone(usage(q="FIXTURE-AP-2")["WLC-1"])
+            fixture.publish(126, value=None, second=94)
+            self.assertEqual(usage()["WLC-1"], previous, "an incomplete Radio reply is not a recovery")
+            fixture.publish(179, second=96)
+            self.assertEqual(usage()["WLC-1"], previous)
+            self.assertEqual(usage()["WLC-2"]["value"], 96)
+            fixture.publish(180)
+            self.assertEqual(usage()["WLC-1"], {"status":"expired"})
+            fixture.publish(181, value=0)
+            self.assertEqual(usage()["WLC-1"]["status"], "current")
+            self.assertEqual(usage()["WLC-1"]["value"], 0)
+            fixture.publish(185, command="transport_error")
+            self.assertEqual(usage()["WLC-1"]["status"], "delayed")
+            fixture.publish(186)
+            self.assertEqual(usage()["WLC-1"]["status"], "delayed",
+                             "another publication of the same sample must not resolve a failed poll")
+            fixture.publish(187, command="permission_denied")
+            self.assertIsNone(usage()["WLC-1"])
+
+
+    def test_missing_field_cannot_cross_a_replaced_worker_or_a_changed_channel(self):
+        from tempfile import TemporaryDirectory
+        from awqm.operations_overview import summarize
+        from awqm.storage import Store
+        from tools.ui3_radio_delay import ChannelFixture
+
+        for change in ("worker", "channel", "reset", "denied"):
+            with self.subTest(change=change), TemporaryDirectory() as tmp, Store(Path(tmp)/"data", mode="diagnostic") as store:
+                fixture = ChannelFixture(store)
+                fixture.publish(0, value=82)
+                if change == "worker":
+                    fixture.first_worker = "replacement"
+                elif change == "channel":
+                    fixture.first_channel = 48
+                elif change == "reset":
+                    fixture.view.reset_operator_daily_peaks()
+                    before = summarize(fixture.view, {}, source="desktop")
+                    self.assertNotIn("channel_usage", before["controllers"][0])
+                elif change == "denied":
+                    fixture.publish(50, command="permission_denied")
+                fixture.publish(60, value=None)
+                board = summarize(fixture.view, {}, source="desktop")
+                self.assertEqual(board["controllers"][0]["channel_usage"], {"status": "unmeasured"})
