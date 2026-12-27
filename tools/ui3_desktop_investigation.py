@@ -132,6 +132,9 @@ def exercise_report_and_search(root, browser):
             expect(page.locator(".ap-investigation-progress")).to_contain_text("51 / 51개 조회 완료")
             page.unroute("**/api/desktop/analysis", fail_last_once)
             assert batches == ["1", "2", "2"], batches
+            expect(result.locator(".kpis").first).to_contain_text("대상 WLC")
+            expect(result.locator(".kpis").first).not_to_contain_text("WLC WLC-1")
+            expect(result).not_to_contain_text("+09:00")
             for ext in ("csv", "html"):
                 with page.expect_download() as download:
                     result.locator(f"[data-manual-export={ext}]").click()

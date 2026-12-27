@@ -4207,7 +4207,7 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
   const stamp=review.last_valid;
   section.append(el("p","마지막 연결 상태 확인 시각: "+(Number.isSafeInteger(stamp)?kst(stamp)+" KST":"미확인")+
     (review.unknown||review.coverage_incomplete?" · 일부 출처 미확인 / 해당 구간의 지속 시간 미확정":""),"obs-note"));
-  const impact={confirmed:"서비스 영향 확인",not_confirmed:"서비스 영향 확인 근거 없음",unconfirmed:"서비스 영향 미확인"};
+  const impact={confirmed:"서비스 영향 확인 · 아직 회복이 관측되지 않았습니다.",not_confirmed:"서비스 영향 확인 근거 없음",unconfirmed:"서비스 영향 미확인"};
   const primary=el("div",null,"ap-incident-primary");
   primary.append(el("p",impact[review.service_impact]||impact.unconfirmed,"ap-incident-impact"));
   if(total)primary.append(total);
@@ -7125,6 +7125,8 @@ async function renderObservationsHub(parent){
   function apRfGradeBadge(grade, rowButton){
     const labels={danger:"무선 위험 기준 도달",watch:"주의 기준 도달",normal_reference:"기준 이내",unknown:"판정 보류"};
     const status=grade?.status;
+    if(status==="unknown"&&grade?.has_metrics===false)labels.unknown="측정값 없음";
+    else if(status==="unknown"&&grade?.has_metrics&&grade.complete===false)labels.unknown="일부 지표 미측정";
     if(typeof status!=="string"||!Object.hasOwn(labels,status))return null;
     const badge=unified.radioReferenceBadge(status, labels[status]);
     badge.classList.add("ap-rf-grade");
@@ -7363,8 +7365,9 @@ async function renderObservationsHub(parent){
           const candidates=ap.operator_reading?.reference_candidate_count??ap.attention_count;
           const reading=ap.operator_reading||{};
           const grade=reading.rf_grade;
-          const assessment=reference?.state==="unverified"?"판정 보류":candidates>0?"주의·위험 Radio "+candidates+"개":
-            !reading.fresh_rows?"최근 측정값 없음":grade?.complete&&reading.level==="normal_reference"?"기준 이내":
+          const assessment=candidates>0?"주의·위험 Radio "+candidates+"개"+(grade?.complete===false?" · 일부 지표 미측정":""):
+            !reading.fresh_rows||grade?.has_metrics===false?"최근 측정값 없음":
+            reference?.state==="unverified"?"판정 보류":grade?.complete&&reading.level==="normal_reference"?"기준 이내":
             reading.fresh_rows<reading.scope_rows||grade?.complete===false?"일부 지표 미측정":"판정 보류";
           const attLbl=assessment+" · "+
             (unified?.radioAttestationText?.(ap)||"현장 미검증") +
@@ -9301,11 +9304,11 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
   progress.setAttribute("role","status");
   body.replaceChildren(guide,form,progress,resultBox,intro,queue);
 
-  let analysisSequence=0, targetPage=1;
+  let analysisSequence=0, targetPage=1, targetAvailable=false;
   const scope=detail?.controller||boardFilters.controller||"";
   function resetAnalysis(){
     analysisSequence++;
-    runBtn.disabled=(!detail&&targetSel.disabled)||!targetSel.value;
+    runBtn.disabled=!targetAvailable||!targetSel.value;
     progress.replaceChildren();
     resultBox.replaceChildren(el("p",reportMode.value==="report"?
       "발생 시각과 앞뒤 범위를 선택하세요. 원본 관측은 최대 7일간 보관합니다. 더 오래된 자료는 기간 지정에서 집계 이력을 확인하세요.":
@@ -9316,6 +9319,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     const kind=kindSel.value, wanted=incidentsHubState.targetKind===kind?incidentsHubState.targetId:"";
     resetAnalysis();
     const reqId=++incidentsHubState.serial;
+    targetAvailable=false;
     targetSel.disabled=runBtn.disabled=back.disabled=forward.disabled=true;
     targetSearch.hidden=!!detail||kind==="client"||kind==="wlc"&&!!scope;
     targetQuery.placeholder=kind==="wlc"?"WLC 이름으로 찾기":"AP명 · WLC · 설치 위치";
@@ -9348,7 +9352,8 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
           "대상 식별 또는 보존 자료가 부족합니다. 조회 범위와 기간을 확인하고 다시 선택하세요."));
       }else if(desired)targetSel.value=desired;
       targetSel.disabled=!!detail;
-      runBtn.disabled=!targetSel.value||unavailable;
+      targetAvailable=!unavailable&&opts.length>0;
+      runBtn.disabled=!targetAvailable||!targetSel.value;
       if(incidentsHubState.autoRun&&incidentsHubState.targetKind===kind){
         incidentsHubState.autoRun=false;
         if(!missing&&wanted&&targetSel.value===wanted)runAnalysis();
@@ -9364,11 +9369,11 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     targetPage=page;incidentsHubState.targetId="";incidentsHubState.autoRun=false;
     populateTargets();
   }
-  targetQuery.oninput=()=>{++incidentsHubState.serial;resetAnalysis();runBtn.disabled=true;targetSel.disabled=true;};
+  targetQuery.oninput=()=>{++incidentsHubState.serial;targetAvailable=false;resetAnalysis();runBtn.disabled=true;targetSel.disabled=true;};
   targetQuery.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();changeTargets(1);}};
   searchTargets.onclick=()=>changeTargets(1);
   back.onclick=()=>changeTargets(targetPage-1);forward.onclick=()=>changeTargets(targetPage+1);
-  targetSel.onchange=()=>{incidentsHubState.targetId=targetSel.value;runBtn.disabled=!targetSel.value;};
+  targetSel.onchange=()=>{incidentsHubState.targetId=targetSel.value;runBtn.disabled=!targetAvailable||!targetSel.value;};
   async function runAnalysis(){
     if(!active()||runBtn.disabled)return;
     const kind=kindSel.value;
@@ -9523,9 +9528,9 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     }
     const kpis=el("div",null,"kpis");
     kpis.append(
-      metric("대상",t.label||t.id),
-      metric("분석 Radio",(cov.radios_analyzed??0)+" / "+(cov.radios_in_scope??0)),
-      metric("저장 표본",cov.total_samples??0),
+      metric(t.kind==="wlc"?"대상 WLC":"대상",t.kind==="wlc"?t.id:t.label||t.id),
+      metric("조회한 Radio",Number.isSafeInteger(cov.radios_analyzed)&&Number.isSafeInteger(cov.radios_in_scope)?cov.radios_analyzed+" / "+cov.radios_in_scope:"확인 불가"),
+      metric("저장 표본",cov.total_samples??"확인 불가"),
       metric("관련 RF 위험 기록",cov.related_incidents_total==null?"집계 확인 불가":
         cov.related_incidents_truncated?cov.related_incidents_total+"건 중 "+report.related_incidents.length+"건 표시":cov.related_incidents_total+"건"),
       metric("분석 기준","저장된 측정값")
@@ -9533,7 +9538,11 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     out.push(kpis);
     if(cov.history_basis==="membership_unconfirmed")
       out.push(el("p","당시 WLC 소속을 확인할 수 없어 일부 이력을 표시하지 않습니다.","notice"));
-    out.push(el("p","조회 기간(KST) "+(win.start_kst||kst(win.start))+" ~ "+(win.end_kst||kst(win.end))+
+    // The backend stores an exclusive upper bound. Around an event the
+    // final second is included, so show the selected endpoint to the user.
+    const eventWindow=Number.isSafeInteger(win.report_at);
+    out.push(el("p","조회 기간(KST) "+kst(win.start)+" ~ "+kst(eventWindow?win.end-1:win.end)+
+      (eventWindow?"":" (종료 시각 제외)")+
       " · 자료 집계 간격 "+({raw:"원본", "5m":"5분","1h":"1시간"}[win.resolution]||"미확인"),"obs-note"));
 
     if(Number.isSafeInteger(win.report_at)){

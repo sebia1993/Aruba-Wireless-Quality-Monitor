@@ -61,6 +61,7 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     listing.get_by_role("button",name="AP-3F-01",exact=True).click()
     expect(drawer.get_by_role("heading",name="AP-3F-01 · AP 요약")).to_be_visible()
     expect(summary).to_contain_text("AP 연결 끊김")
+    expect(summary).to_contain_text("아직 회복이 관측되지 않았습니다")
     expect(summary).not_to_contain_text("영향 확인 시각 미확인")
     expect(summary).to_contain_text("미측정")
     capture("app-02-composite")

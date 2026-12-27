@@ -574,6 +574,7 @@ def _ap_rf_grade(level, attention, fresh_count, scope_count):
                 strongest[metric] = (priority, trigger["summary"])
     return {
         "status": level or "unknown",
+        "has_metrics": any(item.get("valid_fields") for item in attention),
         "reasons": [strongest[metric][1] for metric in ("utilization", "interference", "noise")
                     if metric in strongest],
         "complete": bool(scope_count and fresh_count == scope_count
