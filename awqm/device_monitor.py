@@ -1049,7 +1049,7 @@ class DeviceMonitor:
 
     def recheck_role(self, profile, password):
         if self.role_gate is None:
-            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+            raise ValueError("AP 통신 정지 의심 감시(Hang)가 꺼져 있습니다.")
         with self._role_recheck_lock:
             current = self._role_rechecks.get(profile.id)
             if current and current[0] == profile.host and not current[1].done():

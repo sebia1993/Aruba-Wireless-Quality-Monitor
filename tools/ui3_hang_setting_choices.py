@@ -14,7 +14,7 @@ def open_panel(page):
     page.locator("[data-settings-tab=quality]").click()
     details=page.locator("#v15-hang-advanced-details")
     details.locator(":scope > summary").click()
-    expect(details.get_by_role("heading",name="AP Hang 관찰")).to_be_visible()
+    expect(details.get_by_role("heading",name="AP 통신 정지 의심 감시(Hang)")).to_be_visible()
     return details
 
 def main():
@@ -23,7 +23,7 @@ def main():
         root=Path(tmp);view=synthetic_view(root/"rows")
         with server(root/"desktop") as (url,key,devices), pw.chromium.launch(executable_path=chromium) as br:
             page=br.new_page();page.goto(url+"#settings="+key)
-            panel=open_panel(page); group=panel.get_by_role("group",name="AP Hang 관찰 설정")
+            panel=open_panel(page); group=panel.get_by_role("group",name="AP 통신 정지 의심 감시(Hang) 설정")
             enable=group.get_by_role("button",name="켜기",exact=True)
             disable=group.get_by_role("button",name="끄기",exact=True)
             expect(enable).to_have_attribute("aria-pressed","true")
@@ -41,7 +41,7 @@ def main():
         with service_server(srv,view) as (url,spki), pw.chromium.launch(executable_path=chromium,args=[
             "--ignore-certificate-errors-spki-list="+spki]) as br:
             operator=br.new_page();login(operator,url,"operator")
-            expect(open_panel(operator).get_by_role("group",name="AP Hang 관찰 설정")).to_have_count(0)
+            expect(open_panel(operator).get_by_role("group",name="AP 통신 정지 의심 감시(Hang) 설정")).to_have_count(0)
             admin=br.new_page();login(admin,url,"admin")
             panel=open_panel(admin)
             disable=panel.get_by_role("button",name="끄기",exact=True)

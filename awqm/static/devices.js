@@ -12,7 +12,7 @@ const searchSources = {
   "SSID / BSSID": ["show ap bss-table", "show ap association"]
 };
 const searchable = Object.keys(searchSources);
-const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
+const headings = {overview:"현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", displayedRevision = null, pollTimer, auditIncomplete=false;
 let desktopStopping = false;
 let initialOperatorLocal = null;

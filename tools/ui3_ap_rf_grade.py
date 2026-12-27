@@ -22,9 +22,9 @@ def check(page):
         return rows.filter(has_text=f"DEMO-RF-{idx}")
 
     for idx, label, evidence in (
-        (1, "양호 참고", "모두 참고 기준선 이내"),
-        (2, "혼잡 참고", "사용률 75%"),
-        (3, "주의 참고", "사용률 62%"),
+        (1, "기준 이내", "모두 참고 기준선 이내"),
+        (2, "무선 위험 기준 도달", "사용률 75%"),
+        (3, "주의 기준 도달", "사용률 62%"),
     ):
         badge=row(idx).locator(".ap-rf-grade")
         expect(badge).to_have_text(label)
@@ -34,15 +34,15 @@ def check(page):
     expand_ap_filters(page)
     page.locator('[data-operator-band="5GHz"]').click()
     expect(row(4)).to_have_count(0)
-    expect(row(2).locator(".ap-rf-grade")).to_have_text("혼잡 참고")
+    expect(row(2).locator(".ap-rf-grade")).to_have_text("무선 위험 기준 도달")
     expand_ap_filters(page)
     page.locator('[data-operator-band=""]').click()
-    expect(row(4).locator(".ap-rf-grade")).to_have_text("혼잡 참고")
+    expect(row(4).locator(".ap-rf-grade")).to_have_text("무선 위험 기준 도달")
     row(4).get_by_role("button", name="DEMO-RF-4", exact=True).click()
     page.locator("#detailBody").get_by_label("점검 중 숨김").select_option("hour")
     expect(row(4)).to_contain_text("점검 중")
     expect(row(4).locator(".ap-rf-grade")).to_have_count(0)
-    expect(row(2).locator(".ap-rf-grade")).to_have_text("혼잡 참고")
+    expect(row(2).locator(".ap-rf-grade")).to_have_text("무선 위험 기준 도달")
 
 
 if __name__=="__main__":

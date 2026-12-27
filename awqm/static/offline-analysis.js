@@ -3,7 +3,7 @@
   const host=window.AwqmUnified;
   if(!host?.desktop)return;
   const labels={wlc:"WLC",ap_availability:"AP 가용성",radio:"Radio",hourly_quality:"시간별 품질",ap_incidents:"AP 장애",
-    ap_hang:"AP Hang",area_quality:"구역 품질",client_totals:"단말 집계",hourly_client_peaks:"Radio별 시간대 단말 피크"};
+    ap_hang:"AP 통신 정지 의심(Hang)",area_quality:"구역 품질",client_totals:"단말 집계",hourly_client_peaks:"Radio별 시간대 단말 피크"};
   const observationLegend="0은 실제 관측값이고, —는 저장된 유효값이 없다는 뜻입니다. 저장 기록만으로는 미수집·미측정·보관 만료를 구분할 수 없습니다.";
   const states={not_collected:"수집하지 않은 항목",unavailable:"자료 없음",excluded:"내보내기에서 제외"};
   const reasons={"An analysis password is required":"암호화된 파일입니다. 파일 암호를 입력하세요.",

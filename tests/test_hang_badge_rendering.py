@@ -23,12 +23,12 @@ for(const state of [
 a.equal(parent.children.length,0);
 panel.rowStatus(parent,{quality:"OBSERVED",badge:"SUSPECTED",service_impact:"UNVERIFIED"});
 panel.rowStatus(parent,{quality:"OBSERVED",badge:"SUSTAINED",service_impact:"IMPACT_CONFIRMED",last_valid_utc:1770000000});
-a.deepEqual(parent.children.map(x=>x.text),["Hang 의심","Hang 지속"]);
+a.deepEqual(parent.children.map(x=>x.text),["통신 정지 의심(Hang)","통신 정지 의심 지속"]);
 a.match(parent.children[0].cls,/watch/);
 a.match(parent.children[1].title,/서비스 영향 확인 · 마지막 유효 관측/);
 const note=panel.coverageNotice({state:"limited",observed_on_page:3,rows_on_page:5});
-a.match(note.text,/이 페이지에서 3\/5행/);
-a.match(note.text,/정상인 것은 아닙니다/);
+a.match(note.text,/이 페이지의 5개 항목 중 3개만 확인/);
+a.match(note.text,/정상 여부를 판단할 수 없습니다/);
 a.match(panel.coverageNotice({state:"storage_unavailable"}).text,/저장할 수 없/);
 a.match(panel.coverageNotice({state:"read_unavailable"}).text,/불러올 수 없/);
 a.match(panel.coverageNotice({state:"disabled"}).text,/꺼져/);

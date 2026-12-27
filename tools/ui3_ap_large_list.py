@@ -63,6 +63,10 @@ def check(page, *, service=False):
 
     expect(rows).to_have_count(25)
     expect(pager).to_contain_text("1 / 25 · 624건")
+    # The overview card may finish its single-row summary while AP status opens.
+    if calls and calls[0].get("size") == ["1"]:
+        summary = calls.pop(0)
+        assert summary["review"] == ["review"] and summary["page"] == ["1"], summary
     assert calls and all(p["size"] == ["25"] for p in calls), calls
     calls.clear()
     for size,pages in ((100,7),(200,4)):
@@ -428,11 +432,11 @@ def check_ap_detail_scope(page):
     expect(history).to_be_focused()
     assert not formal
     history.press("Enter")
-    expect(drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)).to_be_visible()
+    expect(drawer.get_by_text("통신 정지 의심 근거와 신고·조사 이력",exact=True)).to_be_visible()
     assert not formal
-    drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True).click()
+    drawer.get_by_text("통신 정지 의심 근거와 신고·조사 이력",exact=True).click()
     expect(drawer.get_by_text("일부 이력 조회 실패",exact=False)).to_be_visible()
-    expect(drawer.get_by_text("저장된 AP 행 사건이 없습니다.",exact=True)).to_be_visible()
+    expect(drawer.get_by_text("저장된 AP 통신 정지 의심 기록이 없습니다.",exact=True)).to_be_visible()
     drawer.get_by_role("button",name="신고·조사 이력 다시 조회").click()
     expect(drawer.get_by_text("FORMAL-1",exact=True)).to_be_visible()
     drawer.get_by_role("button",name="신고·조사 다음").click()
@@ -487,7 +491,7 @@ def check_real_history(page,view,manager,*,desktop=False):
     expect(history).to_be_focused()
     assert not reads
     history.press("Enter")
-    summary=drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)
+    summary=drawer.get_by_text("통신 정지 의심 근거와 신고·조사 이력",exact=True)
     expect(summary).to_be_visible()
     assert not any("/api/v15/hang/incidents" in path for path in reads)
     with page.expect_response(lambda response: any(path in response.url for path in ["api/v15/hang/incidents","api/desktop/analysis"])

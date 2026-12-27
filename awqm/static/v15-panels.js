@@ -2140,6 +2140,25 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
+  const symptoms = new Map([
+    ["comm_stall", "통신 정지 의심"],
+    ["join_fail", "신규 단말 접속 실패"],
+    ["ap_drop", "AP 관측 끊김"],
+    ["radio_bss_loss", "Radio 또는 BSSID 관측 끊김"],
+    ["client_drop", "단말 활동 급감"],
+    ["other", "기타 증상"],
+  ]);
+  const reportStates = new Map([
+    ["OPEN_MANUAL", "신고 접수"], ["OPEN", "자동 감지"],
+    ["RECOVERED_CONFIRMED", "복구 확인 후 종료"],
+  ]);
+  function reportSymptom(value) {
+    return value==="radio_error"?"Radio 오류 증가":symptoms.get(value)||"증상 미확인";
+  }
+  function reportState(value) {
+    return reportStates.get(value)||"처리 상태 미확인";
+  }
+
   // UI-014 §15.5.1 (FIX-03): Manual VOC/Operator Hang Report & Approved Single-AP Investigation Panel (AP Detail).
   function manualHangReportPanel(opts = {}) {
     const box = el("details", null, "obs-detail-section v15-hang-manual-panel field-record");
@@ -2152,21 +2171,7 @@ window.AwqmV15Panels = (() => {
 
     const form = el("form", null, "v15-controls");
     const symSel = el("select");
-    const symptoms = new Map([
-      ["comm_stall", "통신 정지 의심"],
-      ["join_fail", "신규 단말 접속 실패"],
-      ["ap_drop", "AP 관측 끊김"],
-      ["radio_bss_loss", "Radio 또는 BSSID 관측 끊김"],
-      ["client_drop", "단말 활동 급감"],
-      ["other", "기타 증상"],
-    ]);
-    const states = new Map([
-      ["OPEN_MANUAL", "신고 접수"], ["OPEN", "자동 감지"],
-      ["RECOVERED_CONFIRMED", "복구 확인 후 종료"],
-    ]);
     for (const [value, label] of symptoms) symSel.append(new Option(label, value));
-    // Automatic detection can record this symptom without offering it for manual reports.
-    symptoms.set("radio_error", "Radio 오류 증가");
     const chSel = el("select");
     chSel.append(new Option("사용자 신고", "voc"), new Option("운영자 관찰", "operator"));
     const noteIn = el("input");
@@ -2204,8 +2209,8 @@ window.AwqmV15Panels = (() => {
         const ul = el("ul", null, "v15-header-wlc-list");
         for (const inc of rows.slice(0, 8)) {
           const li = el("li");
-          const symptom = symptoms.get(inc.symptom_type) || "증상 미확인";
-          const state = states.get(inc.state) || "처리 상태 미확인";
+          const symptom = reportSymptom(inc.symptom_type);
+          const state = reportState(inc.state);
           li.append(el("span", `${symptom} · ${state} (${kstTime(inc.recorded_at)})`),
                     el("small", "사건 ID " + inc.incident_id));
           const tools = el("div", null, "panel-tools");
@@ -2526,7 +2531,7 @@ window.AwqmV15Panels = (() => {
     collectionPolicyPanel, clearCollectionDraft,
     qualityPolicyPanel,
     unifiedDataBackupPanel,
-    manualHangReportPanel,
+    manualHangReportPanel, reportSymptom, reportState,
     commonCausePanel,
     controlAccountPanel,
     manualApRebootPanel,

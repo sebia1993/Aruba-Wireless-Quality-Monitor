@@ -269,7 +269,7 @@ class ControllerWorker:
 
     def recheck_role(self):
         if self.role_gate is None:
-            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+            raise ValueError("AP 통신 정지 의심 감시(Hang)가 꺼져 있습니다.")
         # Revoke before waiting for a current command to finish. Its late
         # result cannot grant the new role or authorize the next command.
         with self._role_recheck_lock:

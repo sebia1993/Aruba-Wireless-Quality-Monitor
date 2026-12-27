@@ -4178,7 +4178,7 @@ function physicalApHangHistory(detail, apToken, current){
   reloadRadio.onclick=readRadio;
   radio.append(el("h5","대표 Radio 관측 근거"),radioRows,reloadRadio);
   formal.append(el("h5","현재 담당 WLC의 물리 AP 신고·조사"),state,rows);
-  panel.append(el("summary","AP 행 근거와 신고·조사 이력"),radio,formal);
+  panel.append(el("summary","통신 정지 의심 근거와 신고·조사 이력"),radio,formal);
   panel.addEventListener("toggle",()=>{
     if(panel.open){readRadio();void load(offset);}
     else{serial++;read?.abort();}
@@ -4188,7 +4188,7 @@ function physicalApHangHistory(detail, apToken, current){
 function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
   const review=detail.review||{}, kind=review.representative||"unknown";
   const labels={impact:"서비스 영향 확인",down:"AP 연결 끊김",hang:"통신 정지 의심(Hang)",repeat:"끊김·재연결 반복",
-    rf_danger:"RF 위험",rf_watch:"같은 무선 지표에서 연속 주의",maintained:"계획 점검",
+    rf_danger:"무선 위험 기준 도달",rf_watch:"같은 무선 지표에서 연속 주의",maintained:"계획 점검",
     unknown:"판정 미확인",no_current_reason:"현재 확인 사유 없음"};
   const next={impact:"진행 중인 사건과 실제 조치를 확인하세요.",down:"전환 이력과 현장 전원·포트를 확인하세요.",
     hang:"신규 접속과 기존 단말 통신 근거를 확인하세요.",repeat:"최근 24시간 연결 전환 이력을 확인하세요.",
@@ -4217,7 +4217,7 @@ function apReviewOverview(detail,{total=null,actions={},caseLink=null}={}){
     const list=el("ul",null,"ap-incident-reasons");
     for(const reason of reasons){
       let text=labels[reason.kind]||"근거 미확인";
-      if(reason.metric)text+=" · "+({utilization:"사용률",interference:"간섭률",noise:"NF"}[reason.metric]||"측정값")+
+      if(reason.metric)text+=" · "+({utilization:"사용률",interference:"간섭률",noise:"잡음(NF)"}[reason.metric]||"측정값")+
         " "+reason.value+(reason.metric==="noise"?" dBm":"%")+" · "+(reason.band||"대역 미확인")+" CH "+(reason.channel??"미확인");
       if(reason.kind==="impact")text+=" · 영향 확인 "+(Number.isSafeInteger(reason.impact_at)?kst(reason.impact_at)+" KST":"시각 미확인");
       if(Number.isSafeInteger(reason.first_at))text+=" · 최초 "+kst(reason.first_at)+" KST";
@@ -5471,14 +5471,14 @@ async function renderObservationsHub(parent){
   // UI-009 legacy route migration: WLC -> Overview WLC cards; RF cluster -> Overview RF History/Distribution deck.
   if(obsHubState.tab==="wlc"){
     obsHubState.tab="ap";obsHubState.apSubView="physical";
-    notice("WLC 구성 현황은 종합 현황에서 확인합니다.");
+    notice("현황에서 WLC 구성을 확인하세요.");
     navigate("overview");
     return;
   }
   if(obsHubState.tab==="rf-cluster"){
     obsHubState.tab="ap";obsHubState.apSubView="physical";
     pendingOpenOverviewHistory=true;
-    notice("클러스터 RF 분석은 종합 현황 → RF 이력·분포 보기에서 확인합니다.");
+    notice("클러스터 RF 분석은 현황 → RF 이력·분포 보기에서 확인합니다.");
     navigate("overview");
     return;
   }
@@ -5966,10 +5966,10 @@ async function renderObservationsHub(parent){
       if(labels.length)countBar.append(el("small",labels.join(" · ")));
       return;
     }
-    const units=activeKey==="ap"?"대":"개", title=activeKey==="ap"?"현재 WLC 범위의 물리 AP":"저장된 Radio";
+    const units=activeKey==="ap"?"대":"개", title=activeKey==="ap"?"선택 범위에서 식별된 AP":"저장된 Radio";
     countBar.replaceChildren(el("span",title+" "+unified.measure(summary.inventory,units)+" · 조건 일치 "+
-      unified.measure(matched,units)+" · 이 페이지 "+unified.measure(current,units)+" · 위험 참고 "+
-      unified.measure(summary.danger,"건")+" / 주의 참고 "+unified.measure(summary.watch,"건")));
+      unified.measure(matched,units)+" · 이 페이지 "+unified.measure(current,units)+" · 위험 기준 도달 "+
+      unified.measure(summary.danger,"건")+" / 주의 기준 도달 "+unified.measure(summary.watch,"건")));
     if(labels.length){
       const reset=el("button","모든 필터 해제");
       reset.type="button";reset.onclick=()=>clearBtn.click();
@@ -7123,7 +7123,7 @@ async function renderObservationsHub(parent){
   }
 
   function apRfGradeBadge(grade, rowButton){
-    const labels={danger:"무선 품질 위험",watch:"주의 참고",normal_reference:"기준 이내",unknown:"판정 보류"};
+    const labels={danger:"무선 위험 기준 도달",watch:"주의 기준 도달",normal_reference:"기준 이내",unknown:"판정 보류"};
     const status=grade?.status;
     if(typeof status!=="string"||!Object.hasOwn(labels,status))return null;
     const badge=unified.radioReferenceBadge(status, labels[status]);
@@ -7375,17 +7375,17 @@ async function renderObservationsHub(parent){
           const review=ap.review;
           if(review?.reasons?.length){
             const reasonLabels={impact:"서비스 영향 확인",down:"AP 연결 끊김",hang:"통신 정지 의심(Hang)",
-              repeat:"끊김·재연결 반복",rf_danger:"RF 위험",rf_watch:"같은 무선 지표에서 연속 주의"};
+              repeat:"끊김·재연결 반복",rf_danger:"무선 위험 기준 도달",rf_watch:"같은 무선 지표에서 연속 주의"};
             const lines=review.reasons.map(r=>{
-              let proof=reasonLabels[r.kind]||r.kind;
-              if(r.metric)proof+=" · "+({utilization:"사용률",interference:"간섭률",noise:"NF"}[r.metric]||r.metric)+" "+r.value+(r.metric==="noise"?" dBm":"%")+" · "+r.band+" CH "+r.channel;
+              let proof=reasonLabels[r.kind]||"추가 확인 필요";
+              if(r.metric)proof+=" · "+({utilization:"사용률",interference:"간섭률",noise:"잡음(NF)"}[r.metric]||r.metric)+" "+r.value+(r.metric==="noise"?" dBm":"%")+" · "+r.band+" CH "+r.channel;
               if(Number.isInteger(r.occurrences))proof+=" · 24시간 "+r.occurrences+"회";
               if(Number.isInteger(r.first_at))proof+=" · 최초 "+new Date(r.first_at*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
               else if(r.onset_unconfirmed===true)proof+=" · 최초 관측 미확인";
               if(Number.isInteger(r.observed_seconds))proof+=(r.onset_unconfirmed===true?" · 최소 유효 관측 ":" · 유효 관측 ")+Math.floor(r.observed_seconds/60)+"분";
               return proof;
             });
-            state.prepend(el("div",lines.join(" / "),"obs-note"));
+            state.prepend(el("div","확인 사유 · "+lines.join(" / "),"obs-note"));
           }
           if(review?.unknown)state.append(el("div","자료 부족"+(review.last_valid?" · 마지막 유효 "+new Date(review.last_valid*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"}):""),"obs-note"));
           const maintained=maintenanceActive(ap.maintenance_id), delta=maintained?null:op.delta;
@@ -8423,8 +8423,13 @@ function incidentIndex(section,openPanel){
   const types=el("div",null,"obs-radio-quick");
   types.setAttribute("role","group");
   types.setAttribute("aria-label","사건 유형");
-  const typeNames={all:"전체",hang:"AP Hang",availability:"Down·재부팅",rf:"RF 장애"};
-  const sources={hang:"AP Hang",hang_v15:"Hang 신고·조사",availability:"AP 가용성",
+  function recordState(source,value){
+    if(source==="hang_v15")return window.AwqmV15Panels.reportState(value);
+    if(source==="hang")return hangPanel.label(value);
+    return ({open:"진행 중",closed:"종료",HELD:"보류",UNCONFIRMED:"미확인"})[value]||value;
+  }
+  const typeNames={all:"전체",hang:"AP 통신 정지 의심(Hang)",availability:"연결 끊김·재부팅",rf:"무선 품질 이상"};
+  const sources={hang:"AP 통신 정지 의심 기록",hang_v15:"통신 정지 신고·조사",availability:"AP 가용성",
     rf:"RF 정책 위험",reboot:"수동 재부팅",focus:"집중 관측"};
   const status=el("p",null,"obs-note"), results=el("div"), action=el("div");
   const workflowGroup=el("div",null,"panel-tools incident-workflow");
@@ -8638,7 +8643,7 @@ function incidentIndex(section,openPanel){
         shown.map(r=>{
           const details=el("details");
           details.append(el("summary","출처·근거"));
-          for(const src of r.sources)details.append(el("p",sources[src.source]+" · "+src.id+" · "+(src.state||r.state)));
+          for(const src of r.sources)details.append(el("p",sources[src.source]+" · "+src.id+" · "+recordState(src.source,src.state||r.state)));
           if(r.impact)details.append(el("p","영향 확인 "+(Number.isSafeInteger(r.impact_at)?kst(r.impact_at)+" KST":"시각 미확인")));
           if(r.ended)details.append(el("p","종료 "+kst(r.ended)));
           if(r.observed_recovery)details.append(el("p","관측상 회복 "+kst(r.observed_recovery)+
@@ -8667,8 +8672,10 @@ function incidentIndex(section,openPanel){
           const basis=r.impact?"장애 확인":r.reported?"신고 · 영향 미확인":r.suspected?"장애 의심":"영향 미확인";
           const ended=r.ended?(r.state==="RECOVERED_CONFIRMED"?"복구 완료":"종료"):"";
           const outcome=r.history_unavailable?"과거 근거 복원 불가":
-            r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.workflow?(r.workflow.follow_up?"종료 · 남은 점검":workflowLabels[r.workflow.stage]):r.working?"조치 중":"",basis,r.state,r.service_state].filter(Boolean).join(" · ");
-          const reason=({STATE_DOWN:"Down",UPTIME_RESET:"재부팅 추정",MANUAL_SENT:"수동 재부팅 명령 전송",OPERATOR_REPORT:"운영자 신고"})[r.reason]||r.reason;
+            r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.workflow?(r.workflow.follow_up?"종료 · 남은 점검":workflowLabels[r.workflow.stage]):r.working?"조치 중":"",basis,recordState(r.source,r.state),r.service_state&&hangPanel.label(r.service_state)].filter(Boolean).join(" · ");
+          const reason=r.source==="hang_v15"?window.AwqmV15Panels.reportSymptom(r.reason):
+            r.source==="hang"?hangPanel.label(r.reason):
+            ({STATE_DOWN:"AP 연결 끊김",UPTIME_RESET:"재부팅 추정",MANUAL_SENT:"수동 재부팅 명령 전송",OPERATOR_REPORT:"운영자 신고"})[r.reason]||r.reason;
           const owner=r.owner_basis==="current_radio"?"현재 관측 "+r.controller+" (신고 당시 소속 미확인)":r.controller||"소속 미확인";
           if(!history){
             const open=el("div"), symptom=el("div"), processing=el("div"), next=el("div");
@@ -8838,7 +8845,7 @@ async function renderApRecords(){
   bindTablistKeys(tabBar);
   const links=section==="current"?[
     ["current","무선 품질 주의·위험 AP"],...(desktopHost?[["focus","집중 관측"]]:[]),
-    ["common-cause","공통 원인 분석"],["hang","AP Hang 사건"]
+    ["common-cause","공통 원인 분석"],["hang","AP 통신 정지 의심 기록"]
   ]:[
     ["history","RF 사건 기록"],["manual","수동 조사"],["hourly","시간대별 RF 이력"],
     ...(desktopHost?[["ended","종료된 집중 관측·메모"]]:[])
@@ -9285,7 +9292,7 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
 
   const guide=el("p","장애 기록이 없어도 저장된 무선 품질을 조회할 수 있습니다. 장비에 추가로 접속하거나 신고를 등록하지 않습니다.","obs-note");
   const queue=el("details",null,"manual-queue");
-  queue.append(el("summary","승인한 정밀 조사와 대기열"),jobsNode);
+  queue.append(el("summary","추가 조회 승인 및 진행 상태"),jobsNode);
   if(detail){
     kindWrap.hidden=targetWrap.hidden=true;
     kindSel.disabled=true;
@@ -9310,7 +9317,8 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
     resetAnalysis();
     const reqId=++incidentsHubState.serial;
     targetSel.disabled=runBtn.disabled=back.disabled=forward.disabled=true;
-    targetSearch.hidden=!!detail||kind==="client";
+    targetSearch.hidden=!!detail||kind==="client"||kind==="wlc"&&!!scope;
+    targetQuery.placeholder=kind==="wlc"?"WLC 이름으로 찾기":"AP명 · WLC · 설치 위치";
     targetSel.replaceChildren(new Option("목록 불러오는 중…",""));
     try{
       const params=incidentScopeParams(new URLSearchParams({kind,page:String(targetPage),size:"50"}));
@@ -9322,6 +9330,8 @@ function renderStoredMeasurements(body,incidentsHubState,detail=null){
       const opts=data.rows||[];
       const total=data.total||0;
       targetPage=data.page||1;
+      if(kind==="wlc"&&!targetQuery.value.trim()&&total<=50)targetSearch.hidden=true;
+      back.hidden=forward.hidden=pageText.hidden=total<=50;
       const unavailable=data.observation_scope?.problem||data.observation_scope?.history_basis==="membership_unconfirmed";
       pageText.textContent=unavailable?"소속 근거 부족 · 일부 보존 이력 조회 불가":
         total+"대 · "+targetPage+" / "+Math.max(1,Math.ceil(total/50))+"쪽";
@@ -9871,12 +9881,12 @@ function overviewLayoutSettings(){
       return false;
     }
   };
-  save.onclick=()=>{if(persist(draft))status.textContent="종합 현황 배치를 저장했습니다.";};
+  save.onclick=()=>{if(persist(draft))status.textContent="현황 배치를 저장했습니다.";};
   reset.onclick=()=>{
     const baseline=defaults();
     if(persist(baseline)){draft=baseline;draw();status.textContent="기본 배치를 복원했습니다.";}
   };
-  panel.append(el("h4","종합 현황 상세 배치"),el("p","운영 요약, WLC 상태, 최근 AP 관측은 항상 표시됩니다. 관제실 화면은 바뀌지 않습니다."),list,save,reset,status);
+  panel.append(el("h4","현황 상세 배치"),el("p","운영 요약, WLC 상태, 최근 AP 관측은 항상 표시됩니다. 관제실 화면은 바뀌지 않습니다."),list,save,reset,status);
   draw();return panel;
 }
 function referenceThresholdSettings(){
@@ -10819,7 +10829,7 @@ function hangAdvancedDetails(canEdit){
   const wrap=el("details",null,"panel v15-hang-advanced");
   wrap.id="v15-hang-advanced-details";
   const body=el("div");
-  wrap.append(el("summary","AP 통신 정지 의심 감시 (Hang)"),body);
+  wrap.append(el("summary","AP 통신 정지 의심 감시(Hang)"),body);
   let loaded=false;
   wrap.addEventListener("toggle",()=>{
     if(!wrap.open||loaded)return;
@@ -11914,8 +11924,8 @@ function desktopRestoreReviewPanel(){
       ready=result.activation_available===true;
       const historical=value=>value?.historical_projection;
       const scopeText=projection=>projection
-        ?" · 이 시점 읽기 전용 AP Hang 이력: 사건 "+projection.incidents+"건, 종료 조사 "+projection.terminal_jobs+"건. 현재 승인·제어 기록과 분리됩니다."
-        :" · 이 시점의 별도 AP Hang 조사 이력은 포함되지 않습니다. 현재 승인·제어 기록은 유지됩니다.";
+        ?" · 이 시점 읽기 전용 AP 통신 정지 의심 이력: 사건 "+projection.incidents+"건, 종료 조사 "+projection.terminal_jobs+"건. 현재 승인·제어 기록과 분리됩니다."
+        :" · 이 시점의 별도 AP 통신 정지 의심 조사 이력은 포함되지 않습니다. 현재 승인·제어 기록은 유지됩니다.";
       const currentArchive=result.current_historical_archive;
       const enumText={auto:"자동",manual:"수동",ap_drop:"AP 관측 소실",comm_stall:"통신 정체",
         join_fail:"신규 접속 실패",radio_bss_loss:"Radio/BSSID 소실",client_drop:"단말 활동 급감",other:"기타",
@@ -11938,8 +11948,8 @@ function desktopRestoreReviewPanel(){
           " · 종료 "+(row.finished_at==null?"미확인":kst(row.finished_at))));
         details.append(el("h4","역사 사건"),incidents,el("h4","종료 조사"),jobs);historyDetails.append(details);
       }
-      showHistory("선택한 백업의 읽기 전용 AP Hang 이력",historical(point));
-      showHistory("현재 복원된 읽기 전용 AP Hang 이력",currentArchive);
+      showHistory("선택한 백업의 읽기 전용 AP 통신 정지 의심 이력",historical(point));
+      showHistory("현재 복원된 읽기 전용 AP 통신 정지 의심 이력",currentArchive);
 
       const archiveText=currentArchive?.unavailable?" · 기존 복원 이력 확인 불가":
         currentArchive?" · 현재 보유한 복원 이력(읽기 전용): "+currentArchive.created_at+
@@ -11972,8 +11982,8 @@ function desktopRestoreReviewPanel(){
       offer=plan;
       out.replaceChildren(el("strong","실제 복원 시점: "+kst(plan.restore_at)), " · 새 수집 위치: "+plan.destination+
         " · 기존 원본은 보존됩니다. 현재 조사·승인 기록은 유지됩니다."+
-        (plan.historical_projection?" · 선택한 시점 읽기 전용 AP Hang 사건 "+plan.historical_projection.incidents+
-          "건, 종료 조사 "+plan.historical_projection.terminal_jobs+"건을 별도 복원합니다.":" · 과거 AP Hang 조사 이력은 포함되지 않습니다."));
+        (plan.historical_projection?" · 선택한 시점 읽기 전용 AP 통신 정지 의심 기록 "+plan.historical_projection.incidents+
+          "건, 종료 조사 "+plan.historical_projection.terminal_jobs+"건을 별도 복원합니다.":" · 과거 AP 통신 정지 의심 조사 이력은 포함되지 않습니다."));
     }catch{if(active())out.textContent="복원할 빈 전용 폴더와 저장 공간을 확인하고 수집이 중지됐는지 확인하세요.";}
     finally{if(active()){busy=false;controls();}}
   });
@@ -12008,7 +12018,7 @@ function desktopRestoreReviewPanel(){
         "검증된 이전 수집 원본을 다시 선택했습니다. 현재 자료도 그대로 남습니다. 트레이에서 ‘AWQM 종료’를 선택한 뒤 다시 실행하세요.":
         value.state==="verified"?
         "검증된 관측 이력을 선택했습니다. 기존 원본을 보존했습니다. 트레이에서 ‘AWQM 종료’를 선택한 뒤 다시 실행하세요."+
-        (value.historical_projection?" 과거 AP Hang 조사 요약은 별도 읽기 전용으로 복원했습니다.":"")+
+        (value.historical_projection?" 과거 AP 통신 정지 의심 조사 요약은 별도 읽기 전용으로 복원했습니다.":"")+
         (value.resume_offer_saved===true?" 재시작 후 복원 전 정상 수집 장비를 확인할 수 있습니다.":""):
         value.state==="recovery_required"?
           "복원 결과에 별도 확인이 필요합니다. 이전 원본을 보존했으며 자동으로 재시도하지 않습니다.":
@@ -12021,7 +12031,7 @@ function desktopRestoreReviewPanel(){
     if(!active()||!offer||busy)return;
     const message=offer.state==="rollback_confirmation_required"?
       "검증된 이전 수집 원본을 다시 선택할까요? 두 저장 위치는 지우거나 덮어쓰지 않습니다.":
-      kst(offer.restore_at)+"의 검증된 관측 이력으로 복원할까요? 현재 AP Hang 조사와 승인 기록, 기존 원본은 그대로 유지합니다. "+
+      kst(offer.restore_at)+"의 검증된 관측 이력으로 복원할까요? 현재 AP 통신 정지 의심 조사와 승인 기록, 기존 원본은 그대로 유지합니다. "+
         (offer.historical_projection?"과거 조사 요약은 별도 읽기 전용으로 복원합니다.":"과거 조사 요약은 포함되지 않습니다.");
     if(!window.confirm(message))return;
     const prior=offer;offer=null;busy=true;controls();
@@ -13360,18 +13370,18 @@ function renderBoard(c,patching=false,stateRoot=c) {
   if(view==="overview")renderClusterResourceSummary(c.querySelector('[data-overview-region="summary"]')||c, overviewData.cluster_resource_summary,overviewData.cluster_client_peak);
   if(overviewData.hang_summary_unavailable || overviewData.hang_write_unavailable){
     const section=el("section",null,"panel");
-    section.append(el("h3","AP 행 의심·지속"),el("p",overviewData.hang_write_unavailable
-      ?"새 AP 행 근거를 평가하거나 저장할 수 없습니다. 기존 이력과 저장 공간을 확인하세요."
-      :"AP 행 집계를 읽을 수 없습니다. 관측 상태는 미확인입니다."));
+    section.append(el("h3","AP 통신 정지 의심(Hang)"),el("p",overviewData.hang_write_unavailable
+      ?"새 자료를 분석하거나 저장할 수 없습니다. 기존 이력과 저장 공간을 확인하세요."
+      :"AP 통신 정지 의심 대수를 확인할 수 없습니다."));
     (c.querySelector('[data-overview-region="summary"]')||c).append(section);
   }else if(Array.isArray(overviewData.hang_groups)){
     const section=el("section",null,"panel");
-    section.append(el("h3","AP 행 의심·지속"));
+    section.append(el("h3","AP 통신 정지 의심(Hang)"));
     const groups=overviewData.hang_groups;
-    section.append(groups.length?table(["클러스터","의심·지속 AP","관측 AP","마지막 유효 관측 (KST)","사건"],groups.map(g=>[
+    section.append(groups.length?table(["클러스터","통신 정지 의심 AP","관측 AP","마지막 유효 관측 (KST)","사건"],groups.map(g=>[
       g.cluster_group||"그룹 미확인",g.suspected,g.observed,hangPanel.time(g.last_valid_utc),
       primaryScopeSelected()?"해당 범위 집계":unified.button("사건 보기",()=>{incidentsHubState.tab="hang";incidentsHubState.hangGroup=g.cluster_group;navigate("incidents");})
-    ])):el("p","확인된 MD에서 유효한 AP 관측을 기다립니다."));
+    ])):el("p","담당 WLC(MD)에서 AP 자료를 수집하면 여기에 표시됩니다."));
     (c.querySelector('[data-overview-region="summary"]')||c).append(section);
   }
   if(!patching&&view==="overview"){

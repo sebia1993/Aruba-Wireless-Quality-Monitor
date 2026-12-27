@@ -50,7 +50,7 @@ def check(page):
     opt.locator('[data-setting-value="true"]').click()
     grades()
     expect(root).to_have_attribute("data-contrast","high")
-    for i, label, figure in ((1,"양호 참고","●"),(2,"혼잡 참고","◆"),(3,"주의 참고","▲")):
+    for i, label, figure in ((1,"기준 이내","●"),(2,"무선 위험 기준 도달","◆"),(3,"주의 기준 도달","▲")):
         node=badge(i)
         expect(node).to_have_text(label)
         assert figure in style_figure(node)
@@ -70,7 +70,7 @@ def check(page):
     opt.locator('[data-setting-value="false"]').click()
     grades()
     expect(root).not_to_have_attribute("data-contrast","high")
-    expect(badge(2)).to_have_text("혼잡 참고")
+    expect(badge(2)).to_have_text("무선 위험 기준 도달")
     assert "◆" not in style_figure(badge(2))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
 
