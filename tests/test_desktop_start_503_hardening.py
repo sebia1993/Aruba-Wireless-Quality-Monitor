@@ -62,6 +62,9 @@ class DesktopStart503HardeningTests(unittest.TestCase):
             profiles = Profiles(root)
             profiles.configure_shared("fixture", "local-fixture", False, ["192.0.2.1"])
             monitor = Mock(spec=DeviceMonitor)
+            # This scenario isolates a damaged audit database. A real
+            # account hold must still block resume even if auditing fails.
+            monitor.login_blocked = False
             monitor.state.return_value = {}
             monitor.ownership_state.return_value = "idle"
             done = Future()
