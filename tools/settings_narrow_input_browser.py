@@ -19,6 +19,10 @@ def fit(item):
 
 def exercise(page, *, touch):
     def activate(target):
+        # Keyboard press does not wait for a disabled control. In that case
+        # Enter would go to the previous tab instead of the requested button.
+        expect(target).to_be_visible()
+        expect(target).to_be_enabled()
         target.tap() if touch else target.press("Enter")
 
     nav = page.locator("#nav [data-view=settings]")
@@ -40,8 +44,12 @@ def exercise(page, *, touch):
     for tab in (devices,collect,quality,data,display):
         fit(tab)
     activate(devices)
-    activate(page.locator("#show-append"))
+    expect(page.locator("#test-results tr[data-id]")).to_have_count(1, timeout=15000)
+    append = page.locator("#show-append")
+    activate(append)
+    expect(append).to_have_attribute("aria-expanded", "true")
     field = page.locator("#append-device-hosts")
+    expect(field).to_be_focused()
     fit(field)
     field.fill("192.0.2.10\ninvalid-address")
     preview = page.get_by_role("button", name="주소 먼저 확인")

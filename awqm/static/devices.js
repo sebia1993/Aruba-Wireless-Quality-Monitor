@@ -396,7 +396,7 @@ function renderFirstSetup() {
   wizard.hidden = !visible;
   $("wizard-actions").hidden = !visible;
   $("manual-device-actions").hidden = visible||appendVisible;
-  $("device-configuration-heading").hidden = visible;
+  $("device-configuration-heading").hidden = !snapshot || visible;
   $("device-configuration").classList.toggle("first-controller-active",visible);
   $("host-description").textContent=visible?"신규 주소를 20대까지 입력할 수 있습니다.":"등록된 전체 관리 IP · 한 줄에 하나씩 입력하세요.";
   const saved=visible&&Boolean(snapshot?.account.username);
