@@ -6771,7 +6771,7 @@ async function renderObservationsHub(parent){
           if(previousKey===focusKey||!lastFocus?.isConnected)lastFocus=qInput;
         }
       }
-      restoreInvestigationAnchor(investigationAnchor);
+      if(investigationAnchor)restoreInvestigationAnchor(investigationAnchor);
       // Only keep displayed measured rows. A partial, paused or empty
       // envelope can render normally but cannot become a fallback frame.
       const now=Date.now()/1000;
