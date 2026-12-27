@@ -89,9 +89,13 @@ class RestartHistoryTests(unittest.TestCase):
                 profiles = Profiles(root)
                 profiles.set_poll_interval(base)
                 save_collection_policy(root, CollectionPolicy(business_interval=base, offhours_interval=base*2))
-                web = DeviceWeb(profiles)
-                try:
+                with ExitStack() as cleanup:
+                    web = DeviceWeb(profiles)
+                    cleanup.callback(web.close)
                     diag = web.operations.diagnostics
+                    # This test starts the writer without a monitor session.
+                    # Close that writer before removing the profile on Windows.
+                    cleanup.callback(diag.close_writer)
                     self.assertEqual(web.collection_policy.offhours_interval, base*2)
                     diag._usage = lambda _: SimpleNamespace(total=500*2**30, free=100*2**30)
                     with Store(diag.root) as store:
@@ -104,8 +108,6 @@ class RestartHistoryTests(unittest.TestCase):
                     with patch("time.time", return_value=stamp+base*4):
                         diag.open_writer(profile)
                         self.assertEqual(diag.collector_health()["restart_gap"]["seconds"], base*4)
-                finally:
-                    web.close()
 
     def test_unknown_interval_does_not_prevent_start_or_invent_gap(self):
         root = self.root / "data"
