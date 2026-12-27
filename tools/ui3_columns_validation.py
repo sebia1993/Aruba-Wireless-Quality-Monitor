@@ -6,6 +6,7 @@ import json
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -176,10 +177,23 @@ def check_desktop_profile(browser, root, view):
                     page.route("**/api/desktop/devices", hold_profile)
                 page.goto(url + "#settings=" + token)
                 page.locator('#nav [data-view="observations"]').click()
-                open_ap_mode(page, "radios")
+                # This POST loads the rows, independently of the display
+                # preferences deliberately held on first launch. Check both.
+                def is_radio_page(response):
+                    req = response.request
+                    return (req.method == "POST" and response.url.endswith("/api/desktop/analysis")
+                            and req.post_data_json.get("source", "").startswith("/api/radios?"))
+
+                started = monotonic()
+                with page.expect_response(is_radio_page, timeout=10000) as pending:
+                    open_ap_mode(page, "radios")
+                response = pending.value
+                received = monotonic()
+                assert response.status == 200, response.status
                 button = page.locator('.column-settings[data-schema="obs-radios"]')
                 noise = page.locator('table[data-column-schema="obs-radios"] th', has_text="NF dBm")
                 expect(noise).to_be_attached()
+                print(f"Radio table first={first} response {received-started:.3f}s, column confirmed {monotonic()-received:.3f}s later")
                 if first:
                     expect(button).to_be_disabled()
                     assert len(held) == 1
