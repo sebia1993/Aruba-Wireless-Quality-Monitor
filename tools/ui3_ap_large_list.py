@@ -565,7 +565,7 @@ def main(*, detail_only=False):
             login(detail_page,url,"operator")
             print(json.dumps(check_ap_detail_summary(detail_page)),flush=True)
             print(json.dumps(check_ap_detail_scope(detail_page)),flush=True)
-            print(json.dumps(check_real_history(page,view,HangInvestigationManager(root))),flush=True)
+            print(json.dumps(check_real_history(page,view,HangInvestigationManager(root, data_root=view.store.root))),flush=True)
 
 
 if __name__=="__main__":

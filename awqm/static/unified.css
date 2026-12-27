@@ -1418,7 +1418,7 @@ body[data-screen=settings] #notice:empty {display:none}
  .ui-kpis.inventory-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
-#notice:empty, #operator-return-summary:not([hidden]):empty {display:none}
+#operator-return-summary:not([hidden]):empty {display:none}
 #workspace :is(#obs-hub,#incidents-hub) > .obs-hub-top {display:flex;justify-content:flex-end;align-items:center;gap:.5rem;background:transparent;padding:0 0 .5rem;border:0}
 #workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"]) {display:flex;gap:.6rem 1rem;align-items:center;flex-wrap:wrap;padding:.55rem .85rem}
 #workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"])[hidden]{display:none}

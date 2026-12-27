@@ -2176,12 +2176,18 @@ window.AwqmV15Panels = (() => {
     const listHost = el("div");
     body.append(form, status, listHost);
 
-    async function loadIncidents() {
-      if (!opts.physical_ap_id) return;
+    const scope = {physical_ap_id:opts.physical_ap_id, owner_wlc_id:opts.owner_wlc_id, anchor:opts.anchor};
+    let sequence = 0;
+    async function loadIncidents(offset = 0) {
+      const request = ++sequence;
+      const current = () => box.isConnected && box.open && !box.inert && request === sequence;
+      listHost.replaceChildren();
       try {
-        const res = await v15Get("/api/v15/hang/incidents?" + new URLSearchParams({ physical_ap_id: opts.physical_ap_id }));
-        const rows = res.incidents || [];
-        listHost.replaceChildren();
+        if (!scope.anchor || !scope.owner_wlc_id) throw Error("missing_owner");
+        const res = await v15Get("/api/v15/hang/incidents?" + new URLSearchParams({...scope, offset}));
+        if (!current()) return;
+        const rows = res.rows;
+        if (!Array.isArray(rows) || res.offset !== offset) throw Error("invalid_page");
         if (!rows.length) {
           listHost.append(el("p", "등록된 수동/자동 Hang 사건이 없습니다.", "obs-note"));
           return;
@@ -2196,27 +2202,25 @@ window.AwqmV15Panels = (() => {
               try {
                 const j = await v15Post("/api/v15/hang/investigate", {
                   incident_id: inc.incident_id,
-                  physical_ap_id: inc.physical_ap_id,
-                  ap_name: inc.ap_name || opts.ap_name || inc.physical_ap_id,
-                  owner_wlc_id: inc.owner_wlc_id || opts.owner_wlc_id || "",
+                  ...scope, ap_name: opts.ap_name,
                   commands: ["show ap debug client-table"],
                 });
                 status.textContent = `단일 AP 조사 승인·대기열 등록 완료 (${j.job?.job_id || ""})`;
               } catch {
-                status.textContent = "조사 승인 등록에 실패했습니다.";
+                status.textContent = "조사를 승인하지 못했습니다. AP와 담당 WLC를 다시 확인하세요.";
               }
             }));
             tools.append(btn("현장 복구 확인", async () => {
               if(!confirm("이 사건의 서비스 복구를 확인하고 대기 중인 조사를 취소할까요?"))return;
               try {
                 const r = await v15Post("/api/v15/hang/recovery", {
-                  incident_id: inc.incident_id,
+                  ...scope, incident_id: inc.incident_id,
                   source: "operator_confirmed",
                 });
                 status.textContent = `현장 복구 확인 완료 (대기 조사 취소 ${(r.incident?.cancelled_jobs || []).length}건)`;
                 void loadIncidents();
               } catch {
-                status.textContent = "복구 기록에 실패했습니다.";
+                status.textContent = "복구를 기록하지 못했습니다. AP와 담당 WLC를 다시 확인하세요.";
               }
             }));
           }
@@ -2224,8 +2228,10 @@ window.AwqmV15Panels = (() => {
           ul.append(li);
         }
         listHost.append(ul);
+        if (offset) listHost.append(btn("이전 신고", () => loadIncidents(offset-8)));
+        if (res.has_next) listHost.append(btn("다음 신고", () => loadIncidents(offset+8)));
       } catch {
-        listHost.replaceChildren(el("p", "Hang 사건을 조회하지 못했습니다.", "obs-note"));
+        if (current()) listHost.replaceChildren(el("p", "현재 AP와 담당 WLC의 신고 기록을 확인할 수 없습니다. AP 상세를 다시 조회하세요.", "obs-note"));
       }
     }
 

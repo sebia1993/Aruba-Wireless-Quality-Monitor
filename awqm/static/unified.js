@@ -409,7 +409,7 @@ window.AwqmUnified = (() => {
   }
   // Internal navigation can restore more destinations than public shared URLs.
   const incidentRoutes = {
-    current:"current", focus:"current", availability:"current", hang:"current", "common-cause":"current",
+    quality:"current", current:"current", focus:"current", availability:"current", hang:"current", "common-cause":"current",
     history:"history", ended:"history", manual:"history", hourly:"history",
   };
   function operatorRoute(view, requested) {

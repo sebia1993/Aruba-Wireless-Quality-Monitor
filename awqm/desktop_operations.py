@@ -2395,6 +2395,10 @@ class DesktopOperations:
             inc = self.v15.register_manual_hang_report(body, actor="desktop-user")
             self.record("hang_operator_action", inc["incident_id"])
             return 200, {"ok": True, "incident": inc}
+        if route in ("/api/v15/hang/investigate", "/api/v15/hang/recovery") and body is not None:
+            body = hang_web.scoped_incident_action(self.diagnostics.view(), self.v15.hang_investigations, body)
+            if body is None:
+                return 409, {"error": "hang_ap_scope_unverified"}
         if route == "/api/v15/hang/investigate" and body is not None:
             job = self.v15.approve_hang_investigation(body, actor="desktop-user")
             self.record("hang_operator_action", job["job_id"])

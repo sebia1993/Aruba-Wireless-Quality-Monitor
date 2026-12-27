@@ -103,6 +103,41 @@ def exercise_report_and_search(root, browser):
             expect(page.locator("#manual-target-select")).to_have_value(view.token("obs-ap\0"+first))
             page.get_by_role("button", name="이전 화면으로 돌아가기",exact=True).click()
             expect(page.locator(".ap-detail-heading")).to_contain_text(same_name)
+            # Opening the disclosure or adding a timestamped report is a
+            # local action. It must never approve a single-AP investigation.
+            manager = devices.operations.v15.hang_investigations
+            def old_report(ap, slot):
+                return manager.register_manual_report(physical_ap_id=view.token(ap+":0"),
+                    ap_name=same_name, owner_wlc_id=slot, symptom_type="join_fail")["incident_id"]
+            legacy = old_report(first, "WLC-1")
+            foreign = [old_report(first, "WLC-2"), old_report(other, "WLC-2"), old_report(last, "WLC-1")]
+            record.locator(":scope > summary").click()
+            expect(record).to_contain_text(legacy)
+            for identifier in foreign:
+                expect(record).not_to_contain_text(identifier)
+            assert not manager.list_investigations()
+            record.get_by_label("실제 신고 시각", exact=False).fill(
+                datetime.fromtimestamp(at, kst).strftime("%Y-%m-%dT%H:%M"))
+            record.get_by_role("button", name="수동 신고 등록", exact=False).click()
+            expect(record.get_by_role("button", name="조사 시작", exact=False)).to_have_count(2)
+            incident, = manager.list_incidents(physical_ap_id=view.token("obs-ap\0"+first))
+            assert incident["physical_ap_id"] == view.token("obs-ap\0"+first)
+            assert incident["first_report_utc"] == at and not manager.list_investigations()
+            old_row = record.locator("li").filter(has_text=legacy)
+            old_row.get_by_role("button", name="조사 시작", exact=False).click()
+            expect(record).to_contain_text("단일 AP 조사 승인·대기열 등록 완료")
+            job, = manager.list_investigations()
+            assert (job["incident_id"], job["owner_wlc_id"]) == (legacy, "WLC-1")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            old_row.get_by_role("button", name="현장 복구 확인", exact=True).click()
+            assert manager.get_incident(legacy)["state"] == "OPEN_MANUAL"
+            page.once("dialog", lambda dialog: dialog.accept())
+            old_row.get_by_role("button", name="현장 복구 확인", exact=True).click()
+            expect(record).to_contain_text("현장 복구 확인 완료")
+            assert manager.get_incident(legacy)["state"] == "RECOVERED_CONFIRMED"
+            assert manager.list_investigations()[0]["state"] == "CANCELLED"
+            assert all(manager.get_incident(i)["state"] == "OPEN_MANUAL"
+                       for i in [incident["incident_id"], *foreign])
             page.keyboard.press("Escape")
             expect(search).to_have_value(clients[0]["id"][:16])
             search.fill("")

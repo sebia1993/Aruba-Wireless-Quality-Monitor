@@ -186,27 +186,43 @@ def noc_current(view, root, filters, *, owners, admin, base=None, review=False):
         return unknown
 
 
+def _report_radios(view, fields, allowed_owners=None):
+    """Resolve old representative-Radio keys only from the current physical AP and owner."""
+    anchor, owner = target_id(fields.get("anchor")), fields.get("owner_wlc_id")
+    with view.lock:
+        physical = view.current_physical_alias_target(anchor)
+        if (not physical or physical in getattr(view, "outside_owner_conflicts", ())
+                or view.token("obs-ap\0" + physical) != target_id(fields.get("physical_ap_id"))
+                or not owner or (allowed_owners is not None and owner not in allowed_owners)):
+            return ()
+        rows = [r for r in view.rows if view.ap_index.get(r["id"]) == physical]
+        live = [r for r in rows if r.get("freshness") == "observed"]
+        if {r["controller"] for r in live} != {owner} or not any(r["id"] == anchor for r in live):
+            return ()
+        return tuple(sorted(r["id"] for r in rows if r["controller"] == owner))
+
+
 def read_physical_incidents(path, view, manager, *, allowed_owners=None):
     q = query_fields(path, {"physical_ap_id", "owner_wlc_id", "anchor"}, {"offset"})
-    ap_token, anchor = target_id(q["physical_ap_id"]), target_id(q["anchor"])
-    owner = q["owner_wlc_id"]
-    offset = int(q.get("offset", "0"))
-    def matches():
-        with view.lock:
-            physical = view.current_physical_alias_target(anchor)
-            if not physical or view.token("obs-ap\0" + physical) != ap_token:
-                return False
-            rows = [r for r in view.rows if r.get("freshness") == "observed"
-                    and view.ap_index.get(r["id"]) == physical]
-            return (bool(owner) and (allowed_owners is None or owner in allowed_owners)
-                    and {r.get("controller") for r in rows} == {owner}
-                    and any(r["id"] == anchor for r in rows))
-    if not matches():
+    radios = _report_radios(view, q, allowed_owners)
+    if not radios:
         return 409, {"error": "hang_ap_scope_unverified"}
-    page = manager.ap_history_page(ap_token, owner, offset)
-    if not matches():
+    page = manager.ap_history_page(q["physical_ap_id"], q["owner_wlc_id"], int(q.get("offset", "0")),
+                                   radio_tokens=radios)
+    if radios != _report_radios(view, q, allowed_owners):
         return 409, {"error": "hang_ap_scope_unverified"}
     return 200, page
+
+
+def scoped_incident_action(view, manager, fields):
+    """Recheck the owner on click. Keep the original stored key for approval and recovery."""
+    case = manager.get_incident(str(fields.get("incident_id") or ""))
+    if not case or case["owner_wlc_id"] != fields.get("owner_wlc_id"):
+        return None
+    radios = _report_radios(view, fields)
+    if not radios or case["physical_ap_id"] not in (fields["physical_ap_id"], *radios):
+        return None
+    return {**fields, "physical_ap_id": case["physical_ap_id"]}
 
 
 _SCOPE_FIELDS = {"scope_management_area": "management_area", "scope_rf_group": "rf_group", "scope_display_group": "cluster_group",

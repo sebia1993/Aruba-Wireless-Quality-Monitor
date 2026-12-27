@@ -94,7 +94,9 @@ function stepKioskSlide(){
 function stopNocClock(){
   clearInterval(nocClock);nocClock=null;nocNext=0;
 }
+let nocFullscreen=false;
 function resetNocDisplay(){
+  nocFullscreen=false;
   stopNocClock();nocEvidenceMode=nocDetailed=nocPaused=nocAutoTurn=false;nocPage=0;nocScope=null;
   kioskSlide=0;syncKioskRotation();
   boardTrendElement=null;
@@ -2482,7 +2484,7 @@ function paintGlobalClusterScope(){
   const current=primaryBookmarkId()||"all", scope=clusterScopeCatalog;
   const choices=[["all","전체 서비스 WLC"],
     ...observedClusterChoices(scope).map(g=>[g.id,g.name+" ("+g.controllers.length+"대)"]),
-    ...(scope?.groups||[]).map(g=>["group:"+g.id,g.name+" ("+g.controllers.length+"대)"]),
+    ...(scope?.groups||[]).map(g=>["group:"+g.id,"수동 그룹 · "+g.name+" "+g.controllers.length+"대"]),
     ...(scope?.management_areas||[]).map(a=>["management:"+a.id,"MM 관리 영역 "+a.id+" ("+a.controllers.length+"대)"]),
     ["standalone","단독 WLC"],["unconfirmed","미확인 WLC"]];
   if(!choices.some(([id])=>id===current))choices.push([current,"현재 선택 범위 확인 대기"]);
@@ -2511,7 +2513,7 @@ function loadGlobalClusterScope(){
 function updateScopeBar(){
   const bar=$("scope-bar"), summary=$("scope-summary"), clearBtn=$("clear-global-wlc"), note=$("scope-note");
   if(!bar||!summary)return;
-  const showBar=Boolean(unified&&!expired&&(boardView(view)||listView(view)||["observations","diagnostics"].includes(view)));
+  const showBar=Boolean(unified&&!expired&&(boardView(view)||listView(view)||["observations","diagnostics","results","interest","pinned"].includes(view)));
   bar.hidden=!showBar;
 
   if(!showBar)return;
@@ -4672,7 +4674,7 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       // The incident history is keyed by the physical AP token. A Radio
       // anchor can change between observations of the same AP.
       const report=window.AwqmV15Panels.manualHangReportPanel({
-        physical_ap_id:apToken,
+        physical_ap_id:apToken,anchor:d.anchor_radio_id,
         ap_name:d.ap_name||apToken,
         owner_wlc_id:d.controller||"",
       });
@@ -13891,7 +13893,9 @@ if(unified){
     if(knownRoute&&privateBookmarkAvailable()){
       const ticket={url:location.href};
       handledOperatorHistory=ticket;
-      setTimeout(()=>{if(handledOperatorHistory===ticket)handledOperatorHistory=null;},0);
+      // Hashchange is queued separately from popstate. A zero-delay timer
+      // can trigger a reload before the matching event on a busy dashboard.
+      setTimeout(()=>{if(handledOperatorHistory===ticket)handledOperatorHistory=null;},1000);
     }
     restoring=true;
     if(!Object.hasOwn(names,e.state?.awqm)){
@@ -13956,7 +13960,13 @@ if(unified){
     if(!$("detail").hidden&&!detailRoute)$("close").focus({preventScroll:true});
   })
     .observe($("detail"),{attributes:true,attributeFilter:["hidden"]});
-  document.addEventListener("fullscreenchange",()=>{if(view==="noc"&&!expired){if(!document.fullscreenElement)leaveNoc();else render();}});
+  document.addEventListener("fullscreenchange",()=>{
+    if(view!=="noc"||expired)return;
+    // Back may restore a new NOC visit before the previous fullscreen exit
+    // is delivered. Only close a visit that actually entered fullscreen.
+    if(document.fullscreenElement){nocFullscreen=true;render();}
+    else if(nocFullscreen)leaveNoc();
+  });
 }
 async function showDetailPage(kind,id,extra){
   view="detail";
