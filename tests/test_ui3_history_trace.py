@@ -96,16 +96,18 @@ class HistoryTraceTests(unittest.TestCase):
             return obj.overview(None,{})
         def overview(obj, view, filters):
             diagnostics.status()
+            diagnostics.overview_snapshot()
             return capacity.report("PRIVATE",show_path=True)
         with (patch.object(DesktopOperations,"dispatch",dispatch),
               patch.object(DesktopOperations,"overview",overview),
               patch.object(LocalDiagnostics,"status",return_value={"root":"PRIVATE"}),
+              patch.object(LocalDiagnostics,"overview_snapshot",return_value=({"root":"PRIVATE"}, {})),
               patch.object(Capacity,"report",return_value={"PRIVATE":"PRIVATE"}),
               observe_synthetic_history(trace)):
             desktop.dispatch({"source":"/api/operations/overview?controller=PRIVATE"})
         rows=trace.snapshot()["recent"]
         self.assertEqual([r["stage"] for r in rows],[
-            "overview_storage_status","overview_capacity","overview_projection","desktop_dispatch"])
+            "overview_storage_status","overview_storage_snapshot","overview_capacity","overview_projection","desktop_dispatch"])
         self.assertNotIn("PRIVATE",json.dumps(rows))
 
     def test_overview_trace_is_opt_in_and_keeps_parameters_private(self):

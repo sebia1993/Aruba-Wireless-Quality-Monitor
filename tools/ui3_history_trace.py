@@ -1,7 +1,7 @@
 """Bounded, test-only timings for selected synthetic desktop read paths."""
 from collections import deque
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import wraps
 from hashlib import blake2s
 from secrets import token_bytes
@@ -157,7 +157,7 @@ def observe_synthetic_history(trace):
     def background(args,kwargs):
         return trace._include_overview
 
-    with (patch.object(DesktopOperations, "dispatch", observed_dispatch),
+    patches = (patch.object(DesktopOperations, "dispatch", observed_dispatch),
           patch.object(DesktopHandler, "do_POST", observed_post),
           patch.object(DesktopHandler, "_send", observed_send),
           patch.object(AuditLog, "record", instrument(AuditLog.record, "audit", history_audit)),
@@ -179,5 +179,8 @@ def observe_synthetic_history(trace):
           patch.object(hang_web,"overview",instrument(hang_web.overview,"overview_hang",from_overview)),
           patch.object(ap_stability_api,"overview",instrument(ap_stability_api.overview,"overview_availability",from_overview)),
           patch.object(LocalDiagnostics,"_sample_storage_growth",instrument(LocalDiagnostics._sample_storage_growth,"heartbeat_storage_growth",background)),
-          patch.object(LocalDiagnostics,"_pulse",instrument(LocalDiagnostics._pulse,"heartbeat_publication",background))):
+          patch.object(LocalDiagnostics,"_pulse",instrument(LocalDiagnostics._pulse,"heartbeat_publication",background)))
+    with ExitStack() as stack:
+        for override in patches:
+            stack.enter_context(override)
         yield
