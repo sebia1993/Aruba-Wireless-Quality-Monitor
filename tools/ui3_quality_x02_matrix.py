@@ -106,7 +106,7 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
         # Leave the overview preview alone. Delay the returning AP table so
         # the operator reaches the investigation before its counts arrive.
         parsed=urlsplit(source)
-        if (delay_at_top and parsed.path=="/api/observations/aps"
+        if (delay_cases and parsed.path=="/api/observations/aps"
                 and parse_qs(parsed.query).get("size")!=["3"] and not pending_ap):
             pending_ap.append(route)
         elif source.startswith("/api/incidents/cases?") and not held:
@@ -122,22 +122,21 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
     assert summary.evaluate("""node => Boolean(node.compareDocumentPosition(
         document.getElementById('incident-index')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
     if delay_cases:
-        # Hold the real index response until the operator reaches the
-        # visible next control at the failing 910x512 CSS viewport.
+        # Commit AP counts and cases separately while the same control
+        # remains on screen, including touch and high-contrast displays.
         reachable(summary)
         assert held,"case route not captured"
         geometry="""node=>{const r=node.getBoundingClientRect();return {
           top:r.top,bottom:r.bottom,viewport:innerHeight,scrollY:window.scrollY}}"""
-        if delay_at_top:
-            assert pending_ap, "AP list was not held"
-            before_ap=summary.evaluate(geometry)
-            pending_ap[0].continue_()
-            expect(page.locator("#obs-panel > .obs-hub-body")).to_have_attribute("aria-busy","false")
-            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
-            after_ap=summary.evaluate(geometry)
-            print("X02_LATE_AP_LIST",json.dumps({"before":before_ap,"after":after_ap}),flush=True)
-            assert abs(after_ap["top"]-before_ap["top"])<=2, "late AP list displaced investigation control"
-            assert 0 < (after_ap["top"]+after_ap["bottom"])/2 < after_ap["viewport"]
+        assert pending_ap, "AP list was not held"
+        before_ap=summary.evaluate(geometry)
+        pending_ap[0].continue_()
+        expect(page.locator("#obs-panel > .obs-hub-body")).to_have_attribute("aria-busy","false")
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        after_ap=summary.evaluate(geometry)
+        print("X02_LATE_AP_LIST",json.dumps({"before":before_ap,"after":after_ap}),flush=True)
+        assert abs(after_ap["top"]-before_ap["top"])<=2, "late AP list displaced investigation control"
+        assert 0 < (after_ap["top"]+after_ap["bottom"])/2 < after_ap["viewport"]
         original_size=page.viewport_size
         if delay_at_top:
             # Deterministic extra case: the actual control is visible at the
@@ -221,7 +220,7 @@ def main():
                     try:
                         assert page.evaluate("matchMedia('(forced-colors: active)').matches") == forced
                         exercise(page, url, key, stamp, touch=touch,
-                                 delay_cases=((width,height,dpr)==(1366,768,1.5) and not forced) or ((width,height,dpr)==(1366,768,1) and forced))
+                                 delay_cases=(width==768) or ((width,height,dpr)==(1366,768,1.5) and not forced) or ((width,height,dpr)==(1366,768,1) and forced))
                     except Exception:
                         if args.evidence:
                             filename = f"x02-{width}x{height}-{dpr}-touch{touch}-forced{forced}.png"

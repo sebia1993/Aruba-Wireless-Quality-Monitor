@@ -6613,11 +6613,14 @@ async function renderObservationsHub(parent){
       const age=Date.now()/1000-(retained?.published??0);
       return background&&retained&&age>=0&&age<=120;
     };
-    let awaitingResponse=true;
+    let awaitingResponse=true,investigationAnchor=null;
     try{
       let data=await request(endpoint+"?"+params);
       awaitingResponse=false;
       if(!stillCurrent())return;
+      // The scope note above the hub can wrap onto another line before
+      // the AP counts render. Preserve the position across both updates.
+      if(isPhysicalList)investigationAnchor=captureInvestigationAnchor(hub);
       retainedObservationFrame=null;
       if(data.observation_scope){
         showPrimaryScope(data.observation_scope);
@@ -6681,7 +6684,6 @@ async function renderObservationsHub(parent){
       const previousKey=body.contains(lastFocus)?lastFocus?.dataset.focusKey:null;
       const oldScroll=[...body.querySelectorAll(".table-wrap")].map(n=>[n.scrollLeft,n.scrollTop]);
       const apBackground=background&&endpoint==="/api/observations/aps";
-      const investigationAnchor=isPhysicalList?captureInvestigationAnchor(hub):null;
       const scrollAnchor=apBackground&&!investigationAnchor?dom.captureApScrollAnchor(body,document.activeElement):null;
       if(!data.observation_scope&&Array.isArray(data.registered_controllers))syncWlcOptions(data.registered_controllers);
       if(obsHubState.tab==="wlc"){
@@ -6771,7 +6773,6 @@ async function renderObservationsHub(parent){
           if(previousKey===focusKey||!lastFocus?.isConnected)lastFocus=qInput;
         }
       }
-      if(investigationAnchor)restoreInvestigationAnchor(investigationAnchor);
       // Only keep displayed measured rows. A partial, paused or empty
       // envelope can render normally but cannot become a fallback frame.
       const now=Date.now()/1000;
@@ -6825,6 +6826,7 @@ async function renderObservationsHub(parent){
         body.setAttribute("aria-busy","false");
         body.removeAttribute("data-operator-refreshing");
         showOperatorCollection();
+        if(investigationAnchor)restoreInvestigationAnchor(investigationAnchor);
         if(publicationPending&&hub.isConnected&&view==="observations")schedulePublicationRefresh();
       }
     }
