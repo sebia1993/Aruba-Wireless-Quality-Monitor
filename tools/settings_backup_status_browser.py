@@ -51,8 +51,8 @@ def main():
                            "raw_history_backup":"fixture-private-directory"})
         with server(root/"desktop") as (url,key,devices), pw.chromium.launch(executable_path=executable) as browser:
             diagnostics=devices.operations.diagnostics
-            baseline=diagnostics.status
-            with patch.object(diagnostics,"status",side_effect=lambda:{**baseline(),**local}):
+            # Seed the same completed publication used by the nonblocking overview.
+            with patch.object(diagnostics, "_last_status", local):
                 page=browser.new_page()
                 page.goto(url+"#settings="+key)
                 data(page)

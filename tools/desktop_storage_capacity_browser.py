@@ -38,7 +38,7 @@ def main():
             state = {"storage_error": "disk_protection", "writer_active":True,
                      "resume_state":"checking_storage"}
             with (patch.object(ops, "capacity", capacity),
-                  patch.object(ops.diagnostics, "status", side_effect=lambda: dict(state)),
+                  patch.object(ops.diagnostics, "_storage_status", side_effect=lambda *_: dict(state)),
                   pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
                 page = browser.new_page()
                 page.goto(url + "#settings=" + key)
