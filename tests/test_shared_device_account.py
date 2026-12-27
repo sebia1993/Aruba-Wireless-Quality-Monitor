@@ -64,6 +64,63 @@ class SharedAccountTests(unittest.TestCase):
         self.store.forget_session()
         self.assertEqual(self.store.shared_credentials(), ("common","",False))
 
+    def test_stale_configuration_cannot_replace_an_added_device_or_new_account(self):
+        web = DeviceWeb(self.store)
+        self.addCleanup(web.close)
+        config = {"action":"configure", "hosts":HOSTS[:1], "username":"common",
+                  "password":"original-fixture", "remember":False}
+        web.dispatch(config)
+        stale = {**config,"revision":web.dispatch(READ)["observation_scope_revision"]}
+        web.dispatch({"action":"append_devices","hosts":HOSTS[1:2],"revision":stale["revision"]})
+        with self.assertRaises(ValueError):
+            web.dispatch(stale)
+        self.assertEqual([p.host for p in self.store.list()],HOSTS[:2])
+        newer = {**config,"hosts":HOSTS[:2],"revision":web.observation_scope_revision}
+        web.dispatch({**newer,"username":"new-user","password":"updated-fixture"})
+        with patch.object(self.store,"configure_shared",wraps=self.store.configure_shared) as save:
+            for request in (newer,{**newer,"action":"configure_start"},
+                            {**newer,"revision":True},{**newer,"revision":None}):
+                with self.assertRaises(ValueError):
+                    web.dispatch(request)
+            save.assert_not_called()
+        self.assertEqual([p.host for p in self.store.list()],HOSTS[:2])
+        self.assertEqual(self.store.shared_credentials(),("new-user","updated-fixture",False))
+        self.assertIsNone(web.batch)
+
+    def test_refresh_only_never_restarts_or_clears_login_protection(self):
+        web = DeviceWeb(self.store, DeviceMonitor(lambda *a,**kw: FixtureSession(1)))
+        self.addCleanup(web.close)
+        web.dispatch({"action":"configure","hosts":HOSTS[:1],"username":"common",
+                      "password":"fixture-only","remember":False})
+        retry = {"action":"retry_collection","id":"WLC-1"}
+        refresh = {**retry,"running_only":True,"header_revision":web.observation_scope_revision}
+        monitor = web.monitor
+        monitor._login_blocked = True
+        with (patch.object(web,"_begin_sequence") as start,
+              patch.object(monitor,"request_poll",return_value="requested") as poll):
+            with self.assertRaises(ValueError):
+                web.dispatch(refresh)
+            with patch.object(monitor,"state",return_value={"running":True}):
+                for invalid in ({**retry,"running_only":True}, {**retry,"header_revision":1},
+                                {**refresh,"header_revision":False}, {**refresh,"running_only":1},
+                                {**refresh,"running_only":False},{**refresh,"header_revision":-1}):
+                    with self.assertRaises(ValueError):
+                        web.dispatch(invalid)
+                self.store.set_collection_paused(self.store.list()[0],True)
+                with self.assertRaises(ValueError):
+                    web.dispatch(refresh)
+                self.store.set_collection_paused(self.store.list()[0],False)
+                poll.assert_not_called()
+                self.assertEqual(web.dispatch(refresh),{"ok":True,"status":"requested"})
+                poll.assert_called_once_with("WLC-1")
+                poll.return_value = None  # The worker stopped after the state read.
+                with self.assertRaises(ValueError):
+                    web.dispatch(refresh)
+            start.assert_not_called()
+            self.assertTrue(monitor.login_blocked)
+            self.assertEqual(web.dispatch(retry)["status"],"requested")
+            start.assert_called_once_with("start_one","WLC-1")
+
     def test_confirmed_remove_is_bound_to_roster_and_host(self):
         config = {"action":"configure", "hosts":HOSTS[:3], "username":"common",
                   "password":"fixture", "remember":False}
@@ -117,7 +174,7 @@ class SharedAccountTests(unittest.TestCase):
         self.assertEqual(self.store.shared_credentials(), ("common","",False))
         self.assertEqual(reopened.shared_credentials(), ("common","synthetic-common-password",False))
 
-    def test_save_and_start_connects_six_devices_once_and_start_is_idempotent(self):
+    def test_legacy_configure_start_saves_only_then_explicit_start_is_idempotent(self):
         hosts = [f"192.0.2.{n}" for n in range(1, 7)]
         calls = []
         def connect(profile, password, *, stopped):
@@ -129,6 +186,9 @@ class SharedAccountTests(unittest.TestCase):
         try:
             web.dispatch({"action":"configure_start", "hosts":hosts, "username":"common",
                           "password":"example-test", "remember":False})
+            self.assertIsNone(web.batch)
+            self.assertFalse(calls)
+            web.dispatch({"action":"start_all"})
             until(lambda: not web.dispatch(READ)["testing"] and
                   all(monitor.state(p.id)["observed_at"] for p in self.store.list()))
             self.assertEqual(calls[0], hosts[0])

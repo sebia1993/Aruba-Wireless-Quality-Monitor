@@ -71,7 +71,7 @@ def run(*, commit, transfer=False):
         confirm = page.locator("#wizard-start")
         expect(confirm).to_be_hidden()
         page.get_by_role("button", name="연결 확인", exact=True).click(timeout=3000)
-        expect(page.locator("#wizard-review-summary")).to_contain_text("연결 확인 10대 · 확인 필요 2대")
+        expect(page.locator("#wizard-review-summary")).to_contain_text("연결 확인 완료 8대 · 확인 필요 2대")
         expect(page.locator("#wizard-review-rows li").first).to_contain_text("유형 확인 필요")
         expect(page.locator("#wizard-review-rows li").nth(1)).to_contain_text("로그인 거부")
         assert profiles.list() == [] and profiles.default_username() == ""
@@ -80,7 +80,7 @@ def run(*, commit, transfer=False):
 
         assert seen == ADDRESSES
         if commit:
-            expect(confirm).to_have_text("10대 등록 · 확인된 8대 수집 시작" if transfer else "10대 모두 등록")
+            expect(confirm).to_have_text("10대 모두 등록")
             confirm.click()
             expect(page.locator("#notice")).to_contain_text("장비 10대를 등록했습니다")
             expect(page.locator("#first-controller-wizard")).to_be_hidden()
@@ -90,10 +90,9 @@ def run(*, commit, transfer=False):
             expect(displayed).to_have_count(10)
             expect(displayed.first).to_contain_text("유형 확인 필요")
             expect(displayed.nth(1)).to_contain_text("로그인 거부")
-            if transfer:
-                expect(page.locator("#notice")).to_contain_text("8대 수집 시작 요청")
-            else:
-                expect(displayed.nth(2)).to_contain_text("수집 시작 전")
+            expect(page.locator("#registration-overview")).to_be_visible()
+            expect(page.locator("#registration-defaults")).to_contain_text("예약 백업")
+            expect(displayed.nth(2)).to_contain_text("수집 시작 전")
             page.reload()
             verify(page)
             expect(displayed.first).to_contain_text("유형 확인 필요")
@@ -105,10 +104,10 @@ def run(*, commit, transfer=False):
             expect(displayed.first.get_by_role("button",name="선택 유형 재확인")).to_be_visible()
             assert len(profiles.list()) == 10
             assert [restored[p.id]["state"] for p in profiles.list() if p.id in restored] == (
-                ([] if transfer else ["verified_mm"] * 2 + ["verified_wlc"] * 6) + ["role_unknown", "auth_failed"])
+                (["verified_mm"] * 2 + ["verified_wlc"] * 6) + ["role_unknown", "auth_failed"])
             assert [p.host for p in profiles.list() if devices.monitor.state(p.id).get("running")] == (
-                ADDRESSES[:8] if transfer else [])
-            assert starts == (ADDRESSES[:8] if transfer else [])
+                [])
+            assert starts == ([])
             assert posts.count("commit_device_registration") == 1
             assert "start_all" not in posts and seen == ADDRESSES
             page.close()
@@ -165,6 +164,7 @@ def run_existing(*, missing_session=False, leave_review=False):
         page=browser.new_page()
         page.goto(base+"#settings="+token)
         verify(page)
+        page.locator("#show-append").click()
         edit=page.locator("#append-device-hosts")
         edit.fill(f"{original}, {candidate}\t{candidate}")
         page.locator("#preview-device-batch").click()
@@ -179,7 +179,7 @@ def run_existing(*, missing_session=False, leave_review=False):
             field.fill("fixture-only")
         else:
             expect(field).to_be_hidden()
-        collection_tab=page.get_by_role("tab",name="수집 및 알림",exact=True)
+        collection_tab=page.get_by_role("tab",name="수집 주기",exact=True)
         if leave_review and missing_session:
             def stay_with_password(dialog):
                 assert "연결 확인" in dialog.message
@@ -190,7 +190,7 @@ def run_existing(*, missing_session=False, leave_review=False):
             expect(field).to_have_value("fixture-only")
             assert not requests
         connect.click(timeout=3000)
-        expect(result).to_contain_text("연결 확인 1대 · 확인된 1대만 수집 시작")
+        expect(result).to_contain_text("연결 확인 완료 1대 · 확인 필요 0대")
         assert requests==[(candidate,"fixture")] and profiles.list()==[saved]
         assert devices.monitor.state(saved.id)["running"]
         if leave_review:
@@ -199,7 +199,7 @@ def run_existing(*, missing_session=False, leave_review=False):
                 dialog.dismiss()
             page.once("dialog",stay_with_review)
             collection_tab.click()
-            expect(page.get_by_role("button",name="1대 등록 및 수집 시작")).to_be_visible()
+            expect(page.get_by_role("button",name="1대 모두 등록")).to_be_visible()
             assert not shell.close.called
             page.once("dialog",lambda dialog: dialog.accept())
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
@@ -233,12 +233,12 @@ def run_existing(*, missing_session=False, leave_review=False):
                                 and "commit_device_registration" in (r.post_data or "")) as reply):
             with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
                                     and "commit_device_registration" in (r.request.post_data or "")) as saved_request:
-                page.get_by_role("button",name="1대 등록 및 수집 시작").click(timeout=3000)
-            assert saved_request.value.json()["scheduled"]==1
-            expect(result).to_contain_text("1대 수집 시작 요청")
-            expect(page.locator("#test-results tr").filter(has_text=candidate)).to_contain_text("첫 관측 대기")
+                page.get_by_role("button",name="1대 모두 등록").click(timeout=3000)
+            assert saved_request.value.json().get("scheduled",0)==0
+            expect(page.locator("#registration-overview")).to_be_visible()
+            expect(page.locator("#test-results tr").filter(has_text=candidate)).to_contain_text("수집 시작 전")
         payload=reply.value.post_data_json
-        assert payload["start_confirmed"] is True
+        assert "start_confirmed" not in payload
         assert not {"username","remember"}.intersection(payload)
         assert ("password" in payload) is missing_session
         expect(result).to_contain_text("1대 등록")
@@ -247,8 +247,9 @@ def run_existing(*, missing_session=False, leave_review=False):
         assert kept==saved and added.host==candidate
         assert profiles.registration_preview_input("192.0.2.52").account_revision==account
         assert devices.monitor.state(saved.id)["running"]
-        assert devices.monitor.state(added.id).get("running")
-        assert scheduled==[("start",added.id)]
+        assert not devices.monitor.state(added.id).get("running")
+        assert not scheduled
+        shell.close.assert_called_once()
         page.close()
 
 

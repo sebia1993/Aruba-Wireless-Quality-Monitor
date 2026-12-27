@@ -10,12 +10,12 @@ from awqm.diagnostic_view import DiagnosticView
 from awqm.storage import Store
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
-from tools.settings_policy_readback_browser import panel
+from tools.ui3_routes import open_settings_category
 from tools.ui3_incident_rf_filters import service_fixture
 
 
 def check(page, text):
-    panel(page)
+    open_settings_category(page,"감시 및 알림")
     expect(page.locator("#ap-popup-readiness")).to_contain_text(text)
 
 
@@ -106,7 +106,7 @@ def main():
                     executable_path=executable,args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
                 page=browser.new_page()
                 login(page,url,"admin")
-                panel(page)
+                open_settings_category(page,"감시 및 알림")
                 expect(page.locator("#ap-popup-readiness")).to_have_count(0)
                 expect(page.locator("#alerts-enabled")).to_have_count(0)
                 result=page.evaluate("""async () => (await (await fetch("/api/ap-availability?view=popup_readiness",

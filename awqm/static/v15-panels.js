@@ -1032,6 +1032,19 @@ window.AwqmV15Panels = (() => {
       closeHeaderPopover();
       return;
     }
+    if (opts.inSettings) {
+      if (controlKeys.get(host) === "settings") return;
+      closeHeaderPopover();
+      startupOpts = {...opts, hidden:true};
+      ++startupEpoch;
+      if (startupHost) startupHost.hidden = true;
+      const overview = btn("현황에서 점검 관리", opts.onOpenOverview, "v15-header-btn");
+      overview.id = "settings-open-overview";
+      host.hidden = false;
+      host.replaceChildren(overview);
+      controlKeys.set(host, "settings");
+      return;
+    }
     const hc = opts.headerControl;
     // The header state comes from the authenticated device snapshot. A bare
     // desktop URL has never had a grant: do not turn its reopening guidance
@@ -1200,7 +1213,7 @@ window.AwqmV15Panels = (() => {
       el("h4", "WLC 점검 중지"),
       el("p", "실제 WLC SSH 수집 연결을 중지하고 예약된 재시도를 취소합니다. 수집은 유지하고 알림·성공률 반영만 잠시 제외하려면 계획 점검 설정을 사용하세요.", "obs-note")
     );
-    const maintLink = btn("계획 점검 설정 열기 (수집 관리)", () => {
+    const maintLink = btn("계획 점검 설정 열기 (수집 주기)", () => {
       closeHeaderPopover();
       opts.onOpenCollection?.();
     });
@@ -1439,7 +1452,7 @@ window.AwqmV15Panels = (() => {
     const box = el("section", null, "panel v15-self-diag-panel");
     box.id = "v15-self-diagnostics-panel";
     const head = el("div", null, "panel-heading");
-    head.append(el("h4", "AWQM 자체 상태 (UI-021)"), btn("새로 고침", () => void load()));
+    head.append(el("h4", "AWQM 자체 상태"), btn("새로 고침", () => void load()));
     const body = el("div", "AWQM 자체 상태를 확인하는 중…");
     box.append(head, body);
 
@@ -1487,7 +1500,7 @@ window.AwqmV15Panels = (() => {
   }
 
   // UI-013: Collection Policy Editor + UI-021 Self-Diagnostics + Diagnostics shortcut (for 수집 관리).
-  // Keep only these five non-secret form values in the current document.
+  // Keep only non-secret form values in the current document.
   let collectionDraft=null, abandonCollectionPanel=null;
   function clearCollectionDraft(){
     collectionDraft=null;
@@ -1497,53 +1510,60 @@ window.AwqmV15Panels = (() => {
   function collectionPolicyPanel(opts = {}) {
     const box = el("section", null, "panel v15-collection-policy-panel");
     box.id = "v15-collection-policy-panel";
-    box.append(
-      el("h3", "업무시간 기반 수집 정책 (UI-013 · KST)"),
-      el("p", "기본값: 평일 08:00~17:00 KST 60초 / 비업무·주말·등록 휴무일 120초 (장주기 명령 2배 연동, show cpuload 보호 주기 유지).", "obs-note")
-    );
+    const effectiveNote=el("h3","현재 기본 주기 확인 중…");
+    effectiveNote.dataset.cadenceEffective="true";
     const status = el("p", "수집 정책을 불러오는 중…", "obs-note");
     status.setAttribute("role","status");
-    const form = el("form", null, "v15-controls");
+    const form = el("form", null, "settings-cadence-form");
+    form.noValidate=true;
+    const differentiated=el("input");
+    differentiated.type="checkbox";
+    differentiated.id="quiet-collection";
+    const schedule=el("label");
+    schedule.append(differentiated," 업무시간과 그 외 시간의 주기 구분");
     const startSel = el("select");
     const endSel = el("select");
     for (let h = 0; h <= 24; h++) {
       if (h < 24) startSel.append(new Option(String(h).padStart(2, "0") + ":00", String(h)));
       if (h > 0) endSel.append(new Option(String(h).padStart(2, "0") + ":00", String(h)));
     }
-    const bizInt = el("select");
-    for (const s of [60, 120, 180, 300]) bizInt.append(new Option(s + "초", String(s)));
-    const offInt = el("select");
-    for (const s of [60, 120, 180, 300, 600]) offInt.append(new Option(s + "초", String(s)));
+    function secondsInput(max){
+      const field=el("input");
+      field.type="number";field.min="60";field.max=String(max);field.required=true;
+      return field;
+    }
+    const bizInt=secondsInput(600),offInt=secondsInput(1200);
     const holidaysIn = el("input");
-    holidaysIn.placeholder = "공휴일·휴무일 (YYYY-MM-DD 쉼표 구분)";
+    holidaysIn.placeholder = "예) 2026-01-01, 2026-05-05";
     holidaysIn.size = 32;
     const saveBtn = el("button", "수집 정책 저장"); saveBtn.type = "submit";
     saveBtn.disabled=true;
 
     const l1 = el("label", "업무 시작 "); l1.append(startSel);
     const l2 = el("label", "업무 종료 "); l2.append(endSel);
-    const l3 = el("label", "업무 주기 "); l3.append(bizInt);
-    const l4 = el("label", "비업무 주기 "); l4.append(offInt);
+    const l3 = el("label", "업무 주기 "); l3.append(bizInt," 초");
+    const l4 = el("label", "비업무 주기 "); l4.append(offInt," 초");
     const l5 = el("label", "휴무일 "); l5.append(holidaysIn);
     for(const [field,label] of [[startSel,"업무 시작"],[endSel,"업무 종료"],[bizInt,"업무 주기"],
       [offInt,"비업무 주기"],[holidaysIn,"휴무일"]])field.setAttribute("aria-label",label);
     const manual=el("details");
     manual.id="settings-manual-cadence";
-    const manualOptions=el("div",null,"panel-tools");
+    const manualOptions=el("div",null,"settings-cadence-options");
     manualOptions.append(l1,l2,l3,l4,l5);
-    manual.append(el("summary","직접 설정 · 업무시간과 주기"),manualOptions);
-    form.append(manual,saveBtn);
+    manual.append(el("summary","수집 상세 설정"),schedule,
+      el("p","한국 시간 기준입니다. 구분을 끄면 업무 주기로 하루 종일 수집합니다. 휴무일은 연도-월-일 형식으로 쉼표로 구분해 입력하세요.","obs-note"),
+      manualOptions,el("p","업무 주기는 60~600초, 비업무 주기는 업무 주기 이상 1,200초 이하입니다. 장비 보호를 위한 명령별 최소 간격은 유지됩니다.","obs-note"));
     const presets=[
-      {label:"표준 (권장)", business:60, offhours:120, hint:"등록된 업무시간과 휴무일을 기준으로 나눕니다."},
-      {label:"빠르게", business:60, offhours:60, hint:"표준의 업무 속도로 야간·주말에도 목표 60초입니다."},
-      {label:"가볍게", business:180, offhours:180, hint:"상시 목표 180초입니다."},
+      {label:"표준 (권장)",business:60,offhours:120,hint:"등록한 업무시간과 휴무일은 그대로 둡니다."},
+      ...[1,2,3,5].map(minutes=>({label:"항상 "+minutes+"분",business:60*minutes,offhours:60*minutes,
+        hint:"야간·주말·휴무일에도 같은 간격을 사용합니다."})),
     ];
     const presetBar=el("div",null,"panel-tools settings-cadence-presets");
     presetBar.setAttribute("role","group");
     presetBar.setAttribute("aria-label","수집 주기 빠른 선택");
     const persisted=el("p",null,"obs-note");
     persisted.dataset.cadencePersisted="true";
-    const plan=el("div",null,"obs-note");
+    const plan=el("div",null,"settings-cadence-preview");
     plan.dataset.cadencePreview="true";
     plan.hidden=true;
     const projection=el("p");
@@ -1551,7 +1571,7 @@ window.AwqmV15Panels = (() => {
     function closePreview(focus=false){
       plan.hidden=true;
       pendingPreset=null;
-      saveBtn.disabled=pending||!opts.canEdit||!ready||conflicted;
+      saveBtn.disabled=pending||!opts.canEdit||!ready||conflicted||!!invalidInput();
       if(focus)previewOpener?.focus();
     }
     const applyPreview=btn("입력에 반영",()=>{
@@ -1560,7 +1580,7 @@ window.AwqmV15Panels = (() => {
       offInt.value=String(pendingPreset.offhours);
       closePreview();
       rememberDraft();
-      status.textContent="주기를 입력에만 반영했습니다. 수집 정책 저장 전에는 저장 값이나 수집기가 바뀌지 않습니다.";
+      if(!saveBtn.disabled)status.textContent="입력에 반영했습니다. 수집 정책 저장을 누르면 변경됩니다.";
       saveBtn.focus();
     });
     const cancelPreview=btn("미리보기 취소",()=>closePreview(true));
@@ -1571,9 +1591,12 @@ window.AwqmV15Panels = (() => {
         pendingPreset=preset;
         previewOpener=button;
         const days=canonicalDays(holidaysIn.value.split(",").map(s=>s.trim()).filter(Boolean));
-        projection.textContent=`미리보기 · 업무/비업무 목표 ${preset.business}초 / ${preset.offhours}초 · ${preset.hint} 업무 ${startSel.selectedOptions[0].textContent}~${endSel.selectedOptions[0].textContent} KST · 휴무일 ${days?days.split(",").length:0}일. 수집기 적용이나 장애 탐지 시간은 보장하지 않습니다.`;
-        if(ready.policy.differentiated===false)
-          projection.textContent+=` 시간대별 주기 구분이 꺼져 있어 저장 후 예상 기본 주기는 상시 ${preset.business}초입니다.`;
+        projection.textContent=`미리보기 · 업무/비업무 ${preset.business}초 / ${preset.offhours}초 · ${preset.hint}`;
+        if(preset.business!==preset.offhours){
+          projection.textContent+=` 평일 ${startSel.selectedOptions[0].textContent}~${endSel.selectedOptions[0].textContent} KST · 휴무일 ${days?days.split(",").length:0}일.`;
+          if(!differentiated.checked)
+            projection.textContent+=" 시간대별 주기 구분이 꺼져 있어 저장 후 예상 기본 주기는 상시 60초입니다. 두 주기를 사용하려면 수집 상세 설정에서 구분을 켜세요.";
+        }
         plan.hidden=false;
         saveBtn.disabled=true;
         applyPreview.focus();
@@ -1589,9 +1612,11 @@ window.AwqmV15Panels = (() => {
       if(!interactive()||pending||!ready)return;
       closePreview();
       collectionDraft=null;
+      delete box.dataset.settingsDirty;delete box.dataset.edited;
       conflicted=false;
       loadInputs(ready.policy);
       draftNote.textContent="저장하지 않은 입력을 버렸습니다.";
+      displayStatus(ready);
       discardDraft.hidden=true;
       lock(false);
     });
@@ -1599,7 +1624,8 @@ window.AwqmV15Panels = (() => {
     const trackDraft=()=>{closePreview();rememberDraft();};
     form.addEventListener("change",trackDraft);
     form.addEventListener("input",trackDraft);
-    const inputs=[startSel,endSel,bizInt,offInt,holidaysIn];
+    const inputs=[startSel,endSel,bizInt,offInt,holidaysIn,differentiated];
+    form.append(manual,draftNote,saveBtn,discardDraft);
     const path="/api/v15/collection-policy";
     const scope=()=>desktopHost?desktopToken():document.body?.dataset?.sessionView;
     const panelScope=scope();
@@ -1609,9 +1635,24 @@ window.AwqmV15Panels = (() => {
     const active=()=>box.isConnected&&ownerMatches();
     const interactive=()=>active()&&!document.body?.dataset?.sessionPending;
     let ready=null,pending=false,conflicted=false;
-    const readForm=()=>inputs.map(field=>field.value);
+    const readForm=()=>inputs.map(field=>field===differentiated?field.checked:field.value);
+    function invalidInput(){
+      if(Number(startSel.value)>=Number(endSel.value))return "업무 종료는 시작보다 늦어야 합니다.";
+      if(!bizInt.validity.valid)return "업무 주기를 60~600초 사이의 정수로 입력하세요.";
+      if(!offInt.validity.valid||Number(offInt.value)<Number(bizInt.value))
+        return "비업무 주기는 업무 주기 이상 1,200초 이하의 정수로 입력하세요.";
+      const days=new Set(holidaysIn.value.split(",").map(day=>day.trim()).filter(Boolean));
+      if(days.size>3660)return "휴무일은 3,660일까지 등록할 수 있습니다.";
+      for(const day of days){
+        const date=new Date(day+"T00:00:00Z");
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||day.startsWith("0000")||!Number.isFinite(date.valueOf())||
+            date.toISOString().slice(0,10)!==day)return "휴무일에 실제 날짜를 입력하세요. 예) 2026-12-25";
+      }
+      return "";
+    }
     let loadedForm=[];
-    const binding=d=>d&&fileAndPrefs(d)&&Number.isSafeInteger(d.readback.file_updated_at)?
+    const binding=d=>d?.readback&&((fileAndPrefs(d)&&Number.isSafeInteger(d.readback.file_updated_at))||
+      (d.readback.file_version===null&&d.readback.file_updated_at===null))?
       JSON.stringify([d.policy.policy_version,d.readback.file_version,d.readback.file_updated_at]):null;
     const currentDraft=()=>Boolean(collectionDraft&&collectionDraft.scope===panelScope&&collectionDraft.generation===callerGeneration);
     function rememberDraft(){
@@ -1621,43 +1662,59 @@ window.AwqmV15Panels = (() => {
       const basis=binding(ready);
       collectionDraft=dirty&&basis&&values[4].length<=44000?
         {scope:panelScope,generation:callerGeneration,basis,values}:null;
-      draftNote.textContent=dirty?(collectionDraft?
-        "저장하지 않은 입력 · 같은 탭에서만 유지됩니다.":"저장하지 않은 입력 · 이 화면에서만 편집할 수 있습니다."):"";
+      if(dirty)box.dataset.edited="1";
+      else delete box.dataset.edited;
+      if(dirty&&!collectionDraft)box.dataset.settingsDirty="true";
+      else delete box.dataset.settingsDirty;
+      const error=invalidInput();
+      draftNote.textContent=error||(dirty?`저장하지 않은 입력 · ${differentiated.checked?
+        "업무 "+bizInt.value+"초 / 비업무 "+offInt.value+"초":"항상 "+bizInt.value+"초"}`:"");
+      saveBtn.disabled=!!error;
       discardDraft.hidden=!dirty;
     }
     function restoreDraft(d){
       if(!opts.canEdit||!currentDraft()) { collectionDraft=null;return; }
       discardDraft.hidden=false;
+      box.dataset.edited="1";
       if(collectionDraft.basis!==binding(d)){
         conflicted=true;
         draftNote.textContent="다른 화면에서 저장한 정책이 바뀌어 이전 입력을 적용하지 않았습니다. 이전 입력을 버린 뒤 새 값으로 편집하세요.";
         return;
       }
-      inputs.forEach((field,index)=>{field.value=collectionDraft.values[index];});
+      inputs.forEach((field,index)=>{
+        if(field===differentiated)field.checked=collectionDraft.values[index];
+        else field.value=collectionDraft.values[index];
+      });
       manual.open=true;
-      draftNote.textContent="저장하지 않은 입력 · 이 탭의 임시 입력을 복원했습니다.";
+      draftNote.textContent=invalidInput()||"저장하지 않은 입력 · 이 탭의 임시 입력을 복원했습니다.";
     }
     abandonCollectionPanel=()=>{
       if(!box.isConnected)return;
       if(ready)loadInputs(ready.policy);
+      delete box.dataset.settingsDirty;delete box.dataset.edited;
       ready=null;conflicted=false;closePreview();lock(true);
       discardDraft.hidden=true;
       draftNote.textContent="인증 또는 수집 소유권이 바뀌어 임시 입력을 지웠습니다. 화면을 다시 열어 확인하세요.";
     };
     const lock=value=>{
       for(const element of inputs)element.disabled=value||!opts.canEdit||!ready||conflicted;
-      saveBtn.disabled=value||!opts.canEdit||!ready||conflicted;
-      for(const element of presetButtons)element.disabled=saveBtn.disabled;
+      const locked=value||!opts.canEdit||!ready||conflicted;
+      saveBtn.disabled=locked||!!invalidInput();
+      discardDraft.disabled=value||!ready;
+      for(const element of presetButtons)element.disabled=locked;
     };
     function seconds(value){return Number.isSafeInteger(value)&&value>0?value:null;}
-    function cadenceText(d){
+    function displayStatus(d,label){
       const c=d.cadence||{};
       const effective=seconds(c.effective_seconds)||seconds(c.effective_base_seconds);
       const transition=d.policy?.business_interval===d.policy?.offhours_interval?null:seconds(c.next_transition_at);
+      effectiveNote.textContent=effective?
+        (desktopHost?"현재 기본 주기 · ":"설정 기준 예상 기본 주기 ")+effective+"초":"현재 기본 주기 확인 불가";
+      label=label||(fileAndPrefs(d)?"저장된 수집 정책":d.readback?.file_version?"일부 저장 상태만 확인":"별도 저장 파일 미확인");
       const receipt=d.worker_receipt;
       let evidence=" · 실행 중 수집기 적용은 확인되지 않았습니다.";
       if(receipt&&receipt.checked>0){
-        evidence=` · Service 일정에 읽힌 저장 버전 일치 ${receipt.matching_loaded}/${receipt.registered}대`+
+        evidence=` · 서비스 수집 일정과 저장 버전 일치 ${receipt.matching_loaded}/${receipt.registered}대`+
           ` · 다른 버전 ${receipt.other_loaded}대 · 일정 미확인 ${receipt.registered-receipt.checked}대`;
         evidence+=receipt.execution_checked>0?
           ` · 저장 이후 최근 1시간 정기 Radio 성공 기록 ${receipt.matching_executed}/${receipt.execution_checked}대`+
@@ -1666,24 +1723,23 @@ window.AwqmV15Panels = (() => {
         if(receipt.execution_checked>0&&receipt.matching_loaded>receipt.execution_checked)
           evidence+=` · 실행 증거 미확인 ${receipt.matching_loaded-receipt.execution_checked}대`;
       }
-      return (effective?" · 이 응답의 예상 기본 주기 "+effective+"초":" · 예상 주기 확인 불가")+
-        (transition?" · 다음 전환 "+kstTime(transition):"")+evidence;
+      status.textContent=label+(transition?" · 다음 전환 "+kstTime(transition):"")+evidence;
     }
     function loadInputs(p){
       startSel.value=String(p.business_start_hour);
       endSel.value=String(p.business_end_hour);
-      for(const [control,value,max] of [[bizInt,p.business_interval,600],[offInt,p.offhours_interval,1200]]){
-        if(Number.isSafeInteger(value)&&value>=60&&value<=max&&!Array.from(control.options).some(o=>o.value===String(value)))
-          control.append(new Option(value+"초",String(value)));
-        control.value=String(value);
-      }
+      bizInt.value=String(p.business_interval);
+      offInt.value=String(p.offhours_interval);
+      differentiated.checked=p.differentiated;
       holidaysIn.value=(p.holidays||[]).join(", ");
       loadedForm=readForm();
-      const selected=presets.findIndex(preset=>preset.business===p.business_interval&&preset.offhours===p.offhours_interval);
+      const selected=presets.findIndex(preset=>preset.business===p.business_interval&&preset.offhours===p.offhours_interval&&
+        (p.differentiated||preset.business===preset.offhours));
       presetButtons.forEach((button,i)=>button.setAttribute("aria-pressed",String(i===selected)));
       const label=presets[selected]?.label||"사용자 지정";
-      persisted.textContent=`읽어온 주기 조합: ${label} · ${p.business_interval}초 / ${p.offhours_interval}초`+
-        (p.differentiated===false?" · 시간대별 주기 구분 꺼짐":"");
+      persisted.textContent=!p.differentiated?`${label} · 상시 ${p.business_interval}초 · 시간대별 주기 구분 꺼짐`:
+        `${label} · 업무 ${p.business_interval}초 / 비업무 ${p.offhours_interval}초`+
+        ` · 평일 ${startSel.selectedOptions[0].textContent}~${endSel.selectedOptions[0].textContent} (한국 시간)`;
     }
     const canonicalDays=value=>Array.from(new Set(value||[])).sort().join(",");
     const sameEdit=(policy,draft)=>["business_start_hour","business_end_hour","business_interval","offhours_interval",
@@ -1696,14 +1752,14 @@ window.AwqmV15Panels = (() => {
 
     form.addEventListener("submit", async ev=>{
       ev.preventDefault();
-      if(!interactive()||!opts.canEdit||pending||!ready||pendingPreset||conflicted)return;
+      if(!interactive()||!opts.canEdit||pending||!ready||pendingPreset||conflicted||invalidInput())return;
       const draft={
         business_start_hour:Number(startSel.value),business_end_hour:Number(endSel.value),
         business_interval:Number(bizInt.value),offhours_interval:Number(offInt.value),
         holidays:holidaysIn.value.split(",").map(s=>s.trim()).filter(Boolean),
-        differentiated:ready.policy.differentiated,cadence_profile:ready.policy.cadence_profile,
+        differentiated:differentiated.checked,cadence_profile:ready.policy.cadence_profile,
       };
-      pending=true;lock(true);status.textContent="저장 상태를 확인하는 중입니다.";
+      pending=true;box.dataset.settingsSaving="true";lock(true);status.textContent="저장 상태를 확인하는 중입니다.";
       try{
         const fresh=await v15Get(path);
         if(!active())return;
@@ -1718,7 +1774,7 @@ window.AwqmV15Panels = (() => {
             discardDraft.hidden=false;
             draftNote.textContent="다른 화면에서 저장한 정책이 바뀌어 이전 입력을 적용하지 않았습니다.";
           }
-          status.textContent="다른 화면에서 수집 정책이 바뀌었습니다. 새 값을 확인하세요.";
+          displayStatus(ready,"다른 화면에서 수집 정책이 바뀌었습니다. 새 값을 확인하세요.");
           return;
         }
         if(!interactive())return;
@@ -1732,16 +1788,22 @@ window.AwqmV15Panels = (() => {
         if(receipt&&sameEdit(checked.policy,draft)&&fileAndPrefs(checked)){
           ready=checked;loadInputs(checked.policy);
           collectionDraft=null;discardDraft.hidden=true;draftNote.textContent="";
-          status.textContent="수집 정책 저장 확인"+cadenceText(checked);
+          delete box.dataset.settingsDirty;delete box.dataset.edited;
+          displayStatus(checked,"수집 정책 저장 확인");
+          if(desktopHost)void window.awqmRefreshDevices?.();
         }else{
           ready=null;
           const display=fileMatch&&desktopHost&&checked.readback?.preferences_match===false?
             "정책 파일은 확인했지만 Desktop 설정 저장소와 값이 다릅니다.":"저장 결과를 확정할 수 없습니다.";
-          status.textContent=display+" 화면을 다시 열어 확인하세요."+cadenceText(checked);
+          displayStatus(checked,display+" 화면을 다시 열어 확인하세요.");
         }
       }catch{
-        if(active()){ready=null;status.textContent="저장 결과를 다시 확인하지 못했습니다. 실행 중 수집기 적용도 확인되지 않았습니다.";}
-      }finally{pending=false;if(active())lock(false);}
+        if(active()){
+          ready=null;
+          effectiveNote.textContent="현재 기본 주기 확인 불가";
+          status.textContent="저장 결과를 다시 확인하지 못했습니다. 실행 중 수집기 적용도 확인되지 않았습니다.";
+        }
+      }finally{pending=false;delete box.dataset.settingsSaving;if(active())lock(false);}
     });
 
     async function load(){
@@ -1751,22 +1813,21 @@ window.AwqmV15Panels = (() => {
         if(!active())return;
         if(!incoming.policy||!incoming.policy.policy_version)throw Error("missing_policy");
         ready=incoming;loadInputs(ready.policy);restoreDraft(ready);
-        const label=fileAndPrefs(ready)?"저장된 수집 정책":ready.readback?.file_version?
-          "일부 저장 상태만 확인":"저장 파일 확인 전";
-        status.textContent=label+cadenceText(ready);
+        displayStatus(ready);
       }catch{
-        if(active())status.textContent="수집 정책을 불러오지 못했습니다.";
+        if(active()){
+          effectiveNote.textContent="현재 기본 주기 확인 불가";
+          status.textContent="수집 정책을 불러오지 못했습니다.";
+        }
       }finally{if(active())lock(false);}
     }
 
-    const diagTools = el("div", null, "panel-tools");
-    if (opts.onOpenDiagnostics) diagTools.append(btn("수집 진단 화면 열기", () => opts.onOpenDiagnostics()));
-    const selfStatus=selfDiagnosticsPanel();
-    if(opts.compactDesktop){
-      const advanced=el("details");advanced.id="settings-self-diagnostics";
-      advanced.append(el("summary","고급 · AWQM 자체 상태"),selfStatus);
-      box.append(status,persisted,draftNote,discardDraft,presetBar,plan,form,diagTools,advanced);
-    }else box.append(status,persisted,draftNote,discardDraft,presetBar,plan,form,diagTools,selfStatus);
+    const advanced=el("details");advanced.id="settings-self-diagnostics";
+    advanced.append(el("summary","AWQM 자체 상태 확인"),selfDiagnosticsPanel());
+    box.append(effectiveNote,persisted,status,
+      el("p","권장 주기 · 한국 시간 평일 08시부터 17시 전까지 1분, 그 외 시간과 등록한 휴무일 2분","obs-note"));
+    if(!opts.canEdit)box.append(el("p","수집 주기는 관리자만 변경할 수 있습니다.","obs-note"));
+    box.append(presetBar,plan,form,advanced);
     void load();
     return box;
   }
@@ -1856,6 +1917,10 @@ window.AwqmV15Panels = (() => {
       for (const input of Object.values(fields)) input.disabled = disabled;
       saveBtn.disabled = resetBtn.disabled = disabled;
       discardBtn.disabled = disabled || !dirty();
+      // Loading a saved policy may fail without creating a draft. Only an
+      // actual write must block navigation, including its read-back.
+      if (state) box.dataset.settingsDirty = String(dirty());
+      box.dataset.settingsSaving = String(busy && box.dataset.settingsDirty === "true");
     }
     toggle();
     function accept(d, label) {
@@ -1920,32 +1985,25 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
-  // UI-012: 3-Category Unified Backup & Restore Panel (사용자 설정 / 장비·운영 정책 / 관측 데이터).
+  // Individual settings files. Observation backups have a separate workflow.
   function unifiedDataBackupPanel(opts = {}) {
     const box = el("section", null, "panel v15-backup-hub");
     box.id = "v15-unified-backup-panel";
-    box.append(
-      el("h3", "백업 및 복원 (UI-012)"),
-      el("p", "사용자 설정 · 장비·운영 정책 · 관측 데이터의 3개 유형으로 분리 관리합니다. SSH 비밀번호·DPAPI·호스트 키·제어 원장(control/)은 일반 백업에 포함되지 않습니다.", "obs-note")
-    );
-
+    box.append(el("h3","항목별 설정 파일"));
     const grid = el("div", null, "v15-backup-cards");
-
-    // Card 1: 사용자 설정
+    box.append(grid);
     const c1 = el("section", null, "panel v15-backup-card");
     c1.dataset.backupCategory = "user_settings";
-    c1.append(
-      el("h4", "1. 사용자 설정"),
-      el("p", "테마·글자 크기·표 행 간격·접근성·테이블 표시 열/순서·검색 프리셋·메모·관심 장비를 백업/복원합니다.", "obs-note")
-    );
+    c1.append(el("h4", "내 화면과 관심 장비"));
     if (opts.userSettingsLegacyHost) c1.append(opts.userSettingsLegacyHost);
+    grid.append(c1);
+    if (opts.canPolicy === false) return box;
 
-    // Card 2: 장비·운영 정책
     const c2 = el("section", null, "panel v15-backup-card");
     c2.dataset.backupCategory = "device_policy";
     c2.append(
-      el("h4", "2. 장비·운영 정책"),
-      el("p", "수집 관리 정책(업무시간·휴무일·주기), 품질 판단 설정, AP 구역 매핑, WLC 그룹·지점 표시 메타데이터를 선택 백업/복원합니다. 비밀정보·신뢰 키·제어 증빙은 제외됩니다.", "obs-note")
+      el("h4", "장비 및 운영 정책"),
+      el("p", "수집 주기, 품질 기준, AP 구역을 선택해 복원할 수 있습니다. 장비 이름과 표시 그룹은 별도 장비 설정에서 복원하세요.", "obs-note")
     );
     const pStatus = el("p", "", "obs-note");
     const pActions = el("div", null, "panel-tools");
@@ -2076,17 +2134,7 @@ window.AwqmV15Panels = (() => {
     const pRestoreLbl = el("label", "정책 복원 파일 선택 "); pRestoreLbl.append(pFile);
     c2.append(pActions, pRestoreLbl, pStatus, pPreview);
 
-    // Card 3: 관측 데이터
-    const c3 = el("section", null, "panel v15-backup-card");
-    c3.dataset.backupCategory = "observation_data";
-    c3.append(
-      el("h4", "3. 관측 데이터"),
-      el("p", "RF·장애·조사 관측 DB 백업 및 보호 복원입니다. 온라인 복원 및 롤백 시에도 control/ 격리 제어 원장·재부팅 잠금·감사는 보호되며 진행 중 재부팅 관찰이 있으면 복원이 차단됩니다(FIX-02).", "obs-note")
-    );
-    if (opts.observationDataNote) c3.append(opts.observationDataNote);
-
-    grid.append(c1, c2, c3);
-    box.append(grid);
+    grid.append(c2);
     return box;
   }
 

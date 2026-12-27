@@ -56,7 +56,7 @@ from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
-from .hang_roles import RoleHeld, UNTRUSTED, confirmed_mm, registration_check
+from .hang_roles import RoleHeld, UNKNOWN as ROLE_UNKNOWN, UNTRUSTED, confirmed_mm, registration_check
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
@@ -2412,6 +2412,11 @@ class DeviceMonitor:
             self._login_verified_generation = None
             self._changed.notify_all()
 
+    @property
+    def login_blocked(self):
+        with self._lock:
+            return self._login_blocked
+
     def begin_reviewed_login_verification(self):
         """Open the serial review stage without ever clearing a common AAA hold."""
         with self._changed:
@@ -2637,6 +2642,9 @@ class DeviceMonitor:
                     self.diagnostics.check_ready()
                 if gate is not None:
                     ticket = gate.prepare(id, profile.host, resource_only=registered != "wlc")
+                proof = getattr(startup,"registration_proofs",{}).get(id)
+                if proof is not None and (ticket is None or ticket.keys != (proof[1],) or registered != proof[0]):
+                    raise RoleHeld(UNTRUSTED, "trust_required")
                 target = profile
                 if prepared is None and ticket is not None and len(ticket.keys) == 1:
                     # Pin the exact saved key before Paramiko can transmit the password.
@@ -2667,13 +2675,16 @@ class DeviceMonitor:
                     session = gate.admit(session, ticket)
                 elif gate is not None:
                     session = gate.admit_after_tofu(session, id, profile.host, resource_only=registered != "wlc")
-                if prepared is not None and getattr(session, "_passive_only", False):
-                    raise RoleHeld(UNKNOWN, "mapping_unavailable")
+                if (prepared is not None or proof is not None) and getattr(session, "_passive_only", False):
+                    raise RoleHeld(ROLE_UNKNOWN, "mapping_unavailable")
                 if gate is not None:
                     status = gate.status(id, profile.host)
                     if getattr(session, "_passive_only", False):
                         status = {"reason": "mapping_unavailable"}
-                    self._publish(id, stopped, role_check=registration_check(registered, status))
+                    checked = registration_check(registered, status)
+                    if proof is not None and checked["observed"] != registered:
+                        raise RoleHeld(ROLE_UNKNOWN, "conflict")
+                    self._publish(id, stopped, role_check=checked)
                 with self._lock:
                     slot.session = session
                     self._tray_generation += 1
@@ -2755,7 +2766,16 @@ class DeviceMonitor:
                     result = "success"
                     self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중",
                                   retry_at=None,last_transport_failure_at=None,**({"_startup_authenticated":True} if startup is not None else {}))
+                    ready = getattr(startup,"selection_ready",{}).get(id)
                     report(result)
+                    # Selected starts must finish the post-login desktop authority
+                    # and profile checks before the first poll. A stop wins while
+                    # waiting. Established collectors never consult browser state.
+                    if ready is not None:
+                        while not stopped.is_set() and not ready.wait(.1):
+                            pass
+                        if stopped.is_set():
+                            break
                     # Stagger the first collection, not SSH authentication.
                     # Existing bounded login overlap remains available.
                     collection_target, start_not_before = start_not_before, None

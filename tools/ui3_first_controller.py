@@ -1,56 +1,102 @@
-"""Exercise first WLC setup with locally generated fixture responses only."""
+"""Keyboard-only first setup and explicit startup with synthetic SSH results."""
+from concurrent.futures import Future
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from tools.browser_device_validation import server
+from awqm.device_monitor import DeviceMonitor, _initial
+from tools.desktop_http_fixture import server
+
+HOST = "192.0.2.41"
+PIN = "SHA256:" + "A" * 43
 
 
 def verify(browser):
     for password, approved in [("wrong-fixture-password", False), ("fixture-only-password", True)]:
-        with TemporaryDirectory() as root, server(root) as (base, token, devices):
+        probes, starts = [], []
+
+        def review(profiles, host, username, supplied, **options):
+            assert (host, username, supplied) == (HOST, "fixture", password)
+            probes.append(host)
+            if not approved:
+                return "auth_failed", None
+            with profiles._database() as db:
+                db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)", (host, PIN))
+            return "verified_wlc", PIN
+
+        def start(monitor, profile, supplied, *, probe, startup, **options):
+            assert approved and profile.host == HOST and supplied == password and not probe
+            assert startup.registration_proofs[profile.id] == ("wlc", PIN)
+            starts.append(profile.id)
+            with monitor._lock:
+                monitor._states[profile.id] = dict(_initial(profile), running=True, profile=profile,
+                    connection="SSH 인증 성공", observation="정상 관측", status="조회 완료",
+                    observed_at=time(), _startup_id=startup.id, _startup_authenticated=True,
+                    _startup_first_at=time())
+            done = Future()
+            done.set_result("success")
+            return done
+
+        def forbid(*args, **kwargs):
+            raise AssertionError("unexpected transport")
+
+        with (TemporaryDirectory() as root,
+              server(Path(root), monitor_factory=lambda _: DeviceMonitor(session_factory=forbid)) as (base, token, devices),
+              patch("awqm.device_web.inspect_unregistered_connection", side_effect=review),
+              patch.object(DeviceMonitor, "start", start)):
             page = browser.new_page(viewport={"width": 1366, "height": 768})
             page.goto(base + "#settings=" + token)
-            page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#nav [data-view=settings]").press("Enter")
             wizard = page.locator("#first-controller-wizard")
-            expect(wizard).to_be_visible(timeout=4000)
+            expect(wizard).to_be_visible()
             expect(wizard).to_have_attribute("data-step", "1")
             expect(page.locator("#username")).to_be_hidden()
-            expect(page.locator("#wizard-next")).to_be_disabled()
-            page.locator("#hosts").fill("192.0.2.41")
-            page.locator("#wizard-next").click()
+            next_step = page.locator("#wizard-next")
+            expect(next_step).to_be_disabled()
+            expect(next_step).to_be_in_viewport(ratio=.99)
+            page.locator("#hosts").fill(HOST + "\n\tinvalid")
+            next_step.press("Enter")
+            expect(page.locator("#wizard-address-result")).to_contain_text("2행 2번째")
+            expect(page.locator("#hosts")).to_be_focused()
+            page.locator("#hosts").fill(HOST)
+            expect(next_step).to_be_in_viewport(ratio=.99)
+            next_step.press("Enter")
             expect(wizard).to_have_attribute("data-step", "2")
-            expect(page.locator("#username")).to_be_visible()
-            assert not devices.monitor.requests
-            page.locator("#username").fill("fixture")
-            page.locator("#password").fill(password)
-            page.once("dialog",lambda dialog: dialog.accept())
-            page.locator("#wizard-test").click()
-            expected = "passed" if approved else "failed"
-            expect(page.locator("#wlc-connection-stages li").nth(1)).to_have_attribute("data-state", expected)
-            assert devices.monitor.requests == [("WLC-1", True)]
-            assert not any(state["running"] for state in devices.monitor.states.values())
+            expect(page.locator("#username")).to_be_focused()
+            assert not probes and not starts
+            page.keyboard.type("fixture")
+            page.keyboard.press("Tab")
+            page.keyboard.type(password)
+            page.locator("#wizard-test").press("Enter")
+            expect(wizard).to_have_attribute("data-step", "3")
+            confirm = page.locator("#wizard-start")
+            expect(confirm).to_be_focused()
+            assert probes == [HOST] and not starts and not devices.profiles.list()
+            expect(page.locator("#wizard-review-rows")).to_contain_text("조회 확인" if approved else "로그인 거부")
+            confirm.press("Enter")
+            expect(page.locator("#registration-overview")).to_be_visible()
             expect(page.locator("#password")).to_have_value("")
+            assert not starts
+            page.locator("#registration-overview").press("Enter")
+            expect(wizard).to_be_hidden()
+            expect(page.locator("#collection-slot")).to_have_value("WLC-1")
+            begin = page.locator("#start-selected-one")
+            assert not starts
             if approved:
-                checklist=page.locator("#wlc-connection-stages li")
-                expect(checklist).to_have_count(7)
-                expect(checklist.nth(3)).to_contain_text("권한 거부")
-                expect(checklist.nth(4)).to_contain_text("조회 성공")
-                expect(checklist.nth(5)).to_contain_text("조회 성공")
-                expect(checklist.nth(6)).to_contain_text("조회 권한 부족")
-                expect(wizard).to_have_attribute("data-step", "3")
-                page.locator("#wizard-start").click()
-                expect(page.locator("#heading")).to_have_text("종합 현황")
-                expect(wizard).to_be_hidden()
-                assert devices.monitor.requests == [("WLC-1", True), ("WLC-1", False)]
+                begin.press("Enter")
+                expect(page.locator("#device-control-state")).to_contain_text("첫 수집 완료", timeout=12000)
+                assert starts == ["WLC-1"]
             else:
-                expect(wizard).to_have_attribute("data-step", "2")
-                expect(page.locator("#wizard-start")).to_be_hidden()
-                expect(page.locator("#wizard-start")).to_be_disabled()
+                expect(begin).to_be_disabled()
+                expect(page.locator("#overview-start-hold")).to_contain_text("공통 계정 보호")
+                assert not starts
             page.close()
 
 
 if __name__ == "__main__":
     with sync_playwright() as playwright, playwright.chromium.launch() as browser:
         verify(browser)
-    print("First controller Chromium: PASS (no implicit login/start, probe separated from explicit collection)")
+    print("First controller keyboard: review, save and explicit startup are separate.")

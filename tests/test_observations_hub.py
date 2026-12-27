@@ -1510,12 +1510,12 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             self.assertNotIn('id="quality-client"', quality)
             self.assertIn('id="quality-incidents"', quality)
             self.assertIn('>장애 관리</button>', quality)
-            self.assertIn('data-settings-tab="collection" data-view="operations"', html)
+            self.assertNotIn('data-settings-tab="collection" data-view="operations"', html)
             self.assertNotIn('<details id="settings-advanced"', html)
             settings_tabs = html.split('<div id="settings-tabs"', 1)[1].split("</div>", 1)[0]
             self.assertEqual(
                 re.findall(r'data-settings-tab="([^"]+)"', settings_tabs),
-                ["devices", "collection", "quality", "data"],
+                ["devices", "collection", "quality", "data", "display"],
             )
 
         # All legacy API paths and S06 observation endpoints remain intact

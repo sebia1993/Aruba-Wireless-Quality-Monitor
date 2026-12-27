@@ -78,7 +78,7 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                     self.assertEqual(url.path, "/devices")
                     self.assertEqual(desktop.browser_url("https://awqm.example/"), "https://awqm.example/")
                     with opener.open(base + "devices") as page:
-                        self.assertIn("장비 및 계정 설정", page.read().decode())
+                        self.assertIn("첫 장비 연결", page.read().decode())
                     with self.assertRaises(HTTPError) as result:
                         opener.open(base + "api/snapshot")
                     self.assertEqual(result.exception.code, 404)

@@ -13,14 +13,14 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(re.findall('data-view="([^"]+)"', nav),
                              ['overview', 'observations', 'settings'])
             self.assertEqual(re.findall('data-settings-tab="([^"]+)"', page),
-                             ['devices', 'collection', 'quality', 'data'])
-            self.assertNotIn('data-settings-tab="display"', page)
+                             ['devices', 'collection', 'quality', 'data', 'display'])
+            self.assertIn('data-settings-tab="display"', page)
             self.assertNotIn('data-settings-tab="hang"', page)
             self.assertNotIn('<details id="settings-advanced"', page)
-            for old in ['operations', 'noc']:
-                self.assertIn(f'data-view="{old}"', page)
+            self.assertIn('id="overview-service-control"', page)
+            self.assertIn('data-view="noc"', page)
             self.assertIn('<details id="operator-display-settings"', page)
-            self.assertIn('<summary>화면 표시 옵션</summary>', page)
+            self.assertIn('<summary>글자, 색상 및 표 설정</summary>', page)
             for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
                 self.assertNotIn(f'id="{removed}"', page)
             self.assertIn('id="operator-collection-control"', page)

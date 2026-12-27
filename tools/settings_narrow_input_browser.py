@@ -25,13 +25,22 @@ def exercise(page, *, touch):
     if not nav.is_visible():
         activate(page.locator("#menu-toggle"))
     activate(nav)
+    toggle = page.locator("#settings-menu-toggle")
+    def expand_menu():
+        if toggle.is_visible() and toggle.get_attribute("aria-expanded")=="false":
+            activate(toggle)
+    expand_menu()
     tabs = page.get_by_role("tablist", name="환경 설정 분류")
     devices = tabs.get_by_role("tab", name="장비 및 계정")
-    collect = tabs.get_by_role("tab", name="수집 및 알림")
-    data = tabs.get_by_role("tab", name="데이터 관리")
+    collect = tabs.get_by_role("tab", name="수집 주기")
+    data = tabs.get_by_role("tab", name="데이터 및 백업")
     expect(devices).to_have_attribute("aria-selected", "true")
-    for tab in (devices, collect, data):
+    quality = tabs.get_by_role("tab",name="감시 및 알림")
+    display = tabs.get_by_role("tab",name="화면 표시")
+    for tab in (devices,collect,quality,data,display):
         fit(tab)
+    activate(devices)
+    activate(page.locator("#show-append"))
     field = page.locator("#append-device-hosts")
     fit(field)
     field.fill("192.0.2.10\ninvalid-address")
@@ -42,16 +51,23 @@ def exercise(page, *, touch):
     expect(warning).to_contain_text("형식 오류 1건: 2행 1번째")
     fit(warning)
 
+    expand_menu()
     if touch:
         activate(collect)
-        expect(collect).to_have_attribute("aria-selected", "true")
+        expect(page.locator("#settings-tab-collection")).to_have_attribute("aria-selected","true")
+        expand_menu()
         activate(data)
     else:
         devices.press("ArrowRight")
+        expand_menu()
         expect(collect).to_be_focused()
         collect.press("ArrowRight")
+        expand_menu()
+        expect(quality).to_be_focused()
+        quality.press("ArrowRight")
+        expand_menu()
         expect(data).to_be_focused()
-    expect(data).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#settings-tab-data")).to_have_attribute("aria-selected", "true")
     importer = page.get_by_role("button", name="수집 데이터 불러오기", exact=True)
     expect(importer).to_have_count(1)
     fit(importer)

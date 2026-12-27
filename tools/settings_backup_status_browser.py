@@ -13,7 +13,7 @@ from awqm.storage import Store
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_routes import open_settings_category
+from tools.ui3_routes import expand_observation_backup, open_settings_category
 
 NOW=1800000000
 
@@ -30,10 +30,8 @@ def cached(core, state):
 
 def data(page):
     page.set_default_timeout(7000)
-    open_settings_category(page,"데이터 관리")
-    primary=page.locator("#settings-backup-primary")
-    if primary.is_visible() and not primary.evaluate("node=>node.open"):
-        primary.locator(":scope > summary").click()
+    open_settings_category(page,"데이터 및 백업")
+    expand_observation_backup(page)
     storage = page.locator("#settings-storage-details")
     if storage.is_visible() and not storage.evaluate("node => node.open"):
         storage.locator(":scope > summary").click()
@@ -58,6 +56,8 @@ def main():
                 page=browser.new_page()
                 page.goto(url+"#settings="+key)
                 data(page)
+                expect(page.locator("#settings-backup-primary")).to_have_js_property("open",False)
+                expect(page.locator("#settings-observation-backup #desktop-backup-location")).to_be_visible()
                 expect(field(page,"core")).to_contain_text("이전 핵심 DB 백업 기록")
                 expect(field(page,"core")).to_contain_text("기록된 최근 성공")
                 expect(field(page,"aggregate")).to_contain_text("성공 기록 없음")
@@ -86,6 +86,17 @@ def main():
                 result=page.evaluate("""async () => (await (await fetch("/api/admin/status",
                     {headers:{"X-AWQM-View":document.body.dataset.sessionView}})).json()).maintenance""")
                 assert result==service and "fixture-private-directory" not in str(result)
+                expect(page.locator("#desktop-backup-location, #desktop-collection-location")).to_have_count(0)
+                viewer=browser.new_page()
+                login(viewer,url,"operator")
+                admin_reads=[]
+                viewer.on("request",lambda request: admin_reads.append(request.url) if "/api/admin/" in request.url else None)
+                data(viewer)
+                expect(viewer.locator("#settings-observation-backup")).to_contain_text("관리자만 조회")
+                expect(viewer.locator("#service-storage, #desktop-backup-location, #desktop-collection-location, [data-open-offline-analysis]")).to_have_count(0)
+                expect(viewer.locator('[data-backup-category="device_policy"], [data-backup-status]')).to_have_count(0)
+                expect(viewer.get_by_role("button",name="백업 상태 및 보존 정책 조회")).to_have_count(0)
+                assert not admin_reads,admin_reads
     print("Desktop and HTTPS report separate cached scheduled, on-demand protection and manual export status; no backup was invoked")
 
 

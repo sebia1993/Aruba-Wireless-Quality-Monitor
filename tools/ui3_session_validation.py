@@ -1,7 +1,7 @@
 """Real loopback TLS, shared cookies, two roles, no production credentials."""
 import os
 from tools.ui3_routes import open_ap_mode
-from tools.ui3_routes import expand_advanced_settings
+from tools.ui3_routes import expand_advanced_settings, expand_observation_backup
 import tempfile
 import threading
 from ipaddress import IPv4Network
@@ -50,6 +50,7 @@ def exercise(context, url, cert, auth):
     old.locator("#nav [data-view=settings]").click()
     expand_advanced_settings(old)
     old.locator("[data-settings-tab=data]").click()
+    expand_observation_backup(old)
     expect(old.locator("#service-storage")).to_contain_text("합성 크기 기준")
     expect(old.locator("#service-storage dd").first).not_to_have_text("확인 불가")
     old.get_by_role("button", name="백업 상태 및 보존 정책 조회").click()

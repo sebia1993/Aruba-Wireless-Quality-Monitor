@@ -1,35 +1,40 @@
 """Exercise the actual two-step paths for secondary operations views."""
 
 
+SETTINGS_LABELS = ["장비 및 계정", "수집 주기", "감시 및 알림", "데이터 및 백업", "화면 표시"]
+
+
 def open_settings_category(page, label):
-    """Enter through the visible Desktop tabs or the unchanged Service hub."""
-    if page.locator('body[data-host="desktop"]').count():
-        tabs = {"장비 관리":"devices", "모니터링":"collection", "데이터 관리":"data", "고급 설정":"collection"}
-        if label not in tabs:
-            raise ValueError("unknown Desktop settings category")
-        target = page.locator(f'#settings-tabs [data-settings-tab="{tabs[label]}"]')
-        if not target.is_visible():
-            page.locator("#nav [data-view=settings]").click()
-        target.click()
-        if label=="고급 설정":
-            panel = page.locator("#settings-collection-quality")
-            if not panel.evaluate("node=>node.open"):
-                panel.locator(":scope > summary").click()
-        return
-    menu = page.get_by_role("navigation", name="설정 바로가기", exact=True)
-    if not menu.is_visible():
-        back = page.get_by_role("button", name="설정으로 돌아가기", exact=True)
-        if back.is_visible():
-            back.click()
-        else:
-            page.locator("#nav [data-view=settings]").click()
-    menu.get_by_role("button", name=label, exact=True).click()
+    """Follow the visible shared menu, including the compact disclosure."""
+    aliases = {"장비 관리":"장비 및 계정", "모니터링":"수집 주기", "데이터 관리":"데이터 및 백업"}
+    label = aliases.get(label, label)
+    if label not in SETTINGS_LABELS:
+        raise ValueError("unknown settings category")
+    if not page.locator("#settings-menu").is_visible():
+        page.locator("#nav [data-view=settings]").click()
+    toggle = page.locator("#settings-menu-toggle")
+    if toggle.is_visible() and toggle.get_attribute("aria-expanded")=="false":
+        toggle.click()
+    page.locator("#settings-tabs").get_by_role("tab", name=label, exact=True).click()
+
+
+def expand_observation_backup(page):
+    panel = page.locator("#settings-observation-backup")
+    panel.wait_for()
+    if panel.evaluate("node=>node.tagName==='DETAILS'&&!node.open"):
+        panel.locator(":scope > summary").click()
+    return panel
+
+
+def open_service_control(page):
+    page.locator("#nav [data-view=overview]").click()
+    page.locator("#overview-service-control").click()
 
 
 def expand_settings_backup(page):
-    """Open the real Desktop data backup disclosure, preserving Service layout."""
+    """Open the settings-only backup disclosure."""
     panel=page.locator("#settings-backup-primary")
-    if panel.count() and not panel.evaluate("node=>node.open"):
+    if panel.count() and panel.evaluate("node=>node.tagName==='DETAILS'&&!node.open"):
         panel.locator(":scope > summary").click()
     return page.locator("#operator-unified-settings-bundle")
 
@@ -49,7 +54,7 @@ def open_secondary(page, view):
             page.locator("#nav [data-view=observations]").click()
         page.locator("#quality-incidents").click()
     elif view == "diagnostics":
-        expand_advanced_settings(page)
+        page.locator("#nav [data-view=overview]").click()
         page.get_by_role("button", name="수집 진단 화면 열기", exact=True).click()
     else:
         raise ValueError("unknown secondary view")
@@ -80,8 +85,7 @@ def open_interest(page, pinned=False):
 
 
 def open_display_options(page):
-    if not page.locator("#settings-tabs").is_visible():
-        open_settings_category(page,"장비 관리")
+    open_settings_category(page,"화면 표시")
     panel = page.locator("#operator-display-settings")
     if not panel.evaluate("n=>n.open"):
         panel.locator(":scope > summary").click()
@@ -111,11 +115,7 @@ def expand_ap_filters(page):
 
 def open_data_management(page):
     """Use the visible settings route and return the body-only import control."""
-    tab = page.locator('#settings-tabs [data-settings-tab="data"]')
-    if not tab.is_visible():
-        page.locator('#nav [data-view="settings"]').click()
-    tab.click()
-    tab.wait_for()
+    open_settings_category(page, "데이터 및 백업")
     entry = page.locator("#content [data-open-offline-analysis]")
     entry.wait_for()
     return entry
@@ -152,3 +152,27 @@ def open_all_ap(page):
         card.click()
     expect(card).to_have_attribute("aria-pressed","true")
     expect(page.locator("#obs-hub .obs-hub-body")).to_have_attribute("aria-busy","false")
+
+
+def open_device_control(page, device):
+    """Select a single device from the overview without starting a collection."""
+    page.locator("#nav [data-view=overview]").click()
+    control = page.locator("#overview-device-control")
+    control.wait_for()
+    if control.get_attribute("open") is None:
+        control.locator(":scope > summary").click()
+    page.locator("#collection-slot").select_option(device)
+
+
+def start_existing_devices(page):
+    """Start previously admitted Desktop devices, then enter command evidence."""
+    from playwright.sync_api import expect
+    page.locator("#nav [data-view=overview]").click()
+    start = page.locator("#header-collection-action")
+    expect(start).to_contain_text("점검 시작")
+    with page.expect_response(lambda r: r.request.method == "POST"
+            and r.url.endswith("/api/desktop/devices")
+            and r.request.post_data_json.get("action") == "startup_begin") as pending:
+        start.click()
+    assert pending.value.ok and pending.value.json()["ok"]
+    page.locator("#nav [data-view=observations]").click()

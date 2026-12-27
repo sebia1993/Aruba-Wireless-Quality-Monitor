@@ -38,15 +38,31 @@ def scenario(pw, case):
         assert retain(host,PIN,"verified_wlc",handle,_AttemptStop(stop,monotonic()+timeout))
         return "verified_wlc",PIN
 
-    def start(watch, profile, password, prepared):
-        assert prepared.binding[0] == profile.host
+    def start(watch, profile, password, *, probe, startup, **_):
+        assert handles[profile.host].close.call_count == 1 and not probe
+        assert startup.registration_proofs[profile.id]==("wlc",PIN)
+        future=Future()
         if case == "one-start-failed" and profile.host == HOSTS[1]:
-            raise RuntimeError("synthetic worker launch failed")
+            future.set_result("failed")
+            return future
         started.append(profile.host)
         with watch._lock:
             watch._states[profile.id]=dict(_initial(profile),profile=profile,running=True,
                                            status="조회 완료",connection="SSH 인증 성공")
-        prepared.close()
+
+        future.set_result("success")
+        return future
+
+    rechecked=[]
+    def inspect_one(watch, profile, password):
+        assert case=="none" and profile.host==HOSTS[1] and password=="fixture-only"
+        rechecked.append(profile.id)
+        with devices.profiles._database() as db:
+            db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)", (profile.host,PIN))
+        with watch._lock:
+            watch._states[profile.id]=dict(_initial(profile), profile=profile, running=False,
+                registration_authenticated=True, registration_fingerprint=PIN,
+                role_check={"observed":"wlc","reason":"verified"})
         future=Future()
         future.set_result("success")
         return future
@@ -56,7 +72,8 @@ def scenario(pw, case):
           (base,token,devices), pw.chromium.launch(
               executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser,
           patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect),
-          patch.object(DeviceMonitor,"start_reviewed",start)):
+          patch.object(DeviceMonitor,"inspect_registration",inspect_one),
+          patch.object(DeviceMonitor,"start",start)):
         page=browser.new_page()
         page.goto(base+"#settings="+token)
         verify(page)
@@ -66,7 +83,7 @@ def scenario(pw, case):
         page.locator("#password").fill("fixture-only")
         page.get_by_role("button",name="연결 확인",exact=True).click()
         summary=page.locator("#wizard-review-summary")
-        expect(summary).to_contain_text("연결 확인 3대")
+        expect(summary).to_contain_text("연결 확인 완료")
         review=page.locator("#wizard-review-rows")
         if case == "first-refused":
             expect(review.locator("li").first).to_contain_text("로그인 거부")
@@ -74,8 +91,8 @@ def scenario(pw, case):
         begin=page.locator("#wizard-start")
         healthy=case in ("all","one-start-failed")
         if healthy:
-            expect(summary).not_to_contain_text("확인 필요")
-            expect(begin).to_have_text("3대 등록 및 수집 시작")
+            expect(summary).to_contain_text("연결 확인 완료 3대 · 확인 필요 0대")
+            expect(begin).to_have_text("3대 모두 등록")
         else:
             expect(summary).to_contain_text("확인 필요 3대")
             expect(begin).to_have_text("3대 모두 등록")
@@ -83,19 +100,47 @@ def scenario(pw, case):
         expect(page.locator("#notice")).to_contain_text("장비 3대를 등록했습니다")
         rows=page.locator("#test-results tr[data-id]")
         expect(rows).to_have_count(3)
-        if case == "one-start-failed":
-            expect(page.locator("#notice")).to_contain_text("시작되지 않은 1대 확인 필요")
-            expect(page.locator("#test-summary")).to_contain_text("수집 중 2대 · 확인 필요 1대")
+        assert not started
+        expect(page.locator("#test-summary")).to_contain_text("수집 중 0대")
+        page.locator("#registration-overview").click()
+        boxes=page.locator("#overview-start-options input")
+        expect(boxes).to_have_count(3 if healthy else 0)
+        expect(page.locator("#start-selected")).to_be_disabled()
+        if healthy:
+            for box in boxes.all():
+                box.check()
+            with page.expect_request(lambda r:r.url.endswith("/api/desktop/devices") and
+                                     r.post_data_json.get("action")=="start_selected") as request:
+                page.locator("#start-selected").click()
+            assert request.value.post_data_json["ids"]==[p.id for p in devices.profiles.list()]
+            expect(page.locator("#test-summary")).to_contain_text(
+                "수집 중 3대" if case=="all" else "수집 중 2대",timeout=15000)
+        if case=="one-start-failed":
+            expect(page.locator("#test-summary")).to_contain_text("확인 필요 1대")
             expect(rows.first).to_contain_text(HOSTS[1])
             expect(rows.first).to_contain_text("수집 시작 실패")
             expect(page.locator("#test-results [data-registration-review=needs-confirmation]")).to_have_count(1)
             page.reload()
             expect(rows.first).to_contain_text("수집 시작 실패")
-        elif case == "all":
-            expect(page.locator("#test-summary")).not_to_contain_text("확인 필요")
-            expect(page.locator("#test-summary")).to_contain_text("점검 중인 장비 3 / 3대")
+        elif case=="all":
+            expect(page.locator("#test-summary")).to_contain_text("확인 필요 0대")
         else:
-            expect(page.locator("#test-summary")).to_contain_text("수집 중 0대 · 확인 필요 3대")
+            expect(page.locator("#test-summary")).to_contain_text("확인 필요 3대")
+        if case=="none":
+            # A failed address can be verified separately without retrying peers.
+            target=devices.profiles.list()[1]
+            page.locator("#collection-slot").select_option(target.id)
+            page.locator("#open-device-account").click()
+            expect(page.locator("#slot")).to_have_value(target.id)
+            page.locator("#device-attention-only").click()
+            with page.expect_request(lambda r:r.url.endswith("/api/desktop/devices") and
+                                     r.post_data_json.get("action")=="verify_device_batch") as recheck:
+                page.locator("#recheck-device").click()
+            assert recheck.value.post_data_json["ids"]==[target.id]
+            expect(page.locator("#test-summary")).to_contain_text("연결 확인 완료 1대 · 확인 필요 2대 · 수집 중 0대")
+            expect(rows).to_have_count(2)
+            expect(page.locator("#recheck-device")).to_be_hidden()
+            assert rechecked==[target.id]
         assert len(devices.profiles.list()) == 3
         assert tuple(seen) == (HOSTS[:1] if case == "first-refused" else HOSTS)
         assert tuple(started) == {"all":HOSTS,"one-start-failed":(HOSTS[0],HOSTS[2])}.get(case,())

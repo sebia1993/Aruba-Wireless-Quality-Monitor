@@ -415,13 +415,19 @@ class DesktopHandler(BaseHTTPRequestHandler):
             if backup_route:
                 return self._json(200, self.server.devices.wlc_metadata_backup(request))
             if (self.path == "/api/desktop/devices" and isinstance(request,dict)
-                    and request.get("action") in ("precheck_device_registration","cancel_device_registration_review","commit_device_registration")):
+                    and request.get("action") in ("precheck_device_registration","cancel_device_registration_review",
+                            "commit_device_registration","start_selected","verify_device_batch",
+                            "verify_start_device_batch","recheck_device_batch_role","test_wlc_exception")):
                 server, owner = self.server, self.server.client_owner
                 def authorize_registration():
                     return (bool(owner) and owner == server.client_owner and server.lifecycle() == "running"
                             and hmac.compare_digest(supplied,server.settings_token))
-                value = server.devices.registration_review_request(
-                    request,owner=owner,authorized=authorize_registration)
+                if request["action"] in ("precheck_device_registration","cancel_device_registration_review",
+                                          "commit_device_registration"):
+                    value = server.devices.registration_review_request(
+                        request,owner=owner,authorized=authorize_registration)
+                else:
+                    value = server.devices.dispatch(request,authorized=authorize_registration)
                 if not authorize_registration():
                     return self._json(403,{"error":"access_denied"})
                 return self._json(200,value)

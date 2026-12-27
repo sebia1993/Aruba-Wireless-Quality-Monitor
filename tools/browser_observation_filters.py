@@ -173,7 +173,8 @@ def verify(browser, server):
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         try:
             page.goto(base + "devices#settings=" + token)
-            expect(page.locator("#notice")).to_contain_text("점검 시작")
+            expect(page.locator("#test-summary")).to_contain_text("등록 2대")
+            expect(page.locator("#settings-open-overview")).to_be_visible()
             page.locator("[data-view=observations]").click()
             open_command_browser(page)
             opener = page.locator("#ssid-choice")

@@ -77,7 +77,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 page.locator("#noc-mode").click()
             elif view == "operations":
                 open_settings_category(page, "모니터링")
-                expect(page.locator("#interval")).to_be_visible()
+                expect(page.locator("#v15-collection-policy-panel")).to_be_visible()
             elif view in ("incidents","diagnostics"):
                 open_secondary(page,view)
             else:
@@ -86,9 +86,9 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
                 tabs = page.get_by_role("tablist", name="환경 설정 분류")
-                expect(tabs.get_by_role("tab")).to_have_text(["장비 및 계정", "수집 및 알림", "데이터 관리"])
+                expect(tabs.get_by_role("tab")).to_have_text(["장비 및 계정", "수집 주기", "감시 및 알림", "데이터 및 백업", "화면 표시"])
                 expect(tabs.get_by_role("tab", name="장비 및 계정", exact=True)).to_have_attribute("aria-selected", "true")
-            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
+            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "overview"}.get(view, view))
             if view == "overview":
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             if view == "noc":

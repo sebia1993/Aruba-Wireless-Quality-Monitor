@@ -44,10 +44,10 @@ def main():
                 def open_watch(p):
                     p.goto(url+"#settings="+key)
                     p.locator('#nav [data-view="settings"]').click()
-                    p.locator('[data-settings-tab="collection"]').click()
-                    advanced=p.locator("#settings-collection-quality")
-                    panel=advanced.locator("#availability-settings")
-                    expect(panel).not_to_be_visible()
+                    p.locator('[data-settings-tab="quality"]').click()
+                    panel=p.locator("#availability-settings")
+                    advanced=panel.locator("#ap-watch-conditions")
+                    expect(panel.get_by_role("button",name="AP 설정 저장")).not_to_be_visible()
                     advanced.locator(":scope > summary").click()
                     expect(panel.get_by_role("button",name="AP 설정 저장")).to_be_enabled(timeout=10000)
                     return panel
@@ -97,6 +97,7 @@ def main():
                 retention=browser.new_page()
                 open_watch(retention)
                 retention.locator('[data-settings-tab="data"]').click()
+                retention.locator("#settings-retention-reference > summary").click()
                 data_panel=retention.locator("#availability-retention")
                 expect(data_panel.get_by_label("장애 이력 보존일")).to_have_value("90")
                 expect(data_panel.get_by_label("장애 이력 보존일")).to_be_disabled()

@@ -27,6 +27,9 @@ class Attempt:
         self.lock=RLock();self.cancel=Event();self.started=time.monotonic()
         self.phase='preflight';self.reason=None;self.at=int(time.time());self.retry=0;self.blocked_stage=None;self.failure_at=None
         self.targets={};self.events=deque(maxlen=32);self.preflight={};self.recheck_owner=lambda:None;self.stops=set();self.retired=Event();self.retired_targets=set()
+        self.selected_ids = ()
+        self.selection_ready = {}  # First-poll barriers only, no browser or grant references.
+        self.registration_proofs = {}  # Private (role, host key) pairs, never part of a receipt.
         self.event('preflight')
     def event(self,phase,reason=None):
         with self.lock:
@@ -122,6 +125,8 @@ class StartupRecovery:
             if self.attempt and self.attempt.phase not in ('complete','blocked','cancelled','unchanged'):
                 return {'ok':True,'start_state':'already_starting','startup':self.attempt.snapshot()}
             attempt=Attempt(); self.attempt=attempt
+            if data.get("action") == "start_selected":
+                attempt.selected_ids = data["ids"]
             Thread(target=self._run,args=(attempt,dict(data)),daemon=True,name='AWQM-startup-recovery').start()
             return {'ok':True,'start_state':'starting','startup':attempt.snapshot()}
     def cancel_current(self,request_id=None):
@@ -143,7 +148,10 @@ class StartupRecovery:
             if a is None:return
             if not self.pending():self.attempt=None;self.preflight=None;return
             with a.lock:
-                if id in a.targets:
+                if id in a.selected_ids and not a.targets:
+                    # A stop during preflight wins even before target rows exist.
+                    a.request_cancel()
+                elif id in a.targets:
                     a.retired_targets.add(id);a.targets[id].update(state='held',reason='user_stopped',command=None)
     def invalidate(self):
         with self.lock:
@@ -175,17 +183,27 @@ class StartupRecovery:
                 saved=web._saved();paused=web._paused_hosts()
                 roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets and 'password' not in data else tuple(saved.values())
                 roster_identity=tuple(saved.values());scope_revision=web.observation_scope_revision
-                # C registration review deliberately does not schedule an
-                # unverified device. Match its existing admission cohort.
                 registration_review=getattr(web.profiles,"device_batch_reviews",lambda:{})()
-                roster=tuple(p for p in roster if p.id not in registration_review)
                 roles=web.profiles.device_roles()
+                selected = data.get("action") == "start_selected"
+                if selected:
+                    roster = web._selected_targets(data["ids"])
+                    for p in roster:
+                        if p.id in registration_review:
+                            roles[p.host] = registration_review[p.id]["state"].removeprefix("verified_")
+                else:
+                    # Header, startup and resume never implicitly approve a new device.
+                    roster=tuple(p for p in roster if p.id not in registration_review)
                 names=web.profiles.hostnames()
                 targets={p.id:{'state':'waiting','authenticated':False,'first_at':None,'role':roles.get(p.host,'wlc'),'label':names.get(p.id,(p.id,None))[0]} for p in roster
                                if p.host not in paused and not web.monitor.state(p.id).get('running')}
                 with a.lock:a.targets=targets
                 a.check()
-                result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})
+                if selected:
+                    result = web._begin_sequence("start_selected", None, targets=roster, authorized=data.get("authorized"))
+                    web._record_desktop_audit("desktop_collection_started", "selected")
+                else:
+                    result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})
                 data.clear()
                 if result.get('start_state') in ('all_paused','already_running','already_starting','registration_review_pending'):
                     with a.lock:a.targets.clear()

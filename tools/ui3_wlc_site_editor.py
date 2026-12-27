@@ -20,11 +20,12 @@ def main():
             page.on("request", lambda r: requests.append(r.post_data_json.get("action")) if
                     r.url.endswith("/api/desktop/devices") and r.method=="POST" else None)
             page.goto(base+"devices#settings="+token)
-            page.locator("[data-settings-tab=devices]").click()
+            from tools.ui3_routes import open_settings_category
+            open_settings_category(page, "장비 및 계정")
             page.locator("#group-panel > summary").click()
             editor = page.locator("#wlc-site-editor")
             expect(editor.locator("summary")).to_be_visible()
-            assert "wlc_sites" not in requests and "set_wlc_sites" not in requests
+            assert "wlc_sites" not in requests and "set_wlc_site_row" not in requests
             editor.locator("summary").click()
             choose=editor.locator("#wlc-site-controller")
             name=editor.locator("#wlc-site-name")
@@ -35,7 +36,7 @@ def main():
             expect(name).to_have_value("")
             expect(save).to_be_disabled()
             name.fill("합성 본관")
-            assert "set_wlc_sites" not in requests
+            assert "set_wlc_site_row" not in requests
             save.click()
             expect(status).to_contain_text("저장했습니다")
             expect(clear).to_be_enabled()
@@ -54,7 +55,7 @@ def main():
             clear.click()
             expect(status).to_contain_text("표시명을 해제했습니다")
             assert devices.profiles.wlc_sites()["group_names"] == {"WLC-2":"동시 편집"}
-            assert requests.count("set_wlc_sites") == 3
+            assert requests.count("set_wlc_site_row") == 3
             assert not devices.monitor.requests and not errors, errors
             # New local session restores only the saved label; editing still requires explicit opening.
             second=browser.new_page(viewport={"width":390,"height":840})

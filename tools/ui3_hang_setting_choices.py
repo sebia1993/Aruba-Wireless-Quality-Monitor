@@ -11,8 +11,9 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 def open_panel(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장애 감시").click()
+    page.locator("[data-settings-tab=quality]").click()
     details=page.locator("#v15-hang-advanced-details")
+    details.locator(":scope > summary").click()
     expect(details.get_by_role("heading",name="AP Hang 관찰")).to_be_visible()
     return details
 

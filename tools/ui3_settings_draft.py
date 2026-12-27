@@ -28,14 +28,16 @@ def verify(browser):
         expect(notice).to_have_count(0)
         page.reload()
         open_settings_category(page, "장비 관리")
-        page.locator("#wizard-manual").click()
+        devices.dispatch({"action":"configure","hosts":["192.0.2.40"],"username":"fixture",
+                          "password":"fixture-only-password","remember":False})
+        page.reload()
         bar = page.locator("#settings-draft-actions")
         hosts = page.locator("#hosts")
         expect(hosts).to_be_editable(timeout=4000)
         expect(bar).to_be_hidden()
         hosts.fill("192.0.2.41")
         expect(bar).to_be_visible(timeout=2000)
-        hosts.fill("")
+        hosts.fill("192.0.2.40")
         expect(bar).to_be_hidden()
         hosts.fill("192.0.2.41")
         page.once("dialog", lambda dialog: dialog.dismiss())
@@ -43,7 +45,7 @@ def verify(browser):
         expect(hosts).to_have_value("192.0.2.41")
         expect(bar).to_be_visible()
         bar.get_by_role("button", name="되돌리기", exact=True).click()
-        expect(hosts).to_have_value("")
+        expect(hosts).to_have_value("192.0.2.40")
         expect(bar).to_be_hidden()
         assert not devices.monitor.requests
 
@@ -62,65 +64,87 @@ def verify(browser):
         expect(hosts).to_have_value("192.0.2.41")
         assert not devices.monitor.requests, "Saving alone must not start WLC collection"
 
-        page.locator("[data-settings-tab=collection]").click()
-        interval = page.locator("#interval")
+        from tools.settings_policy_readback_browser import panel
+        cadence = panel(page)
+        interval = cadence.get_by_label("업무 주기",exact=True)
+        offhours = cadence.get_by_label("비업무 주기",exact=True)
+        save = cadence.get_by_role("button",name="수집 정책 저장")
         expect(interval).to_have_value("60")
+        def is_policy(request):
+            return (request.url.endswith("/api/desktop/analysis") and
+                    request.post_data_json.get("source")=="/api/v15/collection-policy")
         for seconds in (300, 120, 60):
-            preset = page.locator(f"[data-poll-seconds='{seconds}']")
+            preset = cadence.get_by_role("button",name=f"항상 {seconds//60}분",exact=True)
             preset.click()
+            cadence.get_by_role("button",name="입력에 반영").click()
             expect(interval).to_have_value(str(seconds))
-            expect(preset).to_have_attribute("aria-pressed", "true")
+            expect(offhours).to_have_value(str(seconds))
             blocked = []
             def hold_cadence_requests(route):
-                request = route.request
-                if request.method == "POST":
-                    action = request.post_data_json.get("action")
-                    if action == "interval" or (blocked and action == "read" and len(blocked) == 1):
-                        blocked.append(route)
-                        return
+                body=route.request.post_data_json
+                if body.get("source")=="/api/v15/collection-policy" and (
+                        "fields" in body or len(blocked)==1):
+                    blocked.append(route)
+                    return
                 route.continue_()
-            endpoint = "**/api/desktop/devices"
+            endpoint = "**/api/desktop/analysis"
             page.route(endpoint, hold_cadence_requests)
             try:
-                with page.expect_request(lambda request: request.url.endswith("/api/desktop/devices")
-                        and request.method == "POST" and request.post_data_json.get("action") == "interval"):
-                    page.locator("#save-interval").click()
+                with page.expect_request(lambda request:is_policy(request) and "fields" in request.post_data_json):
+                    save.click()
                 expect(interval).to_be_disabled()
-                expect(page.locator("[data-poll-seconds='120']")).to_be_disabled()
-                with page.expect_request(lambda request: request.url.endswith("/api/desktop/devices")
-                        and request.method == "POST" and request.post_data_json.get("action") == "read"):
+                expect(preset).to_be_disabled()
+                expect(cadence).to_have_attribute("data-settings-saving","true")
+                page.locator("[data-settings-tab=quality]").click()
+                expect(cadence).to_be_visible()
+                with page.expect_request(lambda request:is_policy(request) and "fields" not in request.post_data_json):
                     blocked[0].continue_()
                 expect(interval).to_be_disabled()
-                expect(page.locator("[data-poll-seconds='120']")).to_be_disabled()
+                expect(preset).to_be_disabled()
                 assert devices.profiles.poll_interval() == seconds
                 blocked[1].continue_()
                 expect(interval).to_be_editable()
-                expect(page.locator("#local-period-preview")).to_have_text(f"현재 저장값: {seconds}초")
-                expect(page.locator("#save-interval")).to_be_disabled()
+                expect(preset).to_have_attribute("aria-pressed", "true")
+                expect(cadence.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+                expect(cadence.locator("[data-cadence-persisted]")).to_contain_text(f"항상 {seconds//60}분")
+                expect(cadence).not_to_have_attribute("data-settings-saving","true")
+                expect(cadence.get_by_role("button",name="수집 정책 입력 버리기")).to_be_hidden()
             finally:
                 page.unroute(endpoint, hold_cadence_requests)
         assert devices.profiles.poll_interval() == 60
         assert not devices.monitor.requests
         expect(notice).to_have_count(0)
         interval.fill("61")
-        expect(bar).to_be_visible()
-        bar.get_by_role("button", name="되돌리기", exact=True).click()
+        expect(save).to_be_disabled()
+        cadence.get_by_role("button",name="수집 정책 입력 버리기").click()
         expect(interval).to_have_value("60")
-        expect(bar).to_be_hidden()
+        offhours.fill("120")
         interval.fill("61")
+        save.click()
+        expect(cadence.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+        assert devices.profiles.poll_interval() == 61
+        open_settings_category(page, "감시 및 알림")
         page.locator("#alerts-enabled").check()
         expect(bar).to_be_visible()
         bar.get_by_role("button", name="저장", exact=True).click()
         expect(bar).to_be_hidden()
-        expect(interval).to_have_value("61")
         expect(page.locator("#alerts-enabled")).to_be_checked()
         assert not devices.monitor.requests
 
-        # If the second write fails, preserve its draft without rolling back the
-        # first confirmed save, claiming both saved, or repeating the first POST.
-        interval.fill("62")
-        page.locator("#alerts-enabled").uncheck()
+        # The two settings have independent save points. A later failed alert
+        # write must preserve its draft and never repeat the confirmed cadence.
         mutations = []
+        def observe_policy(request):
+            if is_policy(request) and "fields" in request.post_data_json:
+                mutations.append("collection_policy")
+        page.on("request",observe_policy)
+        cadence=panel(page)
+        interval.fill("62")
+        save.click()
+        expect(cadence.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+        expect(interval).to_have_value("62")
+        open_settings_category(page, "감시 및 알림")
+        page.locator("#alerts-enabled").uncheck()
         def fail_alert_save(route):
             request = route.request
             if request.method == "POST":
@@ -135,19 +159,21 @@ def verify(browser):
         bar.get_by_role("button", name="저장", exact=True).click()
         expect(page.locator("#notice")).to_contain_text("시험 저장 실패")
         expect(bar).to_be_visible()
-        expect(interval).to_have_value("62")
         expect(page.locator("#alerts-enabled")).not_to_be_checked()
-        assert mutations == ["interval", "alerts"]
+        assert mutations == ["collection_policy", "alerts"]
         assert devices.profiles.poll_interval() == 62
         assert devices.profiles.alerts_enabled() is True
         bar.get_by_role("button", name="되돌리기", exact=True).click()
         expect(bar).to_be_hidden()
         expect(page.locator("#alerts-enabled")).to_be_checked()
-        assert mutations == ["interval", "alerts"]
+        assert mutations == ["collection_policy", "alerts"]
+        page.remove_listener("request",observe_policy)
+        page.unroute("**/api/desktop/devices",fail_alert_save)
         assert not devices.monitor.requests
         page.reload()
-        open_settings_category(page, "모니터링")
+        panel(page)
         expect(interval).to_have_value("62")
+        open_settings_category(page,"감시 및 알림")
         expect(page.locator("#alerts-enabled")).to_be_checked()
         def open_retention():
             open_settings_category(page, "데이터 관리")

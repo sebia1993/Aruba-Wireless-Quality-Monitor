@@ -414,6 +414,7 @@ window.AwqmUnified = (() => {
   };
   function operatorRoute(view, requested) {
     const key=requested==="physical"?"ap":requested;
+    if(view==="settings"&&["devices","collection","quality","data","display","groups","account","hang","advanced","program"].includes(key))return {view,tab:key};
     if(view==="observations" && observationTabs.includes(key))return {view,tab:key};
     if(view==="incidents" && typeof key==="string" && Object.hasOwn(incidentRoutes,key))
       return {view,tab:key,section:incidentRoutes[key]};

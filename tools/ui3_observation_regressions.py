@@ -2,6 +2,7 @@
 from tools.ui3_routes import open_ap_mode, open_all_ap
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tools.ui3_routes import start_existing_devices
 from threading import Event
 from unittest.mock import patch
 
@@ -87,13 +88,13 @@ def check_desktop(browser, root, view):
             finally:
                 finished.set()
         with patch.object(devices, "_finish_sequence", side_effect=signal_finish):
-            page.locator("#start").click()
+            start_existing_devices(page)
             assert finished.wait(5), "synthetic WLC start batch did not finish"
         # Acknowledgment/navigation can precede publication of the very
         # fast synthetic batch. Read once after completion, do not add a
         # device start or depend on the next background poll.
         page.evaluate("window.awqmRefreshDevices()")
-        expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 1 / 1대")
+        expect(page.locator("#test-summary")).to_contain_text("수집 중 1대")
         calls = list(devices.monitor.requests)
         assert calls == [("WLC-1", False)], calls
         state = devices.monitor.states["WLC-1"]

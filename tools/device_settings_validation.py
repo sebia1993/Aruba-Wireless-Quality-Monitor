@@ -301,8 +301,9 @@ def slot(call, id="WLC-1"):
 
 
 def configure(call, password, *, remember=False, start=False):
-    return call({"action": "configure_start" if start else "configure", "username": USER, "password": password, "remember": remember,
-                 "hosts": HOSTS})
+    result = call({"action": "configure", "username": USER, "password": password, "remember": remember,
+                   "hosts": HOSTS})
+    return call({"action":"start_all"}) if start else result
 
 
 def check_packaged_radio_blocks(call, capture, device_id, controller, *, scenario):

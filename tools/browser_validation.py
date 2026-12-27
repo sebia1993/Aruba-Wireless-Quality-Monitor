@@ -3,7 +3,7 @@
 Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
-from tools.ui3_routes import open_ap_mode, open_interest, expand_ap_secondary
+from tools.ui3_routes import expand_observation_backup, open_service_control, open_ap_mode, open_interest, expand_ap_secondary
 from tools.ui3_routes import expand_advanced_settings, expand_incident_tools, open_display_options, open_secondary, open_settings_category
 import argparse
 import base64
@@ -334,7 +334,7 @@ def check_anchor_and_rf_evidence(page, view):
     with view.lock:
         view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence,
                                                 "cli_capabilities":[version]}]}
-    page.locator('[data-settings-tab="collection"]').click()
+    open_service_control(page)
     page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
     matrix=page.locator("details").filter(has=page.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True))
     matrix.locator("summary").click()
@@ -358,6 +358,7 @@ def open_advanced(page):
     open_settings_category(page, "데이터 관리")
     data_tab = page.locator('[data-settings-tab="data"]')
     expect(data_tab).to_have_attribute("aria-pressed","true")
+    expand_observation_backup(page)
     page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
 
 
@@ -770,7 +771,7 @@ def browser_test(output, display_channels=()):
                             page.locator('#nav [data-view="settings"]').click()
                             open_settings_category(page, "장비 관리")
                             expect(page.locator('[data-settings-tab="advanced"]')).to_have_count(0)
-                            page.locator('[data-settings-tab="data"]').click()
+                            open_settings_category(page,"데이터 및 백업")
                             expect(page.get_by_role("button",name="관리자 상태 화면 열기",exact=True)).to_have_count(0)
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
@@ -890,7 +891,7 @@ def browser_test(output, display_channels=()):
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
                         expect(page.get_by_text("7일 이내 만료 임박",exact=False)).to_be_visible()
                         expect(page.get_by_text("등록 계정 · 관리자 1명 · 운영자 1명",exact=True)).to_be_visible()
-                        page.locator('[data-settings-tab="collection"]').click()
+                        open_service_control(page)
                         check_collection_reauthentication(page,operations)
                         result["scenarios"]["admin_collection_reauthentication"]="pass"
                         open_advanced(page)
@@ -905,7 +906,8 @@ def browser_test(output, display_channels=()):
                         result["scenarios"]["authenticated_local_mac_roaming_timeline"]="pass"
                         result["scenarios"]["uac_status_and_trigger_channel"]="pass"
                         expand_advanced_settings(page)
-                        page.locator('[data-settings-tab="data"]').click()
+                        open_settings_category(page,"데이터 및 백업")
+                        expand_observation_backup(page)
                         with page.expect_response(lambda response: response.url.endswith("/api/admin/status")) as retention_status:
                             page.get_by_role("button", name="백업 상태 및 보존 정책 조회",exact=True).click()
                         require(retention_status.value.ok, "authenticated retention status read")

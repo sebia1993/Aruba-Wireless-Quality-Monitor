@@ -61,7 +61,7 @@ def _verify_startup_handoff(browser, server):
                 page.goto(base + "#settings=" + token, wait_until="commit")
             response = receipt.value
             assert response.status == 200 and response.json()["header_control"]["state"] == "no_devices"
-            expect(page.locator("#notice")).to_contain_text("WLC 관리 IP를 입력하세요")
+            page.wait_for_function("() => snapshot?.slots?.length===0")
             assert page.evaluate("typeof window.awqmOperatorLocalCollection") == "undefined"
             assert len(delayed_module) == 1
             delayed_module.pop().continue_()
@@ -152,14 +152,23 @@ def _verify_start_failure(browser, server):
                 page.evaluate("awqmRefreshDevices()")
                 expect(warning).to_contain_text("maintenance_state_unwritable")
                 expect(warning).not_to_contain_text("이력 저장 일시 중단")
-                page.locator("#start").click()
-                expect(warning).to_contain_text("storage_locked")
-                expect(page.locator("#start")).to_be_enabled()
+                def request_and_confirm_failure():
+                    page.locator("#settings-open-overview").click()
+                    prior=devices.startup.status()["startup"].get("id")
+                    with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
+                            and r.request.post_data_json.get("action")=="startup_status"
+                            and r.json().get("startup",{}).get("id")!=prior):
+                        start.click()
+                    expect(receipt_panel).to_contain_text("storage_locked")
+                    expect(start).to_be_enabled()
+                request_and_confirm_failure()
+                open_settings_category(page,"장비 및 계정")
                 page.locator("#password").fill("fixture-only-password")
                 page.once("dialog", lambda dialog: dialog.accept())
-                page.locator("#start").click()
+                page.locator("#save").click()
                 expect(page.locator("#password")).to_have_value("")
-                expect(warning).to_contain_text("storage_locked")
+                assert attempts.call_count == 2
+                request_and_confirm_failure()
                 assert attempts.call_count == 3
 
                 storage.pop("warning")
@@ -323,6 +332,7 @@ def verify(browser, server):
             devices.dispatch(profile)
             devices.monitor.provision_existing_trust(profile["hosts"])
             page.reload()
+            page.locator("#nav [data-view=overview]").click()
             expect(button).to_contain_text("점검 시작")
             page.evaluate("awqmOperatorLocalCollection(null)")
             expect(button).to_be_disabled()

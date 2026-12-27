@@ -17,7 +17,7 @@ def verify(page):
     tabs = page.get_by_role("tablist", name="환경 설정 분류")
     expect(tabs).to_be_visible(timeout=4000)
     expect(tabs.get_by_role("tab")).to_have_text(
-        ["장비 및 계정", "수집 및 알림", "데이터 관리"], timeout=4000)
+        ["장비 및 계정", "수집 주기", "감시 및 알림", "데이터 및 백업", "화면 표시"], timeout=4000)
     expect(tabs.get_by_role("tab", name="장비 및 계정")).to_have_attribute("aria-selected", "true")
 
 
@@ -33,6 +33,7 @@ def run():
                 page = browser.new_page(viewport={"width": 1366, "height": 768})
                 page.goto(base + "#settings=" + token)
                 verify(page)
+                page.locator("#show-append").click()
                 field = page.locator("#append-device-hosts")
                 field.fill("192.0.2.10,192.0.2.11\t2001:db8::12\n192.0.2.11 invalid")
                 page.get_by_role("button", name="주소 먼저 확인").click()

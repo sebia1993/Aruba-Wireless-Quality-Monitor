@@ -3,11 +3,11 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tools.ui3_routes import open_settings_category, open_device_control
 
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.hang_roles import MM
-from tools.ui3_routes import open_settings_category
 from tools.ui2_local_scale import local_server
 
 
@@ -30,7 +30,10 @@ def run():
                 page.goto(base + "/#settings=" + token)
                 open_settings_category(page, "장비 관리")
                 page.locator("#slot").select_option("WLC-1")
+                open_device_control(page, "WLC-1")
                 page.locator("#retry").click()
+                page.wait_for_function("() => !busy && !snapshot.testing")
+                open_settings_category(page, "장비 및 계정")
                 proof = page.locator("#device-role-proof")
                 expect(proof).to_contain_text("등록 불일치로 수집 보류")
                 expect(proof).to_contain_text("확인 역할 MM")
@@ -43,7 +46,10 @@ def run():
                 change.click()
                 expect(page.locator("#device-role")).to_have_value("mm")
                 expect(change).to_be_hidden()
+                open_device_control(page, "WLC-1")
                 page.locator("#retry").click()
+                page.wait_for_function("() => !busy && !snapshot.testing")
+                open_settings_category(page, "장비 및 계정")
                 expect(proof).to_contain_text("확인 역할 MM")
                 expect(change).to_be_hidden()
                 assert probes == ["192.0.2.1"] and len(wires) == 2

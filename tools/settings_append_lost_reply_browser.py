@@ -11,7 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 from awqm.device_monitor import DeviceMonitor, _initial
 from awqm.registration_preview import _AttemptStop
 from tools.desktop_http_fixture import server
-from tools.ui3_settings_three_tabs import verify
+
 
 OLD = tuple(f"192.0.2.{n}" for n in range(1, 5))
 NEW = "192.0.2.5"
@@ -50,7 +50,9 @@ def run():
         prior = [devices.monitor.state(old.id) for old in existing]
         page = br.new_page(viewport={"width": 430, "height": 850}, has_touch=True)
         page.goto(base+"#settings="+token)
-        verify(page)
+        from tools.ui3_routes import open_settings_category
+        open_settings_category(page,"장비 및 계정")
+        page.locator("#show-append").click()
         page.locator("#append-device-hosts").fill(NEW)
         page.locator("#append-devices").click()
         confirm = page.locator("#append-confirm-review")
@@ -73,8 +75,8 @@ def run():
         assert tuple(p.host for p in devices.profiles.list()) == (*OLD, NEW)
         assert [devices.monitor.state(old.id) for old in existing] == prior
         assert devices.profiles.shared_credentials()[1] == "fixture-only"
-        assert starts == [NEW] and sent == ["commit_device_registration"]
-    print("S08 lost reply: one append/start, automatic list readback, no existing reconnect/credential change")
+        assert not starts and sent == ["commit_device_registration"]
+    print("S08 lost reply: one append without start, automatic list readback, no existing reconnect/credential change")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Actual loopback Chromium tests for the existing WLC probe's evidence boundaries."""
 from tempfile import TemporaryDirectory
+from tools.ui3_routes import open_settings_category, open_device_control
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -16,7 +17,10 @@ def verify(browser):
 
         def check(wlc, expected):
             page.locator("#slot").select_option(wlc)
+            open_device_control(page, wlc)
             page.locator("#retry").click()
+            page.wait_for_function("() => !busy && !snapshot.testing")
+            open_settings_category(page, "장비 및 계정")
             expect(rows).to_have_count(3, timeout=2500)
             for n, code in enumerate(expected):
                 expect(rows.nth(n)).to_have_attribute("data-state", code)
@@ -35,7 +39,10 @@ def verify(browser):
         devices.profiles.configure_shared("fixture", "wrong-fixture-password", False, ["192.0.2.1"])
         page = browser.new_page()
         page.goto(base + "devices#settings=" + token)
+        open_device_control(page, "WLC-1")
         page.locator("#retry").click()
+        page.wait_for_function("() => !busy && !snapshot.testing")
+        open_settings_category(page, "장비 및 계정")
         rows = page.locator("#wlc-connection-checks li")
         expect(rows.nth(0)).to_have_attribute("data-state", "passed")
         expect(rows.nth(1)).to_have_attribute("data-state", "failed")

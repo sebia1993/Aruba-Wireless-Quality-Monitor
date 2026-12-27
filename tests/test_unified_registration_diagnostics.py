@@ -12,7 +12,7 @@ from tools.unified_installed_trial import registration_step
 
 class RegistrationDiagnosticTests(TestCase):
     def test_real_http_failure_is_categorical_and_never_retried(self):
-        actions = ("interval", "quiet_collection", "read", "configure_start")
+        actions = ("interval", "quiet_collection", "read", "configure", "start_all")
         votes = []
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -54,7 +54,7 @@ class RegistrationDiagnosticTests(TestCase):
     def test_success_returns_same_payload_exactly_once(self):
         payload = {"ok":True}
         seen = []
-        data = {"action":"configure_start"}
+        data = {"action":"configure"}
         def request(actual):
             seen.append(actual)
             return payload

@@ -90,12 +90,13 @@ class Phase1SSHHardeningTests(unittest.TestCase):
             try:
                 started = time.monotonic()
                 web.dispatch({
-                    "action": "configure_start",
+                    "action": "configure",
                     "hosts": hosts,
                     "username": "common",
                     "password": "fixture-only",
                     "remember": False,
                 })
+                web.dispatch({"action":"start_all"})
                 _until(
                     # Poll in-memory readiness before taking the login lock for a full SQLite-backed snapshot.
                     lambda: all(monitor.state(f"WLC-{i}")["observed_at"] is not None for i in range(2, 9))
@@ -126,12 +127,13 @@ class Phase1SSHHardeningTests(unittest.TestCase):
             web = DeviceWeb(store, monitor)
             try:
                 web.dispatch({
-                    "action": "configure_start",
+                    "action": "configure",
                     "hosts": [f"192.0.2.{i}" for i in range(1, 6)],
                     "username": "common",
                     "password": "wrong-fixture-password",
                     "remember": False,
                 })
+                web.dispatch({"action":"start_all"})
                 _until(lambda: not web.dispatch({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})["testing"])
                 snapshot = web.dispatch({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
                 self.assertEqual(attempts, ["WLC-1"])
@@ -236,12 +238,13 @@ class Phase1SSHHardeningTests(unittest.TestCase):
             web = DeviceWeb(profiles, monitor)
             try:
                 web.dispatch({
-                    "action": "configure_start",
+                    "action": "configure",
                     "hosts": ["192.0.2.1", "192.0.2.2"],
                     "username": "common",
                     "password": "fixture-only",
                     "remember": False,
                 })
+                web.dispatch({"action":"start_all"})
                 # Wait for WLC-1 to disconnect, fail session.close(), and become isolated.
                 _until(lambda: monitor.state("WLC-1")["isolated"] is True, timeout=5.0)
                 st1 = monitor.state("WLC-1")
@@ -325,12 +328,13 @@ class Phase1SSHHardeningTests(unittest.TestCase):
             web = DeviceWeb(store, monitor)
             try:
                 web.dispatch({
-                    "action": "configure_start",
+                    "action": "configure",
                     "hosts": ["192.0.2.10"],
                     "username": "common",
                     "password": "fixture-only",
                     "remember": False,
                 })
+                web.dispatch({"action":"start_all"})
                 _until(lambda: not web.dispatch({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})["testing"])
                 snap = web.dispatch({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
                 slot = snap["slots"][0]

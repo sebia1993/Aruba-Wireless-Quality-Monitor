@@ -23,7 +23,7 @@ _REGISTRATION_REASONS = frozenset({
     "database_integrity_failed", "future_database_schema", "service_owner_required",
     "settings_restore_control_busy", "access_denied", "invalid_lifecycle_request",
 })
-_REGISTRATION_ACTIONS = ("interval", "quiet_collection", "read", "configure_start")
+_REGISTRATION_ACTIONS = ("interval", "quiet_collection", "read", "configure", "start_all")
 
 
 def registration_step(devices, data, profile):
@@ -110,8 +110,9 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
             state = registration_step(devices, {"action":"read", "id":None, "table":"Radio", "page":0}, profile)
             if state["quiet_collection"]["effective_seconds"] != 60:
                 raise RuntimeError("Expected a 60-second synthetic collection interval")
-            registration_step(devices, {"action":"configure_start", "username":"fixture-operator", "password":"fixture-only",
+            registration_step(devices, {"action":"configure", "username":"fixture-operator", "password":"fixture-only",
                      "remember":True, "hosts":["127.0.0.22"]}, profile)
+            registration_step(devices, {"action":"start_all"}, profile)
         else:
             state = devices({"action":"read", "id":"WLC-1", "table":"Radio", "page":0})
             if len(state["slots"]) != 1 or state["slots"][0]["running"] or state["local_ownership"] != "idle":

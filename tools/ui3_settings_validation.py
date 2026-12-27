@@ -68,6 +68,7 @@ def run():
                                           and r.request.post_data_json.get("action") == "configure") as response:
                     page.locator("#save").click()
                 assert len(writes)==1
+                assert type(response.value.request.post_data_json["revision"]) is int
                 if response.value.status != 200:
                     raise AssertionError("Fixture account save failed")
                 expect(page.locator("#configuration-draft")).to_be_hidden()
@@ -102,7 +103,7 @@ def run():
                 expect(page.locator("#desktop-storage")).to_contain_text("합성 크기 기준")
                 expect(page.locator("#data-settings")).to_contain_text("복구")
                 expect(page.locator("#storage-policy")).to_contain_text("유지보수 상태")
-                show("collection")
+                show("devices")
                 # The existing service transition remains available under the
                 # intentional advanced disclosure, not as a primary setting.
                 service = page.locator("#settings-service-advanced")
@@ -112,7 +113,9 @@ def run():
                 expect(page.locator("#prepare-handoff")).to_be_visible()
                 service.locator(":scope > summary").press("Enter")
                 expect(page.locator("#prepare-handoff")).to_be_hidden()
-                expect(page.locator("#interval")).to_be_editable()
+                show("collection")
+                page.locator("#settings-manual-cadence > summary").click()
+                expect(page.get_by_label("업무 주기",exact=True)).to_be_editable()
                 show("groups")
                 expect(page.locator("#group-name")).to_have_value("본관 HA")
                 page.locator("#group-name").fill("본관 HA 수정")

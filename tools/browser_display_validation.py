@@ -55,7 +55,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
-        parent = {"incidents":"observations", "diagnostics":"settings"}.get(view,view)
+        parent = {"incidents":"observations", "diagnostics":"overview"}.get(view,view)
         menu = page.locator(f'#nav [data-view="{parent}"]')
         if view in ("incidents","diagnostics"):
             open_secondary(page,view)
@@ -64,7 +64,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
         expect(menu).to_have_attribute("aria-current", "page")
         if view == "settings":
             open_settings_category(page, "데이터 관리")
-            expect(page.get_by_role("tab", name="데이터 관리", exact=True)).to_have_attribute("aria-selected", "true")
+            expect(page.locator("[data-settings-tab=data]")).to_have_attribute("aria-selected", "true")
         if view == "observations":
             # The default review list may legitimately be empty when the seeded
             # AP has no current verified incident. Enter the explicit inventory
@@ -81,6 +81,8 @@ def check_page(page, views, width, height, dpi, zoom, theme):
         # hidden panel would not increase the document's total scroll width.
         issues = layout_issues(page)
         if view == "settings":
+            from tools.ui3_routes import expand_observation_backup
+            expand_observation_backup(page)
             page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
             expect(page.get_by_role("button", name="관리자 상태 조회", exact=True)).to_be_visible()
             issues += ["admin: " + issue for issue in layout_issues(page)]
@@ -158,7 +160,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
 def display_matrix(playwright, channels, root, url, spki, cookies):
     views = {"overview":"#content .kpis", "observations":"#obs-hub .obs-hub-body .table-wrap tbody tr",
              "incidents":"#incidents-hub .inc-tabs", "diagnostics":"#diag-wlc-filter",
-             "settings":"#settings-tabs"}
+             "settings":"#settings-menu"}
     results = {}
     for channel in channels:
         results[channel] = {"cases":[]}

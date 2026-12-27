@@ -31,11 +31,11 @@ def check(browser,path,kind):
                 route.continue_()
         page.route("**/api/desktop/devices",select)
         page.locator('#nav [data-view="settings"]').click()
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
         if kind=="draft":
             page.locator('[data-settings-tab="collection"]').click()
-            expect(page.locator("#interval")).to_be_visible()
-            page.locator("#interval").fill("275")
+            page.locator("#settings-manual-cadence > summary").click()
+            expect(page.locator("#quiet-collection")).to_be_visible()
+            page.get_by_label("업무 주기",exact=True).fill("275")
         elif kind in ("pending","unconfirmed"):
             with page.expect_request(lambda req:req.url.endswith("/api/desktop/devices") and
                                      req.post_data_json.get("action")=="set_display_preferences"):
@@ -59,7 +59,7 @@ def check(browser,path,kind):
             expect(banner).to_contain_text("저장되지 않은 내용이 있을 수 있습니다")
             expect(banner).not_to_contain_text("이 탭을 닫아도 됩니다")
         if kind=="draft":
-            expect(page.locator("#interval")).to_have_value("275")
+            expect(page.get_by_label("업무 주기",exact=True)).to_have_value("275")
         for held in pending:
             held.fulfill(status=503,json={"reason":"desktop_shutdown"})
         mark=len(actions)

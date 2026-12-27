@@ -29,8 +29,10 @@ def desktop(browser, url, token, devices, width=390):
     try:
         page.goto(url + "#settings=" + token)
         page.locator("#nav [data-view=settings]").click()
-        tabs = page.get_by_role("tablist", name="환경 설정 분류")
+        tabs = page.locator("#settings-tabs")
         def tab(key):
+            if page.locator("#settings-menu-toggle").is_visible():
+                page.locator("#settings-menu-toggle").click()
             button = tabs.locator(f'[data-settings-tab="{key}"]')
             button.click()
             expect(button).to_have_attribute("aria-selected", "true")
@@ -118,7 +120,7 @@ def main():
                     page.locator("#nav [data-view=settings]").click()
                     expect(page.locator('#settings-tabs [data-settings-tab="devices"]')).to_have_attribute("aria-selected","true")
                     count(page,f"Desktop {width} relaunch devices",0)
-                    page.locator('#settings-tabs [data-settings-tab="data"]').click()
+                    open_settings_category(page, "데이터 및 백업")
                     count(page,f"Desktop {width} relaunch data",1)
                     assert not devices.monitor.requests
         with service_fixture(root / "service", sample_view(root / "service-data")) as (url, cert):

@@ -13,8 +13,9 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def open_settings(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="quality"]').click()
+    from tools.ui3_routes import open_settings_category
+    open_settings_category(page, "화면 표시")
+    page.locator("#settings-personal-colors > summary").click()
     form = page.locator("#operator-reference-thresholds")
     expect(form).to_be_visible()
     return form

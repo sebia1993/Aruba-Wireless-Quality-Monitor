@@ -103,16 +103,16 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             navigation = html.split('<nav id="nav"', 1)[1].split("</nav>", 1)[0]
             nav_views = re.findall(r'data-view="([^"]+)"', navigation)
             self.assertEqual(re.findall(r'data-view="([^"]+)"', html),
-                             ["overview", "observations", "settings", "noc", "operations"])
-            self.assertIn('data-settings-tab="collection" data-view="operations"', html)
+                             ["overview", "observations", "settings", "noc"])
+            self.assertNotIn('data-settings-tab="collection" data-view="operations"', html)
             self.assertEqual(
                 re.findall(r'data-settings-tab="([^"]+)"', html),
-                ["devices", "collection", "quality", "data"],
+                ["devices", "collection", "quality", "data", "display"],
             )
             self.assertIn('id="noc-mode" data-view="noc"', html)
             self.assertIn('id="quality-incidents"', html)
             self.assertIn('<details id="operator-display-settings"', html)
-            self.assertIn('<summary>화면 표시 옵션</summary>', html)
+            self.assertIn('<summary>글자, 색상 및 표 설정</summary>', html)
             for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
                 self.assertNotIn(f'id="{removed}"', html)
             self.assertIn('id="operator-collection-control"', html)

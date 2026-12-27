@@ -79,3 +79,33 @@
 
 .hang-observation-watch { color: var(--warn, #b47300); }
 .hang-observation-danger { color: var(--bad, #d53d54); }
+
+/* Collection policy and independent settings/observation backup workflows. */
+#v15-collection-policy-panel [data-cadence-effective] {color:var(--accent)}
+#v15-collection-policy-panel .settings-cadence-preview {padding:.75rem;border-left:3px solid var(--accent);background:var(--bg)}
+#v15-collection-policy-panel .settings-cadence-preview p {margin-top:0}
+#v15-collection-policy-panel :is(.settings-cadence-form,.settings-cadence-preview) button {margin:.25rem .45rem .25rem 0}
+#v15-collection-policy-panel summary {cursor:pointer;font-weight:600;padding:.75rem 0}
+#v15-collection-policy-panel .settings-cadence-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.75rem}
+#v15-collection-policy-panel .settings-cadence-options label {min-width:0}
+#v15-collection-policy-panel .settings-cadence-options label:last-child {grid-column:1/-1}
+#v15-collection-policy-panel .settings-cadence-options input {max-width:100%}
+#v15-collection-policy-panel .settings-cadence-options input[type=number] {width:6rem}
+#v15-collection-policy-panel [data-cadence-draft]:empty {display:none}
+#v15-collection-policy-panel [data-cadence-draft] {color:var(--warn)}
+#settings-observation-backup :is(p,dd), #settings-backup-primary p {overflow-wrap:anywhere}
+#settings-observation-backup :is(input,select), #settings-backup-primary input {max-width:100%}
+#settings-observation-backup details > summary {cursor:pointer;padding:.7rem 0}
+#settings-observation-backup section+section {margin-top:.75rem}
+#settings-offline-analysis button {margin:.25rem .45rem .25rem 0}
+#settings-backup-primary .v15-backup-cards {grid-template-columns: minmax(0,1fr)}
+#workspace-panels #content > :is(#settings-backup-primary,#settings-observation-backup,#settings-retention-reference,#settings-reset-primary) > summary {
+  display:list-item; min-height:44px; padding:.65rem .8rem; border:1px solid var(--line); border-radius:.65rem;
+}
+#settings-observation-backup #local-backup-schedule form {display:flex;flex-wrap:wrap;align-items:end;gap:.75rem}
+#settings-observation-backup #local-backup-schedule label {display:grid;gap:.3rem;min-width:0}
+#settings-observation-backup #local-backup-schedule label:has(input[type=checkbox]) {
+  display:flex;flex-direction:row-reverse;align-items:center;gap:.45rem;min-height:2.5rem;
+}
+#settings-observation-backup button {margin-block:.2rem;margin-inline-end:.35rem}
+#settings-manual-cadence > label {display:flex;align-items:center;gap:.4rem;min-height:2.5rem}

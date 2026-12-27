@@ -198,9 +198,10 @@ class UiUxImprovementsTests(unittest.TestCase):
         devices_html = (REPO_ROOT / "awqm/static/devices.html").read_text(encoding="utf-8")
         devices_js = _strip_js_line_comments((REPO_ROOT / "awqm/static/devices.js").read_text(encoding="utf-8"))
 
-        # #1 single toggle button state machine
+        # #1 explicit state-dependent controls in overview
         self.assertIn("점검 중지", devices_js)
-        self.assertIn("중지 중...", devices_js)
+        self.assertIn('$("stop").hidden=!slot.running', devices_js)
+        self.assertIn('$("start-selected-one").hidden=slot.running||slot.collection_paused', devices_js)
         # #2 NOC 12-per-page + manual/auto turn
         self.assertIn("const PAGE_SIZE = 12;", unified_js)
         self.assertIn("자동 넘김 켜기", unified_js)

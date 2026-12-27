@@ -25,6 +25,8 @@ def verify():
                 expect(active).to_contain_text("SSH 1/1")
                 expect(peer).to_contain_text("SSH 1/1")
                 page.locator("#slot").select_option("WLC-1")
+                page.locator("#settings-device-overview").click()
+                expect(page.locator("#collection-slot")).to_have_value("WLC-1")
                 button=page.locator("#pause-wlc")
                 button.click()
                 expect(active).to_contain_text("사용자 일시정지")

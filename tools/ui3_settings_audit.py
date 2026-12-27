@@ -9,15 +9,18 @@ from awqm.audit import AuditLog
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
-from tools.ui3_routes import expand_advanced_settings
+from tools.ui3_routes import open_settings_category
 from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
 def data_tab(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    expand_advanced_settings(page)
-    page.locator('[data-settings-tab="data"]').click()
+    open_settings_category(page,"데이터 및 백업")
+    if page.locator("#settings-storage-details").count():
+        page.locator("#settings-storage-details > summary").click()
+    else:
+        from tools.ui3_routes import expand_observation_backup
+        expand_observation_backup(page)
 
 
 def is_audit(request):

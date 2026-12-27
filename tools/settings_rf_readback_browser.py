@@ -17,8 +17,9 @@ from tools.ui3_incident_rf_filters import service_fixture
 def panel(page):
     page.set_default_timeout(7000)
     page.locator('#nav [data-view="settings"]').click()
-    page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
-    page.locator('[data-settings-tab="quality"]').click()
+    from tools.ui3_routes import open_settings_category
+    open_settings_category(page, "감시 및 알림")
+    page.locator("#settings-collection-quality > summary").click()
     section = page.locator("#v15-quality-policy-panel")
     expect(section.get_by_role("status")).to_contain_text("저장된 공통 기준")
     return section

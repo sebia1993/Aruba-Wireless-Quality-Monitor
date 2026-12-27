@@ -75,7 +75,8 @@ def verify_operator_collection(page, devices):
     with page.expect_request(lambda r: r.url.endswith("/api/desktop/devices") and
                              r.post_data_json.get("action") == "retry_collection") as submitted:
         alert.get_by_role("button", name="지금 다시 연결: WLC-2").click()
-    assert submitted.value.post_data_json == {"action":"retry_collection","id":"WLC-2"}
+    assert submitted.value.post_data_json == {"action":"retry_collection","id":"WLC-2",
+        "running_only":True,"header_revision":devices.observation_scope_revision}
     expect(alert).to_be_hidden()
     monitor.request_poll.assert_called_once_with("WLC-2")
     monitor.states.clear()
@@ -169,7 +170,7 @@ def verify():
             assert p.evaluate("Object.keys(history.state).sort().join(',')") == "awqm,tab"
             expect(p.locator("#operator-display-settings-btn,#operator-palette-open,#refresh")).to_have_count(0)
             panel = p.locator("#operator-display-settings")
-            panel.locator("summary").first.press("Enter")
+            p.locator("[data-settings-tab=display]").press("Enter")
             expect(panel.locator("#v15-display-theme")).to_be_visible()
             panel.locator("#v15-display-density").locator('[data-setting-value="roomy"]').click()
             panel.locator('#v15-display-contrast [data-setting-value="true"]').click()

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tools.ui3_routes import start_existing_devices
 
 from tools.command_browser import open_command_browser
 from playwright.sync_api import expect
@@ -50,9 +51,9 @@ def verify_bss_totals(browser, server):
         try:
             page = context.new_page()
             page.goto(base + "devices#settings=" + token)
-            page.locator("#start").click()
+            start_existing_devices(page)
             open_command_browser(page)
-            expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 1 / 1대")
+            expect(page.locator("#test-summary")).to_contain_text("수집 중 1대")
             calls = list(devices.monitor.requests)
             fixture = FIXTURE.read_text(encoding="utf-8")
             source = page.locator('#source-results tr[data-command="show ap bss-table"]')

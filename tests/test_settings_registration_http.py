@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
+from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -102,6 +104,233 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertNotEqual(self.confirm(request,result["receipt"])[0],200)
             self.assertEqual(len(self.profiles.list()),10)
 
+    def selected_request(self):
+        def inspect(_profiles, host, *args, **kwargs):
+            self.pin(host)
+            return "verified_wlc",PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect):
+            status,review = self.post(self.body)
+            self.assertEqual(status,200,review)
+            status,saved = self.confirm(self.body,review["receipt"])
+            self.assertEqual(status,200,saved)
+        self.monitor.registration_gate = SimpleNamespace(
+            prepare=lambda *args,**kw: SimpleNamespace(keys=(PIN,)),
+            admit=lambda shell,ticket:shell,
+            status=lambda *args:{"role":"MD_CONFIRMED","reason":"verified"})
+        return {"action":"start_selected","ids":[r["id"] for r in saved["added"]],"revision":saved["revision"]}
+
+    def wait_selected(self):
+        deadline = monotonic()+6
+        while (self.web.startup.pending() or self.web.batch is not None) and monotonic()<deadline:
+            sleep(.01)
+        status,body = self.post({"action":"startup_status"})
+        self.assertEqual(status,200)
+        self.assertNotIn(PIN,repr(body))
+        self.assertNotIn(self.body["password"],repr(body))
+        return body["startup"]
+
+    def test_selected_fresh_login_waits_for_first_observation_and_leaves_peer_unstarted(self):
+        from tools.fixtures.fixture_session import FixtureSession
+        request = self.selected_request()
+        first,second = request["ids"]
+        request["ids"] = [second]
+        self.profiles.forget_session()
+        entered,release = Event(),Event()
+        poll = self.monitor._poll
+        def held_poll(*args,**kw):
+            entered.set()
+            release.wait(5)
+            return poll(*args,**kw)
+        shell = FixtureSession(2)
+        shell.host_key_fingerprint = PIN
+        with (patch.object(self.monitor,"_factory",return_value=shell) as connect,
+              patch.object(self.monitor,"_poll",side_effect=held_poll)):
+            self.assertEqual(self.post(request,token="wrong")[0],403)
+            self.assertEqual(self.post(request)[0],400)
+            connect.assert_not_called()
+            status,reply = self.post({**request,"password":self.body["password"]})
+            self.assertEqual(status,200,reply)
+            self.assertEqual(reply["start_state"],"starting")
+            self.assertNotIn(self.body["password"],repr(reply))
+            try:
+                self.assertTrue(entered.wait(4),self.web.startup.status())
+                self.assertNotEqual(self.post(request)[0],200)
+                progress = self.post({"action":"startup_status"})[1]["startup"]
+                self.assertEqual(progress["first_results"],0)
+                self.assertNotEqual(progress["phase"],"complete")
+                self.assertEqual([r["id"] for r in progress["targets"]],[second])
+            finally:
+                release.set()
+            progress = self.wait_selected()
+            self.assertEqual(progress["phase"],"complete",progress)
+            self.assertEqual(progress["first_results"],1)
+            self.assertEqual(connect.call_count,1)
+            self.assertEqual(connect.call_args.args[0].id,second)
+            self.assertEqual(connect.call_args.args[0].fingerprint,PIN)
+            self.assertEqual(Profiles(self.profiles.root).shared_credentials()[1],"")
+            self.assertEqual(self.profiles.device_batch_reviews(),{first:{"state":"verified_wlc"}})
+            self.assertNotEqual(self.post(request)[0],200)
+            self.assertEqual(self.post({"action":"stop","id":second})[0],200)
+
+    def test_selected_new_aaa_refusal_stops_before_second_login(self):
+        from paramiko import AuthenticationException
+        request = self.selected_request()
+        first,second = request["ids"]
+        with patch.object(self.monitor,"_factory",side_effect=AuthenticationException("denied")) as connect:
+            self.assertEqual(self.post(request)[0],200)
+            progress = self.wait_selected()
+            self.assertEqual(progress["phase"],"blocked",progress)
+            self.assertEqual(progress["first_results"],0)
+            self.assertEqual(connect.call_count,1)
+            self.assertTrue(self.monitor.login_blocked)
+            self.assertEqual(self.profiles.device_batch_reviews(),
+                             {first:{"state":"auth_failed"},second:{"state":"verified_wlc"}})
+            self.assertEqual(self.post({**request,"revision":self.web.observation_scope_revision,
+                                        "ids":[second]})[0],400)
+            self.assertTrue(self.monitor.login_blocked)
+
+    def test_only_explicit_recheck_of_a_pending_device_can_retry_a_common_account_hold(self):
+        from concurrent.futures import Future
+        from awqm.device_monitor import _initial
+        def denied(_profiles,host,*args,**kwargs):
+            self.pin(host)
+            if host.endswith(".2"):
+                return "auth_failed",None
+            return "verified_wlc",PIN
+        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=denied):
+            _,review = self.post(self.body)
+            status,saved = self.confirm(self.body,review["receipt"])
+            self.assertEqual(status,200,saved)
+        first,second = self.profiles.list()
+        self.assertTrue(self.monitor.login_blocked)
+        request = {"action":"verify_device_batch","ids":[second.id],"revision":saved["revision"]}
+        self.profiles.forget_session()
+        with (patch.object(self.monitor,"inspect_registration") as inspect,
+              patch.object(self.monitor,"start") as start):
+            self.assertNotEqual(self.post(request)[0],200)
+            request["password"] = self.body["password"]
+            self.assertNotEqual(self.post({**request,"ids":[first.id]})[0],200)
+            self.assertTrue(self.monitor.login_blocked)
+            self.assertNotEqual(self.post({**request,"action":"verify_start_device_batch"})[0],200)
+            self.assertTrue(self.monitor.login_blocked)
+            inspect.assert_not_called()
+            self.assertEqual(self.profiles.shared_credentials()[1],"")
+            with self.monitor._lock:
+                self.monitor._states[second.id] = {**_initial(second),"profile":second,
+                    "registration_authenticated":True,"registration_fingerprint":PIN,
+                    "role_check":{"reason":"verified","observed":"wlc"}}
+            done = Future()
+            done.set_result("success")
+            inspect.return_value = done
+            self.assertEqual(self.post(request)[0],200)
+            deadline=monotonic()+3
+            while self.web.batch is not None and monotonic()<deadline:
+                sleep(.01)
+            self.assertIsNone(self.web.batch)
+            inspect.assert_called_once_with(second,self.body["password"])
+            start.assert_not_called()
+            self.assertFalse(self.monitor.login_blocked)
+            self.assertEqual(self.profiles.device_batch_reviews(),
+                             {first.id:{"state":"verified_wlc"},second.id:{"state":"verified_wlc"}})
+
+    def test_selected_rechecks_current_trust_role_and_owner_before_collection(self):
+        from tools.fixtures.fixture_session import FixtureSession
+        request = self.selected_request()
+        first,second = request["ids"]
+        self.pin("192.0.2.1","SHA256:"+"B"*43)
+        shell = FixtureSession(2)
+        shell.host_key_fingerprint = PIN
+        self.monitor.registration_gate.status = lambda *args:{"role":"MM_EXCLUDED","reason":"verified"}
+        with (patch.object(self.monitor,"_factory",return_value=shell) as connect,
+              patch.object(self.monitor,"_poll") as poll):
+            self.assertEqual(self.post(request)[0],400)
+            self.assertEqual(self.profiles.device_batch_reviews()[first]["state"],"trust_required")
+            connect.assert_not_called()
+            request["ids"] = [second]
+            self.assertEqual(self.post(request)[0],200)
+            progress = self.wait_selected()
+            self.assertEqual(progress["phase"],"blocked",progress)
+            self.assertEqual(progress["first_results"],0)
+            self.assertEqual(connect.call_count,1)
+            poll.assert_not_called()
+            self.assertEqual(self.profiles.device_batch_reviews()[second]["state"],"role_blocked")
+
+    def test_stop_during_selected_preflight_wins_before_any_new_login(self):
+        request = self.selected_request()
+        entered,release = Event(),Event()
+        def held():
+            entered.set()
+            release.wait(4)
+            return {}
+        with (patch.object(self.monitor,"_factory") as connect,
+              patch.object(self.web.startup,"_probe",side_effect=held)):
+            try:
+                self.assertEqual(self.post(request)[0],200)
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(self.post({"action":"stop","id":request["ids"][0]})[0],200)
+            finally:
+                release.set()
+            self.assertEqual(self.wait_selected()["phase"],"cancelled")
+            connect.assert_not_called()
+
+    def test_unpause_and_unchanged_account_leave_verified_device_ready_for_selection(self):
+        request = self.selected_request()
+        slot = request["ids"][0]
+        with patch.object(self.monitor,"_factory") as connect:
+            self.assertEqual(self.post({"action":"pause_wlc","id":slot})[0],200)
+            self.assertEqual(self.post(request)[0],400)
+            self.assertEqual(self.post({"action":"resume_wlc","id":slot})[0],200)
+            configure = {"action":"configure","username":"fixture","password":"","remember":False,
+                         "hosts":self.body["raw"].splitlines()}
+            self.assertEqual(self.post(configure)[0],200)
+            snapshot = self.web.dispatch({"action":"read","id":None,"table":"Radio","page":0})
+            self.assertTrue(all(row["can_start_selected"] for row in snapshot["slots"]))
+            self.assertEqual(self.post({**configure,"password":"updated-fixture"})[0],200)
+            self.assertEqual(self.post(request)[0],400)
+            self.assertEqual({r["state"] for r in self.profiles.device_batch_reviews().values()},{"not_attempted"})
+            connect.assert_not_called()
+
+    def test_selected_owner_rotation_during_login_keeps_review_and_prevents_first_poll(self):
+        from tools.fixtures.fixture_session import FixtureSession
+        request = self.selected_request()
+        entered,release = Event(),Event()
+        shell = FixtureSession(1)
+        shell.host_key_fingerprint = PIN
+        def authenticate(*args,**kwargs):
+            entered.set()
+            release.wait(4)
+            return shell
+        with (patch.object(self.monitor,"_factory",side_effect=authenticate) as connect,
+              patch.object(self.monitor,"_poll") as poll):
+            try:
+                self.assertEqual(self.post(request)[0],200)
+                self.assertTrue(entered.wait(3))
+                self.server.client_owner = "rotated-during-authentication"
+            finally:
+                release.set()
+            progress = self.wait_selected()
+            self.assertEqual(progress["phase"],"blocked",progress)
+            self.assertEqual(progress["first_results"],0)
+            self.assertEqual(connect.call_count,1)
+            poll.assert_not_called()
+            self.assertEqual(self.profiles.device_batch_reviews(),
+                             {slot:{"state":"verified_wlc"} for slot in request["ids"]})
+            self.assertFalse(self.web.monitored)
+
+    def test_selected_owner_rotation_during_preparation_denies_login(self):
+        request = self.selected_request()
+        def rotate():
+            self.server.client_owner = "new-owner"
+            return {}
+        with (patch.object(self.monitor,"_factory") as connect,
+              patch.object(self.web.startup,"_probe",side_effect=rotate)):
+            self.assertIn(self.post(request)[0],(200,403))
+            deadline = monotonic()+3
+            while self.web.startup.pending() and monotonic()<deadline:
+                sleep(.01)
+            self.assertEqual(self.web.startup.status()["startup"]["phase"],"blocked")
+            connect.assert_not_called()
+
     def test_s07_new_refused_device_supports_only_its_verified_exception(self):
         from concurrent.futures import Future
         from awqm.device_monitor import _initial
@@ -149,9 +378,8 @@ class DesktopRegistrationReview(unittest.TestCase):
             return {**data,"id":profile.id,"host":profile.host,
                     "revision":self.web.observation_scope_revision,**options}
 
-        collection=Future()
         with (patch.object(self.monitor,"inspect_registration",side_effect=outcome) as probe,
-              patch.object(self.monitor,"start",return_value=collection) as collect):
+              patch.object(self.monitor,"start") as collect):
             self.assertNotEqual(self.post(data)[0],200)
             self.assertNotEqual(self.post(bound(rejected,revision=-1))[0],200)
             self.assertNotEqual(self.post(bound(untouched))[0],200)
@@ -166,15 +394,14 @@ class DesktopRegistrationReview(unittest.TestCase):
             wait_state(rejected.id,"role_held")
             self.assertEqual(self.profiles.exception_metadata(),{})
             self.assertEqual(self.post(bound(rejected))[0],200)
-            wait_state(rejected.id,"collect_starting")
+            wait_state(rejected.id,"collect_waiting")
             self.assertEqual(probe.call_count,3)
-            collect.assert_called_once_with(replace(rejected,username=data["username"]),
-                                           "fixture-only",isolated_account=True)
-            self.assertIn(rejected.id,self.web.monitored)
-            self.assertNotIn(untouched.id,self.web.monitored)
-            collection.set_result("failed")
-            wait_state(rejected.id,"collect_failed")
+            collect.assert_not_called()
             self.assertNotIn(rejected.id,self.web.monitored)
+            self.assertNotIn(untouched.id,self.web.monitored)
+            slots = self.web.dispatch(read)["slots"]
+            self.assertTrue(slots[0]["can_start_selected"])
+            self.assertFalse(slots[1]["can_start_selected"])
         self.assertEqual(self.profiles.account_override(rejected)[0].username,data["username"])
         self.assertIsNone(self.profiles.account_override(untouched))
         self.assertEqual(self.profiles.device_role(rejected),"mm")
@@ -193,24 +420,20 @@ class DesktopRegistrationReview(unittest.TestCase):
 
 
 
-    def test_verified_exception_never_auto_starts_stopped_paused_or_handoff_target(self):
-        from dataclasses import replace
-
+    def test_verified_exception_cannot_start_during_pause_or_handoff(self):
         self.profiles.configure_shared("fixture","fixture-password",False,["192.0.2.1"])
         profile = self.profiles.list()[0]
         candidate, revision = self.profiles.exception_candidate(profile,"fixture-alt","fixture-only")
         self.profiles.save_verified_exception(profile,candidate,"fixture-only",False,revision)
+        request = {"action":"start_selected","ids":[profile.id],"revision":self.web.observation_scope_revision}
         with patch.object(self.monitor,"start") as start:
-            self.web._explicit_collection_stops.add(profile.id)
-            self.assertEqual(self.web._start_staged_exception(profile,candidate,"fixture-only"),"collect_waiting")
-            self.web._explicit_collection_stops.clear()
             self.profiles.set_collection_paused(profile,True)
-            self.assertEqual(self.web._start_staged_exception(profile,candidate,"fixture-only"),"collect_waiting")
+            self.assertNotEqual(self.post(request)[0],200)
             self.profiles.set_collection_paused(profile,False)
             self.web.handoff_pending=True
-            self.assertEqual(self.web._start_staged_exception(profile,candidate,"fixture-only"),"collect_waiting")
+            self.assertNotEqual(self.post(request)[0],200)
             self.web.handoff_pending=False
-            self.assertEqual(self.web._start_staged_exception(profile,candidate,"other-fixture"),"collect_waiting")
+            self.assertNotEqual(self.post({**request,"password":"other-fixture"})[0],200)
             start.assert_not_called()
 
     def test_without_held_transport_start_registers_only_and_never_reauthenticates(self):
@@ -227,15 +450,13 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertEqual(out["scheduled"], 0)
         legacy.assert_not_called()
 
-    def test_s04_ten_added_only_eight_owned_shells_collect_after_refusal(self):
+    def test_s04_ten_added_eight_owned_shells_close_and_aaa_hold_blocks_selected_start(self):
         from time import monotonic
-        from types import SimpleNamespace
         from unittest.mock import Mock
         from awqm.registration_preview import _AttemptStop
 
         request = {**self.body, "raw":"\n".join(f"192.0.2.{i}" for i in range(1,11))}
-        active, sessions, role_reads = {}, {}, {}
-        poll_ready = Event()
+        sessions = {}
 
         def inspect(_profiles, host, *args, stop, retain, **kwargs):
             i = int(host.split(".")[-1])
@@ -248,47 +469,33 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertTrue(retain(host,PIN,seen,shell,_AttemptStop(stop,monotonic()+6)))
             return seen,PIN
 
-        def prepare(slot, host, *, resource_only):
-            role_reads[host] = resource_only
-            return SimpleNamespace(keys=(PIN,))
-        self.monitor.registration_gate = SimpleNamespace(
-            prepare=prepare, admit=lambda shell, ticket: shell,
-            status=lambda *args: {"reason":"verified"})
-
-        def poll(profile, shell, stop, *args, **kwargs):
-            self.assertIs(shell._session, sessions[profile.host])
-            active[profile.host] = stop
-            if len(active) == 8:
-                poll_ready.set()
-            stop.wait(5)
-            return {}
-
-        with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect) as first, \
-                patch.object(self.monitor,"_factory") as factory, \
-                patch.object(self.monitor,"_poll",side_effect=poll), \
-                patch("awqm.device_monitor.lookup_hostname",return_value=(None,"unavailable")):
+        with (patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect) as first,
+              patch.object(self.monitor,"_factory") as factory,
+              patch.object(self.monitor,"start") as start):
             status, reply = self.post(request)
             self.assertEqual(status,200,reply)
             self.assertEqual(reply["statuses"][-2:],["auth_failed","not_attempted"])
             status, saved = self.confirm({**request,"start_confirmed":True},reply["receipt"])
-            try:
-                self.assertEqual(status,200,saved)
-                self.assertEqual((saved["registered"],saved["scheduled"]),(10,8))
-                self.assertTrue(poll_ready.wait(3))
-                self.assertTrue(self.monitor._login_blocked)
-                self.assertEqual(first.call_count,9)
-                factory.assert_not_called()
-                self.assertEqual(len(active),8)
-                self.assertEqual(sum(role_reads.values()),2)
-                self.assertEqual(sorted(v["state"] for v in self.profiles.device_batch_reviews().values()),
-                                 ["auth_failed","not_attempted"])
-                self.assertNotEqual(self.confirm({**request,"start_confirmed":True},reply["receipt"])[0],200)
-                self.assertNotIn(PIN,repr(saved))
-            finally:
-                for profile in self.profiles.list():
-                    self.monitor.stop(profile.id)
+            self.assertEqual(status,200,saved)
+            self.assertEqual((saved["registered"],saved["scheduled"]),(10,0))
+            self.assertEqual(len(sessions),8)
+            for shell in sessions.values():
+                shell.close.assert_called_once_with()
+            state = self.web.dispatch({"action":"read","table":"Radio","id":None,"page":0})
+            self.assertTrue(state["login_blocked"])
+            self.assertFalse(any(row["can_start_selected"] for row in state["slots"]))
+            self.assertEqual(self.post({"action":"start_selected","ids":[saved["added"][0]["id"]],
+                                       "revision":saved["revision"]})[0],400)
+            self.assertTrue(self.monitor.login_blocked)
+            self.assertEqual(first.call_count,9)
+            factory.assert_not_called()
+            start.assert_not_called()
+            self.assertEqual(sorted(v["state"] for v in self.profiles.device_batch_reviews().values()),
+                             ["auth_failed","not_attempted"]+["verified_mm"]*2+["verified_wlc"]*6)
+            self.assertNotEqual(self.confirm({**request,"start_confirmed":True},reply["receipt"])[0],200)
+            self.assertNotIn(PIN,repr(saved))
 
-    def test_failed_handoff_stays_pending_closes_held_transport_and_never_logs_in(self):
+    def test_legacy_request_closes_held_transport_and_never_logs_in(self):
         from time import monotonic
         from unittest.mock import Mock
         from awqm.registration_preview import _AttemptStop
@@ -302,14 +509,15 @@ class DesktopRegistrationReview(unittest.TestCase):
             return "verified_wlc",PIN
 
         with patch("awqm.device_web.inspect_unregistered_connection",side_effect=inspect), \
-                patch.object(self.monitor,"start_reviewed",side_effect=RuntimeError("synthetic launch failure")), \
+                patch.object(self.monitor,"start_reviewed") as adopted, \
                 patch.object(self.web,"_begin_registration") as repeated:
             status, review = self.post(self.body)
             self.assertEqual((status,review["retained"]),(200,1))
             status, result = self.confirm(dict(self.body,start_confirmed=True),review["receipt"])
             self.assertEqual((status,result["registered"],result["scheduled"]),(200,2,0))
             self.assertEqual(sorted(row["state"] for row in self.profiles.device_batch_reviews().values()),
-                             ["auth_failed","start_failed"])
+                             ["auth_failed","verified_wlc"])
+            adopted.assert_not_called()
             repeated.assert_not_called()
             shell.close.assert_called_once_with()
             self.assertTrue(self.monitor._login_blocked)
@@ -377,7 +585,7 @@ class DesktopRegistrationReview(unittest.TestCase):
             start.assert_not_called()
             probe.assert_not_called()
 
-    def test_s06_only_matching_verified_role_can_start_a_manually_selected_device(self):
+    def test_s06_matching_role_confirms_without_starting_a_manually_selected_device(self):
         from awqm.device_monitor import _initial
         from concurrent.futures import Future
         from time import monotonic,sleep
@@ -416,9 +624,8 @@ class DesktopRegistrationReview(unittest.TestCase):
             self.assertEqual(request("recheck_device_batch_role",second)[0],200)
             wait()
             self.assertEqual(probe.call_count,2)
-            start.assert_called_once_with(second,self.body["password"])
-        self.assertEqual(self.profiles.device_role(second),"mm")
-        self.assertNotIn(second.id,self.profiles.device_batch_reviews())
+            start.assert_not_called()
+        self.assertEqual(self.profiles.device_batch_reviews()[second.id],{"state":"verified_mm"})
 
     def test_confirm_changed_pin_rolls_back_everything_and_spends_receipt(self):
         def inspect(_profiles,host,*args,**kwargs):
@@ -498,7 +705,7 @@ class DesktopRegistrationReview(unittest.TestCase):
         with patch("awqm.device_web.inspect_unregistered_connection",return_value=("auth_failed",None)):
             code, review = self.post(self.body)
         self.assertEqual(code,200,review)
-        with patch.object(self.web,"_start_held_registration") as start:
+        with patch.object(self.monitor,"start") as start:
             code, _ = self.confirm(self.body,review["receipt"])
             self.assertEqual(code,200)
             saved = self.profiles.list()
@@ -514,7 +721,7 @@ class DesktopRegistrationReview(unittest.TestCase):
         request["raw"] = "192.0.2.60"
         with patch("awqm.device_web.inspect_unregistered_connection",return_value=("unreachable",None)) as inspect, \
              patch.object(self.monitor,"stop",wraps=self.monitor.stop) as stop, \
-             patch.object(self.web,"_start_held_registration") as start:
+             patch.object(self.monitor,"start") as start:
             code, review = self.post(request)
             self.assertEqual(code,200,review)
             tabs = Barrier(2,timeout=3)

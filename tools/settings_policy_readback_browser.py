@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -13,24 +12,16 @@ from awqm.storage import Store
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
+from tools.ui3_routes import open_settings_category
 
 
 def panel(page):
     page.set_default_timeout(7000)
-    page.locator('#nav [data-view="settings"]').click()
-    if urlsplit(page.url).scheme == "https":
-        # Service retains its legacy settings hub and existing privileges.
-        page.get_by_role("navigation", name="설정 바로가기").get_by_role(
-            "button", name="장비 관리", exact=True).click()
-        name = "수집 관리"
-    else:
-        # The local Desktop fixture must not fall back to the previous hub.
-        expect(page.get_by_role("navigation", name="설정 바로가기")).to_have_count(0)
-        name = "수집 및 알림"
-    page.get_by_role("tablist", name="환경 설정 분류").get_by_role(
-        "tab", name=name, exact=True).click()
+    open_settings_category(page,"수집 주기")
+    expect(page.get_by_role("navigation",name="설정 바로가기")).to_have_count(0)
     value=page.locator("#v15-collection-policy-panel")
     expect(value).to_be_visible()
+    expect(value.locator("[data-cadence-persisted]")).not_to_have_text("")
     manual=value.locator("#settings-manual-cadence")
     if not manual.evaluate("element => element.open"):
         manual.locator(":scope > summary").click()
@@ -49,18 +40,18 @@ def main():
                 page.goto(url+"#settings="+key)
                 section=panel(page)
                 note=section.get_by_role("status")
-                expect(note).to_contain_text("예상 기본 주기 120초")
+                expect(section.locator("[data-cadence-effective]")).to_contain_text("현재 기본 주기 · 120초")
                 expect(note).to_contain_text("수집기 적용은 확인되지 않았습니다.")
                 expect(note).not_to_contain_text("현재 적용:")
-                section.get_by_label("업무 주기",exact=True).select_option("120")
-                section.get_by_label("비업무 주기",exact=True).select_option("180")
+                section.get_by_label("업무 주기",exact=True).fill("120")
+                section.get_by_label("비업무 주기",exact=True).fill("180")
                 section.get_by_role("button",name="수집 정책 저장").click()
                 expect(note).to_contain_text("수집 정책 저장 확인")
                 saved=read_saved_collection_policy(devices.profiles.root)
                 assert saved.business_interval==120 and saved.cadence_profile=="safe"
                 assert devices.profiles.collection_preference_rows()==(120,1)
-                section.get_by_label("업무 주기",exact=True).select_option("180")
-                section.get_by_label("비업무 주기",exact=True).select_option("300")
+                section.get_by_label("업무 주기",exact=True).fill("180")
+                section.get_by_label("비업무 주기",exact=True).fill("300")
                 with patch.object(devices.profiles,"set_poll_interval",side_effect=OSError("synthetic partial write")):
                     section.get_by_role("button",name="수집 정책 저장").click()
                     expect(note).to_contain_text("Desktop 설정 저장소와 값이 다릅니다")
@@ -71,7 +62,7 @@ def main():
                 section=panel(page)
                 note=section.get_by_role("status")
                 expect(note).to_contain_text("일부 저장 상태만 확인")
-                section.get_by_label("업무 주기",exact=True).select_option("120")
+                section.get_by_label("업무 주기",exact=True).fill("120")
                 external=save_collection_policy(devices.profiles.root,CollectionPolicy(business_interval=60,
                     offhours_interval=300,cadence_profile="safe"))
                 section.get_by_role("button",name="수집 정책 저장").click()
@@ -91,18 +82,18 @@ def main():
                     login(page,url,"admin")
                     section=panel(page)
                     note=section.get_by_role("status")
-                    expect(note).to_contain_text("예상 기본 주기 120초")
-                    section.get_by_label("비업무 주기",exact=True).select_option("180")
+                    expect(section.locator("[data-cadence-effective]")).to_have_text("설정 기준 예상 기본 주기 120초")
+                    section.get_by_label("비업무 주기",exact=True).fill("180")
                     section.get_by_role("button",name="수집 정책 저장").click()
                     expect(note).to_contain_text("수집 정책 저장 확인")
-                    expect(note).to_contain_text("예상 기본 주기 180초")
+                    expect(section.locator("[data-cadence-effective]")).to_have_text("설정 기준 예상 기본 주기 180초")
                     expect(note).to_contain_text("수집기 적용은 확인되지 않았습니다.")
                     saved=read_saved_collection_policy(service_root)
                     assert saved.offhours_interval==180 and saved.cadence_profile=="safe"
                     viewer=browser.new_page()
                     login(viewer,url,"operator")
                     other=panel(viewer)
-                    expect(other.get_by_role("status")).to_contain_text("예상 기본 주기 180초")
+                    expect(other.locator("[data-cadence-effective]")).to_have_text("설정 기준 예상 기본 주기 180초")
                     expect(other.get_by_role("button",name="수집 정책 저장")).to_be_disabled()
     print("Ordinary policy cadence/confirmed readback, Desktop partial write, and real HTTPS account scope verified")
 

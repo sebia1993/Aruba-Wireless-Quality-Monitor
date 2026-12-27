@@ -14,7 +14,7 @@ from tools.browser_device_validation import server
 from tools.browser_validation import PASSWORD, fixture_spki, login, submit_form
 from tools.ui3_incident_rf_filters import ROLES, service_fixture
 from tools.ui3_reference_thresholds import open_settings
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, open_all_ap
 
 
 def seed(store):
@@ -34,13 +34,16 @@ def seed(store):
 def expect_pair(page, crowded=False):
     page.locator('#nav [data-view="observations"]').click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="DEMO-PAIR-35")
     expect(row).to_have_count(1)
-    expect(row.get_by_text("35대", exact=True)).to_be_visible()
-    expect(row.get_by_text("65대", exact=True)).to_have_count(0)
+    # Combined clients and the busiest Radio use different scopes.
+    expect(row).to_contain_text("65대 · Radio 합산")
     badge = row.locator(".ap-client-alert-badge")
     if crowded:
-        expect(badge).to_have_text("과밀 참고")
+        expect(badge).to_contain_text("과밀 참고")
+        expect(badge).to_contain_text("35대")
+        expect(badge).not_to_contain_text("65대")
     else:
         expect(badge).to_have_count(0)
 

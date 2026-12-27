@@ -1339,3 +1339,58 @@ div.operator-ap-area-tools [aria-pressed=true]{color:var(--accent);border-color:
 @media print{.startup-recovery-panel{display:none!important}}
 
 .startup-target-status::before{content:"○";margin-right:.35em;font-weight:bold}.startup-target[data-state=complete] .startup-target-status::before{content:"✓"}.startup-target[data-state=failed] .startup-target-status::before,.startup-target[data-state=held] .startup-target-status::before{content:"!"}.startup-target[data-state=collecting] .startup-target-status::before,.startup-target[data-state=authenticating] .startup-target-status::before{content:"◔"}
+
+/* Common Desktop and Service preferences. Leave the dashboard's grid intact. */
+#workspace-layout, #workspace-panels { display:contents }
+body[data-screen=settings] #workspace-layout {
+  display:grid; grid-template-columns:clamp(10.5rem,15vw,13rem) minmax(0,1fr);
+  align-items:start; background:var(--sidebar); border:1px solid var(--line); border-radius:12px;
+}
+#settings-menu {position:sticky; top:.75rem; padding:.65rem; min-width:0}
+#settings-menu-toggle {display:none}
+#settings-tabs {display:grid; gap:.25rem; align-items:stretch; margin:0}
+#settings-tabs button {
+  display:flex; gap:.65rem; align-items:center; min-height:44px; padding:.6rem .7rem;
+  text-align:left; color:var(--muted); border:1px solid transparent; background:transparent;
+  white-space:normal; word-break:keep-all; border-radius:8px;
+}
+#settings-tabs svg {width:1.1rem;height:1.1rem;flex:none;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#settings-tabs button:hover {border-color:var(--accent)}
+#settings-tabs button[aria-selected=true] {
+  color:var(--accent); background:var(--accent-tint); font-weight:700;
+  box-shadow:inset 3px 0 var(--accent);
+}
+#workspace-panels[data-category] {
+  display:flex; flex-direction:column; min-width:0; min-height:17rem;
+  background:var(--panel); padding:clamp(.8rem,1.5vw,1.5rem);
+  border-inline-start:1px solid var(--line); border-radius:0 12px 12px 0;
+  overflow-wrap:anywhere;
+}
+#workspace-panels[data-category] > * { min-width:0; max-width:100% }
+#workspace-panels[data-category] #content:empty {display:none}
+#workspace-panels:is([data-category=devices],[data-category=quality]) #content {order:1}
+#workspace-panels #awqm-settings-version {order:2; margin:1rem 0 0; align-self:flex-end; color:var(--muted)}
+#workspace-panels[data-category] :is(details,section,fieldset,.panel-tools,.table-wrap) { min-width:0; max-width:100% }
+#workspace-panels[data-category] :is(button,select,input,textarea) { max-width:100%; min-width:0 }
+#workspace-panels[data-category] button { white-space:normal; overflow-wrap:anywhere }
+#workspace-panels[data-category] :is(h3,h4):first-child { margin-block-start:0 }
+#workspace-panels[data-category] details > summary { cursor:pointer; font-weight:600; padding-block:.65rem; min-height:44px }
+#workspace-panels[data-category] .settings-disclosure {padding:.2rem .85rem; margin:.65rem 0 0}
+#workspace-panels[data-category] .settings-disclosure[open] {padding-block-end:1rem}
+#workspace-panels #display-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:.8rem}
+#workspace-panels #display-options > :is(.panel-tools,details) { grid-column:1/-1 }
+#workspace-panels #display-options .settings-choice-buttons { margin:0 }
+#overview-tools {margin:0 0 .7rem;flex-wrap:wrap}
+body[data-screen=settings] #notice:empty {display:none}
+@media(max-width:700px) {
+  body[data-screen=settings] #workspace-layout {display:block}
+  #settings-menu {position:static; padding:.45rem}
+  #settings-menu-toggle {display:flex;align-items:center;justify-content:space-between;text-align:left;width:100%;min-height:44px}
+  #settings-menu-toggle::after {content:"▾"}
+  #settings-menu-toggle[aria-expanded=true]::after {content:"▴"}
+  #settings-menu-toggle[aria-expanded=false] + #settings-tabs {display:none}
+  #workspace-panels[data-category] {border:0; border-top:1px solid var(--line);border-radius:0 0 12px 12px; padding:.65rem}
+}
+@media(forced-colors:active) {
+  #settings-tabs button[aria-selected=true] {outline:2px solid Highlight;outline-offset:-3px}
+}

@@ -30,24 +30,24 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    assert.match(ui.radioReasonLabel("UNKNOWN_NEW_CODE"),/\(UNKNOWN_NEW_CODE\)/);
    assert.equal(ui.radioReasonLabel("secret text 192.0.2.1"),"세부 사유 미확인");
  }else if(process.argv[1]==="discard"){
-   const calls=[], form={"append-device-password":{value:""},"append-device-result":{textContent:""},"alerts-save-state":{textContent:""}};
-   Object.assign(c,{view:"settings",currentTab:"devices",appendReview:null,appendChecking:false,batchAddressPreview:null,
-     $:id=>form[id],clearAppendReview:()=>{c.appendReview=null;calls.push("append");},unifiedShell:true,busy:true,edited:true,intervalEdited:true,alertsEdited:true,quietEdited:false,snapshot:{},
+   const calls=[], form={"recheck-password":{value:""},"wlc-exception-password":{value:""},"append-device-password":{value:""},"append-device-result":{textContent:""},"alerts-save-state":{textContent:""}};
+   Object.assign(c,{view:"settings",currentTab:"devices",appendReview:null,appendChecking:false,checkingAddresses:false,wizardVisible:()=>false,
+     $:id=>form[id],clearAppendReview:()=>{c.appendReview=null;calls.push("append");},unifiedShell:true,busy:true,edited:true,alertsEdited:true,snapshot:{},
      groupEditor:{dirty:true,isDirty(){return this.dirty;},reset(){this.dirty=false;calls.push("group");}},
      siteEditor:{dirty:false,saving:false,isDirty(){return this.dirty;},isSaving(){return this.saving;},
        reset(){this.dirty=false;calls.push("site");}},
      fill:()=>calls.push("fill"),render:()=>calls.push("render")});
    let choice=false, asks=0;
    c.confirm=()=>{asks++;return choice;};
-   vm.runInContext(part(load("devices"),"function discardSettingsDraft()", "\nfunction renderControls()"),c);
+   vm.runInContext(part(load("devices"),"function discardSettingsDraft()", "\nconst selectedStarts="),c);
    vm.runInContext(part(load("devices"),"if (unifiedShell) {\n  window.awqmConfirmDiscardDeviceEdits", "\n  window.awqmDiagnosticsHelpers")+"\n}",c);
    const leave=c.window.awqmConfirmDiscardDeviceEdits;
    assert(!leave());assert(c.edited);assert.equal(asks,0);assert.deepEqual(calls,[]);
    c.busy=false;
    assert(!leave());assert(c.edited);assert.deepEqual(calls,[]);
    choice=true;
-   assert(leave());c.busy=true;assert(leave());assert.equal(asks,2);
-   assert(!c.edited&&!c.intervalEdited&&!c.alertsEdited);
+   assert(leave());assert(leave());c.busy=true;assert(!leave());assert.equal(asks,2);
+   assert(!c.edited&&!c.alertsEdited);
    assert.deepEqual(calls,["group","site","fill","render"]);
    calls.length=0;c.busy=false;c.siteEditor.saving=true;
    assert(!leave());assert.equal(asks,2);
@@ -58,15 +58,20 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    assert.deepEqual(calls,["group","site","fill","render"]);
    calls.length=0;c.appendChecking=true;
    assert(!leave());assert.equal(asks,4);assert.deepEqual(calls,[]);
-   c.appendChecking=false;c.appendReview={};c.batchAddressPreview={};
+   c.appendChecking=false;c.appendReview={};
    form["append-device-password"].value="fixture-only";
    choice=false;
    assert(!leave());assert.equal(form["append-device-password"].value,"fixture-only");
-   assert(c.appendReview&&c.batchAddressPreview);assert.deepEqual(calls,[]);
+   assert(c.appendReview);assert.deepEqual(calls,[]);
    choice=true;
    assert(leave());assert.equal(form["append-device-password"].value,"");
-   assert(!c.appendReview&&!c.batchAddressPreview);assert.equal(asks,6);
+   assert(!c.appendReview);assert.equal(asks,6);
    assert.deepEqual(calls,["append","group","site","fill","render"]);
+   form["recheck-password"].value="fixture-only";
+   form["wlc-exception-password"].value="other-fixture";
+   choice=false;assert(!leave());assert.equal(form["recheck-password"].value,"fixture-only");
+   choice=true;assert(leave());assert.equal(asks,8);
+   assert.equal(form["recheck-password"].value,"");assert.equal(form["wlc-exception-password"].value,"");
  }else{
    const queue=new Map(), delays=[], nodes=[];
    let seq=0, fail=false, reads=0;

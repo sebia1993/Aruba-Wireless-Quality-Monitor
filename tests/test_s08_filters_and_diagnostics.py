@@ -37,7 +37,7 @@ class S08ShellAndFilterTests(unittest.TestCase):
                     self.assertNotIn('id="advanced-diagnostics"', html)
                     self.assertIn('data-settings-tab="collection"', html)
                     self.assertIn('<details id="operator-display-settings"', html)
-                    self.assertIn('<summary>화면 표시 옵션</summary>', html)
+                    self.assertIn('<summary>글자, 색상 및 표 설정</summary>', html)
                     for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
                         self.assertNotIn(f'id="{removed}"', html)
                     self.assertIn('id="operator-collection-control"', html)

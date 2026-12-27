@@ -40,7 +40,11 @@ def exercise(page,store,old,desktop=False):
             if payload.get("action") in ("settings","preview"):writes.append("ap")
     page.on("request",observe)
     for repeat in range(2):
-        open_settings_category(page,"데이터 관리")
+        open_settings_category(page,"데이터 및 백업")
+        ref=page.locator("#settings-retention-reference")
+        expect(ref).to_have_js_property("open",False)
+        expect(ref.locator(":scope > summary")).to_contain_text("참고용")
+        ref.locator(":scope > summary").press("Enter")
         panel=page.locator("#availability-retention");expect(panel).to_be_visible()
         expect(panel.get_by_label("장애 이력 보존일")).to_have_value("60")
         expect(panel.get_by_label("상세 진단 보존일")).to_have_value("14")

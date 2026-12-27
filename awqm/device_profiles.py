@@ -1283,7 +1283,7 @@ class Profiles:
                 added = self._stage_batch_rows(db,additions)
                 for row,(state,pin) in zip(added,entries,strict=True):
                     db.execute("UPDATE device_batch_review SET state=?,review_pin=? WHERE slot=? AND host=?",
-                               (state,pin if state=="role_unknown" else None,row["id"],row["host"]))
+                               (state,pin if state in ("role_unknown","verified_mm","verified_wlc") else None,row["id"],row["host"]))
                     row["state"] = state
                 if not authorized():
                     raise ValueError("장비 저장 중 작업 범위가 바뀌었습니다.")
@@ -1302,10 +1302,21 @@ class Profiles:
             rows=db.execute(f"""SELECT r.slot,r.state,{fields},k.fingerprint
                 FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
                 LEFT JOIN ssh_host_keys k ON k.host=p.host AND k.port=22""")
-            return {slot:{"state":state, **({"can_choose_role":True,
+            return {slot:{"state":("trust_required" if state in ("verified_wlc","verified_mm")
+                                    and (not pin or pin!=current) else state),
+                          **({"can_choose_role":True,
                         **({"requested_role":role} if role in ("wlc","mm") else {})}
                         if state=="role_unknown" and pin and pin==current else {})}
                     for slot,state,role,pin,current in rows}
+
+    def verified_registration_key(self, profile, role):
+        """The private pin bound to this review must still match the current trust store."""
+        with self._lock, self._database() as db:
+            row = db.execute("""SELECT r.review_pin FROM device_batch_review r
+                JOIN ssh_host_keys k ON k.host=r.host AND k.port=22 AND r.review_pin=k.fingerprint
+                WHERE r.slot=? AND r.host=? AND r.state=?""",
+                (profile.id,profile.host,"verified_"+role)).fetchone()
+            return row[0] if row else None
 
     def record_device_batch_role_intent(self, profile, role):
         """Record a desired type for an exact authenticated unknown, not verified role."""
@@ -1351,7 +1362,7 @@ class Profiles:
                     SELECT 1 FROM profiles p JOIN shared_account a ON a.id=1 AND a.username=p.username
                     WHERE p.id=? AND p.host=? AND p.revision=? AND a.revision=?
                       AND p.username=? AND p.fingerprint=? AND p.known_hosts=?)""",
-                (state,unknown_key,state,unknown_key if state=="role_unknown" else None,
+                (state,unknown_key,state,unknown_key if state in ("role_unknown","verified_mm","verified_wlc") else None,
                  profile.id,profile.host,profile.id,profile.host,*guard,
                  profile.username,profile.fingerprint,profile.known_hosts)).rowcount==1
 
@@ -1363,14 +1374,15 @@ class Profiles:
         with self._lock,self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("""SELECT r.state,p.revision,a.revision,p.username,p.fingerprint,p.known_hosts,
-                    COALESCE(k.fingerprint,'')
+                    COALESCE(k.fingerprint,''),r.review_pin
                 FROM device_batch_review r JOIN profiles p ON p.id=r.slot AND p.host=r.host
                 JOIN shared_account a ON a.id=1 AND a.username=p.username
                 LEFT JOIN ssh_host_keys k ON k.host=p.host AND k.port=22
                 WHERE p.id=? AND p.host=?""",(profile.id,profile.host)).fetchone()
             if (not row or row[0]!="verified_"+role or tuple(row[1:3])!=guard
                     or tuple(row[3:6])!=(profile.username,profile.fingerprint,profile.known_hosts)
-                    or row[6] and row[6]!=authenticated_key or profile.fingerprint and profile.fingerprint!=authenticated_key):
+                    or row[6]!=authenticated_key or row[7]!=authenticated_key
+                    or profile.fingerprint and profile.fingerprint!=authenticated_key):
                 return False
             if authenticated_key not in self.trusted_role_keys(profile.id,profile.host):
                 return False
@@ -1461,7 +1473,7 @@ class Profiles:
                 db.execute("DELETE FROM paused_collection WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM device_roles WHERE host NOT IN (SELECT host FROM profiles)")
                 self._prune_device_batch_reviews(db)
-                if self._has_device_batch_reviews(db):
+                if (old_user != username or old_password != password) and self._has_device_batch_reviews(db):
                     self._ensure_device_batch_role_columns(db)
                     db.execute("UPDATE device_batch_review SET state='not_attempted', requested_role=NULL, review_pin=NULL")
                 _store_default_account(db, username, replace=True)

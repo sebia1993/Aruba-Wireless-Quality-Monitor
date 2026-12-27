@@ -17,7 +17,12 @@ class ReviewMonitor(Monitor):
         answer=Future()
         denied=profile.host.endswith(".4")
         observed={"192.0.2.2":"mm"}.get(profile.host)
-        self.states[profile.id]={"profile":profile,"running":False,
+        key = "SHA256:"+"A"*43
+        if not denied:
+            with self.profiles._database() as db:
+                db.execute("INSERT OR IGNORE INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                           (profile.host,key))
+        self.states[profile.id]={"profile":profile,"running":False,"registration_fingerprint":key,
             "registration_authenticated":not denied,"role_check":{"observed":observed,
             "reason":"verified" if observed else "mapping_unavailable"}}
         answer.set_result("auth_failed" if denied else "success")
@@ -84,34 +89,28 @@ class Staging(unittest.TestCase):
             self.assertEqual(probe.call_count,1)
         self.assertTrue(all(r["state"]=="not_attempted" for r in self.device.profiles.device_batch_reviews().values()))
 
-    def test_start_only_verified_new_device_before_shared_authentication_stops_batch(self):
+    def test_legacy_verify_start_only_reviews_and_retry_skips_confirmed_devices(self):
         device=self.device
         old=device.profiles.list()[0]
         device.monitor.states[old.id]={"profile":old,"running":True}
-        original_probe=device.monitor.inspect_registration
-        key="SHA256:"+"A"*43
-        def inspected(profile,pw):
-            answer=original_probe(profile,pw)
-            if answer.result()=="success":
-                with device.profiles._database() as db:
-                    db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
-                               (profile.host,key))
-                device.monitor.states[profile.id]["registration_fingerprint"]=key
-            return answer
-        with patch.object(device.monitor,"inspect_registration",side_effect=inspected):
-            device.dispatch({**self.command,"action":"verify_start_device_batch"})
-            limit=monotonic()+5
-            while device.batch is not None and monotonic()<limit:sleep(.005)
-            self.assertIsNone(device.batch)
+        device.dispatch({**self.command,"action":"verify_start_device_batch"})
+        limit=monotonic()+5
+        while device.batch is not None and monotonic()<limit:sleep(.005)
+        self.assertIsNone(device.batch)
         first,unknown,denied,untouched=self.ids
-        self.assertEqual(device.monitor.requests,[("review",first),(first,False),("review",unknown),("review",denied)])
+        self.assertEqual(device.monitor.requests,[("review",first),("review",unknown),("review",denied)])
         self.assertTrue(device.monitor.state(old.id)["running"])
-        self.assertTrue(device.monitor.state(first)["running"])
-        self.assertEqual(device.profiles.device_role(device.profiles.list()[1]),"mm")
+        self.assertFalse(device.monitor.state(first)["running"])
         review=device.profiles.device_batch_reviews()
-        self.assertNotIn(first,review)
-        self.assertEqual([review[k]["state"] for k in (unknown,denied,untouched)],
-                         ["role_unknown","auth_failed","not_attempted"])
+        self.assertEqual([review[k]["state"] for k in self.ids],
+                         ["verified_mm","role_unknown","auth_failed","not_attempted"])
+        with self.assertRaises(ValueError):
+            device.dispatch(self.command)
+        device.dispatch({**self.command,"ids":[denied]})
+        limit=monotonic()+5
+        while device.batch is not None and monotonic()<limit:sleep(.005)
+        self.assertEqual(device.monitor.requests,[("review",first),("review",unknown),("review",denied),
+                                                  ("review",denied)])
 
     def test_no_admission_if_authenticated_key_no_longer_enrolled(self):
         p=self.device.profiles
@@ -125,12 +124,13 @@ class Staging(unittest.TestCase):
         self.assertFalse(p.admit_device_batch(profile,guard,"mm",proof))
         self.assertIn(profile.id,p.device_batch_reviews())
 
-    def test_ten_device_batch_starts_only_eight_verified_devices(self):
+    def test_ten_device_batch_starts_only_three_explicitly_selected_verified_devices(self):
         class Ten(Monitor):
-            def start(self, profile, password, *, probe=False, preflight=False):
+            def start(self, profile, password, *, probe=False, preflight=False, startup=None):
                 assert password=="fixture-only-password" and not probe
                 self.requests.append((profile.id,False))
-                self.states[profile.id]={"profile":profile,"running":True}
+                self.states[profile.id]={"profile":profile,"running":True,"_startup_id":startup.id,
+                                         "_startup_authenticated":True,"_startup_first_at":1700000000}
                 result=Future();result.set_result("success")
                 return result
             def inspect_registration(self, profile, password):
@@ -138,7 +138,7 @@ class Staging(unittest.TestCase):
                 n=int(profile.host.rsplit(".",1)[1])
                 result=Future()
                 if n==20:
-                    result.set_result("auth_failed")
+                    result.set_result("unreachable")
                     return result
                 key="SHA256:"+"A"*43
                 with self.profiles._database() as db:
@@ -162,9 +162,29 @@ class Staging(unittest.TestCase):
             while devices.batch is not None and monotonic()<deadline:sleep(.005)
             self.assertIsNone(devices.batch)
             self.assertEqual(len(devices.profiles.list())-1,10)
-            self.assertEqual([slot for slot in ids if devices.monitor.state(slot).get("running")],ids[:8])
+            self.assertFalse(any(devices.monitor.state(i).get("running") for i in ids))
+            request = {"action":"start_selected","ids":ids[:3],"revision":devices.observation_scope_revision}
+            self.assertEqual([r["state"] for r in devices.profiles.device_batch_reviews().values()].count("verified_wlc"),7)
+            for invalid in ([ids[0],ids[-1]], [ids[0],ids[0]], [], [ids[8]]):
+                with self.assertRaises(ValueError):
+                    devices.dispatch({**request,"ids":invalid})
+            with self.assertRaises(ValueError):
+                devices.dispatch({**request,"revision":request["revision"]-1})
+            self.assertEqual(devices.dispatch(request)["start_state"],"starting")
+            deadline=monotonic()+5
+            while (devices.startup.pending() or devices.batch is not None) and monotonic()<deadline:sleep(.005)
+            progress=devices.startup.status()["startup"]
+            self.assertEqual(progress["phase"],"complete",progress)
+            self.assertEqual(progress["first_results"],3)
+            self.assertEqual([r["id"] for r in progress["targets"]],ids[:3])
+            self.assertEqual([r["role"] for r in progress["targets"]],["mm","wlc","wlc"])
+            self.assertEqual([slot for slot in ids if devices.monitor.state(slot).get("running")],ids[:3])
+            self.assertEqual(devices.monitor.requests,[("review",i) for i in ids]+[(i,False) for i in ids[:3]])
+            self.assertEqual(set(devices.profiles.device_batch_reviews()),set(ids[3:]))
             self.assertEqual([devices.profiles.device_batch_reviews()[slot]["state"] for slot in ids[-2:]],
-                             ["role_unknown","auth_failed"])
+                             ["role_unknown","unreachable"])
+            self.assertNotIn("SHA256",repr(progress))
+            self.assertNotIn("fixture-only-password",repr(progress))
 
 
 class FirstStaging(unittest.TestCase):

@@ -8,90 +8,108 @@ from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
 
-LABELS = ["장비 관리","모니터링","화면 설정","장애 감시","백업·복원","데이터 관리","프로그램","고급 설정"]
+from tools.ui3_routes import SETTINGS_LABELS, open_settings_category, expand_settings_backup
 
-def exercise(page):
-    page.locator('#nav [data-view="settings"]').click()
-    menu=page.get_by_role("navigation",name="설정 바로가기",exact=True)
-    expect(menu.get_by_role("button")).to_have_text(LABELS)
-    expect(page.locator("#settings-tabs")).to_be_hidden()
-    for label in LABELS:
-        button=menu.get_by_role("button",name=label,exact=True)
-        button.focus()
-        page.keyboard.press("Enter")
-        expect(menu).to_be_hidden()
-        if label == "화면 설정":
+
+def exercise(page, role):
+    page.set_default_timeout(7000)
+    desktop = role == "desktop"
+    writable = role in ("desktop","admin")
+    compact = page.viewport_size["width"] <= 700
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    entry=page.locator("#nav [data-view=settings]")
+    expect(entry).to_be_enabled()
+    entry.press("Enter")
+    tabs = page.locator("#settings-tabs")
+    toggle = page.locator("#settings-menu-toggle")
+    if compact:
+        expect(tabs).to_be_hidden()
+        toggle.press("Enter")
+    expect(tabs.get_by_role("tab")).to_have_text(SETTINGS_LABELS)
+    expect(tabs.get_by_role("tab").first).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#header-collection-action")).to_have_count(0)
+    expect(page.locator("#overview-tools")).to_be_hidden()
+    if writable:
+        expect(page.locator("#settings-open-overview")).to_be_visible()
+    else:
+        expect(page.locator("#settings-open-overview")).to_have_count(0)
+    if compact:
+        page.keyboard.press("Escape")
+        expect(toggle).to_be_focused()
+        expect(tabs).to_be_hidden()
+    else:
+        tabs.get_by_role("tab").first.press("ArrowDown")
+        expect(tabs.get_by_role("tab").nth(1)).to_be_focused()
+        page.keyboard.press("Home")
+    if writable:
+        account = page.locator("#settings-control-account")
+        expect(account).not_to_have_attribute("open","")
+        account.locator(":scope > summary").press("Enter")
+        expect(account.locator("#v15-control-account-slot")).to_be_visible()
+        account.locator(":scope > summary").press("Enter")
+    else:
+        expect(page.locator("#settings-control-account")).to_have_count(0)
+    if not desktop:
+        expect(page.locator("#hosts,#username,#password")).to_have_count(0)
+        expect(page.locator("#content")).to_contain_text("Windows 서비스 호스트")
+    for key, label in zip(["collection","quality","data","display"],SETTINGS_LABELS[1:]):
+        open_settings_category(page,label)
+        if compact:
+            expect(toggle).to_be_focused()
+            expect(tabs).to_be_hidden()
+        expect(page.locator("#workspace-panels")).to_have_attribute("aria-labelledby", "settings-tab-"+key)
+        if key=="collection":
+            manual=page.locator("#settings-manual-cadence")
+            expect(manual).not_to_have_attribute("open","")
+            manual.locator(":scope > summary").press("Enter")
+            interval = page.get_by_label("업무 주기",exact=True)
+            expect(interval).to_have_value("60")
+            if writable:
+                expect(interval).to_be_editable()
+            else:
+                expect(interval).to_be_disabled()
+            expect(page.locator("#interval,#alerts-enabled:visible,#v15-hang-advanced-details")).to_have_count(0)
+        if key=="quality":
+            for selector in ("#ap-watch-conditions","#settings-collection-quality","#v15-hang-advanced-details"):
+                panel=page.locator(selector)
+                expect(panel).not_to_have_attribute("open","")
+                panel.locator(":scope > summary").press("Enter")
+                expect(panel).to_have_attribute("open","")
+            expect(page.locator("#operator-reference-thresholds")).to_have_count(0)
+            if desktop:
+                expect(page.locator("#alerts-enabled")).to_be_visible()
+        if key=="data":
+            expect(page.locator("#settings-backup-primary")).not_to_have_attribute("open","")
+            expect(page.locator("#settings-observation-backup")).not_to_have_attribute("open","")
+            expect(expand_settings_backup(page)).to_be_visible()
+            expect(page.locator("#content [data-open-offline-analysis]")).to_have_count(int(desktop))
+        if key=="display":
             expect(page.locator("#operator-display-settings")).to_have_attribute("open","")
-            theme=page.locator("#v15-display-theme")
-            light=theme.locator('[data-setting-value="light"]')
-            light.focus()
-            page.keyboard.press("Space")
+            light=page.locator('#v15-display-theme [data-setting-value="light"]')
+            light.press("Space")
             expect(light).to_have_attribute("aria-pressed","true")
             count=page.locator('#v15-display-ap-size [data-setting-value="100"]')
             count.click()
             expect(count).to_have_attribute("aria-pressed","true")
-        if label == "모니터링":
-            manual=page.locator("#settings-manual-cadence")
-            expect(manual).not_to_have_attribute("open","")
-            summary=manual.locator(":scope > summary")
-            summary.focus()
-            page.keyboard.press("Enter")
-            expect(manual).to_have_attribute("open","")
-        if label == "장애 감시":
-            expect(page.locator("#v15-hang-advanced-details")).to_have_attribute("open","")
-        if label == "프로그램":
-            expect(page.locator("#content")).to_contain_text("현재 AWQM 버전")
-        if label == "고급 설정":
-            advanced=page.get_by_role("navigation",name="고급 설정 바로가기",exact=True)
-            expect(advanced.get_by_role("button")).to_have_text([
-                "제어 전용 계정","수집 정책·명령","장비별 보호·점검","RF·장애 판정 기준","수집 진단 보기"])
-            expect(page.locator("#settings-tabs")).to_be_hidden()
-            expect(page.locator("#v15-control-account-slot")).to_have_count(0)
-            advanced.get_by_role("button",name="RF·장애 판정 기준").press("Enter")
-            expect(page.locator("#operator-reference-thresholds")).to_be_focused()
-        page.get_by_role("button",name="설정으로 돌아가기").click()
-        expect(menu).to_be_visible()
-        expect(menu.get_by_role("button").first).to_be_focused()
+            expect(page.locator("#awqm-settings-version")).to_contain_text("현재 AWQM 버전")
+            expect(page.locator("#v15-quality-policy-panel")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"),(role,key)
+    page.go_back()
+    expect(page.locator("#settings-tab-data")).to_have_attribute("aria-selected","true")
+    page.go_forward()
+    expect(page.locator("#settings-tab-display")).to_have_attribute("aria-selected","true")
+    if writable:
+        page.locator("#settings-open-overview").click()
+    else:
+        page.locator("#nav [data-view=overview]").click()
+    expect(page.locator("#overview-diagnostics")).to_be_visible()
+    if not desktop:
+        page.locator("#overview-service-control").click()
+        expect(page.locator("#settings-menu")).to_be_hidden()
+        expect(page.get_by_role("button",name="수집 보호·점검 상태 조회")).to_have_count(int(writable))
+    assert not errors, errors
 
-def desktop_exercise(page):
-    """The approved Desktop entry is a direct three-tab layout, not the old hub."""
-    page.locator('#nav [data-view="settings"]').click()
-    tabs=page.get_by_role("tablist",name="환경 설정 분류")
-    expect(tabs.get_by_role("tab")).to_have_text(["장비 및 계정","수집 및 알림","데이터 관리"])
-    expect(page.get_by_role("navigation",name="설정 바로가기",exact=True)).to_have_count(0)
-    expect(tabs.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
-    from tools.ui3_routes import open_display_options
-    open_display_options(page)
-    light=page.locator("#v15-display-theme [data-setting-value=light]")
-    light.focus()
-    page.keyboard.press("Space")
-    expect(light).to_have_attribute("aria-pressed","true")
-    count=page.locator('#v15-display-ap-size [data-setting-value="100"]')
-    count.click()
-    expect(count).to_have_attribute("aria-pressed","true")
-    page.locator("#operator-display-settings > summary").click()
-    page.locator("#settings-control-account > summary").press("Enter")
-    expect(page.locator("#v15-control-account-slot")).to_be_visible()
-    page.locator("#settings-control-account > summary").press("Enter")
-    tabs.get_by_role("tab",name="수집 및 알림").press("Enter")
-    manual=page.locator("#settings-manual-cadence")
-    expect(manual).not_to_have_attribute("open","")
-    manual.locator(":scope > summary").press("Enter")
-    expect(manual).to_have_attribute("open","")
-    page.locator("#v15-hang-advanced-details > summary").press("Enter")
-    expect(page.locator("#v15-hang-advanced-details")).to_have_attribute("open","")
-    page.locator("#settings-collection-quality > summary").press("Enter")
-    expect(page.locator("#operator-reference-thresholds")).to_be_visible()
-    tabs.get_by_role("tab",name="데이터 관리").press("Enter")
-    expect(page.locator("#settings-backup-primary")).not_to_have_attribute("open","")
-    expect(page.locator("#content [data-open-offline-analysis]")).to_have_count(1)
-    from tools.ui3_routes import expand_settings_backup
-    expand_settings_backup(page)
-    expect(page.locator("#operator-unified-settings-bundle")).to_be_visible()
-    expect(page.locator("#awqm-settings-version")).to_contain_text("현재 AWQM 버전")
-    tabs.get_by_role("tab",name="장비 및 계정").press("Enter")
-    expect(tabs.get_by_role("tab",name="장비 및 계정")).to_have_attribute("aria-selected","true")
-    expect(tabs.get_by_role("tab")).to_have_count(3)
 
 def main():
     with TemporaryDirectory() as tmp,sync_playwright() as pw:
@@ -99,19 +117,23 @@ def main():
         view=synthetic_view(root/"records")
         browser=os.getenv("AWQM_CHROMIUM")
         with server(root/"desktop") as (base,token,devices), pw.chromium.launch(executable_path=browser) as br:
-            p=br.new_page(viewport={"width":390,"height":840})
+            devices.dispatch({"action":"configure","username":"fixture","password":"fixture-only-password",
+                              "hosts":["192.0.2.10"],"remember":False})
+            p=br.new_page(viewport={"width":390,"height":840},has_touch=True)
             p.goto(base+"#settings="+token)
-            desktop_exercise(p)
+            exercise(p,"desktop")
             p.goto(base.rstrip("/")+"/devices#settings="+token)
-            expect(p.locator("#settings-tabs")).to_be_visible()
+            expect(p.locator("#settings-menu-toggle")).to_be_visible()
             expect(p.locator('[data-settings-tab="devices"]')).to_have_attribute("aria-selected","true")
             assert not devices.monitor.requests
         with service_fixture(root/"service",view) as (base,cert), pw.chromium.launch(executable_path=browser,args=[
             "--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as br:
-            p=br.new_page()
-            login(p,base,"operator")
-            exercise(p)
-    print("PASS: direct Desktop tabs and unchanged Service hub; keyboard routes and return")
+            for role in ("operator","admin"):
+                p=br.new_page()
+                login(p,base,role)
+                exercise(p,role)
+                p.close()
+    print("PASS: shared Desktop/Service menu, roles, keyboard, mobile disclosure and return")
 
 if __name__=="__main__":
     main()

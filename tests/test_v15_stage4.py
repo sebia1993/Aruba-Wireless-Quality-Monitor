@@ -40,12 +40,12 @@ class Stage4Tests(unittest.TestCase):
         for desktop in (True, False):
             html = operations_shell(desktop=desktop, role="admin", csrf="csrf-token").decode("utf-8")
             tabs = re.findall(r'data-settings-tab="([^"]+)"', html)
-            self.assertEqual(tabs, ["devices", "collection", "quality", "data"])
-            self.assertNotIn('data-settings-tab="display"', html)
+            self.assertEqual(tabs, ["devices", "collection", "quality", "data", "display"])
+            self.assertIn('data-settings-tab="display"', html)
             self.assertNotIn('data-settings-tab="hang"', html)
             self.assertNotIn('id="settings-advanced"', html)
             self.assertIn('<details id="operator-display-settings"', html)
-            self.assertIn('<summary>화면 표시 옵션</summary>', html)
+            self.assertIn('<summary>글자, 색상 및 표 설정</summary>', html)
             for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
                 self.assertNotIn(f'id="{removed}"', html)
             self.assertIn('id="operator-collection-control"', html)

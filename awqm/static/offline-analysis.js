@@ -101,7 +101,7 @@
       const type=await window.AwqmPortableBackup?.fileCategoryHint(selected);
       if(!dialog.open||run!==epoch||selected!==file.files[0])return;
       if(type==="settings"){
-        error.textContent="설정 백업 파일입니다. 데이터 관리의 ‘통합 설정 백업·복원’ 또는 해당 개별 복원 메뉴를 사용하세요. 기존 분석은 유지됩니다.";
+        error.textContent="설정 백업 파일입니다. 데이터 및 백업의 ‘통합 설정 백업·복원’ 또는 해당 개별 복원 메뉴를 사용하세요. 기존 분석은 유지됩니다.";
         return;
       }
       if(!token){

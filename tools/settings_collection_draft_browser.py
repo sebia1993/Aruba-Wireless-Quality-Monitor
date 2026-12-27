@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -16,10 +15,7 @@ from tools.ui3_incident_rf_filters import service_fixture
 
 
 def leave(page):
-    # Leave the collection panel through a visible tab in each host.
-    name = "품질 판단 설정" if urlsplit(page.url).scheme == "https" else "장비 및 계정"
-    page.get_by_role("tablist", name="환경 설정 분류").get_by_role(
-        "tab", name=name, exact=True).click()
+    page.get_by_role("tab",name="장비 및 계정",exact=True).click()
 
 
 def run(page, root, update):
@@ -28,9 +24,10 @@ def run(page, root, update):
     expect(section.get_by_role("status")).to_contain_text("저장된 수집 정책")
     initial=read_saved_collection_policy(root)
     assert initial.business_interval==60
-    section.get_by_label("업무 주기",exact=True).select_option("120")
-    section.get_by_label("비업무 주기",exact=True).select_option("180")
+    section.get_by_label("업무 주기",exact=True).fill("120")
+    section.get_by_label("비업무 주기",exact=True).fill("180")
     section.get_by_label("휴무일",exact=True).fill("2026-12-25")
+    section.locator("#quiet-collection").uncheck()
     expect(note).to_contain_text("저장하지 않은 입력")
     assert page.evaluate("""() => ![localStorage,sessionStorage].some(area =>
         Object.keys(area).some(key => area.getItem(key)?.includes("2026-12-25")))""")
@@ -38,12 +35,14 @@ def run(page, root, update):
     section=panel(page)
     expect(section.get_by_label("업무 주기",exact=True)).to_have_value("120")
     expect(section.get_by_label("휴무일",exact=True)).to_have_value("2026-12-25")
+    expect(section.locator("#quiet-collection")).not_to_be_checked()
     assert read_saved_collection_policy(root)==initial
     section.get_by_role("button",name="수집 정책 입력 버리기").click()
     expect(section.get_by_label("업무 주기",exact=True)).to_have_value("60")
     expect(section.get_by_label("휴무일",exact=True)).to_have_value("")
+    expect(section.locator("#quiet-collection")).to_be_checked()
     expect(note).to_contain_text("입력을 버렸습니다")
-    section.get_by_label("업무 주기",exact=True).select_option("120")
+    section.get_by_label("업무 주기",exact=True).fill("120")
     leave(page)
     # A newer saved file can contain the same effective interval values.
     stamped=save_collection_policy(root,initial,now=initial.updated_at+10)
@@ -52,7 +51,7 @@ def run(page, root, update):
     expect(note).to_contain_text("다른 화면에서 저장한 정책이 바뀌어")
     expect(section.get_by_label("업무 주기",exact=True)).to_have_value("60")
     section.get_by_role("button",name="수집 정책 입력 버리기").click()
-    section.get_by_label("업무 주기",exact=True).select_option("120")
+    section.get_by_label("업무 주기",exact=True).fill("120")
     leave(page)
     update()
     section=panel(page)
@@ -62,7 +61,7 @@ def run(page, root, update):
     section.get_by_role("button",name="수집 정책 입력 버리기").click()
     expect(section.get_by_role("button",name="수집 정책 저장")).to_be_enabled()
     expect(section.get_by_label("업무 주기",exact=True)).to_have_value("180")
-    section.get_by_label("업무 주기",exact=True).select_option("300")
+    section.get_by_label("업무 주기",exact=True).fill("300")
     section.get_by_label("휴무일",exact=True).fill("2026-12-29")
     page.reload()
     section=panel(page)
@@ -105,8 +104,8 @@ def main():
                     peer=browser.new_page()
                     login(peer,url,"admin")
                     section=panel(peer)
-                    section.get_by_label("업무 주기",exact=True).select_option("180")
-                    section.get_by_label("비업무 주기",exact=True).select_option("300")
+                    section.get_by_label("업무 주기",exact=True).fill("180")
+                    section.get_by_label("비업무 주기",exact=True).fill("300")
                     section.get_by_role("button",name="수집 정책 저장").click()
                     expect(section.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
                     peer.close()

@@ -37,7 +37,7 @@ def run():
                     patch("awqm.desktop_app.service_state",return_value="stopped"):
                 page.goto(base + "#settings=" + token)
                 page.locator("#nav [data-view=settings]").click()
-                page.get_by_role("tab",name="수집 및 알림").click()
+                page.get_by_role("tab",name="감시 및 알림").click()
                 details = page.locator("#v15-hang-advanced-details")
                 summary = details.locator(":scope > summary")
                 group = details.get_by_role("group",name="AP Hang 관찰 설정")
@@ -62,7 +62,7 @@ def run():
                 assert not load_hang_policy(root).enabled
                 page.reload()
                 page.locator("#nav [data-view=settings]").click()
-                page.get_by_role("tab",name="수집 및 알림").click()
+                page.get_by_role("tab",name="감시 및 알림").click()
                 expect(group).to_be_hidden()
                 summary.click()
                 expect(off).to_have_attribute("aria-pressed","true")

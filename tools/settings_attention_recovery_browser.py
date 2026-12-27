@@ -37,7 +37,10 @@ def main():
             expect(editor).to_have_value(target.id)
             draft.fill("synthetic pending")
             # Simulate the saved result of recovery; no equipment is contacted.
-            assert profiles.record_device_batch_review(target,guards[target.id],"verified_wlc")
+            pin="SHA256:"+"A"*43
+            with profiles._database() as db:
+                db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)",(target.host,pin))
+            assert profiles.record_device_batch_review(target,guards[target.id],"verified_wlc",unknown_key=pin)
             page.evaluate("window.awqmRefreshDevices()")
             expect(rows.first).to_have_attribute("data-id",other.id)
             expect(page.locator(f'#test-results tr[data-id="{target.id}"]')).to_have_attribute(

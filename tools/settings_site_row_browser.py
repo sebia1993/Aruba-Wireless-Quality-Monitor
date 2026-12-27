@@ -108,7 +108,6 @@ def main():
                 page.set_default_timeout(7000)
                 login(page,url,"admin")
                 page.locator('#nav [data-view="settings"]').click()
-                page.get_by_role("navigation", name="설정 바로가기").get_by_role("button", name="장비 관리", exact=True).click()
                 expect(page.locator('#settings-tabs')).to_be_visible()
                 expect(page.get_by_role("button",name="지점·건물 표시명 편집",exact=False)).to_have_count(0)
                 result=page.evaluate("""async body=>{

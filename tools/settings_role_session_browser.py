@@ -11,11 +11,16 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
 def settings(page):
-    page.locator("#nav [data-view=settings]").press("Enter")
-    # Service retains its existing settings shortcuts and permission split.
-    shortcuts = page.get_by_role("navigation", name="설정 바로가기")
-    expect(shortcuts).to_be_visible()
-    shortcuts.get_by_role("button", name="데이터 관리", exact=True).press("Enter")
+    entry=page.locator("#nav [data-view=settings]")
+    expect(entry).to_be_enabled()
+    entry.press("Enter")
+    from tools.ui3_routes import SETTINGS_LABELS, expand_settings_backup
+    tabs = page.locator("#settings-tabs")
+    expect(tabs.get_by_role("tab")).to_have_text(SETTINGS_LABELS)
+    expect(page.locator("#header-collection-action")).to_have_count(0)
+    expect(page.locator("#username, #password, #hosts")).to_have_count(0)
+    tabs.get_by_role("tab", name="데이터 및 백업", exact=True).press("Enter")
+    expand_settings_backup(page)
     expect(page.locator("#operator-unified-settings-bundle")).to_be_visible()
 
 

@@ -214,10 +214,8 @@ def exercise(page, role):
     expect(page.locator("#availability-observations")).to_be_visible()
     open_secondary(page, "diagnostics")
     expect(page.locator("#availability-diagnostics")).to_be_visible()
-    open_settings_category(page, "고급 설정")
-    if role != "desktop":
-        page.get_by_role("navigation", name="고급 설정 바로가기", exact=True).get_by_role(
-            "button", name="RF·장애 판정 기준", exact=True).click()
+    open_settings_category(page, "감시 및 알림")
+    page.locator("#ap-watch-conditions > summary").click()
     settings = page.locator("#availability-settings")
     expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
     if role == "admin":
@@ -230,6 +228,7 @@ def exercise(page, role):
     elif role == "desktop":
         expect(settings).to_contain_text("데스크톱 전체 알림")
     open_settings_category(page, "데이터 관리")
+    page.locator("#settings-retention-reference > summary").click()
     retention = page.locator("#availability-retention")
     expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
     expect(retention.get_by_label("장애 이력 보존일")).to_be_disabled()
@@ -238,7 +237,8 @@ def exercise(page, role):
     expect(retention.get_by_label("장애 데이터 자동 정리")).to_have_count(0)
     expect(retention.get_by_role("button",name="AP 보관 정책 저장")).to_have_count(0)
     page.reload()
-    open_settings_category(page,"데이터 관리")
+    open_settings_category(page,"데이터 및 백업")
+    page.locator("#settings-retention-reference > summary").click()
     expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
     if not page.evaluate("document.documentElement.scrollWidth<=innerWidth+1"):
         # Privacy-bounded geometry only, preserve exactly the original no-overflow gate.
@@ -280,6 +280,8 @@ def exercise_storage_path_wrapping(page):
         storage = page.locator("#settings-storage-details")
         if storage.is_visible() and not storage.evaluate("node => node.open"):
             storage.locator(":scope > summary").click()
+        from tools.ui3_routes import expand_observation_backup
+        expand_observation_backup(page)
         backup_panel = page.locator("#desktop-backup-location")
         collection_panel = page.locator("#desktop-collection-location")
         collection_panel.locator("summary").click()

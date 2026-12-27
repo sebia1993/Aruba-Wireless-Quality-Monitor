@@ -35,6 +35,7 @@ def main():
             page=browser.new_page()
             page.goto(url+"#settings="+key)
             data(page)
+            page.locator("#settings-reset-primary > summary").click()
             panel=page.locator("#desktop-reset-review")
             panel.get_by_text("초기화 이후 보존된 기록",exact=True).click()
             panel.get_by_role("button",name="보존된 조치 기록 보기").click()

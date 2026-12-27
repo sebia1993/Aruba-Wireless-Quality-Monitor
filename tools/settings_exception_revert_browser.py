@@ -16,7 +16,7 @@ HOSTS=("192.0.2.71","192.0.2.72")
 
 
 def exercise():
-    probes=[]
+    probes=[]; starts=[]
 
     def never(*args,**kwargs):
         raise AssertionError("No network or actual collection in this fixture")
@@ -42,6 +42,7 @@ def exercise():
         return future
 
     def start(watch,profile,password,*,isolated_account):
+        starts.append(profile.host)
         assert isolated_account and profile.host==HOSTS[0] and profile.username=="fixture-alt"
         assert password=="fixture-valid"
         future=Future(); future.set_result("failed")
@@ -82,7 +83,7 @@ def exercise():
         assert devices.profiles.exception_metadata()=={}
         panel.locator("#wlc-exception-password").fill("fixture-valid")
         panel.locator("#wlc-exception-apply").click()
-        expect(status).to_contain_text("인증 성공 · 수집 시작 실패")
+        expect(status).to_contain_text("인증 성공 · 현황에서 점검 시작 가능")
         assert devices.profiles.account_override(selected)[0].username=="fixture-alt"
         expect(panel.locator("#wlc-exception-revert")).to_be_enabled()
         panel.locator("#wlc-exception-revert").click()
@@ -92,6 +93,7 @@ def exercise():
         assert devices.profiles.account_override(untouched) is None
         assert devices.profiles.paused_hosts()=={untouched.host}
         assert probes==[selected.host,selected.host]
+        assert not starts and not devices.monitor.state(selected.id)["running"]
         print("S07 Desktop browser: isolated refusal, same-target apply and revert, unrelated pause preserved; zero real connections")
 
 

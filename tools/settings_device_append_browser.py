@@ -47,6 +47,9 @@ def main():
             enter(page,url,key)
             rows=page.locator("#test-results tr[data-id]")
             expect(rows).to_have_count(6)
+            page.locator("#show-append").click()
+            for selector in ("#account-inputs", "#host-inputs", "#manual-device-actions"):
+                expect(page.locator(selector)).to_be_hidden()
             field=page.get_by_label("추가할 관리 IP")
             result=page.locator("#append-device-result")
             field.fill("192.0.2.7\ninvalid fixture\n192.0.2.2")
