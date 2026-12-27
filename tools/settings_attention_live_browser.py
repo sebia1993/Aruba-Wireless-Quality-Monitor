@@ -44,7 +44,7 @@ def main():
         pause=page.locator(f'#test-results tr[data-id="{paused.id}"]')
         expect(pause).to_contain_text("사용자 일시정지")
         pause.get_by_role("button",name="상세 보기",exact=False).click()
-        expect(page.locator("#settings-device-selected-reason")).to_contain_text("사용자 일시정지")
+        expect(page.locator("#settings-device-selected-reason")).to_have_text("이 장비만 일시정지")
         expect(page.locator("#settings-device-selected-next")).to_contain_text("사용자 승인")
         edit=fail.get_by_role("button",name="지점·건물 표시명 편집",exact=False)
         edit.focus();page.evaluate("window.awqmRefreshDevices()")
