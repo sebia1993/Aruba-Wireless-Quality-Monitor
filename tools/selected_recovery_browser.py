@@ -117,6 +117,10 @@ def exercise(browser, scenario):
                         expect(other.locator("#startup-recovery-panel")).not_to_contain_text("다른 정기 수집 요청")
                         page.bring_to_front()
                         expect(page.locator("#startup-recovery-panel")).to_contain_text("다른 정기 수집 요청",timeout=8000)
+                        # The recovery panel can update before the device roster.
+                        # Confirm the first receipt survives both asynchronous updates.
+                        page.evaluate("awqmRefreshDevices()")
+                        expect(page.locator('#overview-start-options input[value="WLC-4"]')).to_be_disabled()
                         expect(feedback).to_contain_text("선택한 3대 수집 시작 요청 접수 확인")
                         assert devices.monitor.requests==[(f"WLC-{i}",False) for i in range(1,5)]
                     finally:

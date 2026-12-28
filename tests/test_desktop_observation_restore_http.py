@@ -112,11 +112,16 @@ class DesktopObservationRestoreHTTP(TestCase):
     def preview(self):
         return self.call("preview",target=r"E:\restore",requested_at=int(time.time())+120)
 
-    def wait(self,plan,expected,*,timeout=7):
+    def wait(self,plan,expected,*,timeout=30):
         status,pending=self.call("apply",receipt=plan["receipt"],approved=True)
         self.assertEqual(status,202,pending)
-        self.handler._worker.join(timeout)
-        self.assertFalse(self.handler._worker.is_alive())
+        # NTFS verification and the final pointer write can exceed seven seconds
+        # on a busy runner. On timeout, still fail before a bounded cleanup join
+        # lets the worker release its files ahead of TemporaryDirectory teardown.
+        worker=self.handler._worker
+        self.addCleanup(worker.join,timeout)
+        worker.join(timeout)
+        self.assertFalse(worker.is_alive(),f"restore worker did not exit within {timeout}s")
         from awqm.internal_diagnostics import suppressed_exception_snapshot
         self.assertEqual(self.call("status",job=pending["job"])[1]["state"],expected,
                          [row for row in suppressed_exception_snapshot()["entries"]

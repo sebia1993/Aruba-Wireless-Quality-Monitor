@@ -705,9 +705,10 @@ function renderDeviceControl(slot,blocked){
   const revision=selectionKey();
   const changed=startRevision!==null&&startRevision!==revision;
   if(changed||snapshot.handoff_pending){
-    if(!unconfirmedStart&&!pendingStart){
-      $("device-control-result").textContent=startPrompt||selectedStarts.size?
-        "장비나 수집 상태가 바뀌었습니다. 대상을 다시 확인하세요.":"";
+    // A different tab can change the roster after this tab received its
+    // receipt. Only replace the message when a selection was invalidated.
+    if(!unconfirmedStart&&!pendingStart&&(startPrompt||selectedStarts.size)){
+      $("device-control-result").textContent="장비나 수집 상태가 바뀌었습니다. 대상을 다시 확인하세요.";
     }
     closeStartPrompt();
     selectedStarts.clear();
