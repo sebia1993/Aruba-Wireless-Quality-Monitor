@@ -580,11 +580,27 @@ def run(output):
                 verify_local_diagnostics(page, a)
                 for mm,peer in ((a,b),(b,a)):
                     assert p.record_management_roster(mm,roster(mm,peer,w,w,standby=mm is b),Event())
+                # The device catalog and the overview have independent reads.
+                # Keep the catalog pending until the first overview has painted.
+                deferred = []
+                def delay_catalog(route):
+                    source = route.request.post_data_json.get("source", "")
+                    if source.startswith("/api/interests?") and "scope_only=1" in source:
+                        deferred.append(route)
+                    else:
+                        route.continue_()
+                page.route("**/api/desktop/analysis", delay_catalog)
                 page.reload()
                 expect(area).to_have_count(1)
                 expect(area.locator(".controller-card")).to_have_count(10)
                 expect(page.locator("#scope-summary")).to_have_text(
                     "적용 범위: 전체 등록 WLC (8대 전체 집계)",timeout=2000)
+                assert deferred
+                for route in deferred:
+                    route.continue_()
+                expect(page.locator("#global-wlc")).to_be_visible()
+                page.unroute("**/api/desktop/analysis", delay_catalog)
+                expect(page.locator("#scope-summary")).to_have_text("적용 범위: 전체 등록 WLC (8대 전체 집계)")
                 lc=area.locator('[data-type="cluster"]')
                 expect(lc).to_have_count(2)
                 bridge=area.locator(".wlc-management-bridge")

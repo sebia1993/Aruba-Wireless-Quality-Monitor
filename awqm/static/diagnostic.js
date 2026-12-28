@@ -2508,6 +2508,7 @@ function paintGlobalClusterScope(){
   }
   select.value=current;
   scopedControllerOptions();
+  return clusterView;
 }
 function loadGlobalClusterScope(){
   if(expired||clusterScopeCatalogRequest||Date.now()-clusterScopeCatalogAt<10000)return;
@@ -2518,7 +2519,7 @@ function loadGlobalClusterScope(){
     if(expired||sessionGeneration!==generation||!data?.observation_scope)return;
     clusterScopeCatalog=data.observation_scope;
     clusterScopeCatalogAt=Date.now();
-    paintGlobalClusterScope();
+    updateScopeBar();
   }).catch(()=>{}).finally(()=>{
     if(clusterScopeCatalogRequest===pending)clusterScopeCatalogRequest=null;
   });
@@ -2530,7 +2531,7 @@ function updateScopeBar(){
   bar.hidden=!showBar;
 
   if(!showBar)return;
-  paintGlobalClusterScope();
+  const clusterView=paintGlobalClusterScope();
   loadGlobalClusterScope();
   const selectedWlc=boardFilters.controller||"";
   const group=overviewData?.service_ap_monitoring;
@@ -2546,7 +2547,9 @@ function updateScopeBar(){
     summary.textContent=selectedWlc?"선택 WLC "+selectedWlc:
       boardView(view)?"적용 범위: 전체 등록 WLC ("+total+" 전체 집계)":"";
   }
-  if($("global-wlc").closest("label").hidden&&!selectedWlc)summary.textContent=detail;
+  // The picker is also hidden while its catalog loads. Only suppress the
+  // WLC total when a confirmed cluster selection actually replaces it.
+  if(clusterView&&!selectedWlc)summary.textContent=detail;
   if(clearBtn){
     clearBtn.hidden=!selectedWlc&&!primaryScopeSelected();
     clearBtn.textContent=selectedWlc?"WLC 한정 해제":view==="overview"?"전체 요약 보기":"전체 범위 보기";
