@@ -1,6 +1,6 @@
 import tempfile,unittest,sqlite3
 from pathlib import Path
-from awqm.auth import Auth,AuthDenied
+from tools.fixtures.https.auth import Auth,AuthDenied
 from awqm.audit import AuditLog
 
 class AuditTests(unittest.TestCase):

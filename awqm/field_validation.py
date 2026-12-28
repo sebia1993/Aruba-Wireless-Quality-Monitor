@@ -113,7 +113,7 @@ def load_approvals(cfg,now=None):
     return out
 
 
-def preflight_summary(root, *, now=None):
+def preflight_summary(root, *, now=None, profiles=()):
     """Evaluate all local field-approval and service config manifests under ``root``."""
     from .preflight import evaluate_preflight
-    return evaluate_preflight(root, now=now)
+    return evaluate_preflight(root, now=now, profiles=profiles)

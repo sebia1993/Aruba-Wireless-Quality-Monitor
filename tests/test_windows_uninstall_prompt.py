@@ -32,7 +32,7 @@ class UninstallPromptTests(TestCase):
         title, text = self.modal.call_args.args
         self.assertIn("수집 이력 삭제", title)
         self.assertIn(str(self.review.root), text)
-        self.assertIn("크기를 포함하지", text)
+        self.assertIn("위 용량에 포함되지 않습니다", text)
 
     def test_close_no_esc_returns_without_execution(self):
         for rejected in (False, None, 1):
@@ -40,6 +40,9 @@ class UninstallPromptTests(TestCase):
             self.assertIs(confirm_and_run(Choice.C,transport=lambda:self.live), Outcome.CANCELLED)
         self.session.execute.assert_not_called()
         self.assertEqual(self.session.cancel.call_count, 3)
+        title, text = self.modal.call_args.args
+        self.assertIn("현재 사용자의 앱 내부 데이터 삭제", title)
+        self.assertIn("내부 백업을 삭제합니다. 되돌릴 수 없습니다.", text)
 
     def test_a_and_noninteractive_or_elevated_cannot_enter_native_backend(self):
         self.assertIs(confirm_and_run(Choice.A), Outcome.NOT_AVAILABLE)

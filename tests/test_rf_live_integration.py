@@ -27,7 +27,7 @@ from awqm.rf_reports import SHEET
 from awqm.rf_service import export_rf_report, list_rf_groups, query_rf_radio_detail, query_rf_rankings
 from awqm.rf_store import RFCollector, RFStore
 from awqm.service_config import Config, Target
-from awqm.service_runtime import load_cluster_aliases
+from awqm.diagnostic_runtime import load_cluster_aliases
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
 
@@ -318,8 +318,8 @@ class RFLiveIntegrationTests(unittest.TestCase):
             root = Path(td)
             cfg_dir = root / "config"
             cfg_dir.mkdir(parents=True)
-            targets = tuple(Target(k, v, "ro", root / "kh") for k, v in TARGETS_6.items())
-            cfg = Config(root, "svc", "campus", root / "kh", targets)
+            targets = tuple(Target(k, v, "ro") for k, v in TARGETS_6.items())
+            cfg = Config(root, "svc", "campus", targets)
 
             # Valid alias config
             (cfg_dir / "cluster-aliases.json").write_text(

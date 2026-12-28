@@ -879,10 +879,10 @@ class AvailabilityTests(unittest.TestCase):
         import threading
         import time
         from awqm.audit import AuditLog
-        from awqm.auth import Auth
-        from awqm.diagnostic_web import COOKIE, RestrictedTLS, handler_for
+        from tools.fixtures.https.auth import Auth
+        from tools.fixtures.https.diagnostic_web import COOKIE, RestrictedTLS, handler_for
         from awqm.diagnostic_view import DiagnosticView
-        from awqm.web_config import tls_context
+        from tools.fixtures.https.web_config import tls_context
         from tools.https_validation import certificate
 
         audit = AuditLog(self.root / "audit.db")
@@ -954,7 +954,7 @@ class AvailabilityTests(unittest.TestCase):
         auth.set_roles({"op": "operator", "admin": "operator"})
         self.assertEqual(call(admin, session.view_id), 401)
 
-    def test_desktop_active_writer_policy_and_restart(self):
+    def test_desktop_rejects_legacy_monitor_activation_and_preserves_stored_settings(self):
         from types import SimpleNamespace
         from awqm.device_profiles import Profiles
         from awqm.device_web import DeviceWeb
@@ -1006,8 +1006,16 @@ class AvailabilityTests(unittest.TestCase):
         diag.open_writer(profile)
         try:
             self.assertTrue(read()["writable"])
-            self.assertEqual(ops.dispatch(call)[0], 200)
-            self.assertTrue(read()["settings"]["auto"])
+            ledger = diag._runtime.engine.store.stability
+            ledger.configure(dict(enabled=True, history_days=111), version=0, now=NOW,
+                             actor="fixture", reason="legacy installation")
+            self.assertFalse(ledger.enabled)
+            self.assertTrue(read()["settings"]["enabled"])
+            self.assertEqual(ops.dispatch(call), (403, {"error":"regular_collection_only"}))
+            for action in ("settings", "quick_settings", "preview"):
+                payload = json.dumps(dict(body, action=action, version=1))
+                self.assertEqual(ops.dispatch({"source":api.ROUTE, "fields":{"payload":payload}})[0],403)
+            self.assertFalse(read()["settings"]["auto"])
         finally:
             diag.close_writer()
         self.assertFalse(read()["writable"])

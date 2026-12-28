@@ -2,7 +2,7 @@
 
 window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   const labels = {
-    WATCH:"관찰", INVESTIGATING:"조사 중", SUSPECTED:"Hang 의심", SUSTAINED:"지속",
+    WATCH:"관찰", INVESTIGATING:"조사 중", SUSPECTED:"통신 정지 의심(Hang)", SUSTAINED:"통신 정지 의심 지속",
     RECOVERING:"회복 관찰", RECOVERED:"관측상 회복", UNVERIFIED:"서비스 영향 미확인",
     IMPACT_CONFIRMED:"서비스 영향 확인", RECOVERY_CONFIRMED:"서비스 복구 확인",
     CONNECTION_FAILURE:"대상 AP 연결 불가", DATA_STALL:"연결 후 통신 불가",
@@ -31,7 +31,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   const messages = {
     hang_revision_conflict:"다른 근거가 추가됐습니다. 사건을 다시 열어 변경 내용을 확인하세요.",
     hang_write_unavailable:"저장하지 못했습니다. 저장 공간과 이력 DB 상태를 확인한 뒤 다시 시도하세요.",
-    hang_detection_disabled:"새 신고를 등록하려면 AP Hang 관찰을 켜세요.",
+    hang_detection_disabled:"새 신고를 등록하려면 AP 통신 정지 의심 감시(Hang)를 켜세요.",
     hang_ap_unverified:"물리 AP를 확인할 수 없습니다. AP 목록에서 대상을 다시 선택하세요.",
     service_owner_required:"서비스 대시보드에서 확인하세요. 현재 소유자의 연결을 확인할 수 없습니다.",
     hang_role_unavailable:"이 장비의 역할 확인을 사용할 수 없습니다. 수집 소유자와 관찰 설정을 확인하세요.",
@@ -39,7 +39,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     stop_collection_before_policy_change:"수집을 중지한 뒤 관찰 설정을 변경하세요.",
     credentials_required:"장비 관리에서 공통 조회 계정을 확인하세요."
   };
-  const label = code => labels[code] || code || "미확인";
+  const label = code => Object.hasOwn(labels,code)?labels[code]:code||"미확인";
   const time = value => Number.isFinite(value)
     ? new Date(value * 1000).toLocaleString("ko-KR", {timeZone:"Asia/Seoul", hour12:false}) : "미기록";
   const usable = element => active() && element.isConnected;
@@ -241,23 +241,19 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         label(action.action_type),label(action.symptom_type),time(action.action_utc),time(action.created_utc),
         [action.bssid,action.last_ok_step,action.first_fail_step,action.neighbor_check,action.retest_result,action.note].filter(Boolean).join(" · ")
       ])));
-      if (!readOnly && !item.closed_utc) panel.append(form(null,item,saved=>detail(parent,saved)));
+      if (!item.closed_utc) {
+        if(readOnly)panel.append(el("p","현재 조회 범위에서는 읽기만 가능합니다. 전체 범위의 AP 통신 정지 의심 기록에서 원본 기록을 확인하세요.","obs-note"));
+        else{
+          const record=el("details", null, "field-record");
+          record.append(el("summary","현장 기록"),form(null,item,saved=>detail(parent,saved)));
+          panel.append(record);
+        }
+      }
     }).catch(()=>{if(usable(panel))panel.replaceChildren(el("p","사건 근거를 조회할 수 없습니다."));});
   }
   function list(parent, {anchor=null, group=null, readOnly=false, scopeFiltered=false}={}) {
     const rows=el("div"), selected=el("div"), status=el("p");
     status.setAttribute("role","status"); parent.append(status,rows,selected);
-    if (!anchor && !group && !scopeFiltered) {
-      const counts=el("div");
-      parent.append(button("전체 사건의 신고 대비 발견 집계", async()=>{
-        try {
-          const summary=await read("/api/hang/summary");
-          if(!usable(counts))return;
-          const items=Object.entries(summary.lead_counts||{}).map(([kind,n])=>[label(kind),String(n)]);
-          counts.replaceChildren(items.length?table(["분류","사건 수"],items):el("p","집계할 사건이 없습니다."));
-        } catch { if(usable(counts))counts.textContent="집계를 조회할 수 없습니다."; }
-      }),counts);
-    }
     let offset=0, serial=0;
     const load=async()=>{
       const ticket=++serial;
@@ -271,7 +267,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         const records=page.rows.map(item=>[item.ap_name || "AP 사건 "+String(item.incident_id).slice(0,8),
           label(item.entry_reason),label(item.stage),label(item.service_impact),time(item.first_auto_utc),
           button("근거 보기",()=>detail(selected,item.incident_id,{readOnly}))]);
-        rows.replaceChildren(records.length?table(["AP","근거","단계","서비스 영향","최초 자동 후보 (KST)","상세"],records):el("p","저장된 AP 행 사건이 없습니다."));
+        rows.replaceChildren(records.length?table(["AP","근거","단계","서비스 영향","최초 자동 후보 (KST)","상세"],records):el("p","저장된 AP 통신 정지 의심 기록이 없습니다."));
         if (offset) rows.append(button("이전",()=>{offset-=25;load();}));
         if (page.has_next) rows.append(button("다음",()=>{offset+=25;load();}));
       } catch {if(usable(rows)&&ticket===serial)status.textContent="사건 이력을 조회할 수 없습니다.";}
@@ -310,7 +306,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         node.append(el("p","경로 A 자동 보류 · "+row.demotion.reason+" · "+time(row.demotion.at_utc)));
       }
       if(!row.bulk_supported && !row.targeted_supported && !row.bulk_opt_in && !row.targeted_opt_in){
-        node.textContent=row.targeted_scope_required?"경로 C · 대상 AP별 승인 필요":"경로 C · A/B 현장 근거 없음";
+        node.textContent=row.targeted_scope_required?"추가 조회는 AP별 승인 필요":"정기 수집만 사용 · 추가 조회에 필요한 현장 확인 자료 없음";
         return node;
       }
       if(row.targeted_scope_required)node.append(el("p","경로 B 보류 · 대상 AP별 승인 필요"));
@@ -334,11 +330,11 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
       try {
         const policy=await read("/api/hang/policy"); if(!usable(section))return;
         const status=el("p",notice);status.setAttribute("role","status");
-        section.replaceChildren(el("h3","AP Hang 관찰"),el("p",policy.enabled?"경로 C · 기존 수집으로 후보 기록":"관찰 꺼짐"),
+        section.replaceChildren(el("h3","AP 통신 정지 의심 감시(Hang)"),el("p",policy.enabled?"정기 수집 자료에서 통신 정지가 의심되는 AP를 기록합니다.":"관찰 꺼짐"),
           el("p","개별 관리 IP와 SSH 호스트 키가 확인된 MD만 관찰합니다. VRRP 가상 IP는 등록 대상에서 제외됩니다."),status);
         const modes=el("div",null,"panel-tools settings-hang-choices");
         modes.setAttribute("role","group");
-        modes.setAttribute("aria-label","AP Hang 관찰 설정");
+        modes.setAttribute("aria-label","AP 통신 정지 의심 감시(Hang) 설정");
         if(editable){
           let writing=false;
           const choices=[true,false].map(enabled=>{
@@ -373,14 +369,14 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
             catch(error){if(usable(section))status.textContent=error.message;}
           }):"",editable?trustForm(r,status):"",pathControls(r,status)
         ])));
-      } catch {if(usable(section))section.textContent="AP Hang 관찰 설정을 조회할 수 없습니다.";}
+      } catch {if(usable(section))section.textContent="AP 통신 정지 의심 감시(Hang) 설정을 조회할 수 없습니다.";}
     }
     load();
   }
   function rowStatus(parent,state){
     if(state?.quality!=="OBSERVED"||!["SUSPECTED","SUSTAINED"].includes(state.badge))return;
     const sustained=state.badge==="SUSTAINED";
-    const badge=el("span",sustained?"Hang 지속":"Hang 의심",
+    const badge=el("span",sustained?"통신 정지 의심 지속":"통신 정지 의심(Hang)",
       "status-badge hang-observation-badge "+(sustained?"hang-observation-danger":"hang-observation-watch"));
     badge.title=[label(state.service_impact), "마지막 유효 관측 "+time(state.last_valid_utc)].join(" · ");
     parent.append(badge);
@@ -388,17 +384,17 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   function coverageNotice(status){
     if(!status||status.state==="observed")return null;
     const labels={
-      disabled:"AP Hang 관찰이 꺼져 있습니다.",
-      paused:"수집 일시 중지로 AP Hang 관측이 제한됩니다.",
-      storage_unavailable:"AP Hang 관측을 저장할 수 없습니다.",
-      read_unavailable:"AP Hang 관측 상태를 불러올 수 없습니다.",
-      limited:"일부 AP Hang 관측을 확인할 수 없습니다."
+      disabled:"AP 통신 정지 의심 감시(Hang)가 꺼져 있습니다.",
+      paused:"수집 일시 중지로 AP 통신 정지 감시 자료가 제한됩니다.",
+      storage_unavailable:"AP 통신 정지 감시 자료를 저장할 수 없습니다.",
+      read_unavailable:"AP 통신 정지 감시 자료 상태를 불러올 수 없습니다.",
+      limited:"일부 AP의 통신 정지 여부를 확인할 수 없습니다."
     };
-    const caption=labels[status.state]||"AP Hang 관측 상태를 확인할 수 없습니다.";
+    const caption=labels[status.state]||"AP 통신 정지 감시 자료 상태를 확인할 수 없습니다.";
     const counts=status.state==="limited"&&Number.isSafeInteger(status.observed_on_page)&&
       Number.isSafeInteger(status.rows_on_page)&&status.rows_on_page>0
-      ? " 이 페이지에서 "+status.observed_on_page+"/"+status.rows_on_page+"행 관측 확인." : "";
-    return el("p",caption+counts+" 배지가 없다고 정상인 것은 아닙니다.","obs-note hang-observation-coverage");
+      ? " 이 페이지에서 통신 정지 여부를 확인할 수 있는 항목은 "+status.rows_on_page+"개 중 "+status.observed_on_page+"개입니다." : "";
+    return el("p",caption+counts+" 자료가 없으면 정상 여부를 판단할 수 없습니다.","obs-note hang-observation-coverage");
   }
-  return {list,settings,time,rowStatus,coverageNotice,detail};
+  return {list,settings,time,rowStatus,coverageNotice,detail,label};
 };

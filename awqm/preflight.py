@@ -1,4 +1,4 @@
-"""Read-only preflight inspection for scattered AWQM field-approval and service config manifests.
+"""Read-only preflight inspection for scattered AWQM field-approval for the local roster.
 
 Inspects local configuration files only. Never initiates SSH/network connections,
 never mutates state, and never emits credentials, host keys, certificate contents,
@@ -26,9 +26,8 @@ from .live_neighbors import load_neighbor_approvals
 from .live_radio_stats import load_stats_approvals
 from .manual_jobs import load_manual_policy
 from .retention import load_retention
-from .service_config import default_root, load_config as load_service_config, safe_path
+from .service_config import Config, Target, safe_path
 from .station_validation import load_station_approvals
-from .web_config import load_web_config
 
 
 EXPIRING_SOON_DAYS = 14
@@ -122,8 +121,8 @@ def _approval_entry(
         return base, {}
     if cfg is None:
         base["status"] = "dependency_inactive"
-        base["disabled_reason"] = "service_config_unavailable"
-        base["detail"] = "service.json 미구성으로 검증 불가"
+        base["disabled_reason"] = "roster_unavailable"
+        base["detail"] = "등록 장비 정보 확인 필요"
         return base, {}
     if not dependency_ready:
         base["status"] = "dependency_inactive"
@@ -189,79 +188,6 @@ def _approval_entry(
     return base, active
 
 
-def _web_config_entry(root: Path, cfg, now: int):
-    rel_path = "config/web.json"
-    present, doc, raw_error = _read_raw_manifest(root, rel_path)
-    base = {
-        "id": "web_config",
-        "label": "운영 HTTPS 웹 설정 (web.json)",
-        "file": rel_path,
-        "present": present,
-        "status": "missing",
-        "valid": False,
-        "expired": False,
-        "disabled_reason": None,
-        "detail": "",
-        "active_controllers": 0,
-        "expired_controllers": 0,
-        "nearest_valid_until": None,
-        "days_remaining": None,
-    }
-    if not present:
-        base["disabled_reason"] = "file_missing"
-        base["detail"] = "web.json 없음 (HTTPS 운영 대시보드 비활성)"
-        return base
-    if raw_error is not None:
-        base["status"] = "invalid"
-        base["disabled_reason"] = raw_error
-        base["detail"] = f"파일 형식 오류 ({raw_error})"
-        return base
-    if _is_explicitly_disabled(doc):
-        base["status"] = "disabled"
-        base["valid"] = True
-        base["disabled_reason"] = "explicitly_disabled"
-        base["detail"] = "명시적으로 비활성화됨 (enabled=false)"
-        return base
-    if cfg is None:
-        base["status"] = "dependency_inactive"
-        base["disabled_reason"] = "service_config_unavailable"
-        base["detail"] = "service.json 미구성으로 검증 불가"
-        return base
-    try:
-        web_cfg = load_web_config(cfg)
-    except Exception as exc:
-        base["status"] = "invalid"
-        base["disabled_reason"] = "invalid_manifest"
-        base["detail"] = f"유효성 검증 실패 ({_safe_error_detail(exc)})"
-        return base
-    if web_cfg is None:
-        base["status"] = "disabled"
-        base["valid"] = True
-        base["disabled_reason"] = "explicitly_disabled"
-        base["detail"] = "비활성"
-        return base
-    expires_at = web_cfg.expires_at
-    base["nearest_valid_until"] = expires_at
-    seconds_left = expires_at - now
-    days_left = max(0, seconds_left // 86400)
-    base["days_remaining"] = days_left
-    if seconds_left <= 0:
-        base["status"] = "expired"
-        base["valid"] = False
-        base["expired"] = True
-        base["disabled_reason"] = "certificate_expired"
-        base["detail"] = "TLS 인증서 만료됨"
-        return base
-    base["valid"] = True
-    if days_left <= WEB_CERT_EXPIRING_DAYS:
-        base["status"] = "expiring_soon"
-        base["detail"] = f"유효 (TLS 인증서 만료 임박 {days_left}일 남음)"
-    else:
-        base["status"] = "active"
-        base["detail"] = f"유효 (TLS 인증서 잔여 {days_left}일)"
-    return base
-
-
 def _manual_detail_entry(root: Path, cfg, *, automatic_ready):
     rel_path = "config/manual-detail.json"
     present, doc, raw_error = _read_raw_manifest(root, rel_path)
@@ -295,8 +221,8 @@ def _manual_detail_entry(root: Path, cfg, *, automatic_ready):
         return base
     if cfg is None:
         base["status"] = "dependency_inactive"
-        base["disabled_reason"] = "service_config_unavailable"
-        base["detail"] = "service.json 미구성으로 검증 불가"
+        base["disabled_reason"] = "roster_unavailable"
+        base["detail"] = "등록 장비 정보 확인 필요"
         return base
     try:
         policy = load_manual_policy(cfg)
@@ -316,55 +242,15 @@ def _manual_detail_entry(root: Path, cfg, *, automatic_ready):
     return base
 
 
-def evaluate_preflight(root, *, now=None) -> dict:
+def evaluate_preflight(root, *, now=None, profiles=()) -> dict:
     """Inspect all field-approval & operational config files under ``root``."""
     base_root = Path(root)
     checked_at = int(time.time()) if now is None else int(now)
 
-    service_present, _, service_raw_err = _read_raw_manifest(base_root, "config/service.json")
-    cfg = None
-    if not service_present:
-        service_status = {
-            "file": "config/service.json",
-            "present": False,
-            "status": "missing",
-            "valid": False,
-            "disabled_reason": "file_missing",
-            "controller_count": 0,
-            "detail": "service.json 없음 (로컬 데스크톱 단독 모드 또는 미구성)",
-        }
-    elif service_raw_err is not None:
-        service_status = {
-            "file": "config/service.json",
-            "present": True,
-            "status": "invalid",
-            "valid": False,
-            "disabled_reason": service_raw_err,
-            "controller_count": 0,
-            "detail": f"service.json 형식 오류 ({service_raw_err})",
-        }
-    else:
-        try:
-            cfg = load_service_config(base_root)
-            service_status = {
-                "file": "config/service.json",
-                "present": True,
-                "status": "active",
-                "valid": True,
-                "disabled_reason": None,
-                "controller_count": len(cfg.targets),
-                "detail": f"유효 (등록 WLC {len(cfg.targets)}대)",
-            }
-        except Exception as exc:
-            service_status = {
-                "file": "config/service.json",
-                "present": True,
-                "status": "invalid",
-                "valid": False,
-                "disabled_reason": "invalid_manifest",
-                "controller_count": 0,
-                "detail": f"service.json 유효성 검증 실패 ({_safe_error_detail(exc)})",
-            }
+    # Only the current user's roster can supply controllers. Do not load a
+    # machine-wide manifest, call SSH or access saved credentials here.
+    targets = tuple(Target(p.id, p.host, p.username) for p in profiles)
+    cfg = Config(base_root, "desktop", "desktop", targets)
 
     checks = []
 
@@ -395,7 +281,6 @@ def evaluate_preflight(root, *, now=None) -> dict:
     )
     checks.append(client_entry)
 
-    checks.append(_web_config_entry(base_root, cfg, checked_at))
 
     neighbor_entry, _ = _approval_entry(
         "neighbor_validation",
@@ -527,8 +412,7 @@ def evaluate_preflight(root, *, now=None) -> dict:
         for status in ("automatic", "active", "expiring_soon", "disabled", "missing", "expired", "invalid", "dependency_inactive")
     }
     has_error = (
-        service_status["status"] == "invalid"
-        or counts["invalid"] > 0
+        counts["invalid"] > 0
         or counts["expired"] > 0
         or counts["dependency_inactive"] > 0
     )
@@ -539,7 +423,6 @@ def evaluate_preflight(root, *, now=None) -> dict:
         "checked_at": checked_at,
         "field_validated": False,
         "summary": {"overall": overall, "total": len(checks), **counts},
-        "service_config": service_status,
         "checks": checks,
     }
 
@@ -547,10 +430,8 @@ def evaluate_preflight(root, *, now=None) -> dict:
 def format_preflight_text(report: dict) -> str:
     """Format a preflight report as a concise, secret-free Korean summary table."""
     s = report["summary"]
-    svc = report["service_config"]
     lines = [
         f"AWQM 수집 설정 프리플라이트 진단 (상태: {s['overall'].upper()})",
-        f"- 기본 서비스 설정 [{svc['status']}]: {svc['file']} — {svc['detail']}",
         (
             f"- 수집 설정 요약: 총 {s['total']}개 "
             f"(자동 {s['automatic']}, 활성 {s['active']}, 만료임박 {s['expiring_soon']}, 비활성 {s['disabled']}, "
@@ -562,52 +443,3 @@ def format_preflight_text(report: dict) -> str:
         reason = f" [사유: {item['disabled_reason']}]" if item["disabled_reason"] else ""
         lines.append(f"  [{item['status']:<19}] {item['label']} ({item['file']}) — {item['detail']}{reason}")
     return "\n".join(lines)
-
-
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="awqm --preflight",
-        description="Inspect local AWQM field-approval and service config manifests without network access.",
-    )
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=None,
-        help="AWQM service/data root directory containing config/ (defaults to platform service root)",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit machine-readable JSON output",
-    )
-    args = parser.parse_args(argv)
-    target_root = args.root if args.root is not None else default_root()
-    report = evaluate_preflight(target_root)
-    text = json.dumps(report, ensure_ascii=False, indent=2) if args.as_json else format_preflight_text(report)
-    reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if callable(reconfigure):
-        try:
-            reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            pass
-    try:
-        sys.stdout.write(text + "\n")
-        sys.stdout.flush()
-    except UnicodeEncodeError:
-        payload = (json.dumps(report, ensure_ascii=True, indent=2) if args.as_json else text).encode(
-            "utf-8", errors="replace"
-        )
-        buf = getattr(sys.stdout, "buffer", None)
-        if buf is not None:
-            buf.write(payload + b"\n")
-            buf.flush()
-        else:
-            sys.stdout.write(payload.decode("ascii", errors="replace") + "\n")
-    if report["summary"]["overall"] == "error":
-        raise SystemExit(2)
-    return 0
-
-
-if __name__ == "__main__":
-    main()

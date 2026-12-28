@@ -7,7 +7,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from awqm import hang_web
-from awqm.service_config import HangPolicy, load_config, load_hang_policy, set_hang_pilot
+from awqm.service_config import HangPolicy, load_hang_policy, set_hang_pilot
 from awqm.storage import Store
 
 
@@ -158,24 +158,15 @@ class HangWebTests(unittest.TestCase):
     def test_optional_settings_round_trip_leaves_baseline_settings_readable(self):
         config_dir = self.root / "config"
         config_dir.mkdir()
-        secrets = self.root / "secrets"
-        secrets.mkdir()
-        (secrets / "known_hosts").touch()
-        legacy = {"version":1, "mode":"diagnostic", "site":"synthetic", "known_hosts":"secrets/known_hosts",
-                  "windows_account":"SyntheticService", "controllers":[{"id":"A", "ip":"192.0.2.2",
-                  "username":"synthetic", "credential":"secrets/fixture.dpapi"}]}
-        service = config_dir / "service.json"
-        service.write_text(json.dumps(legacy), encoding="utf8")
-        old_bytes = service.read_bytes()
-        self.assertTrue(load_config(self.root).hang_detection.enabled)
+        policy=config_dir / "hang-policy.json"
+        policy.write_text(json.dumps({"common_impact_ratio":0.25}), encoding="utf8")
+        old_bytes = policy.read_bytes()
+        self.assertTrue(load_hang_policy(self.root).enabled)
         set_hang_pilot(self.root, True)
         self.assertTrue(load_hang_policy(self.root).enabled)
         self.assertFalse(load_hang_policy(self.root).allow_bulk_assoc_failure)
-        self.assertEqual(old_bytes, service.read_bytes())
-        service.write_text(json.dumps({**legacy, "hang_detection":{"common_impact_ratio":0.25},
-                                       "ssh":{"allow_legacy_tofu_on_upgrade":False}}), encoding="utf8")
-        cfg = load_config(self.root)
-        self.assertEqual(0.25, load_hang_policy(self.root, cfg.hang_detection).common_impact_ratio)
+        self.assertEqual(old_bytes, policy.read_bytes())
+        self.assertEqual(0.25, load_hang_policy(self.root).common_impact_ratio)
         set_hang_pilot(self.root, False)
         self.assertFalse(load_hang_policy(self.root).enabled)
         for bad in ({"enabled":"false"}, {"common_impact_ratio":True}, {"allow_all":True}):

@@ -28,7 +28,7 @@ def check_observations(browser, url):
         tabs = page.locator("#obs-hub .ap-mode-actions [data-ap-subview]")
         expect(tabs).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
         page.locator("#obs-radio-filter-details > summary").click()
-        scope = page.locator("#obs-hub-wlc")
+        scope = page.locator("#global-wlc")
         scope.select_option("WLC-1")
         expect(page.locator("#global-wlc")).to_have_value("WLC-1")
         open_secondary(page, "diagnostics")
@@ -37,9 +37,11 @@ def check_observations(browser, url):
         expect(page.locator("#global-wlc")).to_have_value("")
         page.locator('#nav [data-view="observations"]').click()
         expect(scope).to_have_value("")
-        tabs.first.focus()
-        tabs.first.press("Tab")
+        tools = page.locator("#ap-secondary-tools > summary")
+        tools.focus()
+        tools.press("Enter")
         compare = page.locator("#ap-compare-search > summary")
+        compare.focus()
         expect(compare).to_be_focused()
         compare.press("Enter")
         compare.press("Tab")
@@ -79,10 +81,10 @@ def check_observations(browser, url):
         open_all_ap(page)
         physical=page.locator('table[data-column-schema="obs-ap"]')
         expect(physical.locator("thead th:visible")).to_have_text([
-            "AP명","대역 / 채널","채널 사용률 (%)","간섭률 (%)","AP 연결 단말 수","관측 상태"])
+            "AP명","확인 사유·상태","AP 연결 단말 수"])
         assert physical.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
             "n => n.scrollWidth <= n.clientWidth + 1"), "default AP columns overflow at 1366px"
-        expect(page.locator(".obs-radio-count")).to_contain_text("물리 AP")
+        expect(page.locator(".obs-radio-count")).to_contain_text("선택 범위에서 식별된 AP")
         with page.expect_request(lambda request: request.url.endswith("/api/desktop/analysis")
                                  and "/api/observations/aps?" in request.post_data_json["source"]
                                  and "quick=attention" in request.post_data_json["source"]):
@@ -120,7 +122,7 @@ def check_observations(browser, url):
         expand_ap_secondary(page)
         page.locator("#ap-client-mode").click()
         expect(page.locator(".obs-client-scope")).to_be_visible()
-        page.locator("#quality-ap").click()
+        page.locator("#ap-client-mode").click()
         open_ap_mode(page, "radios")
         expect(query).to_have_value("DEMO-BROWSER-0001")
         expect(radio.locator("tbody tr")).to_have_count(1)
@@ -177,6 +179,11 @@ def check_desktop_profile(browser, root, view):
                     page.route("**/api/desktop/devices", hold_profile)
                 page.goto(url + "#settings=" + token)
                 page.locator('#nav [data-view="observations"]').click()
+                # Finish the initial AP render before switching tables. Hold only
+                # the display profile, so a late AP response cannot move the
+                # comparison controls during the keyboard/mouse interaction.
+                body = page.locator("#obs-hub .obs-hub-body")
+                expect(body).to_have_attribute("aria-busy", "false")
                 # This POST loads the rows, independently of the display
                 # preferences deliberately held on first launch. Check both.
                 def is_radio_page(response):
@@ -190,6 +197,8 @@ def check_desktop_profile(browser, root, view):
                 response = pending.value
                 received = monotonic()
                 assert response.status == 200, response.status
+                expect(page.locator("#ap-mode-radios")).to_have_attribute("aria-pressed", "true")
+                expect(body).to_have_attribute("aria-busy", "false")
                 button = page.locator('.column-settings[data-schema="obs-radios"]')
                 noise = page.locator('table[data-column-schema="obs-radios"] th', has_text="NF dBm")
                 expect(noise).to_be_attached()
@@ -218,7 +227,7 @@ def check_new_defaults(browser):
         page.set_content('<body data-host="service"></body>')
         page.add_script_tag(path=Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js")
         defaults = {
-            "obs-wlc": (10, [6, 7]), "obs-ap": (11, [0, 2, 3, 4, 5, 6]),
+            "obs-wlc": (10, [6, 7]), "obs-ap": (11, [0, 1, 2]),
             "obs-ssids": (9, [5, 7]), "obs-client": (15, [4, 5, 6, 9]),
             "obs-radios": (14, [0, 2, 4, 5, 7, 8]),
         }

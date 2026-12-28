@@ -25,7 +25,7 @@ class LauncherInfoTests(unittest.TestCase):
     def test_help_lists_routed_commands(self):
         result = self.launch("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for flag in ("--manager", "--stage-package", "--validate-cli",
+        for flag in ("--validate-cli",
                      "--dpapi-smoke-test", "--collect-once",
                      "--version", "--runtime-info"):
             with self.subTest(flag=flag):
@@ -57,7 +57,8 @@ class LauncherInfoTests(unittest.TestCase):
 
     def test_retired_modes_cannot_run(self):
         help_text = self.launch("--help").stdout
-        for flag in ("--demo", "--engine-demo", "--validate-scale", "--validate-ssh", "--auth-preview"):
+        for flag in ("--manager", "--service", "--stage-package", "--preflight", "--internal-service-uninstall-review",
+                     "--demo", "--engine-demo", "--validate-scale", "--validate-ssh", "--auth-preview"):
             with self.subTest(flag=flag):
                 self.assertNotIn(flag, help_text)
                 self.assertEqual(self.launch(flag, "--help").returncode, 2)

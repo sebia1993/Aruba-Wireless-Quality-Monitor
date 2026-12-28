@@ -82,6 +82,7 @@ def run():
         stack.callback(browser.close)
         page = browser.new_page(viewport={"width":1366,"height":768})
         page.goto(base+"#settings="+token)
+        page.locator("#ap-connection-archive > summary").click()
         exercise(page, False)
         page.close()
         for role in ("operator","admin"):

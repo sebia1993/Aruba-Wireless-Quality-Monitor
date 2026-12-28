@@ -68,7 +68,7 @@ class ClusterScopeSummaryTests(unittest.TestCase):
     def test_cluster_only_count_change_bypasses_identical_fleet_publish_cache(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from awqm.service_runtime import DashboardPublication
+        from awqm.diagnostic_runtime import DashboardPublication
         publish = DashboardPublication(SimpleNamespace(publish=Mock()))
         engine = SimpleNamespace()
         group = {"members": ("A","B"), "observed_members": ("A","B"),

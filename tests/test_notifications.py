@@ -5,14 +5,14 @@ from ipaddress import IPv4Network
 from http.client import HTTPSConnection
 from wsproto import WSConnection,ConnectionType
 from wsproto.events import Request,AcceptConnection,TextMessage,CloseConnection
-from awqm.auth import Auth
-from awqm.notifications import Notifications,Busy
+from tools.fixtures.https.auth import Auth
+from tools.fixtures.https.notifications import Notifications,Busy
 from email.message import Message
 from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS,handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS,handler_for
 from awqm.audit import AuditLog
-from awqm.web_config import WebConfig,cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig,cert_expiry, tls_context
 from test_diagnostic_web import certificate
 
 class NotificationTests(unittest.TestCase):

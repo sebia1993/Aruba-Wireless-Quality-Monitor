@@ -126,7 +126,7 @@ class ModernProtectionTests(TestCase):
         if native:
             with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
                   patch("awqm.collection_owner.NAME","Global\\AWQM-mixed-test-"+uuid4().hex),
-                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                  patch("awqm.desktop_app.service_state",return_value="missing")):
                 outcome=execute_windows_mixed_history(proof,approval,owner="fixture",days=days,expected_sid=sid)
         else:outcome=_execute(proof,approval,owner="fixture",days=days,lease=lease,pin=pin)
         self.assertEqual(outcome,"completed")
@@ -237,7 +237,7 @@ class ModernProtectionTests(TestCase):
         before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file() and p!=path}
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
               patch("awqm.collection_owner.NAME","Global\\AWQM-modern-test-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             proof=self.prove()
             approval=ModernHistoryApproval(proof,owner="fixture",days=("20261111",),approved=True)
             self.assertEqual(execute_windows_modern_history(proof,approval,owner="fixture",
@@ -371,7 +371,7 @@ class ModernProtectionTests(TestCase):
             finally:c.close()
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state),
               patch("awqm.collection_owner.NAME","Global\\AWQM-modern-http-test-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             before={p.relative_to(self.state):p.read_bytes() for p in self.state.rglob("*") if p.is_file() and p!=path}
             code,preview=post("preview",days=["20261111"],kinds=["modern_rf"])
             self.assertEqual(code,200,preview)
@@ -451,7 +451,7 @@ class ModernProtectionTests(TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=self.state))
             stack.enter_context(patch("awqm.collection_owner.NAME","Global\\AWQM-mixed-http-test-"+uuid4().hex))
-            stack.enter_context(patch("awqm.desktop_app.service_state",return_value="stopped"))
+            stack.enter_context(patch("awqm.desktop_app.service_state",return_value="missing"))
             if not native:
                 stack.enter_context(patch("awqm.manual_history_candidate.NativeHistoryCandidate.available",return_value=True))
                 if sys.platform!="win32":

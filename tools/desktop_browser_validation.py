@@ -157,7 +157,7 @@ def validate(channel):
     browser = DesktopBrowser()
     with TemporaryDirectory() as local, TemporaryDirectory() as profile, \
             patch.dict(os.environ, {"LOCALAPPDATA":local}), Dashboard() as dash, sync_playwright() as pw:
-        url = dash.select(None)
+        url = dash.select()
         ctx = pw.chromium.launch_persistent_context(
             profile, channel=channel, headless=False, args=["--disable-background-networking"])
         try:

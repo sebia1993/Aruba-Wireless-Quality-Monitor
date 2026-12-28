@@ -32,7 +32,7 @@ class DesktopRawRecoveryInterlock(TestCase):
             kept=state/"keep";kept.write_bytes(b"verified backup identity")
             with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=state),
                   patch("awqm.collection_owner.NAME",r"Global\AWQM-raw-recovery-interlock-"+uuid4().hex),
-                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                  patch("awqm.desktop_app.service_state",return_value="missing")):
                 for owns in (False,True):
                     for name in (_FENCE,_CLOSEOUT):
                         marker=state/name;marker.write_bytes(b"unresolved")

@@ -65,6 +65,7 @@ def incidents(p, view):
     expect(loc("#manual-run-btn")).to_be_enabled()
     expect(loc("#manual-inv-result")).not_to_contain_text("분석 중")
     p.unroute("**/api/desktop/analysis", delay)
+    open_secondary(p, "incidents")
     loc("button[data-inc-tab=history]").click()
     expand_incident_tools(p)
     target = host.locator("tbody button").first
@@ -91,9 +92,8 @@ def incidents(p, view):
         expect(loc("#detail")).to_be_hidden()
         expect(target).to_be_focused()
         expect(loc("#global-wlc")).to_have_value("WLC-1")
+    # Records share the AP status history entry.
     p.evaluate("document.body.dataset.testHistoryDocument='original'")
-    p.go_back()
-    expect(loc("body")).to_have_attribute("data-screen", "observations")
     p.go_back()
     expect(loc("body")).to_have_attribute("data-screen", "overview")
     expect(loc("body")).to_have_attribute("data-test-history-document", "original")
@@ -195,10 +195,10 @@ def missing_capture_editor(browser, url):
         with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/capture-editor.js")):
             page.goto(url)
         loc("#nav [data-view=observations]").click()
-        expect(loc("#heading")).to_have_text("AP 장애 분석")
+        expect(loc("#heading")).to_have_text("AP 상태")
         loc("#nav [data-view=overview]").click()
-        expect(loc("#current-location")).to_have_text("종합 현황")
-        expect(loc("#heading")).to_have_text("종합 현황")
+        expect(loc("#current-location")).to_have_text("현황")
+        expect(loc("#heading")).to_have_text("현황")
         expect(loc("#observations")).to_be_hidden()
         expect(loc("#content .ui-kpi").first).to_be_visible()
         open_secondary(page, "diagnostics")

@@ -64,10 +64,14 @@ def exercise(mode):
                 else:
                     assert omitted>=2
                 phrase="수집 이력 초기화" if mode.value=="history" else "전체 초기화"
-                expect(dialog).to_contain_text(f"자격 증명 포함 가능으로 제외 {len(coverage.credentials)}개")
-                expect(dialog).to_contain_text(f"복구 미지원 {len(coverage.unsupported)}개")
-                expect(dialog).to_contain_text(f"원본 복원 불가 검토용 요약 {len(coverage.review_only)}개")
-                final_label=(f"별도 최종 승인: 제외 또는 요약된 {omitted}개 항목의 삭제되는 원본은 이 백업에서 복원할 수 없음을 확인합니다" if coverage.review_only else f"별도 최종 승인: 제외된 {omitted}개 항목은 이 백업에서 복원할 수 없음을 확인합니다")
+                limits=dialog.locator("[data-reset-backup-limits]")
+                expect(limits).to_be_visible()
+                review_text=dialog.inner_text()
+                assert review_text.index("이 백업에서 원본을 복원할 수 없는 항목") < review_text.index("삭제할 파일")
+                expect(limits).to_contain_text(f"계정 정보가 들어 있을 수 있어 제외 {len(coverage.credentials)}개")
+                expect(dialog).to_contain_text(f"복원 미지원 {len(coverage.unsupported)}개")
+                expect(dialog).to_contain_text(f"확인용 요약만 저장 {len(coverage.review_only)}개")
+                final_label=(f"별도 최종 승인: 제외되거나 요약만 저장된 {omitted}개 항목의 원본은 초기화 후 이 백업에서 복원할 수 없음을 확인합니다" if coverage.review_only else f"별도 최종 승인: 제외된 {omitted}개 항목은 이 백업에서 복원할 수 없음을 확인합니다")
                 final=dialog.get_by_label(final_label,exact=True)
                 queue=dialog.get_by_role("button",name="종료 시 초기화 예약")
                 expect(final).to_be_disabled();expect(queue).to_be_disabled()
@@ -77,11 +81,11 @@ def exercise(mode):
                 dialog.get_by_label("이 위치와 표시된 백업 범위를 확인했습니다").check()
                 create=dialog.get_by_role("button",name="선택된 일부 백업 파일만 만들기")
                 expect(create).to_be_disabled()
-                first_label=("제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다" if coverage.review_only else "제외된 항목은 이 백업에서 복원할 수 없으며 초기화는 실행되지 않음을 확인했습니다")
+                first_label=("제외되거나 요약만 저장된 항목의 원본은 복원할 수 없습니다. 지금은 백업 파일만 만듭니다." if coverage.review_only else "제외된 항목은 이 백업에서 복원할 수 없습니다. 지금은 백업 파일만 만듭니다.")
                 dialog.get_by_label(first_label,exact=True).check();create.click()
                 expect(dialog).to_contain_text("일부 백업 검증 완료")
                 if coverage.review_only:
-                    expect(dialog).to_contain_text("제외되거나 검토용 요약만 제공되는 항목의 삭제되는 원본은 복구되지 않으며 초기화하지 않았습니다.")
+                    expect(dialog).to_contain_text("제외되거나 요약만 저장된 항목의 원본은 복원할 수 없습니다. 아직 초기화하지 않았습니다.")
                 expect(final).to_be_enabled();expect(final).not_to_be_checked();expect(queue).to_be_disabled()
                 dialog.get_by_label(f"확인 문구 입력: {phrase}").fill(phrase)
                 expect(queue).to_be_disabled();assert not handoff.needs_drained_exit();runner.assert_not_called()

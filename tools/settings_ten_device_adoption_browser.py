@@ -62,7 +62,7 @@ def scenario(*,refused,early=False):
     assert not early or refused
     expected_attempts=list(HOSTS[:-1] if early else HOSTS)
     first_issue='로그인 거부' if early else '유형 확인 필요'
-    second_issue='미시도 대기' if early else '로그인 거부' if refused else '응답 없음'
+    second_issue='아직 연결을 확인하지 않음' if early else '로그인 거부' if refused else '응답 없음'
     suffix="-held" if early else "-blocked" if refused else ""
     evidence=Path(os.environ["AWQM_SETTINGS_EVIDENCE"]) if os.environ.get("AWQM_SETTINGS_EVIDENCE") else None
     if evidence:
@@ -114,7 +114,7 @@ def scenario(*,refused,early=False):
             page.locator('#wizard-next').click()
             page.locator('#username').fill(USER);page.locator('#password').fill(PASSWORD)
             review_ten_devices(page)
-            expect(page.locator('#wizard-start')).to_have_text('10대 모두 등록')
+            expect(page.locator('#wizard-start')).to_have_text('10대 목록에 저장')
             capture(page,'registration-preview')
             assert not devices.profiles.list() and attempts==expected_attempts
             if early:
@@ -132,8 +132,9 @@ def scenario(*,refused,early=False):
             assert not collected and all(shell.close_count==1 for shell in shells.values())
             assert all(not devices.monitor.state(p.id)['running'] for p in profiles)
             receipt=page.locator("#registration-complete")
-            expect(receipt).to_contain_text(f"10대 등록 완료 · 지금 점검 가능 {0 if refused else 8}대")
-            expect(receipt).to_contain_text("연결 확인 8대")
+            expect(page.locator("#registration-counts")).to_contain_text("연결 확인 완료 8대")
+            expect(page.locator("#registration-counts")).to_contain_text(f"수집 시작 가능 {0 if refused else 8}대")
+            expect(page.locator("#registration-breakdown")).to_contain_text("연결 확인 8대")
             account=page.locator("#registration-account")
             capture(page,'ten-device-completed')
             if refused:
@@ -169,20 +170,36 @@ def scenario(*,refused,early=False):
                 expect(rows.locator(f'[data-setting-device-id="{profiles[denied].id}"].settings-device-choice')).to_be_focused()
                 page.set_viewport_size({"width":1366,"height":768})
                 assert attempts==expected_attempts and not collected and devices.monitor.login_blocked
+                expect(page.locator("#registration-overview")).to_be_hidden()
+                expect(receipt).to_contain_text("추가 로그인")
+                page.locator("#registration-attention").click()
+                expect(rows).to_have_count(2)
+                page.locator("#settings-device-overview").click()
             else:
                 expect(account).to_be_hidden()
-            page.locator("#registration-overview").click()
-            options=page.locator("#overview-start-options input")
+                page.locator("#registration-overview").click()
+            options=page.locator("#overview-start-options input:enabled")
             expect(options).to_have_count(0 if refused else 8)
+            expect(page.locator("#overview-start-options input")).to_have_count(10)
+            expect(page.locator("#overview-start-options input:checked")).to_have_count(0)
             expect(page.locator("#collection-slot")).to_be_in_viewport()
             assert not collected
             if refused:
                 expect(page.locator("#overview-start-hold")).to_contain_text("추가 로그인")
-                expect(page.locator("#start-selected-one")).to_be_disabled()
                 expect(page.locator("#start-selected")).to_be_disabled()
             else:
                 for index in (0,2,7):
                     options.nth(index).check()
+                expect(page.locator("#start-selected")).to_have_text("선택한 3대 수집 시작")
+                first_target = page.locator("#overview-start-options label strong").first
+                expect(first_target).to_contain_text(HOSTS[0]+" · MM")
+                expect(first_target).not_to_contain_text("WLC-1")
+                page.locator("#collection-slot").select_option(profiles[0].id)
+                expect(page.locator("#collection-slot option:checked")).to_have_text(first_target.inner_text())
+                for control in ("#pause-wlc", "#collection-focus", "#stop", "#manual-wlc-refresh"):
+                    expect(page.locator(control)).to_be_hidden()
+                capture(page,"ten-device-selection")
+                assert not collected
                 with page.expect_request(lambda req:req.url.endswith("/api/desktop/devices") and
                         req.post_data_json.get("action")=="start_selected") as start:
                     page.locator("#start-selected").click()
@@ -250,7 +267,9 @@ def scenario(*,refused,early=False):
             page.locator("#settings-device-overview").click()
             expect(page.locator("#collection-slot")).to_have_value(profiles[1].id)
             if not refused:
-                page.locator("#start-selected-one").click()
+                page.locator("#start-clear").click()
+                page.locator(f'#overview-start-options input[value="{profiles[1].id}"]').check()
+                page.locator("#start-selected").click()
                 prompt=page.locator("#start-selected-credential")
                 expect(prompt).to_be_visible()
                 page.locator("#selected-password").fill(PASSWORD)

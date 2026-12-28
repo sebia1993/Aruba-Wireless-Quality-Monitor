@@ -17,17 +17,19 @@ class ConsoleTests(unittest.TestCase):
             self.assertIn('data-settings-tab="display"', page)
             self.assertNotIn('data-settings-tab="hang"', page)
             self.assertNotIn('<details id="settings-advanced"', page)
-            self.assertIn('id="overview-service-control"', page)
+            self.assertNotIn('id="overview-service-control"', page)
             self.assertIn('data-view="noc"', page)
             self.assertIn('<details id="operator-display-settings"', page)
             self.assertIn('<summary>글자, 색상 및 표 설정</summary>', page)
             for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
                 self.assertNotIn(f'id="{removed}"', page)
             self.assertIn('id="operator-collection-control"', page)
-            self.assertIn('품질·장애', nav)
-            self.assertIn('id="quality-pages" aria-label="품질 및 장애 화면" hidden', page)
-            self.assertIn('id="quality-incidents"', page)
+            self.assertIn('AP 상태', nav)
+            self.assertNotIn('id="quality-pages" aria-label="품질 및 장애 화면" hidden', page)
+            self.assertNotIn('id="quality-incidents"', page)
             self.assertNotIn('id="topbar-diagnostics"', page)
+            for retired in ("kiosk-slide-period","wlc-quick-scope","prepare-handoff","check-service-setup"):
+                self.assertNotIn(f'id="{retired}"',page)
             self.assertIn('id="expand-detail"', page)
             self.assertNotIn('{{', page)
 

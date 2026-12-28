@@ -27,7 +27,6 @@ from awqm.collection_policy import (
 )
 from awqm.collection_success import ScheduledCollectionTracker
 from awqm.control_ledger import ControlLedger, ControlLockBusy, ControlRestoreBlocked
-from awqm.data_rollback import rollback as rollback_data
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.freshness import evaluate_freshness, format_age_ko
@@ -322,22 +321,12 @@ class Stage1FreshnessAndSelfDiagTests(unittest.TestCase):
 
 
 class Stage1ControlLedgerAndFix02Tests(unittest.TestCase):
-    def test_fix02_isolated_ledger_hash_chain_fence_and_data_rollback(self):
-        import test_update_snapshot
-        from awqm.model import Radio
-        from awqm.package_stage import digest
-        from awqm.program_switch import apply
-        from awqm.storage import Store
+    def test_fix02_isolated_ledger_hash_chain_fence_and_restore(self):
+        from awqm.control_ledger import settings_restore_guard
 
-        harness = test_update_snapshot.SnapshotTests("runTest")
-        harness.setUp()
-        self.addCleanup(harness.tearDown)
-        harness.prepare()
-        apply(harness.installed, harness.state, harness.dest, "test", harness.archive, digest(harness.archive), harness.guard)
-        harness.store.save(Radio("r:0", "r", "DEMO", "w1", "5GHz", 44, 2000, 30, 5, -94, source="aos8-cli-unvalidated"))
-
-        ledger = ControlLedger(harness.state)
-        self.assertEqual(ledger.db_path.resolve(), (harness.state / "control" / "control-ledger.db").resolve())
+        state = Path(self.enterContext(TemporaryDirectory())).resolve()
+        ledger = ControlLedger(state)
+        self.assertEqual(ledger.db_path.resolve(), state / "control" / "control-ledger.db")
 
         act = ledger.record_action(
             request_id="req-1",
@@ -373,13 +362,12 @@ class Stage1ControlLedgerAndFix02Tests(unittest.TestCase):
             )
 
         with self.assertRaises(ControlRestoreBlocked):
-            rollback_data(harness.installed, harness.state, harness.dest, "test", harness.guard, acknowledge=True)
-
+            with settings_restore_guard(state):
+                self.fail("pending controls must block restore")
         ledger.transition_action("req-1", "OBSERVED_REBOOT_COMPLETE", actor="system")
         self.assertFalse(bool(ledger.blocking_actions()))
-        res = rollback_data(harness.installed, harness.state, harness.dest, "test", harness.guard, acknowledge=True)
-        self.assertEqual(res["status"], "previous_program_and_data_restored_service_not_started")
-        self.assertEqual(Store(harness.state / "data", mode="diagnostic").snapshot()["radios"][0]["observed_at"], 1000)
+        with settings_restore_guard(state):
+            self.assertEqual(ledger.db_path.parent.parent, state)
         self.assertTrue(ledger.verify_continuity()["ok"])
         self.assertEqual(ledger.get_action("req-1")["state"], "OBSERVED_REBOOT_COMPLETE")
 

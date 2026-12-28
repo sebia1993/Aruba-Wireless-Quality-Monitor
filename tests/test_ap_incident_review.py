@@ -479,6 +479,7 @@ class UnifiedReviewTests(TestCase):
                 self.assertNotIn("site:02:",str(result))
                 from awqm.ap_incident_review import noc_review_frame
                 noc=noc_review_frame(view,ctx,{},source="service",rf_list_reference=(DEFAULT_RF_POLICY,"standard"))
+                self.assertEqual(result["review_summary"]["by_reason"], {"down":39})
                 self.assertEqual(noc["summary"],result["review_summary"])
                 self.assertEqual(len(noc["rows"]),39)
                 self.assertEqual(len({row["id"] for row in noc["rows"]}),39)
@@ -518,8 +519,9 @@ class SharedNocReviewTests(TestCase):
 class ApDetailReviewTests(TestCase):
     def test_sqlite_real_impact_times_are_finite_epoch_seconds_not_unknown(self):
         import sqlite3
+        from contextlib import closing
         from awqm.ap_incident_review import normalize_impact_at
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE observations (impact_at REAL)")
             db.execute("INSERT INTO observations VALUES (120.75)")
             value=db.execute("SELECT impact_at FROM observations").fetchone()[0]

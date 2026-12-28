@@ -17,9 +17,9 @@ from awqm.user_interests import UserInterests
 MEMO="PRIVATE-X01-SYNTHETIC-NOTE"
 def start(page):
     page.set_default_timeout(8000)
-    second=page.locator("#wlc-quick-scope").get_by_role("button",name="WLC-2",exact=True)
-    second.click()
-    expect(second).to_have_attribute("aria-pressed","true")
+    second = page.locator("#global-wlc")
+    second.select_option("WLC-2")
+    expect(second).to_have_value("WLC-2")
     page.locator('#nav [data-view="observations"]').click()
     open_ap_mode(page, "ap")
     open_all_ap(page)

@@ -1,7 +1,7 @@
 "use strict";
 
 // One committed view across both hosts. No connection or CLI surface here.
-window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, openAp, show, retentionReceipt}) => {
+window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, openAp, show}) => {
   const path="/api/ap-availability";
   const limits="폴링 사이의 짧은 단절은 놓칠 수 있습니다. WLC 관측만으로 실제 서비스 중단이나 원인을 확정할 수 없습니다.";
   const filters={all:"전체",DOWN:"현재 DOWN",urgent:"긴급",repeat:"반복 불안정",queue:"미완료 점검",UNKNOWN:"확인 불가",
@@ -16,7 +16,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
   const help=s=>el("p",s,"obs-note");
   function error(e){
     return ({400:"입력값과 사유, 정리 미리보기를 확인하세요.",403:"현재 권한으로 실행할 수 없습니다.",
-      409:"대상이나 설정이 변경되었습니다. 새로 고침 후 다시 확인하세요.",503:"저장소 또는 수집 소유권을 확인하세요. 서비스 실행 중에는 서비스 화면을 사용하세요."})[e.status]
+      409:"대상이나 설정이 변경되었습니다. 새로 고침 후 다시 확인하세요.",503:"지금은 AP 자료를 사용할 수 없습니다. AWQM의 수집 상태와 저장 공간을 확인한 뒤 다시 시도하세요."})[e.status]
       ||"저장된 AP 자료를 불러오지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.";
   }
   function section(id,title){
@@ -62,8 +62,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
   }
   function policy(data){
     if(data.problem)return help("AP 가용성 자료 확인 불가 · "+data.problem);
-    if(!data.enabled)return help("감시 OFF · 저장 이력만 표시합니다. 환경 설정 → 감시 및 알림에서 켤 수 있습니다.");
-    return help("자동 상세 진단 "+(data.auto?"ON":"OFF")+(data.deep?" · 신규 명령은 현장 승인 전까지 보류":" · 상세 조회 차단")+" · "+limits);
+    return help("이전에 저장한 AP 연결 이력입니다. "+limits);
   }
   const connectionLabels={disconnected:"끊김", checking:"확인 중", unavailable:"확인 불가", connected:"연결됨"};
   const connectionActions={disconnected:"전원과 연결 포트 확인",checking:"자동 확인 결과 대기",
@@ -105,8 +104,8 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       return;
     }
     if(!compact.counts){
-      const state={disabled:"AP 연결 감시가 꺼져 있습니다.",
-        unconfigured:"감시 범위를 아직 지정하지 않았거나 현재 범위에 권한이 없습니다.",
+      const state={disabled:"저장된 연결 이력이 없습니다.",
+        unconfigured:"조회할 수 있는 연결 이력이 없습니다.",
         pending:"첫 상태를 확인하고 있습니다.",
         unavailable:"AP 연결 상태를 확인할 수 없습니다. 수집 상태를 먼저 확인하세요."};
       box.append(help(state[compact.coverage]||state.unavailable));
@@ -115,7 +114,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     const counts=compact.counts;
     const headline=el("strong",counts.disconnected+"대 끊김");
     box.append(headline,help("연결됨 "+counts.connected+"대 · 확인 중 "+counts.checking+"대 · 확인 불가 "+counts.unavailable+"대"),
-      help("최근 확인 "+stamp(compact.last_valid)+" · 감시 범위 "+compact.scope_count+"개"));
+      help("최근 확인 "+stamp(compact.last_valid)+" · 조회 범위 "+compact.scope_count+"개"));
     if(compact.coverage==="partial")box.append(help("일부 상태를 확인할 수 없습니다. 표시된 수치는 관측된 범위 기준입니다."));
     if(!compact.rows.length && compact.coverage==="observed")box.append(help("현재 확인할 AP가 없습니다."));
     if(compact.rows.length)box.append(el("h4","확인할 AP "+compact.attention_total+"대"));
@@ -172,7 +171,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
               events.slice(0,12).map(event=>[stamp(event.at),connectionEventLabel(event)])));
           }
           else pane.append(help("최근 24시간 안에 확인된 연결 이력이 없습니다."));
-          pane.append(button("장애 관리에서 자세히 보기",()=>{entry={ref:row.ref,snapshot:data.snapshot};show();}));
+          pane.append(button("AP 상세에서 이력 보기",()=>{entry={ref:row.ref,snapshot:data.snapshot};show();}));
           pane.dataset.loaded="complete";
         }catch(e){
           if(valid(line)){delete pane.dataset.loaded;pane.replaceChildren(help(error(e)));}
@@ -182,58 +181,9 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       box.append(line);
     }
   }
-  const quickReasons={
-    administrator_required:"관리자만 변경할 수 있습니다.",
-    storage_unavailable:"설정 자료를 확인할 수 없습니다.",
-    scope_required:"승인한 WLC 범위가 없습니다. 환경 설정의 감시 및 알림에서 확인하세요.",
-    writer_required:"기존 점검 시작 버튼으로 수집을 시작한 뒤 설정을 바꿀 수 있습니다.",
-    monitor_disabled:"AP 연결 감시를 먼저 켜세요.",
-    silent_observation:"무알림 관찰 중입니다. 감시 및 알림에서 정책을 확인하세요.",
-    windows_disabled:"환경 설정에서 데스크톱 전체 알림을 먼저 켜세요."
-  };
-  let quickSaving=false;
-  function quickControls(data,onChanged){
-    const box=el("div",null,"availability-tools");
-    box.id="ap-connection-controls";
-    const status=help("");
-    status.id="ap-connection-control-status";
-    status.setAttribute("role","status");
-    const make=(field,label,state)=>{
-      const control=button(label,async event=>{
-        const target=event.currentTarget;
-        if(!valid(target)||quickSaving||state.blocked)return;
-        const output=target.closest("#ap-connection-controls")?.querySelector("#ap-connection-control-status");
-        quickSaving=true;
-        target.setAttribute("aria-busy","true");
-        if(output)output.textContent="설정을 반영하고 있습니다.";
-        try{
-          await submit({action:"quick_settings",version:data.version,
-            request_id:crypto.randomUUID(),changes:{[field]:!state.on}});
-          if(valid(target)&&onChanged)await onChanged();
-        }catch(e){if(output?.isConnected)output.textContent=error(e);}
-        finally{
-          quickSaving=false;
-          if(target.isConnected)target.removeAttribute("aria-busy");
-        }
-      },"ap-quick-"+field);
-      control.setAttribute("aria-label",label);
-      control.setAttribute("aria-pressed",String(state.on));
-      control.setAttribute("aria-describedby",status.id);
-      control.disabled=!!state.blocked;
-      control.append(el("span",state.on?" · 켜짐":" · 꺼짐"));
-      box.append(control);
-    };
-    make("enabled","AP 연결 감시",data.quick.watch);
-    if(data.quick.popup)make("tray","장애·복구 팝업 받기",data.quick.popup);
-    const reasons=[data.quick.watch.reason,data.quick.popup?.reason].filter(Boolean);
-    status.textContent=[...new Set(reasons)].map(key=>quickReasons[key]).filter(Boolean).join(" ");
-    box.append(status);
-    return box;
-  }
-  function board(data,{scopeKey="",liveRows,retain,quick=false,onChanged}={}){
+  function board(data,{scopeKey="",liveRows,retain}={}){
     const box=section("board","AP 연결 상태");
     connectionBoard(box,data,scopeKey,liveRows,retain);
-    if(quick&&data.quick&&!data.problem)box.append(quickControls(data,onChanged));
     if(data.problem||!data.enabled||!data.counts)return box;
     const legacy=el("details");
     legacy.append(el("summary","기존 가용성 조회"));
@@ -266,7 +216,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       :help("등록된 진단 요청이 없습니다.");
   }
   function diagnostics(controller){
-    const box=section("diagnostics","AP 가용성 수집 및 상세 진단");
+    const box=section("diagnostics","이전 AP 수집 및 진단 기록");
     const pane=el("div","진단 이력 확인 중");
     box.append(pane);
     query({view:"diagnostics",controller}).then(d=>{
@@ -288,7 +238,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     const box=el("details",null,"panel ap-availability");
     box.id="availability-observations";
     const pane=el("div");
-    box.append(el("summary","AP 가용성 · 단절 이력 및 점검 상태"),pane);
+    box.append(el("summary","이전 AP 연결 이력 및 점검 기록"),pane);
     box.ontoggle=()=>{if(box.open)list(pane,controller,false);else pane.replaceChildren();};
     return box;
   }
@@ -364,8 +314,29 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         ...(expected?{expected_controller:expected}:{})}),r=d.item;
       if(!valid(box))return;
       status.textContent="";
+      if(d.regular===true){
+        box.querySelector("h3").textContent="최근 24시간 연결 이력";
+        const heading=tools(el("strong",r.name+" · "+r.controller));
+        if(host.id!=="detailBody")heading.append(button("닫기",()=>host.replaceChildren()));
+        box.append(heading);
+        if(d.history_basis==="membership_unconfirmed"||!expected||expected!==r.controller){
+          status.textContent="당시 WLC 소속을 확인할 수 없어 이력을 표시하지 않습니다.";
+          return;
+        }
+        const states={connected:"연결됨",disconnected:"연결 끊김",unavailable:"연결 상태 미확인"};
+        const count=Number.isSafeInteger(r.occurrences)?r.occurrences+"회":"미확인";
+        box.append(el("p",(states[r.state]||states.unavailable)+" · 마지막 확인 "+stamp(r.last_valid)+
+          (r.down_since?" · 끊김 최초 확인 "+stamp(r.down_since):"")),
+          help("최근 24시간 끊김 "+count+(r.partial?" · 일부 기록만 확인됨":"")+
+            " · 수집 사이에 끊겼다가 다시 연결된 경우는 기록되지 않을 수 있습니다."));
+        const events=(d.timeline||[]).filter(e=>e.kind==="STATE_DOWN"||e.kind==="STATE_UP");
+        box.append(events.length?table(["확인 시각 (KST)","연결 상태"],
+          events.map(e=>[stamp(e.at),e.kind==="STATE_DOWN"?"연결 끊김":"재연결"]),false):
+          help("최근 24시간 안에 확인된 연결 상태 변화가 없습니다."));
+        return;
+      }
       if(d.history_basis==="membership_unconfirmed")status.textContent="당시 WLC 소속을 확인할 수 없어 이력을 표시하지 않습니다.";
-      box.append(tools(el("strong",r.name+" · "+r.state+" · "+r.risk),button("닫기",()=>host.replaceChildren()),
+      box.append(tools(el("strong",r.name+" · "+r.state+" · "+r.risk),...(host.id==="detailBody"?[]:[button("닫기",()=>host.replaceChildren())]),
         r.ap_token?button("AP 전체 분석·집중 관측",()=>openAp(r.ap_token,0,r.controller)):
           el("span","현재 RF 관측과 사이트·AP·담당 WLC가 일치할 때 전체 분석을 열 수 있습니다.")),
         help("관측 시작 "+stamp(r.started_at)+" · 최근 유효 확인 "+stamp(r.last_valid)+" · 담당 "+(r.controller||"미확인")+
@@ -422,7 +393,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         d.tasks.map(t=>[stamp(t.at),states[t.state]||t.state,t.assignee||"—",t.result||"—"])));
       const actions=el("fieldset"), reason=input(), owner=input("text",r.task.assignee||"");
       actions.disabled=!d.writable;
-      if(!d.writable)box.append(help("점검을 시작하면 기록을 변경할 수 있습니다."));
+      if(!d.writable)box.append(help("현재는 이전 점검 기록을 조회할 수 있습니다."));
       owner.maxLength=64;
       actions.append(field("점검 메모·사유",reason),field("담당자",owner));
       const feedback=el("p");feedback.setAttribute("role","status");
@@ -434,20 +405,16 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           if(!valid(box))return;
           actions.disabled=false;
           feedback.textContent="저장 완료"+(saved.state?" · "+(states[saved.state]||saved.state):"");
-          if(action==="inspection"||action==="snooze")feedback.textContent+=" · "+(states[extra.state]||"보류");
+          if(action==="inspection")feedback.textContent+=" · "+(states[extra.state]||"보류");
           actions.disabled=true;
           feedback.append(button("목록 갱신",reload));
         }catch(e){if(valid(box)){feedback.textContent=error(e);actions.disabled=false;}}
       }
       if(["open","ack","working"].includes(r.task.state)){
-        const hours=select({2:"2시간",8:"8시간",24:"24시간",168:"7일"},2);
-        const kind=select({all:"모든 유형",STATE_DOWN:"단절",UPTIME_RESET:"초기화 의심"},"all");
         actions.append(tools(...(d.admin?["ack","working","done","exception"]:["ack","working","done"]).map(state=>
-          button(state==="ack"?"확인 기록":states[state],()=>change("inspection",{state,assignee:owner.value})))),
-          tools(field("알림 보류",hours),field("대상 유형",kind),button("보류 적용",()=>change("snooze",{hours:Number(hours.value),snooze_kind:kind.value}))));
+          button(state==="ack"?"확인 기록":states[state],()=>change("inspection",{state,assignee:owner.value})))));
       }
       if(d.admin&&d.configured){
-        if(d.deep&&d.enabled&&r.has_incident&&r.state==="UP"&&!r.common&&!r.candidate&&!r.exclusion)actions.append(button("상세 진단 재조회",()=>change("diagnose")));
         if(r.candidate)actions.append(button("공통 장애 확정",()=>change("confirm",{candidate:r.candidate})));
         const kind=select({MAINTENANCE_MODE:"계획 점검",PLANNED_UPGRADE:"계획 업그레이드",ADMIN_INITIATED_REBOOT:"관리자 재부팅 기록"},"MAINTENANCE_MODE");
         const start=input("datetime-local"),end=input("datetime-local");
@@ -455,7 +422,10 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         actions.append(tools(field("작업 분류",kind),field("시작 (KST)",start),field("종료 (KST)",end),
           button("이 AP 작업 승인",()=>change("maintenance",{kind:kind.value,start:epoch(start),end:epoch(end)}))));
       }
-      box.append(actions,feedback);
+      const record=el("details",null,"field-record"), management=el("details");
+      management.append(el("summary","담당자와 점검 상태"),actions,feedback);
+      record.append(el("summary","현장 기록"),management);
+      box.append(record);
       if(d.maintenance.length)box.append(table(["작업","시작 (KST)","종료 (KST)","사유"],d.maintenance.map(m=>[m.kind,stamp(m.start),stamp(m.end),m.reason||"—"])));
       box.append(el("h4","최근 진단 및 단서 · 최대 10건"),jobTable(d.jobs));
       if(d.evidence.length)box.append(table(["채취 시각","종류","재부팅","재접속","Hard","Soft","Crash","요청·공급 전력","포트","LLDP"],
@@ -467,107 +437,6 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           d.timeline.map(e=>[stamp(e.previous_at),stamp(e.at),e.controller,connectionEventLabel(e),e.state,e.reason||e.exclusion||"—"])):help("기간 내 사건이 없습니다."));
       box.scrollIntoView({block:"start"});
     }catch(e){if(valid(box))status.textContent=error(e);}
-  }
-  function settings(){
-    const box=section("settings","AP 가용성 · 반복 단절");
-    const status=el("p","설정 확인 중");
-    status.setAttribute("role","status");
-    box.append(status);
-    const availabilityReadiness=el("p","감시 대상 수 확인 중…","obs-note");
-    availabilityReadiness.dataset.apWatchReadiness="true";
-    availabilityReadiness.setAttribute("aria-live","polite");
-    const conditions=el("details");
-    conditions.id="ap-watch-conditions";
-    conditions.append(el("summary","반복 단절 감시 범위와 알림 조건"));
-    box.append(availabilityReadiness,conditions);
-    query({view:"watch_readiness"}).then(summary=>{
-      if(!valid(box))return;
-      const count=n=>Number.isSafeInteger(n)&&n>=0?n+"대":"미확인";
-      const labels={disabled:"감시 꺼짐",approval_required:"감시 준비 필요 · 현재 등록과 일치하는 승인 없음",
-        unverified:"판단 보류 · 현재 수집 근거 미확인",pending:"관측 대기 · 확인한 새 자료 없음",
-        partial:"일부 승인 범위 관측 확인",observed:"확인된 승인 범위 관측"};
-      availabilityReadiness.textContent=(labels[summary.state]||labels.unverified)+
-        " · 등록 "+count(summary.registered)+" / 저장 승인 "+count(summary.approved)+
-        " / 검증된 현재 자료 "+count(summary.verified)+" / 저장 관측 확인 "+count(summary.observed)+
-        (summary.shadow===true?" · 무알림 관찰 설정 켜짐":"")+
-        " · 저장 승인은 등록 ID 기준이며 정상 또는 장애 확정이 아닙니다.";
-    }).catch(()=>{if(valid(box))availabilityReadiness.textContent="감시 대상 확인 불가 · 정상 또는 장애로 판단하지 않습니다.";});
-    query({view:"settings"}).then(d=>{
-      if(!valid(box))return;
-      const options=d.settings, form=el("fieldset"), controls={}, groups=el("div"), membership=[];
-      form.disabled=!d.admin||!d.writable;
-      status.textContent=!d.admin?"관리자만 설정을 변경할 수 있습니다.":!d.writable?
-        "점검을 시작하면 설정을 변경할 수 있습니다.":"적용 시각 "+stamp(options.updated_at)+" KST";
-      conditions.append(policy(d),help("DOWN 관찰 5분부터 경고, 15분부터 긴급 · 60분 내 유효 발생 2건이면 우선 점검합니다. 현재 UP이어도 점검은 유지됩니다."));
-      const switches=el("div",null,"availability-switches");
-      for(const [key,title] of Object.entries({enabled:"가용성 감시",shadow:"무알림 관찰",tray:"트레이 수신 동의",
-          deep:"관리자 상세 조회 허용",auto:"의심 AP 자동 상세 진단"})){
-        if(key==="tray"&&d.tray_consent===null)continue;
-        controls[key]=input("checkbox",options[key]);
-        switches.append(field(title,controls[key]));
-      }
-      const consent=d.tray_consent===null?"트레이 팝업은 데스크톱에서만 지원합니다.":
-        "데스크톱 전체 알림 "+(d.tray_consent?"ON":"OFF")+" · 전체 알림과 트레이 수신에 동의하고 무알림 관찰을 끈 경우에만 팝업을 보냅니다.";
-      form.append(switches,help(consent),help("신규 상세 명령은 현장 확인 전까지 보류하며 기존에 승인된 포트 자료만 재사용합니다."),
-        help("장애 이력과 상세 근거의 이전 보관 기준은 데이터 및 백업에서 확인할 수 있으며 자동 정리하지 않습니다."));
-      if(!d.admin){conditions.append(form);return;}
-      const reason=input(), save=button("AP 설정 저장",()=>apply());
-      const reset=()=>{box.dataset.settingsDirty="true";status.textContent="아직 저장하지 않은 변경입니다.";};
-      function addScope(scope={}){
-        const group={site:input("text",scope.site),scope:input("text",scope.scope),
-          controllers:input("text",(scope.controllers||[]).join(",")),skew:input("number",scope.skew??""),
-          verified:input("checkbox",scope.uptime_verified)};
-        group.skew.min="0";
-        const row=tools(field("사이트",group.site),field("소유 범위",group.scope),field("WLC ID (쉼표 구분)",group.controllers),
-          field("허용 시차(초)",group.skew),field("가동시간 의미 검증",group.verified),
-          button("범위 제거",()=>{membership.splice(membership.indexOf(group),1);row.remove();reset();}));
-        membership.push(group);groups.append(row);
-      }
-      const normalizeScope=({site,scope,skew,controllers,uptime_verified})=>({site,scope,skew,controllers,uptime_verified});
-      options.scopes.forEach(addScope);
-      form.append(el("h4","승인한 WLC 범위"),help("등록된 WLC ID · "+(d.controllers.join(", ")||"없음")),
-        help("동일 사이트의 실제 담당 가능 WLC만 묶으세요. 신뢰 키와 역할 확인이 필요합니다. 시차는 실제 수집 편차를 기준으로 입력하세요."),
-        groups,button("범위 추가",()=>{addScope();reset();}),tools(field("변경 사유",reason),save));
-      form.oninput=reset;
-      conditions.append(form);
-      if(d.changes.length){
-        const labels={history_days:"이력",evidence_days:"상세",enabled:"감시",auto:"자동 진단",deep:"상세 조회",
-          tray:"트레이",shadow:"무알림",retention:"이전 보관 설정(참고)",scopes:"승인 범위"};
-        const text=v=>typeof v==="boolean"?(v?"ON":"OFF"):Array.isArray(v)?v.length+"개":String(v);
-        conditions.append(table(["적용 (KST)","작업자","변경","사유"],d.changes.map(c=>[stamp(c.at),c.actor,
-          c.values.map(v=>labels[v.field]+" "+text(v.before)+" → "+text(v.after)).join(" · ")||c.kind,c.reason])));
-      }
-      async function apply(){
-        if(!d.admin||!d.writable||!valid(box)||form.disabled)return;
-        const changes=Object.fromEntries(Object.entries(controls).filter(([k,n])=>options[k]!==n.checked)
-          .map(([k,n])=>[k,n.checked]));
-        const scopes=membership.map(g=>({site:g.site.value.trim(),scope:g.scope.value.trim(),skew:g.skew.valueAsNumber,
-          controllers:g.controllers.value.split(",").map(id=>id.trim()),uptime_verified:g.verified.checked}));
-        if(JSON.stringify(scopes)!==JSON.stringify(options.scopes.map(normalizeScope)))changes.scopes=scopes;
-        if(!Object.keys(changes).length){delete box.dataset.settingsDirty;status.textContent="저장할 변경 사항이 없습니다.";return;}
-        // Auto-label a switch-only change within an existing registered,
-        // saved scope. Scope/privilege/notification changes still require a reason.
-        const savedScope=options.scopes.some(scope=>scope.uptime_verified===true&&scope.controllers.length>0
-          &&scope.controllers.every(id=>d.controllers.includes(id)));
-        const onlyWatch=Object.keys(changes).length===1&&Object.hasOwn(changes,"enabled");
-        const reasonText=reason.value.trim()||(onlyWatch&&savedScope?
-          "가용성 감시 "+(changes.enabled?"켜기":"끄기")+" (기존 승인 범위 유지)":"");
-        if(!reasonText){status.textContent="변경 사유를 입력하세요.";reason.focus();return;}
-        form.disabled=true;box.dataset.settingsSaving="true";
-        try{
-          const reply=await submit({action:"settings",version:options.version,reason:reasonText,
-            request_id:crypto.randomUUID(),changes});
-          if(!valid(box))return;
-          const next=settings();
-          next.querySelector("#ap-watch-conditions").open=true;
-          window.awqmRefreshPopupReadiness?.();
-          next.prepend(help("저장 완료 · "+stamp(reply.updated_at)+" KST"));
-          box.replaceWith(next);
-        }catch(e){if(valid(box))status.textContent=error(e);}
-        finally{if(valid(box)){form.disabled=false;delete box.dataset.settingsSaving;}}
-      }
-    }).catch(e=>{if(valid(box))status.textContent=error(e);});
-    return box;
   }
   function retentionSettings(){
     const box=section("retention","AP 장애 데이터 보관");
@@ -585,5 +454,5 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     }).catch(e=>{if(valid(box))status.textContent=error(e);});
     return box;
   }
-  return {board,list,settings,retentionSettings,observations,diagnostics,showDetail};
+  return {board,list,retentionSettings,observations,diagnostics,showDetail};
 };

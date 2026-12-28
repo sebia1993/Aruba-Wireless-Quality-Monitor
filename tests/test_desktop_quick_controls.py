@@ -21,6 +21,15 @@ from tools.fixtures.fixture_session import FixtureSession
 
 
 class DesktopQuickControls(unittest.TestCase):
+    def test_startup_menu_distinguishes_app_launch_from_collection(self):
+        window = DesktopWindow.__new__(DesktopWindow)
+        with patch.object(desktop_preferences, "startup_command", return_value='"fixture" --start-in-tray'), \
+                patch.object(desktop_preferences, "startup_enabled", return_value=True):
+            startup, = window.management_menu_items()
+        self.assertIn((window.TRAY_SUMMARY, "Windows 로그인 시 AWQM 실행 · 켜짐", False), startup)
+        self.assertIn((window.AUTOSTART, "장비 수집은 직접 시작하세요.", False), startup)
+        self.assertIn((window.AUTOSTART_OFF, "Windows 로그인 시 AWQM 실행 끄기", True), startup)
+
     def test_persisted_fixed_port_never_opens_an_unexpected_listener(self):
         with TemporaryDirectory() as root, patch.dict(os.environ, {"LOCALAPPDATA": root}):
             with socket.socket() as other:
@@ -29,10 +38,10 @@ class DesktopQuickControls(unittest.TestCase):
                 port = other.getsockname()[1]
                 Profiles().set_dashboard_port(port)
                 with Dashboard() as dashboard, self.assertRaises(OSError):
-                    dashboard.select(None)
+                    dashboard.select()
                 self.assertIsNone(dashboard.devices)
             with Dashboard() as dashboard:
-                self.assertEqual(dashboard.select(None), f"http://127.0.0.1:{port}/")
+                self.assertEqual(dashboard.select(), f"http://127.0.0.1:{port}/")
                 dashboard.profiles.set_dashboard_port(0)
             self.assertEqual(Profiles().dashboard_port(), 0)
 
@@ -192,14 +201,14 @@ class DesktopQuickControls(unittest.TestCase):
                         patch.object(desktop_preferences, "set_startup",
                                      side_effect=lambda value: checked.update(enabled=value)) as write:
                     def enabled_items():
-                        return {item: enabled for item, _, enabled in window.management_menu_items()[1]}
+                        return {item: enabled for item, _, enabled in window.management_menu_items()[0]}
                     self.assertTrue(enabled_items()[window.AUTOSTART_ON])
                     self.assertFalse(enabled_items()[window.AUTOSTART_OFF])
                     g.SendMessage(window.hwnd, c.WM_COMMAND, window.AUTOSTART_ON, 0)
                     self.assertTrue(checked["enabled"])
                     self.assertFalse(enabled_items()[window.AUTOSTART_ON])
                     self.assertTrue(enabled_items()[window.AUTOSTART_OFF])
-                    self.assertIn("자동 실행 설정을 저장했습니다", g.GetWindowText(window.controls[window.NOTICE]))
+                    self.assertIn("자동 실행 설정을 저장했습니다. 장비 수집은 직접 시작하세요.", g.GetWindowText(window.controls[window.NOTICE]))
                     g.SendMessage(window.hwnd, c.WM_COMMAND, window.AUTOSTART_OFF, 0)
                     self.assertFalse(checked["enabled"])
                     self.assertEqual([call.args for call in write.call_args_list], [(True,), (False,)])

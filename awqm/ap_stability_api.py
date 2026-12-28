@@ -680,6 +680,12 @@ def link_current_connection_rows(view, rows):
 def overview(view, filters, *, admin, controllers=(), writable=False, tray_consent=None):
     """A feature storage fault never makes the RF dashboard unavailable."""
     try:
+        regular = getattr(view, "regular_connections", None)
+        if regular is not None:
+            info = regular.overview(view, now=int(view.clock()), controller=filters.get("controller", ""),
+                slots=getattr(getattr(view, "observation_scope", None), "slots", controllers),
+                windows=getattr(view, "history_windows", None), admin=admin)
+            return {"ap_availability": info}
         info = query(
             view.store.stability,
             {"view": "overview", "controller": filters.get("controller", "")},
@@ -983,6 +989,7 @@ def route(
     tray_consent=None,
     watch_registry=None,
     watch_workers=None,
+    regular_only=False,
 ):
     try:
         if payload is None:
@@ -1020,6 +1027,19 @@ def route(
                 slots = resolve_scope(rf_view, params, rf_context).slots
             if controllers is not None:
                 slots = set(controllers) if slots is None else slots.intersection(controllers)
+            regular = getattr(rf_view, "regular_connections", None)
+            if regular is not None and params.get("view") == "detail":
+                result = regular.project(rf_view, now=now, slots=slots, controller=params.get("controller",""),
+                                         windows=getattr(rf_view,"history_windows",None), detail=params, admin=admin)
+                if result is not None:
+                    if scope:
+                        result["history_basis"] = rf_view.history_basis
+                    return 200, result
+            if regular is not None and params.get("view") == "overview":
+                if set(params) - {"controller", "view"}:
+                    raise ValueError("invalid connection overview")
+                return 200, regular.overview(rf_view, now=now, slots=slots, controller=params.get("controller",""),
+                                             windows=getattr(rf_view,"history_windows",None), admin=admin)
             result = query(
                 stability,
                 params,
@@ -1040,6 +1060,9 @@ def route(
         if path.query or not isinstance(payload, str) or len(payload.encode()) > 8192:
             raise ValueError("invalid payload")
         body = json.loads(payload)
+        if regular_only and isinstance(body, dict) and body.get("action") in (
+                "quick_settings", "settings", "preview", "snooze", "diagnose"):
+            return 403, {"error":"regular_collection_only"}
         if not writable:
             return 409, {"error": "active_writer_required"}
         if isinstance(body, dict) and body.get("action") == "quick_settings":

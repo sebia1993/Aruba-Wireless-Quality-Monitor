@@ -98,7 +98,10 @@ def main():
             expect(page.locator(".ap-detail-heading h3")).to_contain_text("AP 요약")
             expect(page.get_by_role("tab", name="단말·SSID")).to_have_count(0)
             summary = page.get_by_text("SSID별 Radio 관측", exact=True)
-            panel = page.locator("details").filter(has=summary)
+            outer = page.locator(".ap-ssid-details")
+            expect(summary).to_be_hidden()
+            outer.locator(":scope > summary").press("Enter")
+            panel = outer.locator("details").filter(has=summary)
             expect(summary).to_be_visible()
             expect(panel.locator("table")).not_to_be_visible()
             summary.focus()
@@ -119,6 +122,7 @@ def main():
             expect(panel.locator("table")).not_to_be_visible()
             packet_comparison=True
             page.get_by_role("button", name="상세 다시 조회", exact=True).click()
+            outer.locator(":scope > summary").click()
             summary.click()
             expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("한 Radio의 여러 SSID 정체 의심")
             expect(panel.get_by_role("note",name="부분 장애 판정 근거")).to_contain_text("영향 의심 단말 8대")
@@ -128,6 +132,7 @@ def main():
             packet_comparison=False
             old_office_row = True
             page.get_by_role("button", name="상세 다시 조회", exact=True).click()
+            outer.locator(":scope > summary").click()
             summary.click()
             expect(office.get_by_role("cell")).to_have_text(["DEMO-OFFICE", "미측정", "BSS 관측 · 연결 2건"])
             expect(guest.get_by_role("cell")).to_have_text(["DEMO-GUEST", "BSS 관측 · 연결 4건", "미측정"])

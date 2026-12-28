@@ -27,7 +27,6 @@ class TransportSnapshot:
     clone: ProcessSnapshot
     helper: ProcessSnapshot
     bootstrap: ProcessSnapshot | None = None
-    program: PureWindowsPath | None = None
 
 
 _SID=re.compile(r"S-1-(?:[0-9]{1,14}-){1,14}[0-9]{1,10}", re.ASCII)
@@ -49,7 +48,7 @@ def _path(value):
 def _registered_member(base, install_location, uninstall_string):
     """Parse only an exact scope-bound Inno record; never execute a supplied command.
 
-    A native adapter must read this value from the fixed HKCU or HKLM
+    A native adapter must read this value from the fixed HKCU
     application registration, check path ACLs and hold live image handles.
     No arguments, alternate data scope, UNC or normalized traversal accepted.
     """
@@ -77,13 +76,6 @@ def registered_member(local, install_location, uninstall_string):
     return _registered_member(local/"Programs",install_location,uninstall_string)
 
 
-def registered_service_member(program, install_location, uninstall_string):
-    """Machine registration only: exact native Program Files scope."""
-    if not _path(program):
-        raise ValueError("unverified machine uninstall root")
-    return _registered_member(program,install_location,uninstall_string)
-
-
 def read_registered_member():
     """Read current token known LocalAppData and exact HKCU registration only."""
     import sys
@@ -101,49 +93,30 @@ def read_registered_member():
     return local,registered_member(local,location,uninstall)
 
 
-def read_registered_service_member():
-    """Read only native known folders and the machine-wide exact Inno record."""
-    import sys
-    if sys.platform!="win32":
-        raise ValueError("native Service uninstall registration unavailable")
-    from win32com.shell import shell,shellcon
-    import winreg
-    local=PureWindowsPath(shell.SHGetFolderPath(0,shellcon.CSIDL_LOCAL_APPDATA,0,0))
-    program=PureWindowsPath(shell.SHGetFolderPath(0,shellcon.CSIDL_PROGRAM_FILES,0,0))
-    key=r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,key,0,winreg.KEY_READ|winreg.KEY_WOW64_64KEY) as record:
-        location,lt=winreg.QueryValueEx(record,"InstallLocation")
-        uninstall,ut=winreg.QueryValueEx(record,"UninstallString")
-    if lt!=winreg.REG_SZ or ut!=winreg.REG_SZ:
-        raise ValueError("unverified machine uninstall registration type")
-    return local,registered_service_member(program,location,uninstall),program
-
-
-def _process(row, *, expected_elevation=False):
+def _process(row):
     if (type(row) is not ProcessSnapshot or not _path(row.image)
             or any(type(x) is not int or x<=0 for x in (row.pid,row.parent_pid,row.created))
             or type(row.token) is not tuple or len(row.token)!=3):
         return False
     sid,session,elevated=row.token
     return (type(sid) is str and _SID.fullmatch(sid) is not None
-            and type(session) is int and session>0 and elevated is expected_elevation)
+            and type(session) is int and session>0 and elevated is False)
 
 
-def _transport_rejection_code(snapshot, *, service=False):
+def _transport_rejection_code(snapshot):
     """Fixed categories only, with no process ID, path, token or digest output."""
     if (type(snapshot) is not TransportSnapshot or not _path(snapshot.local)
-            or not _path(snapshot.registered) or type(service) is not bool
-            or (service and not _path(snapshot.program)) or (not service and snapshot.program is not None)):
+            or not _path(snapshot.registered)):
         return 36
     original,clone,helper=snapshot.original,snapshot.clone,snapshot.helper
     bootstrap=snapshot.bootstrap
     chain=(original,clone,helper) if bootstrap is None else (original,clone,bootstrap,helper)
-    if not all(_process(row,expected_elevation=service) for row in chain):
+    if not all(_process(row) for row in chain):
         return 36
     if bootstrap is not None and bootstrap.image!=helper.image:
         return 37
     local=snapshot.local
-    program=snapshot.program if service else local/"Programs"
+    program=local/"Programs"
     if not (snapshot.registered.parent==program/"AWQM Setup"/"Uninstall"
             and _UNINSTALLER.fullmatch(snapshot.registered.name)
             and original.image==snapshot.registered):
@@ -162,12 +135,12 @@ def _transport_rejection_code(snapshot, *, service=False):
     return 0
 
 
-def matches_uninstall_transport(snapshot, *, service=False):
+def matches_uninstall_transport(snapshot):
     """Check immutable shape and chain before reading any image content."""
-    return _transport_rejection_code(snapshot,service=service)==0
+    return _transport_rejection_code(snapshot)==0
 
 
-def verify_held_uninstall_transport(read_live, image_digests, handles_held, *, service=False):
+def verify_held_uninstall_transport(read_live, image_digests, handles_held):
     """Require exact registered chain while the native caller holds both images.
 
     Only fixed hexadecimal digests are compared. No arbitrary bytes, paths,
@@ -181,7 +154,7 @@ def verify_held_uninstall_transport(read_live, image_digests, handles_held, *, s
         if handles_held() is not True:
             return False
         before=read_live()
-        if not matches_uninstall_transport(before,service=service):
+        if not matches_uninstall_transport(before):
             return False
         pair=image_digests(before)
         if (type(pair) is not tuple or len(pair)!=2
@@ -189,7 +162,7 @@ def verify_held_uninstall_transport(read_live, image_digests, handles_held, *, s
                 or pair[0]!=pair[1] or handles_held() is not True):
             return False
         after=read_live()
-        return after==before and matches_uninstall_transport(after,service=service) and handles_held() is True
+        return after==before and matches_uninstall_transport(after) and handles_held() is True
     except (OSError,ValueError,TypeError,RuntimeError):
         return False
 
@@ -261,9 +234,9 @@ def _native_process_api():
     return kernel,parents,read
 
 
-def bind_held_clone_path(raw,canonical,opened,reopened, *, service=False):
+def bind_held_clone_path(raw,canonical,opened,reopened):
     """Only normalize an already pinned object to the same independently pinned object."""
-    if (not _process(raw,expected_elevation=service) or not _path(canonical)
+    if (not _process(raw) or not _path(canonical)
             or canonical.anchor.casefold()!=raw.image.anchor.casefold()
             or (opened.identity,opened.size,opened.modified)!=
                (reopened.identity,reopened.size,reopened.modified)):
@@ -313,7 +286,7 @@ class _NativeTransportUnavailable(ValueError):
 
 
 @contextmanager
-def hold_native_uninstall_transport(*, service=False):
+def hold_native_uninstall_transport():
     """Hold exact current packaged process chain and file handles during review.
 
     Native read-only candidate capability. A matching chain is not a consent,
@@ -323,25 +296,15 @@ def hold_native_uninstall_transport(*, service=False):
     import os,sys
     if sys.platform!="win32" or getattr(sys,"frozen",False) is not True:
         raise _NativeTransportUnavailable(21)
-    from .windows_uninstall_prompt import _interactive_standard_token,_interactive_service_admin_token
+    from .windows_uninstall_prompt import _interactive_standard_token
     from .windows_security import (_hold_approved_reset_root,_hold_reset_handle,
                                    _reset_handle_metadata,check_program_acl,current_sid)
     import win32api,win32file
-    if type(service) is not bool:
-        raise _NativeTransportUnavailable(21)
-    interact=_interactive_service_admin_token if service else _interactive_standard_token
-    def scope():
-        if service:
-            from .data_reset_quiescence import _desktop_scm_state
-            if _desktop_scm_state()!="missing":
-                raise ValueError("Service registration is present or unknown")
-            return read_registered_service_member()
-        return (*read_registered_member(),None)
-    if not interact():
+    if not _interactive_standard_token():
         raise _NativeTransportUnavailable(21)
     stage=22
     try:
-        local,registered,program=scope()
+        local,registered=read_registered_member()
         stage=31
         kernel,parents,read=_native_process_api()
         own=os.getpid()
@@ -377,7 +340,7 @@ def hold_native_uninstall_transport(*, service=False):
             # product policy still requires normalized local/Temp below.
             raw_clone=clone
             stage=26
-            if not _process(raw_clone,expected_elevation=service):
+            if not _process(raw_clone):
                 raise ValueError("unverified raw uninstall clone")
             held.enter_context(_hold_approved_reset_root(raw_clone.image.parent))
             raw_volume=win32api.GetVolumeInformation(raw_clone.image.anchor)[1]&0xffffffff
@@ -388,9 +351,9 @@ def hold_native_uninstall_transport(*, service=False):
             normal_volume=win32api.GetVolumeInformation(canonical.anchor)[1]&0xffffffff
             canonical_object=held.enter_context(_hold_reset_handle(canonical,directory=False,
                 volume=normal_volume,acl_owner=None,read_content=True))
-            clone=bind_held_clone_path(raw_clone,canonical,raw_object,canonical_object,service=service)
-            snap=TransportSnapshot(local,registered,original,clone,helper,bootstrap,program)
-            stage=_transport_rejection_code(snap,service=service)
+            clone=bind_held_clone_path(raw_clone,canonical,raw_object,canonical_object)
+            snap=TransportSnapshot(local,registered,original,clone,helper,bootstrap)
+            stage=_transport_rejection_code(snap)
             if stage!=0:
                 raise ValueError("unverified native uninstall chain")
             stage=42
@@ -406,14 +369,7 @@ def hold_native_uninstall_transport(*, service=False):
                 serial=win32api.GetVolumeInformation(path.anchor)[1]&0xffffffff
                 obj=held.enter_context(_hold_reset_handle(path,directory=False,
                          volume=serial,acl_owner=None,read_content=True))
-                check_program_acl(path,trust_current_owner=not service)
-                if service:
-                    for folder in path.parents:
-                        if not folder.is_relative_to(program):
-                            break
-                        check_program_acl(folder,trust_current_owner=False)
-                        if folder==program:
-                            break
+                check_program_acl(path)
                 image_objects[path]=(obj,serial)
             if len({obj.identity for obj,_ in image_objects.values()})!=3:
                 raise ValueError("unverified distinct installed images")
@@ -423,7 +379,7 @@ def hold_native_uninstall_transport(*, service=False):
             digests=(_read_held_digest(first),_read_held_digest(second))
             active=True
             def live():
-                if not active or not interact() or scope()!=(local,registered,program):
+                if not active or not _interactive_standard_token() or read_registered_member()!=(local,registered):
                     raise ValueError("native uninstall scope changed")
                 ancestry=parents()
                 instances={pid:read(handle,pid,ancestry) for pid,handle in handles.items()}
@@ -431,10 +387,10 @@ def hold_native_uninstall_transport(*, service=False):
                     raise ValueError("native clone image spelling or process changed")
                 current_raw=_reset_handle_metadata(raw_object.handle,directory=False,volume=raw_volume)
                 current_normal=_reset_handle_metadata(canonical_object.handle,directory=False,volume=normal_volume)
-                current_clone=bind_held_clone_path(instances[clone.pid],clone.image,current_raw,current_normal,service=service)
+                current_clone=bind_held_clone_path(instances[clone.pid],clone.image,current_raw,current_normal)
                 return TransportSnapshot(local,registered,instances[original.pid],
                        current_clone,instances[own],
-                       instances[bootstrap.pid] if bootstrap is not None else None,program)
+                       instances[bootstrap.pid] if bootstrap is not None else None)
             def intact():
                 if not active:
                     return False
@@ -445,20 +401,12 @@ def hold_native_uninstall_transport(*, service=False):
                 return True
             def verified():
                 try:
-                    return live()==snap and verify_held_uninstall_transport(live,lambda _:digests,intact,service=service)
+                    return live()==snap and verify_held_uninstall_transport(live,lambda _:digests,intact)
                 except Exception:
                     return False
             stage=24
             if not verified():
                 raise ValueError("native uninstall transport attestation failed")
-            if service:
-                # The machine scope must never borrow or reserve a user's
-                # local Desktop singleton. This is read-only proof only.
-                try:
-                    yield verified
-                finally:
-                    active=False
-                return
             @contextmanager
             def hold_for_review():
                 # Native handle value obtained only from DuplicateHandle into

@@ -12,12 +12,12 @@ import unittest
 from urllib.parse import urlencode
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
-from awqm.display_settings import service_groups
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.display import service_groups
 from awqm.storage import Store
-from awqm.web_config import cert_expiry, tls_context
+from tools.fixtures.https.web_config import cert_expiry, tls_context
 from tools.https_validation import certificate
 
 

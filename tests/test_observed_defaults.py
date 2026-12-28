@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from awqm.service_config import Config, Target
-from awqm.service_runtime import build_diagnostic_runtime, detail_policy_current
+from awqm.diagnostic_runtime import build_diagnostic_runtime, detail_policy_current
 from test_desktop_ap_focus import DesktopFixture, D01
 
 
@@ -20,15 +20,15 @@ class DefaultRuntimeTests(unittest.TestCase):
         self.stack = self.enterContext(ExitStack())
         self.config = self.root / "config"
         self.config.mkdir()
-        target = Target("lab", "192.0.2.1", "fixture", self.root/"unused")
-        self.cfg = Config(self.root, "fixture", "lab", self.root/"unused", (target,))
+        target = Target("lab", "192.0.2.1", "fixture")
+        self.cfg = Config(self.root, "fixture", "lab", (target,))
         self.key = "SHA256:"+"A"*43
 
     def runtime(self, *, core_only=False):
         if not core_only:
             (self.config/"runtime-scope.json").write_text('{"version":1,"extended":true}',encoding="utf8")
         from awqm.storage_locations import resolve_runtime_storage_locations
-        topology=resolve_runtime_storage_locations(self.cfg.root,owner="service")
+        topology=resolve_runtime_storage_locations(self.cfg.root,owner="desktop")
         return build_diagnostic_runtime(self.cfg, self.stack, lambda _: self.fail("unexpected SSH"),
                                         threading.Event(), rf_proof_provider=lambda *_: self.key,
                                         startup_storage=topology)
@@ -53,7 +53,7 @@ class DefaultRuntimeTests(unittest.TestCase):
     def disable(self, name):
         (self.config/name).write_text('{"version":1,"enabled":false}',encoding="utf8")
 
-    def test_service_defaults_need_current_version_and_pinned_connection(self):
+    def test_runtime_defaults_need_current_version_and_pinned_connection(self):
         runtime = self.runtime()
         engine = runtime.engine
         worker = engine.workers["lab"]

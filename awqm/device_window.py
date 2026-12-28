@@ -2,10 +2,8 @@
 from dataclasses import replace
 from datetime import datetime
 import sys
-import webbrowser
 
 from .device_profiles import DeviceProfile
-from .desktop_endpoint import dashboard_url
 from .service_config import USER
 
 if sys.platform == "win32":
@@ -19,21 +17,19 @@ if sys.platform == "win32":
 
 class DeviceWindow:
     CLASS = "AWQM.DeviceSettings"
-    SLOT, NEW, REMOVE, SETTINGS, RESULTS, ADVANCED = range(200, 206)
+    SLOT, NEW, REMOVE, SETTINGS, RESULTS = range(200, 205)
     HOST, USERNAME, PASSWORD, REMEMBER = range(210, 214)
-    TEST, SAVE, STOP, STATUS, OBSERVED, TABLE, GRID, OPEN_HTTPS = range(217, 225)
-    PREVIOUS, NEXT, PAGE, DETAILS, ADV_TEXT, ADV_URL = range(225, 231)
+    TEST, SAVE, STOP, STATUS, OBSERVED, TABLE, GRID = range(217, 224)
+    PREVIOUS, NEXT, PAGE, DETAILS = range(225, 229)
     DEFAULT_ACCOUNT = 232
     HOST_LABEL, USER_LABEL, PASS_LABEL = range(240, 243)
     TABLE_LABEL = 246
     PAGE_SIZE = 100
 
-    def __init__(self, owner_hwnd, profiles, monitor, approved_url=None):
+    def __init__(self, owner_hwnd, profiles, monitor):
         self.owner = owner_hwnd
         self.profiles = profiles
         self.monitor = monitor
-        self.approved_url = approved_url
-        self.resolve_approved_url = lambda: self.approved_url
         self.on_profiles_changed = lambda: None
         self.hwnd = self.font = None
         self.instance = win32api.GetModuleHandle(None)
@@ -85,7 +81,7 @@ class DeviceWindow:
         combo(self.SLOT)
         button(self.NEW, "장비 추가")
         button(self.REMOVE, "삭제")
-        for id, name in ((self.SETTINGS, "접속 설정"), (self.RESULTS, "실제 조회 결과"), (self.ADVANCED, "운영 대시보드")):
+        for id, name in ((self.SETTINGS, "접속 설정"), (self.RESULTS, "실제 조회 결과")):
             self._child(id, "BUTTON", name, tab | c.BS_CHECKBOX | c.BS_PUSHLIKE)
         label(self.HOST_LABEL, "관리 IP  ·  SSH 포트 22")
         edit(self.HOST)
@@ -107,12 +103,6 @@ class DeviceWindow:
         button(self.NEXT, "다음")
         label(self.PAGE, "")
         button(self.STOP, "조회 중지")
-        label(self.ADV_TEXT, "운영 대시보드에서 클러스터와 AP 앵커, WLC 메모리와 데이터 경로, 주변 Radio, "
-              "단말 상세·이력과 품질 점수를 확인할 수 있습니다.\r\n\r\n"
-              "표시되는 항목은 운영 계정의 역할, 수집 설정과 장비의 지원 명령에 따릅니다.\r\n\r\n"
-              "실제 단말 Airtime은 현 버전에서 지원하지 않습니다.")
-        label(self.ADV_URL, "")
-        button(self.OPEN_HTTPS, "운영 HTTPS 대시보드 열기")
         label(self.STATUS, "")
         label(self.OBSERVED, "")
         self.saved = {p.id: p for p in self.profiles.list()}
@@ -276,15 +266,9 @@ class DeviceWindow:
         self._switch(self.RESULTS)
         g.SetFocus(self.controls[self.TABLE])
 
-    def _approved(self):
-        try:
-            return dashboard_url(self.approved_url) if self.approved_url else None
-        except ValueError:
-            return None
-
     def _switch(self, view):
         self.view = view
-        for nav in (self.SETTINGS, self.RESULTS, self.ADVANCED):
+        for nav in (self.SETTINGS, self.RESULTS):
             g.SendMessage(self.controls[nav], c.BM_SETCHECK, int(nav == view), 0)
         self._layout()
         self._refresh()
@@ -300,7 +284,7 @@ class DeviceWindow:
         boxes = {self.SLOT: (pad, 10, inner-174, 180), self.NEW: (w-pad-166, 10, 88, 29),
                  self.REMOVE: (w-pad-70, 10, 70, 29), self.STATUS: (pad, h-53, inner, 27),
                  self.OBSERVED: (pad, h-26, inner, 23)}
-        for i, nav in enumerate((self.SETTINGS, self.RESULTS, self.ADVANCED)):
+        for i, nav in enumerate((self.SETTINGS, self.RESULTS)):
             boxes[nav] = (pad + 128*i, 48, 123, 30)
         if self.view == self.SETTINGS:
             username = self._text(self.USERNAME).strip()
@@ -321,9 +305,6 @@ class DeviceWindow:
                 self.TABLE:(pad+61,155,inner-185,180), self.STOP:(w-pad-111,154,111,29),
                 self.GRID:(pad,193,inner,max(35,bottom-200)), self.PAGE:(pad,bottom+3,inner-160,23),
                 self.PREVIOUS:(w-pad-150,bottom,72,28), self.NEXT:(w-pad-72,bottom,72,28)})
-        else:
-            boxes.update({self.ADV_TEXT:(pad,98,inner,158), self.ADV_URL:(pad,267,inner,46),
-                          self.OPEN_HTTPS:(pad,317,224,32)})
         for id, hwnd in self.controls.items():
             if id in boxes:
                 x, y, width, height = boxes[id]
@@ -401,10 +382,6 @@ class DeviceWindow:
                       "\r\n명령 조회   " + (state.get("cli") or "대기") +
                       "\r\n갱신 주기   CPU·Radio 1분  /  활성 AP 2분  /  연결·BSS 5분  /  AP 목록 10분")
             self._draw_table(state.get("tables") or {})
-        elif self.view == self.ADVANCED:
-            url = self._approved()
-            self._set(self.ADV_URL, url or "이 PC에 승인된 운영 HTTPS 주소가 설정되어 있지 않습니다.")
-            g.EnableWindow(self.controls[self.OPEN_HTTPS], bool(url))
 
     def tick(self):
         if self.hwnd and g.IsWindowVisible(self.hwnd):
@@ -435,7 +412,7 @@ class DeviceWindow:
                 self.page = 0
         elif notification != c.BN_CLICKED:
             return
-        elif id in (self.SETTINGS, self.RESULTS, self.ADVANCED):
+        elif id in (self.SETTINGS, self.RESULTS):
             self.notice = ""
             self._switch(id)
         elif id == self.NEW:
@@ -455,13 +432,6 @@ class DeviceWindow:
             self.monitor.stop(self.slot)
         elif id in (self.PREVIOUS, self.NEXT):
             self.page = max(0, self.page + (1 if id == self.NEXT else -1))
-        elif id == self.OPEN_HTTPS:
-            self.approved_url = self.resolve_approved_url()
-            url = self._approved()
-            if not url:
-                self.notice = "현재 승인된 운영 주소를 확인할 수 없습니다."
-            elif not webbrowser.open(url):
-                self.notice = "브라우저를 열 수 없습니다. 위의 운영 HTTPS 주소를 확인하세요."
 
     def _message(self, hwnd, msg, wparam, lparam):
         if msg == c.WM_COMMAND:
@@ -473,7 +443,7 @@ class DeviceWindow:
                     self._command(id, wparam >> 16)
                 except ValueError as error:
                     self.notice = str(error)
-                except (OSError, RuntimeError, pywintypes.error, webbrowser.Error):
+                except (OSError, RuntimeError, pywintypes.error):
                     self.notice = "요청을 완료하지 못했습니다. 장비 설정과 현재 계정의 파일 접근 권한을 확인하세요."
                 self.tick()
             return 0

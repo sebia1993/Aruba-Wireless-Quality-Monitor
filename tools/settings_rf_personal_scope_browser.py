@@ -91,7 +91,7 @@ def main():
                 page.locator('input[name="username"]').fill("fixture-other")
                 page.locator('input[name="password"]').fill(PASSWORD)
                 submit_form(page,url,"/auth/login",page.get_by_role("button",name="로그인",exact=True))
-                expect(page.locator("#role")).to_have_text("권한: operator")
+                expect(page.locator("#role")).to_have_text("권한: 운영자")
                 expect_pair(page)
                 submit_form(page,url,"/auth/logout",page.get_by_role("button",name="로그아웃",exact=True))
                 login(page,url,"operator")

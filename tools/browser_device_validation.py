@@ -158,7 +158,7 @@ def verify_capture(browser):
         page.locator("#nav [data-view=overview]").click()
         toggle = page.locator("#header-collection-action")
         expect(toggle).to_be_enabled()
-        if "점검 중지" in toggle.inner_text():
+        if "정기 수집 중지" in toggle.inner_text():
             toggle.click()
             with page.expect_response(lambda r: action_response(r, "/api/desktop/devices", "stop_all")) as stop:
                 page.locator("#header-stop-all-confirm").click()
@@ -169,7 +169,7 @@ def verify_capture(browser):
             return !busy && !snapshot.testing && source?.run_id && source.run_id !== previous &&
                 source.capture?.snapshot_id && source.capture.run_id === source.run_id;
         }""", arg=previous, timeout=10000)
-        expect(page.locator("#heading")).to_have_text("AP 장애 분석")
+        expect(page.locator("#heading")).to_have_text("AP 상태")
         open_command_browser(page)
 
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
@@ -196,7 +196,7 @@ def verify_capture(browser):
                 !!window.localCapture"""), "missing desktop diagnostic script"
             # A routine start supplies reopenable observations without extra SSH.
             start_existing_devices(page)
-            expect(page.locator("#heading")).to_have_text("AP 장애 분석")
+            expect(page.locator("#heading")).to_have_text("AP 상태")
             open_command_browser(page)
             expect(page.locator("#capture-controls, #capture-start, #capture-enable, #capture-detail, #capture-target, "
                                 "#capture-pattern, #capture-copy, #capture-copy-status")).to_have_count(0)
@@ -335,12 +335,12 @@ def verify_capture(browser):
             open_device_control(second, "WLC-1")
             second.locator("#stop").click()
             # Busy also disables Stop. Wait for both tabs to render the stopped slot before opening its snapshot.
-            expect(second.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
+            expect(second.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("정기 수집 중지 · 이전 값")
             expect(second.locator("#stop")).to_be_disabled()
             page.evaluate("window.awqmRefreshDevices()")
-            expect(page.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
+            expect(page.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("정기 수집 중지 · 이전 값")
             opener.click()
-            expect(page.locator("#capture-notice")).to_contain_text("점검 중지 · 마지막 수집 원문")
+            expect(page.locator("#capture-notice")).to_contain_text("정기 수집 중지 · 마지막 수집 원문")
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
             page.locator("#capture-close").click()
 
@@ -701,7 +701,7 @@ def verify(output):
             page.goto(base + "devices")
             expect(page.locator("#notice")).to_contain_text("Windows AWQM")
             page.goto(base + "#settings=" + token)
-            expect(page.locator("#heading")).to_have_text("종합 현황")
+            expect(page.locator("#heading")).to_have_text("현황")
             open_settings_category(page, "장비 관리")
             expect(page.locator("#heading")).to_have_text("환경 설정")
             expect(page.locator("#wizard-title")).to_have_text("첫 장비 연결")
@@ -743,7 +743,7 @@ def verify(output):
                 page.wait_for_function("() => !busy && !edited && snapshot?.slots.length===7")
                 assert not devices.monitor.requests
                 start_existing_devices(page)
-                expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
+                expect(page.locator("#heading")).to_have_text("AP 상태", timeout=15000)
                 open_command_browser(page)
                 expect(page.locator("#source-results")).to_contain_text("2건 확인")
                 try:
@@ -901,7 +901,7 @@ def verify(output):
             expect(page.locator('.controller-card[data-controller="WLC-5"] .wlc-host-line')).to_have_text("fixture-WLC-5")
             expect(page.locator("#cards")).to_be_empty()
             expect(page.locator("#overview-device-control > summary")).to_be_visible()
-            expect(page.locator("#header-collection-action")).to_contain_text("점검 중지")
+            expect(page.locator("#header-collection-action")).to_contain_text("정기 수집 중지")
             open_settings_category(page, "장비 관리")
             if not page.locator("#slot").is_visible():
                 page.locator("#test-results .settings-device-choice").first.click()
@@ -951,7 +951,7 @@ def verify(output):
             expect(interval).to_have_value("60")
             interval.fill("120")
             save.click()
-            expect(page.locator("#v15-collection-policy-panel")).to_contain_text("수집 정책 저장 확인")
+            expect(page.locator("#v15-collection-policy-panel")).to_contain_text("수집 주기를 저장했습니다.")
             page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#local-period-rows tr").filter(has_text="show ap database long")).to_contain_text("1200초")
             if devices.profiles.poll_interval() != 120 or devices.monitor.interval != 120:
@@ -969,7 +969,7 @@ def verify(output):
             page.locator("#settings-device-overview").click()
             page.locator("#stop").click()
             expect(page.locator("#stop")).to_be_disabled()
-            expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("점검 중지")
+            expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("정기 수집 중지")
             if devices.monitor.state("WLC-2")["running"]:
                 raise RuntimeError("Stop did not reach collector")
             open_settings_category(page, "감시 및 알림")
@@ -980,28 +980,10 @@ def verify(output):
             page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             open_settings_category(page, "장비 및 계정")
-            if page.locator("#settings-service-advanced").get_attribute("open") is None:
-                page.locator("#settings-service-advanced > summary").click()
-            page.locator("#check-service-setup").click()
-            expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
-            page.locator("#prepare-handoff").click()
-            expect(page.locator("#handoff-status")).to_contain_text("전환 준비 완료")
-            page.locator("#check-service-setup").click()
-            expect(page.locator("#service-setup-result")).to_contain_text("승인 주소 미확인")
-            expect(page.locator("#open-service-dashboard")).to_be_enabled()
-            page.locator("#open-service-dashboard").click()
-            expect(page.locator("#notice")).to_contain_text("승인된 HTTPS 운영 주소를 확인할 수 없습니다")
-            open_settings_category(page, "장비 관리")
-            expect(page.locator("#save")).to_be_disabled()
-            page.locator("#nav [data-view=overview]").click()
-            expect(page.locator("#header-collection-action")).to_be_disabled()
-            open_settings_category(page, "장비 및 계정")
-            if page.locator("#settings-service-advanced").get_attribute("open") is None:
-                page.locator("#settings-service-advanced > summary").click()
-            page.locator("#enable-local").click()
-            expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
+            retired = "#settings-service-advanced,#check-service-setup,#prepare-handoff,#enable-local,#open-service-dashboard"
+            expect(page.locator(retired)).to_have_count(0)
             if devices.monitor.requests != expected:
-                raise RuntimeError("Handoff must not reconnect to WLC")
+                raise RuntimeError("Opening settings must not reconnect to WLC")
             open_settings_category(page, "장비 관리")
             if not page.locator("#slot").is_visible():
                 page.locator("#test-results .settings-device-choice").first.click()
@@ -1020,37 +1002,17 @@ def verify(output):
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
             open_settings_category(page, "장비 및 계정")
-            if page.locator("#settings-service-advanced").get_attribute("open") is None:
-                page.locator("#settings-service-advanced > summary").click()
-            expect(page.locator("#open-service-dashboard")).to_be_disabled()
-            page.locator("#prepare-handoff").click()
-            expect(page.locator("#open-service-dashboard")).to_be_enabled()
-            devices.service_endpoint = lambda: "https://ops.example:8443/"
-            page.locator("#check-service-setup").click()
-            expect(page.locator("#service-setup-result")).to_contain_text("승인 주소를 확인했습니다")
-            navigations = []
-            def intercept(route):
-                navigations.append((route.request.url, route.request.all_headers()))
-                route.fulfill(status=200, content_type="text/html", body="<h1>Fixture service login</h1>")
-            page.route("https://ops.example:8443/", intercept)
-            page.locator("#open-service-dashboard").click()
-            expect(page).to_have_url("https://ops.example:8443/")
-            expect(page.locator("h1")).to_have_text("Fixture service login")
-            if len(navigations) != 1:
-                raise RuntimeError("Expected exactly one explicit service navigation")
-            url, headers = navigations[0]
-            if token in url or token in str(headers) or "x-awqm-settings" in headers or "referer" in headers:
-                raise RuntimeError("Local capability or referrer leaked across service boundary")
+            expect(page.locator(retired)).to_have_count(0)
             if devices.monitor.requests != expected:
-                raise RuntimeError("Service navigation initiated local collection")
+                raise RuntimeError("Removing devices initiated local collection")
             result = {"status":"pass","desktop_and_mobile":True,"direct_web_registration":True,"save_without_start":True,"explicit_start_single_login":True,"partial_wireless_observation_visible":True, "zero_and_unmeasured_distinct":True,
                       "address_only_registration":True, "browser_close_keeps_collection":True,"account_reuse":True,
                       "password_not_returned_to_form":True,"persisted_interval":True,"stop_and_remove":True,
                       "persisted_alert_preference":True,"deduplicated_alert_log":True,
                       "registered_controllers":len(ids),"hostname_search_and_selection":True,
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
-                      "exact_observation_filters":True, "cached_all_wlc_search":True,"explicit_local_handoff":True,
-                      "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
+                      "exact_observation_filters":True, "cached_all_wlc_search":True,"desktop_only_settings":True,
+                      "parse_diagnostics_and_copy":True,
                       "removed_capture_controls_absent":True,"routine_raw_viewer_lifecycle":True,
                       "backdrop_focus_and_pointer_guards":True,"pinned_retry_and_late_responses":True,
                       "raw_console_style_pane1_only":True}

@@ -10,13 +10,13 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization,hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from awqm.auth import Auth,AuthBusy
+from tools.fixtures.https.auth import Auth,AuthBusy
 from awqm.audit import AuditLog
 from awqm.storage import Store
 from awqm.model import Radio
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS,handler_for,CoordinatedVerifier
-from awqm.web_config import WebConfig,cert_expiry,load_web_config, tls_context
+from tools.fixtures.https.diagnostic_web import RestrictedTLS,handler_for,CoordinatedVerifier
+from tools.fixtures.https.web_config import WebConfig,cert_expiry,load_web_config, tls_context
 from awqm.scheduler import Protection
 from awqm.manual_jobs import ManualReservations
 from test_manual_jobs import Worker
@@ -133,7 +133,7 @@ class DiagnosticHTTPTests(unittest.TestCase):
             worker.field_approval=Approval("w1","192.0.2.1","model","8.10.0.24","key",t-1000,t+3600,"tag")
             worker.client_approval=ClientApproval("tag",t-1000,t+3600,False)
             manual=ManualReservations(view,{"w1":worker},audit,threading.Event(),lambda:t)
-            from awqm.operations import Operations
+            from tools.fixtures.https.operations import Operations
             operations=Operations(p/"ops.db",("w1",),"fixture")
             server=RestrictedTLS(proxy,handler_for(view,auth,audit,proxy,manual,operations,
                 maintenance_status=lambda:{"available":True,"retention_enabled":False,"policy_editable":False}),tls_context(c,k))
@@ -417,10 +417,10 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(json.loads(raw)["configured_role_counts"],{"admin":1,"operator":1})
                 for days,level in ((31,"normal"),(30.5,"normal"),(30,"warning"),(8,"warning"),
                                    (7.5,"warning"),(7,"urgent"),(1,"urgent"),(0,"expired")):
-                    with self.subTest(expiry_days=days), patch("awqm.diagnostic_web.time.time",return_value=t):
+                    with self.subTest(expiry_days=days), patch("tools.fixtures.https.diagnostic_web.time.time",return_value=t):
                         proxy.expires_at=t+days*86400
                         if days==0:
-                            from awqm.diagnostic_web import certificate_status
+                            from tools.fixtures.https.diagnostic_web import certificate_status
                             self.assertEqual(certificate_status(proxy.expires_at,t)["certificate_warning_level"],"expired")
                             self.assertFalse(server.verify_request(None,("127.0.0.1",1234)))
                             continue
@@ -655,3 +655,10 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(req("GET","/api/radios?q=&page=1",headers=h)[0],401)
                 self.assertGreaterEqual(audit.summary()["events"],4)
             finally:server.shutdown();server.server_close();thread.join()
+
+
+class FixtureBindingTests(unittest.TestCase):
+    def test_listener_rejects_every_non_loopback_bind_before_opening_a_socket(self):
+        for host in ("0.0.0.0", "::", "192.0.2.1", "2001:db8::1"):
+            with self.subTest(host=host), self.assertRaisesRegex(ValueError, "loopback"):
+                RestrictedTLS(SimpleNamespace(bind=host), None, None)

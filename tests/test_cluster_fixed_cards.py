@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from awqm.auth import Auth, AuthDenied
+from tools.fixtures.https.auth import Auth, AuthDenied
 from awqm.cluster import ClusterMonitor, MEMBERSHIP, group_membership
 from awqm.desktop_operations import DesktopOperations
 from awqm.device_profiles import DeviceProfile, Profiles

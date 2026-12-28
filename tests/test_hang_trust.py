@@ -8,7 +8,7 @@ from unittest.mock import patch
 import paramiko
 
 from awqm.device_profiles import DeviceProfile, Profiles
-from awqm.hang_trust import approved_key, approve_service_key
+from awqm.hang_trust import approved_key
 
 
 def public(key):
@@ -54,18 +54,3 @@ class OfflineTrust(unittest.TestCase):
                 store.approve_role_key(p,public(self.old),self.old.fingerprint)
             store.approve_role_key(peer,public(self.old),self.old.fingerprint)
             self.assertEqual(store.trusted_role_keys(peer.id,peer.host),(self.old.fingerprint,))
-
-    def test_service_changes_one_literal_target_and_preserves_revocation_and_shared_rules(self):
-        with TemporaryDirectory() as temp:
-            path=Path(temp)/"known_hosts"
-            ip="192.0.2.1"
-            peer="192.0.2.2 "+public(self.old)+"\n"
-            path.write_bytes(("# fixture\n"+peer+ip+" "+public(self.old)+"\n").encode())
-            approve_service_key(path,ip,public(self.new),self.new.fingerprint)
-            self.assertEqual(path.read_bytes(),("# fixture\n"+peer+ip+" "+public(self.new)+"\n").encode())
-            for rules in ("@revoked "+ip+" "+public(self.new)+"\n","192.0.2.* "+public(self.old)+"\n"):
-                before=(peer+rules).encode()
-                path.write_bytes(before)
-                with self.assertRaises(ValueError):
-                    approve_service_key(path,ip,public(self.new),self.new.fingerprint)
-                self.assertEqual(path.read_bytes(),before)

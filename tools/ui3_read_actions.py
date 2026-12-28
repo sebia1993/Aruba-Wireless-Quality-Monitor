@@ -247,7 +247,7 @@ def verify():
                 expect(page.locator("#detailBody")).to_contain_text("논리 멤버십")
                 page.get_by_role("button", name="AP 보기", exact=True).click()
                 open_ap_mode(page, "radios")
-                expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
+                expect(page.locator("#global-wlc")).to_have_value("WLC-1")
                 expand_ap_filters(page)
                 page.locator('[data-operator-band="5GHz"]').click()
                 query = page.locator("#obs-hub-query")

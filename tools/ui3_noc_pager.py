@@ -96,7 +96,7 @@ def verify_committed_connection(browser,url,key,when):
         expect(cards).to_have_count(3)
         expect(cards.first).to_contain_text("AP 끊김")
         expect(cards.first).to_contain_text("위험 참고")
-        expect(cards.first).to_contain_text("Hang 의심")
+        expect(cards.first).to_contain_text("통신 정지 의심(Hang)")
         expect(cards.nth(1)).to_contain_text("TEST-AP-01")
         expect(cards.nth(1)).to_contain_text("AP의 서비스 영향 확인")
         expect(cards.nth(2)).to_contain_text("연결 확인 불가")
@@ -143,7 +143,7 @@ def verify_committed_service(pw, root, view, when):
                 expect(cards).to_have_count(3)
                 expect(cards.first).to_contain_text("AP 끊김")
                 expect(cards.first).to_contain_text("위험 참고")
-                expect(cards.first).to_contain_text("Hang 의심")
+                expect(cards.first).to_contain_text("통신 정지 의심(Hang)")
                 expect(cards.nth(1)).to_contain_text("AP의 서비스 영향 확인")
                 expect(cards.nth(2)).to_contain_text("연결 확인 불가")
                 with page.expect_response(lambda r: urlsplit(r.url).path=="/api/ap-availability") as received:
@@ -202,7 +202,7 @@ def verify_exact_demo_counts(browser, url, key, at, view):
         assert all(a[2]<=b[1]+1 for a,b in zip(boxes,boxes[1:])),boxes
         for name,status,action in (
             ("TEST-AP-00","AP 끊김","AP 전원과 포트 확인"),
-            ("TEST-AP-01","Hang 의심","AP의 서비스 영향 확인"),
+            ("TEST-AP-01","통신 정지 의심(Hang)","AP의 서비스 영향 확인"),
             ("TEST-AP-02","위험 참고","RF 다음 조치: 서비스 영향 확인"),
             ("TEST-AP-03","연결 확인 불가","수집 상태 확인 (끊김 아님)"),
         ):
@@ -312,7 +312,7 @@ def main():
                 expect(panel).to_be_visible()
                 show_source_evidence(page)
                 overview=panel.locator('[aria-label="관제 현황 집계"]')
-                expect(overview.locator("dt")).to_have_text(["수집 WLC","연결 / 감시 AP","AP 끊김","Hang 의심","RF 후보","연결 확인 불가"])
+                expect(overview.locator("dt")).to_have_text(["수집 WLC","연결 / 감시 AP","AP 끊김","통신 정지 의심(Hang)","RF 후보","연결 확인 불가"])
                 expect(overview.locator("div").filter(has=page.locator("dt",has_text="연결 / 감시 AP")).locator("dd")).to_have_text("미확인")
                 expect(cards).to_have_count(0)
                 expect(controls).to_be_hidden()

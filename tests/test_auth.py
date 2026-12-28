@@ -1,6 +1,6 @@
 import tempfile,unittest,threading
 from pathlib import Path
-from awqm.auth import Auth,AuthDenied,AuthBusy,ArubaVerifier,COLLECTION_PROOF_SECONDS
+from tools.fixtures.https.auth import Auth,AuthDenied,AuthBusy,ArubaVerifier,COLLECTION_PROOF_SECONDS
 
 class AuthTests(unittest.TestCase):
     def test_page_binding_checks_distinct_logins_before_updating_idle_age(self):

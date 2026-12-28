@@ -250,7 +250,7 @@ def measure(page, url, day, count, *, separate_loads=False):
             requests[key].update(activity.probe.events - before)
             key = "ap_search"
             page.locator('[data-wlc-shortcut="ap"]').click()
-            expect(page.locator("#obs-hub-wlc")).to_have_value(slot)
+            expect(page.locator("#global-wlc")).to_have_value(slot)
             expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(25)
             before = activity.probe.events.copy()
             with page.expect_response(lambda r: r.ok and matches(r.request, "/api/observations/aps",
@@ -280,7 +280,7 @@ def measure(page, url, day, count, *, separate_loads=False):
             print("Unfinished gate:", key, "sample", n+1, page.evaluate("""() => ({
               rows:document.querySelectorAll('[data-column-schema=obs-ap] tbody tr').length,
               size:document.querySelector('#obs-ap-page-size')?.value,
-              scope:document.querySelector('#obs-hub-wlc')?.value,
+              scope:document.querySelector('#global-wlc')?.value,
               status:document.querySelector('.obs-hub-status')?.textContent,
               pager:document.querySelector('.obs-hub-body .pager')?.textContent,
               count:document.querySelector('.obs-radio-count')?.textContent,

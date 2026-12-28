@@ -21,7 +21,7 @@ class WindowsRuntimeTests(unittest.TestCase):
         asset = root / "awqm/assets/app.ico"
         self.assertTrue(asset.is_file())
         assets.add(asset.relative_to(root).as_posix())
-        runtime.verify_live_inventory({"awqm.desktop_web"}, assets)
+        runtime.verify_live_inventory({"awqm.desktop_web", "awqm.diagnostic_runtime"}, assets)
 
     def test_frozen_inventory_rejects_fixtures_and_seed_data(self):
         assets = (
@@ -29,9 +29,19 @@ class WindowsRuntimeTests(unittest.TestCase):
             | {"awqm/assets/tray/" + name for name in runtime.TRAY_ASSETS}
             | {"awqm/assets/app.ico"}
         )
-        modules = {"awqm.desktop_web", "awqm.engine", "awqm.live_clients", "awqm.tray_status", "awqm.tray_icon"}
+        modules = {"awqm.desktop_web", "awqm.diagnostic_runtime", "awqm.engine", "awqm.live_clients", "awqm.tray_status",
+                   "awqm.tray_icon", "awqm.desktop_endpoint", "awqm.service_config", "awqm.service_ap_scope"}
         runtime.verify_live_inventory(modules, assets)
+        for missing in ("awqm.desktop_web", "awqm.diagnostic_runtime"):
+            with self.subTest(module=missing), self.assertRaisesRegex(ValueError, "module inventory"):
+                runtime.verify_live_inventory(modules - {missing}, assets)
         for unexpected in ("awqm.client_history", "awqm.parser", "awqm.fixture_session",
+                           "awqm.winservice", "awqm.manager", "awqm.windows_update",
+                           "awqm.service_runtime", "awqm.package_stage", "awqm.diagnostic_web",
+                           "awqm.windows_service_reset_dialog", "awqm.service_storage_binding",
+                           "awqm.service_reset_seal", "awqm.auth", "awqm.web_config", "awqm.notifications",
+                           "awqm.data_rollback", "awqm.program_switch", "awqm.update_snapshot",
+                           "awqm.hang_local_api", "awqm.hang_local_client",
                            "tools.fixtures.demo", "tools.tray_validation", "tests.test_demo"):
             with self.subTest(module=unexpected), self.assertRaisesRegex(ValueError, "module inventory"):
                 runtime.verify_live_inventory(modules | {unexpected}, assets)
@@ -63,8 +73,9 @@ class WindowsRuntimeTests(unittest.TestCase):
             seed.unlink()
             runtime.stage_operator_documents(payload)
             docs = payload / "docs"
-            self.assertTrue((docs / "WINDOWS_SERVICE.md").is_file())
-            self.assertTrue((docs / "AP_PORT_OBSERVATION.md").is_file())
+            self.assertFalse((docs / "WINDOWS_SERVICE.md").is_file())
+            self.assertTrue((docs / "DIAGNOSTIC.md").is_file())
+            self.assertTrue((payload / "OPERATIONS_GUIDE.md").is_file())
             self.assertFalse((docs / "HISTORY.md").exists())
             self.assertFalse((docs / "superpowers").exists())
             self.assertEqual({p.name for p in docs.iterdir()}, runtime.OPERATOR_DOCUMENTS)

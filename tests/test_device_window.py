@@ -199,23 +199,23 @@ class DeviceWindowTests(unittest.TestCase):
         self.button(self.w.SAVE)
         self.assertEqual(self.profiles.list(), [updated])
 
-    def test_advanced_dashboard_requires_approved_url(self):
-        self.button(self.w.ADVANCED)
-        self.assertFalse(self.g.IsWindowEnabled(self.ctl(self.w.OPEN_HTTPS)))
-        self.w.approved_url = "https://fixture.example/"
-        self.w.tick()
-        with patch("webbrowser.open", return_value=True) as launch:
-            self.button(self.w.OPEN_HTTPS)
-        launch.assert_called_once_with("https://fixture.example/")
+    def test_no_remote_dashboard_controls_in_either_view(self):
+        for tab in (self.w.RESULTS, self.w.SETTINGS):
+            self.button(tab)
+            # Previous IDs of ADVANCED, OPEN_HTTPS, ADV_TEXT and ADV_URL.
+            self.assertFalse({205, 224, 229, 230}.intersection(self.w.controls))
+            for handle in self.w.controls.values():
+                self.assertNotIn("https", self.g.GetWindowText(handle).lower())
 
-    def test_revoked_dashboard_cannot_open_from_an_old_displayed_address(self):
-        self.w.approved_url = "https://old.example/"
-        self.w.resolve_approved_url = lambda: None
-        self.button(self.w.ADVANCED)
+    def test_stale_dashboard_commands_cannot_open_a_browser(self):
+        original = self.w.view
         with patch("webbrowser.open", side_effect=AssertionError("stale URL opened")) as launch:
-            self.button(self.w.OPEN_HTTPS)
+            for command in (205, 224):
+                self.g.SendMessage(self.w.hwnd, self.c.WM_COMMAND, command, 0)
+            self.w.tick()
         launch.assert_not_called()
-        self.assertFalse(self.g.IsWindowEnabled(self.ctl(self.w.OPEN_HTTPS)))
+        self.assertEqual(self.w.view, original)
+        self.assertFalse(self.monitor.starts)
 
     def test_launcher_can_refresh_profile_count_after_saved_change(self):
         counts = []

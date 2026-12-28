@@ -28,7 +28,7 @@ class Attempt:
         self.phase='preflight';self.reason=None;self.at=int(time.time());self.retry=0;self.blocked_stage=None;self.failure_at=None
         self.targets={};self.events=deque(maxlen=32);self.preflight={};self.recheck_owner=lambda:None;self.stops=set();self.retired=Event();self.retired_targets=set()
         self.selected_ids = ()
-        self.selected_hosts = ()
+        self.selected_identities = ()
         self.selected_owner = None
         self.selection_ready = {}  # First-poll barriers only, no browser or grant references.
         self.registration_proofs = {}  # Private (role, host key) pairs, never part of a receipt.
@@ -96,7 +96,7 @@ class StartupRecovery:
                 return None
             expected, attempt_id = receipt
             if scope is not None and scope != expected:
-                raise ValueError("같은 요청 번호로 점검 대상을 변경할 수 없습니다.")
+                raise ValueError("같은 요청 번호로 수집 대상을 변경할 수 없습니다.")
             return {"ok":True, "start_state":"accepted", "attempt_id":attempt_id}
 
     def retry_selection(self, owner, previous):
@@ -104,14 +104,14 @@ class StartupRecovery:
             a = self.attempt
             if (not a or a.id != previous or not a.selected_ids or a.selected_owner != owner
                     or a.phase != "blocked" or a.retired.is_set()):
-                raise ValueError("이전 점검 대상을 확인할 수 없습니다. 현황에서 다시 선택하세요.")
+                raise ValueError("이전 수집 대상을 확인할 수 없습니다. 현황에서 다시 선택하세요.")
             with a.lock:
-                return tuple((id, host) for id, host in zip(a.selected_ids, a.selected_hosts)
+                return tuple((id, identity) for id, identity in zip(a.selected_ids, a.selected_identities)
                              if id not in a.retired_targets)
     def _probe(self):
         with self.probe_lock:return self._probe_once()
     def _probe_once(self):
-        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown','local':'unknown','service':'unknown'}
+        web=self.web; result={'storage':'unknown','free_bytes':None,'disk':'unknown','local':'unknown'}
         try:
             diag=web.operations.diagnostics
             root=diag.root
@@ -138,11 +138,6 @@ class StartupRecovery:
             from .collection_owner import CollectionBusy
             if isinstance(exc,CollectionBusy):result['local']=exc.reason
             else:result['local']='owner_unavailable'
-        try:
-            callback=web.service_status
-            state=callback() if callback is not None else ('not_applicable' if __import__('sys').platform!='win32' else 'unknown')
-            result['service']=state if state in ('not_applicable','missing','stopped','starting','running','stopping','other') else 'unknown'
-        except Exception:pass
         return result
     def status(self):
         with self.lock:
@@ -158,7 +153,7 @@ class StartupRecovery:
         with self.lock:
             if not self.pending():self.attempt=None;self.preflight=None
         return self.status()
-    def begin(self,data,*,owner=None,request_id=None,selected_hosts=(),retry_of=None):
+    def begin(self,data,*,owner=None,request_id=None,request_scope=None,selected_identities=(),retry_of=None):
         with self.lock:
             if retry_of is not None:
                 self.retry_selection(owner, retry_of)
@@ -169,7 +164,7 @@ class StartupRecovery:
             if data.get("action") == "start_selected":
                 attempt.selected_ids = tuple(data["ids"])
                 attempt.selected_owner = owner
-                attempt.selected_hosts = selected_hosts
+                attempt.selected_identities = selected_identities
             self.attempt = attempt
             try:
                 Thread(target=self._run,args=(attempt,dict(data)),daemon=True,name='AWQM-startup-recovery').start()
@@ -177,8 +172,7 @@ class StartupRecovery:
                 self.attempt = previous
                 raise
             if request_id is not None:
-                scope = (attempt.selected_ids, data["header_revision"], retry_of)
-                self._selected_receipts[owner, request_id] = (scope, attempt.id)
+                self._selected_receipts[owner, request_id] = (request_scope, attempt.id)
                 if len(self._selected_receipts) > self.RECEIPT_LIMIT:
                     session, key = next(iter(self._selected_receipts))
                     self._expired_keys.setdefault(session, set()).add(bytes.fromhex(key))
@@ -240,14 +234,19 @@ class StartupRecovery:
                 if web.closed or web.handoff_pending:raise CollectionBusy(reason='handoff_pending')
                 if web._ownership() in ('draining','close_unconfirmed'):raise CollectionBusy(reason='close_unconfirmed')
                 if data.get('header_revision')!=web.observation_scope_revision:raise ValueError('scope changed')
+                if data.pop("start_epoch",web._collection_epoch)!=web._collection_epoch:
+                    raise ValueError("collection state changed")
+                key=data.pop("selection_token",None)
+                if key is not None and key!=web._selection_guard():
+                    raise ValueError("collection targets changed")
                 saved=web._saved();paused=web._paused_hosts()
-                roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets and 'password' not in data else tuple(saved.values())
+                roster=tuple(p for p in web._paused_targets if saved.get(p.id)==p) if web._paused_targets else tuple(saved.values())
                 roster_identity=tuple(saved.values());scope_revision=web.observation_scope_revision
                 registration_review=getattr(web.profiles,"device_batch_reviews",lambda:{})()
                 roles=web.profiles.device_roles()
                 selected = data.get("action") == "start_selected"
                 if selected:
-                    roster = web._selected_targets(data["ids"])
+                    roster = web._selected_targets(data["ids"],resume=data.get("resume",False))
                     for p in roster:
                         if p.id in registration_review:
                             roles[p.host] = registration_review[p.id]["state"].removeprefix("verified_")
@@ -260,7 +259,15 @@ class StartupRecovery:
                 with a.lock:a.targets=targets
                 a.check()
                 if selected:
-                    result = web._begin_sequence("start_selected", None, targets=roster, authorized=data.get("authorized"))
+                    paused_before = web._paused_targets
+                    if paused_before:
+                        web._paused_targets=()
+                    try:
+                        result = web._begin_sequence("start_selected", None, targets=roster, authorized=data.get("authorized"))
+                    except Exception:
+                        web._paused_targets=paused_before
+                        raise
+                    web._pause_identities.clear()
                     web._record_desktop_audit("desktop_collection_started", "selected")
                 else:
                     result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})

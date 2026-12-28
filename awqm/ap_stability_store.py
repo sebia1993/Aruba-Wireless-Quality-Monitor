@@ -217,6 +217,7 @@ class StabilityStore:
         self.problem = ""
         self._cleanup_lock = Lock()
         self._enabled = None
+        self.regular_snapshot = None
 
     @contextmanager
     def read(self):
@@ -250,6 +251,8 @@ class StabilityStore:
 
     @property
     def enabled(self):
+        if self.regular_snapshot is not None:
+            return False
         if self._enabled is None:
             with self.read() as tx:
                 self._enabled = tx.settings()["enabled"]

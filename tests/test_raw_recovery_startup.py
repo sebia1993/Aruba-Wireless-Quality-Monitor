@@ -27,7 +27,7 @@ class RawRecoveryStartupTests(TestCase):
                                          created="2026-11-02T01:02:03+00:00")))
         self.enterContext(patch("awqm.manual_history_raw_candidate.encode_raw_phase"))
         self.enterContext(patch("awqm.windows_security.current_sid",return_value=self.sid))
-        self.service=self.enterContext(patch("awqm.desktop_app.service_state",return_value="stopped"))
+        self.service=self.enterContext(patch("awqm.desktop_app.service_state",return_value="missing"))
         self.ask=Mock(side_effect=[True,True])
         self.tell=Mock()
 
@@ -55,10 +55,13 @@ class RawRecoveryStartupTests(TestCase):
         self.assertFalse(self.run_recovery())
         self.recover.assert_not_called()
         self.discovery.side_effect=None
-        self.service.return_value="running"
-        self.assertFalse(self.run_recovery())
-        self.recover.assert_not_called()
-        self.assertTrue(self.marker.is_dir())
+        for registration in ("running", "stopped", "unknown"):
+            with self.subTest(registration=registration):
+                self.service.return_value=registration
+                self.ask.side_effect=[True,True]
+                self.assertFalse(self.run_recovery())
+                self.recover.assert_not_called()
+                self.assertTrue(self.marker.is_dir())
 
     def test_exact_recovery_review_dates_saved_point_owner_and_explicit_new_approval(self):
         def approved(intent,**kw):
@@ -101,6 +104,7 @@ class RawRecoveryStartupTests(TestCase):
         with (patch.dict(sys.modules,modules),patch("awqm.desktop_app.hide_own_console"),
               patch("awqm.device_profiles.Profiles",return_value=SimpleNamespace(root=self.root)),
               patch("awqm.raw_recovery_startup.native_startup_raw_recovery",return_value=False) as recovery,
+              patch("awqm.desktop_app.legacy_installation_notice",return_value=None),
               patch("awqm.desktop_app.install_runtime_crash_guards") as crash_guard,
               patch("awqm.desktop_app.Dashboard") as dashboard,
               patch("awqm.desktop_app.DesktopWindow") as window):

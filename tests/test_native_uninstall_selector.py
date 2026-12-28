@@ -6,6 +6,22 @@ from awqm.windows_uninstall_reset import Choice
 
 
 class NativeSelectorTests(TestCase):
+    def test_first_dialog_shows_retained_data_and_defaults_to_cancel(self):
+        import ctypes
+        from awqm import windows_uninstall_selector as selector
+        with patch.object(selector.sys,"platform","win32"), patch.object(ctypes,"WinDLL",create=True) as dll:
+            def cancel(config,button,radio,verification):
+                dialog=config._obj
+                self.assertIn("외부 지정 폴더와 직접 내보낸 파일은 유지됩니다.",dialog.content)
+                self.assertIn("다른 Windows 계정",dialog.content)
+                self.assertEqual(dialog.radios[2].text,"C. 현재 사용자의 프로그램과 앱 내부 데이터 삭제")
+                self.assertEqual((dialog.default_radio,dialog.default_button),(1101,2))
+                button._obj.value=2
+                return 0
+            dll.return_value.TaskDialogIndirect.side_effect=cancel
+            self.assertIsNone(selector.select_native_uninstall_choice())
+            dll.return_value.TaskDialogIndirect.assert_called_once()
+
     def test_only_positive_exact_radio_selection_maps_to_choice(self):
         from awqm.windows_uninstall_selector import interpret_selection
         for i,choice in enumerate((Choice.A,Choice.B,Choice.C),1101):
@@ -41,7 +57,7 @@ class NativeSelectorObservationTests(TestCase):
         expected = (
             ("A. 프로그램만 제거 (장비·설정·수집 이력 보존)", 9, 1101),
             ("B. 프로그램과 수집 이력 제거 (장비·설정 보존)", 9, 1102),
-            ("C. 프로그램과 모든 AWQM 데이터 제거", 9, 1103),
+            ("C. 현재 사용자의 프로그램과 앱 내부 데이터 삭제", 9, 1103),
             ("선택한 범위로 계속", 0, 1001),
             ("Cancel", 1, 2),
         )

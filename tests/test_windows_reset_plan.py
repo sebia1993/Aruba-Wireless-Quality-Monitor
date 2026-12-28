@@ -119,7 +119,7 @@ print(json.dumps([plan.signature, plan.identities, plan.purge_files, plan.mixed_
         for name, kwargs in {
             "_is_windows": {"return_value": True},
             "_native_scope_root": {"return_value": self.root},
-            "_desktop_scm_state": {"return_value": "stopped"},
+            "_desktop_scm_state": {"return_value": "missing"},
             "settings_restore_guard": {"side_effect": lambda *a, **k: nullcontext()},
             "collection_lease": {"side_effect": lambda: nullcontext()},
         }.items():
@@ -170,7 +170,7 @@ print(json.dumps([plan.signature, plan.identities, plan.purge_files, plan.mixed_
         # Only the temporary root and fabricated SCM observation are used.
         reviewed = preview(self.root, "desktop", Mode.HISTORY)
         with patch.object(native, "_native_scope_root", return_value=self.root), \
-                patch.object(native, "_desktop_scm_state", return_value="stopped"):
+                patch.object(native, "_desktop_scm_state", return_value="missing"):
             intent = native.prepare_windows_desktop_reset_intent(reviewed, backup=False,
                                                                authorized=lambda: True)
             with self.assertRaises(RecoveryRequired):

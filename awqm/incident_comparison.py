@@ -518,7 +518,7 @@ def compare_incident_windows(
             "reference": t_info,
             "policy_version": policy.policy_version,
             "metrics": {},
-            "note": "기준 시각 T를 KST로 직접 입력하거나 사건 기록 시각을 선택하세요.",
+            "note": "기준 시각을 한국 시간으로 입력하거나 사건 기록 시각을 선택하세요.",
         }
 
     anchor = int(t_info["t_utc"])
@@ -651,7 +651,7 @@ def compare_incident_windows(
                     "grading_noise": _clean_num(cls_n["grade_nf"]),
                     "clients": int(row["clients"]) if isinstance(row.get("clients"), (int, float)) and not isinstance(row.get("clients"), bool) and row["clients"] >= 0 else None,
                     "zero_zero_excluded": cls_n["simultaneous_zero_nf_excluded"],
-                    "note": "기준 시각 T에 가장 가까운 단일 관측값 (구간 평균과 구분)",
+                    "note": "기준 시각과 가장 가까운 측정값 (구간 평균과 구분)",
                 }
             if before_start <= obs < before_end:
                 if owner:
@@ -939,11 +939,12 @@ def _comparison_tables(comp: dict) -> list[tuple[str, list[tuple]]]:
         ("대상", comp.get("target_label", "")),
         ("대역", comp.get("band", "")),
         ("비교 상태", comp.get("status", "")),
-        ("기준 시각 T (KST)", ref.get("t_kst") or "미확인"),
+        ("기준 시각 (KST)", ref.get("t_kst") or "미확인"),
         ("기준 시각 출처", ref.get("source_label") or "미확인"),
-        ("비교 폭 W", comp.get("width_label") or f"{int(comp.get('width_seconds', 600)) // 60}분"),
-        ("이전 구간 [T-W, T)", f"{bw.get('start_kst', '')} ~ {bw.get('end_kst', '')}"),
-        ("이후 구간 [T, T+W)", f"{aw.get('start_kst', '')} ~ {aw.get('end_kst', '')}" + (" (진행 중)" if aw.get("in_progress") else "")),
+        ("비교 방법", "기준 시각 앞뒤로 같은 길이의 기록을 비교합니다. 기준 시각의 기록은 이후 구간에 포함합니다."),
+        ("기준 시각 전후 각각의 비교 시간", comp.get("width_label") or f"{int(comp.get('width_seconds', 600)) // 60}분"),
+        ("이전 구간 (시작 시각 포함, 기준 시각 제외)", f"{bw.get('start_kst', '')} ~ {bw.get('end_kst', '')}"),
+        ("이후 구간 (기준 시각 포함, 종료 시각 제외)", f"{aw.get('start_kst', '')} ~ {aw.get('end_kst', '')}" + (" (진행 중)" if aw.get("in_progress") else "")),
         ("자료 출처", comp.get("data_source", "raw")),
         ("품질 정책 버전", comp.get("policy_version", "")),
         ("최소 유효율 기준(%)", comp.get("min_valid_pct", 80.0)),
@@ -1003,7 +1004,7 @@ def _comparison_tables(comp: dict) -> list[tuple[str, list[tuple]]]:
     ns = comp.get("nearest_sample")
     if ns:
         extra_rows.append((
-            "기준 시각 T 근접 관측",
+            "기준 시각과 가장 가까운 측정값",
             f"{ns['observed_kst']} (T{ns['offset_seconds']:+d}초) · 사용률 {ns['utilization']}% · 간섭률 {ns['interference']}% · NF {ns['noise']} dBm · 단말 {ns['clients']}대",
         ))
     for tr in comp.get("transitions") or ():

@@ -46,10 +46,12 @@ def main():
                   patch("awqm.data_reset_quiescence._native_scope_root",return_value=root),
                   pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
                 page=browser.new_page();page.goto(url+"#settings="+key);data(page)
+                expect(page.locator("#settings-storage-details > summary")).to_have_text("저장 공간·보존 기간·날짜별 이력 삭제")
+                expect(page.locator("#settings-reset-primary > summary")).to_have_text("수집 이력 또는 전체 설정 초기화")
                 page.locator("#settings-reset-primary > summary").click()
                 panel=page.locator("#desktop-reset-review")
                 panel.get_by_label("초기화 범위").select_option("history")
-                panel.get_by_label("백업 여부").select_option("yes")
+                panel.get_by_label("백업 여부").select_option(label="백업 가능한 항목 확인 후 초기화")
                 panel.get_by_role("button",name="초기화 미리보기").click()
                 dialog=page.get_by_role("dialog",name="초기화 범위 확인")
                 assert plan_owned_files(root,"desktop")==original_inventory, "Reset snapshot was changed by unrelated fixture requests"

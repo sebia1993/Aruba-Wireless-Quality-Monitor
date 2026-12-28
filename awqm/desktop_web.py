@@ -26,6 +26,7 @@ from .local_diagnostics import DesktopStorageUnavailable
 from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
+from .manual_investigation import InvestigationChanged
 from .incidents import ReviewConflict
 from .manual_jobs import ReservationRejected
 from .storage import ObservationDiskProtection
@@ -93,6 +94,7 @@ _ROUTES = {
     "/v15-panels.js": ("v15-panels.js", "text/javascript"),
     "/ap-availability.js": ("ap-availability.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
+    "/ap-investigation.css": ("ap-investigation.css", "text/css"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
     "/tab-good.svg": ("tab-good.svg", "image/svg+xml"),
@@ -399,13 +401,17 @@ class DesktopHandler(BaseHTTPRequestHandler):
                     return self._json(200,result)
                 from .ap_detail_host import USAGE_ROUTES
                 if isinstance(source,str) and (source in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply", "/api/operations/data-reset-review", "/api/operations/backup-schedule", "/api/operations/storage-threshold", "/api/operations/manual-backup", "/api/operations/manual-history-review", "/api/operations/backup-location", "/api/operations/collection-location", "/api/operations/observation-restore", "/api/operations/observation-restore-review", "/api/operations/backup-delete")
-                                                or source.partition("?")[0] in USAGE_ROUTES):
+                                                or source.partition("?")[0] in USAGE_ROUTES
+                                                or source.partition("?")[0] in ("/api/incidents/manual-investigation",
+                                                    "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html")):
                     server, owner = self.server, self.server.client_owner
                     def authorize_restore():
                         if (not owner or owner != server.client_owner or server.lifecycle() != "running"
                         or not hmac.compare_digest(supplied, server.settings_token)):
                             raise ExportDenied("local session changed")
                     status, data = operations.dispatch(request, restore_owner=owner, authorize_restore=authorize_restore)
+                    if source.startswith("/api/incidents/manual-investigation"):
+                        authorize_restore()
                 else:
                     status, data = operations.dispatch(request)
                 if isinstance(data, tuple):
@@ -438,7 +444,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
             if exc.reason == "handoff_pending":
-                message = "운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
+                message = "이전 연결 정리 중입니다. 잠시 후 다시 시도하세요."
             elif exc.reason == "session_limit":
                 message = "동시 수집 세션 상한에 도달했습니다. 일부 장비 수집을 중지한 뒤 다시 시도하세요."
             else:
@@ -448,6 +454,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(error.status, {"error": error.reason})
         except ExportDenied:
             return self._json(403, {"error": "access_denied"})
+        except InvestigationChanged:
+            return self._json(409, {"error": "investigation_snapshot_changed"})
         except ReservationRejected as error:
             return self._json(409, {"error": str(error)})
         except ReviewConflict:

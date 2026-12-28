@@ -13,10 +13,10 @@ from types import SimpleNamespace
 from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.auth import Auth
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.service_config import HangPolicy, set_hang_pilot
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server as desktop_server
 from tools.browser_validation import PASSWORD, ROLES, certificate, fixture, fixture_spki, login
 from tools.ui3_routes import open_secondary, expand_incident_tools
@@ -264,6 +264,12 @@ def exercise(page, store):
     evidence.locator(":scope > summary").press("Enter")
     expect(evidence.get_by_text("단말 동시 정체", exact=True)).to_be_visible()
     expect(evidence).to_contain_text("기준선 10")
+    record = panel.locator("details.field-record")
+    expect(record.get_by_text("현장 기록", exact=True)).to_be_visible()
+    def open_record():
+        assert not record.evaluate("node => node.open")
+        record.locator(":scope > summary").press("Enter")
+    open_record()
     panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
     panel.get_by_label("실제 접수 시각", exact=False).fill("2025-01-02T12:34:00")
     save_first_report(page, panel, store)
@@ -277,6 +283,7 @@ def exercise(page, store):
     for action, action_label, revision in (("CONFIRM_IMPACT", "영향 확인", 3),
                                            ("MITIGATION", "현장 조치", 4),
                                            ("RETEST", "재시험", 7)):
+        open_record()
         if action == "RETEST":
             store.hang.record_observation(dict(
                 ap_key="fixture:02:00:00:00:00:01", owner_wlc_ip="192.0.2.2",
@@ -292,6 +299,7 @@ def exercise(page, store):
             page.get_by_role("button",name="근거 보기",exact=True).click()
             expect(timeline).to_contain_text("관측상 회복")
             expect(timeline).not_to_contain_text("서비스 복구 확인")
+            open_record()
             panel.get_by_role("combobox",name="기록 종류",exact=True).select_option("RETEST")
             panel.get_by_role("combobox",name="증상",exact=True).select_option("DATA_STALL")
             panel.get_by_role("combobox",name="재시험 대상",exact=True).select_option("true")
@@ -299,6 +307,7 @@ def exercise(page, store):
             panel.get_by_role("button",name="기록 저장",exact=True).click()
             expect(timeline).to_contain_text("원래 AP 재시험 실패")
             expect(timeline).not_to_contain_text("서비스 복구 확인")
+            open_record()
             interim=store.hang.list_incidents()[0]
             assert interim["current_revision"]==6 and interim["service_recovered_utc"] is None
             assert interim["closed_utc"] is None
@@ -411,7 +420,8 @@ def verify_passive_evidence(page,records,*,desktop_url=None,token=None,require_d
         else:
             # Reopen the actual list so each case is separately selected.
             open_secondary(page,"incidents")
-            page.locator("[data-case-kind=hang]").click()
+            expand_incident_tools(page)
+            page.locator("[data-inc-panel=hang]").click()
             row=page.get_by_role("row").filter(has_text="AP 사건 "+identifier[:8])
             row.get_by_role("button",name="근거 보기",exact=True).click()
         panel=page.locator("#incidents-hub .obs-detail-section")

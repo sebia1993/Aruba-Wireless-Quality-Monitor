@@ -24,6 +24,17 @@ class ApOperatorRfGradeTests(unittest.TestCase):
         self.assertEqual(grade(a, b)["status"], "danger")
         self.assertEqual(grade(a, b)["reasons"], ["사용률 75% (>=75%)", "NF -80dBm (>-90dBm)"])
 
+    def test_distinguish_absent_from_incomplete_measurements(self):
+        missing = radio("5GHz", None, None, None)
+        partial = radio("2.4GHz", 20, None, None)
+        risk = radio("5GHz", None, 90, None)
+        self.assertFalse(grade(missing)["has_metrics"])
+        self.assertTrue(grade(missing, partial)["has_metrics"])
+        self.assertFalse(grade(missing, partial)["complete"])
+        self.assertEqual(grade(missing, risk)["status"], "danger")
+        self.assertTrue(grade(risk)["has_metrics"])
+        self.assertFalse(grade(risk)["complete"])
+
     def test_no_healthy_badge_for_stale_or_missing_metrics(self):
         valid = radio("5GHz", 40, 0, -100)
         stale = radio("5GHz", 90, 70, -60, fresh=False)

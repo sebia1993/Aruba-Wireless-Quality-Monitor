@@ -159,7 +159,7 @@ class PartialV2(TestCase):
         proof=decode_partial_reset_seal(raw,self.plan,self.intent,self.owner)
         with patch.object(native,'_is_windows',return_value=True), \
              patch.object(native,'_native_scope_root',return_value=self.plan.root), \
-             patch.object(native,'_desktop_scm_state',return_value='stopped'), \
+             patch.object(native,'_desktop_scm_state',return_value='missing'), \
              patch.object(candidate,'_root',return_value=self.plan.root), \
              patch('awqm.collection_owner.collection_lease',return_value=nullcontext()), \
              patch('awqm.control_ledger.settings_restore_guard',return_value=nullcontext()), \

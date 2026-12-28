@@ -179,7 +179,7 @@ def capture_investigation_projection(source,*,allowed):
 
 def _point(created_at,binding):
     if (type(created_at) is not str or not 1<=len(created_at)<=48 or
-            type(binding) is not str or not re.fullmatch(r"(desktop|service)-v1:[0-9a-f]{64}",binding)):
+            type(binding) is not str or not re.fullmatch(r"desktop-v1:[0-9a-f]{64}",binding)):
         raise ValueError("invalid investigation point binding")
     stamp=datetime.fromisoformat(created_at)
     if stamp.utcoffset() is None or not 0<stamp.timestamp()<_MAX_TIMESTAMP:

@@ -294,7 +294,7 @@ class LocalCaptureHTTPTests(unittest.TestCase):
             self.assertIn(MARKER, self.request(vreq | {"view": gkey2})[2])
             self.assertEqual(self.request({"action": "close", "view": gkey2})[0], 200)
 
-    def test_recent_survives_normal_stop_but_is_revoked_by_remove_account_key_change_handoff_and_close(self):
+    def test_recent_survives_normal_stop_but_is_revoked_by_remove_account_key_change_and_close(self):
         # Populate WLC-1 and WLC-2 via start_all.
         self.assertEqual(self.request({"action": "start_all"}, path="/api/desktop/devices")[0], 200)
         for _ in range(100):
@@ -372,16 +372,15 @@ class LocalCaptureHTTPTests(unittest.TestCase):
         res_acct = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_b, "view": "a" * 63 + "5"})[2])
         self.assertFalse(res_acct["granted"])
 
-        # Re-populate and verify prepare_handoff revokes and blocks capture requests (409).
+        # A retired service operation cannot take over or clear a live capture.
         self.assertEqual(self.request({"action": "start_all"}, path="/api/desktop/devices")[0], 200)
         for _ in range(100):
             if self.devices.captures.recent_metadata("WLC-1", RADIO) and self.devices.batch is None:
                 break
             threading.Event().wait(.01)
         snap1_c = self.devices.captures.recent_metadata("WLC-1", RADIO).snapshot_id
-        self.assertEqual(self.request({"action": "prepare_handoff"}, path="/api/desktop/devices")[0], 200)
-        self.assertEqual(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_c, "view": "a" * 63 + "6"})[0], 409)
-        self.assertIsNone(self.devices.captures.recent_metadata("WLC-1", RADIO))
+        self.assertEqual(self.request({"action": "prepare_handoff"}, path="/api/desktop/devices")[0], 400)
+        self.assertEqual(self.devices.captures.recent_metadata("WLC-1", RADIO).snapshot_id, snap1_c)
 
         # App close revokes and returns 503.
         self.devices.close()

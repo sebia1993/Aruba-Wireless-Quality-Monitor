@@ -177,7 +177,7 @@ def display_matrix(playwright, channels, root, url, spki, cookies):
                 context.add_cookies(cookies)
                 page = context.pages[0]
                 page.goto(url)
-                expect(page.locator("#role")).to_have_text("권한: admin")
+                expect(page.locator("#role")).to_have_text("권한: 관리자")
                 toggle = page.locator("#theme-toggle")
                 expect(toggle).to_have_text("테마: 다크")
                 toggle.click()

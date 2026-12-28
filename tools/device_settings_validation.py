@@ -517,19 +517,19 @@ def verify(entry, report, wait_for_refresh=False):
                     raise RuntimeError("Unexpected automatic SSH connection on restart")
             configure(call, PASSWORD, remember=True)
             first["name"] = "renamed-fixture"
-            call({"action":"test_one", "id":ids[0]})
+            call({"action":"test_one", "id":ids[0], "selection_token":read(call)["selection_token"]})
             probed(sessions, 2)
             wait_for("Reconnection did not pick up the new name",
                      lambda: not read(call)["testing"] and slot(call)["hostname"] == first["name"])
             devices[-2][2]["deny_cli"] = True
-            call({"action":"test_one", "id":ids[-2]})
+            call({"action":"test_one", "id":ids[-2], "selection_token":read(call)["selection_token"]})
             def cli_refused():
                 item = slot(call, ids[-2])
                 return (not read(call)["testing"] and item["status"] == "CLI 열기 실패" and item["cli"].startswith("CLI 열기 실패") and item["can_start"]
                         and item["test_status"] != "success" and not devices[-2][0][-1].commands)
             wait_for("CLI refusal was not reported separately", cli_refused)
             devices[-1][2]["deny_name"] = True
-            call({"action":"test_one", "id":ids[-1]})
+            call({"action":"test_one", "id":ids[-1], "selection_token":read(call)["selection_token"]})
             def lookup_refused():
                 item = slot(call, ids[-1])
                 return (not read(call)["testing"] and item["test_status"] == "success" and item["can_start"]

@@ -52,7 +52,7 @@ class ManualOutcomes(TestCase):
         store=BackupOperationEvents(state)
         with (patch("awqm.windows_manual_history_lease._native_desktop_state",return_value=state),
               patch("awqm.collection_owner.NAME",r"Global\AWQM-manual-backup-outcome-"+uuid4().hex),
-              patch("awqm.desktop_app.service_state",return_value="stopped")):
+              patch("awqm.desktop_app.service_state",return_value="missing")):
             with _native_guard(state,lambda:True,lambda:True,owns_control_fence=True) as (active,_):
                 pending=store.publish("restore","pending",at=1780000000,authorized=active)
                 marker=state/_FENCE

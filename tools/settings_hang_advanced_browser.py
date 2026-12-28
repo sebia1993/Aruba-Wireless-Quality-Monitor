@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -31,44 +30,40 @@ def run():
                 route.continue_()
 
             page.route("**/api/desktop/analysis",record)
-            # Only substitute SCM observation; the application keeps its real
-            # collection owner guard, storage and same-origin authorization.
-            with patch.object(devices.operations,"_service_state",return_value="stopped"), \
-                    patch("awqm.desktop_app.service_state",return_value="stopped"):
-                page.goto(base + "#settings=" + token)
-                page.locator("#nav [data-view=settings]").click()
-                page.get_by_role("tab",name="감시 및 알림").click()
-                details = page.locator("#v15-hang-advanced-details")
-                summary = details.locator(":scope > summary")
-                group = details.get_by_role("group",name="AP Hang 관찰 설정")
-                heading = details.get_by_role("heading",name="AP Hang 관찰")
-                expect(details).not_to_have_attribute("open","")
-                expect(heading).to_have_count(0)
-                summary.click()
-                expect(group.get_by_role("button",name="켜기",exact=True)).to_have_attribute("aria-pressed","true")
-                summary.click()
-                expect(group).to_be_hidden()
-                assert not attempts and load_hang_policy(root).enabled
-                summary.click()
-                off = group.get_by_role("button",name="끄기",exact=True)
-                off.click()
-                expect(details.get_by_role("status")).to_have_text("수집을 중지한 뒤 관찰 설정을 변경하세요.")
-                expect(off).to_have_attribute("aria-pressed","false")
-                expect(off).to_be_focused()
-                assert load_hang_policy(root).enabled
-                off.click()
-                expect(off).to_have_attribute("aria-pressed","true")
-                expect(details.get_by_role("status")).to_have_text("설정을 저장했습니다.")
-                assert not load_hang_policy(root).enabled
-                page.reload()
-                page.locator("#nav [data-view=settings]").click()
-                page.get_by_role("tab",name="감시 및 알림").click()
-                expect(group).to_be_hidden()
-                summary.click()
-                expect(off).to_have_attribute("aria-pressed","true")
-                assert attempts == [{"enabled":"false"},{"enabled":"false"}]
-                assert devices.profiles.list() == original
-                assert not devices.monitor.requests
+            page.goto(base + "#settings=" + token)
+            page.locator("#nav [data-view=settings]").click()
+            page.get_by_role("tab",name="감시 및 알림").click()
+            details = page.locator("#v15-hang-advanced-details")
+            summary = details.locator(":scope > summary")
+            group = details.get_by_role("group",name="AP 통신 정지 의심 감시(Hang) 설정")
+            heading = details.get_by_role("heading",name="AP 통신 정지 의심 감시(Hang)")
+            expect(details).not_to_have_attribute("open","")
+            expect(heading).to_have_count(0)
+            summary.click()
+            expect(group.get_by_role("button",name="켜기",exact=True)).to_have_attribute("aria-pressed","true")
+            summary.click()
+            expect(group).to_be_hidden()
+            assert not attempts and load_hang_policy(root).enabled
+            summary.click()
+            off = group.get_by_role("button",name="끄기",exact=True)
+            off.click()
+            expect(details.get_by_role("status")).to_have_text("수집을 중지한 뒤 관찰 설정을 변경하세요.")
+            expect(off).to_have_attribute("aria-pressed","false")
+            expect(off).to_be_focused()
+            assert load_hang_policy(root).enabled
+            off.click()
+            expect(off).to_have_attribute("aria-pressed","true")
+            expect(details.get_by_role("status")).to_have_text("설정을 저장했습니다.")
+            assert not load_hang_policy(root).enabled
+            page.reload()
+            page.locator("#nav [data-view=settings]").click()
+            page.get_by_role("tab",name="감시 및 알림").click()
+            expect(group).to_be_hidden()
+            summary.click()
+            expect(off).to_have_attribute("aria-pressed","true")
+            assert attempts == [{"enabled":"false"},{"enabled":"false"}]
+            assert devices.profiles.list() == original
+            assert not devices.monitor.requests
 
 
 if __name__ == "__main__":

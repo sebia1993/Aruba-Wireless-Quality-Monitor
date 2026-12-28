@@ -18,13 +18,25 @@ class ResetPlanTests(unittest.TestCase):
         self.local=self.home/"Local"
         self.program=self.home/"ProgramData"
         self.desktop=scope_root("desktop",self.local,self.program)
-        self.service=scope_root("service",self.local,self.program)
+        self.service=self.program/"AWQM"
 
     def file(self, relative, value=b"fixture", root=None):
         dest=(root or self.desktop)/relative
         dest.parent.mkdir(parents=True,exist_ok=True)
         dest.write_bytes(value)
         return dest
+
+    def test_legacy_service_data_is_never_an_uninstall_target(self):
+        old_data=self.file("data/core.db",root=self.service)
+        with self.assertRaises(ScopeUnsafe):
+            scope_root("service",self.local,self.program)
+        for mode in (Mode.HISTORY,Mode.FULL):
+            with self.assertRaises(ValueError):
+                preview(self.service,"service",mode)
+        for scope in ("desktop","service"):
+            with self.assertRaises(ScopeUnsafe):
+                plan_owned_files(self.service,scope)
+        self.assertEqual(old_data.read_bytes(),b"fixture")
 
     def test_absent_scope_does_not_create_dirs(self):
         self.assertEqual(preview(self.desktop,"desktop",Mode.HISTORY).public()["file_count"],0)

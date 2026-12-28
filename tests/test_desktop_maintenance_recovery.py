@@ -1,6 +1,5 @@
 """A broken desktop maintenance summary must not block live observations."""
 from contextlib import ExitStack
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -12,7 +11,7 @@ from awqm.device_monitor import DeviceMonitor
 from awqm.local_diagnostics import DesktopStorageUnavailable, LocalDiagnostics
 from awqm.retention import RawHistoryChoice
 from awqm.service_config import Config, Target
-from awqm.service_runtime import build_diagnostic_runtime
+from awqm.diagnostic_runtime import build_diagnostic_runtime
 from awqm.storage import Store
 from tests.test_device_monitor import Session, profile, until
 
@@ -123,12 +122,15 @@ class DesktopMaintenanceRecoveryTests(unittest.TestCase):
         with self.assertRaises(DesktopStorageUnavailable):
             self.diag.open_writer(profile())
 
-    def test_service_with_site_named_desktop_keeps_strict_loading(self):
+    def test_site_label_cannot_switch_to_a_different_storage_owner(self):
         self.path.write_bytes(b'{')
-        target = Target("WLC-1", "192.0.2.1", "fixture", self.root / "unused")
-        cfg = Config(self.root, "desktop", "desktop", self.root / "unused", (target,))
+        target = Target("WLC-1", "192.0.2.1", "fixture")
+        cfg = Config(self.root, "desktop", "fixture-site", (target,))
         from awqm.storage_locations import resolve_runtime_storage_locations
-        topology=resolve_runtime_storage_locations(cfg.root,owner="service")
-        with ExitStack() as stack, self.assertRaises(json.JSONDecodeError):
-            build_diagnostic_runtime(cfg, stack, lambda _: self.fail("unexpected SSH"),
-                                     Event(),startup_storage=topology)
+        topology = resolve_runtime_storage_locations(cfg.root, owner="desktop")
+        with ExitStack() as stack:
+            runtime = build_diagnostic_runtime(cfg, stack, lambda _: self.fail("unexpected SSH"),
+                                               Event(), startup_storage=topology)
+            self.assertEqual(runtime.v15_services.owner, "desktop")
+            self.assertEqual(runtime.maintenance.maintenance.hold_reason, "maintenance_state_invalid")
+            self.assertEqual(self.path.read_bytes(), b'{')

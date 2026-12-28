@@ -226,14 +226,15 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                 first,last=connection.get("down_since"),connection.get("last_valid")
                 valid=type(first) is int and type(last) is int and first<=last
                 reasons.append(dict(kind="down",first_at=first if valid else None,
-                                    last_at=last,observed_seconds=last-first if valid else None))
+                                    last_at=last,observed_seconds=last-first if valid else None,
+                                    **({} if valid else {"onset_unconfirmed":True})))
             for event in hang_index.get(identity,()):
                 reasons.append(dict(kind="hang",first_at=event.get("first_observed_at"),
                                     last_at=event.get("observed_at"),
                                     observed_seconds=event.get("observed_seconds"),
                                     incident_id=event.get("incident_id")))
             if (connection.get("state") in ("connected","disconnected") and
-                    type(connection.get("occurrences")) is int and connection["occurrences"]>0):
+                    type(connection.get("occurrences")) is int and connection["occurrences"]>=2):
                 reasons.append(dict(kind="repeat",occurrences=connection["occurrences"],
                                     window_seconds=86400,last_at=connection.get("last_valid")))
             reasons.extend(op.get("review_rf_reasons",()))
@@ -241,6 +242,7 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
         unknown = (not maintained and (connection.get("state") in ("unavailable","checking")
                     or coverage is not None and connection.get("state") not in ("connected","disconnected")
                     or len(connection_index.get(identity,()))>1
+                    or row.get("ledger_only") and connection.get("regular") and connection.get("state")=="connected"
                     or not row.get("ledger_only") and (op.get("fresh_rows",0)<op.get("scope_rows",1)
                     or not op.get("fresh_rows"))))
         review = bool(reasons)
@@ -274,6 +276,9 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
                 "maintained" if maintained else "unknown" if unknown else "no_current_reason",
                 last_valid=connection.get("last_valid"),
                 connection_reason=connection.get("reason"),
+                connection_state=connection.get("state", "unavailable"),
+                connection_count=connection.get("occurrences"),
+                connection_partial=connection.get("partial", True),
                 coverage=dict(coverage or {}),coverage_incomplete=coverage is not None and
                     coverage!={"connection":"observed","hang":"ready","incidents":"ready"})))
     if not preserve_order and mode!="all":
@@ -355,7 +360,8 @@ def link_review_inventory(view, ledger):
                 from .search_filters import maintenance_id
                 linked=dict(row,ap_token=token,maintenance_id=maintenance_id(view,uid))
                 output.append(linked)
-                only.append(linked)
+                only.append(dict(linked, _wired_search=view.token("search-wired\0" +
+                    uid.partition(":")[2].replace(":", ""))))
         return output,only,unresolved
 
 
@@ -375,17 +381,27 @@ def load_review_context(view, context, *, controller="", narrow=False):
         stamp = view.meta.get("published_at")
         scope = getattr(view,"observation_scope",None)
         windows = getattr(view,"history_windows",None)
+        regular = getattr(view, "regular_connections", None)
     result = dict(connections=[],hangs=[],incidents=[],complete=False,publication=stamp,
                   coverage={"connection":"unavailable","hang":"unavailable","incidents":"unavailable"},
                   unlinked_connection=0,unlinked_cases=0)
     if not context.get("owner"):
         return result
     try:
-        led = ap_stability_api.query(view.store.stability,
-            {"view":"overview","controller":controller},admin=context.get("admin",False),
-            now=now,allowed_slots=getattr(scope,"slots",None),
-            history_windows=windows,review_inventory=True)
-        connection=led.get("connection") or {}
+        if regular is not None:
+            slots = getattr(scope, "slots", context.get("registered"))
+            history = windows
+            if scope is not None and history is None:
+                from .observation_scope import _history_windows
+                history, _ = _history_windows(view, scope)
+            connection = regular.project(view, now=now, slots=slots, controller=controller,
+                                         windows=history, admin=context.get("admin",False))
+        else:
+            led = ap_stability_api.query(view.store.stability,
+                {"view":"overview","controller":controller},admin=context.get("admin",False),
+                now=now,allowed_slots=getattr(scope,"slots",None),
+                history_windows=windows,review_inventory=True)
+            connection=led.get("connection") or {}
         rows,only,unresolved=link_review_inventory(view,connection.get("rows",[]))
         result["connections"]=rows
         result["ledger_only"]=only
@@ -432,7 +448,8 @@ def load_review_context(view, context, *, controller="", narrow=False):
             return dict(connections=[],hangs=[],incidents=[],case_rows=[],complete=False,
                         coverage={"connection":"changed","hang":"changed","incidents":"changed"},
                         unlinked_connection=0,unlinked_cases=0)
-        if stamp!=view.meta.get("published_at") or view.meta.get("paused"):
+        if (stamp!=view.meta.get("published_at") or view.meta.get("paused")
+                or regular is not getattr(view, "regular_connections", None)):
             # An accepted open case is retained independently from a
             # collector gap. Its current AP association is not proven by a
             # changed/paused publication; keep only the already-authorized

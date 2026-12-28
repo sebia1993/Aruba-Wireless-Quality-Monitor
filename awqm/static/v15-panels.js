@@ -658,7 +658,7 @@ window.AwqmV15Panels = (() => {
       heading.append(btn("이전 화면으로 돌아가기", () => opts.onBack()));
     }
     box.append(heading);
-    box.append(el("p", "기준 시각 T를 중심으로 이전 [T−W, T)와 이후 [T, T+W)를 비교합니다. 조회 및 내보내기는 추가 SSH를 실행하지 않습니다.", "obs-note"));
+    box.append(el("p", "기준 시각 앞뒤로 같은 길이의 기록을 비교합니다. 기준 시각의 기록은 이후 구간에 포함합니다. 조회하거나 내보낼 때 장비에 추가로 접속하지 않습니다.", "obs-note"));
 
     let width = [300, 600, 1800].includes(Number(opts.width_seconds)) ? Number(opts.width_seconds) : 600;
     let currentT = opts.t_utc || opts.actual_report_at || opts.first_valid_anomaly_at || opts.auto_candidate_at || Math.floor(Date.now() / 1000) - 600;
@@ -667,7 +667,7 @@ window.AwqmV15Panels = (() => {
     const controls = el("div", null, "panel-tools v15-controls");
     const tInput = el("input");
     tInput.type = "datetime-local";
-    tInput.setAttribute("aria-label", "기준 시각 T (KST)");
+    tInput.setAttribute("aria-label", "기준 시각 (KST)");
     function setTInput(ts) {
       if (!Number.isFinite(ts)) return;
       const d = new Date((ts + 32400) * 1000);
@@ -706,7 +706,7 @@ window.AwqmV15Panels = (() => {
     const exportXlsxBtn = btn("XLSX 내보내기", () => void exportFile("xlsx"));
     const exportHtmlBtn = btn("HTML 내보내기", () => void exportFile("html"));
 
-    controls.append(el("label", "기준 T(KST) "), tInput, bandSel, widthWrap, applyBtn, exportXlsxBtn, exportHtmlBtn);
+    controls.append(el("label", "기준 시각 (KST) "), tInput, bandSel, widthWrap, applyBtn, exportXlsxBtn, exportHtmlBtn);
     const body = el("div", null, "v15-comparison-body");
     box.append(controls, body);
 
@@ -827,7 +827,7 @@ window.AwqmV15Panels = (() => {
 
       if (data.nearest_sample) {
         const ns = data.nearest_sample;
-        body.append(el("p", `기준 시각 T 근접 관측 (${ns.observed_kst}, T${ns.offset_seconds >= 0 ? "+" : ""}${ns.offset_seconds}초): 사용률 ${ns.utilization ?? "미측정"}% · 간섭률 ${ns.interference ?? "미측정"}% · NF ${ns.noise ?? "미측정"} dBm · 단말 ${ns.clients ?? "미측정"}대`, "obs-note"));
+        body.append(el("p", `기준 시각과 가장 가까운 측정값 (${ns.observed_kst}, 기준 시각 대비 ${ns.offset_seconds >= 0 ? "+" : ""}${ns.offset_seconds}초): 사용률 ${ns.utilization ?? "미측정"}% · 간섭률 ${ns.interference ?? "미측정"}% · NF ${ns.noise ?? "미측정"} dBm · 단말 ${ns.clients ?? "미측정"}대`, "obs-note"));
       }
       if (data.transitions?.length) {
         body.append(el("p", "문맥 전환 경계: " + data.transitions.map(t => t.label).join(" · "), "obs-note"));
@@ -907,33 +907,29 @@ window.AwqmV15Panels = (() => {
     if (headerPending) throw Error("요청 처리 중입니다.");
     headerPending = true;
     try {
-      if(data.action==="startup_begin")++startupEpoch;
       const result=await window.awqmDeviceApi({...data, header_revision:hc.revision});
-      if(data.action==="startup_begin"&&result?.startup){selectedAttempt=null;startupReceipt=result.startup;paintStartup();}
       return result;
     } finally {
-      try { if(data.action==="startup_begin")void window.awqmRefreshDevices();else {await window.awqmRefreshDevices();void pollStartup(true);} }
+      try { await window.awqmRefreshDevices();void pollStartup(true); }
       catch { /* keep the original action result; refresh never repeats the command */ }
       finally { headerPending = false; }
     }
   }
 
-  function startFeedback(result) {
-    if (result?.resumed) return "기존 WLC 점검을 재개했습니다.";
-    switch (result?.start_state) {
-      case "already_starting": return "WLC 연결을 이미 시작하는 중입니다.";
-      case "already_running": return "대상 WLC가 이미 수집 중입니다.";
-      case "all_paused": return "모든 대상이 일시정지 상태입니다. 일시정지를 해제해 주세요.";
-      default: return "WLC 순차 연결을 요청했습니다.";
-    }
-  }
+  window.awqmShowStartReceipt = receipt => {
+    selectedAttempt=receipt.id;
+    ++startupEpoch;
+    startupReceipt=receipt;
+    paintStartup();
+    void pollStartup(true);
+  };
 
-  const startupPhases={checking:"확인 중",ready:"점검 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
+  const startupPhases={checking:"저장소와 로컬 수집 상태 확인 중",ready:"정기 수집 준비 완료",preflight:"사전 확인 중",ownership:"수집 권한 확인 중",
     database:"DB 검사 중",recovering:"자동 복구 중",authentication:"장비 인증 중",first_collection:"첫 수집 진행 중",waiting_result:"첫 수집 결과 확인 대기",
-    cancelling:"시작 취소 처리 중",cancelled:"점검 시작 취소",blocked:"점검 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
-  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝난 뒤 복구 후 다시 시작하세요.",
-    owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"Windows 서비스 상태 미확인. 서비스 관리에서 확인하세요.",
-    close_unconfirmed:"기존 SSH 연결 종료를 확인할 수 없습니다.",handoff_pending:"서비스 전환 대기 중입니다.",storage_check_timeout:"DB 검사 미완료. 손상으로 확인된 것은 아닙니다.",
+    cancelling:"시작 취소 처리 중",cancelled:"정기 수집 시작 취소",blocked:"정기 수집 시작 보류",complete:"첫 수집 결과 확인",unchanged:"기존 수집 상태 유지"};
+  const startupReason={storage_locked:"진단 DB가 잠겨 있습니다. 다른 저장 작업이 끝나면 대상을 확인하고 다시 시작하세요.",
+    owner_active:"다른 수집기가 동작 중입니다. 기존 수집기 상태를 확인하세요.",owner_unavailable:"수집 권한 확인 불가",service_active:"Windows 서비스가 동작 중입니다.",service_unknown:"이 PC의 구버전 설치 상태를 관리자에게 확인하세요.",
+    close_unconfirmed:"기존 SSH 연결 종료를 확인할 수 없습니다.",handoff_pending:"수집 연결 종료 중입니다.",storage_check_timeout:"DB 검사 미완료. 손상으로 확인된 것은 아닙니다.",
     database_integrity_failed:"DB 무결성 검사 실패. 원본을 보존하고 복구 절차를 확인하세요.",disk_protection:"저장 공간 부족. 필요한 공간을 확보하세요. 이력은 자동 삭제하지 않습니다.",
     partial_collection:"일부 장비의 첫 수집이 완료되지 않았습니다. 각 장비의 원인을 확인하세요.",first_result_unconfirmed:"현재 첫 명령 결과를 확인하지 못했습니다. 기존 수집 주기에 따라 다음 정상 관측을 기다리거나 시작을 취소할 수 있습니다.",collection_reconnect:"첫 결과는 확인했으나 일부 연결을 다시 확인 중입니다.",
     all_paused:"모든 대상 장비가 일시정지 상태입니다.",already_running:"이미 수집 중인 장비입니다.",already_starting:"기존 순차 시작이 진행 중입니다.",storage_permission_denied:"저장소 접근 권한을 확인하세요. 원본 파일을 보존하세요.",storage_open_failed:"저장 경로와 접근 권한을 확인하세요.",storage_io_error:"저장 장치 상태를 확인하고 기존 파일을 보존하세요.",
@@ -956,7 +952,7 @@ window.AwqmV15Panels = (() => {
   function syncStartup(host,opts){
     const wasUnavailable=startupUnavailable(startupOpts);
     startupOpts=opts;
-    if(!startupHost){startupHost=el("section",null,"startup-recovery-panel");startupHost.id="startup-recovery-panel";startupHost.setAttribute("aria-label","점검 시작 상태");host.closest(".workspace-heading")?.after(startupHost);}
+    if(!startupHost){startupHost=el("section",null,"startup-recovery-panel");startupHost.id="startup-recovery-panel";startupHost.setAttribute("aria-label","정기 수집 시작 상태");host.closest(".workspace-heading")?.after(startupHost);}
     startupHost.hidden=startupUnavailable(opts);
     if(!startupTimer){
       startupTimer=setInterval(pollStartup,700);
@@ -982,7 +978,7 @@ window.AwqmV15Panels = (() => {
     if(!startupHost||!startupReceipt)return;
     const r=startupReceipt,p=r.preflight||{},phase=r.phase;
     const action=document.getElementById("header-collection-action");
-    if(action&&action.textContent.includes("점검 시작"))action.disabled=Boolean(startupActive());
+    if(action?.dataset.collectionAction==="start")action.disabled=headerPending||Boolean(startupActive());
     startupHost.hidden=Boolean(startupOpts?.expired||startupOpts?.hidden||startupOpts?.kioskActive||startupOpts?.view==="noc"||
       (startupOpts?.view!=="overview"&&!startupActive()&&phase!=="blocked"));
     if(startupHost.hidden)return;
@@ -993,12 +989,12 @@ window.AwqmV15Panels = (() => {
     startupPaintKey=key;
     const oldDetails=startupHost.querySelector('details[open]')?.dataset.startupDetails;
     const previousFocus=startupHost.contains(document.activeElement)?document.activeElement.textContent:null;
-    const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local)||!["missing","stopped","not_applicable"].includes(p.service))?"점검 준비 확인 필요":startupPhases[phase]||"확인 중");
-    if(otherRequest)title.textContent="다른 점검 요청 · "+title.textContent;
+    const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local))?"정기 수집 준비 확인 필요":startupPhases[phase]||"확인 중");
+    if(otherRequest)title.textContent="다른 정기 수집 요청 · "+title.textContent;
     startupHost.dataset.phase=phase;
     const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
     const children=[headline];
-    if(["checking","ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"} · Windows 서비스 ${["missing","stopped","not_applicable"].includes(p.service)?"충돌 없음":"확인 필요"}`));
+    if(["ready","preflight"].includes(phase))children.push(el("p",`저장소 ${p.storage==="accessible"?"접근 가능":"확인 중 또는 필요"} · 여유 공간 ${Number.isFinite(p.free_bytes)?(p.free_bytes/1e9).toFixed(1)+" GB":"미확인"} · 로컬 수집 ${["available","active"].includes(p.local)?"가능":"확인 필요"}`));
     if(startupActive()){
       const cancel=btn(phase==="recovering"?"자동 복구 취소":"시작 취소",async()=>{cancel.disabled=true;++startupEpoch;const result=await window.awqmDeviceApi({action:"startup_cancel",request_id:r.id});startupReceipt=result.startup;paintStartup();await pollStartup(true);});cancel.disabled=phase==="cancelling";headline.append(cancel);
       const e=el("span",`경과 ${r.elapsed||0}초`);e.dataset.startupElapsed="";headline.append(e);
@@ -1011,9 +1007,9 @@ window.AwqmV15Panels = (() => {
     if(r.reason)children.push(el("p",startupReason[r.reason]||"현재 단계와 오류 코드, 저장소 및 수집 상태를 확인하세요."));
     if(phase==="blocked"){
       children.push(el("p",`${r.reason} · 발생 시각 ${kstTime(r.failure_at||r.at)} · 중단 단계 ${startupPhases[r.blocked_stage]||"확인 필요"} · 재시도 ${r.retry}/${r.max_retries}`));
-      const recoverable={storage_locked:"복구 후 다시 시작",storage_check_timeout:"무결성 다시 검사 후 시작",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
+      const recoverable={storage_locked:"다시 시작할 대상 확인",storage_check_timeout:"다시 시작할 대상 확인",owner_active:"상태 다시 확인",owner_unavailable:"상태 다시 확인",service_active:"상태 다시 확인",service_unknown:"상태 다시 확인",close_unconfirmed:"상태 다시 확인"};
       if(r.selected){
-        // The header can start the whole roster. A selection must never fall through to it.
+        // A blocked selection must be checked against its original target set.
         children.push(btn(otherRequest?"다른 요청의 장비 확인":"선택한 장비 다시 확인",()=>window.awqmPreviewSelectedRetry?.(r.id)));
       }else if(recoverable[r.reason])children.push(btn(recoverable[r.reason],async()=>{
         if(recoverable[r.reason]==="상태 다시 확인"){
@@ -1049,7 +1045,7 @@ window.AwqmV15Panels = (() => {
       startupOpts = {...opts, hidden:true};
       ++startupEpoch;
       if (startupHost) startupHost.hidden = true;
-      const overview = btn("현황에서 점검 관리", opts.onOpenOverview, "v15-header-btn");
+      const overview = btn("현황에서 수집 관리", opts.onOpenOverview, "v15-header-btn");
       overview.id = "settings-open-overview";
       host.hidden = false;
       host.replaceChildren(overview);
@@ -1090,127 +1086,37 @@ window.AwqmV15Panels = (() => {
     }
 
     if (state === "handoff") {
-      const waitBtn = btn("서비스 전환 대기 중", null, "v15-header-btn");
+      const waitBtn = btn("수집 연결 종료 중", null, "v15-header-btn");
       waitBtn.id = "header-collection-action";
       waitBtn.disabled = true;
-      waitBtn.title = "서비스 전환 준비 중에는 로컬 수집을 시작할 수 없습니다.";
+      waitBtn.title = "이전 연결이 종료된 뒤 정기 수집을 시작하세요.";
       host.replaceChildren(waitBtn);
       return;
     }
 
     if (state === "running") {
-      const stopBtn = btn("■ 점검 중지 ▾", () => openStopPopover(stopBtn, hc, opts), "v15-header-btn");
+      const stopBtn = btn("■ 정기 수집 중지 ▾", () => openStopPopover(stopBtn, hc, opts), "v15-header-btn");
       stopBtn.id = "header-collection-action";
       stopBtn.setAttribute("aria-haspopup", "dialog");
       host.replaceChildren(stopBtn);
       return;
     }
 
-    // Stopped / paused -> [▶ 점검 시작]
-    const startBtn = btn("▶ 점검 시작", async () => {
+    // Every new start and every password-assisted resume goes through the
+    // same reviewed roster. Opening the panel never sends a collection action.
+    const startBtn = btn(hc.tray_paused ? "재개 대상 선택" : "정기 수집 시작 · 대상 선택", () => {
       if (headerPending || startupActive()) return;
       if (window.awqmHasUnsavedDeviceDraft?.()) {
-        opts.onNotify?.("장비 및 계정 탭에 저장하지 않은 편집 초안이 있습니다. 먼저 저장하거나 취소한 뒤 점검을 시작하세요.");
+        opts.onNotify?.("장비 및 계정에서 작성한 내용을 저장하거나 취소한 뒤 수집 대상을 선택하세요.");
         opts.onOpenDevices?.();
         return;
       }
-      if (hc?.has_password || hc?.tray_paused) {
-        startBtn.disabled = true;
-        startBtn.textContent = "점검 준비 중…";
-        try {
-          const result = await sendHeaderAction(hc, { action: "startup_begin" });
-          opts.onNotify?.(startFeedback(result));
-        } catch (err) {
-          if (!err?.startReported) opts.onNotify?.(err?.message || "점검 시작에 실패했습니다.");
-        } finally {
-          startBtn.textContent = "▶ 점검 시작";
-          startBtn.disabled = false;
-        }
-      } else {
-        openSessionPasswordPopover(startBtn, hc, opts);
-      }
+      window.awqmOpenCollectionTargets?.();
     }, "v15-header-btn primary");
     startBtn.id = "header-collection-action";
-    startBtn.disabled=startupActive();
+    startBtn.dataset.collectionAction="start";
+    startBtn.disabled=headerPending||Boolean(startupActive());
     host.replaceChildren(startBtn);
-  }
-
-  function openSessionPasswordPopover(anchorBtn, hc, opts) {
-    if (headerPop) { closeHeaderPopover(anchorBtn); return; }
-    const pop = el("section", null, "v15-popover v15-password-popover");
-    pop.id = "header-session-password-popover";
-    pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "세션 비밀번호 입력 후 점검 시작");
-
-    const form = el("form");
-    const userRow = el("p", "등록된 공통 조회 계정으로 점검합니다.", "obs-note");
-    const pwLbl = el("label", "비밀번호 ");
-    const pwInput = el("input");
-    pwInput.type = "password";
-    pwInput.autocomplete = "current-password";
-    pwInput.required = true;
-    pwInput.maxLength = 1024;
-    pwInput.id = "header-session-password";
-    pwLbl.append(pwInput);
-
-    const remInput = el("input");
-    remInput.type = "checkbox";
-    remInput.checked = Boolean(hc?.remember);
-    const remLbl = el("label", " 이 Windows 계정에 비밀번호 저장 (DPAPI)");
-    remLbl.prepend(remInput);
-
-    const status = el("p", "", "obs-note");
-    const submit = el("button", "점검 시작", "v15-header-btn primary");
-    submit.type = "submit";
-    const cancel = btn("취소", () => closeHeaderPopover(anchorBtn));
-    const btnRow = el("div", null, "panel-tools");
-    btnRow.append(submit, cancel);
-
-    form.append(el("h4", "세션 비밀번호 입력"), userRow, pwLbl, remLbl, status, btnRow);
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      if (headerPending || submit.disabled) return;
-      if (window.awqmHasUnsavedDeviceDraft?.()) {
-        status.textContent = "먼저 장비 설정을 저장하거나 취소하세요.";
-        return;
-      }
-      const pw = pwInput.value;
-      if (!pw) { status.textContent = "비밀번호를 입력하세요."; return; }
-      submit.disabled = true;
-      status.textContent = "순차 점검을 시작하는 중…";
-      try {
-        const result = await sendHeaderAction(hc, {
-          action: "startup_begin",
-          password: pw,
-          remember: remInput.checked,
-        });
-        pwInput.value = "";
-        closeHeaderPopover(anchorBtn);
-        opts.onNotify?.(startFeedback(result));
-      } catch (err) {
-        pwInput.value = "";
-        status.textContent = err?.message || "점검을 시작하지 못했습니다.";
-        if (!err?.startReported) opts.onNotify?.(status.textContent);
-        submit.disabled = false;
-      }
-    });
-
-    pop.append(form);
-    const rect = anchorBtn.getBoundingClientRect();
-    pop.style.top = Math.min(window.innerHeight - 200, rect.bottom + 6) + "px";
-    pop.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - 340)) + "px";
-    document.body.appendChild(pop);
-    headerPop = pop;
-    pwInput.focus({ preventScroll: true });
-
-    headerPopOutside = (ev) => {
-      if (headerPop && !headerPop.contains(ev.target) && !anchorBtn.contains(ev.target)) closeHeaderPopover();
-    };
-    headerPopKey = (ev) => {
-      if (ev.key === "Escape") { ev.preventDefault(); closeHeaderPopover(anchorBtn); }
-    };
-    document.addEventListener("pointerdown", headerPopOutside, true);
-    document.addEventListener("keydown", headerPopKey, true);
   }
 
   function openStopPopover(anchorBtn, hc, opts) {
@@ -1218,11 +1124,11 @@ window.AwqmV15Panels = (() => {
     const pop = el("section", null, "v15-popover v15-stop-popover");
     pop.id = "header-stop-confirm-popover";
     pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "점검 중지 확인");
+    pop.setAttribute("aria-label", "정기 수집 중지 확인");
 
     pop.append(
-      el("h4", "WLC 점검 중지"),
-      el("p", "실제 WLC SSH 수집 연결을 중지하고 예약된 재시도를 취소합니다. 수집은 유지하고 알림·성공률 반영만 잠시 제외하려면 계획 점검 설정을 사용하세요.", "obs-note")
+      el("h4", "WLC 정기 수집 중지"),
+      el("p", "WLC 연결을 끊고 예약된 재시도를 취소합니다. 계획 점검을 설정하면 수집은 계속하고, 해당 장비는 알림과 성공률 집계에서 제외합니다.", "obs-note")
     );
     const maintLink = btn("계획 점검 설정 열기 (수집 주기)", () => {
       closeHeaderPopover();
@@ -1244,7 +1150,7 @@ window.AwqmV15Panels = (() => {
     }
 
     const status = el("p", "", "obs-note");
-    const stopAllBtn = btn("전체 WLC 점검 중지", async () => {
+    const stopAllBtn = btn("전체 WLC 정기 수집 중지", async () => {
       if (rebootConfirm && !rebootConfirm.checked) {
         status.textContent = "재부팅 관찰 경고 확인란에 체크하세요.";
         return;
@@ -1261,9 +1167,9 @@ window.AwqmV15Panels = (() => {
           return;
         }
         closeHeaderPopover(anchorBtn);
-        opts.onNotify?.("전체 WLC 점검을 중지하고 예약된 재시도를 취소했습니다.");
+        opts.onNotify?.("전체 WLC 정기 수집을 중지하고 예약된 재시도를 취소했습니다.");
       } catch (err) {
-        status.textContent = err?.message || "점검 중지에 실패했습니다.";
+        status.textContent = err?.message || "정기 수집 중지에 실패했습니다.";
         stopAllBtn.disabled = false;
       }
     }, "v15-header-btn warn");
@@ -1298,7 +1204,7 @@ window.AwqmV15Panels = (() => {
       li.dataset.controller = c.id;
       li.append(actBtn);
       if (c.running) {
-        const stop = btn("점검 중지", async () => {
+        const stop = btn("정기 수집 중지", async () => {
           if (rebootConfirm && !rebootConfirm.checked) {
             status.textContent = "재부팅 관찰 경고 확인란에 체크하세요.";
             return;
@@ -1313,12 +1219,12 @@ window.AwqmV15Panels = (() => {
               return;
             }
             closeHeaderPopover(anchorBtn);
-            opts.onNotify?.(c.id + " 점검을 중지했습니다.");
+            opts.onNotify?.(c.id + " 정기 수집을 중지했습니다.");
           } catch (err) {
-            status.textContent = err.message || "점검 중지에 실패했습니다.";
+            status.textContent = err.message || "정기 수집 중지에 실패했습니다.";
           } finally { stop.disabled = false; }
         }, "v15-header-btn warn");
-        stop.setAttribute("aria-label", c.id + " 점검 중지");
+        stop.setAttribute("aria-label", c.id + " 정기 수집 중지");
         li.append(stop);
       }
       ctrlList.append(li);
@@ -1723,7 +1629,8 @@ window.AwqmV15Panels = (() => {
         (desktopHost?"현재 기본 주기 · ":"설정 기준 예상 기본 주기 ")+effective+"초":"현재 기본 주기 확인 불가";
       label=label||(fileAndPrefs(d)?"저장된 수집 정책":d.readback?.file_version?"일부 저장 상태만 확인":"별도 저장 파일 미확인");
       const receipt=d.worker_receipt;
-      let evidence=" · 실행 중 수집기 적용은 확인되지 않았습니다.";
+      let evidence=desktopHost?" 실행 중인 장비에 적용됐는지는 아직 확인되지 않았습니다.":
+        " · 실행 중 수집기 적용은 확인되지 않았습니다.";
       if(receipt&&receipt.checked>0){
         evidence=` · 서비스 수집 일정과 저장 버전 일치 ${receipt.matching_loaded}/${receipt.registered}대`+
           ` · 다른 버전 ${receipt.other_loaded}대 · 일정 미확인 ${receipt.registered-receipt.checked}대`;
@@ -1734,7 +1641,7 @@ window.AwqmV15Panels = (() => {
         if(receipt.execution_checked>0&&receipt.matching_loaded>receipt.execution_checked)
           evidence+=` · 실행 증거 미확인 ${receipt.matching_loaded-receipt.execution_checked}대`;
       }
-      status.textContent=label+(transition?" · 다음 전환 "+kstTime(transition):"")+evidence;
+      status.textContent=label+evidence+(transition?" · 다음 전환 "+kstTime(transition):"");
     }
     function loadInputs(p){
       startSel.value=String(p.business_start_hour);
@@ -1800,7 +1707,7 @@ window.AwqmV15Panels = (() => {
           ready=checked;loadInputs(checked.policy);
           collectionDraft=null;discardDraft.hidden=true;draftNote.textContent="";
           delete box.dataset.settingsDirty;delete box.dataset.edited;
-          displayStatus(checked,"수집 정책 저장 확인");
+          displayStatus(checked,"수집 주기를 저장했습니다.");
           if(desktopHost)void window.awqmRefreshDevices?.();
         }else{
           ready=null;
@@ -2149,79 +2056,104 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
+  const symptoms = new Map([
+    ["comm_stall", "통신 정지 의심"],
+    ["join_fail", "신규 단말 접속 실패"],
+    ["ap_drop", "AP 관측 끊김"],
+    ["radio_bss_loss", "Radio 또는 BSSID 관측 끊김"],
+    ["client_drop", "단말 활동 급감"],
+    ["other", "기타 증상"],
+  ]);
+  const reportStates = new Map([
+    ["OPEN_MANUAL", "신고 접수"], ["OPEN", "자동 감지"],
+    ["RECOVERED_CONFIRMED", "복구 확인 후 종료"],
+  ]);
+  function reportSymptom(value) {
+    return value==="radio_error"?"Radio 오류 증가":symptoms.get(value)||"증상 미확인";
+  }
+  function reportState(value) {
+    return reportStates.get(value)||"처리 상태 미확인";
+  }
+
   // UI-014 §15.5.1 (FIX-03): Manual VOC/Operator Hang Report & Approved Single-AP Investigation Panel (AP Detail).
   function manualHangReportPanel(opts = {}) {
-    const box = el("details", null, "obs-detail-section v15-hang-manual-panel");
+    const box = el("details", null, "obs-detail-section v15-hang-manual-panel field-record");
     box.id = "v15-manual-hang-panel";
-    const summary = el("summary", "수동 장애 신고 · 승인형 단일 AP 상세 조사 (FIX-03)");
+    const summary = el("summary", "현장 기록");
     const body = el("div");
     box.append(summary, body);
 
-    body.append(el("p", "자동 후보가 없는 서비스 AP도 현장 신고(VOC)나 운영자 관찰을 등록할 수 있습니다. 등록만으로 추가 SSH를 실행하지 않으며, 명시적 '조사 시작' 승인 후에만 단일 AP 조사를 대기열에 등록합니다.", "obs-note"));
+    body.append(el("p", "신고를 기록할 때는 장비에 추가로 접속하지 않습니다. 단말 정보가 필요하면 아래 기록에서 이 AP의 추가 조회를 승인하세요.", "obs-note"));
 
     const form = el("form", null, "v15-controls");
     const symSel = el("select");
-    for (const [v, l] of [
-      ["comm_stall", "연결 유지·통신 정체"],
-      ["join_fail", "신규 단말 접속 실패"],
-      ["ap_drop", "AP 관측 소실"],
-      ["radio_bss_loss", "Radio/BSSID 소실"],
-      ["client_drop", "단말 활동 급감"],
-      ["other", "기타 Hang 의심"],
-    ]) symSel.append(new Option(l, v));
+    for (const [value, label] of symptoms) symSel.append(new Option(label, value));
     const chSel = el("select");
-    chSel.append(new Option("현장 VOC 신고", "voc"), new Option("운영자 관찰", "operator"));
+    chSel.append(new Option("사용자 신고", "voc"), new Option("운영자 관찰", "operator"));
     const noteIn = el("input");
     noteIn.placeholder = "증상 메모 (선택)";
     noteIn.maxLength = 200;
-    const regBtn = el("button", "수동 신고 등록 (SSH 0회)");
+    const regBtn = el("button", "신고만 기록");
     regBtn.type = "submit";
-    form.append(symSel, chSel, noteIn, regBtn);
+    symSel.setAttribute("aria-label","신고 증상");
+    chSel.setAttribute("aria-label","접수 경로");
+    const received=el("input");received.type="datetime-local";
+    const receipt=el("label","실제 신고 시각 (KST, 모르면 비움)");
+    receipt.append(received);
+    form.append(symSel, chSel, receipt, noteIn, regBtn);
 
     const status = el("p", "", "obs-note");
     const listHost = el("div");
     body.append(form, status, listHost);
 
-    async function loadIncidents() {
-      if (!opts.physical_ap_id) return;
+    const scope = {physical_ap_id:opts.physical_ap_id, owner_wlc_id:opts.owner_wlc_id, anchor:opts.anchor};
+    let sequence = 0;
+    async function loadIncidents(offset = 0) {
+      const request = ++sequence;
+      const current = () => box.isConnected && box.open && !box.inert && request === sequence;
+      listHost.replaceChildren();
       try {
-        const res = await v15Get("/api/v15/hang/incidents?" + new URLSearchParams({ physical_ap_id: opts.physical_ap_id }));
-        const rows = res.incidents || [];
-        listHost.replaceChildren();
+        if (!scope.anchor || !scope.owner_wlc_id) throw Error("missing_owner");
+        const res = await v15Get("/api/v15/hang/incidents?" + new URLSearchParams({...scope, offset}));
+        if (!current()) return;
+        const rows = res.rows;
+        if (!Array.isArray(rows) || res.offset !== offset) throw Error("invalid_page");
         if (!rows.length) {
-          listHost.append(el("p", "등록된 수동/자동 Hang 사건이 없습니다.", "obs-note"));
+          listHost.append(el("p", "신고 또는 자동 감지 기록이 없습니다.", "obs-note"));
           return;
         }
         const ul = el("ul", null, "v15-header-wlc-list");
         for (const inc of rows.slice(0, 8)) {
           const li = el("li");
-          li.append(el("span", `${inc.incident_id} · ${inc.symptom_type} · ${inc.state} (${kstTime(inc.recorded_at)})`));
+          const symptom = reportSymptom(inc.symptom_type);
+          const state = reportState(inc.state);
+          li.append(el("span", `${symptom} · ${state} (${kstTime(inc.recorded_at)})`),
+                    el("small", "사건 ID " + inc.incident_id));
           const tools = el("div", null, "panel-tools");
           if (inc.state !== "RECOVERED_CONFIRMED") {
-            tools.append(btn("조사 시작 (단일 AP 승인)", async () => {
+            tools.append(btn("이 AP의 단말 정보 추가 조회 승인", async () => {
               try {
                 const j = await v15Post("/api/v15/hang/investigate", {
                   incident_id: inc.incident_id,
-                  physical_ap_id: inc.physical_ap_id,
-                  ap_name: inc.ap_name || opts.ap_name || inc.physical_ap_id,
-                  owner_wlc_id: inc.owner_wlc_id || opts.owner_wlc_id || "",
+                  ...scope, ap_name: opts.ap_name,
                   commands: ["show ap debug client-table"],
                 });
-                status.textContent = `단일 AP 조사 승인·대기열 등록 완료 (${j.job?.job_id || ""})`;
+                status.textContent = `단말 정보 추가 조회 대기 중 (${j.job?.job_id || ""})`;
               } catch {
-                status.textContent = "조사 승인 등록에 실패했습니다.";
+                status.textContent = "단말 정보 추가 조회를 승인하지 못했습니다. AP와 담당 WLC를 다시 확인하세요.";
               }
             }));
-            tools.append(btn("현장 복구 확인", async () => {
+            tools.append(btn("복구 확인 후 사건 종료", async () => {
+              if(!confirm("복구를 확인하고 이 사건을 종료할까요? 이 사건의 대기 중인 추가 조사도 취소됩니다."))return;
               try {
                 const r = await v15Post("/api/v15/hang/recovery", {
-                  incident_id: inc.incident_id,
+                  ...scope, incident_id: inc.incident_id,
                   source: "operator_confirmed",
                 });
-                status.textContent = `현장 복구 확인 완료 (대기 조사 취소 ${(r.incident?.cancelled_jobs || []).length}건)`;
+                status.textContent = `복구를 확인하고 사건을 종료했습니다. (대기 조사 취소 ${(r.incident?.cancelled_jobs || []).length}건)`;
                 void loadIncidents();
               } catch {
-                status.textContent = "복구 기록에 실패했습니다.";
+                status.textContent = "복구를 기록하지 못했습니다. AP와 담당 WLC를 다시 확인하세요.";
               }
             }));
           }
@@ -2229,31 +2161,38 @@ window.AwqmV15Panels = (() => {
           ul.append(li);
         }
         listHost.append(ul);
+        if (offset) listHost.append(btn("이전 신고", () => loadIncidents(offset-8)));
+        if (res.has_next) listHost.append(btn("다음 신고", () => loadIncidents(offset+8)));
       } catch {
-        listHost.replaceChildren(el("p", "Hang 사건을 조회하지 못했습니다.", "obs-note"));
+        if (current()) listHost.replaceChildren(el("p", "현재 AP와 담당 WLC의 신고 기록을 확인할 수 없습니다. AP 상세를 다시 조회하세요.", "obs-note"));
       }
     }
 
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       if (!opts.physical_ap_id) { status.textContent = "물리 AP ID를 확인할 수 없습니다."; return; }
+      const actual=received.value?Date.parse(received.value+"+09:00")/1000:null;
+      if(actual!==null&&(!Number.isInteger(actual)||actual<=0||actual>Date.now()/1000)){
+        status.textContent="신고 시각은 현재 시각보다 늦을 수 없습니다.";return;
+      }
       regBtn.disabled = true;
       try {
         const res = await v15Post("/api/v15/hang/manual-report", {
           physical_ap_id: opts.physical_ap_id,
           ap_name: opts.ap_name || opts.physical_ap_id,
           owner_wlc_id: opts.owner_wlc_id || "",
+          ...(actual===null?{}:{actual_report_utc:actual}),
           symptom_type: symSel.value,
           channel: chSel.value,
           note: noteIn.value.trim(),
         });
         status.textContent = res.incident?.linked_existing
           ? `기존 진행 중 사건(${res.incident.incident_id})에 신고를 연결했습니다.`
-          : `수동 사건(${res.incident?.incident_id || ""})을 등록했습니다. (추가 SSH 0회)`;
-        noteIn.value = "";
+          : `신고를 기록했습니다. 장비에 추가로 접속하지 않았습니다. 사건 ID ${res.incident?.incident_id || ""}`;
+        noteIn.value = "";received.value="";
         void loadIncidents();
       } catch {
-        status.textContent = "수동 신고 등록에 실패했습니다.";
+        status.textContent = "신고를 기록하지 못했습니다.";
       } finally {
         regBtn.disabled = false;
       }
@@ -2508,7 +2447,7 @@ window.AwqmV15Panels = (() => {
     collectionPolicyPanel, clearCollectionDraft,
     qualityPolicyPanel,
     unifiedDataBackupPanel,
-    manualHangReportPanel,
+    manualHangReportPanel, reportSymptom, reportState,
     commonCausePanel,
     controlAccountPanel,
     manualApRebootPanel,

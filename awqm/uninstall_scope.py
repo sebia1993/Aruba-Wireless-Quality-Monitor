@@ -65,8 +65,6 @@ def scope_root(scope, local_appdata, program_data):
         if root.is_relative_to(_directory(program_data)):
             raise ScopeUnsafe("desktop and service root are not isolated")
         return root
-    if scope=="service":
-        return _directory(_directory(program_data)/"AWQM")
     raise ScopeUnsafe("unknown installation scope")
 
 
@@ -91,23 +89,26 @@ devices.sqlite3 config/operations.db config/ap-areas.sqlite3 control/control-led
 controller-roles.sqlite3 data/core.db data/interests.db data/ap-focus.db data/association.db
 data/hang-investigations.sqlite3 data/investigation-history-v1.db data/hourly-rf-v2.db data/controller-roles.sqlite3 data/user-interventions.db logs/web-audit.db
 """.split())
+# Keep the legacy configuration and credential names classified. A desktop
+# full reset explicitly refuses these two files instead of purging them.
 _PLAIN_FILES=frozenset("""
+config/service.json secrets/control-cred-service.json
 .awqm-reset-pending.json config/analysis-settings.json config/ap-anchor-validation.json config/ap-focus.json
 config/ap-port-validation.json config/archive-retention.json config/arm-history-validation.json
 config/association-history.json config/cause-input-validation.json config/cl02-retention.json
 config/client-correlation.json config/client-trail-validation.json config/client-validation.json
 config/cluster-aliases.json config/cluster-peer-validation.json config/collection-policy.json config/collection.json
 config/control-attestations.json config/display-groups.json config/hang-failure-opt-in.json
-config/hang-failure-scopes.json config/hang-local-api.json config/hang-pilot.json config/hang-policy.json
+config/hang-failure-scopes.json config/hang-pilot.json config/hang-policy.json
 config/hang-role-scope.json config/manual-detail.json config/mm-collection.json config/monitor-ap-validation.json
 config/neighbor-validation.json config/planned-maintenance.json config/radio-history-days.json
 config/radio-stats-validation.json config/radio-validation.json config/resource-validation.json config/retention.json
 config/rf-quality-policy.json config/rf-summary-validation.json config/runtime-scope.json config/selected-history.json
 config/manual-backup-outcome.json config/observation-restore-outcome.json
-config/service.json config/station-validation.json config/web.json config/wlc-site-display.json
+config/station-validation.json config/web.json config/wlc-site-display.json
 data/hang-failure-demotions.json data/observed-history.dpapi data/maintenance.json
-logs/awqm-self-diag.json logs/service-status.json logs/runtime-crash.jsonl
-secrets/association-history.dpapi secrets/control-cred-desktop.json secrets/control-cred-service.json
+logs/awqm-self-diag.json logs/runtime-crash.jsonl
+secrets/association-history.dpapi secrets/control-cred-desktop.json
 """.split())
 _DIRECTORIES={"config","control","data","logs","secrets"}
 
@@ -195,8 +196,7 @@ class OwnedFiles:
 
 def plan_owned_files(root, scope):
     root=_directory(root)
-    if not ((scope=="desktop" and root.name=="desktop" and root.parent.name=="AWQM")
-            or (scope=="service" and root.name=="AWQM")):
+    if scope!="desktop" or root.name!="desktop" or root.parent.name!="AWQM":
         raise ScopeUnsafe("installation scope does not match its data root")
     if _inspect(root,directory=True) is None:
         return OwnedFiles((),0)

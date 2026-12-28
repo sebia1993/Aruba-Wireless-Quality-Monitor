@@ -7,8 +7,8 @@ from urllib.request import ProxyHandler, build_opener
 from urllib.error import HTTPError
 from unittest.mock import patch
 
-from awqm.desktop_endpoint import POLICY_KEY, SERVICE_KEY, approved_endpoint, dashboard_url
-from awqm.desktop_app import Dashboard, desktop_smoke, verify_manager
+from awqm.desktop_endpoint import legacy_installation_notice, LEGACY_REGISTRATION
+from awqm.desktop_app import Dashboard, desktop_smoke
 
 
 class DesktopStartupTests(unittest.TestCase):
@@ -32,48 +32,17 @@ class DesktopStartupTests(unittest.TestCase):
                 self.assertEqual(dll.user32.ShowWindow.call_count, int(count == 1))
                 self.assertEqual(dll.kernel32.FreeConsole.call_count, int(count == 1))
 
-    def test_user_writable_manager_tree_cannot_be_launched_for_elevation(self):
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-        with TemporaryDirectory() as tmp:
-            directory = Path(tmp) / "Program Files" / "AWQM"
-            directory.mkdir(parents=True)
-            app = directory / "AWQM.exe"
-            app.write_bytes(b"test executable")
-            dll = directory / "library.dll"
-            dll.write_bytes(b"test runtime")
-            def check(path, *, trust_current_owner):
-                self.assertFalse(trust_current_owner)
-                if path.samefile(dll):
-                    raise ValueError("untrusted DLL ACL")
-            with patch("awqm.desktop_app.installed_program", return_value=app), patch("awqm.windows_security.check_program_acl", side_effect=check):
-                with self.assertRaisesRegex(ValueError, "untrusted DLL"):
-                    verify_manager(app)
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows machine settings")
-    def test_site_policy_takes_precedence_on_an_operator_pc(self):
-        with patch("awqm.desktop_endpoint.registry_endpoint", return_value="https://operations.example/") as read:
-            self.assertEqual(approved_endpoint("missing"), "https://operations.example/")
-        read.assert_called_once_with(POLICY_KEY)
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows machine settings")
-    def test_local_endpoint_only_opens_for_a_running_service(self):
-        def registry(path):
-            return "https://local.example:8443/" if path == SERVICE_KEY else None
-        with patch("awqm.desktop_endpoint.registry_endpoint", side_effect=registry):
-            self.assertIsNone(approved_endpoint("stopped"))
-            self.assertEqual(approved_endpoint("running"), "https://local.example:8443/")
-        with patch("awqm.desktop_endpoint.registry_endpoint", side_effect=ValueError):
-            self.assertIsNone(approved_endpoint("running"))
-
-    def test_only_an_https_origin_is_accepted(self):
-        self.assertEqual(dashboard_url("https://Awqm.Example:8443/"), "https://awqm.example:8443/")
-        self.assertEqual(dashboard_url("https://awqm.example"), "https://awqm.example/")
-        for value in ("http://host", "https://name@host", "https://host?x", "https://host/#x",
-                      "https://host/other", "https://host:0/", "https://bad\\host/",
-                      "https://host/\n", "//host", "https://host:99999", "https://host/?"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                dashboard_url(value)
+    def test_legacy_installation_check_reads_only_registration_and_fails_closed(self):
+        from unittest.mock import MagicMock
+        registry = MagicMock()
+        self.assertIn("구버전", legacy_installation_notice(registry))
+        registry.OpenKey.assert_called_once_with(registry.HKEY_LOCAL_MACHINE, LEGACY_REGISTRATION,
+                                                0, registry.KEY_READ | registry.KEY_WOW64_64KEY)
+        registry.OpenKey.side_effect = FileNotFoundError
+        self.assertIsNone(legacy_installation_notice(registry))
+        registry.OpenKey.side_effect = PermissionError
+        self.assertIn("확인", legacy_installation_notice(registry))
+        registry.SetValueEx.assert_not_called()
 
     def test_local_dashboard_owns_its_port_and_never_serves_sample_data(self):
         with ExitStack() as resources:
@@ -84,9 +53,9 @@ class DesktopStartupTests(unittest.TestCase):
             blocker.listen()
             first = resources.enter_context(Dashboard())
             other = resources.enter_context(Dashboard())
-            url = first.select(None)
-            self.assertEqual(first.select(None), url)
-            self.assertNotEqual(other.select(None), url)
+            url = first.select()
+            self.assertEqual(first.select(), url)
+            self.assertNotEqual(other.select(), url)
             self.assertNotEqual(blocker.getsockname()[1], first.local_port)
             opener = build_opener(ProxyHandler({}))
             for path in ("", "devices"):
@@ -97,20 +66,10 @@ class DesktopStartupTests(unittest.TestCase):
                     opener.open(url + path, timeout=3)
                 self.assertEqual(caught.exception.code, 404)
                 caught.exception.close()
-            self.assertEqual(first.select("https://awqm.example:8443/"), url)
+            self.assertEqual(first.select(), url)
             port = first.local_port
         with socket.socket() as check:
             self.assertNotEqual(check.connect_ex(("127.0.0.1", port)), 0)
-
-    def test_pinned_service_dashboard_never_binds_a_local_fallback(self):
-        with Dashboard() as dash, patch("awqm.desktop_app.desktop_server", side_effect=AssertionError):
-            url = "https://awqm.example:8443/"
-            self.assertEqual(dash.select(url), url)
-            self.assertIsNone(dash.select(None))
-            self.assertIsNone(dash.select("https://other.example/"))
-            self.assertIsNone(dash.local_devices())
-            self.assertEqual(dash.select(url), url)
-            self.assertIsNone(dash.local_port)
 
     def test_hidden_desktop_smoke_accepts_compact_layout_not_removed_open_button(self):
         from unittest.mock import MagicMock
@@ -148,8 +107,7 @@ class DesktopStartupTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows controls")
     def test_real_hidden_desktop_never_opens_a_browser_or_manages_services(self):
         with TemporaryDirectory() as root, patch.dict("os.environ", {"LOCALAPPDATA": root}), \
-                patch("webbrowser.open", side_effect=AssertionError), \
-                patch("awqm.desktop_app.DesktopWindow.manage", side_effect=AssertionError):
+                patch("webbrowser.open", side_effect=AssertionError):
             result = desktop_smoke()
         self.assertTrue(result["native_controls"] and result["loopback_dashboard"])
 
@@ -162,7 +120,7 @@ class DesktopStartupTests(unittest.TestCase):
         with TemporaryDirectory() as root, patch.dict("os.environ", {"LOCALAPPDATA": root}):
             dash = Dashboard()
             self.assertTrue(dash.local_web_alive())
-            dash.select(None)
+            dash.select()
             self.assertTrue(dash.local_web_alive())
             self.assertIsNotNone(dash.server_thread)
             self.assertTrue(dash.server_thread.is_alive())
@@ -182,17 +140,8 @@ class DesktopStartupTests(unittest.TestCase):
         backend = FakeTrayBackend()
         tray = TrayIcon(hwnd=101, callback_message=0x802A, backend=backend)
 
-        scm_gate = threading.Event()
-        scm_calls = []
-
-        def slow_scm():
-            scm_calls.append(clock["mono"])
-            scm_gate.wait(2)
-            return "running"
-
         ctrl = _TraySyncController(
             tray,
-            scm_query=slow_scm,
             monotonic=lambda: clock["mono"],
             wall=lambda: clock["wall"],
         )
@@ -240,7 +189,7 @@ class DesktopStartupTests(unittest.TestCase):
 
         # Backoff schedule: 1 -> 2 -> 5 -> 10 -> 30 -> 30, without stealing focus once shown.
         backend.fail_add = True
-        pres = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        pres = ctrl.evaluate(dash, app_stopping=False, local_web_failed=False)
         self.assertEqual(pres.phase, "OK")
         self.assertFalse(ctrl.initial_register(pres))
         ctrl.fallback_window_shown = True
@@ -277,15 +226,15 @@ class DesktopStartupTests(unittest.TestCase):
         snap_box["current"] = LocalTraySnapshot(available=False)
         clock["mono"] += 1.0
         clock["wall"] += 1.0
-        p1 = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        p1 = ctrl.evaluate(dash, app_stopping=False, local_web_failed=False)
         self.assertEqual(p1.phase, "OK")
         clock["mono"] += 4.9
         clock["wall"] += 4.9
-        p2 = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        p2 = ctrl.evaluate(dash, app_stopping=False, local_web_failed=False)
         self.assertEqual(p2.phase, "OK")
         clock["mono"] += 0.2
         clock["wall"] += 0.2
-        p3 = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        p3 = ctrl.evaluate(dash, app_stopping=False, local_web_failed=False)
         self.assertEqual((p3.phase, p3.icon_key, p3.reason_code), ("WARNING", "warning", "snapshot_unavailable"))
 
         # Modify failure while hidden shows window once and schedules retry.
@@ -304,17 +253,4 @@ class DesktopStartupTests(unittest.TestCase):
         self.assertTrue(tray.registered)
         self.assertTrue(visible["shown"])
 
-        # Async SCM cache never piles up overlapping queries while one is in-flight.
-        ctrl.poll_scm_async(smoke=False, shutting_down=False)
-        clock["mono"] += 10.0
-        ctrl.poll_scm_async(smoke=False, shutting_down=False)
-        ctrl.poll_scm_async(smoke=False, shutting_down=False)
-        scm_gate.set()
-        for _ in range(100):
-            state, changed = ctrl.poll_scm_async(smoke=False, shutting_down=False)
-            if changed:
-                self.assertEqual(state, "running")
-                break
-            threading.Event().wait(0.01)
-        self.assertEqual(len(scm_calls), 1)
         tray.close()

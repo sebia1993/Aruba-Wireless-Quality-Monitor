@@ -33,7 +33,7 @@ class ShutdownPolicyRaceTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); dashboard=Dashboard()
             dashboard._profiles=Profiles(root)
-            url=dashboard.select(None)
+            url=dashboard.select()
             self.assertTrue(url,dashboard.local_web_error)
             token=dashboard.settings_token
             status,data=request(url,token,"/api/v15/rf-policy")

@@ -449,9 +449,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.tick(2400, serial="s1")["state"], "UP")
         self.assertEqual(self.tick(3000, serial="s2")["state"], "UNKNOWN")
 
-    def test_b09_engine_external_and_worker_future_identical(self):
+    def test_b09_engine_external_and_worker_future_cannot_reactivate_old_monitor(self):
+        # Neither inlet has a regular Desktop inventory receipt. A saved
+        # enabled policy cannot start any automatic inventory or popup path.
         self.scopes = [scope("first", "a")]
-        outcomes = []
         for desktop in (True, False):
             store = self.open()
             self.enable(store)
@@ -470,11 +471,11 @@ class RuntimeTests(unittest.TestCase):
                     engine.inflight["a"] = f
                     engine.pulse()
             with store.stability.read() as tx:
-                m = tx.get("watermarks", UID)
-                self.assertEqual(m["risk"], "R2")
-                self.assertEqual(len(tx.rows("coverage")), 10)
-                outcomes.append((m["metrics"], m["incident"], m["inspection"]))
-        self.assertEqual(*outcomes)
+                self.assertTrue(tx.settings()["enabled"])
+                self.assertIsNone(tx.get("watermarks", UID))
+                for table in ("coverage", "events", "notifications", "jobs"):
+                    self.assertFalse(tx.rows(table))
+            self.assertIsNone(w.schedule.inventory_advance)
 
     def test_b05_tray_consumes_committed_memory_only(self):
         from awqm.device_web import DeviceWeb
@@ -485,35 +486,28 @@ class RuntimeTests(unittest.TestCase):
         web.lock = RLock()
         web.closed = web.handoff_pending = web.alerts_enabled = False
         web.monitored = set()
-        web._stability_notices = deque(maxlen=32)
+        web._hang_notices = deque(maxlen=32)
         # The bare tray fixture deliberately has no storage worker or events.
         web._storage_warning_event = lambda: None
         web._last_storage_warning = None
         web._scheduled_backup_event = lambda: None
         web._last_scheduled_backup_event = None
         with patch("sqlite3.connect", side_effect=AssertionError("unexpected DB")):
-            self.assertFalse(web._accept_stability_notice("disabled"))
+            web._paused_targets = ()
+            self.assertFalse(web._accept_hang_notice({"kind":"hang_suspect"}))
             web.alerts_enabled = True
-            self.assertTrue(web._accept_stability_notice("risk"))
-            self.assertEqual(web.poll_alerts()[0]["status"], "risk")
+            self.assertFalse(web._accept_hang_notice({"kind":"ap_stability"}))
+            notice={"kind":"hang_suspect","expires_at":2**32}
+            self.assertTrue(web._accept_hang_notice(notice))
+            self.assertEqual(web.poll_alerts(), [notice])
             self.assertFalse(any(web.poll_alerts() for _ in range(100)))
 
-    def test_short_gap_and_muted_history_do_not_replay_but_fresh_episode_notifies(self):
-        from collections import deque
-        from threading import RLock
-        from awqm.device_web import DeviceWeb
-
-        web = object.__new__(DeviceWeb)
-        web.lock = RLock()
-        web.closed = web.handoff_pending = False
-        web.alerts_enabled = True
-        web.monitored = set()
-        web._stability_notices = deque(maxlen=32)
-        # The bare tray fixture deliberately has no storage worker or events.
-        web._storage_warning_event = lambda: None
-        web._last_storage_warning = None
-        web._scheduled_backup_event = lambda: None
-        web._last_scheduled_backup_event = None
+    def test_archived_runtime_short_gap_and_muted_history_do_not_replay(self):
+        # Test the legacy format in isolation. Desktop no longer subscribes.
+        queue = []
+        def publish(text):
+            queue.append(text)
+            return True
 
         def settings(**changes):
             with self.store.stability.read() as tx:
@@ -523,9 +517,11 @@ class RuntimeTests(unittest.TestCase):
             )
 
         def drain():
-            return [event["status"] for event in web.poll_alerts()]
+            items = queue[:]
+            queue.clear()
+            return items
 
-        self.runtime.publish = web._accept_stability_notice
+        self.runtime.publish = publish
         settings(enabled=True, scopes=self.scopes, shadow=False, tray=True)
         self.tick(0)
         self.active_only(120)
@@ -549,7 +545,7 @@ class RuntimeTests(unittest.TestCase):
         with self.store.stability.read() as tx:
             self.assertEqual(len(tx.rows("notifications", uid=UID, state="sent")), 1)
         self.runtime = StabilityRuntime(self.store)
-        self.runtime.publish = web._accept_stability_notice
+        self.runtime.publish = publish
         for t in (9000, 9600, 10200, 10800, 11400):
             self.tick(t)
             delivered.extend(drain())

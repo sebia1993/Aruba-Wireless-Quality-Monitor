@@ -23,7 +23,7 @@ from awqm.live_clients import CHECKS as CLIENT_CHECKS
 from awqm.local_diagnostics import LocalDiagnostics
 from awqm.manual_jobs import COMMAND, POLICY, ReservationRejected
 from awqm.service_config import Config, Target
-from awqm.service_runtime import build_diagnostic_runtime
+from awqm.diagnostic_runtime import build_diagnostic_runtime
 from tools.fixtures.fixture_session import FixtureSession
 
 
@@ -64,8 +64,8 @@ class LocalManualJobsTests(unittest.TestCase):
               "controllers":[dict(controller=self.profile.id,ip=self.profile.host,model="Fixture",firmware="8.10.0.0",
                               host_key=self.shell.fingerprint,approved_at=self.now-60,valid_until=self.now+3600,
                               reviewed_by="synthetic",checks=dict.fromkeys(CHECKS,True))]})
-        cfg = Config(self.root,"desktop","desktop",self.root/"unused",
-                     (Target(self.profile.id,self.profile.host,self.profile.username,self.root/"unused"),))
+        cfg = Config(self.root,"desktop","desktop",
+                     (Target(self.profile.id,self.profile.host,self.profile.username),))
         tag = load_approvals(cfg)[self.profile.id].tag
         write("client-validation.json",{"version":1,"enabled":True,"contract":"aos8-client-table-v1","site":"desktop",
               "controllers":[dict(controller=self.profile.id,radio_tag=tag,approved_at=self.now-60,
@@ -200,13 +200,13 @@ class LocalManualJobsTests(unittest.TestCase):
                             for j in worker.jobs.list(worker.wall())))
         self.assertFalse(list(self.config.iterdir()))
 
-    def test_no_manifests_service_dispatches_from_pinned_session(self):
+    def test_no_manifests_runtime_dispatches_from_pinned_session(self):
         self.use_session_defaults()
         profile = self.profile
-        cfg = Config(self.root, "fixture", "lab", self.root/"unused",
-                     (Target(profile.id, profile.host, profile.username, self.root/"unused"),))
+        cfg = Config(self.root, "fixture", "lab",
+                     (Target(profile.id, profile.host, profile.username),))
         from awqm.storage_locations import resolve_runtime_storage_locations
-        topology=resolve_runtime_storage_locations(cfg.root,owner="service")
+        topology=resolve_runtime_storage_locations(cfg.root,owner="desktop")
         runtime = build_diagnostic_runtime(cfg, self.enterContext(ExitStack()), lambda _: self.shell,
                                            threading.Event(), rf_proof_provider=lambda *_: profile.fingerprint,
                                            core_only=False,startup_storage=topology)

@@ -7,6 +7,7 @@ from .command_status import command_summary
 from .cluster_load import build_overview_load
 from .daily_cpu_peak import project_daily_cpu
 from .diagnostic_view import _quality_visible
+from .observation_scope import in_window, _history_windows
 from .radio_attention import evaluate_current_candidate, evaluate_radio_observation_attention, summarize_radio_attention
 from .radio_observation_status import (
     ACTIVE_COMMAND, DISPLAY_GRACE_SECONDS, INVENTORY_COMMAND, OBSERVATION_STATUSES, RADIO_COMMAND, classify_radio_row,
@@ -471,6 +472,9 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     if scope is not None:
         registered_controllers = view.registered_controllers
         controller_status = [row for row in controller_status if row["id"] in scope.slots]
+    saved_windows = getattr(view, "history_windows", None)
+    if source == "desktop" and scope is not None and saved_windows is None:
+        saved_windows, _ = _history_windows(view, scope)
     query = filters.get("q", "").casefold()
     ap_matches = ap_name_matcher(query)
 
@@ -544,6 +548,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         bands, channels, last = Counter(), Counter(), {}
         distribution = {}
         newest = None
+        last_saved_radio_at = None
         attention = []
         scoped_records = []
         candidate_records = []
@@ -644,6 +649,12 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             controllers_with_rows.add(slot)
             at = row["observed_at"]
             last[slot] = max(at, last.get(slot, at))
+            # A restart reloads committed rows before a live publication. The
+            # publication time, CLI completion and cross-WLC watermark cannot
+            # serve as the measurement time of this authorized selection.
+            if (source == "desktop" and slot in registered_site_slots and type(at) is int
+                    and 0 < at <= now and in_window(saved_windows, slot, at)):
+                last_saved_radio_at = max(at, last_saved_radio_at or at)
             if not current:
                 continue
             current_count += 1
@@ -1275,6 +1286,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "operator_notification": notification_snapshot,
             "operator_rf_episodes": rf_episodes,
             "operator_quiet": operator_quiet,
+            **({"last_saved_radio_at": last_saved_radio_at} if source == "desktop" else {}),
             "trend_radio": newest,
             "radio_observation": radio_obs,
             "client_count": client_count}

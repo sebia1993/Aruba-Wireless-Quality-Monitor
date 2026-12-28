@@ -145,7 +145,7 @@ class DesktopAlertsTests(unittest.TestCase):
                 self.assertEqual(connect_calls, [])
 
             # Connection probe classifies as oneshot_activity='probe', NOT continuous monitored.
-            web.dispatch({"action": "test_one", "id": "WLC-1"})
+            web.dispatch({"action": "test_one", "id": "WLC-1", "selection_token":web._selection_guard()})
             probe_snap = available_snapshot()
             self.assertEqual(probe_snap.oneshot_activity, "probe")
             self.assertEqual(probe_snap.monitored_ids, ())

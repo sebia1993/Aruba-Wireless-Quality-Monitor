@@ -56,7 +56,7 @@ def run():
             # Same authenticated browser session in two tabs; real server logout.
             second = admin.context.new_page()
             second.goto(url)
-            expect(second.locator("#role")).to_have_text("권한: admin")
+            expect(second.locator("#role")).to_have_text("권한: 관리자")
             settings(second)
             second_view = second.locator("body").get_attribute("data-session-view")
             assert second_view and audit_status(second) == 200

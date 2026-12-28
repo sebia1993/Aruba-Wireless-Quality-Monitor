@@ -47,8 +47,7 @@ class PendingReset:
 
 def _root(root, scope):
     root = _directory(Path(root))
-    if ((scope == "desktop" and (root.name,root.parent.name)==("desktop","AWQM"))
-            or (scope == "service" and root.name=="AWQM")):
+    if scope == "desktop" and (root.name,root.parent.name)==("desktop","AWQM"):
         return root
     raise ScopeUnsafe("installation scope does not match its data root")
 
@@ -63,7 +62,7 @@ def _decode(raw, scope, root_info):
 
 def _decode_bound(raw, scope, root_identity, *, native, allow_partial=False):
     try:
-        if (not raw or len(raw)>_LIMIT or not raw.endswith(b"\n")):
+        if (scope!="desktop" or not raw or len(raw)>_LIMIT or not raw.endswith(b"\n")):
             raise ValueError()
         value=json.loads(raw.decode("ascii"),object_pairs_hook=_unique_fields)
         partial=(type(value) is dict and value.get("format")==3 and native is True and allow_partial is True)

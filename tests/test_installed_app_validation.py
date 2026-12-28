@@ -109,6 +109,7 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
             "1.0.52":"49d3f00085406e3bc1f23ffc3e731e3ed41c07c82e539deb4ad46a26a4e07bec",
             "1.0.62":"5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5",
             "1.0.63":"aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91",
+            "1.0.70":"4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1",
             "1.0.29":"c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb",
         }
         for version,digest in versions.items():
@@ -142,7 +143,7 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
                          patch("tools.installed_app_validation.validate",side_effect=fake_validate):
                         def trial():
                             return verify_previous_rc_upgrade(prev,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
-                                "1.0.68",phases.append,root)
+                                "1.0.71",phases.append,root)
                         if version=="1.0.29" or mode=="timeout":
                             with self.assertRaises(TimeoutError):trial()
                         elif mode=="http503":
@@ -221,6 +222,27 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
                 verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
                                            "1.0.66",lambda _:None,root)
         self.assertEqual(calls,["read"])
+
+    def test_v070_pinned_live_upgrade_preserves_required_receipt(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        digest="4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1"
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        proof=object()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:digest)), patch(
+                "tools.installed_app_validation.validate",return_value=proof) as validate:
+            root=Path(tmp)
+            for version in ("1.0.69","1.0.70"):
+                with self.assertRaisesRegex(RuntimeError,"must be newer"):
+                    verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                               version,lambda _:None,root)
+            validate.assert_not_called()
+            self.assertIs(verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                                    "1.0.71",lambda _:None,root),proof)
+            validate.assert_called_once()
+            self.assertIs(validate.call_args.args[0],previous)
+            self.assertTrue(callable(validate.call_args.kwargs["while_running"]))
 
     def test_v063_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade

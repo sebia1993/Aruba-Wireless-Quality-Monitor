@@ -24,8 +24,6 @@ class DesktopFirstRunTests(unittest.TestCase):
             self.assertEqual(dashboard.browser_url(root).split("#")[0], root)
             remote = "https://awqm.example.test/"
             self.assertEqual(dashboard.browser_url(remote, first_controller=True), remote)
-            dashboard.service_origin = remote
-            self.assertEqual(dashboard.browser_url(remote, first_controller=True), remote)
 
     def test_read_before_first_device_creates_only_operator_metadata(self):
         with TemporaryDirectory() as tmp:

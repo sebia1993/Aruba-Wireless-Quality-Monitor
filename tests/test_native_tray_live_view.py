@@ -291,7 +291,7 @@ class NativeTrayLogHistory(unittest.TestCase):
         gui.IsWindowVisible.return_value=True
         gui.GetWindowText.return_value=""
         with patch.dict(sys.modules,{"win32gui":gui}):
-            for event_at,label in ((now,"예약 백업 실패 · 백업 공간 부족"),(now+5,"예약 백업 복구 · 검증 완료")):
+            for event_at,label in ((now,"예약 백업 실패 · 백업 공간 부족"),(now+5,"예약 백업 정상화 · 새 백업 검증 완료")):
                 snap=replace(base,backup_event_at=event_at,backup_summary=label)
                 presentation=derive_tray_presentation(TrayInput(local=snap,now=event_at))
                 panel.update(presentation,snap)

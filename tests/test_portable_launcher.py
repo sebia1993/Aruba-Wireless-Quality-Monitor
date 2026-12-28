@@ -24,25 +24,19 @@ class PortableLauncherTests(unittest.TestCase):
         with patch.object(sys,"argv",[str(self.exe),*args]):
             launcher.main()
 
-    def test_single_file_routes_smoke_and_rejects_privileged_actions(self):
+    def test_single_file_rejects_retired_modes(self):
         self.assertTrue(launcher.portable_runtime())
-        with patch("awqm.winservice.main") as service, patch("awqm.manager.main") as manager:
-            self.run_args("--service","--smoke-test")
-            self.run_args("--manager","smoke-test")
-            service.assert_called_once()
-            manager.assert_called_once()
-            for args in (("--service",),("--manager","install"),("--manager","start"),("--manager","prepare-update")):
-                with self.subTest(args=args), self.assertRaises(SystemExit):
-                    self.run_args(*args)
-            self.assertEqual(service.call_count,1)
-            self.assertEqual(manager.call_count,1)
+        for args in (("--service","--smoke-test"),("--manager","smoke-test"),("--manager","install"),
+                     ("--service",),("--manager","start"),("--manager","prepare-update")):
+            with self.subTest(args=args), self.assertRaises(SystemExit) as result:
+                self.run_args(*args)
+            self.assertEqual(result.exception.code, 2)
 
     def test_legacy_onedir_is_not_portable(self):
         with patch.object(sys,"_MEIPASS",str(self.exe.parent/"_internal")):
             self.assertFalse(launcher.portable_runtime())
-            with patch("awqm.manager.main") as manager:
+            with self.assertRaises(SystemExit):
                 self.run_args("--manager","status")
-                manager.assert_called_once()
 
     def test_no_arguments_open_desktop_without_console_input(self):
         with patch.object(sys, "platform", "win32"), patch.object(sys, "stdin", None), patch("awqm.desktop_app.run_desktop") as desktop:
@@ -56,17 +50,6 @@ class PortableLauncherTests(unittest.TestCase):
         with patch("awqm.probe.main") as probe:
             self.run_args("--validate-cli","client-info-airtime","fixture.txt")
             probe.assert_called_once()
-
-    def test_renamed_onefile_service_and_manager_are_still_blocked(self):
-        for name in ("AWQM_Service.exe","AWQM_Manager.exe"):
-            with self.subTest(name=name), patch.object(sys,"executable",str(self.exe.with_name(name))):
-                with self.assertRaises(SystemExit):
-                    self.run_args()
-        with patch("awqm.manager.main") as manager:
-            for args in (("rollback-data",),("reverse-program",),("switch-program",)):
-                with self.subTest(args=args), self.assertRaises(SystemExit):
-                    self.run_args("--manager",*args)
-            manager.assert_not_called()
 
     def test_version(self):
         with patch("sys.stdout",new_callable=io.StringIO) as out:

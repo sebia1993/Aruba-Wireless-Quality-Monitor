@@ -24,8 +24,8 @@ def main():
         now=int(time())
         state=root/"svcstate"
         saved=save_collection_policy(state,CollectionPolicy(),now=now-100)
-        targets=(Target("fixture-a","192.0.2.1","fixture",root/"unset"),
-                 Target("fixture-b","192.0.2.2","fixture",root/"unset"))
+        targets=(Target("fixture-a","192.0.2.1","fixture"),
+                 Target("fixture-b","192.0.2.2","fixture"))
         def worker(target, policy):
             value=ControllerWorker(target.id,None,collection_policy=policy,ap_surge_host=target.ip)
             value.session=object()  # No real shell, network or scheduled execution.
@@ -56,7 +56,7 @@ def main():
                 with patch("awqm.collection_policy.atomic_write_text", side_effect=OSError("synthetic disk write failure")) as failed:
                     section.get_by_role("button",name="수집 정책 저장").click()
                     expect(status).to_contain_text("저장 결과를 확정할 수 없습니다.")
-                    expect(status).not_to_contain_text("수집 정책 저장 확인")
+                    expect(status).not_to_contain_text("수집 주기를 저장했습니다.")
                     assert failed.call_count==1
                 assert path.read_bytes()==before
                 assert read_saved_collection_policy(state)==saved and a.schedule.policy==saved
@@ -67,7 +67,7 @@ def main():
                 section.get_by_label("업무 주기",exact=True).fill("120")
                 section.get_by_label("비업무 주기",exact=True).fill("180")
                 section.get_by_role("button",name="수집 정책 저장").click()
-                expect(status).to_contain_text("수집 정책 저장 확인")
+                expect(status).to_contain_text("수집 주기를 저장했습니다.")
                 expect(status).to_contain_text("저장 버전 일치 0/2대")
                 expect(status).to_contain_text("다른 버전 1대")
                 expect(status).to_contain_text("실행 기록 미확인")

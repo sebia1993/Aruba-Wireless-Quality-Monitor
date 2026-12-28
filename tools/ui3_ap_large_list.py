@@ -1,6 +1,6 @@
 """Verify the existing AP paging and refresh coalescing on 624 synthetic APs."""
 from tools.ui3_routes import open_ap_equipment
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_mode
 from base64 import urlsafe_b64encode
 import csv
 import json
@@ -36,7 +36,10 @@ def ap_source(request):
     if url.path.endswith("/api/desktop/analysis") and request.method == "POST":
         body = request.post_data_json
         url = urlsplit(body.get("source", "") if isinstance(body, dict) else "")
-    return parse_qs(url.query) if url.path == "/api/observations/aps" else None
+    params = parse_qs(url.query)
+    # Returning from detail can look up recent AP labels when the WLC changes.
+    # This independent request carries IDs, no paging or result table.
+    return params if url.path == "/api/observations/aps" and "recent" not in params else None
 
 
 def check(page, *, service=False):
@@ -48,6 +51,7 @@ def check(page, *, service=False):
     page.clock.install(time=clock_start)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     body = page.locator(".obs-hub-body")
     rows = body.locator('table[data-column-schema="obs-ap"] tbody tr')
     pager = body.locator(".pager")
@@ -62,6 +66,10 @@ def check(page, *, service=False):
 
     expect(rows).to_have_count(25)
     expect(pager).to_contain_text("1 / 25 · 624건")
+    # The overview may finish its three-AP preview while AP status opens.
+    if calls and calls[0].get("size") == ["3"]:
+        summary = calls.pop(0)
+        assert summary["review"] == ["review"] and summary["page"] == ["1"], summary
     assert calls and all(p["size"] == ["25"] for p in calls), calls
     calls.clear()
     for size,pages in ((100,7),(200,4)):
@@ -83,6 +91,15 @@ def check(page, *, service=False):
     expect(rows.last.locator("[data-physical-ap]")).to_have_text("SITE-AP-0624")
     expect(pager.get_by_role("button", name="다음")).to_be_disabled()
     measure(lambda: pager.get_by_role("button", name="이전").click(), 50, "12 / 13 · 624건")
+    query = page.locator("#obs-hub-query")
+    measure(lambda: query.fill("SITE-AP-0624"), 1, "1 / 1 · 1건")
+    button = rows.first.locator("[data-physical-ap]")
+    button.click()
+    expect(page.locator(".ap-detail-heading")).to_contain_text("SITE-AP-0624")
+    page.keyboard.press("Escape")
+    expect(button).to_be_focused()
+    expect(query).to_have_value("SITE-AP-0624")
+    measure(lambda: query.fill(""), 50, "12 / 13 · 624건")
 
     page.locator("#obs-radio-filter-details summary").click()
     sort = page.locator("#obs-hub-radio-sort")
@@ -169,7 +186,7 @@ def check(page, *, service=False):
         page.locator("#obs-radio-filter-details summary").click()
     expect(sort).to_have_value("severity")
     measure(lambda: sort.select_option("severity"), 50, "1 / 13 · 624건")
-    scope = page.locator("#obs-hub-wlc")
+    scope = page.locator("#global-wlc")
     measure(lambda: scope.select_option("WLC-2"), 50, "1 / 7 · 312건")
     before = len(calls)
     q = page.locator("#obs-hub-query")
@@ -221,6 +238,7 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
     page.set_default_timeout(7500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     table = page.locator('table[data-column-schema="obs-ap"]')
     rows = table.locator("tbody tr")
     page.locator("#obs-ap-page-size").select_option(str(size))
@@ -229,6 +247,13 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
         editor = page.locator('.column-settings[data-schema="obs-ap"]')
         dialog = page.locator("dialog.column-editor")
         editor.click()
+        for label in ("대역 / 채널","채널 사용률 (%)","간섭률 (%)"):
+            field=dialog.get_by_role("checkbox",name=label,exact=True)
+            expect(field).not_to_be_checked()
+            field.check()
+        dialog.get_by_role("button",name="적용",exact=True).click()
+        expect(table.get_by_role("columnheader",name="간섭률 (%)")).to_be_visible()
+        editor.click()
         dialog.get_by_role("checkbox",name="간섭률 (%)",exact=True).press("Space")
         dialog.get_by_role("button",name="적용",exact=True).click()
         expect(table.get_by_role("columnheader",name="간섭률 (%)")).to_have_count(0)
@@ -236,6 +261,7 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
         dialog.get_by_role("checkbox",name="간섭률 (%)",exact=True).press("Space")
         dialog.get_by_role("button",name="간섭률 (%) 위로",exact=True).press("Enter")
         dialog.get_by_role("button",name="적용",exact=True).click()
+        expect(table.get_by_role("columnheader", name="간섭률 (%)")).to_be_visible()
         columns = table.locator("thead th:visible").all_text_contents()
         assert columns.index("간섭률 (%)") < columns.index("채널 사용률 (%)"), columns
     columns = table.locator("thead th:visible").all_text_contents()
@@ -313,6 +339,7 @@ def check_ap_detail_summary(page):
     page.set_default_timeout(6000)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
+    open_all_ap(page)
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(rows).to_have_count(25)
     target=rows.nth(2).locator("[data-physical-ap]")
@@ -323,16 +350,16 @@ def check_ap_detail_summary(page):
     expect(summary).to_be_visible()
     expect(drawer.get_by_role("tablist",name="AP 상세")).to_have_count(0)
     expect(summary.get_by_text("AP 전체 연결 단말:",exact=False)).to_be_visible()
-    clients=summary.get_by_role("button",name="단말·사용량",exact=True)
+    clients=summary.get_by_role("button",name="연결 단말·사용량",exact=True)
     clients.focus()
     clients.press("Enter")
-    expect(drawer.get_by_role("heading",name="단말·사용량",exact=True)).to_be_focused()
+    expect(drawer.get_by_role("heading",name="연결 단말·사용량",exact=True)).to_be_focused()
     expect(summary).to_be_hidden()
     drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
     expect(clients).to_be_focused()
-    history=summary.get_by_role("button",name="이력·조치",exact=True)
+    history=summary.get_by_role("button",name="장애 이력·조치",exact=True)
     history.click()
-    expect(drawer.get_by_role("heading",name="이력·조치",exact=True)).to_be_focused()
+    expect(drawer.get_by_role("heading",name="장애 이력·조치",exact=True)).to_be_focused()
     drawer.locator("#v15-manual-ap-reboot-panel > summary").click()
     expect(drawer.get_by_role("button",name="단일 AP 수동 재부팅 요청 (최종 확인 필요)")).to_be_disabled()
     page.keyboard.press("Escape")
@@ -345,6 +372,7 @@ def check_ap_detail_scope(page):
     page.set_default_timeout(6500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
+    open_all_ap(page)
     expect(page.locator('table[data-column-schema="obs-ap"] tbody tr')).to_have_count(25)
     a,b="a"*32,"b"*32
     first=[]
@@ -379,8 +407,8 @@ def check_ap_detail_scope(page):
             raise
     expect(drawer.locator(".ap-detail-heading")).not_to_contain_text("WLC-A")
     expect(drawer.get_by_role("region",name="AP 요약",exact=True)).to_contain_text("AP 전체 연결 단말: 101대")
-    drawer.get_by_role("button",name="단말·사용량",exact=True).click()
-    client_panel=drawer.get_by_role("region",name="단말·사용량",exact=True)
+    drawer.get_by_role("button",name="연결 단말·사용량",exact=True).click()
+    client_panel=drawer.get_by_role("region",name="연결 단말·사용량",exact=True)
     expect(client_panel).to_contain_text("표시 100건 · AP 전체 단말 수 아님")
     drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
     open_ap_equipment(page)
@@ -418,16 +446,16 @@ def check_ap_detail_scope(page):
                          "state":"OPEN_MANUAL","recorded_at":now}]})
     page.route(re.compile(r"/api/v15/hang/incidents\?"),incident_page)
     page.route(re.compile(r"/api/hang/ap\?"),lambda r:r.fulfill(json={"rows":[],"observation_quality":"OBSERVED","offset":0,"has_next":False}))
-    history=drawer.get_by_role("button",name="이력·조치",exact=True)
+    history=drawer.get_by_role("button",name="장애 이력·조치",exact=True)
     history.focus()
     expect(history).to_be_focused()
     assert not formal
     history.press("Enter")
-    expect(drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)).to_be_visible()
+    expect(drawer.get_by_text("통신 정지 의심 근거와 신고·조사 이력",exact=True)).to_be_visible()
     assert not formal
-    drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True).click()
+    drawer.get_by_text("통신 정지 의심 근거와 신고·조사 이력",exact=True).click()
     expect(drawer.get_by_text("일부 이력 조회 실패",exact=False)).to_be_visible()
-    expect(drawer.get_by_text("저장된 AP 행 사건이 없습니다.",exact=True)).to_be_visible()
+    expect(drawer.get_by_text("저장된 AP 통신 정지 의심 기록이 없습니다.",exact=True)).to_be_visible()
     drawer.get_by_role("button",name="신고·조사 이력 다시 조회").click()
     expect(drawer.get_by_text("FORMAL-1",exact=True)).to_be_visible()
     drawer.get_by_role("button",name="신고·조사 다음").click()
@@ -442,6 +470,7 @@ def check_real_history(page,view,manager,*,desktop=False):
     page.set_default_timeout(6500)
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page,"ap")
+    open_all_ap(page)
     target=page.locator('table[data-column-schema="obs-ap"] tbody tr').first.locator("[data-physical-ap]")
     token=target.get_attribute("data-physical-ap")
     observed=ap_detail(view,token,source="desktop" if desktop else "service",role="operator")
@@ -472,16 +501,16 @@ def check_real_history(page,view,manager,*,desktop=False):
         expect(loc).to_have_value("")
         expect(drawer.locator("#ap-traffic-evidence")).not_to_be_attached()
     if desktop:
-        drawer.get_by_role("button",name="단말·사용량",exact=True).click()
+        drawer.get_by_role("button",name="연결 단말·사용량",exact=True).click()
         expect(drawer.locator("#ap-traffic-evidence")).to_be_visible()
         drawer.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
         reads.clear()  # Optional client reads are independently verified.
-    history=drawer.get_by_role("button",name="이력·조치",exact=True)
+    history=drawer.get_by_role("button",name="장애 이력·조치",exact=True)
     history.focus()
     expect(history).to_be_focused()
     assert not reads
     history.press("Enter")
-    summary=drawer.get_by_text("AP 행 근거와 신고·조사 이력",exact=True)
+    summary=drawer.get_by_text("통신 정지 의심 근거와 신고·조사 이력",exact=True)
     expect(summary).to_be_visible()
     assert not any("/api/v15/hang/incidents" in path for path in reads)
     with page.expect_response(lambda response: any(path in response.url for path in ["api/v15/hang/incidents","api/desktop/analysis"])
@@ -559,7 +588,7 @@ def main(*, detail_only=False):
             login(detail_page,url,"operator")
             print(json.dumps(check_ap_detail_summary(detail_page)),flush=True)
             print(json.dumps(check_ap_detail_scope(detail_page)),flush=True)
-            print(json.dumps(check_real_history(page,view,HangInvestigationManager(root))),flush=True)
+            print(json.dumps(check_real_history(page,view,HangInvestigationManager(root, data_root=view.store.root))),flush=True)
 
 
 if __name__=="__main__":

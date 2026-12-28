@@ -16,7 +16,6 @@ from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from . import __version__
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count, _PREFLIGHT_PAGING, _PREFLIGHT_STATUS
-from .desktop_endpoint import dashboard_url
 from .diagnostic_exports import ExportDenied
 from .device_profiles import Profiles
 from .diagnostic_exports import ExportDenied
@@ -99,11 +98,12 @@ class _LoginBatch:
     review_revision: int | None = None
     registration_authorized: object = None
     startup: object = None
+    identities: dict = field(default_factory=dict)
 
 
 class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
-    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None, ap_detail=None, core_only=None):
+    def __init__(self, profiles=None, monitor=None, *, ap_detail=None, core_only=None):
         self.profiles = profiles if profiles is not None else Profiles()
         from .storage_locations import resolve_runtime_storage_locations
         self.storage_paths=resolve_runtime_storage_locations(self.profiles.root,owner="desktop")
@@ -160,8 +160,6 @@ class DeviceWeb:
         self.closed = False
         self.handoff_pending = False
         self.observation_scope_revision = 0
-        self.service_endpoint = service_endpoint
-        self.service_status = service_status
         sqlite_interval = self.profiles.poll_interval()
         self.interval = sqlite_interval
         from .collection_policy import CollectionPolicy, POLICY_FILE, load_collection_policy, save_collection_policy
@@ -218,17 +216,17 @@ class DeviceWeb:
         self.monitored = set()
         self.intervention_history_incomplete = False
         self._paused_targets = ()
+        self._pause_identities = {}
+        self._collection_epoch = 0
+        self._started_ids = set()
+        self._selection_state = self._selection_token = None
         self.alert_conditions = {}
         self.alert_history = deque(maxlen=50)
         old_backup=self._backup_alert(self._last_scheduled_backup_event)
         if old_backup is not None:
             self.alert_history.appendleft(old_backup)
-        self._stability_notices = deque(maxlen=32)
-        self._shown_hang_notices = deque(maxlen=64)
-        self._linked_connection_evidence = deque(maxlen=32)
+        self._hang_notices = deque(maxlen=32)
         if isinstance(diagnostics, LocalDiagnostics):
-            diagnostics.stability_publish = self._accept_stability_notice
-            diagnostics.stability_connection_publish = self._accept_connection_tray_notice
             diagnostics.hang_publish = self._accept_hang_notice
         self.batch = None
         self.checks = {}
@@ -308,91 +306,16 @@ class DeviceWeb:
         if host is not None:
             host.tick()
 
-    def _accept_stability_notice(self, text):
-        """Never wait on the UI lock from the collection coordinator."""
-        if not self.lock.acquire(blocking=False):
-            return False
-        try:
-            if (self.closed or self.handoff_pending or not self.alerts_enabled
-                    or len(self._stability_notices) >= self._stability_notices.maxlen):
-                return False
-            self._stability_notices.append({"kind":"ap_stability", "id":"AP",
-                                            "status":text, "at":int(time.time())})
-            return True
-        finally:
-            self.lock.release()
-
-    def _accept_connection_tray_notice(self, notice):
-        """Replace only an exact, still-queued Hang candidate for this one Down episode."""
-        from .ap_stability_alerts import ConnectionTrayNotice
-
-        if not isinstance(notice, ConnectionTrayNotice) or not self.lock.acquire(blocking=False):
-            return False
-        try:
-            now = int(time.time())
-            if (self.closed or self.handoff_pending or self._paused_targets
-                    or not self.alerts_enabled or not notice.down_at <= now <= notice.expires_at):
-                return False
-            candidate = {"kind":"ap_stability", "id":"AP","status":notice.text,
-                         "incident_id":notice.incident_id,"at":notice.down_at,"expires_at":notice.expires_at,
-                         "hang_refs":notice.hang_refs}
-            # An accepted native Hang balloon already warned about this
-            # exact observation. Mark the later Down notice consumed without
-            # evicting another AP, or changing durable incident/recovery data.
-            if any(ref in notice.hang_refs and 0 <= now - shown_at <= 1800
-                   for ref, shown_at in self._shown_hang_notices):
-                self.alert_history.appendleft({k:candidate[k] for k in ("kind","id","status","at")})
-                self._linked_connection_evidence.append(candidate)
-                return True
-            kept, inserted = [], False
-            for event in self._stability_notices:
-                if (event["kind"] == "hang_suspect" and now <= event.get("expires_at", 0)
-                        and (event.get("incident_id"),event.get("observed_at")) in notice.hang_refs):
-                    if not inserted:
-                        kept.append(candidate)
-                        inserted = True
-                else:
-                    kept.append(event)
-            if not inserted:
-                if len(kept) == self._stability_notices.maxlen:
-                    return False
-                kept.append(candidate)
-            self._stability_notices.clear()
-            self._stability_notices.extend(kept)
-            return True
-        finally:
-            self.lock.release()
-
-    def poll_linked_connection_evidence(self):
-        """Read consumed Down evidence once without issuing another popup."""
-        with self.lock:
-            now=int(time.time())
-            events=tuple(event for event in self._linked_connection_evidence
-                         if self.alerts_enabled and not (self.closed or self.handoff_pending or self._paused_targets)
-                         and now<=event["expires_at"])
-            self._linked_connection_evidence.clear()
-            return events
-
-    def note_hang_tray_accepted(self, event):
-        """Remember only exact, non-expired Windows shell acceptances in this process."""
-        incident, observed = event.get("incident_id"), event.get("observed_at")
-        now = int(time.time())
-        if (not isinstance(incident,str) or not re.fullmatch(r"[a-f0-9]{32}",incident)
-                or type(observed) is not int or not 0 <= now - observed <= 210
-                or now > event.get("expires_at",0)):
-            return
-        with self.lock:
-            if not self.closed and not self.handoff_pending and self.alerts_enabled and not self._paused_targets:
-                self._shown_hang_notices.append(((incident,observed),now))
-
     def _accept_hang_notice(self, event):
+        if not isinstance(event, dict) or event.get("kind") != "hang_suspect":
+            return False
         if not self.lock.acquire(blocking=False):
             return False
         try:
             if (self.closed or self.handoff_pending or self._paused_targets or not self.alerts_enabled
-                    or len(self._stability_notices) >= self._stability_notices.maxlen):
+                    or len(self._hang_notices) >= self._hang_notices.maxlen):
                 return False
-            self._stability_notices.append(event)
+            self._hang_notices.append(event)
             return True
         finally:
             self.lock.release()
@@ -442,9 +365,9 @@ class DeviceWeb:
                        "status":f"수집 볼륨 여유 {free/1e9:.1f} GB · 저장 공간 주의"}
                 self.alert_history.appendleft(event)
                 events.append(event)
-            if self._stability_notices:
-                candidate = self._stability_notices.popleft()
-                if (candidate["kind"] != "hang_suspect" and "expires_at" not in candidate) or (
+            if self._hang_notices:
+                candidate = self._hang_notices.popleft()
+                if (candidate.get("kind") == "hang_suspect" and
                     not self.handoff_pending and not self._paused_targets
                     and int(time.time()) <= candidate.get("expires_at", 0)
                 ):
@@ -552,38 +475,84 @@ class DeviceWeb:
             self.intervention_history_incomplete = True
             record_suppressed_exception("device_web.close_interventions", exc)
 
-    def toggle_collection_pause(self):
-        """Remember only the operator's continuous targets, never one-shot probes or new devices."""
+    def _collection_identities(self):
+        read = getattr(self.profiles, "collection_identities", None)
+        return read() if read else self._saved()
+
+    def _selection_guard(self):
+        # Opaque, process-local binding. Never serialize account revisions.
+        state = (self.observation_scope_revision, self._collection_epoch, self._collection_identities(),
+                 tuple(p.id for p in self._paused_targets), self._paused_hosts(),
+                 getattr(self.profiles, "_shared_session_epoch", None),
+                 getattr(self.profiles, "device_batch_reviews", lambda: {})(),
+                 bool(getattr(self.monitor, "login_blocked", False)))
+        if self._selection_state != state:
+            self._selection_state = state
+            self._selection_token = secrets.token_hex(16)
+        return self._selection_token
+
+    def _continuous_ids(self):
+        ids = set(self.monitored)
+        if self.batch is not None and not self.batch.probe:
+            ids.update(p.id for p in self.batch.remaining)
+        return ids
+
+    def _resume_targets(self, *, password=None):
+        if self._ownership() != "idle" or self.batch or self._exception_probe:
+            raise ValueError("기존 수집 연결 종료 후 현황에서 다시 확인하세요.")
+        saved = self._saved()
+        paused = self._paused_targets
+        ids = tuple(p.id for p in paused)
+        current = self._collection_identities()
+        if (not ids or set(ids) != self._pause_identities.keys()
+                or any(saved.get(p.id) != p or current.get(p.id) != self._pause_identities[p.id] for p in paused)):
+            raise ValueError("일시정지한 장비나 계정이 바뀌었습니다. 현황에서 수집 대상을 다시 확인하세요.")
+        self._selected_targets(ids, resume=True)
+        reviews = getattr(self.profiles, "device_batch_reviews", lambda: {})()
+        if any(i in reviews for i in ids):
+            raise ValueError("현황에서 신규 장비 확인 후 재개하세요.")
+        exceptions = getattr(self.profiles, "exception_metadata", lambda: {})()
+        shared = any(i not in exceptions for i in ids)
+        if password is not None:
+            self._selection_password({"password":password}, saved, shared=shared)
+        if shared and not self.profiles.shared_credentials()[1]:
+            raise ValueError("현황에서 재개 대상을 확인하고 비밀번호를 입력하세요.")
+        return paused
+
+    def toggle_collection_pause(self, *, expected=None):
+        """Apply only the action and targets that the operator saw in the tray."""
         with self.lock:
             if self.closed or self.handoff_pending:
                 raise ValueError("로컬 수집을 사용할 수 없습니다.")
+            ids = self._continuous_ids()
+            if expected is not None and (
+                    expected.collection_epoch != self._collection_epoch
+                    or expected.scope_revision != self.observation_scope_revision
+                    or expected.paused != bool(self._paused_targets)
+                    or expected.paused_ids != tuple(p.id for p in self._paused_targets)
+                    or set(expected.monitored_ids + expected.pending_monitor_ids) != ids):
+                raise ValueError("수집 상태가 바뀌었습니다. 현황에서 대상을 다시 확인하세요.")
             saved = self._saved()
             if self._paused_targets:
-                if self._ownership() != "idle":
-                    raise ValueError("기존 수집 연결 정리 후 다시 시도하세요.")
-                targets = [p for p in self._paused_targets if saved.get(p.id) == p]
-                if not targets:
-                    self._paused_targets = ()
-                    raise ValueError("장비 설정이 바뀌었습니다. 대시보드에서 점검을 시작하세요.")
+                targets = self._resume_targets()
                 self._begin_sequence("resume", None, targets=targets)
                 self._paused_targets = ()
+                self._pause_identities.clear()
                 return
-            ids = set(self.monitored)
-            if self.batch is not None and not self.batch.probe:
-                ids.update(p.id for p in self.batch.remaining)
             targets = tuple(p for p in saved.values() if p.id in ids)
-            if not targets:
-                raise ValueError("대시보드에서 연속 수집을 먼저 시작하세요.")
+            if not targets or len(targets) != len(ids):
+                raise ValueError("현황에서 정기 수집 대상을 확인하세요.")
+            identities = self._collection_identities()
+            if any(p.id not in identities for p in targets):
+                raise ValueError("장비 목록이 변경되었습니다. 현황에서 정기 수집 대상을 다시 확인하세요.")
+            self._pause_identities = {p.id: identities[p.id] for p in targets}
+            self._collection_epoch += 1
             interrupted = self._running_commands_for(p.id for p in targets)
             self.startup.invalidate()
             self._paused_targets = targets
             # Do not replay queued Hang notices if collection resumes before
-            # the tray timer runs. Legacy AP stability notices are unchanged.
-            pending = [event for event in self._stability_notices
-                       if event["kind"] != "hang_suspect" and "expires_at" not in event]
-            self._linked_connection_evidence.clear()
-            self._stability_notices.clear()
-            self._stability_notices.extend(pending)
+            # the tray timer runs.
+            self._hang_notices.clear()
             self._cancel_batch()
             self._cancel_exception_probe()
             self.monitored.clear()
@@ -685,6 +654,9 @@ class DeviceWeb:
                 closed=bool(self.closed or monitor_closed),
                 handoff_pending=bool(self.handoff_pending),
                 paused=bool(self._paused_targets),
+                paused_ids=tuple(p.id for p in self._paused_targets),
+                collection_epoch=self._collection_epoch,scope_revision=self.observation_scope_revision,
+                previously_started=bool(self._started_ids),
                 ownership=ownership,
                 interval=self.interval,
                 registered_count=len(self._registered_ids),
@@ -710,8 +682,10 @@ class DeviceWeb:
         paused_hosts=self._paused_hosts()
         login_blocked = bool(getattr(self.monitor,"login_blocked",False))
         owner = self._ownership()
-        selection_available = (not self.handoff_pending and not self._paused_targets
+        resume_ids = {p.id for p in self._paused_targets if saved.get(p.id) == p}
+        selection_available = (not self.handoff_pending and not self.batch and not self._exception_probe
                                and owner not in ("draining","close_unconfirmed"))
+        pending = self._continuous_ids()
         review=getattr(self.profiles,"device_batch_reviews",lambda:{})()
         entries = []
         states = {}
@@ -773,7 +747,11 @@ class DeviceWeb:
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
                 "preflight": preflight,
-                "can_start_selected": selection_available and self._eligible_for_selection(
+                "tray_paused": slot in resume_ids,
+                "previously_started": slot in self._started_ids,
+                "collection_pending": slot in pending and slot not in self.monitored,
+                "can_start_selected": selection_available and (not self._paused_targets or slot in resume_ids)
+                and slot not in pending and self._eligible_for_selection(
                     review.get(slot), state, p.host in paused_hosts, exception_map.get(slot), login_blocked),
                 "can_start": slot not in review and p.host not in paused_hosts and not state.get("running") and
                     (exception_map[slot]["has_password"] if slot in exception_map else bool(password)),
@@ -878,6 +856,7 @@ class DeviceWeb:
             ],
         }
         return {"local_ownership": owner, "collector_version": __version__,
+                "selection_token": self._selection_guard(),
                 "observation_scope_revision": self.observation_scope_revision,
                 "handoff_pending": self.handoff_pending, "core_only": self.core_only,
                 "header_control": header_control, "login_blocked": login_blocked,
@@ -934,8 +913,7 @@ class DeviceWeb:
 
     def _registration_available(self):
         try:
-            return (not self.closed and not self.handoff_pending and not self._paused_targets and
-                    (self.service_status is None or self.service_status() in ("stopped","missing")))
+            return not self.closed and not self.handoff_pending and not self._paused_targets
         except (OSError,RuntimeError):
             return False
 
@@ -1057,15 +1035,37 @@ class DeviceWeb:
 
     def _selection(self, data):
         ids = data.get("ids")
-        if (not {"action","ids","revision"} <= data.keys() <= {"action","ids","revision","password"}
+        start = data.get("action") == "start_selected"
+        mode = data.get("mode", "selected")
+        allowed = {"action","ids","revision","password"}
+        if start:
+            allowed.update(("selection_token","mode"))
+        if (not {"action","ids","revision"} <= data.keys() <= allowed
                 or type(data["revision"]) is not int or data["revision"] != self.observation_scope_revision
-                or type(ids) is not list or not 1 <= len(ids) <= 20
+                or type(ids) is not list or not ids or mode not in ("selected","existing","resume")
                 or any(type(i) is not str or not ID.fullmatch(i) for i in ids)
                 or len(set(ids)) != len(ids)):
             raise ValueError("최신 장비 목록에서 확인할 장비를 선택하세요.")
-        if (self.batch or self._exception_probe or self.startup.pending() or not self._registration_available()
+        if ("selection_token" in data or "mode" in data) and data.get("selection_token") != self._selection_guard():
+            raise ValueError("장비나 계정이 변경되었습니다. 현황에서 대상을 다시 선택하세요.")
+        if (self.batch or self._exception_probe or self.startup.pending() or self.closed or self.handoff_pending
+                or bool(self._paused_targets)!=(mode=="resume")
                 or self._ownership() in ("draining","close_unconfirmed")):
-            raise ValueError("진행 중인 연결 작업과 수집 소유권을 확인하세요.")
+            raise ValueError("수집 상태가 바뀌었습니다. 현황에서 대상을 다시 확인하세요.")
+        if mode=="existing":
+            current = self._saved()
+            reviews = self.profiles.device_batch_reviews()
+            paused = self._paused_hosts()
+            exceptions = self.profiles.exception_metadata()
+            blocked = getattr(self.monitor,"login_blocked",False)
+            pending = self._continuous_ids()
+            defaults = {i for i,p in current.items() if i not in reviews and i not in pending
+                        and self._eligible_for_selection(None,self.monitor.state(i),p.host in paused,
+                                                         exceptions.get(i),blocked)}
+            if set(ids) != defaults:
+                raise ValueError("기존 일괄 대상이 바뀌었습니다. 현황에서 대상을 다시 확인하세요.")
+        elif len(ids)>20 and not (mode=="resume" and set(ids)=={p.id for p in self._paused_targets}):
+            raise ValueError("직접 선택은 한 번에 20대까지 가능합니다. 대상을 줄여 주세요.")
         return tuple(ids)
 
     def _selection_password(self, data, saved, *, shared=True):
@@ -1082,14 +1082,19 @@ class DeviceWeb:
                 and (review is None or review["state"] in ("verified_mm","verified_wlc"))
                 and (bool(exception["has_password"]) if exception is not None else not blocked))
 
-    def _selected_targets(self, ids):
-        if (self.batch or self._exception_probe or not self._registration_available()
+    def _selected_targets(self, ids, *, resume=False):
+        if (self.batch or self._exception_probe or self.closed or self.handoff_pending
+                or resume != bool(self._paused_targets)
                 or self._ownership() in ("draining","close_unconfirmed")):
-            raise ValueError("진행 중인 연결 작업과 수집 소유권을 확인하세요.")
+            raise ValueError("진행 중인 연결 작업과 수집 상태를 확인하세요.")
         saved = self._saved()
-        reviews = self.profiles.device_batch_reviews()
+        if resume and not set(ids) <= {p.id for p in self._paused_targets if saved.get(p.id)==p}:
+            raise ValueError("일시정지한 장비만 다시 선택하세요.")
+        if set(ids) & self._continuous_ids():
+            raise ValueError("이미 수집을 요청한 장비입니다. 현황에서 다시 확인하세요.")
+        reviews = getattr(self.profiles,"device_batch_reviews",lambda:{})()
         paused = self._paused_hosts()
-        exceptions = self.profiles.exception_metadata()
+        exceptions = getattr(self.profiles,"exception_metadata",lambda:{})()
         blocked = getattr(self.monitor,"login_blocked",False)
         if any(i not in saved or not self._eligible_for_selection(
                 reviews.get(i), self.monitor.state(i), saved[i].host in paused, exceptions.get(i), blocked)
@@ -1100,17 +1105,21 @@ class DeviceWeb:
     def _retry_ids(self, owner, previous):
         original = self.startup.retry_selection(owner, previous)
         saved = self._saved()
-        if any(i not in saved or saved[i].host != host for i,host in original):
+        identities = self._collection_identities()
+        if any(i not in saved or identities.get(i) != identity for i,identity in original):
             raise ValueError("등록 장비가 바뀌었습니다. 현황에서 대상을 다시 선택하세요.")
-        if (self.batch or self._exception_probe or not self._registration_available()
+        if (self.batch or self._exception_probe or self.closed or self.handoff_pending
                 or self._ownership() in ("draining","close_unconfirmed")):
             return ()
         reviews = self.profiles.device_batch_reviews()
         paused = self._paused_hosts()
         exceptions = self.profiles.exception_metadata()
         blocked = getattr(self.monitor, "login_blocked", False)
-        return tuple(i for i,host in original if self._eligible_for_selection(
-            reviews.get(i), self.monitor.state(i), host in paused, exceptions.get(i), blocked))
+        pending = self._continuous_ids()
+        resume_ids = {p.id for p in self._paused_targets if saved.get(p.id) == p}
+        return tuple(i for i,_ in original if i not in pending and (not self._paused_targets or i in resume_ids)
+                     and self._eligible_for_selection(reviews.get(i), self.monitor.state(i),
+                                                      saved[i].host in paused, exceptions.get(i), blocked))
 
     def _begin_registration(self, data, *, authorized=None, preserve_hold=False):
         ids = self._selection(data)
@@ -1194,12 +1203,14 @@ class DeviceWeb:
             batch.active[profile.id]=login
             self.checks[profile.id]="testing"
             return login
+        if batch.identities and self._collection_identities().get(profile.id) != batch.identities.get(profile.id):
+            raise ValueError("선택한 장비나 계정이 변경되었습니다. 현황에서 다시 선택하세요.")
         if batch.selected:
             if (not self._registration_available() or batch.review_revision != self.observation_scope_revision
                     or (batch.registration_authorized is not None and not batch.registration_authorized())
                     or self._saved().get(profile.id) != profile or profile.host in self._paused_hosts()
                     or self.monitor.state(profile.id).get("running")):
-                raise ValueError("선택한 장비의 점검 범위가 변경되었습니다.")
+                raise ValueError("선택한 장비의 수집 범위가 변경되었습니다.")
             batch.startup.selection_ready[profile.id] = Event()
             review = self.profiles.device_batch_reviews().get(profile.id)
             if review is not None:
@@ -1236,6 +1247,7 @@ class DeviceWeb:
             self._oneshot_kinds[profile.id] = "probe"
         else:
             self.monitored.add(profile.id)
+            self._started_ids.add(profile.id)
             self._oneshot_kinds.pop(profile.id, None)
         return login
 
@@ -1431,8 +1443,8 @@ class DeviceWeb:
             raise ValueError("연결할 장비를 등록하거나 진행 중인 점검을 중지하세요.")
         begin_verify = getattr(self.monitor, "begin_login_verification", None)
         only_exception=single and getattr(self.profiles,"account_override",lambda _:None)(targets[0]) is not None
-        if selected:
-            exceptions = self.profiles.exception_metadata()
+        if selected or action in ("resume", "start_one"):
+            exceptions = getattr(self.profiles,"exception_metadata",lambda:{})()
             if any(p.id not in exceptions for p in targets):
                 begin = getattr(self.monitor, "begin_reviewed_login_verification", None)
                 if getattr(self.monitor,"login_blocked",False) or (callable(begin) and not begin()):
@@ -1446,12 +1458,15 @@ class DeviceWeb:
         from .startup_recovery import CURRENT
         batch = _LoginBatch(deque(targets), probe, max_parallel=1 if selected else max_parallel,
                             preflight=preflight, startup=CURRENT.get(), selected=selected,
+                            identities=self._collection_identities() if selected or action=="resume" else {},
                             review_revision=self.observation_scope_revision, registration_authorized=authorized)
         if not probe and not single and len(targets)>1 and isinstance(self.monitor, DeviceMonitor):
             window=min(_START_STAGGER_WINDOW_SECONDS, len(targets)*_START_STAGGER_STEP_SECONDS)
             batch.start_offsets=dict(zip((p.id for p in targets),stagger_offsets(len(targets),window)))
             batch.epoch=time.monotonic()
         login = self._next_login(batch)
+        if not probe:
+            self._collection_epoch += 1
         for p in batch.remaining:
             self.checks[p.id] = "pending"
         self.batch = batch
@@ -1563,6 +1578,12 @@ class DeviceWeb:
                 instant=True,
             )
         if account_changed:
+            # A paused set belongs to the old account. A new identity always
+            # needs an explicit selection, never an automatic resume.
+            if self._paused_targets:
+                self._paused_targets = ()
+                self._pause_identities.clear()
+                self._collection_epoch += 1
             self._cancel_batch()
             if not before_exceptions:
                 self.captures.clear()
@@ -1579,6 +1600,7 @@ class DeviceWeb:
             current = after.get(id)
             if current is None or current.host != old.host:
                 self._close_interventions(id, removed=True)
+                self._started_ids.discard(id)
                 self._paused_targets = tuple(p for p in self._paused_targets if p.id != id)
             if (current is not None and id in before_exceptions and id in after_exceptions and
                     all(getattr(current,k)==getattr(old,k) for k in ("host","fingerprint","known_hosts"))):
@@ -1730,10 +1752,10 @@ class DeviceWeb:
         if action in ("start_selected", "selected_start_status", "selected_start_preview"):
             if any(type(data[k]) is not str or not re.fullmatch("[0-9a-f]{32}",data[k])
                    for k in ("request_id","retry_of") if k in data):
-                raise ValueError("점검 요청 번호를 확인하세요.")
+                raise ValueError("수집 요청 번호를 확인하세요.")
             if action == "selected_start_status":
                 if set(data) != {"action","request_id"}:
-                    raise ValueError("점검 요청 번호를 확인하세요.")
+                    raise ValueError("수집 요청 번호를 확인하세요.")
                 if authorized is not None and not authorized():
                     raise ExportDenied("local session changed")
                 return (self.startup.selected_receipt(owner, data["request_id"])
@@ -1747,12 +1769,13 @@ class DeviceWeb:
             if "password" in data:allowed|={"password","remember"}
             if (set(data)!=allowed or type(data.get("header_revision")) is not int
                     or ("password" in data and (type(data["password"]) is not str or not 1<=len(data["password"])<=1024 or type(data["remember"]) is not bool))):
-                raise ValueError("점검 시작 요청을 확인하세요.")
-            return self.startup.begin(data)
+                raise ValueError("정기 수집 시작 요청을 확인하세요.")
+            # A second tab must be able to join an in-progress start without
+            # waiting for the storage/ownership lock held by the first worker.
+            return self.startup.begin({**data,"start_epoch":self._collection_epoch})
         from .startup_recovery import CURRENT
         if action in ("header_start","start_with_session_password","start_all","start_one","configure_start","resume_wlc") and CURRENT.get() is None and self.startup.pending():
             raise CollectionBusy(reason="owner_active")
-        if action=="prepare_handoff" and set(data)=={"action"}:self.startup.invalidate()
         if action=="stop_all" and set(data)<={"action","confirm_reboot_observation"} and type(data.get("confirm_reboot_observation",False)) is bool:
             self.startup.cancel_preparation()
         with self.lock:
@@ -1760,6 +1783,13 @@ class DeviceWeb:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
             if authorized is not None and not authorized():
                 raise ExportDenied("local session changed")
+            if action in ("pause_wlc", "resume_wlc"):
+                if self._paused_targets:
+                    raise ValueError("전체 수집이 일시정지됐습니다. 현황에서 재개할 장비를 먼저 확인하세요.")
+                if "selection_token" in data:
+                    if data["selection_token"] != self._selection_guard():
+                        raise ValueError("장비나 수집 상태가 바뀌었습니다. 현황에서 장비를 다시 확인하세요.")
+                    data = {k:v for k,v in data.items() if k!="selection_token"}
             if "header_revision" in data and action in {
                     "header_start", "start_with_session_password", "pause_wlc", "resume_wlc",
                     "header_stop_one", "stop_all"}:
@@ -1780,31 +1810,6 @@ class DeviceWeb:
             if self._paused_targets and action in ("configure_start", "start_all", "test_all", "test_one",
                                                    "test_wlc_exception", "retry_collection"):
                 raise ValueError("트레이에서 수집을 재개한 뒤 다시 시도하세요.")
-            if self.service_status is not None and action in ("test_one","test_all","test_wlc_exception"):
-                from .hang_local_client import LocalServiceUnavailable, service_request
-                service_state = self.service_status()
-                if service_state not in ("stopped","missing"):
-                    if service_state != "running" or action == "test_wlc_exception":
-                        raise LocalServiceUnavailable("service_owner_unavailable")
-                    saved = self._saved()
-                    if action == "test_one" and set(data) == {"action","id"} and data["id"] in saved:
-                        targets = [saved[data["id"]]]
-                    elif action == "test_all" and set(data) == {"action"}:
-                        targets = list(saved.values())
-                    else:
-                        raise ValueError("저장된 WLC의 연결 시험을 선택하세요.")
-                    paused_hosts = self._paused_hosts()
-                    if action == "test_one" and targets[0].host in paused_hosts:
-                        raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
-                    review=getattr(self.profiles,"device_batch_reviews",lambda:{})()
-                    targets=[t for t in targets if t.host not in paused_hosts and t.id not in review]
-                    if not targets:
-                        raise ValueError("연결 시험을 하려면 등록된 WLC의 일시정지를 먼저 해제하세요.")
-                    result, payload = service_request("POST","/api/hang/probe",{
-                        "targets":[{"id":t.id,"ip":t.host} for t in targets]})
-                    if result != 200:
-                        raise LocalServiceUnavailable("service_owner_unavailable")
-                    return payload
             if action == "read":
                 if set(data) - {"filters"} != {"action", "id", "table", "page"}:
                     raise ValueError("조회 요청을 확인하세요.")
@@ -1824,62 +1829,6 @@ class DeviceWeb:
                     raise ValueError("검색 범위를 확인하세요.")
                 filters = validate_observation_filters(data.get("filters", all_filters()), table)
                 return self._snapshot(None, table, page, query=query.strip(), filters=filters)
-            if action in ("service_setup", "service_dashboard"):
-                if set(data) != {"action"}:
-                    raise ValueError("운영 화면 요청을 확인하세요.")
-                # Resolve only after an explicit handoff and confirmed local drain.
-                # Never accept a URL, proxy credentials, probe WLCs, or start SCM.
-                drained = self.handoff_pending and self._ownership() == "idle"
-                if action == "service_setup":
-                    try:
-                        state = self.service_status() if self.service_status else "unknown"
-                    except (OSError, RuntimeError):
-                        state = "unknown"
-                    if state not in ("missing", "stopped", "starting", "running", "stopping", "other"):
-                        state = "unknown"
-                    if not drained:
-                        return {"service": state, "address": "handoff_required"}
-                elif not drained:
-                    raise CollectionBusy("local handoff not ready", reason="handoff_pending")
-                try:
-                    value = self.service_endpoint() if self.service_endpoint else None
-                    endpoint = dashboard_url(value) if value is not None else None
-                except (OSError, ValueError, RuntimeError):
-                    endpoint = None
-                if action == "service_setup":
-                    return {"service": state, "address": "approved" if endpoint else "unavailable"}
-                return {"url": endpoint}
-            if action in ("prepare_handoff", "enable_local"):
-                if set(data) != {"action"}:
-                    raise ValueError("수집 전환 요청을 확인하세요.")
-                if action == "prepare_handoff":
-                    # Serialize with every web start/save request. Set the latch
-                    # before cancellation so an error cannot reopen collection.
-                    if not self.handoff_pending:
-                        self.observation_scope_revision += 1
-                    self.handoff_pending = True
-                    self._paused_targets = ()
-                    self.captures.clear()
-                    self._cancel_batch()
-                    self._cancel_exception_probe()
-                    self.checks.clear()
-                    self.monitored.clear()
-                    self._oneshot_kinds.clear()
-                    self.alert_conditions.clear()
-                    self._registration_receipts.invalidate()
-                    self.monitor.stop_all()
-                else:
-                    # No automatic reconnect and no inference about SCM state.
-                    # A subsequent explicit start still acquires the shared
-                    # machine guard and checks the actual SCM state.
-                    if self._ownership() != "idle":
-                        raise CollectionBusy("local collection drain unconfirmed",
-                                             reason="handoff_pending")
-                    if self.handoff_pending:
-                        self.observation_scope_revision += 1
-                    self.handoff_pending = False
-                return {"ok": True, "local_ownership": self._ownership(),
-                        "handoff_pending": self.handoff_pending}
             if action == "display_groups" and set(data) == {"action"}:
                 return self.profiles.display_groups()
             if action == "set_display_groups" and set(data) == {"action", "groups", "revision"}:
@@ -1991,17 +1940,16 @@ class DeviceWeb:
                     self.profiles.set_alerts_enabled(data["enabled"])
                     self.alerts_enabled = data["enabled"]
                     if not self.alerts_enabled:
-                        self._stability_notices.clear()
-                        self._linked_connection_evidence.clear()
+                        self._hang_notices.clear()
                     self.alert_conditions.clear()
                 return self._saved_settings_result("desktop_alerts_changed",changed)
             id = data.get("id")
             if action == "stop_all":
                 if not set(data) <= {"action", "confirm_reboot_observation"}:
-                    raise ValueError("전체 점검 중지 요청을 확인하세요.")
+                    raise ValueError("전체 정기 수집 중지 요청을 확인하세요.")
                 confirm_reboot = data.get("confirm_reboot_observation", False)
                 if type(confirm_reboot) is not bool:
-                    raise ValueError("전체 점검 중지 요청을 확인하세요.")
+                    raise ValueError("전체 정기 수집 중지 요청을 확인하세요.")
                 blocking = []
                 try:
                     ops = getattr(self, "operations", None)
@@ -2022,6 +1970,7 @@ class DeviceWeb:
                 if self.batch is not None and not self.batch.probe:
                     active.update(p.id for p in self.batch.remaining)
                 active_ids = sorted(active)
+                self._collection_epoch += 1
                 interrupted = self._running_commands_for(active_ids)
                 self._paused_targets = ()
                 self._cancel_batch()
@@ -2037,7 +1986,7 @@ class DeviceWeb:
                         target="ALL",
                         targets=active_ids,
                         interrupted_commands=interrupted,
-                        detail="사용자 전체 점검 중지",
+                        detail="사용자 전체 정기 수집 중지",
                     )
                 recorded = self._record_desktop_audit("desktop_collection_stopped", "all")
                 return {"ok": True, "stopped": True} if recorded else {"ok": True, "stopped": True, "audit_recorded": False}
@@ -2071,7 +2020,7 @@ class DeviceWeb:
                             target=id,
                             targets=[id],
                             interrupted_commands=interrupted,
-                            detail="사용자 개별 장비 점검 중지",
+                            detail="사용자 개별 장비 정기 수집 중지",
                         )
                 else:
                     self.captures.invalidate_owner(id)
@@ -2082,6 +2031,7 @@ class DeviceWeb:
                     if callable(forget_rf):
                         forget_rf(id)
                     self.profiles.remove(id)
+                    self._started_ids.discard(id)
                     self._close_interventions(id, removed=True)
                     self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)
@@ -2093,34 +2043,46 @@ class DeviceWeb:
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
             if action == "selected_start_preview":
                 if set(data) != {"action","retry_of"}:
-                    raise ValueError("복구할 점검 요청을 확인하세요.")
+                    raise ValueError("복구할 수집 요청을 확인하세요.")
+                ids = self._retry_ids(owner, data["retry_of"])
+                mode = "resume" if self._paused_targets else "existing" if len(ids)>20 else "selected"
                 return {"ok":True, "revision":self.observation_scope_revision,
-                        "ids":list(self._retry_ids(owner, data["retry_of"]))}
+                        "ids":list(ids), "mode":mode, "selection_token":self._selection_guard()}
             if action == "start_selected":
                 data = dict(data)
                 key = data.pop("request_id", None)
                 previous = data.pop("retry_of", None)
+                scope = None
                 if key is not None:
-                    # Check a replay before testing the *current* revision or binding
-                    # credentials. An admitted start can itself advance the revision.
-                    if (not {"action","ids","revision"} <= data.keys() <= {"action","ids","revision","password"}
+                    # Check a replay before testing the current revision or binding
+                    # credentials. The first admission can itself change the token.
+                    allowed = {"action","ids","revision","password","mode","selection_token"}
+                    if (not {"action","ids","revision"} <= data.keys() <= allowed
                             or type(data["ids"]) is not list or type(data["revision"]) is not int):
-                        raise ValueError("점검 요청을 확인하세요.")
-                    receipt = self.startup.selected_receipt(owner, key, (tuple(data["ids"]),data["revision"],previous))
+                        raise ValueError("수집 요청을 확인하세요.")
+                    scope = (tuple(data["ids"]), data["revision"], previous,
+                             data.get("mode", "selected"), data.get("selection_token"))
+                    receipt = self.startup.selected_receipt(owner, key, scope)
                     if receipt is not None:
                         return receipt
                 ids = self._selection(data)
                 if previous is not None and ids != self._retry_ids(owner, previous):
                     raise ValueError("복구 대상이 변경됐습니다. 시작 가능한 장비를 다시 확인하세요.")
-                targets = self._selected_targets(ids)
+                resume = data.get("mode") == "resume"
+                targets = self._selected_targets(ids, resume=resume)
+                identities = self._collection_identities()
+                if any(p.id not in identities for p in targets):
+                    raise ValueError("등록 장비가 바뀌었습니다. 현황에서 대상을 다시 선택하세요.")
                 exceptions = self.profiles.exception_metadata()
                 shared = any(i not in exceptions for i in ids)
                 self._selection_password(data, self._saved(), shared=shared)
                 if shared and not self.profiles.shared_credentials()[1]:
                     raise ValueError("공통 조회 계정의 비밀번호를 입력하세요.")
                 return self.startup.begin({"action":action, "ids":ids, "header_revision":data["revision"],
+                                           "selection_token":self._selection_guard(), "resume":resume,
                                            "authorized":authorized}, owner=owner, request_id=key,
-                                          selected_hosts=tuple(p.host for p in targets), retry_of=previous)
+                                          request_scope=scope, retry_of=previous,
+                                          selected_identities=tuple(identities[p.id] for p in targets))
             if action == "start_with_session_password":
                 if not set(data) <= {"action", "password", "remember"} or "password" not in data:
                     raise ValueError("세션 비밀번호 요청을 확인하세요.")
@@ -2131,6 +2093,12 @@ class DeviceWeb:
                 saved = self._saved()
                 if not saved:
                     raise ValueError("등록된 WLC가 없습니다. 장비 및 계정에서 WLC를 먼저 등록하세요.")
+                if self._paused_targets:
+                    if remember:
+                        raise ValueError("재개할 장비의 비밀번호는 이번 실행에만 사용하세요.")
+                    self._resume_targets(password=pw)
+                    self.toggle_collection_pause()
+                    return {"ok":True,"resumed":True}
                 disposition = self._start_all_disposition(list(saved.values()))
                 if disposition is not None:
                     return disposition
@@ -2145,7 +2113,7 @@ class DeviceWeb:
                 return result if recorded else {**result, "audit_recorded": False}
             if action == "header_start":
                 if set(data) != {"action"}:
-                    raise ValueError("점검 시작 요청을 확인하세요.")
+                    raise ValueError("정기 수집 시작 요청을 확인하세요.")
                 if self._paused_targets:
                     self.toggle_collection_pause()
                     recorded = self._record_desktop_audit("desktop_collection_started", "resume_tray")
@@ -2211,6 +2179,9 @@ class DeviceWeb:
                     return {"ok":True}
                 if self.batch is not None:
                     raise ValueError("진행 중인 연결 확인이 끝난 뒤 재개하세요.")
+                if (getattr(self.monitor,"login_blocked",False)
+                        and id not in getattr(self.profiles, "exception_metadata", lambda:{})()):
+                    raise ValueError("공통 계정 보호로 추가 로그인을 보류했습니다. 장비 및 계정에서 확인하세요.")
                 self.profiles.set_collection_paused(profile,False)
                 if id in getattr(self.profiles,"device_batch_reviews",lambda:{})():
                     # A pending device must remain eligible for review and explicit
@@ -2401,6 +2372,9 @@ class DeviceWeb:
                     raise ValueError("현재 점검 중인 장비만 지금 수집할 수 있습니다.")
                 self._begin_sequence("start_one", id)
                 return {"ok":True, "status":"requested"}
-            if action in ("test_one","preflight_one") and isinstance(id, str) and set(data) == {"action", "id"}:
+            if action in ("test_one","preflight_one") and isinstance(id, str):
+                # A slot ID can be reused when another tab replaces the roster.
+                if set(data) != {"action","id","selection_token"} or data["selection_token"] != self._selection_guard():
+                    raise ValueError("장비나 계정이 변경되었습니다. 현황에서 대상을 다시 선택하세요.")
                 return self._begin_sequence(action, id)
             raise ValueError("장비 설정 요청을 확인하세요.")

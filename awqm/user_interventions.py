@@ -19,7 +19,7 @@ from typing import Any
 KST = timezone(timedelta(hours=9))
 
 INTERVENTION_LABELS: dict[str, str] = {
-    "stop_all": "전체 점검 중지",
+    "stop_all": "전체 정기 수집 중지",
     "stop_wlc": "개별 장비 중지",
     "pause_wlc": "장비 일시정지",
     "pause_all": "전체 수집 일시정지",

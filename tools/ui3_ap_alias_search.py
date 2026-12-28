@@ -115,9 +115,8 @@ def main():
                 expect(rows).to_have_count(1)
                 expect(rows.first.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
                 expect(rows.first.locator(".ap-location-alias")).to_have_text("위치 별칭: "+alias)
-                if not page.locator("#obs-hub-wlc").is_visible():
-                    page.locator("#obs-radio-filter-details > summary").click()
-                page.locator("#obs-hub-wlc").select_option("WLC-1")
+                expect(page.locator("#global-wlc")).to_be_visible()
+                page.locator("#global-wlc").select_option("WLC-1")
                 expect(rows.first.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_have_count(0)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
                 req=page.request.post(base.rstrip("/")+"/api/desktop/analysis",data={"source":"/api/settings/ap-alias-backup"})
@@ -192,7 +191,7 @@ def main():
             new_label="본관 회의실"
             check_alias_backup(page,alias,new_label)
             rows=open_ap(page)
-            expect(page.locator("#obs-hub-query")).to_have_value(alias)
+            expect(page.locator("#obs-hub-query")).to_have_value("")
             page.locator("#obs-hub-query").fill(new_label)
             rows.get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
             open_ap_equipment(page)

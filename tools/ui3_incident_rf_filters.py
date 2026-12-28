@@ -12,12 +12,12 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.model import Radio
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server
 from tools.browser_validation import PASSWORD, ROLES, fixture_spki, login
 from tools.https_validation import certificate
@@ -82,16 +82,18 @@ def check(browser, url, *, service=False):
         login(page, url, "operator")
     else:
         page.goto(url)
-    tile = page.get_by_role("button", name="이상 의심 AP 3대 상세 조회")
+    tile = page.locator("[data-focus-key=overview-quality]")
     expect(tile).to_be_visible()
-    expect(tile).to_have_attribute("title", "무선 품질 이상 징후가 감지되어 추가 확인이 필요한 AP입니다. 실제 장애가 확정된 상태는 아닙니다.")
+    expect(tile).to_contain_text("확인 필요 AP")
     tile.click()
-    expect(page.get_by_role("list", name="이상 의심 AP 상세 목록")).to_be_visible()
+    expect(page.locator('[data-ap-review-mode="review"]')).to_have_attribute("aria-pressed","true")
+    page.locator("#ap-secondary-tools > summary").click()
+    page.locator("#ap-review-rf").click()
+    expect(page.get_by_role("list", name="무선 품질 주의·위험 AP 상세 목록")).to_be_visible()
     page.locator('#nav [data-view="observations"]').click()
     status_cards=page.get_by_role("group",name="AP 상태별 조회")
-    page.locator("#ap-secondary-tools > summary").click()
-    page.get_by_role("button",name="현재 장애 기록",exact=True).press("Enter")
-    from tools.ui3_routes import expand_incident_tools
+    page.locator("#nav [data-view=overview]").click()
+    open_secondary(page, "incidents")
     current = page.locator("[data-inc-tab=current]")
     expect(current).to_be_focused()
     expand_incident_tools(page)
@@ -101,10 +103,10 @@ def check(browser, url, *, service=False):
     formal = page.locator("#inc-current-formal")
     filters = page.locator("#incident-rf-filters")
     rows = panel.locator("tbody tr")
-    grouped = panel.get_by_role("list", name="이상 의심 AP 상세 목록")
+    grouped = panel.get_by_role("list", name="무선 품질 주의·위험 AP 상세 목록")
     expect(grouped.locator(":scope > li")).to_have_count(3)
     expect(grouped.get_by_role("button", name="Radio 상세")).to_have_count(3)
-    expect(panel.locator(".attention-summary")).to_contain_text("이상 의심 AP 3대")
+    expect(panel.locator(".attention-summary")).to_contain_text("무선 품질 주의·위험 AP 3대")
     expect(filters).to_be_visible()
     expect(page.locator("#global-query")).to_be_hidden()
     expect(rows).to_have_count(4)

@@ -22,7 +22,7 @@ from awqm.radio_observation_status import (
     evaluate_display_freshness,
     scheduled_radio_window,
 )
-from awqm.service_runtime import DashboardPublication
+from awqm.diagnostic_runtime import DashboardPublication
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
 from test_aos8 import sample

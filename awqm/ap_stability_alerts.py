@@ -90,19 +90,26 @@ def _subject(row):
     return row.get("common") or row.get("incident") or row.get("inspection")
 
 
-def _text(row, kind, level):
+def _text(row, kind, level, *, parent=None):
     if row.get("common"):
-        if kind == "recovery":
-            return "[공통 장애 복구] 구성 AP의 복구를 확인했습니다."
-        return "[공통 장애] 장애 관리에서 영향 AP와 상관 근거를 확인하세요."
+        # A group is observed together, but the common cause is not established.
+        parent = parent or {}
+        members = parent.get("members") or ()
+        target = f"AP {len(members)}대" if members else "여러 AP"
+        recovered = kind == "recovery"
+        stamp = parent.get("recovered_at" if recovered else "anchor") or row["at"]
+        mark = datetime.fromtimestamp(stamp, _KST).strftime("%m-%d %H:%M KST")
+        if recovered:
+            return f"[여러 AP 복구] {target}의 재연결 확인 · {mark}"
+        return f"[여러 AP 연결 끊김] {target} · {mark} · 공통 원인 미확인"
     title = {"recovery": "복구 확정", "reminder": "미확인 재안내"}.get(kind, _LABELS[level])
     if row.get("recurrence") and kind == "alert":
         title = "재발 · " + title
     mark = datetime.fromtimestamp(row["at"], _KST).strftime("%m-%d %H:%M KST")
     metrics = row.get("metrics", {}).get("60m", {})
     unit = (
-        f" · 60분 발생 {metrics['occurrences']}건, 완료 {metrics['cycles']}회"
-        if "occurrences" in metrics and "cycles" in metrics
+        f" · 최근 60분간 연결 끊김·가동시간 초기화 {metrics['occurrences']}건 · 재연결 {metrics['cycles']}회"
+        if all(type(metrics.get(key)) is int and metrics[key] >= 0 for key in ("occurrences", "cycles"))
         else ""
     )
     name = "".join(c for c in str(row.get("name", "")) if c.isprintable())[:64]
@@ -170,7 +177,7 @@ def enqueue(tx, previous, current, now):
             level=level,
             due=due,
             reason=reason,
-            text=_text(current, kind, level),
+            text=_text(current, kind, level, parent=tx.get("incidents", common) if common else None),
             state="suppressed" if reason else "pending",
         ),
     )
@@ -201,7 +208,7 @@ def recover_common(tx, parent, now):
             reason="",
             tray_process=_TRAY_PROCESS,
             level=0,
-            text=_text(sent, "recovery", 0),
+            text=_text(dict(sent, at=now), "recovery", 0, parent=parent),
         ),
     )
 
@@ -210,6 +217,7 @@ def _validate(tx, notice, now):
     """Re-check immediately before reserving the one delivery attempt."""
     row = tx.get("watermarks", notice["uid"], {})
     kind = notice["kind"]
+    parent = None
     if notice.get("common"):
         parent = tx.get("incidents", notice["incident"], {})
         if kind == "recovery":
@@ -280,7 +288,7 @@ def _validate(tx, notice, now):
             if notice["level"] == 4 and sent["incident"] != notice["incident"]:
                 continue
             return "cooldown"
-    notice["text"] = _text(row, kind, notice["level"])
+    notice["text"] = _text(row, kind, notice["level"], parent=parent)
     return ""
 
 

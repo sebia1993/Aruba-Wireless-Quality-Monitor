@@ -1049,7 +1049,7 @@ class DeviceMonitor:
 
     def recheck_role(self, profile, password):
         if self.role_gate is None:
-            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+            raise ValueError("AP 통신 정지 의심 감시(Hang)가 꺼져 있습니다.")
         with self._role_recheck_lock:
             current = self._role_rechecks.get(profile.id)
             if current and current[0] == profile.host and not current[1].done():
@@ -3223,27 +3223,6 @@ class DeviceMonitor:
                 break
             started_mono.clear()
             planned_attempts.clear()
-            # Coalesced inventory checks may use only a free heavy slot in an
-            # already scheduled regular round, after the usual CPU poll.
-            take_advance = getattr(self.diagnostics, "take_desktop_inventory_advance", None)
-            advanced_inventory = False
-            last_inventory = history.last_heavy_attempt.get(INVENTORY)
-            with self._lock:
-                accepted_slot = self._slots.get(profile.id)
-                room_for_advance = (accepted_slot is not None and accepted_slot.stopped is stopped
-                                    and not self._planned_maintenance_remaining_locked(profile, time.monotonic()))
-            if (room_for_advance and wireless and not once and not extra_focus and not retry_pending and factor == 1
-                    and not paging_hint and not slow_link and not stopped.is_set()
-                    and callable(take_advance) and last_inventory is not None
-                    and all(c[0] not in _HEAVY_COMMANDS for c in commands)
-                    and outcomes.get(INVENTORY, {}).get("status") == "parsed"
-                    and time.monotonic() >= history.isolation.until(INVENTORY)
-                    and time.monotonic() >= (history.last_heavy_round or 0) + interval):
-                wall, mono = time.time(), time.monotonic()
-                if take_advance(profile.id, session, wall, wall + command_due(INVENTORY) - mono,
-                                wall + last_inventory - mono, period(INVENTORY)) is True:
-                    commands = (*commands, next(c for c in COMMANDS if c[0] == INVENTORY))
-                    advanced_inventory = True
             # Freeze the tray-only plan from the same admitted command batch as
             # the real collector. This preserves all scheduler and transport
             # deadlines. A capacity wait or a new manual run cannot extend it.
@@ -3280,9 +3259,6 @@ class DeviceMonitor:
                 raise
             finally:
                 self._release_poll_slot()
-                record_advance = getattr(self.diagnostics, "record_desktop_inventory_advance", None)
-                if advanced_inventory and callable(record_advance):
-                    record_advance(profile.id, session, started=INVENTORY in started_mono)
             if stopped.is_set():
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
@@ -3585,7 +3561,8 @@ class DeviceMonitor:
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
-                    receipt_kw = ({"routine_receipt": routine_receipt}
+                    receipt_kw = ({"routine_receipt": routine_receipt,
+                                   "connection_round": wireless and not (once or extra_focus or retry_pending)}
                                   if getattr(self.diagnostics, "_receives_routine_receipts", False) is True else {})
                     lost, last_reply = self.diagnostics.accept(
                         profile.id, session, diagnostic_readings, at, attempted, sources, self.captures,

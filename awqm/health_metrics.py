@@ -154,7 +154,7 @@ class CollectionGapHistory:
 class HealthSampler:
     def __init__(self, owner, *, probe=process_usage, wal_probe=wal_bytes, clock=monotonic,
                  rss_limit=512 * 1024**2, wal_limit=128 * 1024**2):
-        self.owner = owner if owner in ("service", "desktop") else "unknown"
+        self.owner = owner if owner == "desktop" else "unknown"
         self._probe, self._wal, self._clock = probe, wal_probe, clock
         self._limits = (rss_limit, wal_limit)
         self._next = float("-inf")

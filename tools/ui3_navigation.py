@@ -14,7 +14,7 @@ from tools.browser_device_validation import server
 
 
 def verify_kpi_scope(p):
-    # Returning through the menu keeps local list state. A KPI opens its own population.
+    # The AP menu opens the review list without stale Radio filters. A KPI opens its own population.
     p.locator("#global-wlc").select_option("WLC-1")
     expect(p.locator('.controller-card[data-filter-match="false"]')).to_have_count(1)
     overview = p.locator("#nav [data-view=overview]")
@@ -25,7 +25,8 @@ def verify_kpi_scope(p):
         p.locator("#obs-hub-" + key).select_option(value)
     overview.click()
     p.locator("#nav [data-view=observations]").click()
-    expect(p.locator("#obs-hub-risk")).to_have_value("WATCH")
+    expect(p.locator("#obs-hub-risk")).to_have_value("")
+    expect(p.locator("#ap-mode-ap")).to_have_attribute("aria-pressed", "true")
     overview.click()
     with p.expect_request(lambda r: r.url.endswith("/api/desktop/analysis")
                           and r.post_data_json["source"].startswith("/api/radios?")) as request:
@@ -39,7 +40,7 @@ def verify_kpi_scope(p):
     expand_incident_tools(p)
     p.locator("[data-inc-panel=manual]").click()
     overview.click()
-    p.locator('[data-focus-key="kpi-incidents"]').click()
+    open_secondary(p, "incidents")
     expect(p.locator("[data-inc-tab=current]")).to_have_attribute("aria-selected", "true")
     expect(p.locator("#global-wlc")).to_have_value("WLC-1")
     overview.click()
@@ -81,7 +82,7 @@ def verify_operator_collection(page, devices):
     monitor.request_poll.assert_called_once_with("WLC-2")
     monitor.states.clear()
     page.evaluate("window.awqmRefreshDevices()")
-    expect(badge).to_have_text("수집 상태 미확인")
+    expect(badge).to_have_text("정기 수집 시작 전")
 
 
 def verify():
@@ -151,10 +152,10 @@ def verify():
             expect(second).to_be_focused()
             p.locator("#nav [data-view=observations]").click()
             p.locator("#global-wlc").select_option("WLC-1")
-            expect(p.locator("#obs-hub-wlc")).to_have_value("WLC-1")
+            expect(p.locator("#global-wlc")).to_have_value("WLC-1")
             p.locator("#global-wlc").select_option("WLC-2")
             expect(p.locator("#detail")).to_be_hidden()
-            expect(p.locator("#obs-hub-wlc")).to_have_value("WLC-2")
+            expect(p.locator("#global-wlc")).to_have_value("WLC-2")
             p.locator("#nav [data-view=settings]").click()
             open_settings_category(p, "장비 관리")
             columns = p.locator("#device-health .column-settings")

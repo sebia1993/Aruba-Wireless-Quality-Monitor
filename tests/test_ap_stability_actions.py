@@ -450,6 +450,19 @@ class Actions(unittest.TestCase):
         tick(90000)
         self.assertNotIn("AP-2", messages[-1])
 
+    def test_tray_metrics_distinguish_reconnections_from_completed_work(self):
+        from awqm.ap_stability_alerts import _text
+
+        row = sample(1, state="DOWN", severity="urgent")
+        row["metrics"] = {"60m": {"occurrences": 3, "cycles": 1}}
+        text = _text(row, "alert", 4)
+        self.assertIn("최근 60분간 연결 끊김·가동시간 초기화 3건 · 재연결 1회", text)
+        self.assertNotIn("완료", text)
+        row["metrics"]["60m"] = {"occurrences": 0, "cycles": 0}
+        self.assertIn("0건 · 재연결 0회", _text(row, "alert", 4))
+        row["metrics"]["60m"]["cycles"] = None
+        self.assertNotIn("재연결", _text(row, "alert", 4))
+
     def test_b05_common_parent_and_stale_suppress(self):
         self.configure(shadow=False, tray=True, deep=True, auto=True)
         rows = [sample(i, common="parent", severity="urgent", state="DOWN") for i in range(3)]
@@ -553,6 +566,10 @@ class Actions(unittest.TestCase):
             confirm_common(tx, parent, NOW + 601, "operator", "verified")
         tick(601)
         self.assertEqual(len(messages), 1)
+        self.assertIn("AP 5대", messages[0])
+        self.assertIn("공통 원인 미확인", messages[0])
+        self.assertIn("KST", messages[0])
+        self.assertNotIn("장애 관리", messages[0])
         for t in (1200, 1800, 2400):
             poll(t, "DOWN")
             tick(t)

@@ -170,6 +170,10 @@ def exercise(pw, root, desktop):
         expect(hourly).to_be_enabled()
         assert len(hourly_reads)==1, hourly_reads
         overview_scroll=page.evaluate("""() => {
+            // The local status poll can arrive just before or after a board
+            // refresh. Force a taller previous message above the reader.
+            const banner=document.getElementById('notice');
+            banner.replaceChildren("직전 수집 상태",document.createElement("br"),"첫 측정 대기");
             const b=document.querySelector('#content');
             window.fixtureBoard=[b.querySelector('.wlc-coverage-detail'),b.querySelector('.operator-mini-trend[open]'),
               b.querySelector('.operator-hourly-strip button:not(:disabled)')];
@@ -232,6 +236,8 @@ def exercise(pw, root, desktop):
                     observer.observe(stamp,{childList:true,subtree:true});
                 }""")
             board_publication(tick)
+            if tick == 1:
+                expect(page.locator("#notice")).not_to_contain_text("직전 수집 상태")
             if tick == 3:
                 expect(page.locator("#notice")).to_have_css("margin-bottom", "52px")
             page.clock.run_for(100)

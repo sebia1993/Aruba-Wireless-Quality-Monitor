@@ -1,4 +1,4 @@
-"""Display saved AP popup gates without mutating consent or emitting a notification."""
+"""Global notification preferences must not resurrect the old AP popup path."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,9 +14,12 @@ from tools.ui3_routes import open_settings_category
 from tools.ui3_incident_rf_filters import service_fixture
 
 
-def check(page, text):
+def check(page):
     open_settings_category(page,"감시 및 알림")
-    expect(page.locator("#ap-popup-readiness")).to_contain_text(text)
+    expect(page.locator("#alerts-enabled")).to_be_visible()
+    expect(page.locator("#ap-popup-readiness,#ap-watch-conditions,#settings-watch-link")).to_have_count(0)
+    expect(page.locator("#alerts-settings")).to_contain_text("정기 수집 후 AP 상태")
+    expect(page.locator("body")).not_to_contain_text("AP 장애·복구 팝업")
 
 
 def main():
@@ -40,16 +43,15 @@ def main():
                 with patch.object(diagnostics,"view",return_value=view), patch.object(
                         diagnostics,"status",side_effect=lambda:{**responses(),"writer_active":True}):
                     page.goto(url+"#settings="+key)
-                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    check(page)
                     draft=page.locator("#alerts-save-state")
-                    change=page.locator("#alerts-enabled")
+                    change=page.get_by_role("checkbox",name="AWQM 전체 알림",exact=True)
                     save=page.locator("#save-alerts")
                     cancel=page.locator("#cancel-alerts")
                     expect(cancel).to_be_disabled()
                     expect(save).to_be_disabled()
                     change.check()
                     expect(draft).to_contain_text("저장하지 않은 변경")
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
                     with patch.object(devices.profiles,"set_alerts_enabled",side_effect=OSError("synthetic write")):
                         save.click()
                         expect(draft).to_contain_text("저장 확인 불가")
@@ -66,38 +68,38 @@ def main():
                     change.check()
                     save.click()
                     expect(draft).to_contain_text("저장했습니다")
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("무알림 관찰 켜짐")
                     with stability.read() as tx:
                         assert tx.settings()==initial
                         assert not tx.rows("notifications")
                     previous=stability.configure({"shadow":False},version=initial["version"],**opts)
                     page.reload()
-                    check(page,"AP 트레이 수신 동의 없음")
+                    check(page)
                     expected=stability.configure({"tray":True},version=previous["version"],**opts)
                     page.reload()
-                    check(page,"수신 설정 조건 충족 · 실제 Windows 팝업 표시는 미확인")
+                    check(page)
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")
-                    assert devices._accept_stability_notice("synthetic before global off")
-                    assert len(devices._stability_notices)==1
+                    assert not devices._accept_hang_notice({"kind":"ap_stability"})
+                    hang = dict(kind="hang_suspect",expires_at=2**32)
+                    assert devices._accept_hang_notice(hang)
+                    assert len(devices._hang_notices)==1
                     page.locator("#alerts-enabled").uncheck()
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
                     page.locator("#save-alerts").click()
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("이 PC의 AWQM 알림 꺼짐")
+                    expect(draft).to_contain_text("저장했습니다")
                     assert devices.profiles.alerts_enabled() is False
-                    assert not devices._stability_notices and not devices.poll_alerts()
-                    assert not devices._accept_stability_notice("synthetic during global off")
+                    assert not devices._hang_notices and not devices.poll_alerts()
+                    assert not devices._accept_hang_notice(hang)
                     page.reload()
-                    check(page,"이 PC의 AWQM 알림 꺼짐")
+                    check(page)
                     expect(page.locator("#alerts-enabled")).not_to_be_checked()
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")
                     page.locator("#alerts-enabled").check()
                     page.locator("#save-alerts").click()
-                    expect(page.locator("#ap-popup-readiness")).to_contain_text("수신 설정 조건 충족")
+                    expect(draft).to_contain_text("저장했습니다")
                     assert not devices.poll_alerts()
-                    assert devices._accept_stability_notice("synthetic after global on")
-                    assert [item["status"] for item in devices.poll_alerts()]==["synthetic after global on"]
+                    assert devices._accept_hang_notice(hang)
+                    assert devices.poll_alerts()==[hang]
                     with stability.read() as tx:
                         assert tx.settings()==expected and not tx.rows("notifications")
                     assert not devices.monitor.requests
@@ -112,7 +114,7 @@ def main():
                 result=page.evaluate("""async () => (await (await fetch("/api/ap-availability?view=popup_readiness",
                     {headers:{"X-AWQM-View":document.body.dataset.sessionView}})).json())""")
                 assert result=={"popup_readiness":"service_unsupported"}, result
-    print("AP popup saved Windows/AP consent and silent mode wording verified without runtime or native notification claims")
+    print("Global notification drafts, saved preferences, legacy isolation and fresh Hang delivery verified")
 
 
 if __name__=="__main__":

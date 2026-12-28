@@ -36,7 +36,7 @@ from .client_count_aggregation import (
 from .cluster_load import verified_active_ap_fallback
 from .ap_owner_transition import APOwnerRegistry
 from .ap_area_loss import APAreaLossRegistry
-from .service_collection_watch import ServiceCollectionWatch
+from .collection_watch import CollectionWatch
 from .worker import ControllerWorker
 import json
 
@@ -89,8 +89,7 @@ class Engine:
         self._ap_area_loss_registry=APAreaLossRegistry()
         self._ap_area_loss_references=()
         self.rf_collector=rf_collector;self.rf_last_ingest=None
-        from .ap_stability_runtime import StabilityRuntime
-        self.stability_runtime=StabilityRuntime(store)
+        self.regular_connections = None
         self.hang_detector=hang_detector
         self.hang_errors=set()
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
@@ -121,7 +120,7 @@ class Engine:
     @staticmethod
     @pin_frame()
     def observation_frame(w, r):
-        """One source frame, whether SSH was scheduled by the service or desktop."""
+        """One source frame from an internal worker or a desktop scheduler."""
         snapshot=w.snapshot()
         b=w.latest.get("show ap bss-table")
         a=w.latest.get("show ap association")
@@ -470,16 +469,16 @@ class Engine:
             aligned_tables=[]
             fresh_assoc_by_ctrl={}
             wall=int(self.wall())
-            if not self.error and not self.paused:
+            if self.regular_connections is not None:
                 try:
-                    self.stability_runtime.tick(self.workers,wall)
+                    if self.error or self.paused:
+                        self.regular_connections.clear()
+                    else:
+                        self.regular_connections.tick(self.workers, wall)
                 except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError) as exc:
                     # A failed AP transaction must never stall the Radio ledger.
-                    self.store.stability.problem="AP_STORAGE_OR_INPUT_UNAVAILABLE"
-                    self.stability_runtime.suspend_inventory_rechecks()
-                    record_suppressed_exception("engine.ap_stability",exc)
-            else:
-                self.stability_runtime.suspend_inventory_rechecks()
+                    self.regular_connections.clear()
+                    record_suppressed_exception("engine.regular_connections", exc)
             for name,s in self.snapshots.items():
                 if name in maintenance_blocked:continue
                 if s is None:continue
@@ -759,7 +758,7 @@ class Engine:
                 )
             else:
                 active_ap_fallback=None
-            self._update_ap_owner_references(wall,maintenance_blocked,service=external_frames is None)
+            self._update_ap_owner_references(wall,maintenance_blocked,internal_workers=external_frames is None)
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
@@ -776,9 +775,9 @@ class Engine:
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
                     if isinstance(w, ControllerWorker):
-                        if w.service_collection_watch is None:
-                            w.service_collection_watch = ServiceCollectionWatch(w.clock, w.wall)
-                        watch = w.service_collection_watch
+                        if w.collection_watch is None:
+                            w.collection_watch = CollectionWatch(w.clock, w.wall)
+                        watch = w.collection_watch
                         hold = watch.hold(w, inflight=name in self.inflight,
                                           committed=name not in self.selected_pending,
                                           eligible=name not in maintenance_blocked and not w.blocked
@@ -799,7 +798,7 @@ class Engine:
                         self.next_tick[name]=now+.25
             return dict(self.last_result)
         finally:self.lock.release()
-    def _update_ap_owner_references(self, now, maintenance_blocked, *, service):
+    def _update_ap_owner_references(self, now, maintenance_blocked, *, internal_workers):
         monitor = self.cluster_monitor
         targets = monitor.targets if monitor is not None else {}
         groups = (monitor.verified_ap_owner_groups(self.cluster_frames, now)
@@ -816,7 +815,7 @@ class Engine:
 
         self._ap_owner_references = self._ap_owner_registry.update(targets, groups, read, now)
         muted = set(maintenance_blocked)
-        if service:
+        if internal_workers:
             for group in groups:
                 for slot in group:
                     remaining = getattr(self.workers.get(slot), "planned_maintenance_remaining", None)
@@ -824,7 +823,7 @@ class Engine:
                         muted.add(slot)
         # Desktop's planned mute belongs to DeviceMonitor, not these workers.
         self._ap_area_loss_references = self._ap_area_loss_registry.update(
-            targets, groups if service else (), read, now, muted,
+            targets, groups if internal_workers else (), read, now, muted,
         )
 
     def command_timeline_source(self, slot, *, now=None):
@@ -1082,7 +1081,7 @@ class Engine:
         """Archive completed accepted receipts only; never dispatch or publish.
 
         Called after executor shutdown, with no remaining running worker.
-        A failed drain is not a clean service stop. Existing storage errors
+        A failed drain prevents a clean stop. Existing storage errors
         still require explicit recovery; never bypass critical disk protection.
         """
         incomplete = None

@@ -1,0 +1,188 @@
+"""Desktop start and tray actions must be explicit and bound to the displayed roster."""
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from awqm.desktop_app import DesktopWindow
+from awqm.device_profiles import Profiles
+from awqm.device_web import DeviceWeb
+from awqm.tray_status import LocalTraySnapshot
+from tests.test_local_handoff import configure, until
+from tools.desktop_http_fixture import Monitor
+
+
+class RosterTests(TestCase):
+    def create(self, count=3):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        profiles = Profiles(tmp.name)
+        self.monitor = Monitor(profiles)
+        self.web = DeviceWeb(profiles, self.monitor, core_only=True)
+        self.addCleanup(self.web.close)
+        config = configure(count)
+        self.web.dispatch({**config, "password": "fixture-only-password"})
+        self.monitor.provision_existing_trust(config["hosts"])
+        return self.web
+
+    def request(self, ids, mode="selected"):
+        read = self.web.dispatch({"action":"read", "table":"AP", "page":0, "id":None})
+        return {"action":"start_selected", "ids":ids, "mode":mode,
+                "revision":read["observation_scope_revision"], "selection_token":read["selection_token"]}
+
+    def run_request(self, request):
+        result = self.web.dispatch(request)
+        self.assertEqual(result["start_state"], "starting")
+        until(lambda: not self.web.startup.pending() and self.web.batch is None)
+
+    def test_existing_22_is_not_truncated_and_21_custom_cannot_partially_start(self):
+        web = self.create(22)
+        ids = list(web._saved())
+        for mode in ("existing", "selected"):
+            with self.assertRaises(ValueError):
+                web.dispatch(self.request(ids[:-1], mode))
+        self.assertFalse(self.monitor.requests)
+        self.run_request(self.request(ids, "existing"))
+        self.assertEqual(self.monitor.requests, [(i, False) for i in ids])
+
+    def test_old_probe_cannot_connect_to_reused_slot_or_changed_account(self):
+        web = self.create(1)
+        for action in ("test_one", "preflight_one"):
+            read = self.request(["WLC-1"])
+            request = dict(action=action, id="WLC-1", selection_token=read["selection_token"])
+            before = web._saved()["WLC-1"]
+            host = "192.0.2.98" if action=="test_one" else "192.0.2.99"
+            web.profiles.configure_shared("other", "new-fixture", False, [host])
+            self.assertNotEqual(before.host, web._saved()["WLC-1"].host)
+            with self.assertRaisesRegex(ValueError, "다시 선택"):
+                web.dispatch(request)
+            with self.assertRaises(ValueError):
+                web.dispatch(dict(action=action,id="WLC-1"))
+        self.assertFalse(self.monitor.requests)
+
+    def test_custom_limit_inclusive_and_duplicate_stale_request_is_rejected(self):
+        web = self.create(22)
+        ids = list(web._saved())[:20]
+        request = self.request(ids)
+        self.run_request(request)
+        with self.assertRaises(ValueError):
+            web.dispatch(request)
+        self.assertEqual(self.monitor.requests, [(i, False) for i in ids])
+
+    def test_old_tray_click_cannot_reverse_pause_or_restart_every_registered_device(self):
+        web = self.create()
+        ids = ["WLC-1", "WLC-3"]
+        self.run_request(self.request(ids))
+        active = web.tray_snapshot()
+        self.assertEqual(DesktopWindow.collection_menu_action(active)[0], "pause")
+        web.toggle_collection_pause(expected=active)
+        with self.assertRaises(ValueError):
+            web.toggle_collection_pause(expected=active)
+        web.profiles.append_shared_devices(["192.0.2.10"])
+        paused = web.tray_snapshot()
+        self.assertEqual(DesktopWindow.collection_menu_action(paused)[0], "resume")
+        self.assertEqual(set(paused.paused_ids), set(ids))
+        web.profiles.forget_session()
+        with self.assertRaises(ValueError):
+            web.toggle_collection_pause(expected=paused)
+        web.dispatch({"action":"start_with_session_password", "password":"fixture-only-password"})
+        until(lambda: web.batch is None)
+        with self.assertRaises(ValueError):
+            web.toggle_collection_pause(expected=paused)
+        self.assertEqual(self.monitor.requests, [(i, False) for i in ids * 2])
+
+    def test_individual_resume_cannot_bypass_global_pause_or_common_login_hold(self):
+        web = self.create()
+        self.run_request(self.request(["WLC-1"]))
+        web.dispatch({"action":"pause_wlc", "id":"WLC-2"})
+        resume = {"action":"resume_wlc", "id":"WLC-2"}
+        web.toggle_collection_pause()
+        for action in ("pause_wlc", "resume_wlc"):
+            with self.assertRaises(ValueError):
+                web.dispatch({**resume, "action":action})
+        self.assertEqual(self.monitor.requests, [("WLC-1", False)])
+        self.assertEqual(web.tray_snapshot().paused_ids, ("WLC-1",))
+        old = web._selection_guard()
+        web.toggle_collection_pause()
+        until(lambda: web.batch is None)
+        with self.assertRaises(ValueError):
+            web.dispatch({**resume, "selection_token":old})
+        self.monitor.login_blocked = True
+        with patch.object(self.monitor, "reset_login_block") as reset, self.assertRaises(ValueError):
+            web.dispatch(resume)
+        reset.assert_not_called()
+        self.assertTrue(self.monitor.login_blocked)
+        self.assertIn("192.0.2.2", web._paused_hosts())
+        self.assertEqual(self.monitor.requests, [("WLC-1", False)] * 2)
+
+    def test_new_shared_username_retires_pause_and_requires_new_target_selection(self):
+        web = self.create()
+        self.run_request(self.request(["WLC-1"]))
+        web.toggle_collection_pause()
+        paused = web.tray_snapshot()
+        stale = self.request(["WLC-1"], "resume")
+        web.dispatch({**configure(3), "username":"replacement"})
+        current = web.tray_snapshot()
+        self.assertFalse(current.paused)
+        self.assertEqual(DesktopWindow.collection_menu_action(current)[0], "targets")
+        with self.assertRaises(ValueError):
+            web.toggle_collection_pause(expected=paused)
+        with self.assertRaises(ValueError):
+            web.dispatch(stale)
+        read = web.dispatch({"action":"read", "table":"AP", "page":0, "id":None})
+        self.assertTrue(all(slot["can_start_selected"] for slot in read["slots"]))
+        self.assertEqual(self.monitor.requests, [("WLC-1", False)])
+
+    def test_resume_from_browser_cannot_expand_or_reuse_missing_password(self):
+        web = self.create()
+        self.run_request(self.request(["WLC-1", "WLC-3"]))
+        web.toggle_collection_pause()
+        web.profiles.forget_session()
+        with self.assertRaises(ValueError):
+            web.dispatch(self.request(["WLC-2"], "resume"))
+        with self.assertRaises(ValueError):
+            web.dispatch(self.request(["WLC-1"], "resume"))
+        self.run_request({**self.request(["WLC-3"], "resume"), "password":"fixture-only-password"})
+        self.assertEqual(self.monitor.requests, [("WLC-1",False), ("WLC-3",False), ("WLC-3",False)])
+
+    def test_credentials_changed_during_preflight_never_reach_monitor(self):
+        web = self.create()
+        entered, release = Event(), Event()
+        probe = web.startup._probe
+        def held():
+            entered.set()
+            release.wait(5)
+            return probe()
+        with patch.object(web.startup, "_probe", held):
+            try:
+                web.dispatch(self.request(["WLC-1"]))
+                self.assertTrue(entered.wait(2))
+                web.profiles.forget_session()
+            finally:
+                release.set()
+            until(lambda: not web.startup.pending())
+        self.assertFalse(self.monitor.requests)
+
+    def test_same_address_with_replaced_registration_cannot_reuse_a_stale_selection(self):
+        web = self.create()
+        old = self.request(["WLC-1"])
+        hosts = ["192.0.2.1","192.0.2.2","192.0.2.3"]
+        web.profiles.configure_shared("fixture", "fixture-only-password", False, hosts[1:])
+        web.profiles.configure_shared("fixture", "fixture-only-password", False, hosts)
+        with self.assertRaises(ValueError):
+            web.dispatch(old)
+        self.assertFalse(self.monitor.requests)
+
+    def test_idle_tray_only_opens_registration_or_target_review(self):
+        window = DesktopWindow.__new__(DesktopWindow)
+        window._shutting_down = False
+        window.open, window.show_settings, window.dashboard = Mock(), Mock(), Mock()
+        for count in (0, 2):
+            snapshot = LocalTraySnapshot(registered_count=count)
+            action, label = DesktopWindow.collection_menu_action(snapshot)
+            self.assertTrue(label)
+            window.tray_collection_action(action, snapshot)
+        window.show_settings.assert_called_once_with()
+        window.open.assert_called_once_with(collection_targets=True)
+        window.dashboard.devices.toggle_collection_pause.assert_not_called()
+        self.assertIsNone(DesktopWindow.collection_menu_action(LocalTraySnapshot(ownership="draining"))[0])

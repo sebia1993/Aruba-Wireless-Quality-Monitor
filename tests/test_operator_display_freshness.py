@@ -13,7 +13,7 @@ const assert=require("node:assert/strict"), vm=require("node:vm");
 const src=require("node:fs").readFileSync("./awqm/static/diagnostic.js","utf8");
 const noop=()=>{}, now=10000, ctx=vm.createContext({
   Date:{now:()=>now*1000}, boardFilters:{}, pendingPrivateBookmark:null, overviewSparklines:new Map(),
-  incidentsHubState:{}, obsHubState:{}, boardView:()=>true, expired:false, detailRoute:null,
+  incidentsHubState:{}, incidentIndexState:{current:{nocCohort:"prior"}}, obsHubState:{}, boardView:()=>true, expired:false, detailRoute:null,
   sessionGeneration:1, revision:1, view:"overview", desktopHost:false, $:()=>null,
   renderedEvidenceAt:null, renderedCadence:null, renderedRfGroup:"", displayEpoch:0, showOperatorDisplay:noop,
   operatorDisplaySupported:()=>true, updateScopeBar:noop, renderOperatorRecent:noop,
@@ -25,6 +25,7 @@ const collect=(age,period,pub=now)=>ctx.noteRenderedEvidence({available:true,pub
   radio_observation:{controllers:{items:[{last_radio_success_at:now-age,scheduled_radio_interval:period}]}}});
 const check=(age,period)=>assert.deepEqual([ctx.renderedEvidenceAt,ctx.renderedCadence],[now-age,period]);
 ctx.syncControllerScope("A");collect(5,300);check(5,300);
+assert.equal(ctx.incidentIndexState.current.nocCohort,null);
 ctx.syncControllerScope("B");collect(600,60);check(600,60);
 ctx.syncControllerScope("B");collect(600,3600);collect(650,120);collect(-1,120);collect(1,120,now+1);
 ctx.noteRenderedEvidence({available:true,published_at:now,rows:[]});

@@ -36,12 +36,13 @@ from .fs_safe import cleanup_stale_temp_files
 from .health_metrics import CollectionGapHistory, HealthSampler, awake_monotonic
 from .internal_diagnostics import record_suppressed_exception
 from .observed_defaults import ObservedRadio
+from .regular_connections import RegularConnections, ConnectionSnapshot
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
 from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path, core_only_enabled
-from .service_runtime import ClusterAliasError, DashboardPublication, build_diagnostic_runtime
+from .diagnostic_runtime import ClusterAliasError, DashboardPublication, build_diagnostic_runtime
 from .storage import (
     DatabaseCheckTimeout, DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection,
     PendingRecoveryError, Store, disk_level_with_recovery, require_supported_schema,
@@ -448,6 +449,7 @@ class LocalDiagnostics:
         self._client_tables = ClientTables(self)
         self._reader = _ReadStore(self.root)
         self._view = DiagnosticView(self._reader, time.time, key=self._key)
+        self._view.regular_connections = ConnectionSnapshot()
         self._view.hang_storage_problem = lambda: bool(getattr(getattr(self._runtime, "engine", None), "hang_errors", ()))
         self._publication = DashboardPublication(self._view)
         self._error = None
@@ -792,7 +794,7 @@ class LocalDiagnostics:
                         runtime = build_diagnostic_runtime(
                             cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
                                 _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
-                            rf_proof_provider=proof, core_only=self.core_only, desktop=True,
+                            rf_proof_provider=proof, core_only=self.core_only,
                             desktop_poll_interval=self._poll_interval,
                             backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
                         )
@@ -846,9 +848,9 @@ class LocalDiagnostics:
                 self._targets = wanted
                 self._manual = None
                 root = self.state_root
-                targets = tuple(Target(name, host, user, root / "unused")
+                targets = tuple(Target(name, host, user)
                                 for name, (host,user) in wanted.items())
-                cfg = Config(root, "desktop", "desktop", root / "unused", targets)
+                cfg = Config(root, "desktop", "desktop", targets)
                 if self._stop is None:
                     self._stop = threading.Event()
                 # Reject existing reparse points in every database and local maintenance state file.
@@ -867,8 +869,7 @@ class LocalDiagnostics:
                     return ""
                 with ExitStack() as setup:
                     runtime = self._build_runtime(cfg, setup, _desktop_proof)
-                    runtime.engine.stability_runtime.publish = getattr(self, "stability_publish", None)
-                    runtime.engine.stability_runtime.publish_connection = getattr(self, "stability_connection_publish", None)
+                    runtime.engine.regular_connections = RegularConnections(runtime.engine.store, cfg.site)
                     if runtime.engine.hang_detector is not None:
                         runtime.engine.hang_detector.alert_publish = getattr(self, "hang_publish", None)
                     for worker in runtime.engine.workers.values():
@@ -1122,53 +1123,9 @@ class LocalDiagnostics:
                            "different_round":"association_different_round"}.get(reason,rejection)
         return scope, stamp, captures, run, installed, still_owned, identity, measurements, rejection
 
-    def desktop_inventory_status(self, slot_id, now):
-        if not self._lock.acquire(blocking=False):
-            return None
-        try:
-            if self._runtime is None or self._storage_failure:
-                return None
-            engine = self._runtime.engine
-            worker = engine.workers.get(slot_id)
-            if worker is None or engine.paused or engine.error or not engine.store.stability.enabled:
-                return None
-            return engine.stability_runtime.desktop_inventory_status(worker, now)
-        finally:
-            self._lock.release()
-
-    def take_desktop_inventory_advance(self, slot_id, session, now, due, last, interval):
-        if not self._lock.acquire(blocking=False):
-            return False
-        try:
-            if self._runtime is None or self._storage_failure:
-                return False
-            engine = self._runtime.engine
-            runtime = engine.stability_runtime
-            worker = engine.workers.get(slot_id)
-            if (worker is None or slot_id not in runtime.desktop_inventory_requests
-                    or engine.paused or engine.error or not engine.store.stability.enabled):
-                return False
-            return runtime.take_desktop_inventory_advance(worker, session, now, due, last, interval)
-        finally:
-            self._lock.release()
-
-    def record_desktop_inventory_advance(self, slot_id, session, *, started):
-        if not self._lock.acquire(blocking=False):
-            return
-        try:
-            if self._runtime is None:
-                return
-            engine = self._runtime.engine
-            worker = engine.workers.get(slot_id)
-            if worker is not None and getattr(worker.session, "source", None) is session:
-                metric = "desktop_started" if started else "desktop_held_after_admission"
-                engine.stability_runtime.inventory_rechecks[metric] += 1
-        finally:
-            self._lock.release()
-
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
                *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None,
-               routine_receipt=None):
+               routine_receipt=None, connection_round=False):
         """Return connection loss and the last supplemental SSH completion in this round."""
         with self._lock:
             self._desktop_current_radio.pop(slot_id, None)
@@ -1227,6 +1184,11 @@ class LocalDiagnostics:
                 next_round_due = int(time.time() + 60)
             cpu_val = readings.get(CPU) if CPU in readings else None
             cpu_ok = cpu_val is not None and 0 <= cpu_val < 70
+            if connection_round and (not supplemental or not cpu_ok or
+                                     any(item["command"] == INVENTORY for item in attempted)):
+                receipt = self._desktop_inventory.get(slot_id) if supplemental and cpu_ok else None
+                engine.regular_connections.accept(slot_id, receipt, getattr(session, "host_key_fingerprint", None),
+                                                   ((schedule or {}).get(INVENTORY) or {}).get("interval"))
             prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
             budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
             time_ok = time.monotonic() + 1 < started + SUPPLEMENTAL_ROUND_BUDGET

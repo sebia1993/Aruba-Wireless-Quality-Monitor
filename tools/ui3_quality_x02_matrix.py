@@ -1,4 +1,5 @@
 """X02: real four-screen Desktop journeys; DPR is browser emulation, not Win11 DPI."""
+from tools.ui3_routes import open_secondary
 import argparse
 from datetime import datetime, timezone
 import json
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 from time import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_playwright
 
@@ -75,11 +77,10 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
 
     page.goto(url + "#settings=" + key)
     activate(page.locator("#nav [data-view=observations]"))
-    quality = page.get_by_role("navigation", name="품질 및 장애 화면")
-    for name in ("AP 목록", "장애 관리"):
-        reachable(quality.get_by_role("button", name=name, exact=True))
+    expect(page.locator("#quality-pages")).to_have_count(0)
+    reachable(page.locator("#nav [data-view=observations]"))
     controls = page.get_by_role("group", name="AP 상태별 조회")
-    for name in ("확인 필요 AP", "장애 확정 AP", "전체 AP"):
+    for name in ("확인 필요 AP", "서비스 영향 확인 AP", "전체 AP"):
         reachable(controls.get_by_role("button", name=name, exact=True))
     no_page_overflow()
     activate(controls.get_by_role("button", name="전체 AP", exact=True))
@@ -96,24 +97,46 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
     activate(page.locator("#close"))
     no_page_overflow()
 
+    activate(page.locator("#nav [data-view=overview]"))
     held=[]
+    pending_ap=[]
     def delay_case(route):
         body=route.request.post_data_json or {}
-        if str(body.get("source","")).startswith("/api/incidents/cases?") and not held:
+        source=str(body.get("source",""))
+        # Leave the overview preview alone. Delay the returning AP table so
+        # the operator reaches the investigation before its counts arrive.
+        parsed=urlsplit(source)
+        if (delay_cases and parsed.path=="/api/observations/aps"
+                and parse_qs(parsed.query).get("size")!=["3"] and not pending_ap):
+            pending_ap.append(route)
+        elif source.startswith("/api/incidents/cases?") and not held:
             held.append(route)
         else:
             route.continue_()
     if delay_cases:
         page.route("**/api/desktop/analysis",delay_case)
-    activate(page.locator("#quality-incidents"))
+    open_secondary(page, "incidents")
     summary=page.locator("#incident-investigation-tools > summary")
+    # Loading case results cannot move the investigation control, even on
+    # narrow touch layouts where a single result wraps onto several lines.
+    assert summary.evaluate("""node => Boolean(node.compareDocumentPosition(
+        document.getElementById('incident-index')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
     if delay_cases:
-        # Hold the real index response until the operator reaches the
-        # visible next control at the failing 910x512 CSS viewport.
+        # Commit AP counts and cases separately while the same control
+        # remains on screen, including touch and high-contrast displays.
         reachable(summary)
         assert held,"case route not captured"
         geometry="""node=>{const r=node.getBoundingClientRect();return {
           top:r.top,bottom:r.bottom,viewport:innerHeight,scrollY:window.scrollY}}"""
+        assert pending_ap, "AP list was not held"
+        before_ap=summary.evaluate(geometry)
+        pending_ap[0].continue_()
+        expect(page.locator("#obs-panel > .obs-hub-body")).to_have_attribute("aria-busy","false")
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        after_ap=summary.evaluate(geometry)
+        print("X02_LATE_AP_LIST",json.dumps({"before":before_ap,"after":after_ap}),flush=True)
+        assert abs(after_ap["top"]-before_ap["top"])<=2, "late AP list displaced investigation control"
+        assert 0 < (after_ap["top"]+after_ap["bottom"])/2 < after_ap["viewport"]
         original_size=page.viewport_size
         if delay_at_top:
             # Deterministic extra case: the actual control is visible at the
@@ -197,7 +220,7 @@ def main():
                     try:
                         assert page.evaluate("matchMedia('(forced-colors: active)').matches") == forced
                         exercise(page, url, key, stamp, touch=touch,
-                                 delay_cases=((width,height,dpr)==(1366,768,1.5) and not forced) or ((width,height,dpr)==(1366,768,1) and forced))
+                                 delay_cases=(width==768) or ((width,height,dpr)==(1366,768,1.5) and not forced) or ((width,height,dpr)==(1366,768,1) and forced))
                     except Exception:
                         if args.evidence:
                             filename = f"x02-{width}x{height}-{dpr}-touch{touch}-forced{forced}.png"

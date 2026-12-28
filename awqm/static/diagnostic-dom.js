@@ -43,7 +43,7 @@ window.AwqmDiagnosticDom = (() => {
   // IDs when a heading is reworded. "+" is required, "-" is optional/off.
   const observationColumns = {
     "obs-wlc": "+wlc name +role +ssh resources -membership apload clients +radio -schedule",
-    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -approval -model -time",
+    "obs-ap": "+ap +status clients -wlc -bands -utilization -interference -radios -approval -model -time",
     "obs-radios": "+ap -wlc band -channel utilization interference -noise clients +status -reference -approval -risk -time -location",
     "obs-ssids": "+ssid +bssid +ap +wlc band channel bss association -time",
     "obs-client": "+client +ap +wlc band health snr phy -quality -tx retry -window -airtime -candidate -comparison +time"
@@ -466,11 +466,11 @@ window.AwqmDiagnosticDom = (() => {
     else if(meta?.state==="withheld"){
       const labels={
         association_conflict:"단말 소속 충돌",
-        association_unverified:"현재 단말 근거의 소유자·회차 미검증",
+        association_unverified:"단말을 수집한 WLC와 수집 회차 미확인",
         association_stale:"이전 회차 단말 근거",
         association_time_mismatch:"단말 근거의 수집 기록 시각 불일치",
         association_different_round:"단말 근거 수집 회차 불일치",
-        association_different_owner:"단말 근거 수집 담당 불일치",
+        association_different_owner:"같은 WLC·수집 연결의 자료인지 확인할 수 없음",
         association_mismatch:"Radio와 단말 목록 수 불일치",
         different_rounds:"수집 시점 불일치",
         unconfirmed_owner:"소속 장비 미확인",

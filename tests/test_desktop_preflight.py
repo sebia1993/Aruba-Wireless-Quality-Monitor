@@ -36,7 +36,7 @@ class PreflightTests(unittest.TestCase):
             try:
                 request={"action":action}
                 if action.endswith("_one"):
-                    request["id"]="WLC-1"
+                    request.update(id="WLC-1", selection_token=web._selection_guard())
                 web.dispatch(request)
                 until(lambda: not web.dispatch({"action":"read","id":"WLC-1","table":"장비","page":0})["testing"])
                 row=web.dispatch({"action":"read","id":"WLC-1","table":"장비","page":0})["slots"][0]

@@ -17,10 +17,10 @@ from urllib.parse import urlencode
 
 from awqm.aos8 import ControllerSnapshot
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.desktop_operations import DesktopOperations
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.model import Radio
 from awqm.observations_view import (
     ap_detail,
@@ -32,7 +32,7 @@ from awqm.observations_view import (
 )
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from test_diagnostic_web import certificate
 from test_manual_jobs import Worker
 
@@ -433,6 +433,24 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(admin_wlcs["rows"][0]["management_ip"], "192.0.2.11")
         self.assertEqual(self.ssh_calls, [])
 
+    def test_empty_ap_query_does_not_create_pin_data_and_real_aps_keep_their_tokens(self):
+        database = self.ops.storage_paths.collection / "interests.db"
+        empty_store = self.enterContext(Store(self.root / "empty-data", mode="diagnostic"))
+        empty = DiagnosticView(empty_store, lambda: self.now, key=b"no-ap")
+        empty.publish({}, [])
+        self.diagnostics.view.return_value = empty
+        status, result = self.ops.dispatch({"source": "/api/observations/aps"})
+        self.assertEqual((status, result["rows"]), (200, []))
+        self.assertFalse(database.exists())
+
+        self.diagnostics.view.return_value = self.view
+        status, result = self.ops.dispatch({"source": "/api/observations/aps"})
+        self.assertEqual(status, 200)
+        west = next(row for row in result["rows"] if row["ap_name"] == "AP-WEST")
+        self.assertTrue(database.exists())
+        fingerprint = self.ops.interests.ap_fingerprint(f"site:{self.mac2}")
+        self.assertEqual(west["interest_group_id"], self.view.token("physical-ap\0" + fingerprint))
+
     def test_ap_saved_pin_order_is_bounded_and_scope_preserving_before_pagination(self):
         class InterestFingerprint:
             def ap_fingerprint(self, physical):
@@ -734,7 +752,7 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(self.ssh_calls, [])
 
     def test_service_ap_area_loss_withdrawal_updates_without_radio_change(self):
-        from awqm.service_runtime import DashboardPublication
+        from awqm.diagnostic_runtime import DashboardPublication
 
         engine = SimpleNamespace(_ap_area_loss_references=(
             ("WLC-1", "LAB-4F", 3, self.now - 30),
@@ -767,7 +785,7 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertFalse(_is_factory_ap_name("000000000000", "site:00:00:00:00:00:00"))
 
     def test_ap_owner_move_requires_current_exact_identity_and_owner(self):
-        from awqm.service_runtime import DashboardPublication
+        from awqm.diagnostic_runtime import DashboardPublication
 
         current = tuple((r.radio_id, r.observed_at) for r in (self.r1_5g, self.r2_5g))
         applicable = (self.mac1, "WLC-2", "WLC-1", self.now - 60)
@@ -952,6 +970,35 @@ console.log(JSON.stringify([
             self.assertIsNone(row["station_retry"])
             self.assertIsNone(row["station_start"])
             self.assertIsNone(row["station_end"])
+
+    def test_client_search_and_ap_detail_use_exact_unique_owner_before_paging(self):
+        selected = self._sample_client_row("wanted", "WLC-1", "AP-NEW")
+        others = [self._sample_client_row(str(n), "WLC-1", "AP-NEW-10") for n in range(104)]
+        self._publish_base(client_enabled=True, client_views=[
+            *others, self._sample_client_row("other", "WLC-2", "AP-NEW"), selected])
+        query = selected["id"][:16]
+        matches = summarize_aps(self.view, source="desktop", query=query)
+        self.assertEqual([r["ap_name"] for r in matches["rows"]], ["AP-NEW"])
+        self.assertEqual(matches["rows"][0]["search_match"], "client")
+        self.assertEqual(summarize_aps(self.view, source="desktop", query=query, controller="WLC-2")["total"], 0)
+        token = matches["rows"][0]["id"]
+        def clients():
+            return ap_detail(self.view, token, source="desktop", role="operator")["clients"]["attested_detail"]
+        self.assertEqual([r["id"] for r in clients()["rows"]], [selected["id"]])
+        other = next(r for r in self.view.rows if r["controller"]=="WLC-2")
+        other.update(controller="WLC-1", ap_name="AP-NEW")
+        self.assertEqual(summarize_aps(self.view, source="desktop", query=query)["total"], 0)
+        self.assertTrue(clients()["ambiguous"])
+        self.assertFalse(clients()["rows"])
+
+    def test_search_distinguishes_cached_ssid_and_expired_client_id(self):
+        row = self._sample_client_row("expired", "WLC-1", "AP-NEW")
+        row["valid_until"] = self.now
+        self._publish_base(client_enabled=True, client_views=[row])
+        self.assertEqual(summarize_aps(self.view, source="desktop", query=row["id"])["total"], 0)
+        result = summarize_aps(self.view, source="desktop", query="corp-wifi",
+                               desktop_cache=self.ops.desktop_observation_cache())
+        self.assertEqual(result["rows"][0]["search_match"], "ssid")
 
     def test_ap_detail_five_sections_and_service_vs_desktop_boundaries(self):
         # Enable attested client on AP-NEW and another client on OTHER-AP
@@ -1505,11 +1552,11 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             nav = html.split('<nav id="nav"',1)[1].split("</nav>",1)[0]
             self.assertEqual(re.findall(r'data-view="([^"]+)"', nav), ["overview","observations","settings"])
             self.assertIn('id="noc-mode" data-view="noc"', html)
-            quality = html.split('<nav id="quality-pages"',1)[1].split("</nav>",1)[0]
-            self.assertIn('id="quality-ap"', quality)
-            self.assertNotIn('id="quality-client"', quality)
-            self.assertIn('id="quality-incidents"', quality)
-            self.assertIn('>장애 관리</button>', quality)
+            self.assertIn('>AP 상태</span>', nav)
+            self.assertNotIn('id="quality-pages"', html)
+            self.assertNotIn('id="quality-incidents"', html)
+            self.assertNotIn('id="quality-client"', html)
+            self.assertNotIn('>장애 관리</button>', html)
             self.assertNotIn('data-settings-tab="collection" data-view="operations"', html)
             self.assertNotIn('<details id="settings-advanced"', html)
             settings_tabs = html.split('<div id="settings-tabs"', 1)[1].split("</div>", 1)[0]

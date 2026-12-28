@@ -15,10 +15,10 @@ from unittest.mock import Mock
 from urllib.parse import urlencode
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.desktop_operations import DesktopOperations
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.field_validation import Approval
 from awqm.live_clients import ClientApproval
 from awqm.manual_investigation import (
@@ -31,7 +31,7 @@ from awqm.model import Radio
 from awqm.operations_shell import operations_shell
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from test_diagnostic_web import certificate
 from test_manual_jobs import Worker
 
@@ -110,7 +110,10 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
                 ["devices", "collection", "quality", "data", "display"],
             )
             self.assertIn('id="noc-mode" data-view="noc"', html)
-            self.assertIn('id="quality-incidents"', html)
+            self.assertNotIn('id="quality-incidents"', html)
+            self.assertNotIn('id="kiosk-slide-period"', html)
+            self.assertIn('id="global-wlc"', html)
+            self.assertEqual(re.findall(r'aria-label="([^"]+)"', navigation)[1:], ["현황", "AP 상태", "설정"])
             self.assertIn('<details id="operator-display-settings"', html)
             self.assertIn('<summary>글자, 색상 및 표 설정</summary>', html)
             for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
@@ -122,7 +125,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             )
             for removed in ("workbench", "history", "radios", "clients", "rf"):
                 self.assertNotIn(f'data-view="{removed}"', html)
-            self.assertIn("장애 관리", html)
+            self.assertNotIn("장애 관리", navigation)
             self.assertNotIn(">장애 분석<", html)
             self.assertNotIn("장애 및 이력", html)
 
@@ -187,6 +190,52 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertEqual(f2["normal_samples"], 0)
         self.assertFalse(f2["precision"]["eligible"])
         self.assertEqual(f2["precision"]["reason"], "current_attested_congestion_required")
+
+    def test_report_time_has_both_sides_without_creating_an_incident(self):
+        at = self.now - 600
+        q = dict(target_kind="wlc", target_id="WLC-1", controller="WLC-1", source="desktop",
+                 start=at-900, end=at+601, report_at=at)
+        result = run_manual_investigation(self.view, **q)
+        points = result["findings"][0]["report_samples"]
+        self.assertEqual([(p["offset"], p["at"], p["utilization"]) for p in points],
+                         [("before", at-300, 82), ("after", at+300, 42)])
+        self.assertFalse(result["extra_ssh_triggered"] or result["formal_incident_created"])
+        self.assertFalse(result["related_incidents"])
+        q.update(end=at+300)
+        self.assertEqual([p["offset"] for p in run_manual_investigation(self.view, **q)["findings"][0]["report_samples"]],
+                         ["before"])
+        with self.assertRaises(ValueError):
+            run_manual_investigation(self.view, **dict(q, report_at=q["end"]))
+
+    def test_report_time_ap_recent_uses_same_radio_and_owner_or_marks_delay(self):
+        ap = "site:" + self.mac1
+        at = self.now - 600
+        second = _radio(ap+":0", ap, "AP-VOC-1", "WLC-1", "2.4GHz", 6, at, 0, 13, -96)
+        now = [_radio(ap+":1", ap, "AP-VOC-1", "WLC-1", "5GHz", 44, self.now, 0, 8, -95),
+               _radio(ap+":0", ap, "AP-VOC-1", "WLC-1", "2.4GHz", 11, self.now, 75, 0, -92)]
+        for sample in [second, *now]:
+            self.store.save(sample)
+        self.view.publish({"registered_controllers":["WLC-1"]}, [(s.radio_id, self.now) for s in now])
+        args = dict(target_kind="ap", target_id=self.view.token("obs-ap\0"+ap), controller="WLC-1",
+                    source="desktop", start=at-900, end=at+450, report_at=at)
+        def read():
+            return {r["band"]: r for r in run_manual_investigation(self.view, **args)["findings"]}
+        rows = read()
+        self.assertEqual([p["offset"] for p in rows["5GHz"]["report_samples"]], ["before","after"])
+        self.assertEqual(rows["2.4GHz"]["report_samples"][0]["utilization"], 0)
+        self.assertEqual(rows["2.4GHz"]["report_samples"][0]["channel"], 6)
+        self.assertEqual(rows["2.4GHz"]["recent"]["channel"], 11)
+        self.assertEqual(rows["2.4GHz"]["recent"]["interference"], 0)
+        self.assertEqual(rows["5GHz"]["recent"]["at"], self.now)
+        self.assertEqual(rows["5GHz"]["recent"]["channel"], 44)
+        self.assertEqual(rows["5GHz"]["recent"]["utilization"], 0)
+        with self.assertRaises(ValueError):
+            run_manual_investigation(self.view, **{**args, "controller": "WLC-2"})
+        self.now += 300
+        inactive = read()["5GHz"]["recent"]
+        self.assertEqual(inactive["status"], "delayed")
+        self.assertNotIn("utilization", inactive)
+        self.assertEqual(inactive["at"], self.now - 300)
 
     def test_controller_scope_precedes_raw_history_limit(self):
         radio_id = self.samples_r1[-1].radio_id
@@ -273,7 +322,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertFalse(rep_empty["coverage"]["has_stored_history"])
         self.assertEqual(rep_empty["coverage"]["total_samples"], 0)
         self.assertEqual(rep_empty["findings"][0]["status"], "unmeasured")
-        self.assertTrue(any("저장된 Radio 이력이 없습니다" in m for m in rep_empty["missing_and_limits"]))
+        self.assertTrue(any("저장된 측정값이 없습니다" in m for m in rep_empty["missing_and_limits"]))
 
         # Expired / unknown temporary client token: never reconstructs historical client metrics
         rep_client = run_manual_investigation(
@@ -307,14 +356,17 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertIn("'=cmd|AP-MISSING", csv_text)
         self.assertIn("formal_incident_created,false", csv_text)
         self.assertIn("extra_ssh_triggered,false", csv_text)
-        self.assertIn("정식 장애/원인 확정 아님", csv_text)
+        self.assertIn("실제 이용 영향과 원인은 현장에서 확인해야 합니다", csv_text)
 
         html_text = manual_investigation_html(rep).decode("utf-8")
-        self.assertIn("AWQM 수동 조사 참고 보고서", html_text)
-        self.assertIn("추가 SSH 실행 0회", html_text)
-        self.assertIn("정식 장애(Incident)로 자동 등록되지 않으며", html_text)
+        self.assertIn("AWQM 시간대별 조회 보고서", html_text)
+        self.assertIn("장애 기록을 만들거나 장비에 추가로 접속하지 않았습니다", html_text)
+        self.assertIn("실제 이용 영향과 원인은 현장에서 확인해야 합니다", html_text)
+        self.assertIn("자료 집계 간격", html_text)
+        self.assertNotIn("해상도", html_text)
+        self.assertNotIn("미검증(false)", html_text)
         self.assertIn("=cmd|AP-MISSING", html_text)
-        self.assertIn("비활성:", html_text)
+        self.assertIn("일부 지표 미측정", html_text)
 
     def test_precision_eligibility_respects_existing_attestation_and_queue_guardrails(self):
         # Unattested radio is denied precision reservation
@@ -425,7 +477,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         st_html, payload_html = ops.dispatch({"source": f"/api/incidents/manual-investigation.html?{qs}"})
         self.assertEqual(st_html, 200)
         self.assertEqual(payload_html[1], "awqm-manual-investigation.html")
-        self.assertIn("AWQM 수동 조사 참고 보고서".encode("utf-8"), payload_html[2])
+        self.assertIn("AWQM 시간대별 조회 보고서".encode("utf-8"), payload_html[2])
         self.assertGreaterEqual(ops.audit_log().summary()["events"], 3)
 
         # 2) Service HTTPS path (direct GET + queued /api/report-jobs + 400/401/503 fail-closed)
@@ -488,7 +540,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
 
             st, html_raw, _ = req("GET", f"/api/incidents/manual-investigation.html?{qs}", cookie=cookie)
             self.assertEqual(st, 200)
-            self.assertIn("AWQM 수동 조사 참고 보고서".encode("utf-8"), html_raw)
+            self.assertIn("AWQM 시간대별 조회 보고서".encode("utf-8"), html_raw)
 
             # Queued /api/report-jobs export
             st, job_raw, _ = req(

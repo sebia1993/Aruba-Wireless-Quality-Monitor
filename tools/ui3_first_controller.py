@@ -81,15 +81,29 @@ def verify(browser):
             expect(page.locator("#wizard-review-rows")).to_contain_text("조회 확인" if approved else "로그인 거부")
             expect(confirm).to_be_enabled()
             confirm.press("Enter")
-            expect(page.locator("#registration-overview")).to_be_visible()
             expect(page.locator("#password")).to_have_value("")
             assert not starts
-            page.locator("#registration-overview").press("Enter")
+            if approved:
+                target = page.locator("#registration-overview")
+                # The secret is cleared before the confirmed roster arrives.
+                # Pressing Enter on a disabled button does not navigate.
+                expect(target).to_be_enabled()
+                target.press("Enter")
+            else:
+                expect(page.locator("#registration-overview")).to_be_hidden()
+                page.locator("#settings-device-overview").click()
             expect(wizard).to_be_hidden()
+            expect(page.locator("#overview-device-control")).to_be_visible()
             expect(page.locator("#collection-slot")).to_have_value("WLC-1")
-            begin = page.locator("#start-selected-one")
+            begin = page.locator("#start-selected")
+            expect(begin).to_be_disabled()
             assert not starts
             if approved:
+                choice = page.locator("#overview-start-options input")
+                expect(choice).to_be_enabled()
+                choice.press("Space")
+                expect(choice).to_be_checked()
+                assert not starts
                 expect(begin).to_be_enabled()
                 begin.press("Enter")
                 expect(page.locator("#device-control-state")).to_contain_text("첫 수집 완료", timeout=12000)

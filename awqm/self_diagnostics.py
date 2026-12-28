@@ -267,7 +267,7 @@ class SelfDiagnosticsStore:
                  mono=time.monotonic, usage=shutil.disk_usage):
         self.root = Path(state_root).resolve()
         self.collection_root=Path(collection_root) if collection_root is not None else self.root/"data"
-        self.owner = owner if owner in ("desktop", "service") else "unknown"
+        self.owner = owner if owner == "desktop" else "unknown"
         self.clock = clock
         self.mono = mono
         self._usage = usage
@@ -421,9 +421,7 @@ class SelfDiagnosticsStore:
             )
             return {
                 "owner": self.owner,
-                "owner_label": "Desktop 단독 수집" if self.owner == "desktop" else (
-                    "Windows Service 수집" if self.owner == "service" else "소유자 미확인"
-                ),
+                "owner_label": "Desktop 단독 수집" if self.owner == "desktop" else "소유자 미확인",
                 "observed_at": now,
                 "process": proc,
                 "collection_timing": dict(self._round_metrics),

@@ -21,6 +21,9 @@ class InvestigationProjectionTest(unittest.TestCase):
                                            result={"raw":"secret-command-result"},reason="private-reason")
             dst=root/"projection.db"
             with capture_investigation_projection(manager.db_path,allowed=lambda:True) as capture:
+                with self.assertRaises(ValueError):
+                    capture.write(dst,created_at="2026-12-23T11:00:00+00:00",binding="service-v1:"+"a"*64)
+                self.assertFalse(dst.exists())
                 capture.write(dst,created_at="2026-12-23T11:00:00+00:00",binding="desktop-v1:"+"a"*64)
             summary=verify_investigation_projection(dst,allowed=lambda:True)
             self.assertEqual(summary,{"incidents":1,"terminal_jobs":1,"created_at":"2026-12-23T11:00:00+00:00"})

@@ -113,7 +113,7 @@ class InterventionTests(unittest.TestCase):
         web = self.desktop()
         store = web.operations.interventions
         store.record_intervention(kind="stop_all", targets=["WLC-1", "WLC-2"])
-        web.dispatch({"action": "test_one", "id": "WLC-1"})
+        web.dispatch({"action": "test_one", "id": "WLC-1", "selection_token":web._selection_guard()})
         until(lambda: web.batch is None)
         self.assertTrue(store.list_events(controller="WLC-1")[0]["ongoing"])
         web.dispatch({"action": "retry_collection", "id": "WLC-1"})

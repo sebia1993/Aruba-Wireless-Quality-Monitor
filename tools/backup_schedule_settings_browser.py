@@ -42,7 +42,10 @@ def main():
             page.locator("#settings-tab-collection").click()
             expect(panel).to_have_count(0)
             assert not store.read().policy.enabled
+            devices.operations.diagnostics._persisted_backup_event.update(
+                state="recovered",cause="verified",retry="next_slot")
             data(page)
+            expect(panel).to_contain_text("예약 백업 정상화 · 새 백업 검증 완료")
             expect(check).not_to_be_checked()
             check.check()
             page.once("dialog",lambda dialog:dialog.dismiss())

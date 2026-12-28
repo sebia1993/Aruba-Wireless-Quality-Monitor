@@ -2,17 +2,13 @@
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from awqm.device_profiles import DeviceProfile
 from awqm.local_diagnostics import LocalDiagnostics, restart_collection_gap
-from awqm.service_config import Config, Target
-from awqm.service_runtime import build_diagnostic_runtime
 from awqm.storage import Store
-from awqm.storage_locations import resolve_runtime_storage_locations
 from test_storage_lifecycle import row, T
 
 
@@ -61,16 +57,20 @@ class RestartHistoryTests(unittest.TestCase):
             diag.open_writer(profile)
         self.verify(diag._runtime.engine.store, lambda: diag.collector_health()["restart_gap"], "desktop")
 
-    def test_service_replay_is_not_a_new_measurement(self):
-        topology = resolve_runtime_storage_locations(self.root, owner="service")
-        self.prepare(topology.collection)
-        target = Target("w1", "192.0.2.11", "fixture", self.root/"unused")
-        cfg = Config(self.root, "fixture", "lab", self.root/"unused", (target,))
-        with patch("time.time", return_value=T+600):
-            runtime = build_diagnostic_runtime(cfg, self.resources, lambda _: self.fail("SSH"),
-                                               Event(), startup_storage=topology)
-        store = runtime.engine.store
-        self.verify(store, lambda: dict(store.restart_gap), "service")
+    def test_https_fixture_replay_is_not_a_new_measurement(self):
+        # The HTTPS compatibility fixture has no installed service runtime.
+        # Exercise the same persisted queue and its replay callback directly.
+        from awqm.collection_restart import begin_history, recover_at_startup
+        root = self.root / "fixture"
+        self.prepare(root)
+        with Store(root, recover=False) as store:
+            recovered = []
+            store.on_radio_recovered = recovered.extend
+            with patch("time.time", return_value=T+600):
+                recovery = recover_at_startup(store)
+                begin_history(store, "service", recovery, T+600, 60)
+            self.assertEqual([r.observed_at for r in recovered], [T+540])
+            self.verify(store, lambda: dict(store.restart_gap), "service")
 
     def test_long_offhours_interval_and_clock_rollback(self):
         self.assertIsNone(restart_collection_gap(T, T+1200, 1200))

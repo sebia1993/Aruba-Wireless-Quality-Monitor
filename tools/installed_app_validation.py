@@ -616,7 +616,7 @@ def _native_selector_role(text, kind, style):
         return {
             "A. 프로그램만 제거 (장비·설정·수집 이력 보존)":1101,
             "B. 프로그램과 수집 이력 제거 (장비·설정 보존)":1102,
-            "C. 프로그램과 모든 AWQM 데이터 제거":1103,
+            "C. 현재 사용자의 프로그램과 앱 내부 데이터 삭제":1103,
         }.get(text)
     if style in (0,1):  # BS_PUSHBUTTON / BS_DEFPUSHBUTTON
         if text=="선택한 범위로 계속":
@@ -970,7 +970,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
     def second_confirmation(helper):
         if data_choice is None:
             return None
-        title={"B":"수집 이력 삭제 후 제거","C":"모든 데이터 삭제 후 제거"}[data_choice]
+        title={"B":"수집 이력 삭제 후 제거","C":"현재 사용자의 앱 내부 데이터 삭제 후 제거"}[data_choice]
         h=user.FindWindowW(None,title)
         if not h:
             return None
@@ -1009,7 +1009,7 @@ def probe_registered_uninstaller_cancel(app, local, shortcut, username, *, data_
                 caption=ctypes.create_unicode_buffer(512)
                 user.GetWindowTextW(hwnd,caption,len(caption))
                 label={"AWQM 제거 범위 선택":"selector","수집 이력 삭제 후 제거":"history",
-                       "모든 데이터 삭제 후 제거":"full"}.get(caption.value,"other")
+                       "현재 사용자의 앱 내부 데이터 삭제 후 제거":"full"}.get(caption.value,"other")
                 rows=children(hwnd,pid)
                 code=None; controls=[]; classification=[]
                 for control,ident,value in rows:
@@ -1438,6 +1438,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1": "1.0.70",
         "aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91": "1.0.63",
         "5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5": "1.0.62",
         "49d3f00085406e3bc1f23ffc3e731e3ed41c07c82e539deb4ad46a26a4e07bec": "1.0.52",
@@ -1457,6 +1458,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
         raise RuntimeError("Candidate must be newer than the previous release")
 
+    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63", "1.0.70")
     ui3 = prior_version == "1.0.29"
     hosts = [profile["host"], "192.0.2.6"] if ui3 else [profile["host"]]
     groups = [{"id": "ha-preview", "name": "Preview HA", "type": "ha",
@@ -1472,7 +1474,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         # Record only the fixed fixture action, never URL, token, account,
         # device identity or response. A failed HTTP call retains its phase.
         phase = "prior " + prior_version if seed else "candidate " + candidate_version
-        live_prior = seed and prior_version in ("1.0.50","1.0.52","1.0.62","1.0.63")
+        live_prior = seed and live
         def api(data):
             nonlocal stage
             stage="waiting_headers"
@@ -1584,7 +1586,6 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         return result
 
     progress(f"opening prior release {prior_version} and saving settings")
-    live = prior_version in ("1.0.50", "1.0.52", "1.0.62", "1.0.63")
     proof = validate(previous, application, installer=True, expected_profile=profile,
                      progress=lambda phase:progress("prior " + prior_version + ": " + phase),
                      check_dashboard=lambda *args: check_settings(*args, seed=True),

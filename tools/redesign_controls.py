@@ -87,6 +87,13 @@ def _verify_start_failure(browser, server):
         warning = page.locator("#operator-history-storage-warning")
         start = page.locator("#header-collection-action")
         receipt_panel=page.locator("#startup-recovery-panel")
+        confirm = page.locator("#start-selected")
+        def open_target_list():
+            start.click()
+            box = page.locator("#overview-start-options input:enabled")
+            expect(box).to_have_count(1)
+            box.check()
+            expect(confirm).to_be_enabled()
         errors = []
         page.on("pageerror", lambda error: errors.append(error.name))
         locked = "진단 데이터베이스가 잠겨 있습니다. 잠시 후 다시 시도하세요."
@@ -94,22 +101,24 @@ def _verify_start_failure(browser, server):
         try:
             devices._history_storage = lambda: dict(storage)
             page.goto(base + "#settings=" + token)
-            expect(start).to_contain_text("점검 시작")
+            expect(start).to_contain_text("정기 수집 시작")
             with patch.object(devices.monitor, "start", side_effect=DesktopStorageUnavailable(
                     "storage_locked", locked)) as attempts:
                 held = []
                 def delay_start(route):
-                    if route.request.post_data_json.get("action") == "startup_begin":
+                    if route.request.post_data_json.get("action") == "start_selected":
                         held.append(route)
                     else:
                         route.continue_()
                 page.route("**/api/desktop/devices", delay_start)
+                open_target_list()
+                assert attempts.call_count == 0
                 with page.expect_request(lambda r: r.url.endswith("/api/desktop/devices")
-                                         and r.post_data_json.get("action") == "startup_begin"):
-                    start.click()
+                                         and r.post_data_json.get("action") == "start_selected"):
+                    confirm.click()
                 try:
-                    expect(start).to_be_disabled()
-                    expect(start).to_contain_text("점검 준비 중", timeout=1500)
+                    expect(confirm).to_be_disabled()
+                    expect(page.locator("#device-control-result")).to_contain_text("시작 요청 중", timeout=1500)
                 finally:
                     for route in held:
                         route.continue_()
@@ -154,11 +163,12 @@ def _verify_start_failure(browser, server):
                 expect(warning).not_to_contain_text("이력 저장 일시 중단")
                 def request_and_confirm_failure():
                     page.locator("#settings-open-overview").click()
+                    open_target_list()
                     prior=devices.startup.status()["startup"].get("id")
                     with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices")
                             and r.request.post_data_json.get("action")=="startup_status"
                             and r.json().get("startup",{}).get("id")!=prior):
-                        start.click()
+                        confirm.click()
                     expect(receipt_panel).to_contain_text("storage_locked")
                     expect(start).to_be_enabled()
                 request_and_confirm_failure()
@@ -174,20 +184,22 @@ def _verify_start_failure(browser, server):
                 storage.pop("warning")
                 devices.profiles.forget_session()
                 page.reload()
-                expect(start).to_contain_text("점검 시작")
-                start.click()
-                page.locator("#header-session-password").fill("fixture-only-password")
+                expect(start).to_contain_text("정기 수집 시작")
+                open_target_list()
+                confirm.click()
+                page.locator("#selected-password").fill("fixture-only-password")
                 prior=devices.startup.status()["startup"].get("id")
-                page.locator("#header-session-password-popover button[type=submit]").click()
+                page.locator("#start-selected-form button[type=submit]").click()
                 with page.expect_response(lambda r:r.url.endswith("/api/desktop/devices") and r.request.post_data_json.get("action")=="startup_status" and r.json().get("startup",{}).get("id")!=prior):
                     pass
                 expect(receipt_panel).to_contain_text("storage_locked")
                 expect(receipt_panel).not_to_contain_text("fixture-only-password")
-                expect(page.locator("#header-session-password-popover")).to_be_hidden()
+                expect(page.locator("#start-selected-credential")).to_be_hidden()
                 assert attempts.call_count == 4
                 assert not devices.monitor.requests
-            start.click()
-            expect(start).to_contain_text("점검 중지")
+            open_target_list()
+            confirm.click()
+            expect(start).to_contain_text("정기 수집 중지")
             expect(warning).to_be_hidden()
             assert devices.monitor.requests == [("WLC-1", False)]
 
@@ -205,7 +217,7 @@ def _verify_start_failure(browser, server):
             page.unroute("**/api/desktop/devices", fail_read)
             page.evaluate("awqmRefreshDevices()")
             expect(warning).to_be_hidden()
-            expect(start).to_contain_text("점검 중지")
+            expect(start).to_contain_text("정기 수집 중지")
             assert not errors, errors
         finally:
             page.close()
@@ -215,7 +227,7 @@ def _expect_header_start(page, button, devices):
     """Keep the existing 5s gate; emit bounded stage evidence only on failure."""
     t0 = monotonic()
     events = deque(maxlen=32)
-    actions = {"startup_begin", "startup_status", "read", "search"}
+    actions = {"start_selected", "startup_status", "read", "search"}
 
     def event(stage, status=None):
         events.append((round((monotonic() - t0) * 1000), stage, status))
@@ -279,8 +291,12 @@ def _expect_header_start(page, button, devices):
                     event("server-exit:_finish_sequence");finished.set()
             stack.enter_context(patch.object(devices,"_finish_sequence",new=finish))
             event("activate")
-            with page.expect_response(lambda response:action(response.request)=="startup_begin") as started:
-                button.evaluate("b=>{b.click();b.click();}")
+            button.click()
+            confirm = page.locator("#start-selected")
+            expect(confirm).to_be_enabled()
+            assert not devices.monitor.requests
+            with page.expect_response(lambda response:action(response.request)=="start_selected") as started:
+                confirm.evaluate("b=>{b.click();b.click();}")
             assert started.value.ok and started.value.json()["start_state"]=="starting"
             if not finished.wait(5):
                 raise AssertionError("synthetic device batch did not finish within five seconds")
@@ -289,15 +305,15 @@ def _expect_header_start(page, button, devices):
                 counts={status:list(devices.checks.values()).count(status) for status in set(devices.checks.values())}
             assert counts=={"success":6,"failed":1},counts
             page.evaluate("awqmRefreshDevices()")
-            expect(button).to_contain_text("점검 중지", timeout=5000)
+            expect(button).to_contain_text("정기 수집 중지", timeout=5000)
     except AssertionError:
         # Only enum/boolean/count/timings; never include request/response bodies
         # or arbitrary text from controls, error messages or profiles.
         try:
             label = button.text_content(timeout=400) or ""
             ui_state = next((name for prefix, name in (
-                ("점검 준비 중", "starting"), ("상태 확인 중", "loading"),
-                ("▶ 점검 시작", "start"), ("■ 점검 중지", "stop"))
+                ("정기 수집 준비 중", "starting"), ("상태 확인 중", "loading"),
+                ("▶ 정기 수집 시작", "start"), ("■ 정기 수집 중지", "stop"))
                 if label.startswith(prefix)), "other")
             ui_disabled = button.is_disabled(timeout=400)
         except Exception:
@@ -333,7 +349,7 @@ def verify(browser, server):
             devices.monitor.provision_existing_trust(profile["hosts"])
             page.reload()
             page.locator("#nav [data-view=overview]").click()
-            expect(button).to_contain_text("점검 시작")
+            expect(button).to_contain_text("정기 수집 시작")
             page.evaluate("awqmOperatorLocalCollection(null)")
             expect(button).to_be_disabled()
             expect(button).to_have_text("상태 확인 중")
@@ -353,7 +369,7 @@ def verify(browser, server):
             expect(pop).to_have_count(0)
             expect(button).to_have_count(0)
             page.keyboard.press("Escape")
-            expect(button).to_contain_text("점검 중지")
+            expect(button).to_contain_text("정기 수집 중지")
             def stop_response(response, action, slot=None):
                 request = response.request
                 if request.method != "POST" or not request.url.endswith("/api/desktop/devices"):
@@ -363,18 +379,18 @@ def verify(browser, server):
 
             button.click()
             with page.expect_response(lambda r: stop_response(r, "header_stop_one", "WLC-2")) as individual:
-                pop.get_by_role("button", name="WLC-2 점검 중지", exact=True).click()
+                pop.get_by_role("button", name="WLC-2 정기 수집 중지", exact=True).click()
             assert individual.value.ok and individual.value.json().get("ok") is True
             # A passive refresh can close the popover before its action finishes.
             # Wait for the real success notice emitted after the action's refresh.
-            expect(page.locator("#notice")).to_contain_text("WLC-2 점검을 중지했습니다.")
+            expect(page.locator("#notice")).to_contain_text("WLC-2 정기 수집을 중지했습니다.")
             expect(pop).to_have_count(0)
             assert not devices.monitor.state("WLC-2")["running"] and devices.monitor.state("WLC-1")["running"]
             button.click()
             with page.expect_response(lambda r: stop_response(r, "stop_all")) as entire:
                 page.locator("#header-stop-all-confirm").click()
             assert entire.value.ok and entire.value.json().get("stopped") is True
-            expect(button).to_contain_text("점검 시작")
+            expect(button).to_contain_text("정기 수집 시작")
             assert not any(devices.monitor.state(f"WLC-{n}")["running"] for n in range(1,8))
             old_revision = devices.observation_scope_revision
             devices.dispatch(profile | {"hosts": [f"192.0.2.{n}" for n in range(10, 17)]})

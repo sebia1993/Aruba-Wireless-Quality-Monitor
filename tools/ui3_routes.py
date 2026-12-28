@@ -28,7 +28,10 @@ def expand_observation_backup(page):
 
 def open_service_control(page):
     page.locator("#nav [data-view=overview]").click()
-    page.locator("#overview-service-control").click()
+    # The HTTPS test fixture retains the legacy operations API for its
+    # permission checks. No corresponding route is exposed in Desktop.
+    assert page.url.startswith("https://")
+    page.evaluate("window.awqmNavigate('operations',true,true)")
 
 
 def expand_settings_backup(page):
@@ -50,12 +53,13 @@ def expand_advanced_settings(page):
 
 def open_secondary(page, view):
     if view == "incidents":
-        if not page.locator("#quality-pages").is_visible():
-            page.locator("#nav [data-view=observations]").click()
-        page.locator("#quality-incidents").click()
+        page.locator("#nav [data-view=observations]").click()
+        expand_ap_secondary(page)
+        page.locator("#ap-record-search").click()
+        page.locator("#obs-hub #incident-index").wait_for()
     elif view == "diagnostics":
         page.locator("#nav [data-view=overview]").click()
-        page.get_by_role("button", name="수집 진단 화면 열기", exact=True).click()
+        page.locator("[data-focus-key=overview-collection]").click()
     else:
         raise ValueError("unknown secondary view")
 
@@ -64,7 +68,12 @@ def open_ap_mode(page, key):
     """Use visible AP actions, including the collapsed comparison tools."""
     if key not in ("ap", "radios", "ssids"):
         raise ValueError("unknown AP view")
+    active = page.locator("#ap-mode-" + key)
+    active.wait_for(state="attached")
+    if active.get_attribute("aria-pressed") == "true":
+        return
     if key != "ap":
+        expand_ap_secondary(page)
         menu = page.locator("#ap-compare-search")
         menu.wait_for()
         if not menu.evaluate("n=>n.open"):
@@ -75,7 +84,6 @@ def open_ap_mode(page, key):
 def open_interest(page, pinned=False):
     if not page.locator("#ap-interest-menu").count():
         page.locator("#nav [data-view=observations]").click()
-        page.locator("#quality-ap").click()
     expand_ap_secondary(page)
     menu = page.locator("#ap-interest-menu")
     menu.wait_for()
@@ -169,10 +177,19 @@ def start_existing_devices(page):
     from playwright.sync_api import expect
     page.locator("#nav [data-view=overview]").click()
     start = page.locator("#header-collection-action")
-    expect(start).to_contain_text("점검 시작")
+    expect(start).to_contain_text("정기 수집 시작")
+    start.click()
+    confirm = page.locator("#start-selected")
+    # A stop or account change clears checkboxes. Select only existing devices
+    # in that case, never a newly verified registration.
+    if not page.locator("#overview-start-options input:checked").count():
+        ids = page.evaluate("snapshot.slots.filter(s=>s.can_start_selected&&!s.registration_review).map(s=>s.id)")
+        for ident in ids:
+            page.locator(f'#overview-start-options input[value="{ident}"]').check()
+    expect(confirm).to_be_enabled()
     with page.expect_response(lambda r: r.request.method == "POST"
             and r.url.endswith("/api/desktop/devices")
-            and r.request.post_data_json.get("action") == "startup_begin") as pending:
-        start.click()
+            and r.request.post_data_json.get("action") == "start_selected") as pending:
+        confirm.click()
     assert pending.value.ok and pending.value.json()["ok"]
     page.locator("#nav [data-view=observations]").click()

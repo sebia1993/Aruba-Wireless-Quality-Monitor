@@ -171,7 +171,7 @@ class OwnershipTests(unittest.TestCase):
     def test_scm_uncertainty_fails_closed(self):
         guard = Guard()
         with patch("awqm.collection_owner.collection_lease", guard.lease), patch("awqm.collection_owner.sys.platform", "win32"):
-            for state in ("unknown", "running", "starting", "stopping", "other"):
+            for state in ("unknown", "registered", "stopped", "running", "starting", "stopping", "other"):
                 with patch("awqm.desktop_app.service_state", return_value=state):
                     with self.assertRaises(CollectionBusy), local_collection_lease():
                         pass
@@ -179,9 +179,8 @@ class OwnershipTests(unittest.TestCase):
             with patch("awqm.desktop_app.service_state", side_effect=OSError):
                 with self.assertRaises(CollectionBusy), local_collection_lease():
                     pass
-            for state in ("missing", "stopped"):
-                with patch("awqm.desktop_app.service_state", return_value=state), local_collection_lease():
-                    self.assertTrue(guard.lock.locked())
+            with patch("awqm.desktop_app.service_state", return_value="missing"), local_collection_lease():
+                self.assertTrue(guard.lock.locked())
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows named objects")
     def test_windows_cross_process_conflict_and_release(self):

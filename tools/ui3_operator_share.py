@@ -1,5 +1,5 @@
 """Exercise the user-triggered clipboard and recorded durations over loopback only."""
-from tools.ui3_routes import open_ap_equipment, open_ap_mode, open_wlc_card
+from tools.ui3_routes import open_all_ap, open_ap_equipment, open_ap_mode, open_wlc_card
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -56,8 +56,9 @@ def verify_service_wlc(pw):
             page.keyboard.press("Escape")
             page.locator('#nav [data-view="observations"]').click()
             open_ap_mode(page, "ap")
+            open_all_ap(page)
             page.locator("#content").get_by_role("button", name="TEST-FIRST-AP", exact=True).click()
-            page.locator("#detailBody").get_by_role("button", name="이력·조치", exact=True).click()
+            page.locator("#detailBody").get_by_role("button", name="장애 이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             context.close()
 
@@ -83,6 +84,7 @@ def verify(browser):
             expect(out.locator(".operator-rf-brief")).to_be_visible()
             page.keyboard.press("Escape")
             open_ap_mode(page, "ap")
+            open_all_ap(page)
             ap = p.locator("button[data-focus-key^='obs-ap-']").first
             name = ap.inner_text()
             bssid = "02:BB:00:11:22:33"
@@ -107,9 +109,10 @@ def verify(browser):
             assert sections["ssids"]["available"], (name, sections["ap_name"],
                 sections["controller"], devices.operations.desktop_observation_cache()["bss_rows"])
             expect(out.locator(".operator-rf-brief")).to_be_visible()
-            out.get_by_role("button", name="이력·조치", exact=True).click()
+            out.get_by_role("button", name="장애 이력·조치", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             out.get_by_role("button",name="AP 요약으로 돌아가기",exact=True).click()
+            out.locator(".ap-ssid-details > summary").click()
             ssid=out.locator(".ap-ssid-group > summary").filter(has_text="synthetic")
             expect(ssid).to_contain_text("고유 단말 13대")
             expect(out.locator(".ap-ssid-group > summary").filter(has_text="empty-network")).to_contain_text("고유 단말 0대")

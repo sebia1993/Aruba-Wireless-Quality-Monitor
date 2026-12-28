@@ -15,13 +15,13 @@ import unittest
 from unittest.mock import patch
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, diagnostic_wsgi_app, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, diagnostic_wsgi_app, handler_for
 from awqm.http_bounds import BoundedWSGIDispatcher, _WSGIJob
 from awqm.report_jobs import ReportJobs
 from awqm.storage import Store
-from awqm.web_config import tls_context
+from tools.fixtures.https.web_config import tls_context
 from test_diagnostic_web import certificate
 
 

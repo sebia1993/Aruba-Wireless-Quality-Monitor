@@ -53,7 +53,7 @@ def exercise(page, paths):
     expect(page.locator("#rf-tab-weekly")).to_have_attribute("aria-selected","true")
     assert reads().count("/api/rf/groups")==1, reads()
     with page.expect_response(lambda r: path_of(r.request)=="/api/operations/overview"):
-        page.locator("#wlc-quick-scope").get_by_role("button",name="WLC-2",exact=True).click()
+        page.locator("#global-wlc").select_option("WLC-2")
     expect(panel.get_by_role("tab")).to_have_count(0)
     assert reads().count("/api/rf/hourly")==1 and "/api/history" not in reads(), reads()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")

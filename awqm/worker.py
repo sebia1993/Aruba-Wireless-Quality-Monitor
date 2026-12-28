@@ -1,9 +1,4 @@
-"""Independent controller worker, dependency-injected for safe simulation.
-
-No live connection is created by the current launcher. Session factories are
-provided by tests; a future approved service will inject the pinned SSH session.
-Only commands with a parser are enabled in this increment.
-"""
+"""Independent controller worker using a session supplied by the local coordinator."""
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from math import isfinite
@@ -219,7 +214,7 @@ class ControllerWorker:
         self.detail_disabled=set()
         self.detail_outcomes={}
         self.last_heartbeat=self.clock()
-        self.service_collection_watch = None
+        self.collection_watch = None
         self.maintenance_requested=False
         # Private, immutable last-success identity frames. Readers never
         # acquire another worker's lock while a CLI is running.
@@ -274,7 +269,7 @@ class ControllerWorker:
 
     def recheck_role(self):
         if self.role_gate is None:
-            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+            raise ValueError("AP 통신 정지 의심 감시(Hang)가 꺼져 있습니다.")
         # Revoke before waiting for a current command to finish. Its late
         # result cannot grant the new role or authorize the next command.
         with self._role_recheck_lock:
@@ -559,10 +554,10 @@ class ControllerWorker:
         wall_now=int(self.wall()) if observed_at is None else observed_at
         if name in (ACTIVE_COMMAND, INVENTORY_COMMAND) and status != "success":
             self.schedule.cancel_inventory_advance()
-        if self.service_collection_watch is not None and name in ("connection", "show cpuload", RADIO_COMMAND):
+        if self.collection_watch is not None and name in ("connection", "show cpuload", RADIO_COMMAND):
             poll = self.schedule.polls.get(name)
             period = self.schedule.interval(poll, self.clock()) if poll is not None else 0
-            self.service_collection_watch.cycle(name, status, period)
+            self.collection_watch.cycle(name, status, period)
         r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics), run_id=run_id,
                   received_mono=self.clock() if run_id else None,
@@ -696,8 +691,8 @@ class ControllerWorker:
     def collection_success(self):
         return self._collection_success.snapshot(self.clock())
 
-    def service_cadence_readback(self, *, slot, host, saved_version, saved_at, now):
-        """Read current Service schedule and one recent routine Radio completion only."""
+    def cadence_readback(self, *, slot, host, saved_version, saved_at, now):
+        """Read current worker schedule and one recent routine Radio completion only."""
         if self.controller != slot or self._ap_surge_host != host or not self.lock.acquire(blocking=False):
             return None
         try:
@@ -907,7 +902,7 @@ class ControllerWorker:
                     return None
                 try:
                     ticket = None
-                    watch = self.service_collection_watch
+                    watch = self.collection_watch
                     with watch.stage("connect", None) if watch is not None else nullcontext():
                         ticket = (self.role_gate.prepare(self.controller,self.role_ip)
                                   if self.role_gate is not None else None)
@@ -1063,11 +1058,11 @@ class ControllerWorker:
             sched_id=f"{self.controller}:{p.name}:{attempt_at}:{self.generation}"
             self.schedule.record_inventory_read_start()
             try:
-                if self.service_collection_watch is None:
+                if self.collection_watch is None:
                     reply=receive_reply(self.session,p.name,timeout=p.timeout)
                 else:
                     period = self.schedule.interval(p, self.clock())
-                    with self.service_collection_watch.command(self.session, p.timeout, period):
+                    with self.collection_watch.command(self.session, p.timeout, period):
                         reply=receive_reply(self.session,p.name,timeout=p.timeout)
             except Exception as exc:
                 self.schedule.finish(self.clock())
@@ -1528,7 +1523,7 @@ class ControllerWorker:
                     if sel is not None and protection.allowed(Poll(CLIENT_TRAIL,obj.interval,10,5,True),now):
                         eligible.append((key,kind,obj,parser,sel))
         if not eligible:
-            # The service loop runs every 250 ms. Avoid rescanning the full
+            # The coordinator can tick every 250 ms. Avoid rescanning the full
             # inventory between polls when no automatic target is eligible.
             if getattr(self.field_approval, "tag", "").startswith("auto:"):
                 self.selected_detail_next = now + 5

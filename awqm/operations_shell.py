@@ -30,7 +30,9 @@ def operations_shell(*, desktop, role, csrf="", preference_scope="", session_vie
     caption = "v" + version if valid_version else "미확인"
     substitutions = {"APP_VERSION": caption, "SESSION_VIEW": session_view if re.fullmatch("[0-9a-f]{64}", session_view) else "",
                      "PREFERENCE_SCOPE": preference_scope if re.fullmatch("[0-9a-f]{64}", preference_scope) else "",
-                     "ROLE": html.escape(role), "CSRF": html.escape(csrf, quote=True),
+                     "ROLE": html.escape(role, quote=True),
+                     "ROLE_LABEL": {"operator": "운영자", "admin": "관리자", "viewer": "조회 전용"}.get(role, "미확인"),
+                     "CSRF": html.escape(csrf, quote=True),
                      "HOST_KIND": "desktop" if desktop else "service", "DEVICE_STYLES": styles,
                      "DEVICE_WORKSPACE": workspace, "DEVICE_SCRIPTS": scripts,
                      "DIAGNOSTIC_SCRIPT_TYPE": 'type="module"' if desktop else ""}

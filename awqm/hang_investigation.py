@@ -309,7 +309,7 @@ class HangInvestigationManager:
     ) -> dict:
         """Register manual VOC or operator observation for ANY service AP (0 extra CLI, FIX-03).
 
-        Links to an existing open incident for the same (physical_ap_id, symptom_type) if present;
+        Links to an existing open incident for the same (physical_ap_id, owner_wlc_id, symptom_type) if present;
         otherwise allocates a manual incident ID without fabricating first_auto_utc.
         """
         if not physical_ap_id or not isinstance(physical_ap_id, str):
@@ -326,9 +326,9 @@ class HangInvestigationManager:
         with self._lock, closing(self._connect()) as db:
             existing = db.execute(
                 """SELECT * FROM hang_incidents_v15
-                   WHERE physical_ap_id=? AND symptom_type=? AND state IN ('OPEN','OPEN_MANUAL')
+                   WHERE physical_ap_id=? AND owner_wlc_id=? AND symptom_type=? AND state IN ('OPEN','OPEN_MANUAL')
                    ORDER BY recorded_at DESC LIMIT 1""",
-                (physical_ap_id.strip(), symptom_type),
+                (physical_ap_id.strip(), owner_wlc_id, symptom_type),
             ).fetchone()
             if existing is not None:
                 inc_id = existing["incident_id"]
@@ -545,16 +545,17 @@ class HangInvestigationManager:
             ).fetchall()
             return [self._row_to_incident(r) for r in rows]
 
-    def ap_history_page(self, physical_ap_id: str, owner_wlc_id: str, offset: int) -> dict:
+    def ap_history_page(self, physical_ap_id: str, owner_wlc_id: str, offset: int, *, radio_tokens=()) -> dict:
         """A display-only page. Private notes, evidence and owner IP never leave this path."""
         if type(offset) is not int or not 0 <= offset <= 10000:
             raise ValueError("invalid incident offset")
         with self._lock, closing(self._connect()) as db:
             rows = db.execute(
                 """SELECT incident_id, symptom_type, state, recorded_at, channel
-                   FROM hang_incidents_v15 WHERE physical_ap_id=? AND owner_wlc_id=?
+                   FROM hang_incidents_v15
+                   WHERE physical_ap_id IN (SELECT value FROM json_each(?)) AND owner_wlc_id=?
                    ORDER BY updated_at DESC, incident_id DESC LIMIT 9 OFFSET ?""",
-                (physical_ap_id, owner_wlc_id, offset),
+                (json.dumps([physical_ap_id, *radio_tokens]), owner_wlc_id, offset),
             ).fetchall()
         return {"source": "physical_ap_incidents", "rows": [dict(row) for row in rows[:8]],
                 "offset": offset, "has_next": len(rows) > 8 and offset + 8 <= 10000}

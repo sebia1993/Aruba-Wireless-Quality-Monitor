@@ -12,11 +12,11 @@ import unittest
 from urllib.parse import urlencode
 
 from awqm.audit import AuditLog
-from awqm.auth import Auth
-from awqm.diagnostic_web import COOKIE, RestrictedTLS, handler_for
+from tools.fixtures.https.auth import Auth
+from tools.fixtures.https.diagnostic_web import COOKIE, RestrictedTLS, handler_for
 from tools.https_validation import certificate
 from awqm.report_jobs import ReportJobs
-from awqm.web_config import tls_context
+from tools.fixtures.https.web_config import tls_context
 
 
 class ReportSessionScopeTests(unittest.TestCase):

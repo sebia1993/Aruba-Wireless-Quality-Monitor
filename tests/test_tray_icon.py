@@ -92,7 +92,7 @@ class TrayIconTests(unittest.TestCase):
         backend = FakeTrayBackend()
         tray = TrayIcon(hwnd=42, callback_message=0x802A, icon_id=1, backend=backend)
 
-        idle = _pres("IDLE", "idle", "AWQM · 실행 중 · 점검 중지")
+        idle = _pres("IDLE", "idle", "AWQM · 실행 중 · 정기 수집 중지")
         ok = _pres("OK", "ok", "AWQM · 수집 정상 1/1")
         warn = _pres("WARNING", "warning", "AWQM · 확인 필요 1/1")
 

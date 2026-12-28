@@ -76,7 +76,7 @@ def _inventory(folder):
     return entries
 
 
-def review_restore_point(selection, requested, *, authorized, owner_state=None, service_owner=None, internal=False):
+def review_restore_point(selection, requested, *, authorized, owner_state=None, internal=False):
     if type(requested) is not int or not 0<requested<253402214399 or authorized() is not True:
         raise RestoreReviewUnavailable()
     try:
@@ -111,12 +111,7 @@ def review_restore_point(selection, requested, *, authorized, owner_state=None, 
         verified=selected=None
         reason="no_complete_point"
         current_binding=None
-        if owner_state is not None and service_owner is not None:
-            raise RestoreReviewUnavailable()
-        if service_owner is not None:
-            from .service_storage_topology import service_backup_binding
-            current_binding=service_backup_binding(service_owner)
-        elif owner_state is not None:
+        if owner_state is not None:
             from .storage_locations import desktop_backup_binding
             current_binding=desktop_backup_binding(owner_state)
         for folder,meta in points:
@@ -151,8 +146,8 @@ def review_restore_point(selection, requested, *, authorized, owner_state=None, 
                     protected+=1
                 elif verified is None:
                     selected=(folder.name,meta,proof)
-                    marker=data.get("service_binding" if service_owner is not None else "desktop_binding")
-                    other=data.get("desktop_binding" if service_owner is not None else "service_binding")
+                    marker=data.get("desktop_binding")
+                    other=data.get("service_binding")
                     reason=("verified_owner" if current_binding is not None and marker==current_binding
                             else "backup_owner_mismatch" if marker is not None or other is not None
                             else "legacy_owner_unverified")

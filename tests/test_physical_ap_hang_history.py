@@ -6,7 +6,7 @@ import unittest
 from urllib.parse import urlencode, urlsplit
 
 from awqm.hang_investigation import HangInvestigationManager
-from awqm.hang_web import read_physical_incidents
+from awqm.hang_web import read_physical_incidents, scoped_incident_action
 
 
 class CachedPublication:
@@ -57,6 +57,36 @@ class PhysicalHistoryTest(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertFalse(page["has_next"])
         self.assertEqual([row["recorded_at"] for row in page["rows"]],[1,0])
+
+    def test_old_radio_report_and_current_token_share_only_verified_owner(self):
+        sibling = "d" * 32
+        self.view.ap_index[sibling] = "fixture-ap"
+        self.view.rows.append({"id":sibling, "controller":"WLC-1", "freshness":"observed"})
+        def register(key, owner):
+            return self.manager.register_manual_report(physical_ap_id=key, owner_wlc_id=owner,
+                ap_name="same AP name", note="private report", symptom_type="comm_stall")
+        old = register(sibling, "WLC-1")
+        outside = register(sibling, "WLC-2")
+        other = register("c"*32, "WLC-1")
+        self.assertNotEqual(old["incident_id"], outside["incident_id"])
+        status, page = self.fetch()
+        self.assertEqual(status, 200)
+        self.assertEqual(page["rows"][0]["incident_id"], old["incident_id"])
+        self.assertNotIn("private report", str(page))
+        self.assertNotIn(sibling, str(page))
+        self.assertEqual(len(self.fetch(offset=8)[1]["rows"]), 3)
+
+        def action(incident):
+            return scoped_incident_action(self.view, self.manager, {
+                "anchor":self.view.anchor, "physical_ap_id":self.view.ap, "owner_wlc_id":"WLC-1",
+                "incident_id":incident["incident_id"]})
+        self.assertEqual(action(old)["physical_ap_id"], sibling)
+        self.assertIsNone(action(outside))
+        self.assertIsNone(action(other))
+        self.view.rows[-1]["controller"] = "WLC-2"
+        self.assertIsNone(action(old))
+        self.assertEqual(self.fetch()[0], 409)
+        self.assertFalse(self.manager.list_investigations())
 
     def test_current_reading_required(self):
         self.view.available = False

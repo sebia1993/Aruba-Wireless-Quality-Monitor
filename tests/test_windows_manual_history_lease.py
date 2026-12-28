@@ -175,7 +175,7 @@ class WindowsRawHistoryLeaseTest(TestCase):
             state=base/"AWQM"/"desktop"; data=state/"data"; data.mkdir(parents=True)
             other=base/"other"; other.mkdir()
             active={"sid":"fixture-sid","idle":True,"approved":True,"revision":0,
-                    "collection":data,"service":"stopped"}
+                    "collection":data,"service":"missing"}
             events=[]
             @contextmanager
             def owner():
@@ -208,7 +208,7 @@ class WindowsRawHistoryLeaseTest(TestCase):
                         authorized=lambda:active["approved"],quiescent=lambda:active["idle"]) as held:
                     self.assertTrue(held())
                     for key,value in (("sid","foreign"),("idle",False),("approved",False),
-                                      ("revision",1),("collection",other),("service","running")):
+                                      ("revision",1),("collection",other),("service","registered")):
                         prior=active[key];active[key]=value
                         self.assertFalse(held(),key)
                         active[key]=prior
@@ -290,7 +290,7 @@ class AggregateControlEvidenceTests(TestCase):
                   patch("awqm.control_ledger.cross_session_mutex",return_value=nullcontext()) as mutex,
                   patch(module+"_native_session",side_effect=native),
                   patch(module+"resolve_runtime_storage_locations",return_value=SimpleNamespace(revision=0,collection=data)),
-                  patch("awqm.desktop_app.service_state",return_value="stopped")):
+                  patch("awqm.desktop_app.service_state",return_value="missing")):
                 with windows_desktop_aggregate_lease(state,data,"fixture-sid",file_names=("radio_1h_202611.db",),
                         authorized=lambda:True,quiescent=lambda:True) as held:
                     self.assertTrue(held.active())

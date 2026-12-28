@@ -17,11 +17,12 @@ function segment(start,end){
   assert(a>=0&&b>a);
   return src.slice(a,b);
 }
-const ctx=vm.createContext({URLSearchParams, view:"observations", boardFilters:{},
+const ctx=vm.createContext({URLSearchParams, view:"observations", boardFilters:{}, $:()=>null,
   expired:false,detailRoute:false,document:{hidden:false,body:{dataset:{}}},
   operatorAway:null,operatorReturnEpoch:0,sessionGeneration:1,hideOperatorReturnSummary:()=>{},
   obsHubState:{controller:"",rfGroup:"other-rf"}, observationKey:()=>"radios"});
-vm.runInContext(segment("function primaryScopeSelected()","const request =")+
+vm.runInContext(segment("const listView =","let overviewData=")+
+  segment("function primaryScopeSelected()","const request =")+
   segment("function setPrimaryFilter(","async function primaryBookmarkChoices()")+
   segment("function operatorReturnMatches(","async function showOperatorReturnSummary("),ctx);
 ctx.setPrimaryFilter("rf:cluster-a");

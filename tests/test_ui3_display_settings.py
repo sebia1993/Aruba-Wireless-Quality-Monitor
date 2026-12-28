@@ -54,10 +54,10 @@ class DisplaySettings(unittest.TestCase):
         updated = dict(PAIR, name="새 이름")
         self.save([updated])
         self.assertEqual(Profiles(self.root).display_groups()["groups"], [updated])
-        self.web.dispatch({"action": "prepare_handoff"})
+        self.web.handoff_pending = True
         with self.assertRaises(RuntimeError):
             self.save([])
-        self.web.dispatch({"action": "enable_local"})
+        self.web.handoff_pending = False
         self.save([])
         self.assertEqual(self.groups()["groups"], [])
         self.assertEqual(self.logins, [])
@@ -121,7 +121,7 @@ class DisplaySettings(unittest.TestCase):
         self.assertEqual(self.logins, [])
 
     def test_protected_service_config_ignores_local_metadata_and_fails_closed(self):
-        from awqm.display_settings import service_groups
+        from tools.fixtures.https.display import service_groups
         self.save([PAIR])
         cfg = SimpleNamespace(root=self.root, targets=self.profiles.list())
         self.assertEqual(service_groups(cfg), ({}, False))
@@ -152,7 +152,7 @@ class DisplaySettings(unittest.TestCase):
         self.assertEqual(rows["WLC-1"]["display_group"]["name"], "본관 HA")
         self.assertFalse(data["topology"]["links"])
         self.assertFalse(self.logins)
-        self.web.dispatch({"action": "prepare_handoff"})
+        self.web.handoff_pending = True
         with self.assertRaises(RuntimeError):
             self.web.dispatch({"action":"set_wlc_sites", "group_names":{},
                                "revision": self.profiles.wlc_sites()["revision"]})

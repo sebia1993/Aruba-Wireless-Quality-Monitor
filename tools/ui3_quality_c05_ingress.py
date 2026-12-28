@@ -200,10 +200,10 @@ def check_ui(page, expected, mode, *, retained_unidentified=False):
         expect(total).to_contain_text(re.compile("현재 미확인|갱신 지연"))
         return
     expect(total).to_contain_text("8대" if expected is not None else
-                                  "담당 불일치" if mode=="owner" else
+                                  "같은 WLC·수집 연결의 자료인지 확인할 수 없음" if mode=="owner" else
                                   "기록 시각 불일치" if mode=="same_run_wall_skew" else
-                                  "미측정" if mode in ("expired_budget","active_older_wall_skew") else "미검증")
-    if expected is not None:expect(total).not_to_contain_text("담당 불일치")
+                                  "미측정" if mode in ("expired_budget","active_older_wall_skew") else "단말을 수집한 WLC와 수집 회차 미확인")
+    if expected is not None:expect(total).not_to_contain_text("같은 WLC·수집 연결의 자료인지 확인할 수 없음")
 
 
 def json_response(opener, req):
@@ -336,7 +336,7 @@ def c05_unidentified_timing(page, case, devices=None):
 def check_unidentified_ui(page):
     page.locator("#nav [data-view=observations]").click()
     expect(page.get_by_text("현재 조건에 해당하는 AP가 없습니다.", exact=True)).to_be_visible()
-    expect(page.get_by_text("미식별 출처 관측 별도 분리", exact=False)).to_be_visible()
+    expect(page.get_by_text("AP를 식별할 수 없는 자료는 별도 집계", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name=NAME, exact=True)).to_have_count(0)
 
 

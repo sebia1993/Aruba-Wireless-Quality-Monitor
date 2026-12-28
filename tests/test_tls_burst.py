@@ -4,7 +4,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
-from awqm.diagnostic_web import RestrictedTLS
+from tools.fixtures.https.diagnostic_web import RestrictedTLS
 
 
 class TLSBurstTests(unittest.TestCase):

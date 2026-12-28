@@ -43,7 +43,7 @@ def check(page, *, desktop):
     assert "/api/observations/aps" not in observed
     page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
-    wlc=page.locator("#obs-hub-wlc")
+    wlc=page.locator("#global-wlc")
     if not wlc.is_visible():
         page.locator("#obs-radio-filter-details > summary").click()
     with page.expect_request(lambda req: scoped_query(req).get("controller")==["WLC-1"]):

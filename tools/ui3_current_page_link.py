@@ -30,7 +30,7 @@ def verify(page, new_page, base):
     page.locator('#nav [data-view="observations"]').click()
     open_ap_mode(page, "radios")
     page.wait_for_function("new URLSearchParams(location.hash.slice(1)).get('tab')==='radios'")
-    page.locator("#wlc-quick-scope").get_by_role("button", name="WLC-2", exact=True).click()
+    page.locator("#global-wlc").select_option("WLC-2")
     expand_ap_filters(page)
     page.locator('[data-operator-band="5GHz"]').click()
     page.wait_for_function("new URLSearchParams(location.hash.slice(1)).get('band')==='5GHz'")

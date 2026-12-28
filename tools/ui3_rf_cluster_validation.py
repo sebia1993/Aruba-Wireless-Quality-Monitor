@@ -31,16 +31,16 @@ from playwright.sync_api import expect, sync_playwright
 
 from awqm.aos8 import ControllerSnapshot, active_details, inventory, radio_summary
 from awqm.audit import AuditLog
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.cluster import MEMBERSHIP, group_membership
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from awqm.rf_reports import SHEET
 from awqm.rf_service import query_rf_rankings
 from awqm.rf_store import RFStore
 from awqm.storage import Store
 from awqm.user_interests import UserInterests
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_device_validation import server as desktop_fixture_server
 from tools.browser_validation import PASSWORD, ROLES, certificate, fixture_spki, login
 
@@ -375,7 +375,7 @@ def _verify_desktop(pw):
                 overview_tab.click()
                 mark("route_clicked","overview")
                 expect(p.locator("#nav button")).to_have_count(3)
-                expect(p.locator("#content .ui-kpi")).to_have_count(5)
+                expect(p.locator("#content .ui-kpi")).to_have_count(6)
             except AssertionError:
                 print("Cluster RF startup fixture evidence:",json.dumps({
                     **startup,"error_count":len(errors),"overview_selected":overview_tab.get_attribute("aria-current"),
@@ -401,7 +401,7 @@ def _verify_desktop(pw):
                 p.remove_listener("requestfinished",finished_trace)
             expect(p.locator(".operator-summary")).to_have_count(0)
             expect(p.locator(".wlc-cluster-panel .wlc-coverage")).to_contain_text("관측")
-            expect(p.locator(".wlc-coverage")).to_contain_text("마지막 게시")
+            expect(p.locator(".wlc-coverage")).to_contain_text("화면 데이터 갱신 시각")
             expect(p.locator(".wlc-coverage")).to_contain_text("점검 제외")
             expect(p.locator("#content > [data-overview-region=summary] > .ui-kpis")).to_have_count(1)
             p.locator("#operator-overview-history > summary").click()

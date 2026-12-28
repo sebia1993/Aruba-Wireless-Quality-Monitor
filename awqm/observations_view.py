@@ -574,6 +574,7 @@ def _ap_rf_grade(level, attention, fresh_count, scope_count):
                 strongest[metric] = (priority, trigger["summary"])
     return {
         "status": level or "unknown",
+        "has_metrics": any(item.get("valid_fields") for item in attention),
         "reasons": [strongest[metric][1] for metric in ("utilization", "interference", "noise")
                     if metric in strongest],
         "complete": bool(scope_count and fresh_count == scope_count
@@ -1369,6 +1370,18 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             rf_reference=rf_policy,
         )
 
+        # The detail panel shows the first 16 hexadecimal digits. Match that
+        # prefix or a longer ID, never a raw client MAC or an expired record.
+        client_matches = set()
+        client_query = source == "desktop" and bool(re.fullmatch(r"[a-fA-F0-9]{16,32}", q))
+        if client_query and not meta.get("paused"):
+            owners = view.client_ap_owners()
+            for client in view.current_client_rows(now):
+                if client["id"].lower().startswith(q.lower()) and band_matches(client["band"], band):
+                    owner = owners.get((client["controller"], client["ap_name"]))
+                    if owner and (not controller or client["controller"] == controller):
+                        client_matches.add(owner)
+
     # Opaque pins only narrow already-authorized physical records. Apply
     # them before summaries, groups and paging, never to a displayed page.
     if pins_only:
@@ -1436,6 +1449,14 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                 r["channel"] == channel_query and band_matches(r.get("band"), band) for r in ap["_radios"]
             )
             match_exact = matches_ap(terms,macs,(ap["ap_name"], *ap["observed_names"]),ap["physical_id"],ap["bssids"])
+            if ap["physical_id"] in client_matches:
+                match_exact = True
+                ap["search_match"] = "client"
+            elif any(folded in value.casefold() for value in ap["ssids"]):
+                ap["search_match"] = "ssid"
+            elif any(folded in value.casefold() for value in ap["bssids"]) or (
+                    macs and matches_ap(terms, macs, (), "", ap["bssids"])):
+                ap["search_match"] = "bssid"
             if not match_exact and (terms.bulk or macs):
                 continue
             if not match_exact and not matching_channel and not any(folded in str(v).casefold() for v in fields):
@@ -1613,11 +1634,13 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         # separately verified inventory identity before totals and pagination.
         if not (band or channel is not None or area or areas or chip or model or pins_only
                 or freshness or risk_status or quick or channel_query is not None):
+            wired_search = {view.token("search-wired\0" + mac) for mac in macs}
             for connection in context.get("ledger_only",()):
                 if controller and connection["controller"]!=controller:
                     continue
-                if folded and (macs or terms.bulk or not any(folded in str(connection[k]).casefold()
-                                for k in ("name","controller"))):
+                if (folded and not terms.matches(connection["name"])
+                        and connection.get("_wired_search") not in wired_search
+                        and (macs or terms.bulk or folded not in connection["controller"].casefold())):
                     continue
                 token=connection["ap_token"]
                 maintained=connection.get("maintenance_id") in paused_aps
@@ -1658,6 +1681,11 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                 if can_pin and pin_rank:
                     matched.sort(key=lambda ap: (bool(ap.get("maintenance_active") or ap["maintenance_id"] in hidden_ids),
                         pin_rank.get(interest_token(ap), len(pin_rank))))
+        # One reason per physical AP, before paging. Never derive counts
+        # from Radio rows or the three entries shown on the overview.
+        if review_mode in ("review", "all"):
+            review_summary["by_reason"] = dict(Counter(
+                row["review"]["representative"] for row in matched if row["review"]["reasons"]))
         review_summary["complete"] = bool(context.get("complete") and available and not meta.get("paused"))
         review_summary["coverage"] = context.get("coverage",{})
         review_summary["unlinked_connection"] = context.get("unlinked_connection",0)
@@ -1720,6 +1748,10 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "scope": "verified_physical_aps_only",
+        **({"search_coverage": {
+            "clients": bool(view.client_enabled and available and not meta.get("paused")),
+            "bss": any(ap["bss_count"] for ap in records),
+        }} if q and source == "desktop" else {}),
         # The page may contain only stale APs or no matches. Use the selected
         # controllers' last successful observations, never the request time.
         "radio_observation": {"controllers": {"items": [
@@ -2044,28 +2076,14 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             return summary
         identity = interests.ap_fingerprint(physical) if (interests is not None and hasattr(interests, "ap_fingerprint")) else physical
         interest_group_id = view.token("physical-ap\x00" + identity)
-        # Look up attested live client detail rows scoped to this exact AP's (controller, ap_name) pairs.
-        ap_name_set = set(target["observed_names"]) | {target["ap_name"]}
-        ctrl_set = set(target["controllers"])
-        seen_clients = set()
-        matched_clients = []
-        client_snapshot = None
-        client_refresh_after = None
-        for ctrl in target["controllers"]:
-            for name in dict.fromkeys([target["ap_name"], *target["observed_names"]]):
-                snap = view.clients_page(query=name, page=1, size=100, controller=ctrl)
-                if client_snapshot is None:
-                    client_snapshot = snap
-                for c in snap.get("rows") or ():
-                    if c.get("controller") in ctrl_set and c.get("ap_name") in ap_name_set and c.get("id") not in seen_clients:
-                        seen_clients.add(c.get("id"))
-                        matched_clients.append(c)
-                        # A physical AP may have multiple names and owners. Never
-                        # extend the earliest Station Stats or publication expiry.
-                        ttl = snap.get("refresh_after", 0)
-                        client_refresh_after = ttl if client_refresh_after is None else min(client_refresh_after, ttl)
-        if client_snapshot is None:
-            client_snapshot = view.clients_page(query="", page=1, size=1, controller=target["controller"])
+        # Resolve exact owner/name pairs before limiting the result. Filtering
+        # a text-search page afterwards drops AP-1 when AP-10 fills the page.
+        owners = view.client_ap_owners()
+        pairs = {(r["controller"], r["ap_name"]) for r in target["_radios"]}
+        verified = {pair for pair in pairs if owners.get(pair) == physical}
+        client_snapshot = view.clients_page(ap_pairs=verified, size=100)
+        matched_clients = list({row["id"]:row for row in client_snapshot["rows"]}.values())
+        client_refresh_after = client_snapshot["refresh_after"]
         # Extract anchor observations from the underlying stored rows if still fresh.
         anchors = []
         seen_anchor = set()
@@ -2208,6 +2226,8 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                 "persistent_storage": False,
                 "airtime_validated": False,
                 "total": len(matched_clients),
+                "ambiguous": pairs != verified,
+                "truncated": client_snapshot["total"] > client_snapshot["size"],
                 "rows": matched_clients,
                 "refresh_after": client_refresh_after or 0,
             },

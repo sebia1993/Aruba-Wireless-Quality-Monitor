@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from awqm.engine import Engine
-from awqm.service_runtime import service_lifetime
 from threading import Event
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
@@ -416,15 +415,10 @@ class SelectedHistoryTests(unittest.TestCase):
                         future.result(timeout=10)
                 receipt = engine.selected_handoff["w1"]
                 before = list(session.calls)
-                status = Path(self.root.name) / ("close-io-" + failure.__name__ + ".json")
-                stop = Event()
                 with patch.object(engine.selected_history, "save") as save:
                     with self.assertRaisesRegex(RuntimeError, "^selected history shutdown incomplete$"):
-                        with service_lifetime(stop, status, lambda: self.now) as resources:
-                            resources.callback(engine.close)
+                        engine.close()
                     save.assert_not_called()
-                self.assertEqual(json.loads(status.read_text())["state"], "failed")
-                self.assertTrue(stop.is_set())
                 self.assertEqual(engine.error, failure.__name__)
                 self.assertEqual(engine.selected_history.pending(), {"w1": receipt})
                 self.assertEqual(engine.selected_pending, {"w1": receipt})
@@ -722,7 +716,7 @@ class SelectedHistoryTests(unittest.TestCase):
                 if enabled:
                     self.assertEqual(self.rows(engine.store), [])
 
-    def test_close_failure_is_not_clean_service_stop_and_preserves_pending(self):
+    def test_close_failure_propagates_and_preserves_pending(self):
         for reason, cmd in (("disk", PORT), ("sqlite", RF), ("prior", ARM)):
             with self.subTest(reason=reason):
                 w, engine, _ = self.worker_engine(cmd)
@@ -740,20 +734,15 @@ class SelectedHistoryTests(unittest.TestCase):
                     engine.inflight["w1"] = future
                 space = SimpleNamespace(free=(4 if reason == "disk" else 80)*10**9,
                                         total=100*10**9)
-                status = Path(self.root.name) / ("status-" + reason + ".json")
-                stop = Event()
                 with patch("awqm.engine.shutil.disk_usage", return_value=space), \
                         patch.object(engine.selected_history, "save",
                                      side_effect=sqlite3.OperationalError) as save:
                     with self.assertRaisesRegex(RuntimeError, "selected history shutdown incomplete"):
-                        with service_lifetime(stop, status, lambda: 1000) as resources:
-                            resources.callback(engine.close)
+                        engine.close()
                     if reason == "sqlite":
                         save.assert_called_once_with(receipt)
                     else:
                         save.assert_not_called()
-                self.assertEqual(json.loads(status.read_text())["state"], "failed")
-                self.assertTrue(stop.is_set())
                 self.assertEqual(engine.selected_pending, {"w1": receipt})
                 self.assertEqual(self.rows(engine.store), [])
                 self.assertEqual(engine.error, "disk_protection" if reason == "disk"
@@ -1431,97 +1420,6 @@ class SelectedHistoryTests(unittest.TestCase):
             self.assertEqual(len(self.rows(engine.store)), 1)
             self.assertLess(elapsed, 1.5)
         finally:
-            stop.set()
-            runner.join(timeout=3.0)
-            self.assertFalse(runner.is_alive())
-
-    def test_pump_wakes_before_long_interval_on_receipt_handoff(self):
-        import json, threading, time as _time
-        from types import SimpleNamespace
-        from awqm.service_runtime import pump
-
-        cmd = sorted(COMMANDS)[0]
-        w, engine, _session = self.worker_engine(cmd)
-        receipt = Engine._step(w)[0].selected_receipt
-        self.assertIsNotNone(receipt)
-
-        class _NoopMaintenance:
-            def tick(self):
-                return {"status": "ok"}
-
-        status_path = Path(self.root.name) / "service-status.json"
-        stop = threading.Event()
-        ok_usage = lambda _p: SimpleNamespace(total=100 * 1024**3, free=60 * 1024**3)
-        # Wait for the real pump to reach its ordinary long wait. A fixed
-        # 50 ms sleep also measured cold Windows startup/status/SQLite work
-        # on slower hosted runners and did not establish the wake boundary.
-        # Keep the original receipt-to-archive latency gate unchanged.
-        waiting = threading.Event()
-        actual_wait = engine.wait_for_work
-        def signal_wait(stop_signal, interval):
-            if not engine._wake.is_set():
-                waiting.set()
-            return actual_wait(stop_signal, interval)
-        engine.wait_for_work = signal_wait
-        runner = threading.Thread(
-            target=pump,
-            args=(engine, _NoopMaintenance(), stop, status_path),
-            kwargs={"usage": ok_usage, "interval": 10.0},
-            daemon=True,
-        )
-        runner.start()
-        try:
-            self.assertTrue(waiting.wait(5.0), "pump never reached its ordinary wait")
-            started = _time.monotonic()
-            engine._offer_selected("w1", receipt)
-            deadline = started + 2.0
-            while _time.monotonic() < deadline and not self.rows(engine.store):
-                _time.sleep(0.01)
-            elapsed = _time.monotonic() - started
-            self.assertEqual(len(self.rows(engine.store)), 1)
-            self.assertLess(elapsed, 1.5)
-        finally:
-            stop.set()
-            runner.join(timeout=3.0)
-            self.assertFalse(runner.is_alive())
-        self.assertEqual(json.loads(status_path.read_text(encoding="utf-8"))["state"], "stopped")
-
-    def test_pump_critical_disk_blocks_handoff_wake(self):
-        import threading, time as _time
-        from types import SimpleNamespace
-        from awqm.service_runtime import pump
-
-        cmd = sorted(COMMANDS)[0]
-        w, engine, _session = self.worker_engine(cmd)
-        receipt = Engine._step(w)[0].selected_receipt
-        self.assertIsNotNone(receipt)
-
-        class _NoopMaintenance:
-            def tick(self):
-                return {"status": "ok"}
-
-        status_path = Path(self.root.name) / "critical-status.json"
-        stop = threading.Event()
-        crit_usage = lambda _p: SimpleNamespace(total=100 * 1024**3, free=1 * 1024**3)
-        runner = threading.Thread(
-            target=pump,
-            args=(engine, _NoopMaintenance(), stop, status_path),
-            kwargs={"usage": crit_usage, "interval": 0.05},
-            daemon=True,
-        )
-        runner.start()
-        try:
-            _time.sleep(0.05)
-            engine._offer_selected("w1", receipt)
-            _time.sleep(0.15)
-            # Critical disk protection must not stage or archive receipts.
-            self.assertEqual(len(self.rows(engine.store)), 0)
-            self.assertEqual(len(engine.selected_history.pending()), 0)
-        finally:
-            # Clear in-memory handoff before shutdown so engine.close() doesn't
-            # raise RuntimeError while intentionally testing blocked critical disk.
-            with engine.selected_handoff_lock:
-                engine.selected_handoff.clear()
             stop.set()
             runner.join(timeout=3.0)
             self.assertFalse(runner.is_alive())

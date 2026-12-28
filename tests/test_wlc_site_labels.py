@@ -74,7 +74,7 @@ class ServiceSiteLabelsTests(TestCase):
         from pathlib import Path
         from types import SimpleNamespace
 
-        from awqm.display_settings import service_wlc_sites
+        from tools.fixtures.https.display import service_wlc_sites
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = root/"config"

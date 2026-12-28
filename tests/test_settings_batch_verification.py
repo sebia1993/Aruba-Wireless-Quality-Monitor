@@ -56,17 +56,18 @@ class Staging(unittest.TestCase):
         self.assertEqual(self.device.monitor.requests,[("review",i) for i in self.ids[:3]])
         for action in ("test_one","preflight_one","retry_collection"):
             with self.assertRaises(ValueError):
-                self.device.dispatch({"action":action,"id":self.ids[0]})
+                guard = {"selection_token":self.device._selection_guard()} if action!="retry_collection" else {}
+                self.device.dispatch({"action":action,"id":self.ids[0],**guard})
         self.device.dispatch({"action":"start_all"})
         self.assertEqual(self.device.monitor.requests[-1],("WLC-1",False))
 
-    def test_reject_wrong_scope_stale_revision_duplicate_and_service_owner(self):
+    def test_reject_wrong_scope_stale_revision_duplicate_and_paused_collection(self):
         for payload in ({**self.command,"ids":["WLC-1"]},
                         {**self.command,"ids":[self.ids[0]]*2},
                         {**self.command,"revision":self.command["revision"]-1}):
             with self.assertRaises(ValueError):
                 self.device.dispatch(payload)
-        self.device.service_status=lambda:"running"
+        self.device._paused_targets=("WLC-1",)
         with self.assertRaises(ValueError):
             self.device.dispatch(self.command)
         self.assertFalse(self.device.monitor.requests)
@@ -221,13 +222,13 @@ class FirstStaging(unittest.TestCase):
                                   "username":"different"})
         self.assertEqual(self.device.profiles.shared_credentials(),("fixture","fixture-only-password",False))
 
-    def test_invalid_input_service_and_stale_revision_cannot_prepare_account(self):
+    def test_invalid_input_paused_collection_and_stale_revision_cannot_prepare_account(self):
         for proposed in ({**self.command,"raw":"192.0.2.2, nowhere"},
                          {**self.command,"password":""},
                          {**self.command,"revision":self.command["revision"]+1}):
             with self.assertRaises(ValueError):
                 self.device.dispatch(proposed)
-        self.device.service_status=lambda:"running"
+        self.device._paused_targets=("WLC-1",)
         with self.assertRaises(ValueError):
             self.device.dispatch(self.command)
         self.assertEqual(self.device.profiles.shared_credentials(),("","",False))

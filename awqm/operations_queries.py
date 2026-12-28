@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
 from .observation_scope import bind_scope, resolve_scope, scoped_cache
-from .manual_investigation import run_manual_investigation
+from .manual_investigation import InvestigationChanged, investigation_query
 from .observations_view import (
     ap_detail,
     down_inventory,
@@ -213,12 +213,14 @@ def wlc_pin_identity_payload(note_ids):
 
 
 def read_query(path, view, record, **options):
-    if (path.path in ("/api/incidents/cases", "/api/incidents/targets")
+    if (path.path in ("/api/incidents/cases", "/api/incidents/targets", "/api/incidents/manual-investigation")
             and options.get("role", "operator") not in ("operator", "admin")):
         return 403, {"error": "access_denied"}
     path, view, scope = bind_scope(path, view, options.get("rf_context"))
     if scope is not None:
         if scope.problem:
+            if path.path == "/api/incidents/manual-investigation":
+                return 409, {"error": "investigation_snapshot_changed"}
             return 200, {"available": False, "reason": scope.problem, "observation_scope": scope.public(),
                          "rows": [], "total": 0, "page": 1, "size": 50, "registered_controllers": []}
         cache = options.get("desktop_cache")
@@ -251,6 +253,7 @@ def read_query(path, view, record, **options):
 
 
 def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None, incident_context=None,
+               investigation_owner=None,
                source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, ap_locations=None, ap_location_search=None, service_ap_alias_search=None, wlc_note_ids=None, ap_note_ref=None, ap_rf_list_reference=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
@@ -547,21 +550,15 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)),
                                          controller=q.get("controller", ""))
     if route == "/api/incidents/manual-investigation":
-        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution", "controller"))
+        q = query_fields(path, {"target_kind", "target_id", "start", "end"},
+                         ("resolution", "controller", "report_at", "batch", "snapshot"))
         target_kind = q["target_kind"]
         tid = q["target_id"]
-        result = run_manual_investigation(
-            view,
-            target_kind=target_kind,
-            target_id=tid,
-            controller=q.get("controller", ""),
-            start=int(q["start"]),
-            end=int(q["end"]),
-            resolution=q.get("resolution", "raw"),
-            source=source,
-            role=role,
-            manual_available=manual_available,
-        )
+        try:
+            result = investigation_query(view, q, source=source, role=role,
+                                         manual_available=manual_available, owner=investigation_owner)
+        except InvestigationChanged:
+            return 409, {"error": "investigation_snapshot_changed"}
         record("manual_investigation", f"{target_kind}:{tid[:32]}")
         return 200, result
     if route == "/api/rf/hourly":

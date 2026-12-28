@@ -313,7 +313,7 @@ class NativeMixedMove(unittest.TestCase):
         from unittest.mock import patch
         from awqm import data_reset_quiescence as gate
         with patch.object(gate,"_native_scope_root",return_value=root), \
-             patch.object(gate,"_desktop_scm_state",return_value="stopped"):
+             patch.object(gate,"_desktop_scm_state",return_value="missing"):
             gate.persist_windows_desktop_terminal(plan,intent,disposition="rollback",authorized=consent)
             for i in (1,2):
                 target=gate.advance_windows_desktop_terminal_cleanup(

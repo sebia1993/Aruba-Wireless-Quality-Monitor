@@ -67,7 +67,7 @@ class ManualHistoryWebTest(TestCase):
         from awqm.desktop_operations import DesktopOperations
         from awqm.manual_history_web import ROUTE
 
-        devices=SimpleNamespace(closed=False,handoff_pending=False,service_status=lambda:"stopped",
+        devices=SimpleNamespace(closed=False,handoff_pending=False,
                                 profiles=SimpleNamespace(root=self.db.parent.parent),lock=RLock(),
                                 batch=None,_exception_probe=None,_ownership=lambda:"idle")
         diagnostics=SimpleNamespace(status=lambda:{"writer_active":False})
@@ -102,6 +102,6 @@ class ManualHistoryWebTest(TestCase):
         run={**request,"action":"approve","receipt":plan["receipt"],"approved":True}
         self.assertEqual(post(run)[1]["state"],"blocked")
         self.assertEqual(post(run)[1]["state"],"stale")
-        devices.service_status=lambda:"running"
+        devices.handoff_pending=True
         self.assertEqual(post(request)[0],403)
         self.assertEqual(self.db.read_bytes(),self.raw)

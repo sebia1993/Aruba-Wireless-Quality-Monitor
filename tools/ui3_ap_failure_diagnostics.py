@@ -74,12 +74,12 @@ def ap_failure_diagnostics(page, scenario, service):
               const allowed=(v, values)=>values.includes(v)?v:null;
               const s=typeof obsHubState==='undefined'?{}:obsHubState;
               const b=typeof boardFilters==='undefined'?{}:boardFilters;
-              const primary=node('#obs-hub-scope')?.value;
+              const primary=node('#global-cluster-scope')?.value;
               const primaryKind=!primary?null:primary==='all'||primary==='standalone'?primary:
                 primary.startsWith('group:')?'group':primary.startsWith('rf:')?'rf':'other';
               return {
                 primary_kind:primaryKind,
-                primary_options:count('#obs-hub-scope option'),
+                primary_options:count('#global-cluster-scope option'),
                 primary_group_present:!!b.cluster_group, rf_group_present:!!b.rf_group,
                 management_present:!!b.management_area, board_controller_present:!!b.controller,
                 bookmark_scope_blocked:visible('#bookmark-scope-check'),

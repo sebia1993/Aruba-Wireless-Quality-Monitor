@@ -38,7 +38,7 @@ def verify():
                 section.get_by_label("휴무일",exact=True).fill("2026-12-25")
                 expect(button).to_be_enabled()
                 button.click()
-                expect(section.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+                expect(section.get_by_role("status")).to_contain_text("수집 주기를 저장했습니다.")
                 expect(status).to_contain_text("현재 기본 주기 · 120초")
                 for stamp,seconds in (("2026-12-14T07:59:00",120),("2026-12-14T08:00:00",60),
                                       ("2026-12-14T16:59:00",60),("2026-12-14T17:00:00",120),

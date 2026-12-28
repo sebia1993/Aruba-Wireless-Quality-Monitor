@@ -141,7 +141,7 @@ class FinalizingEvidence(unittest.TestCase):
                 return stack.enter_context(patch.object(obj,name,**kwargs))
             mock(native, "_is_windows", return_value=True)
             mock(native, "_native_scope_root", return_value=root)
-            mock(native, "_desktop_scm_state", return_value="stopped")
+            mock(native, "_desktop_scm_state", return_value="missing")
             mock(native, "collection_lease", side_effect=nullcontext)
             mock(native, "settings_restore_guard", side_effect=lambda *a,**k: nullcontext())
             admitted = Mock(return_value=True)
@@ -182,7 +182,7 @@ class FinalizingEvidence(unittest.TestCase):
             with self.subTest(mode=mode), \
                  patch.object(data_reset_quiescence,"_is_windows",return_value=True), \
                  patch.object(data_reset_quiescence,"_native_scope_root",return_value=root), \
-                 patch.object(data_reset_quiescence,"_desktop_scm_state",return_value="stopped"), \
+                 patch.object(data_reset_quiescence,"_desktop_scm_state",return_value="missing"), \
                  patch.object(data_reset_quiescence,"collection_lease",side_effect=nullcontext), \
                  patch.object(data_reset_quiescence,"settings_restore_guard",side_effect=lambda *a,**k:nullcontext()), \
                  patch.object(windows_security,"current_sid",return_value="S-1-5-21-1"), \

@@ -141,12 +141,9 @@ class _SyntheticDashboard:
         self.profiles = _SyntheticDashboardPreferences()
         self.local_port = 18080
         self.local_web_error = None
-        self.service_origin = None
         self.closed = False
 
-    def select(self, approved_url, *, service_owned=False):
-        if approved_url is not None or service_owned:
-            raise AssertionError("native tray fixture must use the synthetic local dashboard only")
+    def select(self):
         return f"http://127.0.0.1:{self.local_port}/?awqm_window=fixture#settings=fixture"
 
     def browser_url(self, url, *, first_controller=False):
@@ -249,15 +246,13 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
     checks = {}
     layout = {}
 
-    with patch("webbrowser.open", return_value=True), \
-            patch("awqm.desktop_app.approved_endpoint", return_value=None):
+    with patch("webbrowser.open", return_value=True):
         window = DesktopWindow(
             dashboard,
             installed=False,
             smoke=False,
             tray_backend=recorder,
             tray_asset_dir=resolved_assets,
-            scm_query=lambda: "missing",
         )
         hwnd = int(window.hwnd)
 
@@ -351,10 +346,11 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                 g.SendMessage(hwnd, c.WM_COMMAND, DesktopWindow.SHOW, 0)
                 if not g.IsWindowVisible(hwnd):
                     raise RuntimeError("SHOW did not display the management window")
-                service, startup = window.management_menu_items()
-                if (DesktopWindow.INSTALL, "등록 안내", True) not in service:
-                    raise RuntimeError("Service registration guidance is unavailable from management menu")
-                if not any(ident == DesktopWindow.AUTOSTART_ON for ident, _, _ in startup):
+                startup, = window.management_menu_items()
+                if any("서비스" in label for _, label, _ in startup):
+                    raise RuntimeError("Retired service controls remain in the desktop menu")
+                if not any(ident == DesktopWindow.AUTOSTART_ON and label == "Windows 로그인 시 AWQM 실행 켜기"
+                           for ident, label, _ in startup):
                     raise RuntimeError("Current-user startup controls are missing")
                 if g.IsWindowVisible(window.controls[DesktopWindow.FALLBACK]):
                     raise RuntimeError("Fallback menu is visible while tray icon is registered")

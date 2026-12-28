@@ -80,6 +80,75 @@ class SelectedRecoveryTests(TestCase):
         self.assertEqual(self.web.monitor.requests, [("WLC-1",False),("WLC-3",False)])
         self.assertNotEqual(self.post(**preview)[0], 200)
 
+    def _selection_token(self):
+        status, state = self.post(action="read", id=None, table="AP", page=0)
+        self.assertEqual(status, 200)
+        return state["selection_token"]
+
+    def test_receipt_is_bound_to_original_roster_token_before_session_password(self):
+        self.web.profiles.forget_session()
+        token = self._selection_token()
+        request = {**self.request, "mode":"selected", "selection_token":token,
+                   "password":"fixture-only-password"}
+        status, first = self.post(**request)
+        self.assertEqual(status, 200, first)
+        until(lambda: not self.web.startup.pending())
+        self.assertNotEqual(self._selection_token(), token)
+        self.assertEqual(self.post(**request)[1]["attempt_id"], first["startup"]["id"])
+        for changed in ({"mode":"resume"}, {"selection_token":self._selection_token()}):
+            self.assertEqual(self.post(**{**request,**changed})[0], 400)
+        self.assertEqual(self.web.monitor.requests, [(i,False) for i in request["ids"]])
+
+    def test_resume_recovery_keeps_only_original_paused_subset_and_rechecks_token(self):
+        status, first = self.post(**self.request)
+        self.assertEqual(status, 200, first)
+        until(lambda: not self.web.startup.pending())
+        self.web.toggle_collection_pause()
+        self.request.update(ids=["WLC-1", "WLC-3"], mode="resume", request_id="b"*32,
+                            selection_token=self._selection_token())
+        previous = self.blocked()
+        self.web.profiles.append_shared_devices(["192.0.2.80"])
+        status, ready = self.post(action="selected_start_preview", retry_of=previous)
+        self.assertEqual(status, 200, ready)
+        self.assertEqual(ready["ids"], ["WLC-1", "WLC-3"])
+        self.assertEqual(ready["mode"], "resume")
+        self.assertEqual(ready["selection_token"], self._selection_token())
+        retry = {**self.request, "request_id":"c"*32, "retry_of":previous}
+        self.assertEqual(self.post(**retry)[0], 400)  # Token from before the new registration.
+        retry.update(selection_token=ready["selection_token"])
+        for ids in (["WLC-2"], ["WLC-1","WLC-3","WLC-11"]):
+            self.assertEqual(self.post(**{**retry, "ids":ids})[0], 400)
+        self.assertEqual(self.post(**retry)[0], 200)
+        until(lambda: not self.web.startup.pending())
+        self.assertEqual(self.web.monitor.requests,
+                         [(i,False) for i in ("WLC-1","WLC-2","WLC-3","WLC-1","WLC-3")])
+
+    def test_recovery_rejects_replaced_profile_even_when_address_was_reused(self):
+        previous = self.blocked()
+        hosts = [f"192.0.2.{n}" for n in range(1,11)]
+        self.web.profiles.configure_shared("fixture","fixture-only-password",False,hosts[1:])
+        self.web.profiles.configure_shared("fixture","fixture-only-password",False,hosts)
+        self.assertEqual(self.post(action="selected_start_preview", retry_of=previous)[0], 400)
+        self.assertFalse(self.web.monitor.requests)
+
+    def test_large_existing_roster_retry_cannot_silently_add_another_controller(self):
+        self.web.profiles.append_shared_devices([f"192.0.2.{n}" for n in range(11,22)])
+        self.request.update(ids=[f"WLC-{n}" for n in range(1,22)], mode="existing",
+                            selection_token=self._selection_token())
+        previous = self.blocked()
+        status, ready = self.post(action="selected_start_preview", retry_of=previous)
+        self.assertEqual(status, 200, ready)
+        self.assertEqual(ready["ids"], self.request["ids"])
+        self.assertEqual(ready["mode"], "existing")
+        retry = {**self.request, "request_id":"d"*32, "retry_of":previous,
+                 "selection_token":ready["selection_token"]}
+        self.assertEqual(self.post(**{**retry,"mode":"selected"})[0], 400)
+        self.assertEqual(self.post(**{**retry,"ids":retry["ids"]+["WLC-22"]})[0], 400)
+        self.assertFalse(self.web.monitor.requests)
+        self.assertEqual(self.post(**retry)[0], 200)
+        until(lambda: not self.web.startup.pending())
+        self.assertEqual(self.web.monitor.requests, [(i,False) for i in ready["ids"]])
+
     def test_two_simultaneous_requests_have_one_attempt_and_one_connection_per_device(self):
         barrier = Barrier(2)
         def send():

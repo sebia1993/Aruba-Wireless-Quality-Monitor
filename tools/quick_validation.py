@@ -23,7 +23,7 @@ GROUPS={
     "tools/retained_validation.py": ("test_retained_validation",),
     "tools/lifecycle_validation.py": ("test_lifecycle_validation","test_storage_lifecycle","test_maintenance"),
     "tools/https_validation.py": ("test_https_validation","test_http_bounds","test_notifications"),
-    "awqm/diagnostic_web.py": ("test_diagnostic_web","test_http_bounds","test_notifications","test_https_validation","test_auth","test_manual_jobs","test_operations"),
+    "tools/fixtures/https/diagnostic_web.py": ("test_diagnostic_web","test_http_bounds","test_notifications","test_https_validation","test_auth","test_manual_jobs","test_operations"),
     "awqm/http_bounds.py": ("test_http_bounds","test_diagnostic_web","test_notifications"),
     "tools/browser_validation.py": ("test_diagnostic_web","test_desktop_startup"),
     "tools/check_dependency_audit.py": ("test_dependency_audit",),

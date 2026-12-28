@@ -30,9 +30,9 @@ from playwright.sync_api import sync_playwright, expect
 from awqm import __version__
 from awqm.audit import AuditLog
 from awqm.aos8 import ControllerSnapshot
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS, handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS, handler_for
 from tools.https_validation import certificate
 from awqm.maintenance import write_json
 from awqm.model import Radio
@@ -40,7 +40,7 @@ from awqm.quality_ledger import QualityLedger
 from awqm.user_interests import UserInterests
 from awqm.storage import Store
 from awqm.selected_history import SelectedHistory, Receipt, PORT, STATS, RF, ARM
-from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 
 PASSWORD="synthetic-browser-only"
 ROLES={"fixture-operator":"operator","fixture-admin":"admin"}
@@ -241,7 +241,7 @@ def login(page,url,role,fragment=""):
     page.locator('input[name="username"]').fill("fixture-"+role)
     page.locator('input[name="password"]').fill(PASSWORD)
     submit_form(page,url,"/auth/login",page.get_by_role("button",name="로그인",exact=True))
-    expect(page.locator("#role")).to_have_text("권한: "+role)
+    expect(page.locator("#role")).to_have_text("권한: "+{"operator":"운영자","admin":"관리자","viewer":"조회 전용"}[role])
     if not fragment:expect(page.locator("#nav")).to_be_visible()
 
 
@@ -544,7 +544,7 @@ def browser_test(output, display_channels=()):
             cert_expiry(cert,"127.0.0.1"))))
         stop=threading.Event()
         interests_store=UserInterests(root/"interests.db")
-        from awqm.operations import Operations
+        from tools.fixtures.https.operations import Operations
         operations=Operations(root/"operations.db",("WLC-1","WLC-2"),"fixture")
         server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,operations=operations,stop=stop,interests=interests_store),tls_context(cert,key))
         cfg.authority=f"127.0.0.1:{server.server_port}"
@@ -713,7 +713,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub")).to_contain_text("현장 미검증")
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
-                            page.locator('#quality-ap').click()
+                            page.locator('#nav [data-view=observations]').click()
                             expect(page.locator("#obs-hub-query")).to_have_value("")
                             open_ap_mode(page, "radios")
                             expect(page.locator("#obs-hub-query")).to_have_value("DEMO-BROWSER-0001")
@@ -723,7 +723,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                                "현재 장애", "지난 장애 · 이력 조사"])
+                                "미종결 기록", "기간별 기록"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             cutoff_field = page.get_by_label("조회 기준 시각 KST",exact=True)

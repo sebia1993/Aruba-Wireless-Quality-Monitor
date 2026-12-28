@@ -149,7 +149,7 @@ class UiUxImprovementsTests(unittest.TestCase):
                 target="ALL",
                 targets=["wlc-1", "wlc-2"],
                 started_at=1000.0,
-                detail="사용자 점검 중지",
+                detail="사용자 정기 수집 중지",
             )
             self.assertIsInstance(row_id, int)
             open_rows = store.list_events(kind="stop_all")
@@ -199,9 +199,10 @@ class UiUxImprovementsTests(unittest.TestCase):
         devices_js = _strip_js_line_comments((REPO_ROOT / "awqm/static/devices.js").read_text(encoding="utf-8"))
 
         # #1 explicit state-dependent controls in overview
-        self.assertIn("점검 중지", devices_js)
+        self.assertIn("정기 수집 중지", devices_js)
         self.assertIn('$("stop").hidden=!slot.running', devices_js)
-        self.assertIn('$("start-selected-one").hidden=slot.running||slot.collection_paused', devices_js)
+        self.assertNotIn('id="start-selected-one"', devices_html)
+        self.assertIn('$("start-selected").disabled=blocked||pendingStart||!count||limited', devices_js)
         # #2 NOC 12-per-page + manual/auto turn
         self.assertIn("const PAGE_SIZE = 12;", unified_js)
         self.assertIn("자동 넘김 켜기", unified_js)
@@ -259,7 +260,7 @@ class UiUxImprovementsTests(unittest.TestCase):
         self.assertIn("--hide-console hide-early --hidden-import", build_yml)
         # Additional #5: Down AP 전체 & 업다운 반복 filter
         self.assertIn("Down AP 전체", diagnostic_js)
-        self.assertIn("업다운 반복", diagnostic_js)
+        self.assertIn("24시간 연결·끊김 전환 2회 이상", diagnostic_js)
         # Additional #6: cluster alignment tolerances & 2-node cluster preservation
         from awqm import cluster
         self.assertEqual(cluster.PEER_ALIGNMENT, 30)

@@ -80,7 +80,7 @@ def run(page, root, enable_differentiated):
     expect(persisted).to_contain_text("사용자 지정")
     assert read_saved_collection_policy(root).to_dict() == original
     section.get_by_role("button",name="수집 정책 저장").click()
-    expect(section.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+    expect(section.get_by_role("status")).to_contain_text("수집 주기를 저장했습니다.")
     expect(persisted).to_contain_text("항상 3분")
     saved = read_saved_collection_policy(root)
     assert (saved.business_start_hour,saved.business_end_hour)==(9,18)
@@ -103,14 +103,14 @@ def run(page, root, enable_differentiated):
     section.get_by_label("업무 주기",exact=True).fill("75")
     section.get_by_label("비업무 주기",exact=True).fill("900")
     section.get_by_role("button",name="수집 정책 저장").click()
-    expect(section.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+    expect(section.get_by_role("status")).to_contain_text("수집 주기를 저장했습니다.")
     saved=read_saved_collection_policy(root)
     assert (saved.business_interval,saved.offhours_interval)==(75,900)
     assert saved.cadence_profile=="safe" and saved.differentiated is True
     section.get_by_label("업무 주기",exact=True).fill("300")
     section.get_by_label("비업무 주기",exact=True).fill("600")
     section.get_by_role("button",name="수집 정책 저장").click()
-    expect(section.get_by_role("status")).to_contain_text("수집 정책 저장 확인")
+    expect(section.get_by_role("status")).to_contain_text("수집 주기를 저장했습니다.")
     saved = read_saved_collection_policy(root)
     assert saved.holidays==("2026-12-25","2026-12-28")
     assert saved.cadence_profile=="safe" and saved.differentiated is True

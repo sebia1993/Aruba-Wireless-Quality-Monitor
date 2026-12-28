@@ -66,9 +66,9 @@ main#workspace { padding:0; min-width:0; }
 #global-search .global-filters input,#global-search .global-filters select { width:8.5rem; min-height:1.9rem; max-width:100%; }
 #global-search #global-query { width:clamp(9rem,22vw,24rem); max-width:100%; }
 #scope-bar { font-size:.8rem; color:var(--muted); gap:.45rem .75rem; align-items:center; }
-#wlc-quick-scope{display:flex;flex:1 0 100%;min-width:0;max-width:100%;gap:.35rem;overflow-x:auto;padding:.17rem .1rem .28rem}
-#wlc-quick-scope button{flex:0 0 auto;max-width:min(15rem,70vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#wlc-quick-scope button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:var(--accent-tint)}
+
+
+
 #scope-summary { font-weight:600; color:var(--fg); }
 /* Keep scope feedback alongside shortcuts and leave room for the AP list. */
 #notice:empty { padding:0; margin:0; border:0; }
@@ -79,7 +79,7 @@ main#workspace { padding:0; min-width:0; }
   #global-search .global-search-advanced:not([open]) > summary { padding:.4rem .1rem; color:var(--accent); }
   #scope-bar { flex:1 0 100%; min-width:0; border-top:1px solid var(--line); padding-top:.3rem; }
   #scope-note:empty { display:none; }
-  #wlc-quick-scope { flex:1 1 16rem; padding-block:.1rem; }
+
 }
 #clear-global-wlc { font-size:.78rem; padding:.2rem .55rem; min-height:26px; }
 .obs-ssid-status { font-size:.76rem; color:var(--warn); margin-left:.25rem; }
@@ -607,10 +607,10 @@ body[data-session-pending]::before {
 }
 
 /* Daily navigation stays separate from advanced operations and their tabs. */
-#quality-pages, .advanced-settings-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
-#quality-pages, #settings-advanced { margin-block:0 .75rem; }
-#quality-pages[hidden], #settings-advanced[hidden] { display:none; }
-#quality-pages [aria-current="page"], .advanced-settings-actions [aria-pressed="true"] {
+.advanced-settings-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+#settings-advanced { margin-block:0 .75rem; }
+#settings-advanced[hidden] { display:none; }
+.advanced-settings-actions [aria-pressed="true"] {
   color:var(--accent); background:var(--accent-tint); border-color:var(--accent);
 }
 #settings-advanced { border:1px solid var(--line); border-radius:8px; padding:.5rem .7rem; }
@@ -924,7 +924,7 @@ dialog.operator-tour {
   #workspace,.workspace-body,#content {display:block!important;margin:0!important;padding:0!important;width:auto!important;max-width:none!important;overflow:visible!important;}
   #operator-print-header[hidden] {display:block!important;margin:0 0 10pt;border-bottom:1pt solid #111;}
   #operator-print-title {font-size:15pt;}
-  :is(.sidebar,.topbar,.workspace-heading,.scope-bar,#global-search,#quality-pages,#notice,#list-filter,
+  :is(.sidebar,.topbar,.workspace-heading,.scope-bar,#global-search,#notice,#list-filter,
       #operator-recent-aps,#operator-ap-comparison,#operator-maintenance,#operator-display-stale,#operator-collection-alert,
       #settings-tabs,#settings-advanced,.skip-link,.operator-skeleton,.operator-ap-note-editor,.operator-ap-note-icon,
       .operator-field-copy-button,.operator-ap-pin,.operator-wlc-pin,.panel-tools,.obs-detail-actions,.drawer-heading,.obs-hub-filters,
@@ -1404,3 +1404,112 @@ body[data-screen=settings] #notice:empty {display:none}
 .wlc-channel-usage:is([data-usage-state="delayed"],[data-usage-state="expired"]) { color:var(--warn); }
 .noc-channel-delay { display:flex; flex-wrap:wrap; gap:.25rem 1rem; max-height:5em; overflow:auto; margin:.3rem 0; }
 .noc-channel-delay .wlc-channel-usage { font-size:clamp(.86rem,1.15vw,1.4rem); overflow-wrap:anywhere; }
+/* First-use overview: one destination for each question. */
+#global-search #scope-bar {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem}
+#global-search #scope-bar[hidden] {display:none}
+#scope-bar label {display:flex;align-items:center;gap:.45rem;min-width:0;max-width:100%;margin:0}
+#scope-bar select {max-width:min(21rem,63vw);min-width:0;text-overflow:ellipsis}
+#scope-bar :is(#scope-summary,#scope-note):empty {display:none}
+.status-cards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-block:.7rem}
+.status-cards button.ui-kpi {position:relative;padding:1rem 1.15rem;min-height:8rem;text-align:left}
+.status-cards .ui-kpi small {font-size:.92rem;font-weight:650;color:var(--text)}
+.status-cards .ui-kpi::after {content:"→";position:absolute;inset:.75rem 1rem auto auto;color:var(--accent);font-size:1.15rem}
+.status-cards .ui-kpi .basis {font-size:.82rem;line-height:1.5}
+.ui-kpis.inventory-summary {grid-template-columns:repeat(4,minmax(0,1fr));gap:.35rem;margin:.45rem 0 1rem}
+.inventory-summary button.ui-kpi {padding:.45rem .7rem;text-align:center;border-color:transparent;background:transparent}
+.inventory-summary button.ui-kpi:hover {background:var(--accent-tint)}
+.inventory-summary button.ui-kpi strong {display:inline;margin-left:.5rem;font-size:1rem;font-weight:650}
+.inventory-summary button.ui-kpi .basis {font-size:.75rem;line-height:1.35}
+@media(max-width:760px){
+ .status-cards {grid-template-columns:1fr;gap:.45rem}
+ .status-cards button.ui-kpi {min-height:4rem;padding:.65rem 1rem}
+ .status-cards button.ui-kpi strong {display:inline;margin-left:1rem;font-size:1.2rem}
+ .ui-kpis.inventory-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+#operator-return-summary:not([hidden]):empty {display:none}
+#workspace :is(#obs-hub,#incidents-hub) > .obs-hub-top {display:flex;justify-content:flex-end;align-items:center;gap:.5rem;background:transparent;padding:0 0 .5rem;border:0}
+#workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"]) {display:flex;gap:.6rem 1rem;align-items:center;flex-wrap:wrap;padding:.55rem .85rem}
+#workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"])[hidden]{display:none}
+#workspace .startup-recovery-panel:is([data-phase="ready"],[data-phase="checking"]) p {margin:0;font-size:.8rem}
+
+/* Leave the AP names and current readings in reach on a 1366 × 768 display. */
+#workspace-panels #overview:has(> #overview-device-control:not([open])) {
+  margin:0 0 .5rem;
+  padding:0;
+  border:0;
+}
+#overview-device-control:not([open]) {margin:0;padding:.15rem .75rem}
+@media screen and (min-width: 900px) {
+  body:is([data-screen=observations],[data-screen=incidents]:has(#incident-rf-filters))
+    #global-search:not(:has(#global-search-advanced[open])) #scope-bar {
+    flex:1 1 28rem;
+    border-top:0;
+    padding-top:0;
+  }
+  #obs-hub:has(> .ap-status-actions:not([hidden])) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:start;
+    column-gap:.6rem;
+  }
+  #obs-hub:has(> .ap-status-actions:not([hidden])) > * {grid-column:1/-1;min-width:0}
+  #workspace #obs-hub:has(> .ap-status-actions:not([hidden])) > .obs-hub-top {
+    grid-area:1/2;
+    align-self:center;
+    padding:0;
+  }
+  #obs-hub:has(> .ap-status-actions:not([hidden])) > .ap-status-actions {
+    grid-area:1/1;
+    align-self:center;
+    margin:0;
+  }
+  #obs-hub .ap-primary-toolbar:not(:has(details[open])) {flex:1 1 29rem}
+  #obs-hub .ap-primary-toolbar:not(:has(details[open])) > label:first-child {flex:1 1 16rem}
+  #obs-hub table[data-column-schema=obs-ap] td {vertical-align:top}
+  #obs-hub table[data-column-schema=obs-ap] th:nth-child(3) {min-width:6.5rem}
+  #obs-hub .obs-hub-body > .hang-observation-coverage {margin:.4rem 0}
+  #obs-hub .obs-hub-body > .ap-metadata-filters {padding:.25rem .5rem;margin:.35rem 0}
+}
+#ap-secondary-tools .ap-mode-actions {min-width:0;max-width:100%}
+#ap-compare-search:not([open]) > .panel-tools {display:none}
+#ap-compare-search .panel-tools button {max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere}
+
+.ap-review-tools:not(:empty) {margin-block:.65rem;scroll-margin-top:6rem}
+.ap-review-tools .inc-hub {border-color:var(--line);background:var(--panel)}
+.ap-review-tools .obs-hub-top {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem}
+.ap-review-tools .obs-hub-top h3 {margin:0;font-size:1rem}
+.ap-investigation-progress {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;line-height:1.5}
+.ap-investigation-progress progress {width:min(14rem,100%);accent-color:var(--accent)}
+.ap-investigation-progress:empty {display:none}
+.ap-history-form {min-width:0;max-width:100%}
+.ap-history-form .kpis {grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}
+.ap-history-form :is(.manual-inv-form,.manual-inv-actions) {padding-inline:.4rem}
+.ap-history-form [hidden] {display:none!important}
+.ap-history-form .table-wrap {max-width:100%;overflow:auto}
+.ap-history-form .kpis .ui-kpi {min-width:0;overflow-wrap:anywhere}
+.ap-history-form .manual-inv-form label {max-width:100%}
+.ap-history-form .panel-tools {flex-wrap:wrap;min-width:0}
+
+/* The card opens the full list. The names open just that AP. */
+.overview-review-preview {margin:.55rem 0 .8rem;padding:.7rem 1rem;border:1px solid var(--line);border-radius:.6rem;background:var(--panel)}
+.overview-review-preview h3 {margin:0 0 .35rem;font-size:.94rem}
+.review-preview-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:.7rem;align-items:center;padding:.26rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.review-preview-row button {justify-self:start;max-width:100%;min-height:2.1rem;padding:.16rem .45rem;text-align:left;white-space:normal;overflow-wrap:anywhere;color:var(--accent)}
+.review-preview-owner {color:var(--muted);font-size:.86rem}
+.review-preview-reason {font-weight:650;color:var(--warn)}
+.review-preview-reason:is([data-kind=impact],[data-kind=down],[data-kind=rf_danger]) {color:var(--bad)}
+.review-remaining {display:flex;align-items:baseline;gap:.35rem 1rem;flex-wrap:wrap;padding-top:.45rem;border-top:1px solid var(--line);font-size:.86rem}
+@media(min-width:1120px){
+ .overview-review-preview:not([hidden]) {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem 1rem}
+ .overview-review-preview h3,.review-remaining {grid-column:1/-1;margin:0}
+ .review-preview-row {grid-template-columns:minmax(0,auto) minmax(4rem,1fr);gap:.3rem .7rem;padding:.3rem 0;border-top:0}
+ .review-preview-row+.review-preview-row {border-left:1px solid var(--line);padding-left:1rem}
+ .review-preview-reason {grid-column:1/-1}
+}
+@media(max-width:640px){
+ .overview-review-preview {padding:.6rem .75rem}
+ .review-preview-row {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:.12rem .5rem}
+ .review-preview-owner {grid-row:2;grid-column:1}
+ .review-preview-reason {grid-row:1/3;grid-column:2}
+}

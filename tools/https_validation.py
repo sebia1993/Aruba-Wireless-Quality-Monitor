@@ -12,13 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from wsproto import WSConnection,ConnectionType
 from wsproto.events import Request,AcceptConnection,RejectConnection,TextMessage,Ping,CloseConnection
-from awqm.auth import Auth
+from tools.fixtures.https.auth import Auth
 from awqm.audit import AuditLog
 from awqm.diagnostic_view import DiagnosticView
-from awqm.diagnostic_web import RestrictedTLS,handler_for
+from tools.fixtures.https.diagnostic_web import RestrictedTLS,handler_for
 from awqm.maintenance import write_json
 from awqm.storage import Store
-from awqm.web_config import WebConfig,cert_expiry, tls_context
+from tools.fixtures.https.web_config import WebConfig,cert_expiry, tls_context
 
 from tools.fixtures.loopback_certificate import certificate
 
