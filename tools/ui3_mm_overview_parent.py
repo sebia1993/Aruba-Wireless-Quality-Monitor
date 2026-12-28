@@ -327,6 +327,26 @@ def verify_demo_telemetry(root, browser, output):
                 for key, value in zip(("kpi-ap","kpi-radios","kpi-client","overview-quality"),
                                       (f"{counts[0]:,}",f"{counts[1]:,}",f"{counts[2]:,}",f"{counts[3]}대"),strict=True):
                     expect(page.locator(f'[data-focus-key="{key}"] strong')).to_have_text(value)
+                if counts[0] == 640:
+                    if output:
+                        page.screenshot(path=str(output/"selected-cluster.png"))
+                    page.locator('[data-focus-key="overview-quality"]').press("Enter")
+                    expect(page.locator("button[data-physical-ap]")).to_have_count(2)
+                    expect(page.locator("#global-wlc")).to_be_hidden()
+                    expect(scope).to_have_value("rf:"+group_id)
+                    expect(page.locator('[data-filter-key="rf_group"]')).to_have_count(0)
+                    if output:
+                        page.screenshot(path=str(output/"selected-status.png"))
+                    page.locator("#ap-time-search").click()
+                    expect(page.locator("#manual-report-at")).to_be_visible()
+                    expect(scope).to_have_value("rf:"+group_id)
+                    second = rosters[frozenset(d.id for d in groups[1])]
+                    scope.select_option("rf:"+second)
+                    expect(page.locator("button[data-physical-ap]")).to_have_count(1)
+                    expect(page.locator("#manual-report-at")).to_be_visible()
+                    expect(page.locator('[data-filter-key="rf_group"]')).to_have_count(0)
+                    page.locator("#nav [data-view=overview]").click()
+                    expect(page.locator('[data-focus-key="overview-quality"] strong')).to_have_text("1대")
                 with page.expect_response(lambda res: overview(res) and
                         "rf_group=" not in res.request.post_data_json["source"]):
                     scope.select_option("all")

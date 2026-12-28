@@ -2495,7 +2495,7 @@ function paintGlobalClusterScope(){
   const clusterView=monitoring&&(current.startsWith("rf:")||current==="all"&&observed.length>0);
   $("global-wlc").closest("label").hidden=clusterView||!scope;
   $("scope-label").textContent=clusterView?"클러스터":"조회 범위";
-  const choices=[["all",clusterView?(view==="overview"?"전체 요약":"전체 클러스터 및 기타 장비"):"전체 WLC"],
+  const choices=[["all",clusterView?(view==="overview"?"전체 요약":"전체 클러스터 및 기타 장비"):"전체 장비"],
     ...observed.map(g=>[g.id,g.name+" ("+g.controllers.length+"대)"]),
     ...(scope?.groups||[]).map(g=>["group:"+g.id,"수동 그룹 · "+g.name+" "+g.controllers.length+"대"]),
     ...(scope?.management_areas||[]).map(a=>["management:"+a.id,"MM 관리 영역 "+a.id+" ("+a.controllers.length+"대)"]),
@@ -4279,8 +4279,8 @@ function apMeasurementText(measurement){
     if(Number.isFinite(measurement[field]))values.push(label+" "+measurement[field]+unit);
   }
   if(!values.length)return "";
-  return [kst(measurement.observed_at)+" KST",measurement.band,
-    Number.isSafeInteger(measurement.channel)?"CH "+measurement.channel:"",...values].filter(Boolean).join(" · ");
+  const band=[measurement.band,Number.isSafeInteger(measurement.channel)?"CH "+measurement.channel:""].filter(Boolean).join(" ");
+  return [unified.operatorAbsoluteKst(measurement.observed_at),band,...values].filter(Boolean).join(" · ");
 }
 function apReadingNote(target,review){
   if(!review)return;
@@ -5820,7 +5820,7 @@ async function renderObservationsHub(parent){
       new Option("AP 연결 단말 적은 순","total_clients_asc"),new Option("최근 RF 상태·단말수 변경순","recent_change"));
     radioSort.value=Array.from(radioSort.options).some(o=>o.value===obsHubState.radioSort)?obsHubState.radioSort:"severity";
     sortWrap.append(radioSort);filterForm.append(sortWrap);
-    if(activeKey==="radios"){
+    if(activeKey==="radios"&&!boardFilters.rf_group){
       const groupWrap=el("label","RF 클러스터");
       groupSel=el("select");groupSel.id="obs-hub-rf-group";
       groupSel.append(new Option("전체 클러스터",""));
@@ -6231,7 +6231,9 @@ async function renderObservationsHub(parent){
     if(params.has("exceptions"))add("exceptions","WLC 상태","이상 항목만",()=>{
       wlcExceptionsOnly=false;hub.querySelector("#obs-wlc-exceptions")?.setAttribute("aria-pressed","false");
     });
-    if(params.has("rf_group"))add("rf_group","RF 클러스터",optionLabel(groupSel)||"선택 그룹",()=>{
+    // Only a local Radio filter has a corresponding clear control here.
+    // A selected cluster remains in the scope bar across AP searches.
+    if(groupSel&&params.has("rf_group"))add("rf_group","RF 클러스터",optionLabel(groupSel)||"선택 그룹",()=>{
       state.rfGroup=groupSel.value="";state.rfGroupLabel="";
     });
     if(params.has("ssid_kind"))add("ssid","SSID",formatExactSsid(params.get("ssid")||""),()=>{
