@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from awqm.diagnostic_exports import ExportDenied, prepare_export
 from awqm.manual_investigation import InvestigationChanged
 from awqm.model import Radio
+from awqm.rf_quality_policy import RFQualityPolicy
 from awqm.operations_queries import query_fields, read_query
 from test_incident_workspace import synthetic_inventory
 
@@ -31,6 +32,7 @@ class InvestigationBatches(unittest.TestCase):
     def read(self, *, owner="test", role="operator", **params):
         return read_query(urlsplit(self.path+"?"+urlencode(self.query | params)),
                           self.view, lambda *args: None, source="desktop", investigation_owner=owner,
+                          ap_rf_list_reference=lambda: (RFQualityPolicy(updated_at=self.now-3600), "saved"),
                           role=role, rf_context=self.context, manual_available=False)
 
     def export(self, snapshot, fmt="csv", *, owner="test", role="operator", **params):

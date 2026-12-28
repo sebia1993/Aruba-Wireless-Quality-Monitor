@@ -30,7 +30,6 @@
 .report-comparison td { vertical-align:top; white-space:normal; }
 .report-sample { display:grid; gap:.15rem; min-width:12rem; }
 .report-sample > span { font-size:.8rem; color:var(--muted); }
-#obs-hub #ap-review-overlap { margin:.1rem 0 .2rem; }
 #obs-hub:has(> .ap-status-actions:not([hidden])) .obs-hub-filters { margin-bottom:.35rem; }
 #obs-hub:has(> .ap-status-actions:not([hidden])) .obs-radio-count { margin:.3rem 0; }
 .ap-readings-toolbar {
@@ -99,7 +98,26 @@
 .report-radio-comparison summary { cursor:pointer; font-size:.82rem; color:var(--muted); }
 .report-radio-comparison tbody tr:last-child td { background:var(--accent-tint); }
 
-/* Multi-controller history results share a single comparison panel. */
+/* All members of the selected cluster contribute to a single AP list. */
+.history-ap-list > .table-wrap {max-height:none}
+.history-ap-list > .table-wrap > table > tbody > tr > td {vertical-align:middle;white-space:normal}
+.history-ap-list [data-history-ap] {overflow-wrap:anywhere;text-align:left}
+.history-ap-list [data-history-status] {font-weight:600}
+.history-ap-list [data-history-status=review],
+.history-reading[data-level=watch] small {color:var(--warn)}
+.history-reading[data-level=danger] small {color:var(--bad,var(--warn))}
+.history-ap-list [data-history-status] small,.history-peaks > div > small {
+  display:block;color:var(--muted);font-weight:400;overflow-wrap:anywhere
+}
+.history-reading,.history-points,.history-peaks {
+  display:flex;align-items:baseline;flex-wrap:wrap;gap:.3rem 1rem
+}
+.history-reading {gap:.2rem .5rem;white-space:nowrap}
+.history-reading time {font-variant-numeric:tabular-nums}
+.history-reading small {font-weight:600}
+.history-detail {padding:.45rem .75rem;border-inline-start:3px solid var(--accent)}
+.history-peaks {margin-bottom:.8rem}
+.history-detail .report-radio-comparison {max-width:48rem}
 .investigation-controllers:not(:empty) {
   display:flex; flex-wrap:wrap; gap:.45rem; margin:.65rem 0;
   max-height:10rem; overflow:auto; padding:.2rem;

@@ -156,7 +156,7 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertEqual({ap["ap_name"] for ap in items}, {first.ap_name})
         self.assertEqual(overview(controller="WLC-1")["suspected_aps"]["total"], 1)
         hidden = view.token("maintenance-ap\0" + first.ap_id)
-        self.assertEqual(overview(maintenance=hidden)["suspected_aps"]["total"], 1)
+        self.assertEqual(overview(maintenance=hidden)["suspected_aps"]["total"], 2)
         self.assertEqual(overview(candidate_page="1", candidate_mode="attention",
                                   band="2.4GHz")["suspected_aps"]["total"], 1)
         clock.t += 181
@@ -185,7 +185,7 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertEqual(len(moved["items"][0]["radios"]), 2)
         self.assertIsNone(overview(controller="WLC-1")["suspected_aps"]["total"])
 
-    def test_maintenance_is_display_only_and_moves_rows_before_pagination(self):
+    def test_legacy_maintenance_keeps_current_rows_and_pagination(self):
         clock = Clock(2000)
         view = DiagnosticView(self.store, clock.now, key=b"ui-maintenance-scope", incidents=self.ledger.incidents)
         rows = [_radio(1, util=93), _radio(2, util=80), _radio(3, util=10)]
@@ -201,19 +201,13 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertEqual(baseline["rf_candidates"]["candidate_total"], 2)
         self.assertEqual(baseline["operator_noc"]["candidate_total"], 2)
         result = summarize(view, {"maintenance": hidden}, source="service")
-        self.assertEqual(result["operator_noc"]["candidate_total"], 1)
-        self.assertEqual(result["operator_noc"]["items"][0]["ap_name"], "AP-002")
+        self.assertEqual(result["operator_noc"], baseline["operator_noc"])
         self.assertNotIn("id", result["operator_noc"]["items"][0])
         self.assertEqual(summarize(view, {"band":"2.4GHz"}, source="service")["operator_noc"]["candidate_total"], 0)
-        filtered = result["rf_candidates"]
-        self.assertEqual(filtered["candidate_total"], 1)
-        self.assertEqual(filtered["maintenance_excluded"], 1)
-        self.assertEqual(filtered["items"][0]["ap_name"], "AP-002")
-        page = view.page(sort="utilization", size=1, operator_summary=True, maintenance=hidden)
-        self.assertEqual(page["rows"][0]["ap_name"], "AP-002")
-        self.assertEqual(page["operator_summary"]["danger"], 1)
-        self.assertEqual(view.page(sort="utilization", size=1, page=3, maintenance=hidden)["rows"][0]["ap_name"],
-                         "AP-001")
+        self.assertEqual(result["rf_candidates"], baseline["rf_candidates"])
+        for index in (1,2,3):
+            args = dict(sort="utilization", size=1, page=index, operator_summary=True)
+            self.assertEqual(view.page(**args, maintenance=hidden),view.page(**args))
         self.assertEqual(summarize(view, {}, source="service")["rf_candidates"]["candidate_total"], 2)
 
     def test_review_mode_is_opt_in_scoped_and_paginated_after_filter(self):
@@ -289,7 +283,7 @@ class RadioAttentionTests(unittest.TestCase):
         first = page()
         self.assertEqual(first["operator_summary"]["danger"], 2)
         first["rows"][0]["observation_attention"]["triggers"].clear()
-        self.assertEqual(page(maintenance=hidden)["operator_summary"]["danger"], 1)
+        self.assertEqual(page(maintenance=hidden)["operator_summary"]["danger"], 2)
         self.assertTrue(page(query="AP-001")["rows"][0]["observation_attention"]["triggers"])
         self.assertEqual(page()["operator_summary"]["danger"], 2)
         clock.t += 100

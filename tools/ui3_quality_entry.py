@@ -39,7 +39,7 @@ def exercise(page):
     page.locator("#global-wlc").select_option("WLC-1")
     cards=page.get_by_role("group",name="AP 상태별 조회")
     suspected=cards.get_by_role("button",name="확인 필요 AP",exact=True)
-    confirmed_card=cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True)
+    confirmed_card=page.locator("[data-ap-review-mode=confirmed]")
     expect(suspected).to_have_attribute("aria-pressed","true")
     expect(cards.get_by_role("button",name="전체 AP",exact=True).locator("[data-quality-count]")).to_contain_text("5대")
     expect(page.locator('table[data-column-schema="obs-ap"] tbody')).not_to_contain_text("AP-3F-03")
@@ -67,6 +67,8 @@ def exercise(page):
           patch("awqm.incident_workspace._hang",return_value=[hit,unconfirmed,outside,duplicate])):
         page.locator(".obs-hub-top").get_by_role("button",name="새로고침",exact=True).click()
         expect(confirmed_card.locator("[data-quality-count]")).to_contain_text("1대")
+        page.locator("#obs-radio-filter-details > summary").press("Enter")
+        expect(confirmed_card).to_be_visible()
         with page.expect_response(lambda r:scoped_response(
                 r,"/api/observations/aps",{"controller":"WLC-1","review":"confirmed"})) as confirmed:
             confirmed_card.click()

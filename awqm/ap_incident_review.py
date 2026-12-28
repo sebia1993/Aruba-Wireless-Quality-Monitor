@@ -1,4 +1,5 @@
 """Shared read-only incident review evidence; no device commands or state writes."""
+from collections import Counter
 from math import isfinite
 from .radio_attention import evaluate_radio_observation_attention
 
@@ -181,12 +182,13 @@ def case_priority(row):
             str(row.get("controller") or ""))
 
 
-REVIEW_MODES = frozenset(("all", "review", "confirmed", "unknown"))
+REVIEW_MODES = frozenset(("all", "review", "confirmed", "unknown", "normal"))
 REVIEW_ORDER = {kind: rank for rank, kind in enumerate(
     ("impact", "down", "hang", "repeat", "rf_danger", "rf_watch"))}
 
 
-def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_order=False, coverage=None):
+def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_order=False, coverage=None,
+                      collection=None, on_status=None):
     """Project the already authorized and filtered physical AP cohort.
 
     Join only opaque identity + exact owner. No current Radio is inferred from
@@ -204,64 +206,87 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
     connection_index = index(connections,"ap_token")
     hang_index = index(hangs,"ap_token")
     incident_index = index(incidents,"target")
-    counts = dict(all=len(rows),review=0,confirmed=0,unknown=0)
+    counts = dict(all=len(rows),review=0,confirmed=0,unknown=0,normal=0)
+    collection = collection or {}
+    primary_reasons = Counter()
     selected = []
     for row in rows:
         identity = (row["id"],row["controller"])
+        owner = row["controller"]
         op = row.get("operator_reading") or {}
         reasons = []
+        cutoff = collection.get("stopped_at", {}).get(owner)
+        paused = collection.get("paused") or owner in collection.get("paused_controllers", ())
+        live = not paused and collection.get("available", True)
+        connection = connection_index.get(identity,())
+        connection = connection[0] if live and len(connection)==1 else {}
+        if cutoff is not None and (connection.get("last_valid") or 0) <= cutoff:
+            connection = {}
+        fresh_rf = bool(live and op.get("fresh_rows") and
+                        (cutoff is None or (op.get("review_observed_at") or row.get("observed_at") or 0) > cutoff))
+        fresh_connection = connection.get("state") in ("connected", "disconnected")
+        hangs_now = [event for event in hang_index.get(identity, ()) if live and
+                     (cutoff is None or (event.get("observed_at") or 0) > cutoff)]
+        awaiting = cutoff is not None and not (fresh_rf or fresh_connection or hangs_now)
+        state = ("paused" if paused else "unavailable" if not live else
+                 "active" if fresh_rf or fresh_connection or hangs_now else "awaiting")
         confirmed = {item["id"] for item in incident_index.get(identity,())
-                     if item.get("impact") and item.get("id") and
-                     not item.get("observed_recovery")}
+                     if live and not awaiting and item.get("impact") and item.get("id")
+                     and not item.get("observed_recovery")
+                     and (cutoff is None or (item.get("impact_at") or item.get("started") or 0) > cutoff)}
         if confirmed:
             timing=[stamp for item in incident_index.get(identity,())
                     if item.get("id") in confirmed
                     and (stamp:=normalize_impact_at(item.get("impact_at"))) is not None]
             reasons.append(dict(kind="impact",cases=sorted(confirmed),impact_at=min(timing,default=None)))
-        connection = connection_index.get(identity,())
-        connection = connection[0] if len(connection)==1 else {}
-        maintained = row.get("maintenance_active")
-        if not maintained:
-            if connection.get("state")=="disconnected":
-                first,last=connection.get("down_since"),connection.get("last_valid")
-                valid=type(first) is int and type(last) is int and first<=last
-                reasons.append(dict(kind="down",first_at=first if valid else None,
-                                    last_at=last,observed_seconds=last-first if valid else None,
-                                    **({} if valid else {"onset_unconfirmed":True})))
-            for event in hang_index.get(identity,()):
-                reasons.append(dict(kind="hang",first_at=event.get("first_observed_at"),
-                                    last_at=event.get("observed_at"),
-                                    observed_seconds=event.get("observed_seconds"),
-                                    incident_id=event.get("incident_id")))
-            if (connection.get("state") in ("connected","disconnected") and
-                    type(connection.get("occurrences")) is int and connection["occurrences"]>=2):
-                reasons.append(dict(kind="repeat",occurrences=connection["occurrences"],
-                                    window_seconds=86400,last_at=connection.get("last_valid")))
+        if connection.get("state")=="disconnected":
+            first,last=connection.get("down_since"),connection.get("last_valid")
+            valid=type(first) is int and type(last) is int and first<=last
+            reasons.append(dict(kind="down",first_at=first if valid else None,
+                                last_at=last,observed_seconds=last-first if valid else None,
+                                **({} if valid else {"onset_unconfirmed":True})))
+        for event in hangs_now:
+            reasons.append(dict(kind="hang",first_at=event.get("first_observed_at"),
+                                last_at=event.get("observed_at"),
+                                observed_seconds=event.get("observed_seconds"),
+                                incident_id=event.get("incident_id")))
+        if (connection.get("state") in ("connected","disconnected") and
+                type(connection.get("occurrences")) is int and connection["occurrences"]>=2):
+            reasons.append(dict(kind="repeat",occurrences=connection["occurrences"],
+                                window_seconds=86400,last_at=connection.get("last_valid")))
+        if fresh_rf:
             reasons.extend(op.get("review_rf_reasons",()))
         reasons.sort(key=lambda reason: REVIEW_ORDER[reason["kind"]])
-        unknown = (not maintained and (connection.get("state") in ("unavailable","checking")
-                    or coverage is not None and connection.get("state") not in ("connected","disconnected")
-                    or len(connection_index.get(identity,()))>1
-                    or row.get("ledger_only") and connection.get("regular") and connection.get("state")=="connected"
-                    or not row.get("ledger_only") and (op.get("fresh_rows",0)<op.get("scope_rows",1)
-                    or not op.get("fresh_rows"))))
-        review = bool(reasons)
-        counts["review"] += review
+        # Missing evidence is a qualifier, never a second AP category. A
+        # single watch still awaits its required second consecutive sample.
+        partial = (not fresh_connection or not fresh_rf or row.get("ledger_only", False)
+                   or op.get("fresh_rows",0) < op.get("scope_rows",1)
+                   or not (op.get("rf_grade") or {}).get("complete", True)
+                   or op.get("review_incomplete", False))
+        status = ("review" if reasons else "unknown" if partial
+                  or op.get("level") in ("watch", "danger") else "normal")
+        representative = reasons[0]["kind"] if reasons else (
+            "unknown" if status == "unknown" else "no_current_reason")
+        counts[status] += 1
         counts["confirmed"] += bool(confirmed)
-        counts["unknown"] += bool(unknown)
-        if mode=="all" or mode=="review" and review or mode=="confirmed" and confirmed or mode=="unknown" and unknown:
+        if reasons:
+            primary_reasons[representative] += 1
+        if on_status:
+            on_status(row, status, representative)
+        if mode=="all" or mode==status or mode=="confirmed" and confirmed:
             # A valid current Down is stronger than an earlier Radio count.
             # Retain the dated prior total only if its own verified receipt
             # predates the confirmed Down onset; never imply zero clients.
             display=dict(row)
-            if connection.get("state")=="disconnected" and not row.get("ledger_only"):
+            display.pop("maintenance_active", None)
+            if (connection.get("state")=="disconnected" or not fresh_rf) and not row.get("ledger_only"):
                 from .observations_view import _withhold_current_ap_counts
                 current=dict(op)
                 meta=op.get("client_total") or {}
                 at=meta.get("observed_at")
                 onset=connection.get("down_since")
                 total=op.get("total_clients")
-                if (meta.get("state") in ("confirmed","radio_sum") and type(total) is int
+                if (connection.get("state")=="disconnected" and meta.get("state") in ("confirmed","radio_sum") and type(total) is int
                         and type(at) is int and type(onset) is int and at<onset):
                     display["prior_client_total"]={"count":total,"observed_at":at,"basis":meta["state"]}
                 _withhold_current_ap_counts(current)
@@ -272,8 +297,8 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
             if connection.get("ref"):
                 display["review_connection_ref"]=connection["ref"]
             selected.append(dict(display,review=dict(reasons=reasons,confirmed=bool(confirmed),
-                unknown=bool(unknown),representative=reasons[0]["kind"] if reasons else
-                "maintained" if maintained else "unknown" if unknown else "no_current_reason",
+                status=status, partial=partial, unknown=status=="unknown", representative=representative,
+                collection_state=state, last_measurement=op.get("last_measurement"),
                 last_valid=connection.get("last_valid"),
                 connection_reason=connection.get("reason"),
                 connection_state=connection.get("state", "unavailable"),
@@ -284,10 +309,11 @@ def project_ap_review(rows, *, connections, hangs, incidents, mode, preserve_ord
     if not preserve_order and mode!="all":
         selected.sort(key=lambda row:(REVIEW_ORDER.get(row["review"]["representative"],len(REVIEW_ORDER)),
                                       row["ap_name"].casefold(),row["controller"],row["id"]))
+    counts["by_reason"] = dict(primary_reasons)
     return counts,selected
 
 
-def project_ap_detail(detail, context, *, maintained):
+def project_ap_detail(detail, context, *, maintained=False):
     """Use exactly the list's decision for one authorized physical AP.
 
     Cases are an opaque source/controller/id triple, not a name match.
@@ -296,7 +322,7 @@ def project_ap_detail(detail, context, *, maintained):
     ctx = context or {}
     valid = type(detail.get("published_at")) is int and ctx.get("publication") == detail["published_at"]
     coverage = ctx.get("coverage", {}) if valid else {}
-    row = dict(detail, maintenance_active=bool(maintained))
+    row = dict(detail)  # The legacy display-only maintenance hint is intentionally ignored.
     if not valid:
         from .observations_view import _withhold_current_ap_counts
         reading = dict(row.get("operator_reading") or {})
@@ -306,14 +332,16 @@ def project_ap_detail(detail, context, *, maintained):
         reading.pop("client_peak_radio", None)
         row["operator_reading"] = reading
     _, rows = project_ap_review([row], connections=ctx.get("connections", ()) if valid else (),
-        hangs=ctx.get("hangs", ()) if valid else (), incidents=ctx.get("incidents", ()) if valid else (), mode="all", coverage=coverage)
+        hangs=ctx.get("hangs", ()) if valid else (), incidents=ctx.get("incidents", ()) if valid else (), mode="all", coverage=coverage,
+        collection=dict(ctx, available=valid and detail.get("available",True), paused=detail.get("paused",False)))
     projected = rows[0]
     review = projected["review"]
     # Lack of incident evidence must not be described as no service impact.
     review["service_impact"] = ("confirmed" if review["confirmed"] else
         "not_confirmed" if coverage.get("incidents") == "ready" else "unconfirmed")
+    active_cases = {ident for reason in review["reasons"] for ident in reason.get("cases", ())}
     review["cases"] = [{k: item.get(k) for k in ("id","source","controller","started","updated")}
-        for item in ctx.get("incidents", ()) if valid and item.get("target") == detail["id"]
+        for item in ctx.get("incidents", ()) if valid and item.get("id") in active_cases and item.get("target") == detail["id"]
         and item.get("controller") == detail["controller"] and item.get("impact")
         and not item.get("observed_recovery") and item.get("source") in ("hang","hang_v15","availability","rf")
         and isinstance(item.get("id"), str)]
@@ -382,7 +410,8 @@ def load_review_context(view, context, *, controller="", narrow=False):
         scope = getattr(view,"observation_scope",None)
         windows = getattr(view,"history_windows",None)
         regular = getattr(view, "regular_connections", None)
-    result = dict(connections=[],hangs=[],incidents=[],complete=False,publication=stamp,
+    controls = {key:context[key] for key in ("paused_controllers","stopped_at") if key in context}
+    result = dict(**controls,connections=[],hangs=[],incidents=[],complete=False,publication=stamp,
                   coverage={"connection":"unavailable","hang":"unavailable","incidents":"unavailable"},
                   unlinked_connection=0,unlinked_cases=0)
     if not context.get("owner"):
@@ -445,7 +474,7 @@ def load_review_context(view, context, *, controller="", narrow=False):
         if scope_changed:
             # A permission or membership change invalidates even the
             # previously read case list. Never surface an older scope.
-            return dict(connections=[],hangs=[],incidents=[],case_rows=[],complete=False,
+            return dict(**controls,connections=[],hangs=[],incidents=[],case_rows=[],complete=False,
                         coverage={"connection":"changed","hang":"changed","incidents":"changed"},
                         unlinked_connection=0,unlinked_cases=0)
         if (stamp!=view.meta.get("published_at") or view.meta.get("paused")
@@ -455,7 +484,7 @@ def load_review_context(view, context, *, controller="", narrow=False):
             # changed/paused publication; keep only the already-authorized
             # case record and withhold current AP/connection projections.
             case_rows=[dict(case,target=None,can_open=False) for case in result.get("case_rows",())]
-            return dict(connections=[],hangs=[],incidents=[],case_rows=case_rows,complete=False,
+            return dict(**controls,connections=[],hangs=[],incidents=[],case_rows=case_rows,complete=False,
                         publication=stamp,coverage={"connection":"changed","hang":"changed",
                         "incidents":result["coverage"]["incidents"]},unlinked_connection=None,
                         unlinked_cases=None if narrow else sum(bool(r.get("impact")) for r in case_rows))

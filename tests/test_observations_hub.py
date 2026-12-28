@@ -572,7 +572,7 @@ class ObservationsHubUnitTests(unittest.TestCase):
         _, filtered = self.ops.dispatch({"source": req+"&band=5GHz"})
         self.assertNotIn("client_surge_reference", filtered["rows"][0])
         _, muted = self.ops.dispatch({"source": req+"&maintenance="+data["rows"][0]["maintenance_id"]})
-        self.assertNotIn("client_surge_reference", muted["rows"][0])
+        self.assertEqual(muted["rows"][0]["client_surge_reference"], expected)
         lookup.side_effect = None
         lookup.return_value = (2, 15, self.now-720, self.now-3)
         _, expired = self.ops.dispatch({"source": req})
@@ -607,7 +607,7 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(detail["loss_reference"], expected)
         for query in ("&band=5GHz", "&maintenance="+data["rows"][0]["maintenance_id"]):
             _, filtered = self.ops.dispatch({"source": req+query})
-            self.assertNotIn("loss_reference", filtered["rows"][0])
+            self.assertEqual(filtered["rows"][0].get("loss_reference"), None if "band=" in query else expected)
         lookup.side_effect = None
         lookup.return_value = (13, 0, 1, self.now-5, None)
         _, invalid = self.ops.dispatch({"source": req})
@@ -639,16 +639,16 @@ class ObservationsHubUnitTests(unittest.TestCase):
             self.assertEqual(filtered["rows"][0]["intermittent_reference"], expected)
         for suffix in ("&band=5GHz", "&maintenance="+row["maintenance_id"]):
             _, filtered = self.ops.dispatch({"source": quick + suffix})
-            self.assertEqual(filtered["total"], 0)
+            self.assertEqual(filtered["total"], 0 if "band=" in suffix else 1)
         detail = "/api/observations/ap?id="+row["id"]
         _, ap = self.ops.dispatch({"source": detail})
         self.assertEqual(ap.get("intermittent_reference"), expected)
         self.assertNotIn(self.mac1, json.dumps(ap))
         for suffix in ("&band=5GHz", "&maintenance="+row["maintenance_id"]):
             _, filtered = self.ops.dispatch({"source": route+suffix})
-            self.assertNotIn("intermittent_reference", filtered["rows"][0])
+            self.assertEqual(filtered["rows"][0].get("intermittent_reference"), None if "band=" in suffix else expected)
         _, muted = self.ops.dispatch({"source": detail+"&maintenance="+row["maintenance_id"]})
-        self.assertNotIn("intermittent_reference", muted)
+        self.assertEqual(muted["intermittent_reference"], expected)
         with self.view.lock:
             orig = next(r for r in self.view.rows if r["ap_name"] == "AP-NEW")
             alias = {**orig, "id": "other-owner-24h", "controller": "WLC-2"}

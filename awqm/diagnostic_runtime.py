@@ -356,6 +356,12 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     with _SELECTION_LOCK:
         require_desktop_startup_storage(cfg.root,storage_paths)
         store,v15_services,recovery=open_store()
+    # Never apply today's defaults to older, recovered observations.
+    from .rf_quality_policy import record_initial_rf_policy
+    try:
+        record_initial_rf_policy(cfg.root, store, now=int(time.time()))
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        record_suppressed_exception("diagnostic_runtime.initial_rf_policy", exc)
     # Stagger initial radio collection. Workers own effective intervals.
     offsets = stagger_offsets(len(cfg.targets), 60)
     effective_mode = profile if (safe_path(cfg.root, "config/collection.json").exists()) else collection_policy.cadence_profile

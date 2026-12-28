@@ -232,6 +232,75 @@ class ObservationScopeTests(unittest.TestCase):
         self.assertFalse(expired["available"])
         self.assertEqual(expired["observation_scope"]["choices"], list(A))
 
+    def test_cluster_review_is_one_scoped_cohort_before_status_and_paging(self):
+        path = "/api/observations/aps?service_scope=all&review=review&clusters=1&size=3&sort=severity&page=1"
+        data = self.read(path)
+        groups = {r["id"]:r for r in data["cluster_summary"]}
+        self.assertEqual(data["rows"], [])  # None of the eight APs has a review reason.
+        self.assertEqual(data["review_summary"]["all"], 8)
+        for key, members in (("rf:"+self.observed["A"], A), ("rf:"+self.observed["B"], B),
+                             ("group:A", A), ("group:B", B), ("standalone", ("Solo",)),
+                             ("unconfirmed", ("Unknown",))):
+            row = groups[key]
+            self.assertEqual(set(row["controllers"]), set(members))
+            self.assertNotIn("Manager", row["controllers"])
+            self.assertEqual((row["collected"], row["controller_count"]), (len(members), len(members)))
+            self.assertEqual(row["unknown"], row["all"])  # No connection evidence.
+            self.assertEqual(row["all"], len(members))
+            self.assertEqual(row["normal"]+row["review"]+row["unknown"],row["all"])
+        self.assertEqual(groups["group:A"]["kind"], "manual")
+        self.assertEqual(groups["rf:"+self.observed["A"]]["kind"], "observed")
+        for extra in ("&rf_group="+self.observed["A"], "&controller=A1", "&q=same"):
+            with self.assertRaises(ValueError):
+                self.read(path+extra)
+        denied = read_query(urlsplit(path), self.view, lambda *_:None, role="viewer", rf_context=self.ctx)
+        self.assertEqual(denied, (403, {"error":"access_denied"}))
+        blocked = read_query(urlsplit(path+"&rf_group=unknown"), self.view, lambda *_:None,
+                             role="viewer", rf_context=self.ctx)
+        self.assertEqual(blocked, denied)
+        self.now += 3600
+        stale = self.read(path)["cluster_summary"]
+        self.assertTrue(all(r["stale"] and not r["collected"] and not r["complete"]
+                            for r in stale if r["kind"]=="observed"))
+
+    def test_one_paused_wlc_preserves_cluster_coverage_and_verified_last_measurement(self):
+        def get(path):
+            status, data=read_query(urlsplit(path), self.view, lambda *_:None, source="desktop",
+                incident_context={"paused_controllers":{"A1"}}, rf_context=self.ctx)
+            self.assertEqual(status,200)
+            return data
+        data=get("/api/observations/aps?service_scope=all&review=review&clusters=1&size=3&sort=severity")
+        groups={g["id"]:g for g in data["cluster_summary"]}
+        first = groups["rf:"+self.observed["A"]]
+        self.assertEqual((first["collected"],first["controller_count"],first["all"]), (3,4,4))
+        self.assertEqual(groups["rf:"+self.observed["B"]]["collected"],2)
+        scope="&rf_group="+self.observed["A"]
+        selected=get("/api/observations/aps?review=all"+scope)
+        self.assertEqual(selected["review_summary"]["all"],first["all"])
+        paused=next(row for row in selected["rows"] if row["controller"]=="A1")
+        self.assertEqual(paused["review"]["collection_state"], "paused")
+        self.assertEqual(paused["review"]["last_measurement"]["observed_at"],self.now)
+        detail=get("/api/observations/ap?id="+paused["id"]+scope)
+        self.assertEqual(detail["review"]["last_measurement"],paused["review"]["last_measurement"])
+        self.assertEqual(detail["review"]["status"], "unknown")
+        self.assertIsNone(detail["operator_reading"]["total_clients"])
+
+        # A receipt predating the WLC's verified membership must not be
+        # presented as this cluster's previous reading.
+        next(row for row in self.view.rows if row["controller"]=="A1")["observed_at"]=self.now-60
+        detail=get("/api/observations/ap?id="+paused["id"]+scope)
+        self.assertIsNone(detail["review"]["last_measurement"])
+
+    def test_duplicate_name_uses_authorized_scope_before_status_and_page(self):
+        path="/api/observations/aps?review=all&size=1&q=same&"
+        all_rows=self.read(path+"service_scope=all")
+        self.assertEqual(all_rows["total"],2)
+        self.assertTrue(all_rows["rows"][0]["duplicate_name"])
+        for group in self.observed.values():
+            selected=self.read(path+"rf_group="+group)
+            self.assertEqual(selected["total"],1)
+            self.assertFalse(selected["rows"][0]["duplicate_name"])
+
     def test_observed_scope_uses_only_exact_cluster_client_aggregate(self):
         self.view.client_count_state = {
             "expected_controllers": len(A+B),

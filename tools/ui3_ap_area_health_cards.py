@@ -82,7 +82,7 @@ def check(page):
     a = groups.filter(has=page.locator(".operator-area-title").get_by_text("AP-3F", exact=False))
     b = groups.filter(has=page.locator(".operator-area-title").get_by_text("AP-4F", exact=False))
     counts = a.locator(".operator-area-rf-count")
-    expect(counts).to_have_text(["양호 1대", "주의 1대", "혼잡 1대", "판정 보류 1대", "점검 중 0대"])
+    expect(counts).to_have_text(["양호 1대", "주의 1대", "혼잡 1대", "판단 불가 1대"])
     expect(a.locator("tbody tr")).to_have_count(4)
     expect(b.locator("tbody tr")).to_have_count(0)
     expect(a.locator(".operator-area-top-client")).to_have_text("측정 AP 중 최다 · AP-3F-03 · Radio 최대 12대")

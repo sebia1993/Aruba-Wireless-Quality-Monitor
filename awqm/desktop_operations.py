@@ -804,6 +804,10 @@ class DesktopOperations:
 
     def _incident_context(self):
         profiles = tuple(self.devices.profiles.list())
+        paused_hosts = getattr(self.devices, "_paused_hosts", lambda: ())()
+        paused = frozenset(p.id for p in profiles if p.host in paused_hosts) | frozenset(
+            p.id for p in getattr(self.devices, "_paused_targets", ()))
+        stopped = getattr(self.devices, "_ap_review_stopped_at", {}).copy()
         def focus(physical_ids):
             active, noted = self.focus.incident_flags(by_controller=True)
             # Resolve the validated store once per request, not once per AP.
@@ -812,6 +816,7 @@ class DesktopOperations:
             return ({(keys[key], slot) for key, slot in active if key in keys},
                     {(keys[key], slot) for key, slot in noted if key in keys})
         return {"root": self.root, "admin": True, "aliases": self._search_ap_locations,
+                "paused_controllers": paused, "stopped_at": stopped,
                 "registered": tuple(p.id for p in profiles), "owners": {p.host: p.id for p in profiles},
                 "owner": not self.devices.handoff_pending,
                 "focus": focus}
@@ -1987,7 +1992,7 @@ class DesktopOperations:
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
-                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap","/api/incidents/cases") else None,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path in ("/api/observations/aps","/api/observations/ap","/api/incidents/cases","/api/incidents/manual-investigation") else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):
@@ -2040,6 +2045,7 @@ class DesktopOperations:
             event, target, render = prepare_export(
                 request["source"], "operator", view, query_fields,
                 host_source="desktop", manual_available=manual_enabled, investigation_owner=restore_owner,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path.startswith("/api/incidents/manual-investigation.") else None,
                 rf_context=self.rf_context,
             )
             self.record(event, target)

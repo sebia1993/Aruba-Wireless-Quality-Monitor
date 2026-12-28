@@ -84,7 +84,7 @@ def check_observations(browser, url):
             "AP명","확인 사유·상태","AP 연결 단말 수"])
         assert physical.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
             "n => n.scrollWidth <= n.clientWidth + 1"), "default AP columns overflow at 1366px"
-        expect(page.locator(".obs-radio-count")).to_contain_text("선택 범위에서 식별된 AP")
+        expect(page.locator(".obs-radio-count")).to_contain_text("전체 AP 1대")
         with page.expect_request(lambda request: request.url.endswith("/api/desktop/analysis")
                                  and "/api/observations/aps?" in request.post_data_json["source"]
                                  and "quick=attention" in request.post_data_json["source"]):

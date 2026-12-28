@@ -67,10 +67,12 @@ def verify(page, desktop, write_fixture):
         if scenario=="aa":
             marker=next(r["maintenance_id"] for r in pts["rows"] if r["id"] in same_rows["physical"])
             for path in ("/api/observations/aps?page=1&size=200", "/api/radios?page=1&size=100&q="):
-                marked=page_json(page,(path.replace("page=1", "page=2") if "/radios" in path else path)+"&maintenance="+marker,desktop)
-                affected=[r for r in marked["rows"] if r.get("maintenance_id")==marker]
+                marked=page_json(page,path+"&maintenance="+marker,desktop)
+                original=rad if "/radios" in path else pts
+                assert [r["id"] for r in marked["rows"]]==[r["id"] for r in original["rows"]]
+                affected=[r for r in marked["rows"] if r["id"] in same_rows["radio" if "/radios" in path else "physical"]]
                 assert len(affected)==(2 if "/radios" in path else 1), (path,affected)
-                assert all(r.get("maintenance_active") and r["hang_status"]["badge"] is None
+                assert all(not r.get("maintenance_active") and r["hang_status"]["badge"]==expected
                            for r in affected), (path,affected)
             elsewhere=page_json(page,"/api/observations/aps?page=1&size=200&controller=WLC-2",desktop)
             assert not any(r.get("hang_status",{}).get("badge") for r in elsewhere["rows"]),elsewhere

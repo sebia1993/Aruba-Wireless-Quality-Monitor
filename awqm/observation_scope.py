@@ -141,8 +141,14 @@ def resolve_scope(view, params, context):
     observed_groups = tuple(g for g in current_rosters if now - g["as_of"] <= MEMBERSHIP_MAX_AGE)
     retained_groups = tuple(g for g in current_rosters if now - g["as_of"] > MEMBERSHIP_MAX_AGE)
     proven_slots = {slot for group in observed_groups for slot in group["controllers"]}
+    # The live node projection can omit membership while the authoritative
+    # RF roster still proves it. Do not put the same device in two scopes.
+    unknown = [(slot, reason) for slot, reason in unknown if slot not in proven_slots]
     annotated = {slot for slot, _ in unknown}
-    grouped = {slot for group in groups.values() for slot in group["controllers"]}
+    # A manual-only group remains independently selectable. If it overlaps
+    # a real cluster, its other members have no proven RF affiliation.
+    grouped = {slot for group in groups.values() if proven_slots.isdisjoint(group["controllers"])
+               for slot in group["controllers"]}
     unknown.extend((slot, "membership_unconfirmed") for slot in usable
                    if slot not in proven_slots | annotated | grouped | set(standalone))
     primary = set(standalone if mode == "standalone" else
@@ -328,7 +334,12 @@ def bind_scope(path, view, context):
     # When no group was requested, a WLC scan still requires an authorized
     # current inventory. Preserve the single-WLC history policy and enforce
     # the actual controller column on raw readings in manual_investigation.
-    if route in HISTORY_ROUTES and (not batch or SCOPE_KEYS.intersection(fields)):
+    # A current AP read can also include a prior Radio receipt (paused
+    # collection) or the beginning of a consecutive warning. Verify those
+    # times against the selected group's actual membership as for history.
+    ap_evidence = (route in ("/api/observations/aps", "/api/observations/ap")
+                   and (scope.observed or scope.management_area or scope.configured))
+    if ap_evidence or route in HISTORY_ROUTES and (not batch or SCOPE_KEYS.intersection(fields)):
         selected.history_windows, selected.history_basis = _history_windows(view, scope)
     return stripped, selected, scope
 

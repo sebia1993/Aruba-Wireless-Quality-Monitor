@@ -16,6 +16,7 @@ from awqm.diagnostic_view import DiagnosticView
 from awqm.incidents import Incidents
 from awqm.model import Radio
 from awqm.regular_connections import RegularConnections
+from awqm.rf_quality_policy import DEFAULT_RF_POLICY, save_rf_quality_policy
 from awqm.storage import Store
 from tests.test_incident_workspace import synthetic_inventory
 from tools.overview_review_browser import open_review_overview
@@ -205,6 +206,7 @@ def exercise_report_and_search(root, browser):
     at = now//60*60 - 86400
     kst = timezone(timedelta(hours=9))
     view = synthetic_inventory(root, now, 51)
+    save_rf_quality_policy(root,DEFAULT_RF_POLICY,actor="fixture",now=at-3600)
     same_name = "TEST-AP-0001"
     first = "site:02:00:00:00:00:01"
     other = "site:02:00:00:00:00:34"
@@ -259,22 +261,25 @@ def exercise_report_and_search(root, browser):
                 "WLC-1 · 조회 완료 · Radio 51개 · 측정값 확인 2개 · 측정 기록 없음 49개")
             page.unroute("**/api/desktop/analysis", fail_last_once)
             assert batches == ["1", "2", "2"], batches
-            expect(result.locator(".kpis").first).to_contain_text("대상 WLC")
-            expect(result.locator(".kpis").first).not_to_contain_text("WLC WLC-1")
+            expect(result.locator("[data-history-filter=review]")).to_have_text("확인 필요 1대")
+            expect(result.locator("[data-history-filter=normal]")).to_have_text("정상 1대")
+            expect(result.locator("[data-history-filter=unknown]")).to_have_text("판단 불가 49대")
+            expect(result.locator("[data-history-filter=all]")).to_have_text("전체 AP 51대")
             expect(result).not_to_contain_text("+09:00")
-            expect(result).to_contain_text("측정값 있는 Radio 2개")
-            expect(comparison.locator("tbody tr")).to_have_count(2)
-            toggle = result.locator("#manual-empty-toggle")
-            expect(toggle).to_have_text("측정값 없는 Radio 49개 보기")
-            toggle.click()
+            expect(comparison.locator("[data-history-ap]")).to_have_count(1)
+            expect(comparison).to_contain_text("사용률 98%")
+            expect(comparison.locator(".history-reading time").first).to_contain_text(
+                datetime.fromtimestamp(at-300,kst).strftime("%H:%M"))
+            result.locator("[data-history-filter=all]").click()
             expect(comparison.locator("tbody tr")).to_have_count(50)
             result.get_by_role("button",name="다음 결과").click()
             expect(comparison.locator("tbody tr")).to_have_count(1)
-            toggle.click()
-            expect(comparison.locator("tbody tr")).to_have_count(2)
+            result.get_by_role("button",name="이전 결과").click()
+            expect(comparison).to_contain_text("측정 기록 없음")
             page.locator(".ap-investigation-progress").evaluate(
                 "node=>window.scrollBy(0,node.getBoundingClientRect().top-72)")
             capture(page,"ap-51-radios")
+            result.locator("summary").filter(has_text="조회 결과 저장").click()
             for ext in ("csv", "html"):
                 with page.expect_download() as download:
                     result.locator(f"[data-manual-export={ext}]").click()
@@ -282,14 +287,17 @@ def exercise_report_and_search(root, browser):
                 assert "TEST-AP-0051" in contents and same_name in contents
 
             expect(comparison).to_contain_text("사용률 98%")
-            expect(comparison).to_contain_text("사용률 32%")
-            expect(comparison).to_contain_text("WLC-1 · 채널 44 · 단말 7대")
             expect(comparison).to_contain_text("사용률 42%")
             expect(comparison).not_to_contain_text("사용률 99%")
-            expect(comparison).to_contain_text("해당 시각 측정 기록 없음")
             expect(comparison.get_by_role("row").filter(has_text=same_name)).to_have_count(1)
             # A same-named AP on another WLC must not be used on drill-down.
-            ap_link = comparison.get_by_role("button", name=same_name + " · 5GHz", exact=True)
+            comparison.get_by_role("button", name=same_name, exact=True).click()
+            inline = comparison.locator("#manual-history-detail")
+            expect(inline).to_contain_text("32%")
+            expect(inline).to_contain_text("42%")
+            expect(inline).to_contain_text("해당 시각 측정 기록 없음")
+            expect(inline).not_to_contain_text("99%")
+            ap_link = inline.get_by_role("button", name="AP 상세 보기", exact=True)
             ap_link.scroll_into_view_if_needed()
             before = ap_link.evaluate("n=>n.getBoundingClientRect().top")
             ap_link.click()

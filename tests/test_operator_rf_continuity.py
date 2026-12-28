@@ -90,7 +90,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(quiet(),{"verified_at":self.at+3600,"recoveries":1})
         self.assertIsNone(quiet({"controller":"C1"}))
         self.assertIsNone(quiet(configured=("C1","C2")))
-        self.assertIsNone(quiet({"maintenance":"a"*32}))
+        self.assertEqual(quiet({"maintenance":"a"*32}), quiet())
         publish(self.at+3660,25,status="parse_error")
         self.assertIsNone(quiet())
         publish(self.at+3720,25)

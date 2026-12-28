@@ -11,6 +11,9 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from awqm.aos8 import merge_association_tables
+from awqm.ap_client_surge import SurgeSource
+from awqm.desktop_client_cohort import DesktopInventoryIdentity
+from awqm.regular_connections import RegularConnections
 from awqm.cli_command_keys import MM_QUERY
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.cluster import ClusterMonitor
@@ -133,10 +136,57 @@ def demo_telemetry(root, groups):
     assert {frozenset(r["member_slots"]) for r in rf.current_rosters()} == {
         frozenset(d.id for d in group) for group in groups}
     assert store.save_cycle(rows)==2496
+    # Each controller has a fresh regular inventory except for its last AP.
+    # This exercises all three disjoint status counts in the real join.
+    tracker = RegularConnections(store, "fixture")
+    workers = {}
+    for device in wlcs:
+        instance = device.id+"-fixture"
+        workers[device.id] = SimpleNamespace(instance_id=instance, generation=1, session=object(),
+            blocked=False, maintenance_requested=False, schedule=SimpleNamespace(paused=False))
+        inventory = tuple(dict(name=r.ap_name, mac=r.ap_id.partition(":")[2], model="535",
+                               switch_ip=device.host, status="Up")
+                          for r in rows[::2] if r.controller==device.id)[:-1]
+        receipt = DesktopInventoryIdentity((device.id, device.host, instance, 1), 1,
+                                          str(at), SurgeSource(at, inventory, {}))
+        tracker.accept(device.id, receipt, "fixture", 60)
+    tracker.tick(workers, at)
     view.publish(dict(cluster=cluster, coherent_controllers=8, expected_controllers=8,
         mapped_radios=len(rows), client_count=client_count, radio_observation={"controllers":radio}),
-        current=[(r.radio_id, r.observed_at) for r in rows])
+        current=[(r.radio_id, r.observed_at) for r in rows], regular_connections=tracker.snapshot)
     return view
+
+
+def verify_single_cluster(root, browser):
+    """A single complete observed scope opens once, even without a manual alias."""
+    with server(root/"one-host", monitor_factory=OverviewMonitor) as (url, token, devices):
+        devices.profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1", "192.0.2.2"])
+        targets = {d.id: d.host for d in devices.profiles.list()}
+        at = int(time())
+        store = Store(root/"one-telemetry", mode="diagnostic")
+        try:
+            view = DiagnosticView(store, lambda: at)
+            frames = {slot:make_cluster_frame(slot, targets, at) for slot in targets}
+            rf = RFStore(store)
+            rf.ingest(targets=targets, instances={s:s+"-fixture" for s in targets}, now=at,
+                      frames=frames, snapshots=[], site="synthetic")
+            group, = rf.current_rosters()
+            publish_clusters(view, [devices.profiles.list()])
+            with patch.object(devices.operations.diagnostics, "view", return_value=view):
+                page = browser.new_page()
+                page.goto(url+"#settings="+token)
+                scope = page.locator("#global-cluster-scope")
+                expect(scope).to_have_value("rf:"+group["group"])
+                expect(page.locator("#global-wlc")).to_be_hidden()
+                expect(page.locator("#overview-clusters")).to_be_hidden()
+                expect(page.locator('[data-focus-key="overview-quality"]')).to_be_visible()
+                scope.select_option("all")
+                expect(page.locator("#overview-clusters")).to_be_visible()
+                expect(scope).to_have_value("all")
+                page.close()
+            assert not devices.monitor.requests
+        finally:
+            store.close()
 
 
 def verify_demo_telemetry(root, browser, output):
@@ -245,13 +295,30 @@ def verify_demo_telemetry(root, browser, output):
             expect(area.locator(".wlc-management-state")).to_contain_text("소속 확인")
             rosters = {frozenset(r["member_slots"]): r["group"] for r in RFStore(view.store).current_rosters()}
             scope = page.locator("#global-cluster-scope")
+            directory = page.locator("#overview-clusters")
+            expect(directory).to_be_visible()
+            expect(directory.locator('[data-cluster-id^="rf:"]')).to_have_count(2)
+            expect(page.locator("#global-wlc")).to_be_hidden()
+            expect(page.locator("#overview-review-preview")).to_be_hidden()
+            if output:
+                directory.screenshot(path=str(output/"cluster-ap-directory.png"))
+                page.screenshot(path=str(output/"cluster-overview.png"))
             for members, counts in zip(groups, ((640,1280,4608,2), (608,1216,2234,1)), strict=True):
                 ids = frozenset(d.id for d in members)
                 group_id = rosters[ids]
                 expect(scope.locator(f'option[value="rf:{group_id}"]')).to_have_count(1)
+                choice=directory.locator(f'[data-cluster-id="rf:{group_id}"]')
+                expect(choice.locator(".cluster-stat-all")).to_contain_text(f"{counts[0]}대")
+                expect(choice.locator(".cluster-stat-review")).to_contain_text(f"{counts[-1]}대")
+                expect(choice.locator(".cluster-stat-normal")).to_contain_text(f"{counts[0]-counts[-1]-4}대")
+                expect(choice.locator(".cluster-stat-unknown")).to_contain_text("4대")
+                expect(choice.locator(".cluster-stat-collection")).to_contain_text("4/4대")
                 with page.expect_response(lambda res: overview(res) and
                         f"rf_group={group_id}" in res.request.post_data_json["source"]) as observed:
-                    scope.select_option("rf:"+group_id)
+                    choice.press("Enter")
+                expect(directory).to_be_hidden()
+                expect(scope).to_have_value("rf:"+group_id)
+                expect(page.locator("#global-wlc")).to_be_hidden()
                 group = observed.value.json()
                 assert {row["id"] for row in group["controllers"]} == ids
                 actual = (group["kpis"]["aps"], group["kpis"]["radios"],
@@ -260,11 +327,14 @@ def verify_demo_telemetry(root, browser, output):
                 for key, value in zip(("kpi-ap","kpi-radios","kpi-client","overview-quality"),
                                       (f"{counts[0]:,}",f"{counts[1]:,}",f"{counts[2]:,}",f"{counts[3]}대"),strict=True):
                     expect(page.locator(f'[data-focus-key="{key}"] strong')).to_have_text(value)
-            with page.expect_response(lambda res: overview(res) and
-                    "rf_group=" not in res.request.post_data_json["source"]):
-                scope.select_option("all")
+                with page.expect_response(lambda res: overview(res) and
+                        "rf_group=" not in res.request.post_data_json["source"]):
+                    scope.select_option("all")
+                expect(directory).to_be_visible()
             expect(page.locator('[data-focus-key="kpi-client"] strong')).to_have_text("6,842")
             selected = w[2].id
+            # WLC-specific checks still apply in the MM management area.
+            scope.select_option("management:ma-"+a.id)
             with page.expect_response(lambda res: overview(res) and
                     f"controller={selected}" in res.request.post_data_json["source"]) as observed:
                 page.locator("#global-wlc").select_option(selected)
@@ -590,6 +660,7 @@ def run(output):
                 assert not devices.monitor.requests and not errors, errors
                 page.close()
                 verify_split(root,browser)
+                verify_single_cluster(root,browser)
                 verify_demo_telemetry(root,browser,output)
     print("Desktop verified: pending, approved 2+8 with independent LC 4+4, folds, widths, exact conflict row, role swap/loss/recovery, scoped area/single restoration, split and crossed LC, MM-local keyboard diagnosis, NOC round trip, and exact total, LC 4+4, and single-WLC demo counts with deduplicated clients, unchanged official LC load, and safe long names.")
 

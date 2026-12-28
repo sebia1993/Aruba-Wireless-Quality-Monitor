@@ -787,6 +787,21 @@ class Store:
                 self.restart_gap = dict(gap, first_at=first)
         return advanced
 
+    def mark_default_rf_start(self, version, stamp):
+        """The first proven period using this build's defaults, independent of settings."""
+        with self.lock, self._db(self.root/"core.db") as db:
+            db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES(?,?)",
+                       ("rf_default_start:"+version, str(stamp)))
+
+    def default_rf_start(self, version):
+        if not (self.root/"core.db").is_file():
+            return None  # Desktop read before its first collection.
+        with self.lock, self._read_db(self.root/"core.db") as db:
+            row = db.execute("SELECT value FROM metadata WHERE key=?", ("rf_default_start:"+version,)).fetchone()
+        if row and isinstance(row[0], str) and len(row[0]) <= 12 and row[0].isascii() and row[0].isdigit():
+            return int(row[0])
+        return None
+
     def last_saved_observation(self):
         """Cold-start watermark; older stores get one bounded compatibility lookup."""
         with self.lock,self._read_db(self.root/"core.db") as c:

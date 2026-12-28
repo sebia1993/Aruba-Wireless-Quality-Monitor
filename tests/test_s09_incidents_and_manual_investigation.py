@@ -30,6 +30,7 @@ from awqm.manual_jobs import ManualReservations, ReservationRejected
 from awqm.model import Radio
 from awqm.operations_shell import operations_shell
 from awqm.quality_ledger import QualityLedger
+from awqm.rf_quality_policy import RFQualityPolicy
 from awqm.storage import Store
 from tools.fixtures.https.web_config import WebConfig, cert_expiry, tls_context
 from test_diagnostic_web import certificate
@@ -137,6 +138,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         # Investigate Radio with retained history and 0 formal incidents
         rep = run_manual_investigation(
             self.view,
+            policy=RFQualityPolicy(updated_at=self.now-3600),
             target_kind="radio",
             target_id=self.r1_token,
             start=self.now - 3600,

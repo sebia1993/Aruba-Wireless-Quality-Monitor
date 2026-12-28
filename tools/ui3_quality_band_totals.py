@@ -61,12 +61,17 @@ def main():
                     expect(row).to_have_count(1)
                     expect(row).to_contain_text("DEMO-AP")
                     expect(row).to_contain_text("16대")
+                    expect(row).not_to_contain_text("Radio 합산")
+                    expect(row.locator(".ap-total-method")).to_have_count(0)
                     page.locator("#obs-radio-filter-details > summary").click()
                     page.locator('[data-operator-band="5GHz"]').click()
                     for text in ("16대","5GHz 12대","ch44","91%","5%"):
                         expect(row).to_contain_text(text)
                     page.locator('[data-focus-key^="obs-ap-"]').first.click()
                     expect(page.locator(".ap-summary-total")).to_contain_text("16대")
+                    method = ("2.4 GHz 4대 · 5 GHz 12대 · 같은 회차의 대역별 단말 수를 합산했습니다. "
+                              "단말 목록과 대수가 일치합니다.")
+                    expect(page.locator(".ap-summary-total .ap-total-method")).to_have_text(method)
                     detail=page.locator("#detailBody")
                     expect(detail.get_by_role("region",name="AP 요약",exact=True)).to_be_visible()
                     expect(detail.get_by_role("tab")).to_have_count(0)
@@ -93,7 +98,9 @@ def main():
                     expect(detail.get_by_role("heading",name="DEMO-AP · 현재 AP 요약",exact=True)).to_be_visible()
                     expect(detail).to_contain_text("장애 발생 시점이 아닌 현재 수집 결과입니다.")
                     incident_total=detail.get_by_text("AP 연결 단말 수",exact=True).locator("xpath=..")
-                    expect(incident_total.locator(":scope > span")).to_have_text("16대")
+                    amount=incident_total.locator(":scope > span")
+                    expect(amount).to_contain_text("16대")
+                    expect(amount.locator(".ap-total-method")).to_have_text(method)
                     assert "fixture-client-" not in detail.inner_text()
                     page.close()
                 assert not devices.monitor.requests

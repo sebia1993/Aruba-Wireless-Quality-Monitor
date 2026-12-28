@@ -60,7 +60,7 @@ def check(page, base, token, width):
     cards = page.get_by_role("group", name="AP 상태별 조회")
     expect(cards.get_by_role("button", name="전체 AP", exact=False)).to_contain_text("5대")
     expect(cards.get_by_role("button")).to_have_count(4)
-    for label in ("확인 필요 AP","서비스 영향 확인 AP","자료가 부족한 AP"):
+    for label in ("확인 필요 AP","정상 AP","판단 불가 AP"):
         expect(cards.get_by_role("button",name=label,exact=True)).to_be_visible()
     down=page.locator("#obs-open-down")
     summary.press("Enter")
@@ -132,8 +132,10 @@ def check(page, base, token, width):
     expect(page.locator("#global-wlc")).to_have_value("WLC-1")
     expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
     expect(ap_rows).to_have_count(5)
-    cards.get_by_role("button", name="서비스 영향 확인 AP", exact=True).press("Enter")
-    expect(cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True)).to_have_attribute("aria-pressed","true")
+    if not page.locator("#obs-radio-filter-details").evaluate("e=>e.open"):
+        page.locator("#obs-radio-filter-details > summary").press("Enter")
+    page.get_by_role("button",name="서비스 영향 확인 AP",exact=True).press("Enter")
+    expect(page.get_by_role("button",name="서비스 영향 확인 AP",exact=True)).to_have_attribute("aria-pressed","true")
     summary.press("Enter")
     page.locator("#nav [data-view=overview]").click()
     open_secondary(page, "incidents")

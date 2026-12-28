@@ -80,9 +80,15 @@ def exercise(page, url, key, stamp, *, touch, delay_cases=False, delay_at_top=Fa
     expect(page.locator("#quality-pages")).to_have_count(0)
     reachable(page.locator("#nav [data-view=observations]"))
     controls = page.get_by_role("group", name="AP 상태별 조회")
-    for name in ("확인 필요 AP", "서비스 영향 확인 AP", "전체 AP"):
+    for name in ("확인 필요 AP", "정상 AP", "판단 불가 AP", "전체 AP"):
         reachable(controls.get_by_role("button", name=name, exact=True))
     no_page_overflow()
+    filters = page.locator("#obs-radio-filter-details > summary")
+    activate(filters)
+    reachable(page.get_by_role("button", name="서비스 영향 확인 AP", exact=True))
+    # Return to the disclosure after scrolling through expanded controls.
+    filters.evaluate("node=>node.scrollIntoView({block:'center'})")
+    activate(filters)
     activate(controls.get_by_role("button", name="전체 AP", exact=True))
     expect(page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")).to_have_count(25)
     expect(page.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")

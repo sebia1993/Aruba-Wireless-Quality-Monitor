@@ -178,6 +178,11 @@ def exercise(page, now):
     page.locator("#manual-run-btn").click()
     expect(page.locator("#manual-inv-result")).to_contain_text("TEST-AP-2000")
     expect(page.locator("#manual-inv-result")).to_contain_text("저장된 측정 기록")
+    # The synthetic archive predates any saved policy. Keep the reading,
+    # but never assert a grade from today's defaults in either host.
+    expect(page.locator("#manual-inv-findings")).to_contain_text("당시 기준 미확인")
+    expect(page.locator("#manual-inv-findings")).to_contain_text("사용률 58%")
+    expect(page.locator("#manual-inv-findings")).not_to_contain_text("주의 기준 도달")
     expect(page.locator("#manual-target-direct")).to_have_count(0)
     expect(kind.locator("option[value=client]")).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")

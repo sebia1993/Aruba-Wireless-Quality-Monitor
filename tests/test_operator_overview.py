@@ -46,14 +46,8 @@ assert.match(tab({...data,rf_candidates:{...data.rf_candidates,candidate_total:3
 assert.equal(tab(data,{},121).tone,"unknown");
 assert.match(tab(data,{issues:[{reconnecting:false}]},100).title,/수집 연결 끊김/);
 assert.equal(tab({...data,rf_candidates:{...data.rf_candidates,maintenance_excluded:1}}, {},100).tone,"unknown");
-const deadline=ctx.window.AwqmUnified.maintenanceDeadline, active=ctx.window.AwqmUnified.activeMaintenance;
-const now=Date.parse("2026-12-10T14:30:00Z"), id="a".repeat(32);
-assert.equal(deadline("hour",now),now+3600000);
-assert.equal(deadline("today",now),Date.parse("2026-12-10T15:00:00Z"));
-assert.equal(deadline("off",now),null);
-assert.equal(active([[id,now+1],["bad",now+10]],now).size,1);
-assert.equal(active([[id,now]],now).size,0);
-assert.equal(active([[id,now+86400001]],now).size,0);
+assert.equal(ctx.window.AwqmUnified.maintenanceDeadline,undefined);
+assert.equal(ctx.window.AwqmUnified.activeMaintenance,undefined);
 const tone = ctx.window.AwqmUnified.radioMetricTone;
 assert.equal(tone(49,"utilization",true), "good");
 assert.equal(tone(50,"utilization",true), "warn");

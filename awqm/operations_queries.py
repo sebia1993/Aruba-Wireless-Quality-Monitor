@@ -213,6 +213,10 @@ def wlc_pin_identity_payload(note_ids):
 
 
 def read_query(path, view, record, **options):
+    if (path.path == "/api/observations/aps" and options.get("role", "operator") not in ("operator", "admin")
+            and {"review", "clusters"}.intersection(parse_qs(path.query, keep_blank_values=True, max_num_fields=32))):
+        # Scope errors can themselves include the WLC roster.
+        return 403, {"error": "access_denied"}
     if (path.path in ("/api/incidents/cases", "/api/incidents/targets", "/api/incidents/manual-investigation")
             and options.get("role", "operator") not in ("operator", "admin")):
         return 403, {"error": "access_denied"}
@@ -304,7 +308,15 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         return 200, data
     if route == "/api/observations/aps":
         q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "down", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis", "review"))
+                                 "areas", "area", "channel", "channel_at", "recent", "pins", "pins_only", "area_chips", "chip", "model_chips", "model", "observed_order", "rf_basis", "review", "clusters"))
+        if "clusters" in q:
+            scope = getattr(view, "observation_scope", None)
+            if role not in ("admin", "operator"):
+                return 403, {"error": "access_denied"}
+            if (q["clusters"] != "1" or "review" not in q or scope is None
+                    or scope.configured or scope.observed or scope.management_area or scope.mode != "all"
+                    or set(q) - {"clusters","review","page","size","sort","maintenance"}):
+                raise ValueError("cluster summary requires full authorized AP scope")
         if "down" in q:
             if set(q) - {"q", "controller", "page", "size", "down"}:
                 raise ValueError("invalid Down inventory filter")
@@ -368,7 +380,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
             ap_locations=ap_locations if source=="desktop" else None,
             ap_location_search=ap_location_search if source=="desktop" else None,
             service_ap_alias_search=service_ap_alias_search if source=="service" else None,
-            ap_note_ref=ap_note_ref, observed_rf_basis=rf_basis, **evidence,
+            ap_note_ref=ap_note_ref, observed_rf_basis=rf_basis, clusters="clusters" in q, **evidence,
         )
     if route == "/api/observations/ap":
         q = query_fields(path, {"id"}, ("controller", "area_reference", "maintenance", "summary"))
@@ -383,13 +395,12 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests,
                            controller=q.get("controller", ""), area_reference="area_reference" in q,
                            maintenance=q.get("maintenance",""), ap_client_surge=ap_client_surge, ap_loss=ap_loss,
-                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q, **evidence)
+                           ap_intermittent=ap_intermittent, ap_note_ref=ap_note_ref, summary_only="summary" in q,
+                           collection=incident_context, **evidence)
         if detail is not None and role in ("admin","operator") and incident_context is not None:
             from .ap_incident_review import load_review_context, project_ap_detail
-            ctx = load_review_context(view, incident_context, controller=detail["controller"])
-            maintained = (detail.get("maintained") is True or
-                          detail.get("maintenance_id") in maintenance_ids(q.get("maintenance","")))
-            detail = project_ap_detail(detail, ctx, maintained=maintained)
+            ctx = load_review_context(view, incident_context, controller=q.get("controller", ""))
+            detail = project_ap_detail(detail, ctx)
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
@@ -556,6 +567,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         tid = q["target_id"]
         try:
             result = investigation_query(view, q, source=source, role=role,
+                                         policy_reference=ap_rf_list_reference,
                                          manual_available=manual_available, owner=investigation_owner)
         except InvestigationChanged:
             return 409, {"error": "investigation_snapshot_changed"}

@@ -472,7 +472,9 @@ window.AwqmPortableBackup = (() => {
         else if(field==="updated_at"&&stamp(value))continue;
         else if(field==="policy_version"&&key==="collection_policy"&&typeof value==="string"&&/^cp-v1-[a-f0-9]{12}$/.test(value))continue;
         else if(field==="history"&&key==="rf_policy"&&Array.isArray(value)&&value.length<=64&&value.every(entry=>
-          exact(entry,["effective_until","policy_version","actor","thresholds"])&&stamp(entry.effective_until)&&
+          (exact(entry,["effective_until","policy_version","actor","thresholds"])||
+           exact(entry,["effective_from","effective_until","policy_version","actor","thresholds"])&&
+           stamp(entry.effective_from)&&entry.effective_from<=entry.effective_until)&&stamp(entry.effective_until)&&
           typeof entry.policy_version==="string"&&/^rfp-v1-[a-f0-9]{12}$/.test(entry.policy_version)&&short(entry.actor)&&
           exact(entry.thresholds,["utilization","interference","noise","zone"])&&
           ["utilization","interference","noise"].every(name=>{

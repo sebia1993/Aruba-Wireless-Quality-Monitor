@@ -45,11 +45,11 @@ class OperatorRFSeveritySortTests(unittest.TestCase):
                 self.assertEqual(self.rows(kind, sort="name", size=1)[0]["ap_name"], "A-unknown")
                 self.assertEqual(self.rows(kind, sort="severity", band="2.4GHz"), [])
 
-    def test_stale_and_maintenance_do_not_rank_as_current_exceptions(self):
+    def test_old_maintenance_hints_do_not_hide_current_exceptions(self):
         muted = self.rows("ap", sort="name")[-1]["maintenance_id"]
         for kind in ("radio", "ap"):
             self.assertEqual([r["ap_name"] for r in self.rows(kind, sort="severity", maintenance=muted)],
-                             ["C-watch", "B-good", "A-unknown", "D-busy"])
+                             ["D-busy", "C-watch", "B-good", "A-unknown"])
         self.now += 21
         for kind in ("radio", "ap"):
             self.assertEqual(self.rows(kind, sort="severity", size=1)[0]["ap_name"], "A-unknown")

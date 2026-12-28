@@ -1271,7 +1271,7 @@ class DiagnosticView:
             return {"status":"current_unavailable"}
         return result
 
-    def history(self,token,start,end,resolution="raw",*,controller="",include_radio_clients=False):
+    def history(self,token,start,end,resolution="raw",*,controller="",include_radio_clients=False,expected_physical=None):
         validate_filters(controller,"")
         if (not isinstance(token,str) or len(token)!=32 or resolution not in WINDOWS
             or type(start) is not int or type(end) is not int or not 0<=start<end or end-start>WINDOWS[resolution]):
@@ -1329,7 +1329,11 @@ class DiagnosticView:
         # Request-local cache only: long series often have one epoch for
         # thousands of rows. Preserve the exact existing keyed projection.
         context_ids={}
+        identity_mismatch=False
         for sample in samples[:limit]:
+            if resolution=="raw" and expected_physical and _physical_ap(sample)!=expected_physical:
+                identity_mismatch=True
+                continue
             row={k:sample.get(k) for k in fields}
             row[time_field+"_kst"]=timestamp(sample[time_field])
             epoch=str(sample.get("epoch",""))
@@ -1338,6 +1342,7 @@ class DiagnosticView:
             row["context_id"]=context_ids[epoch]
             rows.append(row)
         return {"mode":"diagnostic","field_validated":False,"radio_id":token,"start":start,"end":end,"resolution":resolution,
+                **({"identity_mismatch":True} if identity_mismatch else {}),
                 **({"history_basis":"membership_unconfirmed" if missing_owner else self.history_basis}
                    if windows is not None else {}),
                 "count":len(rows),"limit":limit,"truncated":len(samples)>limit,"fields":list(fields),"rows":rows,

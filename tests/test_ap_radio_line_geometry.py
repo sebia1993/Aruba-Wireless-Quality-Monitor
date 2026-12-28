@@ -33,12 +33,12 @@ class ApRadioLineGeometryTests(unittest.TestCase):
                   const api = AwqmDiagnosticDom;
                   for(const [op,opts,want] of [
                     [{total_clients:0,client_total:{state:"confirmed"}},{current:true},"0대"],
-                    [{total_clients:17,client_total:{state:"radio_sum"}},{current:true},"17대 · Radio 합산"],
+                    [{total_clients:17,client_total:{state:"radio_sum"}},{current:true},"17대"],
                     [{total_clients:null,partial_clients:5,client_total:{state:"partial",valid_radios:1,expected_radios:3}},{current:true},"부분 관측 1/3 · 확인분 5대"],
                     [{partial_clients:5,client_total:{state:"partial",valid_radios:1}},{current:true},"부분 관측 · 확인분 5대"],
                     [{concurrent_clients:37},{current:true},"이전 응답 · Radio 최대 37대"],
                     [{total_clients:17,client_total:{state:"radio_sum"}},{current:false},"현재 미확인"],
-                    [{total_clients:17,client_total:{state:"confirmed"}},{current:true,maintained:true},"점검 중"],
+                    [{total_clients:17,client_total:{state:"confirmed"}},{current:true,maintained:true},"17대"],
                     [{total_clients:null,concurrent_clients:40,client_total:{state:"withheld"}},{current:true},"합계 보류"],
                     [{client_total:{state:"withheld",reason:"association_conflict"}},{current:true},"합계 보류 · 단말 소속 충돌"],
                     [{client_total:{state:"withheld",reason:"association_mismatch"}},{current:true},"합계 보류 · Radio와 단말 목록 수 불일치"],
@@ -46,6 +46,13 @@ class ApRadioLineGeometryTests(unittest.TestCase):
                     [{client_total:{state:"withheld",reason:"toString"}},{current:true},"합계 보류"],
                   ]) {
                     if(api.apClientTotal(op,opts).textContent!==want)throw Error("wrong client total: "+want);
+                  }
+                  for(const state of ["confirmed","radio_sum"]){
+                    const op={total_clients:17,clients_by_band:{"2.4GHz":4,"5GHz":13},client_total:{state}};
+                    if(api.apClientTotal(op,{current:true}).textContent!=="17대")throw Error("list shows extra text");
+                    const desc=api.apClientTotal(op,{current:true,explain:true}).querySelector("small").textContent;
+                    if(!desc.includes("2.4 GHz 4대 · 5 GHz 13대")||
+                      !desc.includes(state==="confirmed"?"대수가 일치":"대조는 미확인"))throw Error("missing aggregation basis");
                   }
                   const cells = api.apRadioColumns(rs, {labelNode:x=>x, metricNode:x=>x+"%"});
                   for(const [i,col] of [...document.querySelectorAll(".ap-radio-stack")].entries())

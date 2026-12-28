@@ -481,7 +481,7 @@ body[data-screen="noc"] {
 }
 body[data-screen="noc"]:not([data-noc-detail="true"]) :is(
   #last-published,#operator-collection-status,
-  #operator-notification-toggle,#operator-display-stale,#operator-maintenance,#operator-collection-alert,#notice) { display:none; }
+  #operator-notification-toggle,#operator-display-stale,#operator-collection-alert,#notice) { display:none; }
 body[data-screen="noc"] #noc-detail-mode { margin-inline-start:auto; }
 body[data-screen="noc"] #heading { font-size:clamp(1.3rem,2.1vw,2.8rem); }
 .operator-noc { --signal:var(--muted); max-width:120rem; margin:0 auto; }
@@ -730,11 +730,6 @@ body[data-screen="incidents"]:has(#incident-rf-filters)
 .operator-ap-pins li {display:grid;gap:.3rem}
 .operator-ap-pins small {color:var(--muted)}
 
-.operator-maintenance {margin-block:.6rem;padding:.45rem .6rem;border:1px solid var(--line);border-radius:.5rem;background:var(--panel)}
-.operator-maintenance ul {margin:.5rem 0;padding-inline-start:1.35rem}
-.operator-maintenance li {margin:.25rem 0}
-.operator-maintenance li button {margin-inline-start:.4rem}
-.operator-maintenance-badge {display:inline-block;padding:.2rem .4rem;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
 
 #operator-notification-toggle { margin:0; width:auto; min-width:44px; }
 #operator-notification-toggle[aria-pressed="true"] { border-color:var(--accent); }
@@ -925,7 +920,7 @@ dialog.operator-tour {
   #operator-print-header[hidden] {display:block!important;margin:0 0 10pt;border-bottom:1pt solid #111;}
   #operator-print-title {font-size:15pt;}
   :is(.sidebar,.topbar,.workspace-heading,.scope-bar,#global-search,#notice,#list-filter,
-      #operator-recent-aps,#operator-ap-comparison,#operator-maintenance,#operator-display-stale,#operator-collection-alert,
+      #operator-recent-aps,#operator-ap-comparison,#operator-display-stale,#operator-collection-alert,
       #settings-tabs,#settings-advanced,.skip-link,.operator-skeleton,.operator-ap-note-editor,.operator-ap-note-icon,
       .operator-field-copy-button,.operator-ap-pin,.operator-wlc-pin,.panel-tools,.obs-detail-actions,.drawer-heading,.obs-hub-filters,
       .client-tabs,.pager,.obs-hub-top,.column-settings,.obs-hub-tabs, dialog,nav,form,input,select,textarea,pre)
@@ -1518,15 +1513,6 @@ body[data-screen=settings] #notice:empty {display:none}
    Filters, tools and metadata expand in flow, without clipping longer labels. */
 #obs-hub.ap-list-hub { padding-block:.55rem; }
 #obs-hub.ap-list-hub > .obs-hub-top { margin:0; }
-.ap-review-group { display:inline-flex; flex-wrap:wrap; align-items:center; gap:.35rem; }
-.ap-review-group button { display:inline-flex; align-items:center; gap:.5rem; min-height:32px; }
-.ap-review-group [data-ap-review-mode="confirmed"] { border-radius:1.25rem; font-size:.84rem; }
-.ap-review-group [data-ap-review-mode="confirmed"]::before {
-  content:""; width:.75rem; height:.75rem; border:1px solid currentColor; border-radius:3px;
-}
-.ap-review-group [data-ap-review-mode="confirmed"][aria-pressed="true"]::before {
-  content:"✓"; line-height:.75rem; font-weight:700;
-}
 #obs-hub.ap-list-hub .obs-hub-filters {
   align-items:center;
   margin:.4rem 0;
@@ -1541,7 +1527,7 @@ body[data-screen=settings] #notice:empty {display:none}
   font-size:.83rem; line-height:1.5; overflow-wrap:anywhere;
 }
 #obs-hub.ap-list-hub .ap-result-summary { justify-content:space-between; }
-#obs-hub.ap-list-hub .ap-result-summary :is(.obs-hub-status,#obs-scope-note,#ap-review-overlap) { margin:0; font-size:inherit; }
+#obs-hub.ap-list-hub .ap-result-summary :is(.obs-hub-status,#obs-scope-note) { margin:0; font-size:inherit; }
 #obs-hub.ap-list-hub .ap-result-coverage { flex-basis:100%; color:var(--muted); }
 #obs-hub.ap-list-hub :is(.obs-radio-count,.ap-result-coverage > span):empty { display:none; }
 #obs-hub.ap-list-hub #ap-count-scope { color:var(--warn); font-weight:600; }
@@ -1572,8 +1558,6 @@ body[data-screen=settings] #notice:empty {display:none}
   #obs-hub.ap-list-hub .ap-status-actions:not([hidden]) {
     display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
   }
-  #obs-hub.ap-list-hub .ap-review-group { grid-column:1/-1; }
-  #obs-hub.ap-list-hub .ap-review-group > button { flex:1 1 auto; }
   #obs-hub.ap-list-hub .ap-status-actions button {
     min-width:0; min-height:2.6rem; justify-content:center; gap:.3rem;
     padding-inline:.35rem; white-space:normal; overflow-wrap:anywhere;
@@ -1593,3 +1577,30 @@ body[data-screen=settings] #notice:empty {display:none}
 @media(max-width:760px) {
   #overview-priority .status-cards button.ui-kpi {min-height:4rem;padding:.55rem .8rem}
 }
+
+/* The three status buckets partition the scoped inventory. */
+.ap-status-actions [data-quality-count] {font-variant-numeric:tabular-nums;font-weight:700}
+.ap-status-actions [data-ap-review-mode="review"] [data-quality-count] {color:var(--bad)}
+.ap-status-actions [data-ap-review-mode="normal"] [data-quality-count],.ap-normal-state {color:var(--good)}
+.ap-status-actions [data-ap-review-mode="unknown"] [data-quality-count] {color:var(--warn)}
+.ap-status-actions [aria-pressed="true"] {box-shadow:inset 0 -2px var(--accent)}
+.obs-radio-filter-fields [data-ap-review-mode="confirmed"] {display:inline-flex;align-items:center;gap:.5rem}
+.obs-radio-filter-fields [data-ap-review-mode="confirmed"][aria-pressed="true"] {border-color:var(--accent);color:var(--accent)}
+
+.ap-total-method {display:block;margin-top:.3rem;font-weight:400}
+.ap-owner-label {font-size:.82rem;overflow-wrap:anywhere}
+.operator-ap-name:has(.ap-owner-label) {flex-wrap:wrap}
+.ap-inactive-state {color:var(--warn);font-weight:600}
+.ap-last-measurement {display:block;font-size:.83rem}
+.ap-metric-time {display:inline;font-size:.8rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+#ap-return-notice {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem 1rem;
+  margin-block:.5rem;padding:.55rem .8rem;background:var(--field);
+  border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:.5rem;
+}
+#ap-return-notice > div {display:flex;align-items:baseline;flex-wrap:wrap;gap:.25rem .75rem;overflow-wrap:anywhere}
+#ap-return-notice [role=status] {font-size:.9rem}
+#ap-return-notice [data-status=normal] {color:var(--good)}
+#ap-return-notice [data-status=unknown] {color:var(--warn)}
+#ap-return-notice button {color:var(--accent);margin-inline-start:auto}

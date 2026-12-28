@@ -82,7 +82,7 @@ class OperatorRFDeltaTests(unittest.TestCase):
         self.assertEqual(summarize_aps(self.view, sort="recent_change", page=2, **params)["rows"][0]["ap_name"],
                          "Synthetic AP")
         self.assertEqual(summarize_aps(self.view, sort="recent_change", maintenance=recent["maintenance_id"],
-                                       **params)["rows"][0]["ap_name"], "Synthetic AP")
+                                       **params)["rows"][0]["ap_name"], "Zulu AP")
         self.now += 21
         self.assertTrue(all("recent_change_at" not in ap["operator_reading"] for ap in
                             summarize_aps(self.view, sort="recent_change", source="service")["rows"]))
@@ -154,9 +154,9 @@ class OperatorRFDeltaTests(unittest.TestCase):
         self.publish(2120, 2060, {0: (0, 0, 44)}, instance="restart")
         self.assertEqual(self.deltas(), [{"utilization": -10, "clients": -10}])
         ap = summarize_aps(self.view, source="service")["rows"][0]
-        for args in ({"maintenance": ap["maintenance_id"]}, {"controller": "OTHER-WLC"}):
-            self.assertFalse(any(r.get("operator_delta") for r in self.view.page(**args)["rows"]))
-        self.assertNotIn("delta", summarize_aps(self.view, source="service", maintenance=ap["maintenance_id"])["rows"][0]["operator_reading"])
+        self.assertFalse(any(r.get("operator_delta") for r in self.view.page(controller="OTHER-WLC")["rows"]))
+        self.assertEqual(self.view.page(maintenance=ap["maintenance_id"])["rows"], self.view.page()["rows"])
+        self.assertIn("delta", summarize_aps(self.view, source="service", maintenance=ap["maintenance_id"])["rows"][0]["operator_reading"])
         for radio in ap_detail(self.view, ap["id"], source="service", role="operator")["radios"]:
             self.assertNotIn("_operator_baseline", radio)
             self.assertNotIn("radio_worker_instance", radio)
@@ -200,7 +200,7 @@ class OperatorRFDeltaTests(unittest.TestCase):
         self.publish(2180, 2120, {0: (90, 2, 44)})
         self.assertEqual(issue(), {"first_abnormal_at": 2120})
         ap = summarize_aps(self.view, source="service")["rows"][0]
-        self.assertIsNone(ap_issue(maintenance=ap["maintenance_id"]))
+        self.assertEqual(ap_issue(maintenance=ap["maintenance_id"]), issue())
         self.now += 21
         self.assertIsNone(issue())
         self.publish(2240, 2180, {0: (None, 2, 44)})
@@ -257,7 +257,7 @@ class OperatorRFDeltaTests(unittest.TestCase):
         self.assertEqual(read(), {"utilization": "up", "clients": "flat"})
         ap = summarize_aps(self.view, source="service", band="5GHz")["rows"][0]
         self.assertEqual(ap["operator_reading"]["trend"], read())
-        self.assertNotIn("trend", summarize_aps(
+        self.assertIn("trend", summarize_aps(
             self.view, source="service", maintenance=ap["maintenance_id"])["rows"][0]["operator_reading"])
         for row in ap_detail(self.view, ap["id"], source="service", role="operator")["radios"]:
             self.assertNotIn("_operator_trend_basis", row)
@@ -273,7 +273,7 @@ class OperatorRFDeltaTests(unittest.TestCase):
         self.assertEqual(self.view.page()["rows"][0].get("operator_prior_normal"), expected)
         ap = summarize_aps(self.view, source="service", band="5GHz")["rows"][0]
         self.assertEqual(ap["operator_reading"].get("prior_normal"), expected)
-        self.assertNotIn("prior_normal", summarize_aps(
+        self.assertIn("prior_normal", summarize_aps(
             self.view, source="service", maintenance=ap["maintenance_id"])["rows"][0]["operator_reading"])
         self.now += 21
         self.assertNotIn("operator_prior_normal", self.view.page()["rows"][0])

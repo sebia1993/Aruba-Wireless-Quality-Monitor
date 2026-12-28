@@ -28,7 +28,7 @@ class APClientHeadroomTests(unittest.TestCase):
         self.seed([("W1","5GHz",36,24,2000,True),("W1","2.4GHz",1,0,2000,True)])
         self.assertEqual(self.row()["operator_reading"]["client_reference"], {"clients":24,"observed_at":2000})
         self.assertEqual(self.row(band="2.4GHz")["operator_reading"]["client_reference"], {"clients":0,"observed_at":2000})
-        self.assertNotIn("client_reference", self.row(maintenance=self.row()["maintenance_id"])["operator_reading"])
+        self.assertIn("client_reference", self.row(maintenance=self.row()["maintenance_id"])["operator_reading"])
 
     def test_stale_unreported_or_mixed_controller_cannot_exaggerate_headroom(self):
         self.seed([("W1","5GHz",36,24,2000,True),("W1","2.4GHz",1,None,2000,True)])

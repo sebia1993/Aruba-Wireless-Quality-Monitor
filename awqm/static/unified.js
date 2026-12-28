@@ -85,8 +85,7 @@ window.AwqmUnified = (() => {
       const observed=metrics.some(value=>value!==null)&&at<=tick?timestampKst(at):"";
       const reading=row.operator_reading, meta=reading?.client_total;
       let total=null, partial=null, totalAt="", basis="미측정";
-      if(row.maintenance_active===true)basis="점검 중";
-      else if(!live)basis="현재 미확인";
+      if(!live)basis="현재 미확인";
       else if(!meta)basis="이전 응답 · Radio 최대만 제공";
       else if(meta.state==="delayed")basis="갱신 지연";
       else if(meta.state==="withheld")basis="합계 보류";
@@ -223,7 +222,7 @@ window.AwqmUnified = (() => {
         radio&&tab==="ap"&&state.quick==="factory_name"))p.set("quick",state.quick);
     if(view==="observations"&&tab==="ap"&&state.area===true)p.set("area","1");
     if(radio&&(["severity","name",...metricSorts].includes(state.sort)||tab==="ap"&&apOnlySorts.includes(state.sort)))p.set("sort",state.sort);
-    if(view==="observations"&&tab==="ap"&&["all","confirmed","unknown"].includes(state.review))p.set("review",state.review);
+    if(view==="observations"&&tab==="ap"&&["all","confirmed","normal","unknown"].includes(state.review))p.set("review",state.review);
     return p.toString();
   }
   function operatorReadShare(hash){
@@ -2819,21 +2818,6 @@ window.AwqmUnified = (() => {
     const caption=isDesktop&&active.length<sources.length?"선택한 "+active.length+"대 수집 중":"최근 수집";
     return {caption:caption+(next == null ? "" : " · 다음 수집 "+next+"초"),tone:"good",issues};
   }
-  function maintenanceDeadline(choice, now=Date.now()) {
-    if(!Number.isFinite(now)||now<0)return null;
-    if(choice==="hour")return now+3600000;
-    if(choice==="today"){
-      const offset=9*3600000, day=86400000;
-      return (Math.floor((now+offset)/day)+1)*day-offset;
-    }
-    return null;
-  }
-  function activeMaintenance(items, now=Date.now()) {
-    if(!Array.isArray(items)||!Number.isFinite(now))return new Map();
-    return new Map(items.slice(0,20).filter(entry=>Array.isArray(entry)&&entry.length===2&&
-      typeof entry[0]==="string"&&/^[a-f0-9]{32}$/.test(entry[0])&&
-      Number.isSafeInteger(entry[1])&&entry[1]>now&&entry[1]<=now+86400000));
-  }
   function operatorShareText(row, {recorded=false, includeClients=false}={}) {
     const current = row?.display_fresh === true;
     const bands = {"2.4GHz":"2.4 GHz","5GHz":"5 GHz","6GHz":"6 GHz"};
@@ -3846,10 +3830,8 @@ window.AwqmUnified = (() => {
                     :"관측 미확인"+(expected==null?"":" / 대상 "+expected+"대");
     const samples=(data.radio_observation?.controllers?.items||[])
       .map(row=>row.last_radio_success_at).filter(at=>Number.isFinite(at)&&at>0&&at<=Date.now()/1000);
-    const excluded=data.rf_candidates?(data.rf_candidates.maintenance_excluded??0):null;
     line.append(node("strong",text),
       node("span","화면 데이터 갱신 시각 "+time(data.published_at)+" · 마지막 관측 "+(samples.length?time(Math.max(...samples)):"미확인")),
-      node("span","점검 제외 "+(Number.isSafeInteger(excluded)?excluded+"대":"미확인")),
     );
     // Distinguish the published inventory from live RF measurements. Keep
     // the per-radio trend expandable without duplicating the candidate list.
@@ -4045,14 +4027,22 @@ window.AwqmUnified = (() => {
         coverageText,partial?"warn":known?"good":"",true);
       const review=kpi("확인 필요 AP","조회 중","AP 상태 보기","",true);
       review.title="연결 끊김, 통신 정지 의심, 반복 끊김 또는 무선 품질 이상 등으로 확인이 필요한 AP입니다.";
+      const directory=node("section",null,"cluster-directory");
+      directory.id="overview-clusters";
+      directory.setAttribute("aria-label","클러스터별 AP 현황");
+      directory.hidden=true;
       const status=node("div",null,"status-cards");
-      for(const [card,key,open] of [[collection,"collection",actions.collectionDetail],
-        [review,"quality",actions.openReviewAps]]){
+      const normal=kpi("정상 AP","조회 중","정상 AP 보기","",true);
+      const unknown=kpi("판단 불가 AP","조회 중","누락된 자료 확인","",true);
+      for(const [card,key,open] of [[review,"quality",()=>actions.openReviewAps("review")],
+        [normal,"normal",()=>actions.openReviewAps("normal")],
+        [unknown,"unknown",()=>actions.openReviewAps("unknown")],
+        [collection,"collection",actions.collectionDetail]]){
         card.dataset.focusKey="overview-"+key;
         card.addEventListener("click",open);
         status.append(card);
       }
-      summary.append(status);
+      summary.append(directory,status);
       const preview=node("section",null,"overview-review-preview");
       preview.id="overview-review-preview";
       preview.setAttribute("aria-label","먼저 확인할 AP");
@@ -4099,7 +4089,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, offlineResponse, offlineCreateResponse, inspectDesktopResponse, assertDesktopRunning, trackDesktopWrite, desktopSaveUncertain, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, channelUsage, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
+      desktop, localResponse, offlineResponse, offlineCreateResponse, inspectDesktopResponse, assertDesktopRunning, trackDesktopWrite, desktopSaveUncertain, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, channelUsage, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,

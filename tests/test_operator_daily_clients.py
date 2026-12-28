@@ -150,7 +150,7 @@ class OperatorDailyClientsTest(unittest.TestCase):
             self.assertEqual(peak["focus"],{"radio":anchor,"controller":A,"at":now-32})
             self.assertNotIn(alternate,str(peak))
             self.assertNotIn(physical,str(peak))
-            self.assertIsNone(read("?maintenance="+maintenance)["peak_utilization"])
+            self.assertEqual(read("?maintenance="+maintenance)["peak_utilization"], read()["peak_utilization"])
             view.publish({},[(sibling.radio_id,sibling.observed_at)])
             peak=read()["peak_utilization"]
             self.assertEqual(peak["utilization"],93)

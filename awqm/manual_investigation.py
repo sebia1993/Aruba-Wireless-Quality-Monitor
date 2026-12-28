@@ -19,14 +19,8 @@ from .diagnostic_view import WINDOWS, _BAND_ORDER, _quality_visible
 from .incident_reports import CANDIDATES, STATES, line, time_label
 from .manual_jobs import ReservationRejected
 from .observations_view import _build_physical_ap_groups
-from .radio_attention import (
-    INTERFERENCE_DANGER as INTERF_DANGER,
-    INTERFERENCE_WATCH as INTERF_WATCH,
-    NOISE_DANGER,
-    NOISE_WATCH,
-    UTILIZATION_DANGER as UTIL_DANGER,
-    UTILIZATION_WATCH as UTIL_WATCH,
-)
+from .radio_observation_status import classify_radio_row
+from .rf_quality_policy import HistoricalRFPolicy, classify_metric_level, investigation_policy
 from .reporting import cell, timestamp
 from .search_filters import validate_filters
 
@@ -52,22 +46,65 @@ def _retention_days(resolution):
     return WINDOWS[resolution] // 86400
 
 
-def _evaluate_sample(sample, raw):
-    u = sample.get("utilization" if raw else "utilization_avg")
-    i = sample.get("interference" if raw else "interference_avg")
-    n = sample.get("noise" if raw else "noise_avg")
-    missing = [k for k, v in (("utilization", u), ("interference", i), ("noise", n)) if v is None]
-    danger = (
-        (u is not None and u >= UTIL_DANGER)
-        or (i is not None and i >= INTERF_DANGER)
-        or (n is not None and n > NOISE_DANGER)
-    )
-    watch = not danger and (
-        (u is not None and u >= UTIL_WATCH)
-        or (i is not None and i >= INTERF_WATCH)
-        or (n is not None and n > NOISE_WATCH)
-    )
-    return u, i, n, danger, watch, missing
+_METRICS = {"utilization": ("사용률", "%"), "interference": ("간섭률", "%"), "noise": ("잡음", " dBm")}
+_SEVERITY = {"danger": 3, "watch": 2, "normal_reference": 1, None: 0}
+
+
+def _record_metrics(sample, resolution, timeline, peaks, alerts):
+    """Keep the value, time, owner and then-effective grade together.
+
+    A lower value can be more severe under an earlier policy. Preserve the
+    strongest warning independently from the absolute maximum in that case.
+    """
+    raw = resolution == "raw"
+    at = sample["observed_at" if raw else "bucket"]
+    length = {"raw": 1, "5m": 300, "1h": 3600}[resolution]
+    policy = timeline.at(at, length)
+    levels = {}
+    values = {}
+    for key in _METRICS:
+        value = values[key] = sample.get(key if raw else key+"_avg")
+        if value is None:
+            continue
+        level = levels[key] = classify_metric_level(key, value, policy=policy) if policy else None
+        is_peak = key not in peaks or value > peaks[key]["value"]
+        is_alert = level in ("danger", "watch") and (
+            key not in alerts or (_SEVERITY[level], value) > (_SEVERITY[alerts[key]["level"]], alerts[key]["value"]))
+        if is_peak or is_alert:
+            point = dict(value=value, level=level, at=at, controller=sample.get("controller"),
+                         band=sample.get("band"), channel=sample.get("channel"))
+            if not raw:
+                point["end"] = at + length
+            if is_peak:
+                peaks[key] = point
+            if is_alert:
+                alerts[key] = point
+    return levels, values, policy is None
+
+
+def _alert_candidates(alerts):
+    result = []
+    for code, metrics, caveat in (
+            ("RF04", ("utilization",), "채널 사용률만으로 실제 이용 영향이나 원인을 판단할 수 없습니다."),
+            ("RF07", ("interference", "noise"), "인접 AP의 측정값도 함께 확인하세요.")):
+        keys = [key for key in metrics if key in alerts]
+        if not keys:
+            continue
+        parts = []
+        for key in keys:
+            point = alerts[key]
+            name, unit = _METRICS[key]
+            when = timestamp(point["at"])
+            if "end" in point:
+                when += " ~ " + timestamp(point["end"]) + " 평균"
+            grade = "위험" if point["level"] == "danger" else "주의"
+            owner = point.get("controller") or "당시 소속 확인 불가"
+            parts.append(f"{name} {point['value']:g}{unit} · {when} · {owner} · 당시 기준 {grade}")
+        result.append(dict(code=code, label=CANDIDATES[code], level=max(
+            (alerts[key]["level"] for key in keys), key=_SEVERITY.get), basis=" · ".join(parts),
+            formal_verdict=False, caveat=caveat))
+    return result
+
 
 
 def _check_precision_eligibility(view, radio_token, manual_available):
@@ -133,6 +170,8 @@ def run_manual_investigation(
     _batch_rows=None,
     _related=None,
     _contexts=None,
+    _all_wlcs=False,
+    policy=None,
 ):
     """Analyze retained historical Radio data and overlapping Incidents without SSH or DB writes."""
     validate_filters(controller, "")
@@ -269,9 +308,28 @@ def run_manual_investigation(
             raise ValueError("target outside controller scope")
         radio_ids = {view.index[r["id"]] for r in selected_rows if r["id"] in view.index}
         physical_tokens = {row["id"]: _ap_token(view, row) for row in selected_rows}
+        physical_ids = {r["id"]: view.ap_index.get(r["id"]) for r in selected_rows}
+        if source == "desktop" and target_kind == "wlc" and report_at is not None:
+            owners = {}
+            for r in view.rows:
+                if r["freshness"] == "observed":
+                    owners.setdefault(view.ap_index.get(r["id"]), set()).add(r["controller"])
+            for row in selected_rows:
+                identity = physical_ids[row["id"]]
+                if not identity:
+                    continue
+                state = classify_radio_row(
+                    row, now=now, strict_fresh=available and row["freshness"] == "observed",
+                    publication_state=pub_state, controller_state=ctrl_map.get(row["controller"]),
+                    attested=_quality_visible(row, not available, now))
+                recent[row["id"]] = _recent_ap_measurement(
+                    {**row, **state}, available=available, paused=meta.get("paused"), now=now,
+                    conflict=identity in getattr(view, "outside_owner_conflicts", ()) or
+                    bool(owners.get(identity, set()) - {row["controller"]}))
 
     # Read retained SQLite history for each resolved Radio (read-only, zero SSH).
     raw = resolution == "raw"
+    timeline = HistoricalRFPolicy(policy)
     time_field = "observed_at" if raw else "bucket"
     radio_findings = []
     total_samples = 0
@@ -293,8 +351,12 @@ def run_manual_investigation(
         attested_now = assessed and row.get("quality") == "local_operator_attested"
         any_attested_radio |= attested_now
         any_observed_radio |= assessed and row.get("quality") == "aos8_observed"
-        history_controller = row["controller"] if recent else controller
+        physical = physical_ids[row["id"]]
+        multi_owner = bool(physical and getattr(view, "history_windows", None) is not None
+                           and (_all_wlcs or (target_kind == "ap" and not controller)))
+        history_controller = "" if multi_owner else row["controller"] if recent else controller
         hist = view.history(row["id"], start, end, resolution, controller=history_controller if raw else "",
+                            expected_physical=physical if multi_owner else None,
                             include_radio_clients=source == "desktop" and report_at is not None)
         h_rows = hist["rows"]
         if hist.get("history_basis") == "membership_unconfirmed":
@@ -315,9 +377,9 @@ def run_manual_investigation(
         watch_samples = 0
         normal_samples = 0
         incomplete_samples = 0
-        max_util = None
-        max_interf = None
-        worst_noise = None
+        peaks, alerts = {}, {}
+        period_owners = set()
+        policy_unknown = 0
         peak_at = None
         peak_score = -1
 
@@ -325,11 +387,15 @@ def run_manual_investigation(
         # as the report. An observation exactly at the report time is distinct.
         nearest = {}
         for sample in h_rows:
+            levels, values, unknown = _record_metrics(sample, resolution, timeline, peaks, alerts)
+            policy_unknown += int(unknown)
+            if raw and sample.get("controller"):
+                period_owners.add(sample["controller"])
             if report_at is not None:
                 at = sample["observed_at"]
                 side = "before" if at < report_at else "after" if at > report_at else "at"
                 if side not in nearest or abs(at-report_at) < abs(nearest[side]["at"]-report_at):
-                    nearest[side] = dict(offset=side, at=at, **{
+                    nearest[side] = dict(offset=side, at=at, levels=levels, policy_unknown=unknown, **{
                         key: sample.get(key) for key in ("controller", "channel", "utilization", "interference", "noise")
                     })
                     count = sample.get("clients")
@@ -339,57 +405,29 @@ def run_manual_investigation(
                 all_sources.add(sample["source"])
             if sample.get("context_id"):
                 all_contexts.add(sample["context_id"])
-            u, i, n, is_danger, is_watch, missing = _evaluate_sample(sample, raw)
+            missing = len(levels) != len(_METRICS)
             if missing:
                 incomplete_samples += 1
                 any_incomplete = True
-            if u is not None and (max_util is None or u > max_util):
-                max_util = u
-            if i is not None and (max_interf is None or i > max_interf):
-                max_interf = i
-            if n is not None and (worst_noise is None or n > worst_noise):
-                worst_noise = n
-            if is_danger:
+            if "danger" in levels.values():
                 danger_samples += 1
-                score = (u or 0) + (i or 0) * 2
+                score = (values["utilization"] or 0) + (values["interference"] or 0) * 2
                 if score > peak_score:
                     peak_score = score
                     peak_at = sample.get(time_field)
-            elif is_watch:
+            elif "watch" in levels.values():
                 watch_samples += 1
                 if peak_score < 0:
                     peak_at = sample.get(time_field)
-            elif not missing:
+            elif not missing and not unknown:
                 normal_samples += 1
 
-        # Build observation-based reference candidates (NEVER formal cause attribution!).
-        candidates = []
+        candidates = _alert_candidates(alerts)
         withheld = []
-        if max_util is not None and max_util >= UTIL_WATCH:
-            level = "danger" if max_util >= UTIL_DANGER else "watch"
-            candidates.append({
-                "code": "RF04",
-                "label": CANDIDATES["RF04"],
-                "level": level,
-                "basis": f"최대 채널 사용률 {round(max_util, 1)}% (주의 50% 이상, 위험 75% 이상)",
-                "formal_verdict": False,
-                "caveat": "채널 사용률만으로 실제 이용 영향이나 원인을 판단할 수 없습니다.",
-            })
-        if (max_interf is not None and max_interf >= INTERF_WATCH) or (worst_noise is not None and worst_noise > NOISE_WATCH):
-            level = "danger" if ((max_interf is not None and max_interf >= INTERF_DANGER) or (worst_noise is not None and worst_noise > NOISE_DANGER)) else "watch"
-            parts = []
-            if max_interf is not None:
-                parts.append(f"최대 간섭률 {round(max_interf, 1)}%")
-            if worst_noise is not None:
-                parts.append(f"최대 잡음 {round(worst_noise, 1)} dBm")
-            candidates.append({
-                "code": "RF07",
-                "label": CANDIDATES["RF07"],
-                "level": level,
-                "basis": " · ".join(parts) + " (간섭률은 주의 10%·위험 30% 이상, 잡음은 주의 -90·위험 -80 dBm 초과)",
-                "formal_verdict": False,
-                "caveat": "주변 Wi-Fi의 채널 사용이 영향을 줬는지 확인하려면 인접 AP의 측정값이 필요합니다.",
-            })
+        if policy_unknown:
+            withheld.append("일부 측정값은 당시 기준 미확인으로 판정에서 제외했습니다.")
+        if hist.get("identity_mismatch"):
+            withheld.append("당시 물리 AP를 확인할 수 없는 기록은 제외했습니다.")
         if not h_rows:
             finding_status = "unmeasured"
         elif danger_samples > 0:
@@ -399,6 +437,10 @@ def run_manual_investigation(
         elif incomplete_samples > 0:
             finding_status = "incomplete"
             withheld.append("일부 무선 지표를 측정하지 못해 전체 상태를 판단할 수 없습니다.")
+        elif policy_unknown:
+            finding_status = "policy_unconfirmed"
+        elif hist.get("identity_mismatch") or hist["truncated"]:
+            finding_status = "partial"
         else:
             finding_status = "normal_reference"
 
@@ -431,9 +473,15 @@ def run_manual_investigation(
             "watch_samples": watch_samples,
             "normal_samples": normal_samples,
             "incomplete_samples": incomplete_samples,
-            "max_utilization": round(max_util, 1) if max_util is not None else None,
-            "max_interference": round(max_interf, 1) if max_interf is not None else None,
-            "worst_noise": round(worst_noise, 1) if worst_noise is not None else None,
+            "max_utilization": peaks.get("utilization", {}).get("value"),
+            "max_interference": peaks.get("interference", {}).get("value"),
+            "worst_noise": peaks.get("noise", {}).get("value"),
+            "metric_peaks": peaks,
+            "metric_alerts": alerts,
+            "period_controllers": sorted(period_owners),
+            "policy_unknown_samples": policy_unknown,
+            "identity_mismatch": bool(hist.get("identity_mismatch")),
+            "history_basis": hist.get("history_basis", history_basis),
             "first_at": cov.get("first_at"),
             "last_at": cov.get("last_at"),
             "peak_at": peak_at,
@@ -507,6 +555,7 @@ def run_manual_investigation(
             "related_incidents_total": related_total,
             "related_incidents_truncated": related_total is not None and related_total > len(related_incidents),
             "incomplete_metrics": any_incomplete,
+            "policy_unconfirmed": any(f["policy_unknown_samples"] for f in radio_findings),
             "history_truncated": any_history_truncated,
             "total_samples": total_samples,
             "valid_samples": total_valid_samples if total_valid_known else None,
@@ -551,6 +600,8 @@ def _limitations(report):
         notes.append(f"전체 Radio {cov['radios_in_scope']}개 중 {cov['radios_analyzed']}개를 조회했습니다. 나머지는 개별 AP로 조회하세요.")
     if cov["history_truncated"]:
         notes.append("일부 Radio는 저장값이 조회 한도를 넘어 일부만 표시합니다. 기간을 줄여 다시 조회하세요.")
+    if cov["policy_unconfirmed"]:
+        notes.append("당시 기준 미확인 · 적용 기준이 남아 있지 않거나 집계 중 기준이 바뀐 값은 판정에서 제외합니다.")
     if cov["incomplete_metrics"]:
         notes.append("일부 지표 미측정은 주의·위험과 동시에 표시될 수 있습니다. 같은 측정값을 중복해서 더하지 마세요.")
     if cov["related_incidents_total"] is None:
@@ -597,7 +648,7 @@ class _Investigation:
         for key in ("total_samples", "valid_samples", "radios_analyzed", "radios_with_history"):
             if cov[key] is not None:
                 cov[key] = sum(c[key] for c in coverage)
-        for key in ("history_truncated", "has_stored_history", "incomplete_metrics"):
+        for key in ("history_truncated", "has_stored_history", "incomplete_metrics", "policy_unconfirmed"):
             cov[key] = any(c[key] for c in coverage)
         for key, choose in (("first_at", min), ("last_at", max)):
             stamp = cov[key] = choose((c[key] for c in coverage if c[key] is not None), default=None)
@@ -620,6 +671,7 @@ class _InvestigationSet:
     """One cache entry per user query, including when it spans many WLCs."""
     binding: tuple
     scans: dict
+    policy: object
     expires: float = 0
 
     def result(self, token, controller, index):
@@ -650,7 +702,7 @@ def _binding(view, args, owner, all_wlcs):
     return owner, identity, allowed, tuple(sorted(bound.items()))
 
 
-def investigation_query(view, query, *, source, role, manual_available, owner=None, exporting=False):
+def investigation_query(view, query, *, source, role, manual_available, owner=None, exporting=False, policy_reference=None):
     """Validate the same query for a single read, a WLC continuation, or a report."""
     args = dict(target_kind=query["target_kind"], target_id=query["target_id"],
                 controller=query.get("controller", ""), start=int(query["start"]), end=int(query["end"]),
@@ -661,8 +713,10 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
                      not getattr(view, "observation_scope", None) or
                      ("batch" not in query and "snapshot" not in query)):
         raise ValueError("invalid all-WLC scope")
+    policy = (investigation_policy(view.store, policy_reference())
+              if callable(policy_reference) and not query.get("snapshot") else None)
     if "batch" not in query and "snapshot" not in query:
-        return run_manual_investigation(view, manual_available=manual_available, **args)
+        return run_manual_investigation(view, manual_available=manual_available, policy=policy, **args)
 
     token, number = query.get("snapshot"), query.get("batch")
     if (args["target_kind"] != "wlc" or role not in ("operator", "admin")
@@ -675,6 +729,12 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
     validate_filters(controller)
     if not controller or (args["controller"] and args["controller"] != controller):
         raise ValueError("invalid investigation controller")
+    if all_wlcs and args["resolution"] == "raw" and getattr(view, "history_windows", None) is None:
+        # bind_scope creates a request-local copy. Even a default all-WLC
+        # request must exclude unregistered controllers from moved APs.
+        scope = view.observation_scope
+        view.history_windows = tuple((slot, 0, scope.at + 1) for slot in scope.slots)
+        view.history_basis = "recorded_controller"
     binding = _binding(view, args, owner, all_wlcs)
     cache = view.investigation_snapshots
     with view.lock:
@@ -695,7 +755,7 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
             group = _InvestigationSet(binding, {
                 slot: _Investigation(tuple(r["id"] for r in sorted(items, key=_radio_order)))
                 for slot, items in by_slot.items()
-            })
+            }, policy)
         scan = group.scans[controller]
         if any(key not in rows for key in scan.radios):
             raise InvestigationChanged
@@ -712,6 +772,7 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
     # contributes neither rows nor counters, and can be retried independently.
     contexts = set()
     page = run_manual_investigation(view, **args, manual_available=manual_available,
+                                    policy=group.policy, _all_wlcs=all_wlcs,
                                     _batch_rows=selected, _related=related, _contexts=contexts)
     with view.lock:
         if token:
@@ -733,6 +794,8 @@ _FINDING_STATUS_LABELS = {
     "danger": "위험 기준 도달",
     "watch": "주의 기준 도달",
     "incomplete": "일부 지표 미측정",
+    "policy_unconfirmed": "당시 기준 미확인",
+    "partial": "일부 기록만 확인",
     "normal_reference": "기준 이내",
     "unmeasured": "저장된 측정값 없음",
 }
@@ -744,6 +807,8 @@ def _finding_label(item, cov):
     label = _FINDING_STATUS_LABELS[item["status"]]
     if item["incomplete_samples"] and item["status"] != "incomplete":
         label += " · 일부 지표 미측정"
+    if item["policy_unknown_samples"] and item["status"] != "policy_unconfirmed":
+        label += " · 당시 기준 미확인"
     return label
 
 
@@ -762,9 +827,21 @@ def _time_points(report):
     for item in report["findings"]:
         for sample in item.get("report_samples", ()):
             values = [sample.get(k) for k in ("channel", "clients", "utilization", "interference", "noise")]
-            yield (item["ap_name"], sample.get("controller") or item["controller"], item["band"],
+            yield (item["ap_name"], sample.get("controller") or "미확인", item["band"],
                    labels[sample["offset"]], timestamp(sample["at"]),
                    *("미측정" if v is None else v for v in values))
+
+
+def _peak_text(item, key):
+    point = item["metric_peaks"].get(key)
+    if not point:
+        return "미측정"
+    grade = _FINDING_STATUS_LABELS.get(point["level"], "당시 기준 미확인")
+    when = timestamp(point["at"])
+    if "end" in point:
+        when += " ~ " + timestamp(point["end"]) + " 평균"
+    owner = point["controller"] or "당시 소속 확인 불가"
+    return f"{point['value']:g}{_METRICS[key][1]} · {when} · {owner} · {grade}"
 
 
 def manual_investigation_csv(report):
@@ -800,16 +877,16 @@ def manual_investigation_csv(report):
 
     w.writerow([])
     w.writerow([
-        "ap_name", "controller", "band", "channel", "status", "samples",
+        "ap_name", "period_controllers", "band", "latest_channel", "status", "samples",
         "danger_samples", "watch_samples", "incomplete_samples",
         "max_utilization_pct", "max_interference_pct", "worst_noise_dbm",
-        "peak_at_kst", "reference_candidates", "precision_eligible", "precision_reason",
+        "metric_peaks_kst", "reference_candidates", "precision_eligible", "precision_reason",
     ])
     for item in report["findings"]:
         cand_text = " · ".join(f"{c['label']} ({c['basis']})" for c in item["candidates"]) or "해당 없음"
         w.writerow([
             cell(item["ap_name"]),
-            cell(item["controller"]),
+            cell(" / ".join(item["period_controllers"]) or "미확인"),
             cell(item["band"]),
             cell(item["channel"]),
             cell(_finding_label(item, cov)),
@@ -820,7 +897,7 @@ def manual_investigation_csv(report):
             cell(item["max_utilization"] if item["max_utilization"] is not None else "미측정"),
             cell(item["max_interference"] if item["max_interference"] is not None else "미측정"),
             cell(item["worst_noise"] if item["worst_noise"] is not None else "미측정"),
-            cell(time_label(item["peak_at"])),
+            cell(" / ".join(f"{name} {_peak_text(item, key)}" for key, (name, _) in _METRICS.items())),
             cell(cand_text),
             "yes" if item["precision"]["eligible"] else "no",
             cell(item["precision"]["reason_label"]),
@@ -863,22 +940,19 @@ def manual_investigation_html(report):
             f"<td>{e(line(v))}</td>"
             for v in (
                 item["ap_name"],
-                item["controller"],
+                " / ".join(item["period_controllers"]) or "미확인",
                 item["band"],
                 item["channel"],
                 _finding_label(item, cov),
                 f"{item['samples']} (위험 {item['danger_samples']} / 주의 {item['watch_samples']} / 일부 미측정 {item['incomplete_samples']})",
-                "미측정" if item["max_utilization"] is None else f"{item['max_utilization']}%",
-                "미측정" if item["max_interference"] is None else f"{item['max_interference']}%",
-                "미측정" if item["worst_noise"] is None else f"{item['worst_noise']} dBm",
-                time_label(item["peak_at"]),
+                *(_peak_text(item, key) for key in _METRICS),
                 " · ".join(c["basis"] for c in item["candidates"]) or "해당 없음",
                 ("승인 후 예약 가능" if item["precision"]["eligible"] else item["precision"]["reason_label"]),
             )
         )
         + "</tr>"
         for item in report["findings"]
-    ) or '<tr><td colspan="12">조회할 Radio가 없습니다.</td></tr>'
+    ) or '<tr><td colspan="11">조회할 Radio가 없습니다.</td></tr>'
 
     comparison = ""
     if "report_at" in win:
@@ -932,8 +1006,8 @@ def manual_investigation_html(report):
         "</ul>"
         f"<h2>결과를 읽을 때</h2><ul>{limits_li}</ul>{comparison}"
         "<h2>Radio별 무선 품질</h2>"
-        "<table><thead><tr><th>AP</th><th>WLC</th><th>대역</th><th>최근 채널</th><th>무선 지표</th><th>조회한 자료 수</th>"
-        "<th>최대 사용률</th><th>최대 간섭률</th><th>최대 잡음</th><th>주의·위험 참고 시각 KST</th><th>판단 근거</th><th>단말 정보 추가 조회</th></tr></thead>"
+        "<table><thead><tr><th>AP</th><th>당시 WLC</th><th>대역</th><th>최근 채널</th><th>무선 지표</th><th>조회한 자료 수</th>"
+        "<th>최대 사용률 · KST</th><th>최대 간섭률 · KST</th><th>최대 잡음 · KST</th><th>판단 근거</th><th>단말 정보 추가 조회</th></tr></thead>"
         f"<tbody>{finding_rows}</tbody></table>"
         "<h2>같은 기간의 무선 위험 기록</h2>"
         "<table><thead><tr><th>이력 ID</th><th>AP</th><th>WLC</th><th>대역</th><th>최초 관측</th><th>마지막 관측</th><th>상태</th><th>후보</th></tr></thead>"

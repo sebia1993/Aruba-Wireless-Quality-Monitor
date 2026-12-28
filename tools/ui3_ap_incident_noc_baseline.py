@@ -25,6 +25,16 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
     # Snapshot the entry before switching views; normal rows may not be in
     # future default result. Explicit full-list retrieval must retain them.
     labels = cards.get_by_role("button").all_text_contents()
+    expect(cards.get_by_role("button")).to_have_count(4)
+    for mode, count in (("review",3),("normal",1),("unknown",2),("all",6)):
+        expect(cards.locator(f"[data-ap-review-mode={mode}] [data-quality-count]")).to_have_text(f"{count}대")
+    # Service impact is a subset of the three APs to review.
+    filters = page.locator("#obs-radio-filter-details > summary")
+    filters.press("Enter")
+    impact_filter = page.get_by_role("button", name="서비스 영향 확인 AP", exact=True)
+    expect(impact_filter).to_be_visible()
+    expect(impact_filter.locator("[data-quality-count]")).to_have_text("1대")
+    filters.press("Enter")
     initial = listing.inner_text()
     suspected=listing.get_by_role("row").filter(has_text="AP-3F-02")
     expect(suspected).to_contain_text("통신 정지 의심(Hang)")
@@ -187,7 +197,7 @@ def exercise(page, evidence=None, confirmed_case=None, view=None):
         "A05/A06 baseline: normal AP is shown on initial AP list; "
         f"existing entry labels: {labels!r}")
     assert any("확인 필요" in label for label in labels), labels
-    assert any("서비스 영향 확인" in label for label in labels), labels
+    assert not any("서비스 영향 확인" in label for label in labels), labels
 
 
 def check_noc_case_band_scope(page):

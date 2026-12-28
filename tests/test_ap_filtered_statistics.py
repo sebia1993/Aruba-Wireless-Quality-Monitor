@@ -38,10 +38,10 @@ class FilteredAPStatisticsTests(unittest.TestCase):
         self.assertEqual(d["rows"][0]["statistics_sample"]["clients"], 0)
         self.assertEqual(self.read(query="not there")["filtered_statistics"]["metrics"]["clients"]["sum"],None)
 
-    def test_maintenance_and_stale_are_excluded_from_valid_denominator(self):
+    def test_only_stale_samples_are_excluded_from_valid_denominator(self):
         row = self.read(controller="W1", band="5GHz", page=2)["rows"][0]
         d = self.read(controller="W1", band="5GHz", maintenance=row["maintenance_id"])
-        self.assertEqual(d["filtered_statistics"]["metrics"]["clients"]["max"], 0)
+        self.assertEqual(d["filtered_statistics"]["metrics"]["clients"]["max"], 7)
         self.now += 21
         d = self.read(controller="W1", band="5GHz")
         self.assertEqual(d["filtered_statistics"]["metrics"]["clients"]["count"], 0)

@@ -46,7 +46,8 @@ def verify(page):
     a = rows.filter(has_text="LAB-CLIENT-1")
     b = rows.filter(has_text="LAB-CLIENT-2")
     for row in (a, b):
-        expect(row).to_contain_text("65대 · Radio 합산")
+        expect(row).to_contain_text("65대")
+        expect(row).not_to_contain_text("Radio 합산")
     expect(a.locator(".ap-client-alert-badge")).to_have_count(0)
     expect(b.locator(".ap-client-alert-badge")).to_have_text("과밀 참고 · 5GHz · ch36 · 60대")
 
@@ -55,13 +56,15 @@ def verify(page):
     expect(b).to_contain_text("2.4GHz · ch6")
     expect(b).not_to_contain_text("5GHz · ch36")
     for row in (a, b):
-        expect(row).to_contain_text("65대 · Radio 합산")
+        expect(row).to_contain_text("65대")
+        expect(row).not_to_contain_text("Radio 합산")
         expect(row.locator(".ap-client-alert-badge")).to_have_count(0)
 
     query.fill("ch36")
     expect(b).to_contain_text("5GHz · ch36")
     expect(b).not_to_contain_text("2.4GHz · ch6")
-    expect(b).to_contain_text("65대 · Radio 합산")
+    expect(b).to_contain_text("65대")
+    expect(b).not_to_contain_text("Radio 합산")
     expect(a.locator(".ap-client-alert-badge")).to_have_count(0)
     expect(b.locator(".ap-client-alert-badge")).to_have_text("과밀 참고 · 5GHz · ch36 · 60대")
 

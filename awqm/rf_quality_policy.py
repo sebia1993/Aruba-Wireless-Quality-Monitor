@@ -16,6 +16,8 @@ import json
 from math import isfinite
 from pathlib import Path
 import time
+from bisect import bisect_right
+from threading import RLock
 
 from .fs_safe import atomic_write_text
 from .model import number
@@ -24,6 +26,7 @@ from .service_config import safe_path
 RF_POLICY_FILE = "config/rf-quality-policy.json"
 MAX_POLICY_BYTES = 131072
 MAX_HISTORY_ENTRIES = 64
+_POLICY_WRITE_LOCK = RLock()
 
 UTILIZATION_RANGE = (0.0, 100.0)
 INTERFERENCE_RANGE = (0.0, 100.0)
@@ -183,6 +186,43 @@ def save_rf_quality_policy(
     actor: str = "operator",
     now: int | None = None,
 ) -> RFQualityPolicy:
+    with _POLICY_WRITE_LOCK:
+        return _save_policy(root, policy, actor, now)
+
+
+def record_initial_rf_policy(root, store, *, now):
+    """Timestamp the default before collection without creating user settings."""
+    with _POLICY_WRITE_LOCK:
+        if not safe_path(Path(root), RF_POLICY_FILE).exists():
+            store.mark_default_rf_start(DEFAULT_RF_POLICY.policy_version, now)
+
+
+def investigation_policy(store, reference):
+    """Use the collection's own default start only before its first known edit."""
+    policy, state = reference
+    if policy is None or state not in ("standard", "saved"):
+        return None
+    if state == "saved" and len(policy.history) >= MAX_HISTORY_ENTRIES:
+        return policy  # The first edit may have aged out of the settings file.
+    start = store.default_rf_start(DEFAULT_RF_POLICY.policy_version)
+    if start is None:
+        return policy
+    if state == "standard":
+        return replace(DEFAULT_RF_POLICY, updated_at=start)
+    if policy.history:
+        oldest = policy.history[0]
+        end = oldest.get("effective_from") if isinstance(oldest, dict) else None
+    else:
+        end = policy.updated_at
+    if type(end) is not int or start >= end:
+        return policy
+    initial = {"effective_from": start, "effective_until": end,
+               "policy_version": DEFAULT_RF_POLICY.policy_version,
+               "thresholds": DEFAULT_RF_POLICY.thresholds_dict()}
+    return replace(policy, history=(initial, *policy.history))
+
+
+def _save_policy(root, policy, actor, now):
     root_path = Path(root)
     path = safe_path(root_path, RF_POLICY_FILE)
     prev = None
@@ -195,15 +235,68 @@ def save_rf_quality_policy(
     history = list(prev.history) if prev is not None else list(policy.history)
     if prev is not None and prev.policy_version != policy.policy_version:
         history.append({
+            **({"effective_from": prev.updated_at} if prev.updated_at is not None else {}),
             "effective_until": ts,
             "policy_version": prev.policy_version,
             "actor": actor,
             "thresholds": prev.thresholds_dict(),
         })
+    # Saving an unchanged threshold set must not erase its start time.
+    if prev is not None and prev.policy_version == policy.policy_version and prev.updated_at is not None:
+        ts = prev.updated_at
     updated = replace(policy, updated_at=ts, history=tuple(history[-MAX_HISTORY_ENTRIES:]))
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(updated.to_dict(), ensure_ascii=False, indent=2))
     return updated
+
+
+class HistoricalRFPolicy:
+    """Resolve a measurement only when one known policy covers its entire interval."""
+
+    def __init__(self, current):
+        self._intervals = []
+        self._starts = []
+        if not current or current.updated_at is None:
+            return
+        previous_end = None
+        for entry in current.history:
+            if not isinstance(entry, dict):
+                previous_end = None
+                continue
+            # Older files recorded only the end. The oldest such entry has no
+            # provable start, in particular after trimming to the last 64 edits.
+            start = entry.get("effective_from", previous_end)
+            end = entry.get("effective_until")
+            if (type(end) is not int or not 0 <= end <= current.updated_at or
+                    (previous_end is not None and end < previous_end) or
+                    (type(start) is int and previous_end is not None and start < previous_end)):
+                self._intervals.clear()
+                break
+            previous_end = end
+            if type(start) is not int or not 0 <= start < end:
+                continue
+            try:
+                thresholds = entry["thresholds"]
+                args = {}
+                for key, prefix in (("utilization", "util"), ("interference", "interf"), ("noise", "noise")):
+                    pair = thresholds[key]
+                    if pair.get("operator") != (">" if key == "noise" else ">="):
+                        raise ValueError("unknown threshold operator")
+                    for level in ("watch", "danger"):
+                        args[prefix+"_"+level] = pair[level]
+                policy = RFQualityPolicy(**args)
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                continue
+            self._intervals.append((start, end, policy))
+        self._intervals.append((current.updated_at, None, current))
+        self._starts = [row[0] for row in self._intervals]
+
+    def at(self, stamp, length=1):
+        index = bisect_right(self._starts, stamp) - 1
+        if index < 0:
+            return None
+        _, end, policy = self._intervals[index]
+        return policy if end is None or stamp + length <= end else None
 
 
 def is_simultaneous_zero_nf_danger(

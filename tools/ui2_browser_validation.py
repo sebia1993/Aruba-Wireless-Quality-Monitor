@@ -56,7 +56,7 @@ def check_layout(browser, url, output, size, scale, theme):
         page.on("pageerror", lambda error: errors.append(str(error)))
         capture=context.new_cdp_session(page)
         page.goto(url)
-        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
+        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(8)
         expect(page.locator("#content [data-focus-key=kpi-radios]")).to_contain_text("102")
         page.keyboard.press("Tab")
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
@@ -90,7 +90,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(tabs.get_by_role("tab", name="장비 및 계정", exact=True)).to_have_attribute("aria-selected", "true")
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "overview"}.get(view, view))
             if view == "overview":
-                expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
+                expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(8)
             if view == "noc":
                 # Simplified fullscreen is the default; the five legacy KPI
                 # cards and controls remain available in explicit detail mode.
@@ -159,7 +159,7 @@ def states_and_exports(browser, url):
     try:
         page = context.new_page()
         page.goto(url)
-        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
+        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(8)
         for removed in ("apply-scope", "reset-scope", "scope-ssid"):
             expect(page.locator(f"#{removed}")).to_have_count(0)
         expect(page.locator("#global-wlc")).to_be_visible()
@@ -201,7 +201,7 @@ def states_and_exports(browser, url):
         page.keyboard.press("Escape")
         expect(drawer).to_be_hidden()
         page.locator('#nav [data-view="overview"]').click()
-        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
+        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(8)
         expected = "테마: 라이트" if page.locator("#theme-toggle").get_attribute("aria-checked") == "true" else "테마: 다크"
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and
                                   r.request.post_data_json.get("action") == "set_display_preferences"):
@@ -225,7 +225,7 @@ def states_and_exports(browser, url):
         expect(page.locator("#content")).to_contain_text("관측 조회 실패")
         page.unroute("**/api/desktop/analysis", fail_overview)
         page.evaluate("window.awqmRefreshOverview()")
-        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
+        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(8)
     finally:
         context.close()
 

@@ -114,7 +114,11 @@ _MAINTENANCE_ID = re.compile(r"[a-f0-9]{32}", re.ASCII)
 
 
 def maintenance_ids(value):
-    """Bounded, display-only identities. Never grants access or changes monitoring."""
+    """Validate legacy AP display hints but never exclude APs from a read.
+
+    The opaque maintenance_id itself remains available for existing memo keys.
+    This compatibility parameter is unrelated to planned WLC maintenance.
+    """
     if not isinstance(value, str) or len(value) > 659:
         raise ValueError("invalid maintenance display scope")
     if not value:
@@ -122,7 +126,7 @@ def maintenance_ids(value):
     values = value.split(",")
     if len(values) > 20 or any(not _MAINTENANCE_ID.fullmatch(item) for item in values):
         raise ValueError("invalid maintenance display scope")
-    return frozenset(values)
+    return frozenset()
 
 
 def maintenance_id(view, physical):

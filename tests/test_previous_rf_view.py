@@ -66,7 +66,7 @@ class PreviousRfView(unittest.TestCase):
         self.read()
         with patch.object(self.store, "rf_reference_rows", side_effect=AssertionError("no visible Radio")):
             self.assertEqual(self.read(controller_scope=("WLC-other",))["status"], "current_unavailable")
-            self.assertEqual(self.read(maintenance=maintenance_id(self.view, AP))["status"], "current_unavailable")
+            self.assertEqual(self.read(maintenance=maintenance_id(self.view, AP))["status"], "observed")
             self.now += 21
             self.assertEqual(self.read()["status"], "current_unavailable")
             self.now = NOW

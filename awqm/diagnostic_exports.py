@@ -14,7 +14,7 @@ class ExportDenied(Exception):
 
 
 def prepare_export(source, role, view, parse_query, *, host_source="service", manual_available=None, rf_context=None,
-                   investigation_owner=None):
+                   investigation_owner=None, ap_rf_list_reference=None):
     path = urlsplit(source)
     if path.scheme or path.netloc or path.fragment or not source.startswith("/api/"):
         raise ValueError("Local export required")
@@ -93,6 +93,7 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
                             ("resolution", "controller", "report_at", "snapshot", "all_wlcs"))
         # Validate eagerly so malformed requests return 400 before queueing a report job.
         preview = investigation_query(view, query, source=host_source, role=role, exporting=True,
+                                      policy_reference=ap_rf_list_reference,
                                       manual_available=manual_available, owner=investigation_owner)
         event, filename = "manual_investigation_" + fmt, "awqm-manual-investigation." + fmt
 

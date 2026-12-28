@@ -216,6 +216,9 @@ class DeviceWeb:
         self.monitored = set()
         self.intervention_history_incomplete = False
         self._paused_targets = ()
+        # A stopped collector can still have a published frame. An AP may
+        # re-enter current review only on evidence collected after the stop.
+        self._ap_review_stopped_at = {}
         self._pause_identities = {}
         self._collection_epoch = 0
         self._started_ids = set()
@@ -550,6 +553,7 @@ class DeviceWeb:
             interrupted = self._running_commands_for(p.id for p in targets)
             self.startup.invalidate()
             self._paused_targets = targets
+            self._ap_review_stopped_at.update(dict.fromkeys(ids, int(time.time())))
             # Do not replay queued Hang notices if collection resumes before
             # the tray timer runs.
             self._hang_notices.clear()
@@ -1970,6 +1974,7 @@ class DeviceWeb:
                 if self.batch is not None and not self.batch.probe:
                     active.update(p.id for p in self.batch.remaining)
                 active_ids = sorted(active)
+                self._ap_review_stopped_at.update(dict.fromkeys(active_ids, int(time.time())))
                 self._collection_epoch += 1
                 interrupted = self._running_commands_for(active_ids)
                 self._paused_targets = ()
@@ -2012,6 +2017,7 @@ class DeviceWeb:
                 self._oneshot_kinds.pop(id, None)
                 self.alert_conditions.pop(id, None)
                 if action == "stop":
+                    self._ap_review_stopped_at[id] = int(time.time())
                     self.captures.stop_device(id)
                     self.monitor.stop(id)
                     if not getattr(self, "_suppress_stop_intervention", False):
@@ -2031,6 +2037,7 @@ class DeviceWeb:
                     if callable(forget_rf):
                         forget_rf(id)
                     self.profiles.remove(id)
+                    self._ap_review_stopped_at.pop(id, None)
                     self._started_ids.discard(id)
                     self._close_interventions(id, removed=True)
                     self.observation_scope_revision += 1

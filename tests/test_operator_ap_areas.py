@@ -136,7 +136,7 @@ class OperatorAreaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ap(areas=True,area=item["area"],band="5GHz",channel=36)
         paused=self.ap(query="AP-3F-02")["rows"][0]["maintenance_id"]
-        self.assertIsNone(ap_detail(self.view,source["id"],source="service",role="operator",
+        self.assertIsNotNone(ap_detail(self.view,source["id"],source="service",role="operator",
                                    area_reference=True,maintenance=paused).get("cochannel_reference"))
 
     def test_alias_conflict_is_not_used_for_same_channel_corroboration(self):
@@ -175,9 +175,7 @@ class OperatorAreaTests(unittest.TestCase):
         self.assertTrue(all(set(x)=={"ap_name","level","id"} for x in result))
         self.assertNotIn("East",str(result))
         self.assertNotIn(hidden,str(result))
-        self.assertEqual([x["ap_name"] for x in neighbors(area_reference=True,maintenance=hidden)],
-                         ["AP-3F-07","AP-3F-03","AP-3F-02"])
-        self.assertEqual(neighbors(area_reference=True,maintenance=hidden)[-1]["level"], "normal_reference")
+        self.assertEqual(neighbors(area_reference=True,maintenance=hidden), result)
         self.now+=21
         self.assertEqual(neighbors(area_reference=True),[])
 
@@ -211,9 +209,9 @@ class OperatorAreaTests(unittest.TestCase):
         muted = self.ap(query="AP-3F-05")["rows"][0]["maintenance_id"]
         data = self.ap(areas=True, band="5GHz", maintenance=muted)
         group = next(g for g in data["areas"]["groups"] if g["total"] == 5)
-        self.assertEqual(group["rf_counts"], dict(normal=1, watch=1, congestion=1, unknown=1, maintenance=1))
+        self.assertEqual(group["rf_counts"], dict(normal=1, watch=1, congestion=2, unknown=1, maintenance=0))
         self.assertEqual(group["total"], sum(group["rf_counts"].values()))
-        self.assertEqual(group["attention"], 2)
+        self.assertEqual(group["attention"], 3)
         self.assertNotIn("West", str(data["areas"]))
         other_band = self.ap(areas=True, band="2.4GHz")["areas"]["groups"][0]
         self.assertEqual(other_band["rf_counts"], dict(normal=0, watch=0, congestion=1, unknown=0, maintenance=0))
@@ -237,7 +235,7 @@ class OperatorAreaTests(unittest.TestCase):
         self.assertEqual(top(band="5GHz")["ap_name"], "AP-3F-04")
         self.assertEqual(top(query="AP-3F-01")["clients"], 8)
         muted = self.ap(query="AP-3F-02")["rows"][0]["maintenance_id"]
-        self.assertEqual(top(maintenance=muted)["ap_name"], "AP-3F-01")
+        self.assertEqual(top(maintenance=muted), top())
         self.assertEqual(next(g for g in data["areas"]["groups"] if g["label"]=="AP-4F")
                          ["top_client_reference"]["clients"],0)
         self.now += 21

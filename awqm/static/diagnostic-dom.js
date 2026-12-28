@@ -444,18 +444,23 @@ window.AwqmDiagnosticDom = (() => {
     return wrap;
   }
 
-  function apClientTotal(reading, {current=false, maintained=false}={}) {
+  function apClientTotal(reading, {current=false, explain=false}={}) {
     const meta=reading?.client_total;
     const count=value=>Number.isSafeInteger(value)&&value>=0;
     let text="미측정", hint="AP 전체 대역 단말 수";
-    if(maintained)text="점검 중";
-    else if(!current)text="현재 미확인";
+    if(!current)text="현재 미확인";
     else if(!meta&&count(reading?.concurrent_clients)){
       text="이전 응답 · Radio 최대 "+reading.concurrent_clients+"대";
       hint="표시 범위 내 Radio 최대값이며 AP 전체 합계가 아닙니다.";
     }else if(["confirmed","radio_sum"].includes(meta?.state)&&count(reading.total_clients)){
-      text=reading.total_clients+"대"+(meta.state==="radio_sum"?" · Radio 합산":"");
-      hint=meta.state==="radio_sum"?"같은 수집 회차의 전체 대역 Radio를 합산했습니다. 단말 목록 대조는 미확인입니다.":"전체 대역 Radio 합계와 단말 목록 수가 일치합니다.";
+      text=reading.total_clients+"대";
+      const method=meta.state==="radio_sum"?"같은 회차의 대역별 단말 수를 합산했습니다. 단말 목록 대조는 미확인입니다.":
+        "같은 회차의 대역별 단말 수를 합산했습니다. 단말 목록과 대수가 일치합니다.";
+      if(explain){
+        const bands=["2.4GHz","5GHz","6GHz"].filter(band=>count(reading.clients_by_band?.[band]));
+        const breakdown=bands.map(band=>band.replace("GHz"," GHz")+" "+reading.clients_by_band[band]+"대");
+        hint=[...breakdown,method].join(" · ");
+      }
     }else if(meta?.state==="partial"){
       const knownScope=count(meta.valid_radios)&&count(meta.expected_radios)&&
         meta.valid_radios>0&&meta.valid_radios<meta.expected_radios;
@@ -483,19 +488,20 @@ window.AwqmDiagnosticDom = (() => {
       hint=reason?"근거가 일치하지 않아 현재 AP 전체 단말 수를 표시하지 않습니다.":hint;
     }
     const node=el("span",text);
-    node.title=hint;
+    if(explain&&current&&["confirmed","radio_sum"].includes(meta?.state)&&count(reading.total_clients)){
+      node.append(el("small",hint,"ap-total-method obs-note"));
+    }else node.title=hint;
     return node;
   }
 
   function apRadioColumns(readings, {
-    maintained = false,
     labelNode = label => label,
     metricNode = value => value + "%",
   } = {}) {
     if (!Array.isArray(readings)) return null;
     const columns = [0, 1, 2].map(() => el("div", null, "ap-radio-stack"));
     const labels = {
-      maintenance: "점검 중", delayed: "갱신 지연", failed: "수집 실패",
+      delayed: "갱신 지연", failed: "수집 실패",
       publication_delayed: "게시 지연", storage_failed: "저장 실패",
       permission_denied: "권한 부족", protection_withheld: "보호 보류",
       not_run: "미수집", unidentified: "식별 불가",
@@ -509,7 +515,7 @@ window.AwqmDiagnosticDom = (() => {
         const line = el("div"), content = el("div", null, "ap-radio-line-content");
         line.dataset.apRadioLine = reading.id;
         line.awqmRowKey = "ap-radio:" + reading.id;
-        const status = maintained ? "maintenance" : kind ? reading[kind + "_status"] : reading.status;
+        const status = kind ? reading[kind + "_status"] : reading.status;
         const note = Object.hasOwn(labels, status) ? labels[status] : "미측정";
         if (!kind) {
           content.append(labelNode(label));

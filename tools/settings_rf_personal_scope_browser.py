@@ -38,7 +38,8 @@ def expect_pair(page, crowded=False):
     row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="DEMO-PAIR-35")
     expect(row).to_have_count(1)
     # Combined clients and the busiest Radio use different scopes.
-    expect(row).to_contain_text("65대 · Radio 합산")
+    expect(row).to_contain_text("65대")
+    expect(row).not_to_contain_text("Radio 합산")
     badge = row.locator(".ap-client-alert-badge")
     if crowded:
         expect(badge).to_contain_text("과밀 참고")

@@ -39,9 +39,9 @@ def check(page):
     page.locator('[data-operator-band=""]').click()
     expect(row(4).locator(".ap-rf-grade")).to_have_text("무선 위험 기준 도달")
     row(4).get_by_role("button", name="DEMO-RF-4", exact=True).click()
-    page.locator("#detailBody").get_by_label("점검 중 숨김").select_option("hour")
-    expect(row(4)).to_contain_text("점검 중")
-    expect(row(4).locator(".ap-rf-grade")).to_have_count(0)
+    expect(page.locator("#detailBody").get_by_label("점검 중 숨김")).to_have_count(0)
+    expect(row(4)).not_to_contain_text("점검 중")
+    expect(row(4).locator(".ap-rf-grade")).to_have_text("무선 위험 기준 도달")
     expect(row(2).locator(".ap-rf-grade")).to_have_text("무선 위험 기준 도달")
 
 

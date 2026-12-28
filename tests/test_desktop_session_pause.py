@@ -59,6 +59,9 @@ class DesktopSessionPauseTests(unittest.TestCase):
                 until(lambda:mon.state("WLC-1").get("ssh_session",{}).get("active")==0)
                 rows=web.dispatch(READ)["slots"]
                 self.assertTrue(rows[0]["collection_paused"])
+                ctx=web.operations._incident_context()
+                self.assertEqual(ctx["paused_controllers"],{"WLC-1"})
+                self.assertEqual(set(ctx["stopped_at"]),{"WLC-1"})
                 self.assertFalse(rows[0]["can_start"])
                 self.assertTrue(rows[1]["running"])
                 self.assertIn("192.0.2.1",Profiles(base).paused_hosts())
@@ -69,6 +72,9 @@ class DesktopSessionPauseTests(unittest.TestCase):
                 web.dispatch({"action":"resume_wlc","id":"WLC-1"})
                 until(lambda:opened.count("WLC-1")==2 and not web.dispatch(READ)["testing"])
                 self.assertNotIn("192.0.2.1",Profiles(base).paused_hosts())
+                resumed=web.operations._incident_context()
+                self.assertFalse(resumed["paused_controllers"])
+                self.assertEqual(resumed["stopped_at"],ctx["stopped_at"])
                 self.assertEqual(opened.count("WLC-2"),1)
                 self.assertEqual(web.operations.audit_log().summary()["events"],2)
             finally:

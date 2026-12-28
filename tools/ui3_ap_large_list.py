@@ -111,8 +111,10 @@ def check(page, *, service=False):
     expect(heading).to_have_attribute("aria-sort", "descending")
     expect(sort_button).to_be_focused()
     expect(rows.first.locator("[data-physical-ap]")).to_have_text("SITE-AP-0623")
-    expect(rows.first).to_contain_text("37대 · Radio 합산")
-    expect(rows.nth(1)).to_contain_text("35대 · Radio 합산")
+    expect(rows.first).to_contain_text("37대")
+    expect(rows.first).not_to_contain_text("Radio 합산")
+    expect(rows.nth(1)).to_contain_text("35대")
+    expect(rows.nth(1)).not_to_contain_text("Radio 합산")
     assert calls[-1]["page"]==["1"] and calls[-1]["sort"]==["total_clients"]
     for selected in (rows.first, rows.nth(1)):
         selected.locator("[data-ap-statistics-checkbox]").check()

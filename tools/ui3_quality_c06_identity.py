@@ -116,7 +116,7 @@ def assert_reading(page, row, count, owner, maintenance=""):
     assert data["operator_reading"]["total_clients"]==count,data["operator_reading"]
     if maintenance and row["maintenance_id"]==maintenance:
         for reading in (row["operator_reading"],data["operator_reading"]):
-            assert not reading.get("clients_by_band") and "client_reference" not in reading,reading
+            assert reading.get("total_clients")==count and count==22,reading
     assert "02:00:00:00:00:" not in json.dumps(data)
     summary=read(page,"/api/observations/ap?"+urlencode({"id":row["id"],"maintenance":maintenance,"summary":"1"}))
     assert summary["status"]==200,summary
@@ -160,17 +160,18 @@ def main():
                     assert_reading(page,changed[tokens[1]],None,OWNER_A)
                     mute=maintenance_id(view,AP)
                     maintained=collection(page,tokens,mute)
-                    assert_reading(page,maintained[tokens[0]],None,OWNER_B,mute)
+                    assert_reading(page,maintained[tokens[0]],22,OWNER_B,mute)
+                    assert maintained[tokens[0]]["operator_reading"]==changed[tokens[0]]["operator_reading"]
                     assert_reading(page,maintained[tokens[1]],None,OWNER_A,mute)
                     assert_reading(page,collection(page,tokens)[tokens[0]],22,OWNER_B)
                     page.locator(f'[data-physical-ap="{tokens[0]}"]').click()
                     drawer=page.locator("#detailBody")
                     expect(drawer.locator(".ap-summary-total")).to_contain_text("22대")
-                    drawer.locator(".operator-maintenance-select").select_option("hour")
+                    expect(drawer.locator(".operator-maintenance-select")).to_have_count(0)
                     page.locator("#detail #close").click()
                     page.locator(f'[data-physical-ap="{tokens[0]}"]').click()
-                    expect(drawer.locator(".ap-summary-total")).to_contain_text("점검 중")
-                    expect(drawer.locator(".ap-summary-total")).not_to_contain_text("22대")
+                    expect(drawer.locator(".ap-summary-total")).not_to_contain_text("점검 중")
+                    expect(drawer.locator(".ap-summary-total")).to_contain_text("22대")
                     publish(view,[],now[0],paused=True)
                     stopped=collection(page,tokens)
                     assert_reading(page,stopped[tokens[0]],None,OWNER_B)
@@ -184,7 +185,7 @@ def main():
                     assert_reading(page,stale[tokens[1]],None,OWNER_A)
                     assert any(row["clients"]==22 for row in reopened.snapshot()["radios"])
             print("C06 PASS", "HTTPS Service" if service else "Desktop",
-                  "same-name exact scopes, moved 11 to 22, other unknown, AM/WIPS excluded, maintenance/stop/restart withheld")
+                  "same-name exact scopes, moved 11 to 22, other unknown, AM/WIPS excluded, legacy marker ignored, stop/restart withheld")
 
 
 if __name__=="__main__":

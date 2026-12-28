@@ -173,12 +173,13 @@ class UnifiedReviewTests(TestCase):
                    dict(target="b",controller="other",impact=True,id="foreign")]
         counts,selected=project_ap_review(rows,connections=connections,hangs=[],
                                          incidents=incidents,mode="review")
-        self.assertEqual([r["id"] for r in selected],["a","b"])
+        self.assertEqual([r["id"] for r in selected],["a","e","b"])
         self.assertEqual([r["kind"] for r in selected[0]["review"]["reasons"]],
                          ["impact","down","repeat"])
         self.assertEqual(counts["confirmed"],1)
-        self.assertEqual(counts["review"],2)
-        self.assertEqual(counts["unknown"],1)
+        self.assertEqual(counts["review"],3)
+        self.assertEqual(counts["unknown"],2)
+        self.assertEqual(counts["normal"],1)
         self.assertEqual(counts["all"],6)
         _,selected=project_ap_review(rows,connections=[dict(ap_token="a",controller="w",state="connected")],
                                      hangs=[],incidents=[],mode="review")
@@ -232,7 +233,8 @@ class UnifiedReviewTests(TestCase):
         coverage=dict(connection="observed",hang="ready",incidents="ready")
         counts,cohort=project_ap_review(rows,connections=connections,hangs=hangs,incidents=cases,
                                         mode="all",coverage=coverage)
-        self.assertEqual(counts,dict(all=2000,review=5,confirmed=1,unknown=2))
+        self.assertEqual(counts,dict(all=2000,review=5,confirmed=1,unknown=2,normal=1993,
+                                     by_reason=dict(impact=1,down=1,hang=1,rf_danger=1,rf_watch=1)))
         counts["coverage"]=coverage
         noc=compact_noc_review(cohort,counts,cases,narrow=False,at=now)
         self.assertEqual({r["id"] for r in noc["rows"]},{f"ap{i}" for i in range(5)})
@@ -357,8 +359,7 @@ class UnifiedReviewTests(TestCase):
                     self.assertTrue(all(not r.get("ledger_only") for r in first+second))
             names=read(sort="name",review_mode="all",review_context=context)
             self.assertEqual([r["ap_name"] for r in names],["A-Down","Z-Measured"])
-            # Preserve explicit pin and maintenance precedence rather than
-            # promoting a hidden/pinned row solely on a numerical rank.
+            # An old display-only maintenance hint cannot demote an explicit pin.
             from types import SimpleNamespace
             interests=SimpleNamespace(ap_fingerprint=lambda physical:physical)
             pin=view.token("physical-ap\0"+samples[0].ap_id)
@@ -367,11 +368,11 @@ class UnifiedReviewTests(TestCase):
             self.assertEqual([r["ap_name"] for r in pinned],["A-Down","Z-Measured"])
             suppressed=read(sort="total_clients",review_mode="all",review_context=context,
                             interests=interests,pins=[pin],maintenance=before[0]["maintenance_id"])
-            self.assertEqual([r["ap_name"] for r in suppressed],["Z-Measured","A-Down"])
+            self.assertEqual(suppressed,pinned)
             rf=read(sort="utilization",review_mode="all",review_context=context)
             self.assertEqual([r["ap_name"] for r in rf],["A-Down","Z-Measured"])
 
-    def test_ledger_only_maintenance_precedence_even_without_radio_hidden_ids(self):
+    def test_legacy_maintenance_cannot_hide_a_ledger_only_down_ap(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from test_incident_workspace import synthetic_inventory
@@ -398,20 +399,16 @@ class UnifiedReviewTests(TestCase):
                 def read(mode,sort,page,size=1):
                     return summarize_aps(view,source="service",review_mode=mode,sort=sort,maintenance=maintenance,
                         review_context=context,page=page,size=size)["rows"]
-                # Only the ledger-only AP is maintained; radio hidden_ids is empty.
                 for order in ("name","utilization","total_clients","recent_change","severity",""):
-                    first=read("all",order,1)
-                    last=read("all",order,3)
-                    self.assertNotEqual(first[0]["ap_name"],"A-Maintained",order)
-                    self.assertEqual(last[0]["ap_name"],"A-Maintained",order)
-                    self.assertTrue(last[0]["maintenance_active"])
-                # Confirmed cases still appear in review despite maintenance;
-                # explicitly selected name sort must retain maintenance precedence.
-                current=read("all","name",1)[0]
+                    baseline = summarize_aps(view,source="service",review_mode="all",sort=order,
+                                             review_context=context,page=1,size=3)["rows"]
+                    self.assertEqual(read("all",order,1,3), baseline)
+                self.assertEqual(read("review","name",1)[0]["ap_name"], "A-Maintained")
+                current=read("all","name",2)[0]
                 context["incidents"]=[dict(id="radio-case",target=current["id"],controller="WLC-1",impact=True),
                     dict(id="ledger-case",target=ledger["ap_token"],controller="WLC-1",impact=True)]
-                self.assertEqual(read("review","name",1)[0]["ap_name"],current["ap_name"])
-                self.assertEqual(read("review","name",2)[0]["ap_name"],"A-Maintained")
+                self.assertEqual(read("review","name",2)[0]["ap_name"],current["ap_name"])
+                self.assertEqual(read("review","name",1)[0]["ap_name"],"A-Maintained")
             finally:
                 view.store.close()
 
@@ -489,6 +486,115 @@ class UnifiedReviewTests(TestCase):
             finally:
                 view.store.close()
 
+class CurrentAPStatusTests(TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from awqm.model import Radio
+        from awqm.storage import Store
+        from awqm.diagnostic_view import DiagnosticView
+        self.now=1735788840
+        root=Path(self.enterContext(TemporaryDirectory()))
+        store=Store(root/"data", mode="diagnostic")
+        self.addCleanup(store.close)
+        self.view=DiagnosticView(store,lambda:self.now, selected_controllers=("A","B"))
+        def sample(number, slot, utilization, noise=-96):
+            key=f"site:02:00:00:00:00:{number:02x}"
+            return Radio(key+":0",key,"Same" if number<3 else f"AP-{number}",slot,"5GHz",44,
+                         self.now,utilization,5,noise,7,source="aos8-cli-unvalidated")
+        self.samples=[sample(1,"A",88),sample(2,"B",20),sample(3,"B",10,None),sample(4,"B",93)]
+        store.save_batch(self.samples)
+        self.publish()
+        self.tokens=[self.view.token("obs-ap\0"+r.ap_id) for r in self.samples]
+        self.ctx=dict(publication=self.now, complete=True,
+            connections=[dict(ap_token=token, controller="B", state="connected",
+                              occurrences=0, last_valid=self.now) for token in self.tokens[1:]])
+
+    def publish(self):
+        self.view.publish({},[(r.radio_id,r.observed_at) for r in self.samples])
+
+    def listing(self, mode="all", **options):
+        from awqm.observations_view import summarize_aps
+        return summarize_aps(self.view,source="desktop",review_mode=mode,review_context=self.ctx,**options)
+
+    def detail(self, index):
+        from awqm.ap_incident_review import project_ap_detail
+        from awqm.observations_view import ap_detail
+        raw=ap_detail(self.view,self.tokens[index],source="desktop",role="operator",collection=self.ctx)
+        return project_ap_detail(raw,self.ctx,maintained=False)
+
+    def test_each_ap_in_one_category_and_valid_danger_wins_over_missing_connection(self):
+        summary=self.listing("review",size=1)["review_summary"]
+        self.assertEqual((summary["all"],summary["review"],summary["normal"],summary["unknown"]),(4,2,1,1))
+        self.assertEqual(summary["by_reason"], {"rf_danger":2})
+        seen=set()
+        for mode in ("normal","review","unknown"):
+            result=self.listing(mode)
+            self.assertEqual(result["review_summary"],summary)
+            self.assertEqual(result["total"],summary[mode])
+            for row in result["rows"]:
+                self.assertNotIn(row["id"],seen)
+                seen.add(row["id"])
+                i=self.tokens.index(row["id"])
+                self.assertEqual(row["duplicate_name"],i<2)
+                self.assertEqual(row["review"]["status"],mode)
+                self.assertEqual(self.detail(i)["review"]["status"],mode)
+        self.assertEqual(seen,set(self.tokens))
+        mixed=self.detail(0)["review"]
+        self.assertTrue(mixed["partial"])
+        self.assertFalse(mixed["unknown"])
+        self.assertEqual(mixed["connection_state"],"unavailable")
+        self.assertEqual(self.listing("normal")["rows"][0]["operator_reading"]["total_clients"],7)
+
+    def test_one_wlc_pause_stale_after_resume_and_first_new_receipt(self):
+        self.ctx.update(paused_controllers={"A"},stopped_at={"A":self.now})
+        self.ctx["connections"].append(dict(ap_token=self.tokens[0],controller="A",
+                                            state="disconnected",last_valid=self.now))
+        self.ctx["incidents"]=[dict(id="old",target=self.tokens[0],controller="A",impact=True,started=self.now-60)]
+        summary=self.listing()["review_summary"]
+        self.assertEqual((summary["normal"],summary["review"],summary["unknown"]),(1,1,2))
+        for phase in ("paused","awaiting"):
+            row=next(r for r in self.listing("unknown")["rows"] if r["id"]==self.tokens[0])
+            for item in (row,self.detail(0)):
+                self.assertIsNone(item["operator_reading"]["total_clients"])
+                self.assertEqual(item["operator_reading"]["client_total"]["reason"], "no_current_count")
+                self.assertEqual(item["operator_reading"]["client_total"]["state"], "delayed")
+                self.assertEqual(item["operator_reading"]["clients_by_band"], {})
+                self.assertEqual(item["review"]["collection_state"],phase)
+                self.assertEqual(item["review"]["status"],"unknown")
+                self.assertEqual(item["review"]["reasons"],[])
+                self.assertEqual(item["review"]["last_measurement"],dict(
+                    observed_at=self.now,utilization=88,interference=5,noise=-96,band="5GHz",channel=44))
+            self.ctx["paused_controllers"]=set()
+        self.now+=5
+        self.samples[0]=replace(self.samples[0],observed_at=self.now)
+        self.view.store.save(self.samples[0])
+        self.publish()
+        self.ctx["publication"]=self.now
+        self.assertEqual(self.detail(0)["review"]["status"],"review")
+        self.assertEqual(self.detail(0)["review"]["representative"],"rf_danger")
+        self.assertEqual(self.listing("review")["total"],2)
+
+    def test_all_paused_or_expired_uses_one_last_radio_sample_without_current_counts(self):
+        other=replace(self.samples[0],radio_id=self.samples[0].ap_id+":1",band="2.4GHz",
+                      channel=1,observed_at=self.now-30,utilization=99,interference=90,noise=-62)
+        self.view.store.save(other)
+        self.publish()
+        self.now+=21
+        for paused in (False,True):
+            if paused:
+                self.view.publish({"paused":True},available=False)
+                self.ctx["publication"]=self.now
+            result=self.listing("unknown")
+            self.assertEqual(result["total"],4)
+            self.assertEqual(result["review_summary"]["review"],0)
+            item=next(r for r in result["rows"] if r["id"]==self.tokens[0])
+            self.assertEqual(item["review"]["collection_state"],"paused" if paused else "unavailable")
+            self.assertEqual(item["review"]["last_measurement"],dict(
+                observed_at=self.now-21,utilization=88,interference=5,noise=-96,band="5GHz",channel=44))
+            self.assertIsNone(item["operator_reading"]["total_clients"])
+
+
 class SharedNocReviewTests(TestCase):
     def test_one_review_ap_per_identity_and_separate_case_counts_without_truncation(self):
         from awqm.ap_incident_review import compact_noc_review
@@ -555,5 +661,5 @@ class ApDetailReviewTests(TestCase):
         self.assertEqual(stale["review"]["cases"],[])
         self.assertIsNone(stale["operator_reading"]["total_clients"])
         held=project_ap_detail(detail,context,maintained=True)
-        self.assertEqual([r["kind"] for r in held["review"]["reasons"]],["impact"])
+        self.assertEqual(held, result)
         self.assertEqual(held["review"]["service_impact"],"confirmed")

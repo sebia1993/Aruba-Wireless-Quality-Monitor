@@ -49,8 +49,10 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp)/"des
         expect(picker).to_have_value("management:"+scope)
         hit={"id":"fixture-confirmed-other-area","physical":"fixture:02:00:00:00:00:01","controller":outside.id,"started":now-60,"updated":now-5,"impact":True,"name":"WRONG-MM-AP","state":"OPEN"}
         with patch("awqm.incident_workspace._hang",return_value=[hit]):
-            cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True).press("Enter")
-            expect(cards.get_by_role("button",name="서비스 영향 확인 AP",exact=True)).to_have_attribute("aria-pressed","true")
+            if not page.locator("#obs-radio-filter-details").evaluate("e=>e.open"):
+                page.locator("#obs-radio-filter-details > summary").press("Enter")
+            page.get_by_role("button",name="서비스 영향 확인 AP",exact=True).press("Enter")
+            expect(page.get_by_role("button",name="서비스 영향 확인 AP",exact=True)).to_have_attribute("aria-pressed","true")
             page.locator("#nav [data-view=overview]").click()
             open_secondary(page, "incidents")
             page.locator("#incident-index").get_by_role("button",name="서비스 영향 확인 사건만",exact=True).click()

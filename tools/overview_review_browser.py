@@ -32,8 +32,11 @@ def open_review_overview(page, base, token, expected):
         page.goto(base+"#settings="+token)
     response = first.value
     assert response.ok, ("First AP summary response", response.status)
-    observed = response.json()["review_summary"]["review"]
+    summary = response.json()["review_summary"]
+    observed = summary["review"]
     assert observed == expected, ("Scoped AP count", expected, observed)
+    assert summary["normal"] + summary["unknown"] + observed == summary["all"]
+    return summary
 
 
 def check(browser, root, count):
@@ -80,7 +83,8 @@ def check(browser, root, count):
                             reads.append(parse_qs(url.query))
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
                 page.on("request", capture)
-                open_review_overview(page, base, token, count)
+                summary = open_review_overview(page, base, token, count)
+                assert summary["all"] == 8
                 quality = page.locator("[data-focus-key=overview-quality]")
                 preview = page.locator("#overview-review-preview")
                 expect(quality.locator("strong")).not_to_have_text("조회 중")
@@ -94,12 +98,22 @@ def check(browser, root, count):
                 if count > 3:
                     expect(preview).to_contain_text(f"나머지 {count-3}대")
                     expect(preview).to_contain_text(f"무선 품질 이상 {count-3}대")
+                for key in ("normal", "unknown"):
+                    expect(page.locator(f'[data-focus-key="overview-{key}"] strong')).to_have_text(
+                        f"{summary[key]}대")
+                if count in (1, 3):
+                    mode = "normal" if count == 1 else "unknown"
+                    page.locator(f'[data-focus-key="overview-{mode}"]').press("Enter")
+                    choice = page.locator(f'[data-ap-review-mode="{mode}"]')
+                    expect(choice).to_have_attribute("aria-pressed", "true")
+                    expect(choice).to_contain_text(f"{summary[mode]}대")
+                    expect(page.locator("button[data-physical-ap]")).to_have_count(summary[mode])
                 if count == 7:
                     assert len(reads) == 1 and reads[0]["size"] == ["3"], reads
                     priority = page.locator("#overview-priority")
                     health = page.locator("#operator-collector-health")
                     control = page.locator("#overview-device-control")
-                    expect(priority.locator(".status-cards > button")).to_have_count(2)
+                    expect(priority.locator(".status-cards > button")).to_have_count(4)
                     expect(health).to_be_visible()
                     expect(control).to_be_visible()
                     expect(health).not_to_have_attribute("open","")
@@ -107,7 +121,8 @@ def check(browser, root, count):
                     expect(preview).to_be_in_viewport(ratio=0.95)
                     assert priority.bounding_box()["y"] < health.bounding_box()["y"] < control.bounding_box()["y"]
                     first = preview.locator("button").first
-                    expect(first).to_have_accessible_description("WLC-1 무선 품질 위험 사용률 91% · 5 GHz 채널 44")
+                    expect(first).to_have_accessible_description("무선 품질 위험 사용률 91% · 5 GHz 채널 44 · 일부 자료 미확인")
+                    expect(preview.locator(".review-preview-owner")).to_have_count(0)
                     if capture_dir := os.environ.get("AWQM_PREVIEW_OUTPUT"):
                         expect(page.locator("#startup-recovery-panel")).not_to_have_attribute("data-phase","checking")
                         page.screenshot(path=Path(capture_dir)/"overview.png")
