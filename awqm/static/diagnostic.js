@@ -8851,7 +8851,7 @@ const previewReasons={impact:"서비스 영향 확인",down:"연결 끊김",hang
 
 function openOverviewReview(row,opener,entry){
   if(expired||view!=="overview"||!opener.isConnected||entry!==overviewReview||
-     entry.scope!==overviewReviewScope()||!entry.result?.rows.includes(row))return;
+     entry.scope!==overviewReviewScope()||!(entry.result||entry.previous)?.rows.includes(row))return;
   clearDetail();
   lastFocus=opener;
   if(!row.ledger_only){
@@ -8869,7 +8869,7 @@ function openOverviewReview(row,opener,entry){
 }
 
 function renderReviewPreview(host,entry){
-  const {summary,rows}=entry.result;
+  const {summary,rows}=entry.result||entry.previous;
   const fragment=document.createDocumentFragment();
   if(rows.length){
     const rest=new Map();
@@ -8919,32 +8919,46 @@ function overviewReviewScope(params=overviewReviewParams()){
 function overviewApSummary(tile,preview){
   const params=overviewReviewParams(),scope=overviewReviewScope(params);
   const key=JSON.stringify([scope,overviewData?.published_at,overviewData?.paused]);
-  if(!overviewReview||overviewReview.key!==key||Date.now()-overviewReview.at>5000){
-    const entry={key,scope,at:Date.now()};
+  if(!overviewReview||overviewReview.key!==key||(overviewReview.result&&Date.now()-overviewReview.at>5000)){
+    // Keep the last scoped rows during a refresh. Clearing them while the
+    // request is in flight moves the history controls under the operator.
+    const previous=overviewReview?.scope===scope?(overviewReview.result||overviewReview.previous):null;
+    const entry={key,scope,previous,at:Date.now()};
     overviewReview=entry;
     entry.value=request("/api/observations/aps?"+params).then(data=>{
       const summary=data.observation_scope?.problem?null:data.review_summary;
       const rows=summary?.review>0&&Array.isArray(data.rows)?data.rows.slice(0,3):[];
       return {summary,rows};
-    }).catch(()=>({summary:null,rows:[]})).then(result=>{entry.result=result;});
+    }).catch(()=>({summary:null,rows:[]})).then(result=>{entry.result=result;entry.previous=null;});
   }
   const entry=overviewReview;
   function draw(card,host){
-    const summary=entry.result.summary;
+    const pending=!entry.result;
+    const summary=(entry.result||entry.previous).summary;
+    const next=host.isConnected?host.nextElementSibling:null;
+    const before=next?.getBoundingClientRect().top;
+    card.setAttribute("aria-busy",String(pending));
     const count=summary?.review, unknown=summary?.unknown;
     const hasCount=Number.isSafeInteger(count)&&count>=0;
     const partial=!summary?.complete||!Number.isSafeInteger(unknown)||unknown>0;
     const empty=summary?.complete&&summary.all===0;
     const show=hasCount&&!empty&&(count>0||!partial);
     card.querySelector("strong").textContent=show?count.toLocaleString("ko-KR")+"대":empty?"대상 없음":"확인 불가";
-    card.querySelector(".basis").textContent=empty?"조회 범위와 등록 AP 확인":
+    card.querySelector(".basis").textContent=pending?"직전 결과 · 갱신 중":empty?"조회 범위와 등록 AP 확인":
       !hasCount?"AP 목록에서 다시 확인":partial?
       (count>0?"일부 자료 부족 · 확인 사유 보기":(unknown>0?"자료가 부족한 AP "+unknown+"대":"일부 자료 부족")+" · 목록 보기"):
       count?"확인 사유 보기":"확인이 필요한 AP 없음";
     card.dataset.tone=count>0||partial?"warn":show?"good":"";
     renderReviewPreview(host,entry);
+    // A different number of matching APs can still change the height of
+    // the completed preview. Do not move a reader below the summary.
+    if(next&&before<=0){
+      const delta=next.getBoundingClientRect().top-before;
+      if(Math.abs(delta)>1)window.scrollBy({top:delta,behavior:"instant"});
+    }
   }
   if(entry.result){draw(tile,preview);return;}
+  if(entry.previous)draw(tile,preview);
   // The automatic refresh patches the existing DOM, so the off-screen
   // render's tile may already have been discarded when the response arrives.
   return entry.value.then(()=>{
