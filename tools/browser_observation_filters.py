@@ -241,7 +241,7 @@ def verify(browser, server):
             page.locator("[data-view=overview]").click()
             expect(page.locator("#overview-start")).to_be_hidden()
             action = page.locator("#header-collection-action")
-            expect(action).to_contain_text("정기 수집 시작")
+            expect(action).to_have_text("수집 대상 선택")
             starts = []
             page.on("request", lambda r: starts.append(1) if r.url.endswith("/api/desktop/devices")
                     and r.post_data_json.get("action") in ("startup_begin","start_selected") else None)
@@ -250,7 +250,7 @@ def verify(browser, server):
             expect(confirm).to_be_enabled()
             assert not starts and not devices.monitor.requests
             confirm.evaluate("button => {button.click(); button.click();}")
-            expect(action).to_contain_text("정기 수집 중지")
+            expect(action).to_have_text("일시정지")
             assert len(starts) == 1, starts
             page.locator("#nav [data-view=observations]").click()
             open_command_browser(page)

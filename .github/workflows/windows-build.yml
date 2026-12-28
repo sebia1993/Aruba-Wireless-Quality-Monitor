@@ -643,6 +643,10 @@ jobs:
           python -m tools.regular_connection_browser
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.ui3_desktop_investigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_multi_wlc_history
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_ap_list_density
       - name: Verify exact Hang and RF incident links, current AP summary and comparison
         run: python -m tools.ui3_incident_evidence_links
       - name: Verify AP incident evidence and operator actions in Desktop and authenticated Service

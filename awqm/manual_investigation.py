@@ -575,11 +575,9 @@ class InvestigationChanged(ValueError):
 
 @dataclass
 class _Investigation:
-    binding: tuple
     radios: tuple
     pages: dict = field(default_factory=dict)
     contexts: set = field(default_factory=set)
-    expires: float = 0
 
     @property
     def total(self):
@@ -617,7 +615,23 @@ class _Investigation:
         return deepcopy(report)
 
 
-def _binding(view, args, owner):
+@dataclass
+class _InvestigationSet:
+    """One cache entry per user query, including when it spans many WLCs."""
+    binding: tuple
+    scans: dict
+    expires: float = 0
+
+    def result(self, token, controller, index):
+        if index is None and any(len(scan.pages) != scan.total for scan in self.scans.values()):
+            raise InvestigationChanged
+        report = self.scans[controller].result(token, index)
+        if index == 1:
+            report["batch"]["controllers"] = sorted(self.scans)
+        return report
+
+
+def _binding(view, args, owner, all_wlcs):
     scope = getattr(view, "observation_scope", None)
     identity = None
     if scope:
@@ -625,13 +639,15 @@ def _binding(view, args, owner):
             raise InvestigationChanged
         identity = (scope.mode, scope.configured, scope.observed, scope.management_area, scope.slots)
     # A normal collector refresh advances "now". Compare only authorization
-    # intervals for this WLC inside the requested historical window.
+    # intervals inside this query's historical window. A multi-WLC token
+    # freezes permissions for every member, including when retrying one.
     windows = getattr(view, "history_windows", None)
     start, end = args["start"], args["end"]
     allowed = None if windows is None else tuple(sorted(
-        (max(start, lo), min(end, hi)) for slot, lo, hi in windows
-        if slot == args["target_id"] and lo < end and start < hi))
-    return owner, identity, allowed, tuple(sorted(args.items()))
+        (slot, max(start, lo), min(end, hi)) for slot, lo, hi in windows
+        if (all_wlcs or slot == args["target_id"]) and lo < end and start < hi))
+    bound = {**args, "target_id": None} if all_wlcs else args
+    return owner, identity, allowed, tuple(sorted(bound.items()))
 
 
 def investigation_query(view, query, *, source, role, manual_available, owner=None, exporting=False):
@@ -640,6 +656,11 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
                 controller=query.get("controller", ""), start=int(query["start"]), end=int(query["end"]),
                 report_at=int(query["report_at"]) if "report_at" in query else None,
                 resolution=query.get("resolution", "raw"), source=source, role=role)
+    all_wlcs = "all_wlcs" in query
+    if all_wlcs and (query["all_wlcs"] != "1" or args["controller"] or
+                     not getattr(view, "observation_scope", None) or
+                     ("batch" not in query and "snapshot" not in query)):
+        raise ValueError("invalid all-WLC scope")
     if "batch" not in query and "snapshot" not in query:
         return run_manual_investigation(view, manual_available=manual_available, **args)
 
@@ -654,22 +675,34 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
     validate_filters(controller)
     if not controller or (args["controller"] and args["controller"] != controller):
         raise ValueError("invalid investigation controller")
-    binding = _binding(view, args, owner)
+    binding = _binding(view, args, owner, all_wlcs)
     cache = view.investigation_snapshots
     with view.lock:
         for stale in [key for key, entry in cache.items() if entry.expires <= monotonic()]:
             del cache[stale]
         rows = {r["id"]: r for r in view.rows if r["controller"] == controller}
         if token:
-            scan = cache.get(token)
-            if scan is None or scan.binding != binding or any(key not in rows for key in scan.radios):
+            group = cache.get(token)
+            if group is None or group.binding != binding or controller not in group.scans:
                 raise InvestigationChanged
-            if exporting or index in scan.pages:
-                return scan.result(token, index)
-            if index > scan.total:
-                raise ValueError("invalid investigation batch")
         else:
-            scan = _Investigation(binding, tuple(r["id"] for r in sorted(rows.values(), key=_radio_order)))
+            # Never take an unverified controller roster from the browser.
+            slots = view.observation_scope.slots if all_wlcs else (controller,)
+            by_slot = {slot: [] for slot in slots}
+            for row in view.rows:
+                if row["controller"] in by_slot:
+                    by_slot[row["controller"]].append(row)
+            group = _InvestigationSet(binding, {
+                slot: _Investigation(tuple(r["id"] for r in sorted(items, key=_radio_order)))
+                for slot, items in by_slot.items()
+            })
+        scan = group.scans[controller]
+        if any(key not in rows for key in scan.radios):
+            raise InvestigationChanged
+        if exporting or index in scan.pages:
+            return group.result(token, controller, index)
+        if index > scan.total or (index != 1 and not scan.pages):
+            raise ValueError("invalid investigation batch")
         offset = (index - 1) * _MAX_WLC_RADIOS
         selected = [rows[rid] for rid in scan.radios[offset:offset + _MAX_WLC_RADIOS]]
         first = scan.pages.get(1)
@@ -682,18 +715,18 @@ def investigation_query(view, query, *, source, role, manual_available, owner=No
                                     _batch_rows=selected, _related=related, _contexts=contexts)
     with view.lock:
         if token:
-            if cache.get(token) is not scan:
+            if cache.get(token) is not group:
                 raise InvestigationChanged
         else:
             token = secrets.token_hex(16)
             if len(cache) >= _MAX_SNAPSHOTS:
                 del cache[min(cache, key=lambda key: cache[key].expires)]
-            cache[token] = scan
+            cache[token] = group
         if index not in scan.pages:
             scan.pages[index] = page
             scan.contexts.update(contexts)
-        scan.expires = monotonic() + _SNAPSHOT_IDLE_SECONDS
-        return scan.result(token, index)
+        group.expires = monotonic() + _SNAPSHOT_IDLE_SECONDS
+        return group.result(token, controller, index)
 
 
 _FINDING_STATUS_LABELS = {

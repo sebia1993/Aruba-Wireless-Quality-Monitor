@@ -30,7 +30,8 @@ def exercise(page, requests):
         expect(regions).to_have_count(3)
         assert regions.evaluate_all("(rs)=>rs.map(r=>r.dataset.overviewRegion)") == ["summary","wlc","history"]
         expect(regions.first.locator(".inventory-summary > [data-focus-key]")).to_have_count(4)
-        expect(regions.first.locator(".status-cards > [data-focus-key]")).to_have_count(2)
+        status = page.locator("#overview-priority") if page.locator("body").get_attribute("data-host")=="desktop" else regions.first
+        expect(status.locator(".status-cards > [data-focus-key]")).to_have_count(2)
         expect(regions.nth(1).locator(".wlc-coverage")).to_be_visible()
         expect(regions.nth(1).locator(".controller-card")).to_have_count(2)
         expect(regions.last.locator("#operator-overview-history > summary")).to_be_visible()

@@ -59,10 +59,12 @@ def verify_operator_collection(page, devices):
     monitor.states.update({"WLC-1": healthy.copy(), "WLC-2": healthy.copy()})
     page.evaluate("window.awqmRefreshDevices()")
     badge = page.locator("#operator-collection-status")
-    expect(badge).to_contain_text("다음 수집")
+    expect(badge).to_have_text("2대 수집 중")
+    expect(badge).to_have_attribute("title", re.compile(r"다음 수집 \d+초 후"))
     monitor.states["WLC-2"]["current_command"] = "fixture-command"
     page.evaluate("window.awqmRefreshDevices()")
-    expect(badge).to_have_text("수집 중")
+    expect(badge).to_have_text("2대 수집 중")
+    expect(badge).to_have_attribute("title", "")
     monitor.states["WLC-2"] = healthy | {"connection":"연결 끊김"}
     page.evaluate("window.awqmRefreshDevices()")
     alert = page.locator("#operator-collection-alert")
@@ -82,7 +84,7 @@ def verify_operator_collection(page, devices):
     monitor.request_poll.assert_called_once_with("WLC-2")
     monitor.states.clear()
     page.evaluate("window.awqmRefreshDevices()")
-    expect(badge).to_have_text("정기 수집 시작 전")
+    expect(badge).to_have_text("수집 시작 전")
 
 
 def verify():

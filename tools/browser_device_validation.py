@@ -158,7 +158,7 @@ def verify_capture(browser):
         page.locator("#nav [data-view=overview]").click()
         toggle = page.locator("#header-collection-action")
         expect(toggle).to_be_enabled()
-        if "정기 수집 중지" in toggle.inner_text():
+        if toggle.inner_text() in ("일시정지", "장비별 관리"):
             toggle.click()
             with page.expect_response(lambda r: action_response(r, "/api/desktop/devices", "stop_all")) as stop:
                 page.locator("#header-stop-all-confirm").click()
@@ -901,7 +901,7 @@ def verify(output):
             expect(page.locator('.controller-card[data-controller="WLC-5"] .wlc-host-line')).to_have_text("fixture-WLC-5")
             expect(page.locator("#cards")).to_be_empty()
             expect(page.locator("#overview-device-control > summary")).to_be_visible()
-            expect(page.locator("#header-collection-action")).to_contain_text("정기 수집 중지")
+            expect(page.locator("#header-collection-action")).to_have_text("일시정지")
             open_settings_category(page, "장비 관리")
             if not page.locator("#slot").is_visible():
                 page.locator("#test-results .settings-device-choice").first.click()

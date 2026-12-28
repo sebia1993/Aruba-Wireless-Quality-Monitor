@@ -67,7 +67,10 @@ def verify(page, *, service):
     primary = page.locator("#global-cluster-scope")
     table = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     try:
-        expect(page.locator("#content .ui-kpi")).to_have_count(6)
+        expect(page.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
+        expect(page.locator("#content .inventory-summary .ui-kpi")).to_have_count(4)
+        status_region = "#content" if service else "#overview-priority"
+        expect(page.locator(status_region+" .status-cards .ui-kpi")).to_have_count(2)
         expect(page.locator("[data-focus-key=overview-quality]")).to_contain_text("확인 필요 AP")
         expect(page.locator("[data-focus-key=overview-incidents]")).to_have_count(0)
         if service:

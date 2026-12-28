@@ -45,8 +45,13 @@ def check(browser, root, count):
     for i in reversed(range(8)):
         physical = f"site:02:00:00:00:00:{i+1:02x}"
         for slot, (band, channel) in enumerate((("5GHz", 44), ("2.4GHz", 6))):
+            # Only one of the AP's two radios crossed its own threshold. A
+            # per-AP maximum or an adjacent row must not supply the evidence.
+            metrics = (10, 2, -94)
+            if i < count and slot == i % 2:
+                metrics = ((91, 2, -94), (15, 43, -94), (12, 2, -75))[i % 3]
             rows.append(Radio(f"{physical}:{slot}", physical, f"AP-{101+i}", wlcs[i // 4],
-                              band, channel, now, 92 if i < count else 10, 2, -94, 7,
+                              band, channel, now, *metrics, 7,
                               source="aos8-cli-unvalidated"))
     store.save_batch(rows)
     pipeline = {"mode": "standard", "generation": 1, "connected": True,
@@ -83,26 +88,83 @@ def check(browser, root, count):
                     expect(quality.locator("strong")).to_have_text(f"{count}대")
                 expect(preview.locator("button")).to_have_text([f"AP-{101+i}" for i in range(min(count, 3))])
                 expect(preview.locator(".review-remaining")).to_have_count(int(count > 3))
+                expect(preview.locator(".review-preview-evidence")).to_have_text([
+                    "사용률 91% · 5 GHz 채널 44", "간섭률 43% · 2.4 GHz 채널 6", "잡음 -75 dBm · 5 GHz 채널 44"
+                ][:min(count,3)])
                 if count > 3:
                     expect(preview).to_contain_text(f"나머지 {count-3}대")
                     expect(preview).to_contain_text(f"무선 품질 이상 {count-3}대")
                 if count == 7:
                     assert len(reads) == 1 and reads[0]["size"] == ["3"], reads
+                    priority = page.locator("#overview-priority")
+                    health = page.locator("#operator-collector-health")
+                    control = page.locator("#overview-device-control")
+                    expect(priority.locator(".status-cards > button")).to_have_count(2)
+                    expect(health).to_be_visible()
+                    expect(control).to_be_visible()
+                    expect(health).not_to_have_attribute("open","")
+                    expect(control).not_to_have_attribute("open","")
+                    expect(preview).to_be_in_viewport(ratio=0.95)
+                    assert priority.bounding_box()["y"] < health.bounding_box()["y"] < control.bounding_box()["y"]
+                    first = preview.locator("button").first
+                    expect(first).to_have_accessible_description("WLC-1 무선 품질 위험 사용률 91% · 5 GHz 채널 44")
                     if capture_dir := os.environ.get("AWQM_PREVIEW_OUTPUT"):
-                        expect(preview).to_be_in_viewport(ratio=0.95)
+                        expect(page.locator("#startup-recovery-panel")).not_to_have_attribute("data-phase","checking")
                         page.screenshot(path=Path(capture_dir)/"overview.png")
-                    preview.locator("button").first.click()
+                    first.focus()
+                    page.evaluate("awqmRefreshOverview()")
+                    expect(first).to_be_focused()
+                    first.press("Enter")
                     expect(page.locator("#detail")).to_contain_text("AP-101")
                     page.locator("#close").click()
+                    expect(first).to_be_focused()
+                    # Periodic device reads must not undo an explicit disclosure,
+                    # replace its controls, or move focus out of the user's selection.
+                    control.locator(":scope > summary").press("Enter")
+                    selector = page.locator("#collection-slot")
+                    selector.select_option("WLC-2")
+                    selector.focus()
+                    page.evaluate("awqmRefreshDevices()")
+                    page.evaluate("awqmRefreshOverview()")
+                    expect(selector).to_be_focused()
+                    expect(selector).to_have_value("WLC-2")
+                    diagnostics = devices.operations.diagnostics
+                    snapshot = diagnostics.overview_snapshot
+                    def alarm():
+                        storage, metrics = snapshot()
+                        return storage, {**metrics, "rss_warning":True}
+                    with patch.object(diagnostics, "overview_snapshot", alarm):
+                        page.evaluate("awqmRefreshOverview()")
+                        expect(health).to_contain_text("메모리 사용 높음")
+                        assert health.bounding_box()["y"] < priority.bounding_box()["y"]
+                        expect(selector).to_be_focused()
+                    page.evaluate("awqmRefreshOverview()")
+                    expect(health).to_contain_text("수집기 상세 정보")
+                    assert priority.bounding_box()["y"] < health.bounding_box()["y"]
+                    expect(selector).to_be_focused()
+                    expect(control).to_have_attribute("open","")
+                    control.locator(":scope > summary").press("Enter")
                     page.set_viewport_size({"width": 390, "height": 844})
                     expect(preview).to_be_visible()
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
                     page.set_viewport_size({"width": 1366, "height": 768})
                     quality.click()
+                    expect(priority).to_be_hidden()
                     expect(page.locator("#quality-suspect-count")).to_contain_text("7대")
                     expect(page.locator("button[data-physical-ap]")).to_have_count(7)
                 if not count:
                     expect(preview).to_be_hidden()
+                    # Reopening an idle collector must prioritize manual start
+                    # even when historical AP records still exist.
+                    devices.monitor.stop_all()
+                    page.reload()
+                    controls = page.locator("#overview-device-control")
+                    expect(controls).to_have_attribute("open","")
+                    expect(page.locator("#overview-priority")).to_be_visible()
+                    assert controls.bounding_box()["y"] < page.locator("#overview-priority").bounding_box()["y"]
+                    assert controls.bounding_box()["y"] < page.locator("#operator-collector-health").bounding_box()["y"]
+                    if capture_dir := os.environ.get("AWQM_PREVIEW_OUTPUT"):
+                        page.screenshot(path=Path(capture_dir)/"start-first.png")
                 assert not errors, errors
                 page.close()
             assert not devices.monitor.requests

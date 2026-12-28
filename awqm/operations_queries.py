@@ -551,7 +551,7 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
                                          controller=q.get("controller", ""))
     if route == "/api/incidents/manual-investigation":
         q = query_fields(path, {"target_kind", "target_id", "start", "end"},
-                         ("resolution", "controller", "report_at", "batch", "snapshot"))
+                         ("resolution", "controller", "report_at", "batch", "snapshot", "all_wlcs"))
         target_kind = q["target_kind"]
         tid = q["target_id"]
         try:

@@ -103,6 +103,7 @@ def exercise_cards(root, browser):
                     ("2.4GHz · ch6","21%","39%"), ("5GHz · ch44","88%","2%")],values
                 grid.scroll_into_view_if_needed()
                 capture(page,"ap-readings")
+                page.locator(".ap-metadata-filters > summary").press("Enter")
                 page.get_by_role("button",name="이 페이지 대역별 수치 접기").click()
                 expect(grid).to_be_hidden()
                 first.click()
@@ -122,7 +123,7 @@ def exercise_cards(root, browser):
                     expect(items.nth(3).locator("td").nth(2)).to_have_text(utilization)
                     expect(items.nth(3).locator("td").nth(3)).to_have_text(interference)
                     if band == "5GHz":
-                        expect(items.nth(1)).to_contain_text("저장된 측정값 없음")
+                        expect(items.nth(1)).to_contain_text("해당 시각 측정 기록 없음")
                         expect(items.nth(0).locator("td").nth(1)).to_have_text("36")
                     else:
                         expect(items.nth(1).locator("td").nth(2)).to_have_text("0%")
@@ -254,7 +255,8 @@ def exercise_report_and_search(root, browser):
             expect(result.locator("[data-manual-export]")).to_have_count(0)
             expect(comparison).not_to_contain_text("사용률 98%")
             page.get_by_role("button", name="실패한 항목 다시 조회").click()
-            expect(page.locator(".ap-investigation-progress")).to_contain_text("51 / 51개 조회 완료")
+            expect(page.locator(".ap-investigation-progress")).to_contain_text(
+                "WLC-1 · 조회 완료 · Radio 51개 · 측정값 확인 2개 · 측정 기록 없음 49개")
             page.unroute("**/api/desktop/analysis", fail_last_once)
             assert batches == ["1", "2", "2"], batches
             expect(result.locator(".kpis").first).to_contain_text("대상 WLC")
@@ -284,7 +286,7 @@ def exercise_report_and_search(root, browser):
             expect(comparison).to_contain_text("WLC-1 · 채널 44 · 단말 7대")
             expect(comparison).to_contain_text("사용률 42%")
             expect(comparison).not_to_contain_text("사용률 99%")
-            expect(comparison).to_contain_text("저장된 측정값 없음")
+            expect(comparison).to_contain_text("해당 시각 측정 기록 없음")
             expect(comparison.get_by_role("row").filter(has_text=same_name)).to_have_count(1)
             # A same-named AP on another WLC must not be used on drill-down.
             ap_link = comparison.get_by_role("button", name=same_name + " · 5GHz", exact=True)
@@ -294,7 +296,7 @@ def exercise_report_and_search(root, browser):
             expect(page.locator("#ap-manual-report-at")).to_have_value(report.input_value())
             detail = page.locator("#ap-manual-report-comparison")
             expect(detail.get_by_role("row").filter(has_text="발생 전")).to_contain_text("32%")
-            expect(detail.get_by_role("row").filter(has_text="발생 시각")).to_contain_text("저장된 측정값 없음")
+            expect(detail.get_by_role("row").filter(has_text="발생 시각")).to_contain_text("해당 시각 측정 기록 없음")
             expect(detail.get_by_role("row").filter(has_text="발생 후")).to_contain_text("42%")
             expect(detail.get_by_role("row").filter(has_text="최근 측정")).to_have_count(1)
             expect(detail).not_to_contain_text("99%")
@@ -311,7 +313,7 @@ def exercise_report_and_search(root, browser):
             expect(page.locator("#manual-target-select")).to_have_value(view.token("obs-ap\0"+last))
             page.get_by_role("button", name="발생 시각 전후 조회").click()
             expect(comparison.get_by_role("row").filter(has_text="발생 전")).to_contain_text("98%")
-            expect(comparison).to_contain_text("저장된 측정값 없음")
+            expect(comparison).to_contain_text("해당 시각 측정 기록 없음")
             page.locator("#nav [data-view=observations]").click()
             review = page.locator("[data-ap-review-mode=review]")
             expect(review).to_have_attribute("aria-pressed","true")

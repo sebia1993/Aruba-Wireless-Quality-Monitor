@@ -244,6 +244,7 @@ def check_passive_anchor(page, *, size=25, grow_selected=False, edit_columns=Fal
     page.locator("#obs-ap-page-size").select_option(str(size))
     expect(rows).to_have_count(size)
     if edit_columns:
+        page.locator(".ap-metadata-filters > summary").press("Enter")
         editor = page.locator('.column-settings[data-schema="obs-ap"]')
         dialog = page.locator("dialog.column-editor")
         editor.click()

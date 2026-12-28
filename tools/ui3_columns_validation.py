@@ -90,8 +90,10 @@ def check_observations(browser, url):
                                  and "quick=attention" in request.post_data_json["source"]):
             expand_ap_filters(page)
             page.get_by_role("button",name="주의/위험만").click()
-        expect(page.locator(".obs-radio-count")).to_contain_text("주의/위험만")
-        page.locator(".obs-radio-count").get_by_role("button",name="모든 필터 해제").click()
+        filters=page.get_by_role("group",name="적용 중인 필터")
+        expect(filters).to_contain_text("주의/위험만")
+        expect(page.locator(".obs-radio-count")).not_to_contain_text("주의/위험만")
+        filters.get_by_role("button",name="모두 초기화").click()
         expect(page.locator('[data-radio-quick=""]')).to_have_attribute("aria-pressed","true")
         open_ap_mode(page, "radios")
 

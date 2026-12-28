@@ -177,7 +177,7 @@ def start_existing_devices(page):
     from playwright.sync_api import expect
     page.locator("#nav [data-view=overview]").click()
     start = page.locator("#header-collection-action")
-    expect(start).to_contain_text("정기 수집 시작")
+    expect(start).to_have_text("수집 대상 선택")
     start.click()
     confirm = page.locator("#start-selected")
     # A stop or account change clears checkboxes. Select only existing devices

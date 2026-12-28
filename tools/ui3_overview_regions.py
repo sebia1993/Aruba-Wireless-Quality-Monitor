@@ -128,9 +128,10 @@ def exercise(page, requests):
     expect(rows.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
     page.locator("#nav [data-view=overview]").click()
-    review=regions.first.locator("[data-focus-key=overview-quality]")
+    status = page.locator("#overview-priority") if page.locator("body").get_attribute("data-host")=="desktop" else regions.first
+    review=status.locator("[data-focus-key=overview-quality]")
     expect(review).to_contain_text("확인 필요 AP")
-    expect(regions.first.locator("[data-focus-key=overview-incidents]")).to_have_count(0)
+    expect(page.locator("[data-focus-key=overview-incidents]")).to_have_count(0)
     with page.expect_request(lambda r: scoped(r,"/api/observations/aps","WLC-2")):
         review.press("Enter")
     expect(page.locator('[data-ap-review-mode="review"]')).to_have_attribute("aria-pressed","true")

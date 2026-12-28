@@ -3,6 +3,8 @@ import argparse
 from contextlib import closing
 import os,sqlite3,unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from playwright.sync_api import expect,sync_playwright
 from tests.test_startup_recovery import StartupRecoveryTests,until
 from tests.test_startup_recovery_cohort import exercise_cohort
@@ -48,6 +50,24 @@ def verify_startup_capability(browser):
     finally:test.doCleanups()
     print('Startup capability browser PASS: bare URL guidance, valid capability, real 403 expiry, zero SSH')
 
+
+
+def verify_space_warning(browser):
+    test=StartupRecoveryTests();test.setUp()
+    page=browser.new_page()
+    try:
+        with patch.object(test.monitor.diagnostics, "_usage", return_value=SimpleNamespace(total=100*10**9,free=15*10**9)):
+            page.goto(f"http://127.0.0.1:{test.port}/#settings={test.token}")
+            panel=page.locator("#startup-recovery-panel")
+            warning=panel.locator(":scope > .operator-collection-alert")
+            expect(warning).to_be_visible()
+            expect(warning).to_contain_text("여유 공간")
+            # The details may stay closed. The warning must remain in sight.
+            expect(panel.get_by_text("정기 수집 준비 완료",exact=True)).to_be_hidden()
+            assert not test.logins
+    finally:
+        page.close()
+        test.doCleanups()
 
 
 def verify_unknown_service(browser):
@@ -135,6 +155,7 @@ def verify_polling_cadence(browser):
 
 def verify(browser,output=None):
     verify_startup_capability(browser)
+    verify_space_warning(browser)
     verify_unknown_service(browser)
     verify_polling_cadence(browser)
     test=StartupRecoveryTests();test.setUp()
@@ -146,6 +167,11 @@ def verify(browser,output=None):
         page.goto(f'http://127.0.0.1:{test.port}/#settings={test.token}')
         panel=page.locator('#startup-recovery-panel');start=page.locator('#header-collection-action')
         expect(panel).to_contain_text('정기 수집 준비 완료');assert not test.logins;capture(page,'ready')
+        expect(panel.locator("details[data-startup-details=ready] > summary")).to_be_visible()
+        expect(panel.get_by_text("정기 수집 준비 완료",exact=True)).to_be_hidden()
+        panel.locator("details[data-startup-details=ready] > summary").click()
+        expect(panel.get_by_text("정기 수집 준비 완료",exact=True)).to_be_visible()
+        assert not test.logins
         with closing(sqlite3.connect(test.core)) as writer:
             writer.execute('BEGIN IMMEDIATE');start.click()
             page.locator('#start-selected').click()
@@ -166,8 +192,8 @@ def verify(browser,output=None):
         expect(panel).to_be_visible();assert panel.evaluate('n=>n.scrollWidth<=n.clientWidth+1')
         capture(page,'narrow')
         # Normal host controls remain active and the receipt is retired on stop.
-        expect(start).to_contain_text('정기 수집 중지');start.click()
-        page.locator('#header-stop-all-confirm').click();expect(start).to_contain_text('정기 수집 시작')
+        expect(start).to_have_text('일시정지');start.click()
+        page.locator('#header-stop-all-confirm').click();expect(start).to_have_text('수집 대상 선택')
         expect(panel).not_to_contain_text('첫 수집 완료 1/1대')
         assert not errors,errors
         page.close()
@@ -190,7 +216,9 @@ def verify(browser,output=None):
         try:
             page.goto(url+'#settings='+key);panel=page.locator('#startup-recovery-panel')
             expect(panel).to_contain_text('인증 완료 10대 · 첫 수집 완료 10/10대')
-            expect(panel.get_by_text('장비별 수집 결과')).to_be_visible();expect(page.locator('#header-collection-action')).to_contain_text('정기 수집 중지')
+            expect(panel.get_by_text('장비별 수집 결과')).to_be_hidden()
+            panel.locator("details[data-startup-details=complete] > summary").click()
+            expect(panel.get_by_text('장비별 수집 결과')).to_be_visible();expect(page.locator('#header-collection-action')).to_have_text('일시정지')
             capture(page,'ok')
         finally:page.close()
     exercise_cohort(unittest.TestCase(),on_complete=complete)

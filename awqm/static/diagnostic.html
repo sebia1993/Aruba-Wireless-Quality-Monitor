@@ -41,12 +41,13 @@
   <ul id="operator-restart-records" aria-label="수집 재시작 기록"></ul>
   <p>전체 장비 기준입니다. 시간 차이만으로는 장비별 누락 건수나 장애 여부를 알 수 없습니다.</p>
 </details>
+<div class="notice" id="notice" role="status">저장된 관측을 확인하고 있습니다.</div>
+<div id="overview-priority" role="region" aria-label="수집 및 AP 확인 요약" hidden></div>
 <details id="operator-collector-health" class="operator-collector-health" hidden>
   <summary id="operator-collector-summary">로컬 수집기 상태</summary>
   <p id="operator-collector-gap-note">시계 차이로 추정한 수집 공백입니다. PC 절전 또는 시각 조정일 수 있으며, 장비 장애 판정이 아닙니다.</p>
   <ol id="operator-collector-gaps" aria-label="최근 수집 공백"></ol>
 </details>
-<div class="notice" id="notice" role="status">저장된 관측을 확인하고 있습니다.</div>
 <div id="operator-return-summary" class="operator-return-summary" hidden><span role="status"></span><button type="button" id="operator-return-history">이 구간 위험 이력 보기</button><button type="button" id="operator-return-dismiss">닫기</button></div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
 <div id="workspace-layout">

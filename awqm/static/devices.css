@@ -406,8 +406,21 @@ body[data-host=desktop] #settings-reset-primary>summary{display:list-item;paddin
 #device-configuration .settings-device-layout th:first-child{width:30%}
 #device-configuration #test-results td{min-width:0;padding:.45rem;overflow-wrap:anywhere;word-break:keep-all}
 #overview-device-control,#registration-message,#device-health{scroll-margin-top:8rem}
+#workspace #startup-recovery-panel[data-compact=true]{padding:.2rem .7rem;margin-bottom:.5rem;color:var(--muted);font-size:.9rem}
+#workspace #startup-recovery-panel[data-compact=true] details{min-width:0}
+#workspace #startup-recovery-panel[data-compact=true] details[open]{color:var(--fg)}
+#workspace #startup-recovery-panel[data-phase=ready][data-compact=false]{border-color:var(--warn)}
+#operator-collection-control .v15-header-btn.primary{color:var(--bg)}
+#header-stop-confirm-popover .v15-header-wlc-list li{flex-wrap:wrap}
+@media(max-width:40rem){
+  #header-stop-confirm-popover .v15-header-wlc-list li>span:first-child{min-width:100%}
+}
+#header-stop-confirm-popover .v15-header-wlc-list button{white-space:normal}
+#header-stop-confirm-popover .obs-note:empty{display:none}
+#header-stop-confirm-popover .v15-header-wlc-list li>span:first-child{flex:1 1 7rem;overflow-wrap:anywhere}
 #overview-device-control{background:var(--panel)}
 #overview-device-control .actions{align-items:center}
+#overview-device-control .actions>button{flex:0 0 auto;word-break:keep-all}
 #overview-device-control .actions span{font-size:.9em;overflow-wrap:anywhere}
 #overview-device-control .actions span:empty{display:none}
 #overview-device-control .device-control-grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(22rem,100%),1fr))}

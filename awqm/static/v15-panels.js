@@ -983,13 +983,15 @@ window.AwqmV15Panels = (() => {
       (startupOpts?.view!=="overview"&&!startupActive()&&phase!=="blocked"));
     if(startupHost.hidden)return;
     const otherRequest=Boolean(selectedAttempt&&r.id&&selectedAttempt!==r.id);
+    const diskWarning={warning:"저장 공간이 줄어들고 있습니다.",limited:"저장 공간이 부족합니다.",critical:"저장 공간 보호 기준에 도달했습니다."}[p.disk];
+    const readinessWarning=p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local);
     const key=JSON.stringify([r.id,phase,r.reason,r.retry,r.targets,r.events,p,startupOpts?.headerControl?.state,otherRequest]);
     const elapsed=startupHost.querySelector('[data-startup-elapsed]');if(elapsed)elapsed.textContent=`경과 ${r.elapsed||0}초`;
     if(key===startupPaintKey)return;
     startupPaintKey=key;
-    const oldDetails=startupHost.querySelector('details[open]')?.dataset.startupDetails;
+    const oldDetails=new Set([...startupHost.querySelectorAll("details[open]")].map(d=>d.dataset.startupDetails));
     const previousFocus=startupHost.contains(document.activeElement)?document.activeElement.textContent:null;
-    const title=el("strong",phase==="ready"&&(p.storage!=="accessible"||p.disk==="critical"||!["available","active"].includes(p.local))?"정기 수집 준비 확인 필요":startupPhases[phase]||"확인 중");
+    const title=el("strong",phase==="ready"&&readinessWarning?"정기 수집 준비 확인 필요":startupPhases[phase]||"확인 중");
     if(otherRequest)title.textContent="다른 정기 수집 요청 · "+title.textContent;
     startupHost.dataset.phase=phase;
     const headline=el("div",null,"startup-header");title.setAttribute("role","status");headline.append(title);
@@ -1019,13 +1021,30 @@ window.AwqmV15Panels = (() => {
     }
     if(r.targets?.length&&["authentication","first_collection","waiting_result","complete","blocked","cancelling"].includes(phase)){
       children.push(el("p",`인증 완료 ${r.authenticated}대 · 첫 수집 완료 ${r.first_results}/${r.targets.length}대${r.last_result_at?" · 마지막 첫 결과 "+kstTime(r.last_result_at):""}`));
-      const details=el("details");details.dataset.startupDetails="devices";details.open=oldDetails==="devices"||startupActive();details.append(el("summary","장비별 수집 결과"));
+      const details=el("details");details.dataset.startupDetails="devices";details.open=oldDetails.has("devices")||startupActive();details.append(el("summary","장비별 수집 결과"));
       const grid=el("div",null,"startup-targets");for(const row of r.targets){const tile=el("div",null,"startup-target");tile.dataset.state=row.state;const name=row.label||row.id,role=row.role==="mm"?"MM":"WLC";tile.append(el("b",name.startsWith(role+"-")?name:`${role} · ${name}`),el("span",startupRows[row.state]||"미확인","startup-target-status"));if(row.reason)tile.append(el("small",startupRowReasons[row.reason]||"확인 필요"));if(row.command)tile.append(el("small",row.command+" · 수집 중"));grid.append(tile);}details.append(grid);children.push(details);
     }
     if(r.events?.length&&["blocked","complete","cancelled"].includes(phase)){
-      const d=el("details");d.dataset.startupDetails="diagnostics";d.open=oldDetails==="diagnostics";d.append(el("summary","진단 내역 보기"));const list=el("ol");for(const event of r.events)list.append(el("li",`${kstTime(event.at)} · ${startupPhases[event.phase]||event.phase}${event.reason?" · "+event.reason:""}`));d.append(list);children.push(d);
+      const d=el("details");d.dataset.startupDetails="diagnostics";d.open=oldDetails.has("diagnostics");d.append(el("summary","진단 내역 보기"));const list=el("ol");for(const event of r.events)list.append(el("li",`${kstTime(event.at)} · ${startupPhases[event.phase]||event.phase}${event.reason?" · "+event.reason:""}`));d.append(list);children.push(d);
     }
-    startupHost.replaceChildren(...children);
+    // Never collapse a failure, incomplete result, pending check or another
+    // tab's receipt. Keep the successful result and diagnostics accessible.
+    const compact=!otherRequest&&!r.reason&&((phase==="ready"&&!readinessWarning)||
+      (phase==="complete"&&r.targets?.length&&r.first_results===r.targets.length));
+    startupHost.dataset.compact=String(Boolean(compact));
+    if(compact){
+      const details=el("details");
+      details.dataset.startupDetails=phase;
+      details.open=oldDetails.has(phase);
+      const summary=el("summary",phase==="ready"?"수집 준비 상태와 저장 공간":"첫 수집 결과와 진단 내역");
+      details.append(summary,...children);
+      startupHost.replaceChildren(details);
+    }else startupHost.replaceChildren(...children);
+    if(diskWarning){
+      const warning=el("p","시작 전 확인 · "+diskWarning+" 여유 공간을 확인하세요.","operator-collection-alert");
+      warning.setAttribute("role","status");
+      startupHost.prepend(warning);
+    }
     if(previousFocus){const next=[...startupHost.querySelectorAll("button,summary")].find(n=>n.textContent===previousFocus);next?.focus({preventScroll:true});}
   }
 
@@ -1094,17 +1113,38 @@ window.AwqmV15Panels = (() => {
       return;
     }
 
+    const manageButton = label => {
+      const manage = btn(label, () => openStopPopover(manage, hc, opts), "v15-header-btn");
+      manage.setAttribute("aria-haspopup","dialog");
+      return manage;
+    };
+    if (hc.accountRequired) {
+      const account=btn("계정 설정",()=>{
+        opts.onOpenDevices?.();
+        window.awqmOpenAccountReview?.(hc.accountId);
+      },"v15-header-btn primary");
+      account.id="header-collection-action";
+      host.replaceChildren(account);
+      // Account protection does not stop collectors using another credential.
+      if(state==="running")host.append(manageButton("장비별 관리"));
+      return;
+    }
+    if (hc.individuallyPaused) {
+      const resume=btn("재개할 장비 확인",()=>window.awqmOpenPausedDevice?.(),"v15-header-btn primary");
+      resume.id="header-collection-action";
+      host.replaceChildren(resume);
+      return;
+    }
     if (state === "running") {
-      const stopBtn = btn("■ 정기 수집 중지 ▾", () => openStopPopover(stopBtn, hc, opts), "v15-header-btn");
-      stopBtn.id = "header-collection-action";
-      stopBtn.setAttribute("aria-haspopup", "dialog");
-      host.replaceChildren(stopBtn);
+      const manage=manageButton(hc.paused?"장비별 관리":"일시정지");
+      manage.id="header-collection-action";
+      host.replaceChildren(manage);
       return;
     }
 
     // Every new start and every password-assisted resume goes through the
     // same reviewed roster. Opening the panel never sends a collection action.
-    const startBtn = btn(hc.tray_paused ? "재개 대상 선택" : "정기 수집 시작 · 대상 선택", () => {
+    const startBtn = btn(hc.tray_paused ? "수집 재개" : "수집 대상 선택", () => {
       if (headerPending || startupActive()) return;
       if (window.awqmHasUnsavedDeviceDraft?.()) {
         opts.onNotify?.("장비 및 계정에서 작성한 내용을 저장하거나 취소한 뒤 수집 대상을 선택하세요.");
@@ -1124,17 +1164,17 @@ window.AwqmV15Panels = (() => {
     const pop = el("section", null, "v15-popover v15-stop-popover");
     pop.id = "header-stop-confirm-popover";
     pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "정기 수집 중지 확인");
+    pop.setAttribute("aria-label", "장비별 수집 관리");
 
     pop.append(
-      el("h4", "WLC 정기 수집 중지"),
-      el("p", "WLC 연결을 끊고 예약된 재시도를 취소합니다. 계획 점검을 설정하면 수집은 계속하고, 해당 장비는 알림과 성공률 집계에서 제외합니다.", "obs-note")
+      el("h4", "장비별 수집 관리"),
+      el("p", "일시정지한 장비는 직접 재개할 때까지 수집하지 않습니다. 정기 수집을 중지하면 연결을 끊고 예약된 재시도도 취소합니다.", "obs-note")
     );
     const maintLink = btn("계획 점검 설정 열기 (수집 주기)", () => {
       closeHeaderPopover();
       opts.onOpenCollection?.();
     });
-    pop.append(maintLink);
+    maintLink.title="계획 점검 중에도 수집은 계속하고 알림과 성공률 집계에서 제외합니다.";
 
     let rebootConfirm = null;
     if (hc?.reboot_observation_active) {
@@ -1178,8 +1218,8 @@ window.AwqmV15Panels = (() => {
     const ctrlList = el("ul", null, "v15-header-wlc-list");
     for (const c of hc?.controllers || []) {
       const li = el("li");
-      li.append(el("span", `${c.hostname || c.id} (${c.paused ? "일시 중지" : c.running ? "수집 중" : "대기"}) `));
-      const actBtn = btn(c.paused ? "재개" : "일시 중지", async () => {
+      li.append(el("span", `${c.hostname || c.id} (${c.paused ? "일시정지" : c.running ? "수집 중" : "대기"}) `));
+      const actBtn = btn(c.paused ? (c.review?"일시정지 해제":"재개") : "일시정지", async () => {
         if (!c.paused && rebootConfirm && !rebootConfirm.checked) {
           status.textContent = "재부팅 관찰 경고 확인란에 체크하세요.";
           return;
@@ -1189,7 +1229,7 @@ window.AwqmV15Panels = (() => {
           const payload = c.paused
             ? { action: "resume_wlc", id: c.id }
             : { action: "pause_wlc", id: c.id, confirm_reboot_observation: Boolean(rebootConfirm?.checked) };
-          const res = await sendHeaderAction(hc, payload);
+          const res = await sendHeaderAction(hc, {...payload,selection_token:hc.selectionToken});
           if (res?.requires_reboot_confirmation) {
             status.textContent = res.warning || "재부팅 관찰 확인이 필요합니다.";
             actBtn.disabled = false;
@@ -1202,6 +1242,10 @@ window.AwqmV15Panels = (() => {
         }
       });
       li.dataset.controller = c.id;
+      if(c.paused&&c.protected){
+        actBtn.disabled=true;
+        li.append(el("span","계정 확인 필요"));
+      }
       li.append(actBtn);
       if (c.running) {
         const stop = btn("정기 수집 중지", async () => {
@@ -1232,14 +1276,16 @@ window.AwqmV15Panels = (() => {
 
     const footer = el("div", null, "panel-tools");
     footer.append(stopAllBtn, btn("닫기", () => closeHeaderPopover(anchorBtn)));
-    pop.append(status, footer, el("h5", "개별 WLC 중지 및 일시 중지 / 재개"), ctrlList);
+    pop.append(status, ctrlList, footer, maintLink);
 
     const rect = anchorBtn.getBoundingClientRect();
-    pop.style.top = Math.max(12, Math.min(window.innerHeight - 420, rect.bottom + 6)) + "px";
-    pop.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - 360)) + "px";
     document.body.appendChild(pop);
+    pop.style.top = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, rect.bottom + 6)) + "px";
+    pop.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - pop.offsetWidth - 12)) + "px";
     headerPop = pop;
-    stopAllBtn.focus({ preventScroll: true });
+    const heading=pop.querySelector("h4");
+    heading.tabIndex=-1;
+    heading.focus({ preventScroll: true });
 
     headerPopOutside = (ev) => {
       if (headerPop && !headerPop.contains(ev.target) && !anchorBtn.contains(ev.target)) closeHeaderPopover();

@@ -427,6 +427,7 @@ def exercise(pw, root, desktop):
         first_row = page.locator("tr").filter(has=page.locator("[data-physical-ap]", has_text="LAB-AP-001"))
         all_names = names.all_text_contents()
         # Operators can expose all RF columns on a narrow monitor.
+        page.locator(".ap-metadata-filters > summary").press("Enter")
         page.locator("button[data-schema=obs-ap]").click()
         dialog = page.get_by_role("dialog")
         for checkbox in dialog.locator("input:enabled").all():

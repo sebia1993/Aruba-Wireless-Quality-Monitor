@@ -89,6 +89,8 @@ def verify(browser):
                 # Pressing Enter on a disabled button does not navigate.
                 expect(target).to_be_enabled()
                 target.press("Enter")
+                expect(page.locator("#collection-target-title")).to_be_focused()
+                expect(page.locator("#overview-start-options input:checked")).to_have_count(0)
             else:
                 expect(page.locator("#registration-overview")).to_be_hidden()
                 page.locator("#settings-device-overview").click()
@@ -111,11 +113,101 @@ def verify(browser):
             else:
                 expect(begin).to_be_disabled()
                 expect(page.locator("#overview-start-hold")).to_contain_text("공통 계정 보호")
-                assert not starts
+                expect(page.locator("#operator-collection-status")).to_have_text("계정 확인 필요")
+                action = page.locator("#header-collection-action")
+                expect(action).to_have_text("계정 설정")
+                action.click()
+                expect(page.locator("#settings-device-selected-title")).to_be_focused()
+                expect(page.locator("#review-shared-account")).to_be_visible()
+                expect(page.locator("#review-individual-account")).to_be_visible()
+                assert probes == [HOST] and not starts
             page.close()
+
+
+def verify_collection_states(browser):
+    """Per-WLC pause, tray pause and account protection have separate admission rules."""
+    with TemporaryDirectory() as tmp, server(Path(tmp)) as (base, token, web):
+        hosts = [f"192.0.2.{n}" for n in range(1, 4)]
+        web.profiles.configure_shared("fixture", "fixture-only-password", False, hosts)
+        web.monitor.provision_existing_trust(hosts)
+        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(base + "#settings=" + token)
+        badge = page.locator("#operator-collection-status")
+        action = page.locator("#header-collection-action")
+        panel = page.locator("#overview-device-control")
+        options = panel.locator("#overview-start-options input")
+        dialog = page.locator("#header-stop-confirm-popover")
+
+        def check(status, button):
+            expect(badge).to_have_text(status)
+            expect(action).to_have_text(button)
+
+        check("수집 시작 전", "수집 대상 선택")
+        expect(panel.locator("#overview-start-count")).to_contain_text("기존 장비가 모두 선택")
+        expect(panel.locator("input:checked")).to_have_count(3)
+        assert not web.monitor.requests
+        page.locator("#start-selected").click()
+        check("3대 수집 중", "일시정지")
+        expect(page.locator("#startup-recovery-panel")).to_contain_text("첫 수집 완료 3/3대")
+        # The panel was explicitly used, so it must not close on a normal refresh.
+        expect(options.first).to_be_visible()
+        for n, slot in enumerate((2, 3, 1), 1):
+            action.click()
+            expect(dialog.locator("#header-stop-all-confirm")).to_be_visible()
+            row = dialog.locator(f'li[data-controller="WLC-{slot}"]')
+            row.get_by_role("button", name="일시정지", exact=True).click()
+            if n < 3:
+                check(f"{3-n}대 수집 중 · {n}대 일시정지", "장비별 관리")
+        check("3대 일시정지 중", "재개할 장비 확인")
+        expect(panel.locator("#start-selected")).to_be_hidden()
+        page.reload()
+        check("3대 일시정지 중", "재개할 장비 확인")
+        page.set_viewport_size({"width": 390, "height": 780})
+        action.click()
+        expect(panel.locator("#collection-slot")).to_be_focused()
+        expect(panel.locator("#pause-wlc")).to_be_in_viewport()
+        assert panel.locator("#pause-wlc").evaluate("n=>n.clientWidth>=150 && n.scrollWidth<=n.clientWidth")
+        expect(panel.locator("#overview-start-hold")).to_contain_text("한 대씩 선택")
+        assert len(web.monitor.requests) == 3
+        panel.locator("#collection-slot").select_option("WLC-2")
+        panel.locator("#pause-wlc").click()
+        check("1대 수집 중 · 2대 일시정지", "장비별 관리")
+        assert web.monitor.requests[3:] == [("WLC-2", False)]
+
+        web.toggle_collection_pause(expected=web.tray_snapshot())
+        page.evaluate("awqmRefreshDevices()")
+        check("전체 수집 일시정지", "수집 재개")
+        action.click()
+        expect(panel.locator("input:checked")).to_have_count(0)
+        expect(panel.locator("#overview-start-options input:enabled")).to_have_count(1)
+        expect(options.nth(1)).to_be_enabled()
+        panel.locator("#collection-slot").select_option("WLC-1")
+        expect(panel.locator("#pause-wlc")).to_be_disabled()
+        assert len(web.monitor.requests) == 4
+        options.nth(1).check()
+        panel.locator("#start-selected").click()
+        check("1대 수집 중 · 2대 일시정지", "장비별 관리")
+        assert web.monitor.requests[3:] == [("WLC-2", False)] * 2
+
+        web.monitor.login_blocked = True
+        page.evaluate("awqmRefreshDevices()")
+        check("계정 확인 필요", "계정 설정")
+        page.locator("#operator-collection-control").get_by_role("button", name="장비별 관리").click()
+        expect(dialog.locator("#header-stop-all-confirm")).to_be_enabled()
+        assert dialog.evaluate("n=>n.getBoundingClientRect().right<=innerWidth && n.scrollWidth<=n.clientWidth")
+        expect(dialog.locator('li[data-controller="WLC-1"]').get_by_role("button", name="재개")).to_be_disabled()
+        page.keyboard.press("Escape")
+        action.click()
+        expect(page.locator("#username")).to_be_focused()
+        assert len(web.monitor.requests) == 5 and not errors, errors
+        page.close()
 
 
 if __name__ == "__main__":
     with sync_playwright() as playwright, playwright.chromium.launch() as browser:
         verify(browser)
-    print("First controller keyboard: review, save and explicit startup are separate.")
+        verify_collection_states(browser)
+    print("First controller keyboard, explicit startup, individual and tray resume, protected account controls PASS.")

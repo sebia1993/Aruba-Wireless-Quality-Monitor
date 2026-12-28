@@ -90,7 +90,7 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
             return incident_csv(report) if fmt == "csv" else incident_html(report)
     elif route == "/api/incidents/manual-investigation":
         query = parse_query(path, {"target_kind", "target_id", "start", "end"},
-                            ("resolution", "controller", "report_at", "snapshot"))
+                            ("resolution", "controller", "report_at", "snapshot", "all_wlcs"))
         # Validate eagerly so malformed requests return 400 before queueing a report job.
         preview = investigation_query(view, query, source=host_source, role=role, exporting=True,
                                       manual_available=manual_available, owner=investigation_owner)

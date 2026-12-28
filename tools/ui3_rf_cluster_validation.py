@@ -375,7 +375,7 @@ def _verify_desktop(pw):
                 overview_tab.click()
                 mark("route_clicked","overview")
                 expect(p.locator("#nav button")).to_have_count(3)
-                expect(p.locator("#content .ui-kpi")).to_have_count(6)
+                expect(p.locator("#overview-priority .ui-kpi, #content .ui-kpi")).to_have_count(6)
             except AssertionError:
                 print("Cluster RF startup fixture evidence:",json.dumps({
                     **startup,"error_count":len(errors),"overview_selected":overview_tab.get_attribute("aria-current"),
@@ -383,7 +383,7 @@ def _verify_desktop(pw):
                     "browser":p.evaluate("""()=>({ready:document.readyState,unified:!!window.AwqmUnified,
                         diagnostic:!!window.AwqmDiagnosticDom,refresh:typeof window.awqmRefreshDevices,
                         nav:document.querySelectorAll('#nav button').length,
-                        kpis:document.querySelectorAll('#content .ui-kpi').length,
+                        kpis:document.querySelectorAll('#overview-priority .ui-kpi, #content .ui-kpi').length,
                         screen:document.body.dataset.screen||null,hidden:document.hidden,
                         busy:document.querySelector('#content')?.getAttribute('aria-busy'),
                         waiting:!!document.querySelector('#content .operator-initial-wait'),

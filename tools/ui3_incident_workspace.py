@@ -177,7 +177,7 @@ def exercise(page, now):
     expect(target).to_contain_text("보존 이력")
     page.locator("#manual-run-btn").click()
     expect(page.locator("#manual-inv-result")).to_contain_text("TEST-AP-2000")
-    expect(page.locator("#manual-inv-result")).to_contain_text("저장 표본")
+    expect(page.locator("#manual-inv-result")).to_contain_text("저장된 측정 기록")
     expect(page.locator("#manual-target-direct")).to_have_count(0)
     expect(kind.locator("option[value=client]")).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")

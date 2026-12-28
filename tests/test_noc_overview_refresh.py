@@ -128,12 +128,19 @@ vm.runInContext(source.slice(start,end),page);
       await pull;
       return notices.at(-1);
     }
-    assert.strictEqual(await restored(1300),"정기 수집 시작 전 · 마지막 Radio 측정 T1300 KST");
-    assert.strictEqual(await restored(null),"정기 수집 시작 전");
+    assert.strictEqual(await restored(1300),"수집 시작 전 · 마지막 Radio 측정 T1300 KST");
+    assert.strictEqual(await restored(null),"수집 시작 전");
     assert((await restored(1300,"storage_failed")).includes("저장 실패"));
     page.operatorLocal.header_control.tray_paused=true;
-    assert.strictEqual(await restored(1300),"정기 수집 일시정지 · 마지막 Radio 측정 T1300 KST");
-    page.operatorLocal.header_control.tray_paused=false;
+    assert.strictEqual(await restored(1300),"전체 수집 일시정지 · 마지막 Radio 측정 T1300 KST");
+    page.operatorLocal.header_control={state:"stopped",caption:"3대 일시정지 중"};
+    assert.strictEqual(await restored(1300),"3대 일시정지 중 · 마지막 Radio 측정 T1300 KST");
+    page.operatorLocal.header_control={state:"stopped",caption:"계정 확인 필요"};
+    assert.strictEqual(await restored(null),"계정 확인 필요");
+    page.operatorLocal.header_control={state:"running"};
+    assert.match(await restored(1300),/현재 실행의 Radio 측정값을 확인하지 못했습니다.*T1300 KST/);
+    assert.match(await restored(1300,"storage_failed"),/저장 실패/);
+    page.operatorLocal.header_control={state:"stopped"};
   }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

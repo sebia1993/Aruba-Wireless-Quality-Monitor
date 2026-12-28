@@ -277,6 +277,7 @@ function showDevicePanel(name, tab = "devices") {
   }
   if(name!=="overview"){
     $("overview-device-control").open=false;
+    delete $("overview-device-control").dataset.autoOpened;
     closeSelectedRetry();
     selectionInitialized=false;
     closeStartPrompt();
@@ -704,7 +705,10 @@ function renderDeviceControl(slot,blocked){
   const revision=selectionKey();
   const changed=startRevision!==null&&startRevision!==revision;
   if(changed||snapshot.handoff_pending){
-    if(!unconfirmedStart&&(startPrompt||selectedStarts.size))$("device-control-result").textContent="장비나 수집 상태가 바뀌었습니다. 대상을 다시 확인하세요.";
+    if(!unconfirmedStart&&!pendingStart){
+      $("device-control-result").textContent=startPrompt||selectedStarts.size?
+        "장비나 수집 상태가 바뀌었습니다. 대상을 다시 확인하세요.":"";
+    }
     closeStartPrompt();
     selectedStarts.clear();
   }
@@ -713,10 +717,22 @@ function renderDeviceControl(slot,blocked){
   const eligible=snapshot.slots.filter(eligibleForStart);
   const valid=new Set(eligible.map(s=>s.id));
   const resume=Boolean(snapshot.header_control?.tray_paused);
+  const individuallyPaused=!resume&&snapshot.slots.every(s=>s.collection_paused);
   if(!selectionInitialized&&!snapshot.testing&&!snapshot.handoff_pending&&!unconfirmedStart){
     selectionInitialized=true;
     if(!resume&&!changed)for(const row of eligible)if(!row.registration_review)selectedStarts.add(row.id);
-    if(!snapshot.slots.some(s=>s.running))panel.open=true;
+    if(!snapshot.slots.some(s=>s.running)&&!panel.open){
+      panel.dataset.autoOpened="true";
+      panel.open=true;
+    }
+  }
+  // Only close a panel we opened for preselection. Never interrupt an
+  // operator checking an individual WLC, a start failure or a pending retry.
+  if(panel.dataset.autoOpened&&!busy&&!pendingStart&&!unconfirmedStart&&!startPrompt&&
+     !panel.contains(document.activeElement)&&!snapshot.testing&&!snapshot.login_blocked&&
+     snapshot.slots.every(s=>s.running&&!s.collection_paused&&!s.stale&&s.observed_at)){
+    panel.open=false;
+    delete panel.dataset.autoOpened;
   }
   if(openTargetsOnLoad){
     openTargetsOnLoad=false;
@@ -728,6 +744,8 @@ function renderDeviceControl(slot,blocked){
   const reasons=[];
   if(snapshot.handoff_pending)reasons.push("연결 종료 중에는 로컬 접속을 시작할 수 없습니다.");
   if(resume)reasons.push("전체 수집이 일시정지됐습니다. 이전에 수집하던 장비 중 재개할 대상만 선택하세요.");
+  else if(individuallyPaused)reasons.push("모든 장비가 개별 일시정지 상태입니다. 장비별 작업에서 재개할 장비를 한 대씩 선택하세요.");
+  else if(snapshot.slots.some(s=>s.collection_paused))reasons.push("개별 일시정지한 장비는 장비별 작업에서 한 대씩 재개하세요.");
   if(draining)reasons.push("기존 SSH 연결 종료를 확인한 후 다시 시도하세요.");
   if(snapshot.login_blocked)reasons.push("공통 계정 보호로 추가 로그인을 보류했습니다. 장비 및 계정에서 계정을 점검하고 문제가 있는 장비만 다시 확인하세요.");
   hold.hidden=!reasons.length;
@@ -761,11 +779,15 @@ function renderDeviceControl(slot,blocked){
   const action=resume?"재개":"시작";
   const allPaused=resume&&snapshot.slots.filter(s=>s.tray_paused).length===count;
   const limited=count>20&&selectionMode()!=="existing"&&!allPaused;
+  $("collection-targets").hidden=individuallyPaused&&!unconfirmedStart;
   $("collection-target-title").textContent="정기 수집 "+(resume?"재개 ":"")+"대상 선택";
+  $("overview-start-options").setAttribute("aria-label",$("collection-target-title").textContent);
   $("overview-start-count").dataset.limited=String(limited);
-  $("overview-start-count").textContent=(action+" 가능 "+eligible.length+"대 · 선택 "+count+"대")+
+  $("overview-start-count").textContent=individuallyPaused?snapshot.slots.length+"대 일시정지 중":
+    (action+" 가능 "+eligible.length+"대 · 선택 "+count+"대")+
     (limited?" · 직접 선택은 한 번에 20대까지 가능합니다. 대상을 줄여 주세요.":count>20?" · 기존 대상 전체":
-      !resume&&eligible.some(s=>s.registration_review)?" · 새 장비는 직접 선택하세요.":"");
+      !resume&&eligible.some(s=>s.registration_review)?" · 새 장비는 직접 선택하세요.":
+      !resume&&count&&count===eligible.length?" · 시작 가능한 기존 장비가 모두 선택됐습니다.":"");
   $("start-clear").disabled=blocked||pendingStart||!count;
   $("start-selected").disabled=blocked||pendingStart||!count||limited;
   $("start-selected").textContent="선택한 "+count+"대 수집 "+action;
@@ -931,6 +953,7 @@ function openDeviceControl(id){
   if(view!=="overview")return; // Navigation was refused by an unsaved-input guard.
   select(id);
   const panel=$("overview-device-control");
+  delete panel.dataset.autoOpened;
   panel.open=true;
   requestAnimationFrame(()=>{
     if(view==="overview"&&panel.open){
@@ -941,11 +964,27 @@ function openDeviceControl(id){
 }
 if(unifiedShell)$("content").before($("overview"));
 window.awqmOpenDeviceControl=openDeviceControl;
+window.awqmOpenPausedDevice=()=>{
+  if(!snapshot||snapshot.header_control?.tray_paused)return;
+  const target=active()?.collection_paused?active():snapshot.slots.find(s=>s.collection_paused);
+  if(target)openDeviceControl(target.id);
+};
+window.awqmOpenAccountReview=id=>{
+  if(view!=="settings"||currentTab!=="devices"||!snapshot)return;
+  const device=snapshot.slots.find(s=>s.id===id&&refusedAccount(s));
+  if(device){
+    attentionOnly=false;
+    selectDeviceDetail(id);
+  }else if(snapshot.login_blocked)focusSharedAccount();
+};
 window.awqmOpenCollectionTargets=()=>{
   if(!snapshot){openTargetsOnLoad=true;return;}
   if(!snapshot.slots.length){show("settings");return;}
+  if(!snapshot.header_control?.tray_paused&&snapshot.slots.every(s=>s.collection_paused))
+    return window.awqmOpenPausedDevice();
   if(view!=="overview")show("overview");
   if(view!=="overview")return;
+  delete $("overview-device-control").dataset.autoOpened;
   $("overview-device-control").open=true;
   renderControls();
   requestAnimationFrame(()=>{
@@ -954,6 +993,9 @@ window.awqmOpenCollectionTargets=()=>{
     $("overview-device-control").scrollIntoView({block:"start"});
   });
 };
+for(const event of ["click","focusin","change"]){
+  $("overview-device-control").addEventListener(event,()=>{delete $("overview-device-control").dataset.autoOpened;});
+}
 $("overview-start-options").addEventListener("change",event=>{
   const input=event.target;
   if(input.checked)selectedStarts.add(input.value);else selectedStarts.delete(input.value);
@@ -1071,6 +1113,7 @@ function renderControls() {
     }
   }
   pause.hidden=!paused&&!slot?.running;
+  pause.classList.toggle("primary",paused);
   pause.textContent=paused?(slot.registration_review?"이 장비 일시정지 해제":"이 장비만 수집 재개"):"이 장비만 수집 일시정지";
   pause.disabled=pause.hidden||blocked||edited||!slot?.profile||snapshot.testing||Boolean(snapshot.header_control?.tray_paused)||
     Boolean(paused&&snapshot.login_blocked&&!slot.account_exception);
@@ -1085,7 +1128,7 @@ function renderControls() {
     cooldown:"다시 요청 가능까지 "+seconds+"초",
     quiet_schedule:"저빈도 수집 시간 · 다음 자동 수집 대기",
   };
-  const caption=paused?"이 장비만 일시정지":(messages[phase]||"");
+  const caption=paused?"":(messages[phase]||"");
   if(statusNode.textContent!==caption)statusNode.textContent=caption;
   const spinning=phase==="queued"||phase==="collecting";
   statusNode.classList.toggle("device-refresh-pending",spinning&&!paused);
@@ -1815,6 +1858,9 @@ function readRequest(table) {
   const common = {table, page, filters:observationFilters.effective(table)};
   return searchQuery ? {action:"search", query:searchQuery, ...common} : {action:"read", id:selected, ...common};
 }
+function refusedAccount(slot) {
+  return !slot.running && deviceAttentionState(slot)==="auth_failed";
+}
 function headerState(data) {
   const hc=data.header_control;
   if (!hc || !["no_devices","stopped","running","handoff"].includes(hc.state)
@@ -1823,11 +1869,29 @@ function headerState(data) {
       || hc.controllers.some((c,i)=>c.id!==data.slots[i].id)
       || (hc.state!=="handoff" && (hc.state==="no_devices")!==(data.slots.length===0))
       || typeof hc.has_password!=="boolean" || !Number.isSafeInteger(data.observation_scope_revision)) return null;
+  // The badge, notice and available action must describe the same roster.
+  // Individually paused WLCs persist in profiles. A tray pause only covers
+  // the active targets, and must never unpause a profile.
+  const paused=hc.controllers.filter(c=>c.paused).length;
+  const running=hc.controllers.filter(c=>c.running&&!c.paused).length;
+  const refused=data.slots.find(refusedAccount);
+  const accountRequired=Boolean(data.login_blocked||refused);
+  const individuallyPaused=paused>0&&paused===hc.device_count&&!hc.tray_paused;
+  const caption=accountRequired?"계정 확인 필요":hc.tray_paused?"전체 수집 일시정지":
+    individuallyPaused?paused+"대 일시정지 중":
+    running?running+"대 수집 중"+(paused?" · "+paused+"대 일시정지":""):
+    paused?paused+"대 일시정지 · 나머지 수집 시작 전":"수집 시작 전";
   return {
     state:hc.state, revision:data.observation_scope_revision, has_password:hc.has_password,
+    caption,paused,individuallyPaused,accountRequired,accountId:refused?.id,
+    selectionToken:data.selection_token,
     remember:hc.remember, tray_paused:hc.tray_paused,
     reboot_observation_active:hc.reboot_observation_active,
-    controllers:hc.controllers.map(({id,hostname,running,paused})=>({id,hostname,running,paused})),
+    controllers:hc.controllers.map(({id,hostname,running,paused},i)=>({
+      id,hostname,running,paused,
+      review:Boolean(data.slots[i].registration_review),
+      protected:Boolean(data.login_blocked&&!data.slots[i].account_exception)
+    })),
   };
 }
 async function refresh() {
@@ -1884,8 +1948,8 @@ async function refresh() {
       header_control:headerState(data),
       handoff:data.handoff_pending === true,
       testing:data.testing === true,
-      slots:data.slots.map(({id,running,stale,connection,observed_at,current_command,retry_at,next_poll_at,can_start,isolated,last_transport_failure_at})=>({
-        id,running,stale,connection,observed_at,current_command:Boolean(current_command),retry_at,next_poll_at,can_start,isolated,last_transport_failure_at
+      slots:data.slots.map(({id,running,stale,connection,observed_at,current_command,retry_at,next_poll_at,can_start,isolated,last_transport_failure_at,collection_paused})=>({
+        id,running,stale,connection,observed_at,current_command:Boolean(current_command),retry_at,next_poll_at,can_start,isolated,last_transport_failure_at,collection_paused
       })),
     });
     const priorSelected=data.slots.some(s=>s.id===selected);

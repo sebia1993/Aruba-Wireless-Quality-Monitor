@@ -57,6 +57,8 @@ def verify(page, new_page, base):
     expand_incident_tools(page)
     page.locator('[data-inc-panel="manual"]').click()
     expect(control).to_be_hidden()
+    # Time lookup opens its own panel. Return through the AP record search.
+    open_secondary(page, "incidents")
     page.locator('[data-inc-tab="history"]').click()
     expect(control).to_be_visible()
     _, state = copy()

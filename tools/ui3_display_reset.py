@@ -25,6 +25,7 @@ def exercise(page):
     query.fill("TEST-FIRST-AP")
     rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(rows).to_have_count(1)
+    page.locator(".ap-metadata-filters > summary").press("Enter")
     columns=page.locator('.column-settings[data-schema="obs-ap"]')
     columns.click()
     picker=page.locator("dialog.column-editor")

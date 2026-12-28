@@ -202,6 +202,55 @@ class InvestigationBatches(unittest.TestCase):
         self.assertEqual(current["coverage"]["history_basis"], "confirmed_intervals")
         self.assertEqual(current["coverage"]["total_samples"], 50)
 
+    def test_all_wlcs_share_one_frozen_scan_with_independent_counts_and_exports(self):
+        self.inventory(51)
+        self.query.pop("controller")
+        self.query.update(all_wlcs="1", service_scope="all")
+        slots = [f"WLC-{i}" for i in range(1, 8)]
+        self.context.update(registered_controllers=slots, device_roles={"WLC-7": "mm"})
+        _, first = self.read(batch=1)
+        token = first["batch"]["snapshot"]
+        self.assertEqual(first["batch"]["controllers"], slots[:-1])
+        self.assertEqual(len(first["findings"]), 50)
+        self.assertEqual(self.read(batch=1, snapshot=token, target_id=slots[-1])[0], 409)
+        for slot in slots[1:-1]:
+            status, empty = self.read(batch=1, target_id=slot, snapshot=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(empty["target"]["id"], slot)
+            self.assertEqual(empty["coverage"]["radios_in_scope"], 0)
+            self.assertEqual(empty["findings"], [])
+        with self.assertRaises(InvestigationChanged):
+            self.export(token, target_id=slots[1])
+        _, last = self.read(batch=2, snapshot=token)
+        self.assertEqual(last["coverage"]["radios_analyzed"], 51)
+        self.assertEqual(len(self.view.investigation_snapshots), 1)
+        self.assertIn("TEST-AP-0051", self.export(token))
+        self.assertNotIn("TEST-AP-0051", self.export(token, target_id=slots[1]))
+        self.assertEqual(self.read(batch=1, snapshot=token, owner="other")[0], 409)
+        self.assertEqual(self.read(batch=1, snapshot=token, role="admin")[0], 409)
+        self.assertEqual(self.read(batch=1, snapshot=token, start=self.now-500)[0], 409)
+        self.assertEqual(self.read(batch=1, snapshot=token, target_id=slots[1])[1]["findings"], [])
+        self.context["registered_controllers"] = slots[:-2]
+        self.assertEqual(self.read(batch=2, snapshot=token)[0], 409)
+        with self.assertRaises(InvestigationChanged):
+            self.export(token)
+
+    def test_all_wlcs_rejects_incompatible_scopes_and_wrong_tokens(self):
+        self.inventory(1)
+        with self.assertRaises(ValueError):
+            self.read(batch=1, all_wlcs="1")  # A controller is already pinned.
+        self.query.pop("controller")
+        for params in (dict(all_wlcs="1"), dict(batch=1, all_wlcs="2"),
+                       dict(batch=1, all_wlcs="1", target_kind="ap")):
+            with self.assertRaises(ValueError):
+                self.read(**params)
+        _, one = self.read(batch=1)
+        _, group = self.read(batch=1, all_wlcs="1")
+        self.assertEqual(self.read(batch=1, snapshot=one["batch"]["snapshot"], all_wlcs="1")[0], 409)
+        self.assertEqual(self.read(batch=1, snapshot=group["batch"]["snapshot"])[0], 409)
+        with patch("awqm.manual_investigation.monotonic", return_value=float("inf")):
+            self.assertEqual(self.read(batch=1, snapshot=group["batch"]["snapshot"], all_wlcs="1")[0], 409)
+
     def test_existing_unbatched_routes_and_retention_boundaries(self):
         self.inventory(51)
         _, legacy = self.read()

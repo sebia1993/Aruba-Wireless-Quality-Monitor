@@ -35,7 +35,7 @@ def check(page, base, token, width):
     expect(mode.locator("option")).to_have_text(["목록 보기","구역별 묶기"])
     metadata = page.locator(".ap-metadata-filters")
     metadata_summary = metadata.locator(":scope > summary")
-    expect(metadata_summary).to_have_text("구역·모델 필터")
+    expect(metadata_summary).to_have_text("상세 옵션")
     area = page.get_by_role("region", name="AP 이름 기준 빠른 구역 필터")
     expect(area).to_be_hidden()
     metadata_summary.focus()

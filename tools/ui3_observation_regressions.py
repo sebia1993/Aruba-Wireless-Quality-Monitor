@@ -163,6 +163,7 @@ def check_desktop(browser, root, view):
         # The second session edits the AP schema; actually open AP from the persisted Radio tab.
         open_ap_mode(other, "ap")
         open_all_ap(other)
+        other.locator(".ap-metadata-filters > summary").press("Enter")
         expect(other.locator('.column-settings[data-schema="obs-ap"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
         change_column(other, "obs-ap", "모델 / 그룹")

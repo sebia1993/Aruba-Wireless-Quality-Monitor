@@ -2772,14 +2772,16 @@ window.AwqmUnified = (() => {
       !Number.isFinite(publication.ttl_seconds) || now < publication.published_at ||
       now-publication.published_at > publication.ttl_seconds)) return unknown;
     const sources = (isDesktop ? local.slots : data?.controllers) || [];
-    if (isDesktop && local.header_control?.tray_paused) return paused;
+    const control=isDesktop?local.header_control:null;
+    if (control?.tray_paused || control?.individuallyPaused)
+      return {...paused,caption:control.caption||"전체 수집 일시정지",tone:control.accountRequired?"warn":""};
     if (isDesktop && local.header_control?.state==="no_devices"&&!sources.length)
       return {caption:"등록된 장비 없음",tone:"",issues:[]};
     if (!sources.length) return unknown;
     const active = isDesktop ? sources.filter(row=>row.running) : sources;
     const issues = [];
     for (const row of sources) {
-      if (typeof row.id !== "string" || (isDesktop && row.isolated)) continue;
+      if (typeof row.id !== "string" || (isDesktop && (row.isolated||row.collection_paused))) continue;
       const reconnecting = isDesktop ? Boolean(row.retry_at) || row.connection === "재접속 중"
         : row.ssh_connection?.status === "reconnecting";
       const disconnected = isDesktop ? ["연결 끊김","SSH 인증 성공 · 연결 종료","SSH 연결 실패"].includes(row.connection)
@@ -2787,10 +2789,11 @@ window.AwqmUnified = (() => {
       if (reconnecting || disconnected) issues.push({
         id:row.id, reconnecting,
         last:isDesktop ? row.observed_at : row.last_success_at,
-        canRetry:isDesktop && disconnected && !reconnecting && !local.testing &&
+        canRetry:isDesktop && disconnected && !reconnecting && !local.testing && !control?.accountRequired &&
           !row.current_command && (row.running === true || row.can_start === true),
       });
     }
+    if(control?.accountRequired)return {caption:"계정 확인 필요",tone:"warn",issues};
     if(isDesktop&&!local.testing&&sources.length>=2&&issues.length===sources.length&&
        sources.every(row=>row.running===true&&!row.isolated&&!row.current_command&&
          Number.isFinite(row.last_transport_failure_at)&&row.last_transport_failure_at<=now&&
@@ -2801,8 +2804,8 @@ window.AwqmUnified = (() => {
     }
     if (issues.length) return {caption:"WLC 수집 연결 확인 필요",tone:"warn",issues};
     if (isDesktop && !active.length && !local.testing && local.header_control?.state==="stopped")
-      return {caption:"정기 수집 시작 전",tone:"",issues};
-    if (isDesktop && active.some(row=>row.current_command)) return {caption:"수집 중",tone:"",issues};
+      return {caption:control.caption||"수집 시작 전",tone:"",issues};
+    if (isDesktop && active.some(row=>row.current_command)) return {caption:control?.caption||"수집 중",tone:"",issues};
     const healthy = isDesktop ? active.length > 0 && (active.length === sources.length || local.header_control?.state==="running") &&
       active.every(row=>["연결 성공","SSH 인증 성공"].includes(row.connection) &&
         !row.stale && Number.isFinite(row.observed_at))
@@ -2812,6 +2815,7 @@ window.AwqmUnified = (() => {
     const due = active.map(row=>isDesktop ? row.next_poll_at : row.radio_next_due_at ?? row.next_due_at)
       .filter(at=>Number.isFinite(at) && at > now);
     const next = due.length === active.length ? Math.ceil(Math.min(...due)-now) : null;
+    if(control?.caption)return {caption:control.caption,next,tone:control.paused?"":"good",issues};
     const caption=isDesktop&&active.length<sources.length?"선택한 "+active.length+"대 수집 중":"최근 수집";
     return {caption:caption+(next == null ? "" : " · 다음 수집 "+next+"초"),tone:"good",issues};
   }
