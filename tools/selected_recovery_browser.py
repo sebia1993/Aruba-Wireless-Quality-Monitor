@@ -34,6 +34,7 @@ def exercise(browser, scenario):
         page = context.new_page()
         errors, requests = [], []
         page.on("pageerror",lambda error: errors.append(str(error)))
+        delayed_roster = []
 
         def intercept(route):
             data = route.request.post_data_json
@@ -44,6 +45,11 @@ def exercise(browser, scenario):
                 if scenario == "lost":
                     assert route.fetch().ok
                 route.abort()
+            elif (scenario == "unsent" and action == "read" and not delayed_roster
+                  and sum(r["action"] == "selected_start_status" for r in requests) == 4):
+                # The manual receipt is back but the corresponding roster
+                # has not arrived. Both buttons must reflect that busy state.
+                delayed_roster.append(route)
             else:
                 route.continue_()
 
@@ -97,10 +103,19 @@ def exercise(browser, scenario):
                     expect(feedback).to_contain_text("접수 여부 미확인", timeout=12000)
                     expect(start).to_be_disabled()
                     with page.expect_request(lambda req:req.url.endswith("/api/desktop/devices") and
-                                             req.post_data_json.get("action")=="selected_start_status"):
+                                             req.post_data_json.get("action")=="selected_start_status"), \
+                         page.expect_request(lambda req:req.url.endswith("/api/desktop/devices") and
+                                             req.post_data_json.get("action")=="read"):
                         page.locator("#selected-check-status").click()
                     expect(feedback).to_contain_text("접수 여부 미확인")
-                    page.locator("#selected-check-reset").click()
+                    reset = page.locator("#selected-check-reset")
+                    expect(reset).to_be_visible()
+                    expect(reset).to_be_disabled()
+                    expect(page.locator("#selected-check-status")).to_be_disabled()
+                    assert len(delayed_roster) == 1
+                    delayed_roster[0].continue_()
+                    expect(reset).to_be_enabled()
+                    reset.click()
                     expect(page.locator("#overview-start-options input:checked")).to_have_count(0)
                     assert not devices.monitor.requests
                 starts=[r for r in requests if r["action"]=="start_selected"]

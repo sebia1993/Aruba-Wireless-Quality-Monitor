@@ -1068,6 +1068,11 @@ $("recheck-device").onclick=()=>{
 function renderControls() {
   window.localCapture?.update();
   const blocked = !snapshot || busy || snapshot.handoff_pending;
+  // An unconfirmed receipt can arrive before act() finishes refreshing the
+  // roster. Do not offer a button whose click is ignored during that gap.
+  const checkingStart = blocked || pendingStart || !unconfirmedStart;
+  $("selected-check-status").disabled = checkingStart;
+  $("selected-check-reset").disabled = checkingStart;
   for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
   $("save").disabled = blocked || !edited;
   $("append-device-inputs").disabled=blocked||edited||!snapshot?.slots.length;
