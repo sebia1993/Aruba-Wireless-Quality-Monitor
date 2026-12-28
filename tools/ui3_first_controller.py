@@ -82,11 +82,14 @@ def verify(browser):
             expect(confirm).to_be_enabled()
             confirm.press("Enter")
             expect(page.locator("#password")).to_have_value("")
+            # The secret is cleared before the refreshed roster arrives. The
+            # hidden target can already be enabled, so wait for keyboard focus
+            # on the registration result before following either next action.
+            expect(page.locator("#registration-message")).to_be_focused(timeout=10000)
             assert not starts
             if approved:
                 target = page.locator("#registration-overview")
-                # The secret is cleared before the confirmed roster arrives.
-                # Pressing Enter on a disabled button does not navigate.
+                expect(target).to_be_visible()
                 expect(target).to_be_enabled()
                 target.press("Enter")
                 expect(page.locator("#collection-target-title")).to_be_focused()
