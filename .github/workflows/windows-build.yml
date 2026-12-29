@@ -19,8 +19,9 @@ jobs:
   windows:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') }}
     runs-on: windows-latest
-    # Leave room for the complete SQLite suite, timed collection and installer build on slower hosts.
-    timeout-minutes: 30
+    # The full SQLite suite can take 25+ minutes before the timed
+    # collection checks and frozen installer build even start.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
