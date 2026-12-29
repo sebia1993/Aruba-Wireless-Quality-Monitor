@@ -15,7 +15,7 @@ from .audit import AuditLog, BACKUP_EVENT
 from .fs_safe import atomic_write_text
 from .service_config import safe_path
 from .user_interests import verify_schema as verify_interest_schema
-from .storage import DAY,MONTH,day_for,day_start,disk_level,Store,AggregateCancelled,AggregateRevisionChanged,require_backup_space
+from .storage import DAY,MONTH,day_for,day_start,collection_disk_level,disk_level,Store,AggregateCancelled,AggregateRevisionChanged,require_backup_space
 
 def digest(path,*,authorized=None):
     h=hashlib.sha256()
@@ -34,7 +34,7 @@ def digest(path,*,authorized=None):
 def write_json(path,value):
     atomic_write_text(path,json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False))
 
-def _measure_volume(usage, target):
+def _measure_volume(usage, target, classify):
     """Read capacity only; keep missing/malformed volumes distinct from full."""
     try:
         space = usage(target)
@@ -43,7 +43,7 @@ def _measure_volume(usage, target):
         return None, None, "unknown"
     if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**53 or total == 0:
         return None, None, "unknown"
-    return total, free, disk_level(free, total)
+    return total, free, classify(free, total)
 
 
 @contextmanager
@@ -942,12 +942,12 @@ class Maintenance:
         self.state.update(last_attempt=now,error=None)
         persist = not self.hold_reason
         try:
-            data_total,data_free,level = _measure_volume(self.usage,self.store.root)
+            data_total,data_free,level = _measure_volume(self.usage,self.store.root,collection_disk_level)
             if self.existing_backup_root and (not callable(self.backup_owner_authorized)
                     or self.backup_owner_authorized() is not True):
                 backup_total,backup_free,backup_level=None,None,"unknown"
             else:
-                backup_total,backup_free,backup_level = _measure_volume(self.usage,self.backup_root)
+                backup_total,backup_free,backup_level = _measure_volume(self.usage,self.backup_root,disk_level)
             self.state.update(disk_level=level,backup_disk_level=backup_level,
                               data_free_bytes=data_free,backup_free_bytes=backup_free,
                               data_total_bytes=data_total,backup_total_bytes=backup_total,

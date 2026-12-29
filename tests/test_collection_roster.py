@@ -203,6 +203,29 @@ class RosterTests(TestCase):
             window.begin_shutdown.assert_called_once_with()
             menu.PostMessage.assert_not_called()
 
+    def test_individual_mm_controls_use_registration_not_ap_membership(self):
+        web = self.create(2)
+        mm = web._saved()["WLC-2"]
+        web.profiles.set_device_role(mm, "mm")
+        scope = {"primary": "all", "controller": mm.id, "members": [mm.id]}
+        for invalid in (dict(scope, members=["WLC-1", mm.id]),
+                        dict(scope, controller="WLC-3", members=["WLC-3"])):
+            with self.assertRaises(ValueError):
+                web._check_collection_scope(invalid, [invalid["controller"]])
+        with self.assertRaises(ValueError):
+            web._check_collection_scope(scope, ["WLC-1"])
+        self.run_request(dict(self.request([mm.id]), collection_scope=scope))
+        self.assertEqual(self.monitor.requests, [(mm.id, False)])
+        for action in ("pause_wlc", "resume_wlc", "header_stop_one"):
+            data = dict(action=action, id=mm.id, collection_scope=scope,
+                        selection_token=web._selection_guard(), header_revision=web.observation_scope_revision)
+            if action == "header_stop_one":
+                data["confirm_reboot_observation"] = False
+            web.dispatch(data)
+            until(lambda: not web.startup.pending() and web.batch is None)
+        self.assertEqual(self.monitor.requests, [(mm.id, False)] * 2)
+        self.assertNotIn(mm.id, web.monitored)
+
     def test_group_rechecked_before_start_and_after_delayed_preflight(self):
         web = self.create(4)
         scope = {"primary":"rf:west","controller":"","members":["WLC-1","WLC-2"]}

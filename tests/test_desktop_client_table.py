@@ -55,6 +55,31 @@ class OneShotTests(DesktopFixture, unittest.TestCase):
         self.assertEqual(result["rows"][0]["masked_mac"], "**:**:**:**:00:01")
         self.assertNotIn("02:00:00:01:00:01", json.dumps(result))
 
+    def test_table_tracks_its_own_controller_during_partial_resume(self):
+        def action(kind):
+            return dispatch(self.web, dict(action=kind, ap_token=self.token, controller=self.profile.id),
+                            owner="local-session", authorized=lambda: self.live)
+
+        other = replace(self.profile, id="WLC-2", host="192.0.2.2")
+        self.web._paused_targets = (other,)
+        self.assertEqual(action("request")["status"], "pending")
+        self.round(5)
+        self.assertEqual(action("status")["status"], "success")
+        self.assertEqual(self.details(), [self.raw.ap])
+        self.web._paused_targets = (other, self.profile)
+        self.assertEqual(action("status"), dict(status="blocked", reason="paused"))
+
+    def test_pause_of_table_owner_aborts_pending_read(self):
+        def action(kind):
+            return dispatch(self.web, dict(action=kind, ap_token=self.token),
+                            owner="local-session", authorized=lambda: self.live)
+
+        self.assertEqual(action("request")["status"], "pending")
+        self.web._paused_targets = (self.profile,)
+        self.round(5)
+        self.assertFalse(self.details())
+        self.assertEqual(action("request"), dict(status="blocked", reason="paused"))
+
     def test_read_has_zero_cli_request_reuses_slot_one_client_table_no_support_commands(self):
         calls = list(self.raw.calls)
         self.assertEqual(self.call()["status"], "ready")

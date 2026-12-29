@@ -474,7 +474,7 @@ class LocalDiagnostics:
         self._desktop_current_clients = {}
         self._captures = None
         self.focus_host = None
-        self.focus_enabled = lambda: False
+        self.focus_enabled = lambda slot: False
         try:
             self._restore_view()
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -895,7 +895,7 @@ class LocalDiagnostics:
                         from .desktop_ap_focus import DesktopAPFocus
                         self.focus_host = DesktopAPFocus(
                             cfg, policy, runtime.engine, self._view, self._profiles, _desktop_proof,
-                            lambda: self._runtime is runtime and not self._error and self.focus_enabled())
+                            lambda slot: self._runtime is runtime and not self._error and self.focus_enabled(slot))
                     self._resources = setup.pop_all()
                     self._runtime = runtime
                     self._config = cfg

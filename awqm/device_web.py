@@ -142,7 +142,8 @@ class DeviceWeb:
             self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
         self._ap_detail = ap_detail
         if isinstance(diagnostics, LocalDiagnostics):
-            diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._paused_targets or self._ap_detail)
+            diagnostics.focus_enabled = lambda slot: not (
+                self.closed or self.handoff_pending or self._ap_detail or any(p.id == slot for p in self._paused_targets))
         self.operations = DesktopOperations(self, diagnostics, startup_storage=self.storage_paths)
         self._tray_disk_protection = getattr(diagnostics, "tray_disk_protection", lambda: False)
         self._tray_disk_warning=getattr(diagnostics,"tray_disk_warning",lambda:False)
@@ -1089,7 +1090,11 @@ class DeviceWeb:
         elif kind in keys and value:
             params = {keys[kind]: value}
         elif primary == "all" and controller:
-            params = {"controller": controller}
+            # Individual collection includes registered MMs, which do not
+            # participate in the AP observation groups resolved below.
+            if members != [controller] or controller not in self._saved():
+                raise ValueError(message)
+            return
         else:
             raise ValueError(message)
         current = resolve_scope(self.operations.diagnostics.view(), params, self.operations.rf_context)
