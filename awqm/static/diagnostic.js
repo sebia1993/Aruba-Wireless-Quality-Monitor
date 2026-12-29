@@ -7531,10 +7531,10 @@ async function renderObservationsHub(parent){
         const value=column.children[i].firstElementChild;
         const cell=el("span",value.textContent);
         if(j===0&&peers.length>1)cell.append(" · Radio "+(peers.indexOf(reading)+1));
-        // Only validated measurements have a bar. Keep the same tone and
-        // channel pairing as the optional full Radio columns.
+        // Full Radio columns may use personal thresholds. Compare lengths
+        // here without assigning a second grade to the official AP reason.
         const bar=value.querySelector("progress.radio-metric-bar");
-        if(bar)cell.append(bar.cloneNode(false));
+        if(bar)cell.append(comparisonBar(bar.value,bar.max));
         summary.append(cell);
       }
     }

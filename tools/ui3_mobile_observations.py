@@ -1,5 +1,5 @@
 """Verify the same observation rows become accessible cards at narrow widths."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_all_ap, open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -17,6 +17,7 @@ def exercise(page):
     page.set_default_timeout(6500)
     page.locator('#nav [data-view="observations"]').click()
     open_ap_mode(page, "ap")
+    open_all_ap(page)
     table = page.locator('table[data-column-schema="obs-ap"]')
     row = table.locator("tbody tr").first
     detail = row.locator("[data-physical-ap]")

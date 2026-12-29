@@ -102,6 +102,7 @@ def exercise_cards(root, browser):
                 expand.click()
                 expect(grid).to_be_visible()
                 assert sorted(grid.locator("progress").evaluate_all("nodes=>nodes.map(n=>n.value)")) == [2,21,39,88]
+                expect(grid.locator("progress[data-tone]")).to_have_count(0)
                 values = grid.locator("span").all_text_contents()
                 assert sorted(tuple(values[i:i+3]) for i in range(0,len(values),3)) == [
                     ("2.4GHz · ch6","21%","39%"), ("5GHz · ch44","88%","2%")],values

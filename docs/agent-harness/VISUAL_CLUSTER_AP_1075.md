@@ -30,3 +30,9 @@ macOS의 Python 3.13과 Chromium 159에서 로컬 서버와 합성 자료만 사
 | 소스와 단위 검사 | 통과 | node --check, git diff --check와 클러스터·조회 범위·AP 미리보기·AP 집중 관찰 관련 단위 검사 82건 통과. |
 | Windows | 커밋 후 별도 실행 | [검토 브랜치 실행 기록](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/workflows/windows-build.yml?query=branch%3Acodex%2Fawqm-visual-review-1075)의 동일 커밋과 설치 파일을 대조한다. 최종 결과는 검증한 소스를 유지하도록 작업지시서 사본에 기록한다. |
 | 현장 | 미실행 | 실제 사내 WLC·무선 단말, 실물 터치 장치와 화면 낭독기, 72시간 연속 운용은 별도 인수 대상이다. |
+
+### 통합 재검사
+
+- 개인 표시 기준과 공통 확인 사유가 다르면 같은 수치에 서로 다른 색이 붙을 수 있었다. 펼친 대역 표에 한해 중립색으로 크기만 보여준다. 개인 설정과 실제 상태 판정은 유지했다. tools.ui3_desktop_investigation을 다시 실행해 같은 AP의 4개 값과 중립 표시를 대조했다.
+- tools.ui3_mobile_observations와 tools.ui3_table_density는 기존 main과 최초 통합본에서 모두 기본 확인 필요 목록이 비어 실패했다. 기존 전체 AP 선택 도구를 호출하고, 현재의 행 간격 버튼을 이용해 글자 크기, 간격 및 재진입 검사를 다시 실행했다. 데스크톱·터치 모의·인증된 웹에서 통과했다.
+- tools.ui3_observation_scope, ui3_applied_filters, ui3_observation_regressions, ui3_incident_rf_filters, ui3_operator_maintenance, regular_connection_browser를 통해 선택 범위, 권한, 이전 필터, 새로고침과 일시정지 후 재진입 경로를 확인했다. 수정 전 후보의 Windows 실행은 중단하고 수정한 통합 커밋으로 전체 검증을 다시 실행한다.
