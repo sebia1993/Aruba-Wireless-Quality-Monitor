@@ -20,7 +20,9 @@ from weakref import WeakValueDictionary
 import re
 from .internal_diagnostics import record_suppressed_exception
 from .model import Radio
-from .storage_capacity import stop_floor_bytes
+from .storage_capacity import (
+    COLLECTION_STOP_BYTES, COLLECTION_RESUME_BYTES, COLLECTION_WARNING_BYTES, stop_floor_bytes,
+)
 from .previous_rf_reference import MAX_BASELINE_ROWS
 from .analysis import State
 from .service_config import safe_path
@@ -69,10 +71,23 @@ def disk_level(free,total,*,stop_percent=5):
     if free<=20*10**9 or free*100<=total*20:return "warning"
     return "normal"
 
-def disk_level_with_recovery(previous, free, total, *,stop_percent=5):
-    """After a critical stop, require more than the limited-space threshold."""
-    level = disk_level(free,total,stop_percent=stop_percent)
-    return "critical" if previous == "critical" and level == "limited" else level
+def collection_disk_level(free, total):
+    """Collection only. Backup, restore and relocation retain their separate reserve."""
+    if type(total) is not int or type(free) is not int or not 0 <= free <= total < 2**63 or not total:
+        return "unknown"
+    if free <= COLLECTION_STOP_BYTES:
+        return "critical"
+    if free <= COLLECTION_RESUME_BYTES:
+        return "limited"
+    if free <= COLLECTION_WARNING_BYTES:
+        return "warning"
+    return "normal"
+
+
+def disk_level_with_recovery(previous, free, total):
+    """Fail closed and retain the collection stop until the recovery margin is exceeded."""
+    level = collection_disk_level(free, total)
+    return "critical" if level == "unknown" or (previous == "critical" and level == "limited") else level
 
 
 def require_backup_space(source, destination, *, usage=None):
@@ -160,7 +175,7 @@ def _check_cancelled(cancel):
 class Store:
     _integrity_timeout = 5.0
 
-    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False,*,stop_policy=None):
+    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False):
         if mode!="diagnostic":
             raise ValueError("unsupported storage mode")
         self.root=Path(root)
@@ -185,7 +200,6 @@ class Store:
         self.mode=mode
         self.pending_limit=pending_limit
         self._observation_disk_level = "unknown"
-        self._stop_policy=stop_policy
         self.last_aggregate_chunk_ms = 0.0
         self.on_radio_recovered = None
         self.restart_gap = None
@@ -627,16 +641,13 @@ class Store:
                 usage = shutil.disk_usage(self.root)
             except OSError as exc:
                 # An unmeasurable collection volume is not safe to write.
-                # Use the same latch so recovery still requires both margins.
+                # Retain the same stop latch until a fresh measurement proves recovery.
                 self._observation_disk_level = "critical"
                 record_suppressed_exception("storage.observation_disk_probe", exc)
                 return False
             self._observation_disk_level = disk_level_with_recovery(
-                self._observation_disk_level,usage.free,usage.total,stop_percent=self.observation_stop_percent())
+                self._observation_disk_level,usage.free,usage.total)
             return self._observation_disk_level != "critical"
-
-    def observation_stop_percent(self):
-        return self._stop_policy() if self._stop_policy is not None else 5
 
     def _save_observations(self,rows,max_items,*,on_commit=None,on_committed_payload=None):
         items={}

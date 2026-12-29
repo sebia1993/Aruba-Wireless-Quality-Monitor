@@ -4,9 +4,93 @@ import sys
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.installed_app_validation import verified_uninstaller
+
+
+class UpgradeExitChecks(unittest.TestCase):
+    def setUp(self):
+        self.setup = Mock(pid=2121)
+        self.setup.poll.return_value = None
+        self.user = Mock()
+        self.user.FindWindowW.return_value = 300
+        self.user.GetDlgItem.side_effect = lambda hwnd, key: hwnd + key
+        self.owner = {300: 2121, 306: 2121, 307: 2121}
+        self.default = 0x534B0007
+
+        def owner(hwnd, pid):
+            pid._obj.value = self.owner[hwnd]
+            return 1
+
+        def kind(hwnd, out, _size):
+            out.value = "#32770" if hwnd == 300 else "Button"
+            return len(out.value)
+
+        def default(hwnd, message, _wparam, _lparam, _flags, _timeout, out):
+            self.assertEqual((hwnd, message), (300, 0x0400))
+            out._obj.value = self.default
+            return 1
+
+        self.user.GetWindowThreadProcessId.side_effect = owner
+        self.user.GetClassNameW.side_effect = kind
+        self.user.SendMessageTimeoutW.side_effect = default
+
+    def test_clicks_only_the_verified_installer_and_exact_native_button(self):
+        from tools.installed_app_validation import _answer_hung_update
+        for approve, expected in ((False, 307), (True, 306)):
+            with self.subTest(approve=approve):
+                intact = Mock()
+                _answer_hung_update(self.user, self.setup, intact, approve=approve)
+                intact.assert_called_once_with()
+                self.user.FindWindowW.assert_called_with("#32770", "AWQM 업데이트 · 강제 종료 확인")
+                self.user.PostMessageW.assert_called_once_with(expected, 0x00F5, 0, 0)
+                self.user.PostMessageW.reset_mock()
+
+    def test_wrong_owner_default_or_changed_dialog_never_clicks(self):
+        from tools.installed_app_validation import _answer_hung_update
+        for invalid_owner in self.owner:
+            self.owner[invalid_owner] = 999
+            with self.assertRaises(RuntimeError):
+                _answer_hung_update(self.user, self.setup, Mock(), approve=True)
+            self.owner[invalid_owner] = self.setup.pid
+        with self.assertRaises(RuntimeError):
+            _answer_hung_update(self.user, self.setup, lambda: self.owner.update({306: 777}), approve=True)
+        self.owner[306] = self.setup.pid
+        self.default = 0x534B0006
+        with self.assertRaisesRegex(RuntimeError, "default to No"):
+            _answer_hung_update(self.user, self.setup, Mock(), approve=True)
+        self.user.PostMessageW.assert_not_called()
+
+    def test_silent_abort_never_answers_a_dialog_or_accepts_a_success_code(self):
+        from tools.installed_app_validation import _check_update_refusal
+        with patch("tools.installed_app_validation.subprocess.Popen", return_value=self.setup) as launch, \
+                patch("tools.installed_app_validation.time.monotonic", side_effect=[0, 6, 8]):
+            self.setup.wait.return_value = 1
+            self.setup.poll.return_value = 1
+            checked = Mock()
+            _check_update_refusal("installer.exe", self.user, checked, silent=True)
+            checked.assert_called_once_with()
+            launch.assert_called_once_with(["installer.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES"])
+            self.setup.wait.return_value = 0
+            with self.assertRaises(RuntimeError):
+                _check_update_refusal("installer.exe", self.user, checked, silent=True)
+        self.user.PostMessageW.assert_not_called()
+
+    def test_writer_lock_must_be_released_and_check_keeps_history_unchanged(self):
+        import sqlite3
+        from contextlib import closing
+        from tools.installed_app_validation import _check_released_databases
+        with tempfile.TemporaryDirectory() as tmp:
+            history = Path(tmp) / "history.sqlite"
+            with closing(sqlite3.connect(history)) as db:
+                db.execute("CREATE TABLE history(id PRIMARY KEY)")
+                before = history.read_bytes()
+                db.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(sqlite3.OperationalError):
+                    _check_released_databases(history)
+            _check_released_databases(history)
+            self.assertEqual(before, history.read_bytes())
 
 
 class ImmediatePriorUpgradeTests(unittest.TestCase):
@@ -110,6 +194,7 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
             "1.0.62":"5ccd3688f575e797979d60a9578fcdb51789341134ffaaa0e9fb2938893721a5",
             "1.0.63":"aa723e027924192907fe374626fb7674a4b9acee7a24aef7a61f1c9cc2520d91",
             "1.0.70":"4afab1b0944a615bac593538bbc150e81e2f73b0af306aeb49a093569eb772d1",
+            "1.0.74":"8b8f967a81a36c160591c0813dcd1f2580290f015ba1c8236faf11a3752704ba",
             "1.0.29":"c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb",
         }
         for version,digest in versions.items():
@@ -143,7 +228,7 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
                          patch("tools.installed_app_validation.validate",side_effect=fake_validate):
                         def trial():
                             return verify_previous_rc_upgrade(prev,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
-                                "1.0.71",phases.append,root)
+                                "1.0.75",phases.append,root)
                         if version=="1.0.29" or mode=="timeout":
                             with self.assertRaises(TimeoutError):trial()
                         elif mode=="http503":
@@ -222,6 +307,27 @@ class ImmediatePriorUpgradeTests(unittest.TestCase):
                 verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"devices.sqlite3",
                                            "1.0.66",lambda _:None,root)
         self.assertEqual(calls,["read"])
+
+    def test_v074_pinned_live_upgrade_preserves_required_receipt(self):
+        from tools.installed_app_validation import verify_previous_rc_upgrade
+        digest="8b8f967a81a36c160591c0813dcd1f2580290f015ba1c8236faf11a3752704ba"
+        previous=SimpleNamespace(read_bytes=lambda:b"fixture")
+        proof=object()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.installed_app_validation.hashlib.sha256",return_value=SimpleNamespace(
+                    hexdigest=lambda:digest)), patch(
+                "tools.installed_app_validation.validate",return_value=proof) as validate:
+            root=Path(tmp)
+            for version in ("1.0.73","1.0.74"):
+                with self.assertRaisesRegex(RuntimeError,"must be newer"):
+                    verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                               version,lambda _:None,root)
+            validate.assert_not_called()
+            self.assertIs(verify_previous_rc_upgrade(previous,root/"new.exe",root/"app.exe",root/"core.db",
+                                                    "1.0.75",lambda _:None,root),proof)
+            validate.assert_called_once()
+            self.assertIs(validate.call_args.args[0],previous)
+            self.assertTrue(callable(validate.call_args.kwargs["while_running"]))
 
     def test_v070_pinned_live_upgrade_preserves_required_receipt(self):
         from tools.installed_app_validation import verify_previous_rc_upgrade

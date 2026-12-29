@@ -6,6 +6,8 @@ before any collection side effect can consume the admitted cohort.
 """
 from dataclasses import dataclass, field
 
+from .storage_capacity import COLLECTION_RESUME_BYTES
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class ActiveCollector:
@@ -27,8 +29,8 @@ class StorageResumeReadiness:
 
     def ready(self):
         return (type(self.free) is int and type(self.total) is int
-                and 0 < self.free <= self.total and self.free > 10_000_000_000
-                and self.free * 10 > self.total and self.writable is True
+                and COLLECTION_RESUME_BYTES < self.free <= self.total < 2**63
+                and self.writable is True
                 and self.replay_complete is True and type(self.pending_writes) is int
                 and self.pending_writes == 0)
 

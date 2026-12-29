@@ -89,6 +89,14 @@ internal static class DownloadLauncher
     private static extern bool TerminateProcess(SafeWaitHandle process, uint exitCode);
 
     private const uint ForcedUpdateExit = 105;
+    [DllImport("kernel32.dll")]
+    private static extern bool ProcessIdToSessionId(uint pid, out uint session);
+
+    private static bool Unattended(string[] args)
+    {
+        return args.Any(arg => new[] { "/SILENT", "/VERYSILENT", "/SUPPRESSMSGBOXES" }
+            .Contains(arg.Split('=')[0], StringComparer.OrdinalIgnoreCase));
+    }
 
     // Only the standard per-user target can be matched to this desktop.
     internal static bool IsDefaultUserSetup(string[] args, bool elevated)
@@ -106,7 +114,8 @@ internal static class DownloadLauncher
     }
 
     internal static void RequestDesktopExit(string target, string image, bool sameUser, Func<bool> post,
-                                             Func<int, uint> wait, Func<bool> force, Func<uint> exitCode)
+                                             Func<int, uint> wait, Func<bool> force, Func<uint> exitCode,
+                                             Func<bool> confirm = null)
     {
         if (!sameUser || !String.Equals(target, image, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("실행 중인 AWQM이 현재 사용자의 설치본과 다릅니다. 실행 위치와 Windows 계정을 확인하세요.");
@@ -120,6 +129,10 @@ internal static class DownloadLauncher
         {
             // An exit can race the timeout. Never terminate on a wait error.
             status = wait(0);
+            if (status == WaitTimeout && confirm != null && confirm())
+                status = wait(0); // prompt may have remained open through normal exit
+            else if (status == WaitTimeout)
+                throw new InvalidOperationException("기존 AWQM이 실행 중이어서 업데이트를 보류했습니다.");
             if (status == WaitTimeout)
             {
                 forced = force();
@@ -143,7 +156,17 @@ internal static class DownloadLauncher
         return true;
     }
 
-    private static void PrepareUserDesktop()
+    private static bool ConfirmUpdateExit()
+    {
+        if (MessageBox.Show("AWQM 종료가 지연되고 있습니다. 저장 중인 측정값이나 설정이 유실될 수 있습니다.\n\n"
+                + "기존 AWQM을 강제 종료하고 업데이트할까요?\n‘아니요’를 선택하면 업데이트를 보류합니다.",
+                "AWQM 업데이트 · 강제 종료 확인", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            throw new OperationCanceledException();
+        return true;
+    }
+
+    private static void PrepareUserDesktop(bool unattended)
     {
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AWQM");
         if (IsRunningFromDirectory(directory))
@@ -166,7 +189,9 @@ internal static class DownloadLauncher
 
         const string unverified = "실행 중인 AWQM의 설치 경로나 계정을 확인할 수 없습니다. " + ExitBeforeInstall;
         uint pid;
-        if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0)
+        uint session;
+        if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0
+                || !ProcessIdToSessionId(pid, out session) || session != Process.GetCurrentProcess().SessionId)
             throw new InvalidOperationException(unverified);
         // Hold the same handle from identity checks to final exit. Never
         // reopen by PID, target all processes by name or control a service.
@@ -195,12 +220,29 @@ internal static class DownloadLauncher
                     && GetWindowThreadProcessId(hwnd, out ownerPid) != 0 && ownerPid == pid
                     && PostMessage(hwnd, 0x0111, new IntPtr(105), IntPtr.Zero);
             }, timeout => WaitForSingleObject(process, timeout),
-               () => TerminateProcess(process, ForcedUpdateExit), () => {
+               () => {
+                // Serialize with storage relocation and restore. A vanished
+                // window can also indicate a pending reset after clean drain.
+                using (var guard = new Mutex(false, @"Local\AWQM.Desktop.Safety." + user.Value + "." + pid))
+                {
+                    bool acquired = false;
+                    try {
+                        try { acquired = guard.WaitOne(0); }
+                        catch (AbandonedMutexException) { acquired = true; }
+                        uint windowPid;
+                        return acquired && FindWindow("AWQM.Desktop", Title) == hwnd
+                            && GetWindowThreadProcessId(hwnd, out windowPid) != 0 && windowPid == pid
+                            && WaitForSingleObject(process, 0) == 0x102
+                            && TerminateProcess(process, ForcedUpdateExit);
+                    }
+                    finally { if (acquired) guard.ReleaseMutex(); }
+                }
+            }, () => {
                 uint code;
                 if (!GetExitCodeProcess(process, out code))
                     throw new InvalidOperationException("기존 AWQM의 종료 결과를 확인할 수 없어 설치를 중단했습니다.");
                 return code;
-            });
+            }, unattended ? null : (Func<bool>)ConfirmUpdateExit);
             if (FindWindow("AWQM.Desktop", Title) != IntPtr.Zero || DesktopMutexExists(user.Value))
                 throw new InvalidOperationException("AWQM이 실행 중이어서 설치를 중단했습니다. " + ExitBeforeInstall);
         }
@@ -346,7 +388,7 @@ internal static class DownloadLauncher
                     if (!expected.SequenceEqual(sha.ComputeHash(locked)))
                         throw new InvalidDataException("내장 설치 파일 검증에 실패했습니다.");
                 // Close only after the embedded setup is verified and locked.
-                if (IsDefaultUserSetup(args, elevated)) PrepareUserDesktop();
+                if (IsDefaultUserSetup(args, elevated)) PrepareUserDesktop(Unattended(args));
                 using (Process process = Process.Start(new ProcessStartInfo(setup) {
                     Arguments = String.Join(" ", args.Select(Quote)),
                     WorkingDirectory = directory, UseShellExecute = true }))
@@ -373,6 +415,9 @@ internal static class DownloadLauncher
             bool elevated = Elevated();
             // Never launch, stop or modify a legacy service, even if stopped.
             if (args.Any(arg => arg.StartsWith("--", StringComparison.Ordinal))) return 2;
+            if (args.Any(arg => new[] { "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS" }
+                .Contains(arg.Split('=')[0], StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("AWQM 종료 확인을 건너뛸 수 없습니다.");
             if (args.Any(arg => new[] { "/ALLUSERS", "/DIR", "/LOADINF" }
                 .Contains(arg.Split('=')[0], StringComparer.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("AWQM은 현재 사용자의 기본 폴더에만 설치할 수 있습니다.");
@@ -412,11 +457,10 @@ internal static class DownloadLauncher
                 finally { if (acquired) gate.ReleaseMutex(); }
             }
         }
+        catch (OperationCanceledException) { return 1; }
         catch (Exception ex)
         {
-            if (args.Any(arg => String.Equals(arg, "/SILENT", StringComparison.OrdinalIgnoreCase)
-                             || String.Equals(arg, "/VERYSILENT", StringComparison.OrdinalIgnoreCase)
-                             || String.Equals(arg, "/SUPPRESSMSGBOXES", StringComparison.OrdinalIgnoreCase)))
+            if (Unattended(args))
                 Console.Error.WriteLine(ex.Message);
             else
                 MessageBox.Show(ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);

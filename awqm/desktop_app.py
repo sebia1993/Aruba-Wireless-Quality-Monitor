@@ -1,9 +1,11 @@
 """Windows first-run dashboard and tray controls."""
 from contextlib import ExitStack
+import errno
 import os
 from pathlib import Path
 import secrets
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -43,6 +45,24 @@ TRAY_HELP_TEXT = (
 )
 
 
+def startup_error_message(error):
+    """Do not suggest changing ports for a failed DB or filesystem write."""
+    seen = set()
+    port_busy = False
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if (getattr(error, "errno", None) == errno.ENOSPC
+                or getattr(error, "winerror", None) in (39, 112)
+                or (getattr(error, "sqlite_errorcode", 0) & 255) == sqlite3.SQLITE_FULL):
+            return "저장 공간이 부족합니다. AWQM 데이터가 저장된 드라이브에 여유 공간을 확보한 뒤 다시 여세요."
+        port_busy |= (getattr(error, "errno", None) == errno.EADDRINUSE
+                      or getattr(error, "winerror", None) in (10013, 10048))
+        error = error.__cause__ or error.__context__
+    if port_busy:
+        return "고정 포트를 사용 중입니다. 다른 포트나 자동(0)을 저장하세요."
+    return "대시보드를 열 수 없습니다. 저장 폴더의 여유 공간과 쓰기 권한을 확인한 뒤 다시 여세요."
+
+
 class Dashboard:
     def __init__(self):
         self.resources = ExitStack()
@@ -73,9 +93,12 @@ class Dashboard:
     def request_shutdown(self):
         """Publish only native, explicit exit, never an OS shutdown query."""
         with self._close_lock:
-            if not self._closed:
+            if not self._closed and self._lifecycle == "running":
                 self._lifecycle = "shutdown_requested"
                 self._reset_handoff.explicit_exit()
+                request = getattr(self.devices, "request_shutdown", None)
+                if request:
+                    request()
 
     def abandon_pending_reset(self):
         self._reset_handoff.abandon()
@@ -97,6 +120,14 @@ class Dashboard:
         try:
             self.resources.close()
             self._reset_drained = self._reset_post_drained
+        except BaseException:
+            with self._close_lock:
+                self._lifecycle = "shutdown_failed"
+            raise
+        else:
+            with self._close_lock:
+                if self._lifecycle == "shutdown_requested":
+                    self._lifecycle = "shutdown_complete"
         finally:
             self.server_thread = None
 
@@ -104,18 +135,9 @@ class Dashboard:
         self.close()
 
     def _close_devices(self, *, require_confirmation=False):
-        try:
-            result = self.devices.close()
-            if result is False or (require_confirmation and result is not True):
-                raise RuntimeError("수집 또는 저장소 종료 확인 실패")
-        except Exception:
-            with self._close_lock:
-                if self._lifecycle == "shutdown_requested":
-                    self._lifecycle = "shutdown_failed"
-            raise
-        with self._close_lock:
-            if self._lifecycle == "shutdown_requested":
-                self._lifecycle = "shutdown_complete"
+        result = self.devices.close()
+        if result is False or (require_confirmation and result is not True):
+            raise RuntimeError("수집 또는 저장소 종료 확인 실패")
 
     def local_web_alive(self):
         if self._closed or self.local_web_error == "local_web_start_failed":
@@ -158,6 +180,12 @@ class Dashboard:
                         thread.join()
 
                     def close_local_runtime():
+                        cancel = getattr(devices, "cancel_for_shutdown", None)
+                        if cancel and self.lifecycle() == "shutdown_requested":
+                            try:
+                                cancel()
+                            except Exception as exc:
+                                record_suppressed_exception("desktop_app.cancel_pending", exc)
                         if self._reset_handoff.needs_drained_exit():
                             # No HTTP work is allowed to outlive the approved
                             # reset handoff, including a request admitted before
@@ -177,7 +205,7 @@ class Dashboard:
                             # Closing the owner while an admitted save/readback
                             # runs on a daemon HTTP thread can report successful
                             # shutdown before the durable response. The native
-                            # coordinator still has its unchanged bounded grace.
+                            # coordinator continues to report progress throughout.
                             try:
                                 server.post_gate.drain(timeout=None)
                                 self._close_devices()
@@ -298,8 +326,13 @@ class _ShutdownCoordinator:
                             record_suppressed_exception("desktop_app.shutdown_post_message", exc)
 
             worker = threading.Thread(target=cleanup, daemon=False, name="AWQM-shutdown")
+            try:
+                worker.start()
+            except Exception as exc:
+                self._finished.set()
+                self.failure_record = record_suppressed_exception("desktop_app.shutdown_start", exc)
+                return None
             self._thread = worker
-            worker.start()
             return worker
 
     def complete_end_session(self, *, timeout=None):
@@ -351,9 +384,12 @@ class _TraySyncController:
         *,
         app_stopping: bool,
         local_web_failed: bool,
+        snapshot=None,
     ) -> TrayPresentation:
         devices = getattr(dashboard, "devices", None) if dashboard is not None else None
-        raw_snapshot = devices.tray_snapshot(blocking=False) if devices is not None else None
+        raw_snapshot = snapshot
+        if devices is not None and raw_snapshot is None and not app_stopping:
+            raw_snapshot = devices.tray_snapshot(blocking=False)
         # Capture wall time AFTER taking the snapshot so legitimate last_success_at <= now.
         now_wall = self.wall()
         now_mono = self.monotonic()
@@ -484,6 +520,8 @@ class DesktopWindow:
     BROWSER_DONE_MESSAGE = 0x8000 + 44
     STATUS, MODE, ADDRESS, NOTICE = range(110, 114)
     TRAY_HELP, TRAY_SUMMARY = 114, 115
+    KEEP_WAITING, FORCE_EXIT = 130, 131
+    PAUSE_ACTIVE = 116
     PAUSE, LOG, WIDGET, AUTOSTART, PORT, PORT_LABEL, SAVE_PORT = range(117, 124)
     COPY_ADDRESS, VERSION, FALLBACK, AUTOSTART_ON, AUTOSTART_OFF = range(124, 129)
 
@@ -503,7 +541,11 @@ class DesktopWindow:
         self._shutting_down = False
         self._loop_running = False
         self._shutdown = _ShutdownCoordinator(dashboard)
-        self._shutdown_delay_shown = False
+        self._shutdown_phase = None
+        self._confirming_exit = False
+        self._status_reader = None
+        self._status_data = None
+        self._cached_snapshot = None
         self._notice_priority = 0
         self.controls = {}
         self.instance = win32api.GetModuleHandle(None)
@@ -545,10 +587,10 @@ class DesktopWindow:
             child("EDIT", self.ADDRESS, "", 18, 32, 443, 24, c.ES_READONLY | c.ES_AUTOHSCROLL | c.WS_BORDER | c.WS_TABSTOP)
             child("BUTTON", self.COPY_ADDRESS, "복사", 468, 30, 83, 27, c.WS_TABSTOP)
             child("STATIC", self.PORT_LABEL, "로컬 포트 (0 = 자동)", 18, 66, 180, 23)
-            profiles = getattr(dashboard, "profiles", None)
             try:
+                profiles = getattr(dashboard, "profiles", None)
                 port = profiles.dashboard_port() if profiles else 0
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, sqlite3.Error):
                 port = 0
             child("EDIT", self.PORT, str(port), 204, 62, 90, 25, c.ES_NUMBER | c.WS_BORDER | c.WS_TABSTOP)
             child("BUTTON", self.SAVE_PORT, "저장", 302, 60, 83, 27, c.WS_TABSTOP)
@@ -558,6 +600,10 @@ class DesktopWindow:
             child("BUTTON", self.FALLBACK, "실행·관리 메뉴", 18, 173, 150, 27, c.WS_TABSTOP)
             child("BUTTON", self.HIDE, "창 숨기기", 468, 173, 83, 27, c.WS_TABSTOP)
             g.EnableWindow(self.controls[self.COPY_ADDRESS], False)
+            child("BUTTON", self.KEEP_WAITING, "계속 기다리기", 266, 149, 137, 32, c.WS_TABSTOP)
+            child("BUTTON", self.FORCE_EXIT, "강제 종료…", 414, 149, 137, 32, c.WS_TABSTOP)
+            for ident in (self.KEEP_WAITING, self.FORCE_EXIT):
+                g.ShowWindow(self.controls[ident], c.SW_HIDE)
             self.panels = DesktopPanels(self.hwnd, self.instance, self.open)
         except Exception:
             self.close()
@@ -630,13 +676,17 @@ class DesktopWindow:
             g.ShowWindow(self.hwnd, c.SW_SHOWNOACTIVATE)
 
     def _evaluate_tray(self):
-        if self._shutting_down and (self._shutdown.failed or self._shutdown.timed_out):
-            return derive_tray_presentation(TrayInput(app_stopping=True,
-                shutdown_status="failed" if self._shutdown.failed else "delayed"))
+        if self._shutting_down:
+            status = "failed" if self._shutdown.failed else "delayed" if self._shutdown.timed_out else None
+            stopping = derive_tray_presentation(TrayInput(app_stopping=True, shutdown_status=status))
+            if self._tray_sync is not None:
+                self._tray_sync.presentation = stopping
+            return stopping
         return self._tray_sync.evaluate(
             self.dashboard,
             app_stopping=self._shutting_down,
             local_web_failed=self._local_web_failed,
+            snapshot=getattr(self, "_cached_snapshot", None),
         )
 
     def _sync_tray(self):
@@ -669,7 +719,9 @@ class DesktopWindow:
     def hide_to_tray(self):
         import win32con as c
         import win32gui as g
-        if self.tray or self.add_tray():
+        if self._shutting_down:
+            g.ShowWindow(self.hwnd, c.SW_MINIMIZE)
+        elif self.tray or self.add_tray():
             g.ShowWindow(self.hwnd, c.SW_HIDE)
         else:
             g.ShowWindow(self.hwnd, c.SW_MINIMIZE)
@@ -694,7 +746,7 @@ class DesktopWindow:
         import win32gui as g
         handle = self.controls.get(self.FALLBACK)
         if handle:
-            g.ShowWindow(handle, c.SW_HIDE if self.tray else c.SW_SHOW)
+            g.ShowWindow(handle, c.SW_HIDE if self.tray or self._shutting_down else c.SW_SHOW)
 
     def management_menu_items(self):
         """The tray and the visible no-tray fallback expose the same controls."""
@@ -735,7 +787,7 @@ class DesktopWindow:
             return
         if action in ("pause","resume"):
             try:
-                self.dashboard.devices.toggle_collection_pause(expected=snapshot)
+                self.dashboard.devices.toggle_collection_pause(expected=snapshot, action=action)
                 self._sync_tray()
                 return
             except (RuntimeError, ValueError, OSError) as exc:
@@ -761,6 +813,10 @@ class DesktopWindow:
             collection_action,collection_label = self.collection_menu_action(local)
             g.AppendMenu(menu, c.MF_STRING | (0 if collection_action else c.MF_GRAYED),
                          self.PAUSE, collection_label)
+            if collection_action == "resume":
+                active = len(set(local.monitored_ids + local.pending_monitor_ids))
+                if active:
+                    g.AppendMenu(menu, c.MF_STRING, self.PAUSE_ACTIVE, f"수집 중인 {active}대 일시정지")
             g.AppendMenu(menu, c.MF_STRING, self.LOG, "실시간 로그 보기")
             g.AppendMenu(menu, c.MF_STRING, self.WIDGET, "미니 상태 위젯")
             g.AppendMenu(menu, c.MF_STRING, self.SHOW, "대시보드 주소·포트와 버전")
@@ -776,7 +832,12 @@ class DesktopWindow:
             except Exception as exc:
                 record_suppressed_exception("desktop_app.tray_menu_foreground", exc)
             action = g.TrackPopupMenu(menu, c.TPM_RETURNCMD | c.TPM_RIGHTBUTTON, x, y, 0, self.hwnd, None)
-            if action == self.PAUSE:
+            if action == self.CLOSE:
+                self.begin_shutdown()
+                return
+            if action == self.PAUSE_ACTIVE:
+                self.tray_collection_action("pause", local)
+            elif action == self.PAUSE:
                 self.tray_collection_action(collection_action, local)
             elif action and action != self.TRAY_SUMMARY:
                 g.PostMessage(self.hwnd, c.WM_COMMAND, action, 0)
@@ -814,15 +875,18 @@ class DesktopWindow:
             self.url = self.dashboard.select()
             self._local_web_failed = False
             if self.url:
-                registered = bool(self.dashboard.devices.profiles.list()) if not self.smoke else False
+                devices = self.dashboard.devices
+                registered = getattr(devices, "has_registered_devices", None)
+                if registered is None:
+                    registered = not self.smoke and bool(devices.profiles.list())
                 self._first_controller = not self.smoke and not registered
                 mode = "실제 장비 · 로컬 웹 관제" if registered else "장비 및 계정 설정 · WLC 등록 필요"
             else:
                 mode = "로컬 대시보드를 시작할 수 없습니다."
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             self.url = None
             self._local_web_failed = True
-            mode = "로컬 웹 서버를 열 수 없습니다. 고정 포트를 사용 중이면 다른 포트나 자동(0)을 저장하세요."
+            mode = startup_error_message(exc)
         g.SetWindowText(self.controls[self.MODE], "접속 주소 · " + (
             "이 PC 전용" if self.url else "사용할 수 없음"))
         g.SetWindowText(self.controls[self.ADDRESS], desktop_preferences.base_display_address(self.url))
@@ -953,39 +1017,86 @@ class DesktopWindow:
             f"발생 시각(이 PC)  {when}\n단계  AWQM 종료\n오류 유형  {record.get('exception_type','미확인')}",
             "AWQM 종료 진단 기록", c.MB_OK|c.MB_ICONWARNING)
 
-    def _show_shutdown_issue(self, failed):
-        if failed:
-            import win32gui as g
-            g.SetWindowText(self.controls[self.UPDATE],"종료 진단 기록 보기")
-            self._set_notice("종료 확인 실패 · 장비 연결 종료 또는 데이터 저장을 확인하지 못했습니다. 위의 ‘종료 진단 기록 보기’를 누르세요.",priority=3)
-        else:
-            self._set_notice("종료 지연 · 장비 연결 종료와 데이터 저장이 지연되고 있습니다. 종료될 때까지 기다리세요.",priority=2)
-        if self.tray_icon is not None and self.tray_icon.registered:
-            self.tray_icon.update(self._evaluate_tray())
+    def _render_shutdown(self, phase):
+        """Reuse the native singleton window, without exposing address controls."""
+        import win32con as c
+        import win32gui as g
+        title, notice = {
+            "waiting": ("AWQM 종료 중", "새 수집을 중지했습니다. 진행 중인 저장과 장비 연결 종료를 기다리고 있습니다."),
+            "delayed": ("AWQM 종료가 지연되고 있습니다", "저장과 연결 종료를 기다리는 중입니다. 완료되면 자동으로 닫힙니다."),
+            "failed": ("AWQM 종료 확인 실패", "데이터 저장 또는 장비 연결 종료를 확인하지 못했습니다. 진단 기록을 확인할 수 있습니다."),
+        }[phase]
+        visible = {self.MODE, self.NOTICE}
+        if phase != "waiting":
+            visible.update((self.KEEP_WAITING, self.FORCE_EXIT))
+        if phase == "failed":
+            visible.add(self.UPDATE)
+            g.SetWindowText(self.controls[self.UPDATE], "종료 진단 기록 보기")
+            g.MoveWindow(self.controls[self.UPDATE], 18, 149, 185, 32, True)
+        for ident, handle in self.controls.items():
+            g.ShowWindow(handle, c.SW_SHOW if ident in visible else c.SW_HIDE)
+        g.SetWindowText(self.controls[self.MODE], title)
+        g.MoveWindow(self.controls[self.NOTICE], 18, 43, 525, 92, True)
+        self._set_notice(notice, priority=3)
         self.show_window()
+        if phase != "waiting":
+            g.SetFocus(self.controls[self.KEEP_WAITING])
+
+    def _check_shutdown(self, *, restore=False):
+        """The posted message is an optimization. The timer also reconciles the result."""
+        import win32gui as g
+        if not self._shutting_down or not self.hwnd or not g.IsWindow(self.hwnd):
+            return
+        if self._shutdown.completed:
+            if not getattr(self, "_confirming_exit", False):
+                g.DestroyWindow(self.hwnd)
+            return
+        phase = "failed" if self._shutdown.failed else "delayed" if self._shutdown.timed_out else "waiting"
+        if phase == getattr(self, "_shutdown_phase", None) and not restore:
+            return
+        try:
+            self._render_shutdown(phase)
+            self._shutdown_phase = phase
+        except Exception as exc:
+            record_suppressed_exception("desktop_app.shutdown_display", exc)
+        try:
+            if self.tray_icon is not None and self.tray_icon.registered:
+                self.tray_icon.update(self._evaluate_tray())
+        except Exception as exc:
+            record_suppressed_exception("desktop_app.shutdown_tray", exc)
+
+    def _confirm_force_exit(self):
+        import win32gui as g
+        from .desktop_exit import confirm_loss, force_current
+        if (self._confirming_exit or not self._shutting_down
+                or not (self._shutdown.failed or self._shutdown.timed_out)):
+            return
+        self._confirming_exit = True
+        try:
+            if confirm_loss(self.hwnd) and not self._shutdown.completed:
+                if not force_current(self._shutdown, self.remove_tray):
+                    if not self._shutdown.completed:
+                        g.MessageBox(self.hwnd, "저장소 작업을 확인 중입니다. 잠시 후 다시 시도하세요.", TITLE, 0)
+        finally:
+            self._confirming_exit = False
+            self._check_shutdown()
 
     def begin_shutdown(self):
-        """Unified, idempotent explicit AWQM exit path (keeps UI responsive while closing)."""
         import win32gui as g
         if self._shutting_down:
+            self._check_shutdown(restore=True)
             return
         self._shutting_down = True
         self.browser.closed.set()
-        self._set_notice("수집을 중지하고 데이터베이스 연결을 닫는 중입니다. 종료될 때까지 기다리세요.", priority=2)
-        request_shutdown = getattr(self.dashboard, "request_shutdown", None)
-        if request_shutdown:
-            request_shutdown()
+        request = getattr(self.dashboard, "request_shutdown", None)
+        if request:
+            request()
         if self._tray_sync is not None:
             self._tray_sync.next_retry_at = None
-            stopping = self._evaluate_tray()
-            if self.tray_icon is not None and self.tray_icon.registered:
-                self.tray_icon.update(stopping)
         if self.smoke or not self._loop_running:
-            confirmed = self._shutdown.complete_end_session()
-            if confirmed and self.hwnd and g.IsWindow(self.hwnd):
+            if self._shutdown.complete_end_session() and self.hwnd and g.IsWindow(self.hwnd):
                 g.DestroyWindow(self.hwnd)
             return
-
         hwnd = self.hwnd
 
         def notify_done():
@@ -993,21 +1104,48 @@ class DesktopWindow:
                 g.PostMessage(hwnd, self.SHUTDOWN_DONE_MESSAGE, 0, 0)
 
         self._shutdown.start_async(on_complete=notify_done)
+        self._check_shutdown()
+
+    def _read_status(self, devices, after):
+        # Timer callbacks run on the native message pump. A slow DB, backup
+        # receipt or device lock must not prevent a user from choosing Exit.
+        try:
+            events = devices.poll_alerts()
+            recovery = getattr(getattr(devices, "monitor", None), "recovery_log", None)
+            records = recovery(after=after) if after is not None and callable(recovery) else None
+            self._status_data = events, records, devices.tray_snapshot(blocking=False)
+        except Exception as exc:
+            self._status_data = (), None, LocalTraySnapshot(available=False)
+            record_suppressed_exception("desktop_app.read_status", exc)
 
     def tick(self):
         if self._shutting_down:
-            if not self._shutdown_delay_shown and self._shutdown.timed_out:
-                self._shutdown_delay_shown = True
-                self._show_shutdown_issue(False)
+            self._check_shutdown()
             return
-        if self.dashboard.devices is not None:
-            for event in self.dashboard.devices.poll_alerts():
+        devices = self.dashboard.devices
+        if devices is not None:
+            if getattr(self, "_loop_running", False):
+                reader = self._status_reader
+                if reader is not None and reader.is_alive():
+                    self._cached_snapshot = LocalTraySnapshot(available=False)
+                    self._sync_tray()
+                    return
+                events, records, self._cached_snapshot = self._status_data or ((), None, LocalTraySnapshot(available=False))
+                if self.panels and records is not None:
+                    self.panels.recovery(records)
+                self._status_reader = threading.Thread(
+                    target=self._read_status, args=(devices, self.panels.recovery_seq if self.panels else None),
+                    daemon=True, name="AWQM-status")
+                self._status_reader.start()
+            else:
+                events = devices.poll_alerts()
+                recovery = getattr(getattr(devices, "monitor", None), "recovery_log", None)
+                if self.panels and callable(recovery):
+                    self.panels.recovery(recovery(after=self.panels.recovery_seq))
+            for event in events:
                 if self.panels:
                     self.panels.record_hang_notice(event)
                 self.show_alert(event)
-            recovery = getattr(getattr(self.dashboard.devices, "monitor", None), "recovery_log", None)
-            if self.panels and callable(recovery):
-                self.panels.recovery(recovery(after=self.panels.recovery_seq))
         self._sync_tray()
 
     def message(self, hwnd, msg, wparam, lparam):
@@ -1015,9 +1153,15 @@ class DesktopWindow:
         import win32gui as g
         if msg == c.WM_COMMAND:
             control = wparam & 0xffff
-            if self._shutting_down and control not in (self.CLOSE, c.IDCANCEL):
-                if control==self.UPDATE and self._shutdown.failed:
+            if self._shutting_down:
+                if control == self.UPDATE and self._shutdown.failed:
                     self.show_shutdown_diagnostics()
+                elif control == self.FORCE_EXIT:
+                    self._confirm_force_exit()
+                elif control in (self.KEEP_WAITING, c.IDCANCEL):
+                    g.ShowWindow(hwnd, c.SW_MINIMIZE)
+                elif control in (self.CLOSE, self.OPEN, self.LOG, self.SHOW):
+                    self._check_shutdown(restore=True)
                 return 0
             if control == self.OPEN:
                 self.open()
@@ -1036,7 +1180,7 @@ class DesktopWindow:
             elif control == self.TRAY_HELP:
                 self.show_tray_help()
             elif control == self.UPDATE:
-                g.SetWindowText(self.controls[self.NOTICE], "편집한 내용을 저장한 뒤 새 AWQM.exe를 실행하세요. 5초 안에 종료되지 않으면 강제 종료됩니다.")
+                g.SetWindowText(self.controls[self.NOTICE], "편집한 내용을 저장한 뒤 새 AWQM.exe를 실행하세요. 종료가 지연되면 기다리거나 직접 강제 종료를 선택할 수 있습니다.")
                 webbrowser.open("https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest")
             elif control == self.REFRESH:
                 self.refresh()
@@ -1046,18 +1190,16 @@ class DesktopWindow:
                 self.hide_to_tray()
             return 0
         if msg == self.SHUTDOWN_DONE_MESSAGE:
-            if hwnd and g.IsWindow(hwnd):
-                if self._shutdown.completed:
-                    g.DestroyWindow(hwnd)
-                elif self._shutdown.failed:
-                    self._show_shutdown_issue(True)
+            self._check_shutdown()
             return 0
         if msg == self.BROWSER_DONE_MESSAGE:
-            self.browser_result(bool(wparam))
+            if not self._shutting_down:
+                self.browser_result(bool(wparam))
             return 0
         if msg == self.TRAY_MESSAGE:
             if self._shutting_down:
-                self.show_window()
+                if lparam in (c.WM_RBUTTONUP, c.WM_LBUTTONDBLCLK):
+                    self._check_shutdown(restore=True)
                 return 0
             if lparam == c.WM_LBUTTONDBLCLK:
                 self.open()
@@ -1101,9 +1243,11 @@ class DesktopWindow:
             self.tick()
             return 0
         if msg == c.WM_DESTROY:
-            self.remove_tray()
-            if not self.smoke:
-                g.PostQuitMessage(0)
+            try:
+                self.remove_tray()
+            finally:
+                if not self.smoke:
+                    g.PostQuitMessage(0)
             return 0
         return g.DefWindowProc(hwnd, msg, wparam, lparam)
 
@@ -1129,6 +1273,7 @@ class DesktopWindow:
         user32.SetTimer(hwnd, 1, 1000, None)
         message = wintypes.MSG()
         self._loop_running = True
+        self._cached_snapshot = self._tray_sync.last_local_snapshot or LocalTraySnapshot(available=False)
         try:
             while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
                 if (message.message == c.WM_KEYDOWN and message.wParam == c.VK_ESCAPE
@@ -1189,6 +1334,7 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
     import win32gui as g
     import win32process
     from .windows_security import current_sid
+    from .desktop_exit import desktop_active, offer_recovery, responsive
     from .desktop_reset_restart import DesktopResetRestart, capture_desktop_executable
     notice = legacy_installation_notice()
     if notice:
@@ -1208,12 +1354,18 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             for _ in range(100):
                 existing = g.FindWindow(WINDOW_CLASS, TITLE)
                 if existing:
-                    ctypes.windll.user32.AllowSetForegroundWindow(win32process.GetWindowThreadProcessId(existing)[1])
+                    pid = win32process.GetWindowThreadProcessId(existing)[1]
+                    if not responsive(existing):
+                        offer_recovery(owner, pid, original_window=existing)
+                        return
+                    ctypes.windll.user32.AllowSetForegroundWindow(pid)
                     if g.IsWindowVisible(existing) and g.IsIconic(existing):
-                        g.ShowWindow(existing, c.SW_RESTORE)
+                        ctypes.windll.user32.ShowWindowAsync(ctypes.c_void_p(existing), c.SW_RESTORE)
                     g.PostMessage(existing, c.WM_COMMAND, DesktopWindow.LOG if show_log else DesktopWindow.OPEN, 0)
                     break
                 time.sleep(0.1)
+            else:
+                offer_recovery(owner)
             return
         from .device_profiles import Profiles
         try:
@@ -1231,7 +1383,7 @@ def run_desktop(portable, *, start_in_tray=False, show_log=False):
             from .raw_recovery_startup import native_startup_raw_recovery
             if not native_startup_raw_recovery(root):
                 return
-            with install_runtime_crash_guards(root / "logs"), Dashboard() as dashboard:
+            with install_runtime_crash_guards(root / "logs"), desktop_active(owner), Dashboard() as dashboard:
                 window = DesktopWindow(dashboard, installed=not portable)
                 try:
                     window.run(start_in_tray=start_in_tray, show_log=show_log)

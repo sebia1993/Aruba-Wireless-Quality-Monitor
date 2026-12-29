@@ -768,6 +768,36 @@ class DesktopRegistrationReview(unittest.TestCase):
         self.assertEqual(self.profiles.device_batch_reviews(),{})
         self.assertEqual(self.confirm(request,review["receipt"])[0],400)
 
+    def test_exit_during_registration_does_not_connect_to_next_address(self):
+        from awqm.desktop_app import Dashboard
+        dashboard = Dashboard()
+        dashboard.devices = self.web
+        self.server.lifecycle = dashboard.lifecycle
+        entered, release = Event(), Event()
+
+        def inspect(*args, stop, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            self.assertTrue(stop.is_set())
+            return "not_attempted", None
+
+        with patch("awqm.device_web.inspect_unregistered_connection", side_effect=inspect) as probe:
+            pending = self.ports.submit(self.post, self.body)
+            try:
+                self.assertTrue(entered.wait(3))
+                dashboard.request_shutdown()
+                self.web.cancel_for_shutdown()
+                self.assertEqual(self.post(self.body)[0], 503)
+                self.assertNotEqual(self.monitor.ownership_state(), "idle")
+            finally:
+                release.set()
+            status, reply = pending.result(5)
+            self.assertIn(status, (403, 409, 503))
+            self.assertNotIn("receipt", reply)
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(self.profiles.list(), [])
+            self.assertEqual(self.monitor.ownership_state(), "idle")
+
     def test_only_one_review_and_cancellation_holds_owner_until_close(self):
         entered, release = Event(), Event()
         def inspect(*args,stop,**kwargs):

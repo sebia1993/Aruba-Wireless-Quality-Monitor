@@ -94,6 +94,26 @@ class MaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"unsupported backup manifest"):
                 restore_new(backup,p/"restored")
             self.assertFalse((p/"restored").exists())
+    def test_large_volume_keeps_wal_and_rollups_running_without_relaxing_backup_reserve(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        space = namedtuple("Usage", "total used free")(10**12, 960*10**9, 40*10**9)
+        with tempfile.TemporaryDirectory() as root, patch("awqm.storage.shutil.disk_usage", return_value=space):
+            with closing(Store(Path(root)/"data", pooled=True)) as store:
+                now = day_start("20261102")
+                job = Maintenance(store, Path(root)/"backups", lambda: now, lambda _: space)
+                store.save(sample(now-3600))
+                for offset in range(3):
+                    store.save(sample(now+offset))
+                    state = job.tick(force=True)
+                    self.assertEqual((state["disk_level"], state["backup_disk_level"]), ("normal", "critical"))
+                    self.assertEqual(state["status"], "ok")
+                    self.assertGreater(state["wal_checkpoint"]["passive"], 0)
+                self.assertEqual(state["last_aggregated_day"], "20261101")
+                self.assertEqual(len(store.history("r", now-3600, now-3300, "5m")), 1)
+                with self.assertRaisesRegex(RuntimeError, "disk_protection"):
+                    verified_backup(store, job.backup_root / "blocked")
+
     def test_critical_disk_never_enters_wal_checkpoint_or_saves_maintenance_state(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

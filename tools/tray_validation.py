@@ -256,6 +256,18 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
         )
         hwnd = int(window.hwnd)
 
+        def publish_snapshot():
+            # A timer only schedules the bounded single reader. Wait for the
+            # actual fixture snapshot, not an arbitrary number of timer ticks.
+            deadline = time.monotonic() + 5
+            while True:
+                g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
+                if window._tray_sync.last_local_snapshot is dashboard.devices.snapshot:
+                    return
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Status reader failed to publish the current snapshot")
+                time.sleep(.03)
+
         def drive():
             try:
                 deadline = time.monotonic() + 10.0
@@ -293,7 +305,7 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                     monitored_ids=("WLC-1",),
                     devices=(_device(now, status="연결 중", sources=()),),
                 )
-                g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
+                publish_snapshot()
                 if window.presentation.phase != "STARTING" or window.presentation.icon_key != "idle":
                     raise RuntimeError(f"Expected STARTING/idle, got {window.presentation}")
                 checks["starting_modify"] = True
@@ -305,14 +317,14 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                     monitored_ids=("WLC-1",),
                     devices=(_device(now, sources=_sources(now)),),
                 )
-                g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
+                publish_snapshot()
                 if window.presentation.phase != "OK" or window.presentation.icon_key != "ok":
                     raise RuntimeError(f"Expected OK/ok, got {window.presentation}")
                 checks["ok_modify"] = True
 
                 # 4. Unchanged tick must emit ZERO extra Shell_NotifyIcon calls.
                 notify_before = sum(1 for item in recorder.calls if item["op"].startswith("NIM_"))
-                g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
+                publish_snapshot()
                 notify_after = sum(1 for item in recorder.calls if item["op"].startswith("NIM_"))
                 if notify_after != notify_before:
                     raise RuntimeError("Unchanged state caused extra Shell_NotifyIcon call")
@@ -325,7 +337,7 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                     monitored_ids=("WLC-1",),
                     devices=(_device(now, sources=_sources(now, overrides={RADIO: {"status": "partial"}})),),
                 )
-                g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
+                publish_snapshot()
                 if window.presentation.phase != "WARNING" or window.presentation.icon_key != "warning":
                     raise RuntimeError(f"Expected WARNING/warning, got {window.presentation}")
                 checks["warning_modify"] = True
@@ -337,7 +349,7 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                     monitored_ids=("WLC-1",),
                     devices=(_device(now, running=False, status="인증 실패", sources=()),),
                 )
-                g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
+                publish_snapshot()
                 if window.presentation.phase != "ERROR" or window.presentation.icon_key != "error":
                     raise RuntimeError(f"Expected ERROR/error, got {window.presentation}")
                 checks["error_modify"] = True
@@ -424,7 +436,31 @@ def validate_native_tray(*, asset_dir: Path | None = None, expected_dpi: int | N
                 checks["synthetic_taskbar_created_recovery"] = True
 
                 # 9. Explicit AWQM exit (WM_COMMAND 105) -> STOPPING -> Dashboard.close() -> NIM_DELETE -> exit loop.
-                g.PostMessage(hwnd, c.WM_COMMAND, DesktopWindow.CLOSE, 0)
+                release = threading.Event()
+                close = dashboard.close
+                def delayed():
+                    release.wait(10)
+                    close()
+                dashboard.close = delayed
+                try:
+                    g.SendMessage(hwnd, c.WM_COMMAND, DesktopWindow.CLOSE, 0)
+                    worker = window._shutdown.thread
+                    deadline = time.monotonic() + 8
+                    while not g.IsWindowVisible(window.controls[window.FORCE_EXIT]):
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Missing delayed exit options")
+                        time.sleep(.05)
+                    g.SendMessage(hwnd, c.WM_COMMAND, window.KEEP_WAITING, 0)
+                    g.SendMessage(hwnd, window.TRAY_MESSAGE, 1, c.WM_RBUTTONUP)
+                    g.SendMessage(hwnd, c.WM_COMMAND, DesktopWindow.CLOSE, 0)
+                    if (not g.IsWindowVisible(hwnd) or g.IsIconic(hwnd) or
+                            g.IsWindowVisible(window.controls[window.PORT]) or
+                            g.IsWindowVisible(window.controls[window.ADDRESS]) or
+                            window._shutdown.thread is not worker or dashboard.closed):
+                        raise RuntimeError("Repeated exit opened management or restarted the drain")
+                    checks["delayed_exit_wait_and_tray_reopen"] = True
+                finally:
+                    release.set()
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
                 try:

@@ -31,7 +31,7 @@ from .client import bss_table, client_table
 from .rf_neighbors import arm_neighbors
 from .worker import DENIED,UNSUPPORTED
 from .internal_diagnostics import record_suppressed_exception
-from .storage import Store,disk_level
+from .storage import Store,collection_disk_level
 
 # A short, fixed allowlist. One attempt per command and no debug commands.
 COMMANDS=(
@@ -375,7 +375,7 @@ def main():
     try:
         a.data_dir.mkdir(parents=True,exist_ok=True)
         usage=shutil.disk_usage(a.data_dir)
-        if disk_level(usage.free,usage.total)=="critical":p.error("insufficient local disk capacity")
+        if collection_disk_level(usage.free,usage.total) in ("critical","unknown"):p.error("insufficient local disk capacity")
         store=Store(a.data_dir,mode="diagnostic",pooled=True)
     except (OSError,ValueError,RuntimeError):
         p.error("protected diagnostic data directory unavailable")

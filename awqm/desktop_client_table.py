@@ -123,13 +123,13 @@ class ClientTables:
         focus = h.focus_host
         if not focus or not h._runtime.manual_enabled:
             return None, "approval_required"
-        if not h.focus_enabled():
-            return None, "paused"
         try:
             publication = focus._publication(token)
             if not publication:
                 return None, "target_unverified"
             slot = publication[1][0]["controller"]
+            if not h.focus_enabled(slot):
+                return None, "paused"
             worker = h._runtime.engine.workers.get(slot)
             if not worker or not worker.session or worker.blocked:
                 return None, "unavailable"

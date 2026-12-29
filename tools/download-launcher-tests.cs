@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 internal static class LauncherPolicyTests
 {
     private static Version V(string value) { return DownloadLauncher.ParseVersion(value); }
@@ -119,15 +120,21 @@ internal static class LauncherPolicyTests
         blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, () => false, running, force, () => 105));
         Assert(forced == 0, "An unconfirmed target, wait failure or raced exit must not trigger termination");
 
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, force, () => 105));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, force, () => 105, () => false));
+        bool consent = false;
+        DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => consent ? 0 : timeout,
+                                            force, () => 0, () => consent = true);
+        Assert(consent && forced == 0, "Silent, canceled or concurrent normal exit must never force");
         var waits = new System.Collections.Generic.List<int>();
         DownloadLauncher.RequestDesktopExit(installed, installed, true, post, ms => {
             waits.Add(ms);
             return forced == 0 ? timeout : 0;
-        }, force, () => 105);
-        Assert(forced == 1 && waits.Count == 3 && waits[0] == 5000 && waits[1] == 0 && waits[2] == 10000,
+        }, force, () => 105, () => true);
+        Assert(forced == 1 && waits.SequenceEqual(new[] { 5000, 0, 0, 10000 }),
                "Wait for cleanup, recheck the same process, force once, and confirm exit");
-        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, force, () => 105));
-        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, () => false, () => 0));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, force, () => 105, () => true));
+        blocked(() => DownloadLauncher.RequestDesktopExit(installed, installed, true, post, running, () => false, () => 0, () => true));
         Assert(forced == 2, "An unconfirmed exit cannot be retried or ignored");
     }
 

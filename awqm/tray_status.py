@@ -373,6 +373,8 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     if not value.app_stopping and value.local is not None and not value.snapshot_stale:
         note=value.local.backup_summary
         notes=([note] if note else [])+[text for _,text in value.local.manual_backup_events]
+        if value.local.paused_ids and (value.local.monitored_ids or value.local.pending_monitor_ids):
+            notes.insert(0, f"일시정지 {len(value.local.paused_ids)}대")
         if notes:
             result=replace(result,summary=result.summary+" · "+" · ".join(notes))
     return result
@@ -388,11 +390,11 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     if value.app_stopping:
         if value.shutdown_status=="failed":
             return _make_presentation(phase="ERROR",icon_key="error",reason_code="shutdown_unconfirmed",
-                tooltip="AWQM · 종료 확인 실패 · 아이콘을 눌러 진단 기록 확인",
+                tooltip="AWQM · 종료 확인 실패 · 우클릭하여 종료 방법 선택",
                 summary="종료 확인 실패 · AWQM 창에서 종료 진단 기록 보기",checked_at=now)
         if value.shutdown_status=="delayed":
             return _make_presentation(phase="STOPPING",icon_key="warning",reason_code="shutdown_delayed",
-                tooltip="AWQM · 종료 지연 · 저장이 끝날 때까지 기다리세요",
+                tooltip="AWQM · 종료 지연 · 우클릭하여 종료 방법 선택",
                 summary="종료 지연 · 장비 연결 종료와 데이터 저장을 기다리고 있습니다.",checked_at=now)
         return _make_presentation(
             phase="STOPPING",
@@ -433,7 +435,8 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             reason_code="disk_protection", checked_at=now,
         )
 
-    if local is not None and local.disk_warning and not local.paused and local.ownership=="active":
+    if (local is not None and local.disk_warning and local.ownership=="active"
+            and (not local.paused or local.monitored_ids or local.pending_monitor_ids)):
         return _make_presentation(
             phase="WARNING", icon_key="warning", tooltip="AWQM · 수집 저장 공간 주의",
             summary="수집은 계속 중입니다. 저장 공간을 확인하세요.",
@@ -451,7 +454,7 @@ def _derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             checked_at=now,
         )
 
-    if local is not None and local.paused:
+    if local is not None and local.paused and not (local.monitored_ids or local.pending_monitor_ids):
         return _make_presentation(
             phase="PAUSED", icon_key="idle", tooltip="AWQM · 수집 일시정지",
             summary=f"정기 수집 일시정지 {len(local.paused_ids)}대 · 트레이에서 재개" if local.paused_ids else

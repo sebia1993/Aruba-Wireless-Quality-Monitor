@@ -703,6 +703,7 @@ class DeviceMonitor:
         self._histories = {}
         self._planned_maintenance = {}
         self._closed = False
+        self.shutdown_requested = Event()
         self._watching = False
         self._recovery_events = deque(maxlen=64)
         self._recovery_sequence = 0
@@ -808,7 +809,7 @@ class DeviceMonitor:
         superseded_token = None
         stale_isolated = None
         with self._lock:
-            if self._closed:
+            if self._closed or self.shutdown_requested.is_set():
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
             other = [slot for key, slot in self._slots.items() if key != profile.id]
             if (any(slot.active_host == profile.host or
@@ -953,7 +954,7 @@ class DeviceMonitor:
         if type(reserved_sessions) is not int or not 1 <= reserved_sessions <= min(20, len(protected)):
             raise ValueError("검증할 장비를 다시 선택하세요.")
         with self._changed:
-            if self._closed or self._owner_failed or self._isolated_slots:
+            if self._closed or self.shutdown_requested.is_set() or self._owner_failed or self._isolated_slots:
                 raise CollectionBusy(reason="close_unconfirmed")
             if (self._registration_review is not None or self._login_busy
                     or self._login_inflight or self._login_blocked):
@@ -2436,7 +2437,7 @@ class DeviceMonitor:
         stage_serial = False
         with self._changed:
             while True:
-                if stopped.is_set() or (startup is not None and startup.cancel.is_set()):
+                if self.shutdown_requested.is_set() or stopped.is_set() or (startup is not None and startup.cancel.is_set()):
                     raise InterruptedError()
                 if not isolated_account and self._login_disallowed(generation):
                     raise _LoginBlocked()
@@ -2454,7 +2455,8 @@ class DeviceMonitor:
                     break
                 self._changed.wait()
         try:
-            if startup is not None and startup.cancel.is_set():raise InterruptedError()
+            if self.shutdown_requested.is_set() or stopped.is_set() or (startup is not None and startup.cancel.is_set()):
+                raise InterruptedError()
             if rejoin_authority is not None:
                 session=self._factory(profile,password,stopped=stopped,role_keys=role_keys,
                                       rejoin_authority=rejoin_authority)

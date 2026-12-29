@@ -120,9 +120,14 @@ class StartupRecovery:
             if root.exists():safe_path(root,'core.db')
             usage=diag._usage(mount)
             access=mount.is_dir() and os.access(mount,os.R_OK|os.W_OK)
-            result.update(storage='accessible' if access else 'unavailable',free_bytes=int(usage.free))
-            from .storage import disk_level_with_recovery
-            result['disk']=disk_level_with_recovery(getattr(diag,'_level','unknown'),usage.free,usage.total)
+            from .storage import collection_disk_level,disk_level_with_recovery
+            previous=getattr(diag,'_level','unknown')
+            if collection_disk_level(usage.free,usage.total)!='unknown':
+                result.update(storage='accessible' if access else 'unavailable',free_bytes=usage.free,
+                              protected=previous=='critical',disk=disk_level_with_recovery(previous,usage.free,usage.total))
+            # Read-only preflight cannot prove that SQLite can open, lock and write.
+            if getattr(diag,'_error',None):
+                result['write_pending']=True
         except Exception:result['storage']='unavailable'
         try:
             owner=web._ownership()
@@ -151,7 +156,20 @@ class StartupRecovery:
             return {'startup':{'phase':'ready' if self.preflight is not None else 'checking','preflight':self.preflight or {}}}
     def recheck(self):
         with self.lock:
-            if not self.pending():self.attempt=None;self.preflight=None
+            a=self.attempt
+            if a and a.phase=='blocked' and (a.reason=='disk_protection' or (a.reason or '').startswith('storage_')):
+                # Refresh measurements only. Keep the blocked receipt and exact
+                # target identities so retry cannot unexpectedly expand scope.
+                with a.lock:
+                    if not a.preflight.get('checking'):
+                        a.preflight['checking']=True
+                        def probe():
+                            result=self._probe()
+                            with a.lock:a.preflight={**result,'rechecked':True}
+                        Thread(target=probe,daemon=True,name='AWQM-storage-recheck').start()
+            elif not self.pending():
+                self.attempt=None
+                self.preflight=None
         return self.status()
     def begin(self,data,*,owner=None,request_id=None,request_scope=None,selected_identities=(),retry_of=None):
         with self.lock:
@@ -246,6 +264,7 @@ class StartupRecovery:
                 roles=web.profiles.device_roles()
                 selected = data.get("action") == "start_selected"
                 if selected:
+                    web._check_collection_scope(data.get("collection_scope"), data["ids"])
                     roster = web._selected_targets(data["ids"],resume=data.get("resume",False))
                     for p in roster:
                         if p.id in registration_review:
@@ -260,14 +279,16 @@ class StartupRecovery:
                 a.check()
                 if selected:
                     paused_before = web._paused_targets
-                    if paused_before:
-                        web._paused_targets=()
+                    if data.get("resume"):
+                        web._paused_targets = tuple(p for p in paused_before if p.id not in data["ids"])
                     try:
-                        result = web._begin_sequence("start_selected", None, targets=roster, authorized=data.get("authorized"))
+                        result = web._begin_sequence("start_selected", None, targets=roster,
+                            authorized=data.get("authorized"), collection_scope=data.get("collection_scope"))
                     except Exception:
-                        web._paused_targets=paused_before
+                        web._paused_targets = paused_before
                         raise
-                    web._pause_identities.clear()
+                    if data.get("resume"):
+                        web._drop_paused(data["ids"])
                     web._record_desktop_audit("desktop_collection_started", "selected")
                 else:
                     result=web.dispatch({**data,'action':'start_with_session_password' if 'password' in data else 'header_start'})

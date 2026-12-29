@@ -45,7 +45,7 @@ from .service_config import Config, Target, fixed_local, safe_path, core_only_en
 from .diagnostic_runtime import ClusterAliasError, DashboardPublication, build_diagnostic_runtime
 from .storage import (
     DatabaseCheckTimeout, DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection,
-    PendingRecoveryError, Store, disk_level_with_recovery, require_supported_schema,
+    PendingRecoveryError, Store, collection_disk_level, disk_level_with_recovery, require_supported_schema,
 )
 from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
@@ -460,8 +460,6 @@ class LocalDiagnostics:
         self._disk_resume_proven = None
         self._disk_resume_reservation = None
         from .storage_growth_ledger import StorageGrowthLedger
-        from .storage_threshold import StorageThreshold
-        self.storage_threshold=StorageThreshold(self.state_root)
         self.storage_growth=StorageGrowthLedger(self.state_root)
         self._next_growth_sample=0.0
         self._disk_warning_event=None
@@ -476,7 +474,7 @@ class LocalDiagnostics:
         self._desktop_current_clients = {}
         self._captures = None
         self.focus_host = None
-        self.focus_enabled = lambda: False
+        self.focus_enabled = lambda slot: False
         try:
             self._restore_view()
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -616,6 +614,8 @@ class LocalDiagnostics:
         return backup_schedule_event(self._last_status.get("scheduled_backup_event") or self._persisted_backup_event)
 
     def _fail(self, reason, *, failure=None):
+        if reason == "disk_protection":
+            self._level = "critical"
         if failure is not None or reason != self._error:
             self._storage_failure = failure
         self._error = reason
@@ -627,7 +627,10 @@ class LocalDiagnostics:
 
     def _measure_disk(self):
         mount = next(p for p in (self.root, *self.root.parents) if p.exists())
-        return self._usage(mount)
+        usage = self._usage(mount)
+        if collection_disk_level(getattr(usage,"free",None),getattr(usage,"total",None)) == "unknown":
+            raise OSError("collection disk measurement unavailable")
+        return usage
 
     def _disk_resume_receipt(self):
         """Private identity for this writer and this storage stop; not a grant to start."""
@@ -679,8 +682,7 @@ class LocalDiagnostics:
             self._disk_resume_hold=None
             self._disk_resume_proven=hold
             self._disk_resume_reservation=None
-            self._level=disk_level_with_recovery(self._level,measured.free,measured.total,
-                                                stop_percent=self.storage_threshold.current())
+            self._level=disk_level_with_recovery(self._level,measured.free,measured.total)
             self._resume_state=self._error=self._storage_failure=None
             return readiness
 
@@ -701,8 +703,7 @@ class LocalDiagnostics:
 
     def _check_disk(self):
         usage = self._measure_disk()
-        self._level = disk_level_with_recovery(self._level,usage.free,usage.total,
-                                              stop_percent=self.storage_threshold.current())
+        self._level = disk_level_with_recovery(self._level,usage.free,usage.total)
         if self._level == "critical":
             self._disk_resume_proven=None
             hold=self._disk_resume_hold
@@ -721,6 +722,10 @@ class LocalDiagnostics:
                 self._resume_state = "checking_storage"
                 try:
                     self._recover_after_disk()
+                    measured = self._measure_disk()
+                    self._level = disk_level_with_recovery("critical", measured.free, measured.total)
+                    if self._level == "critical":
+                        raise RuntimeError("collection space changed during recovery")
                 except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                     self._level = "critical"  # Keep hysteresis latched until storage is ready.
                     record_suppressed_exception("local_diagnostics.disk_resume", exc)
@@ -792,8 +797,7 @@ class LocalDiagnostics:
                     storage_context=STORAGE_CURRENT.set(startup)
                     try:
                         runtime = build_diagnostic_runtime(
-                            cfg,resources,_no_connection,self._stop,store_factory=lambda *args,**kw:
-                                _LocalStore(*args,**kw,stop_policy=self.storage_threshold.current),
+                            cfg,resources,_no_connection,self._stop,store_factory=_LocalStore,
                             rf_proof_provider=proof, core_only=self.core_only,
                             desktop_poll_interval=self._poll_interval,
                             backup_owner_authorized=self._current_backup_owner,startup_storage=self.storage_paths,
@@ -891,7 +895,7 @@ class LocalDiagnostics:
                         from .desktop_ap_focus import DesktopAPFocus
                         self.focus_host = DesktopAPFocus(
                             cfg, policy, runtime.engine, self._view, self._profiles, _desktop_proof,
-                            lambda: self._runtime is runtime and not self._error and self.focus_enabled())
+                            lambda slot: self._runtime is runtime and not self._error and self.focus_enabled(slot))
                     self._resources = setup.pop_all()
                     self._runtime = runtime
                     self._config = cfg
@@ -914,6 +918,8 @@ class LocalDiagnostics:
                 if isinstance(exc,(StartupCancelled,CollectionBusy)):raise
                 failure = _classify_open_writer_error(exc)
                 code = exc.code if isinstance(exc, (FutureDatabaseSchema, DatabaseIntegrityFailure)) else type(exc).__name__
+                if failure[0] == "disk_protection":
+                    code = "disk_protection"
                 self._fail(code, failure=failure)
                 record_suppressed_exception("local_diagnostics.open_writer", exc)
                 raise DesktopStorageUnavailable(*failure) from exc
@@ -943,9 +949,8 @@ class LocalDiagnostics:
             space=self._usage(self.root)
         except (OSError,RuntimeError,ValueError):
             return
-        from .storage import disk_level
-        level=disk_level(space.free,space.total,stop_percent=self.storage_threshold.current())
-        if level=="critical":
+        level=collection_disk_level(space.free,space.total)
+        if level in ("critical", "unknown"):
             return
         stamp=time.time()
         self.storage_growth.observe(self.root,self.storage_paths.revision,usage=lambda _:space,now=stamp,owned=owned)

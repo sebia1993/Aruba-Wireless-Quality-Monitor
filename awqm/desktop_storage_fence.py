@@ -33,6 +33,7 @@ class DesktopStorageFence:
 
     @contextmanager
     def exclusive(self):
+        from .desktop_exit import protected_storage
         thread=get_ident()
         with self._condition:
             if self._exclusive is not None:
@@ -46,7 +47,8 @@ class DesktopStorageFence:
                     if remaining<=0:
                         raise StorageTransitionBusy()
                     self._condition.wait(remaining)
-            yield
+            with protected_storage():
+                yield
         finally:
             with self._condition:
                 self._exclusive=None

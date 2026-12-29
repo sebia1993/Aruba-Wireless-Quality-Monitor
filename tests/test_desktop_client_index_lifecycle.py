@@ -52,6 +52,25 @@ class AssociationLifetime(unittest.TestCase):
             self.assertEqual(query(status)["reason"], "disabled")
             self.assertNotEqual(query(request).get("reason"), "disabled")
 
+    def test_partial_resume_reads_only_the_requested_active_indexes(self):
+        self.profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1", "192.0.2.2"])
+        self.web._paused_targets = (next(p for p in self.profiles.list() if p.id == "WLC-2"),)
+
+        def query(**scope):
+            return dispatch(self.web, dict(action="lookup", mac=MAC, **scope),
+                            owner="fixture", authorized=lambda: True)
+
+        with (patch.object(self.profiles, "trusted_role_keys", return_value=(KEY,)),
+              patch.object(self.monitor, "client_indexes", wraps=self.monitor.client_indexes) as read):
+            self.assertEqual(query(controller="WLC-1")["status"], "observed")
+            self.assertEqual(query(controller="WLC-2"), dict(status="blocked", reason="paused"))
+            mixed = query()
+            self.assertEqual(mixed["status"], "partial")
+            self.assertEqual([row["controller"] for row in mixed["rows"]], ["WLC-1"])
+            self.assertEqual([row["state"] for row in mixed["coverage"]], ["observed", "unavailable"])
+            self.assertEqual([call.args[1] for call in read.call_args_list], [{"WLC-1"}, {"WLC-1"}])
+        self.assertFalse(self.slot.session.calls)
+
     def test_prior_wire_cannot_serve_queries_during_reconnect(self):
         self.assertEqual(self.read()[self.id], (self.index, False))
         self.monitor._close_session(self.id, self.slot, self.slot.session)

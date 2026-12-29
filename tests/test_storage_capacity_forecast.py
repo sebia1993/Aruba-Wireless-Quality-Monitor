@@ -15,9 +15,9 @@ class CapacityForecast(unittest.TestCase):
 
     def test_stop_and_exhaustion_are_not_the_same_date(self):
         result=capacity_forecast(1000*GB,120*GB,self.rows([10*GB]*7),today=DAY,epoch="current")
-        self.assertEqual((result.stop_after_days,result.full_after_days,result.samples),(7,12,7))
-        self.assertEqual((result.stop_on,result.full_on),(DAY+timedelta(days=7),DAY+timedelta(days=12)))
-        self.assertEqual(result.stop_below_bytes,50*GB)
+        self.assertEqual((result.stop_after_days,result.full_after_days,result.samples),(11.5,12,7))
+        self.assertEqual((result.stop_on,result.full_on),(DAY+timedelta(days=11),DAY+timedelta(days=12)))
+        self.assertEqual(result.stop_below_bytes,5*GB)
 
     def test_insufficient_nonpositive_and_invalid_disk_are_distinct(self):
         for free, rows, expected in (

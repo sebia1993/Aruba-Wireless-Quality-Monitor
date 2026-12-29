@@ -161,9 +161,13 @@ def dispatch(devices, request, *, owner, authorized):
     with devices.lock:
         revision = devices.observation_scope_revision
         operations = devices.operations
+        target = None
+
         def valid():
-            return (authorized() and not devices.closed and not devices.handoff_pending and
-                    not devices._paused_targets and devices.observation_scope_revision == revision)
+            # A queued one-shot read must also stop if its owner pauses later.
+            return (authorized() and not devices.closed and not devices.handoff_pending
+                    and devices.observation_scope_revision == revision
+                    and all(p.id != target for p in devices._paused_targets))
         if not valid():
             return {"status": "blocked", "reason": "paused"}
         if action == "cancel":
@@ -179,6 +183,9 @@ def dispatch(devices, request, *, owner, authorized):
         scope = resolve_scope(view, request, context)
         if scope.problem:
             return {"status": "blocked", "reason": "target_unverified"}
+        active = scope.slots.difference(p.id for p in devices._paused_targets)
+        if scope.slots and not active:
+            return {"status": "blocked", "reason": "paused"}
         owners, reverse = _published_aps(view, scope.slots)
         if lookup:
             now = int(time.time())
@@ -188,7 +195,7 @@ def dispatch(devices, request, *, owner, authorized):
             overrides = devices.profiles.exception_metadata()
             roles = devices.profiles.device_roles()
             pins = {}
-            for slot in scope.slots:
+            for slot in active:
                 if slot not in saved:
                     continue
                 if roles.get(saved[slot].host, "wlc") != "wlc":
@@ -198,7 +205,8 @@ def dispatch(devices, request, *, owner, authorized):
                     saved[slot] = replace(saved[slot], username=overrides[slot]["username"])
                 pins[slot] = devices.profiles.trusted_role_keys(slot, saved[slot].host)
             read = getattr(devices.monitor, "client_indexes", None)
-            indexes = read(saved, scope.slots, now, pins) if callable(read) else {}
+            # Keep unavailable slots in coverage so mixed-scope misses stay partial.
+            indexes = read(saved, active, now, pins) if callable(read) else {}
             result = matches(indexes, scope.slots, mac, now, ap=request.get("ap", ""), ssid=request.get("ssid", ""))
             for row in result["rows"]:
                 tokens = owners[row["controller"], row["ap_name"]]
@@ -209,6 +217,9 @@ def dispatch(devices, request, *, owner, authorized):
         token = request["ap_token"]
         if len(reverse[token]) != 1 or len(owners[next(iter(reverse[token]))]) != 1:
             return {"status": "blocked", "reason": "target_changed"}
+        target, _ = next(iter(reverse[token]))
+        if target not in active:
+            return {"status": "blocked", "reason": "paused"}
         if devices.core_only:
             return {"status": "blocked", "reason": "core_only"}
         return operations.diagnostics.client_table(action, token, owner=owner, valid=valid)

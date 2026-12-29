@@ -51,14 +51,14 @@ class DesktopAPFocus(LocalAPDetailHost):
             return binding_from_physical_id(view.ap_index[anchor]), rows
 
     def _selection(self, token):
-        if not self.enabled():
-            return None
         try:
             publication = self._publication(token)
             if not publication:
                 return None
             binding, rows = publication
             controller, name = rows[0]["controller"], rows[0]["ap_name"]
+            if not self.enabled(controller):
+                return None
             worker = self.engine.workers.get(controller)
             if worker is None:
                 return None
@@ -91,7 +91,7 @@ class DesktopAPFocus(LocalAPDetailHost):
             radios = {(r["band"],r["channel"]):r["id"] for r in rows}
             if (len(radios) != len(rows) or len(service) != len(radios) or set(service) != set(radios)
                     or any(r["observed_at"] != reading.observed_at for r in rows)
-                    or worker.generation != generation or worker.session is not shell or not self.enabled()):
+                    or worker.generation != generation or worker.session is not shell or not self.enabled(controller)):
                 return None
             connection = f"{worker.instance_id}:{generation}"
             # No previous connection can resume a designation, even for the same wired AP.

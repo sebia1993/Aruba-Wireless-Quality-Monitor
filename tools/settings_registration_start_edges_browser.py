@@ -3,7 +3,7 @@ from concurrent.futures import Future
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, time
 from unittest.mock import Mock, patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -224,12 +224,84 @@ def verify_target_roster(pw):
         assert resume["request_id"] and resume["selection_token"]
         expect(page.locator("#startup-recovery-panel")).to_contain_text("첫 수집 완료 1/1대")
         assert web.monitor.requests == [("WLC-1", False), ("WLC-3", False), ("WLC-3", False)]
+        expect(page.locator("#operator-collection-status")).to_have_text("1대 수집 중 · 2대 일시정지")
+        assert web.tray_snapshot().paused_ids == ("WLC-1",)
+        page.locator("#header-collection-action").click()
+        rows=page.locator("#header-stop-confirm-popover")
+        expect(rows.locator('[data-controller="WLC-23"] button')).to_have_count(0)
+        expect(rows.locator('[data-controller="WLC-3"]').get_by_role("button",name="일시정지",exact=True)).to_be_enabled()
+        rows.locator('[data-controller="WLC-1"]').get_by_role("button",name="재개 대상 선택").click()
+        expect(page.locator("#overview-start-options input:enabled")).to_have_count(1)
+        page.locator('#overview-start-options input[value="WLC-1"]').check()
+        page.locator("#start-selected").click()
+        expect(page.locator("#operator-collection-status")).to_have_text("2대 수집 중 · 1대 일시정지")
+        assert web.monitor.requests == [("WLC-1", False), ("WLC-3", False), ("WLC-3", False), ("WLC-1", False)]
+        assert not web.tray_snapshot().paused_ids
         page.close()
     print("Roster PASS: unchanged 22, changed 21 blocked, 20 allowed, explicit two, tray resume one", flush=True)
 
 
+def verify_cluster_controls(pw):
+    """Two groups share one desktop, but a scoped action must never expand to the fleet."""
+    groups = [{"group":key, "members":2, "member_slots":slots, "last_at":int(time())}
+              for key,slots in (("east",["WLC-1","WLC-2"]), ("west",["WLC-3","WLC-4"]))]
+    with (TemporaryDirectory() as tmp, server(Path(tmp)) as (base, token, web),
+          patch("awqm.rf_store.RFStore.current_rosters",return_value=groups),
+          pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM")) as browser):
+        hosts = [f"192.0.2.{n}" for n in range(1,5)]
+        web.profiles.configure_shared("fixture", "fixture-only-password", False, hosts)
+        web.monitor.provision_existing_trust(hosts)
+        page = browser.new_page()
+        errors=[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        page.goto(base+"#settings="+token)
+        scope=page.locator("#global-cluster-scope")
+        scope.select_option("rf:west")
+        options=page.locator("#overview-start-options input")
+        expect(options).to_have_count(2)
+        expect(page.locator("#collection-slot option")).to_have_count(2)
+        assert options.evaluate_all("rows=>rows.map(row=>row.value)")==["WLC-3","WLC-4"]
+        expect(page.locator("#collection-slot")).to_have_value("WLC-3")
+        with page.expect_request(lambda req:req.url.endswith("/api/desktop/devices") and
+                                 req.post_data_json.get("action")=="start_selected") as submission:
+            page.locator("#start-selected").click()
+        data=submission.value.post_data_json
+        assert data["ids"]==["WLC-3","WLC-4"] and data["collection_scope"]["primary"]=="rf:west"
+        expect(page.locator("#startup-recovery-panel")).to_contain_text("첫 수집 완료 2/2대")
+        assert web.monitor.requests==[("WLC-3",False),("WLC-4",False)]
+        page.locator("#header-collection-action").click()
+        dialog=page.locator("#header-stop-confirm-popover")
+        expect(dialog.locator("[data-controller]")).to_have_count(2)
+        expect(dialog.locator("#header-stop-all-confirm")).to_have_count(0)
+        page.keyboard.press("Escape")
+        scope.select_option("rf:east")
+        expect(page.locator("#collection-slot")).to_have_value("WLC-1")
+        expect(page.locator("#startup-recovery-panel")).to_be_hidden()
+        expect(page.locator("#header-collection-action")).to_have_text("수집 대상 선택")
+        expect(page.locator("#overview-start-options input:checked")).to_have_count(2)
+        scope.select_option("all")
+        expect(page.locator("#overview-start-options input:checked")).to_have_count(0)
+        page.locator("#header-collection-action").click()
+        expect(dialog.locator("#header-stop-all-confirm")).to_be_visible()
+        expect(dialog.locator('[data-controller="WLC-1"] button')).to_have_count(0)
+        dialog.locator("#header-stop-all-confirm").click()
+        expect(page.locator("#header-collection-action")).to_have_text("수집 대상 선택")
+        assert not web.monitored and not errors,errors
+        groups.pop()
+        web.profiles.configure_shared("fixture", "fixture-only-password", False, hosts[:2])
+        page.reload()
+        expect(scope).to_have_value("rf:east")
+        page.locator("#clear-global-wlc").click()
+        expect(scope).to_have_value("all")
+        expect(options).to_have_count(2)
+        assert not errors,errors
+        page.close()
+    print("Cluster targets, hidden controls, fleet stop and single-cluster summary PASS",flush=True)
+
+
 def run():
     with sync_playwright() as playwright:
+        verify_cluster_controls(playwright)
         verify_target_roster(playwright)
         for mode in ("none","first-refused","all","one-start-failed"):
             scenario(playwright,mode)

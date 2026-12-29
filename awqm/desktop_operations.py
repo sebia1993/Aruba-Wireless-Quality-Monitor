@@ -76,8 +76,7 @@ class DesktopOperations:
         require_raw_candidate_startup_clear(startup_storage.state)
         self.storage_paths=startup_storage
         self.capacity = Capacity(self.storage_paths.collection,backup_selection=self._backup_capacity_selection,
-            growth=getattr(diagnostics,"storage_growth",None),storage_revision=self.storage_paths.revision,
-            stop_policy=getattr(getattr(diagnostics,"storage_threshold",None),"current",None))
+            growth=getattr(diagnostics,"storage_growth",None),storage_revision=self.storage_paths.revision)
         self._backup_location=DesktopBackupLocation(self.root)
         self.storage_fence=DesktopStorageFence()
         self._collection_location=DesktopCollectionLocation(self.root,guard=self._collection_location_guard,
@@ -1146,7 +1145,8 @@ class DesktopOperations:
 
                 and self.diagnostics.status().get("writer_active") is False)
 
-    def _storage_threshold_settings(self,request,owner,authorize):
+    def _storage_notice(self,request,owner,authorize):
+        from .storage_threshold import collection_notice,mark_collection_notice_shown
         import json
         from .control_ledger import settings_restore_guard
         from .offline_analysis_http import _unique_keys
@@ -1157,26 +1157,25 @@ class DesktopOperations:
             return (not self.devices.closed and not self.devices.handoff_pending
 
                     and self._current_storage_paths()==self.storage_paths)
-        policy=getattr(self.diagnostics,"storage_threshold",None)
-        if policy is None or not admitted():
+        if not admitted():
             return 409,{"error":"desktop_storage_owner_required"}
         if "fields" not in request:
-            return 200,policy.describe()
+            return 200,{"revision":collection_notice(self.root)}
         try:
             body=request["fields"]
             if type(body) is not dict or body.keys()!={"payload"} or type(body["payload"]) is not str or len(body["payload"])>256:
                 raise ValueError
             fields=json.loads(body["payload"],object_pairs_hook=_unique_keys)
-            if type(fields) is not dict or fields.keys()!={"percent","revision","confirmed"} or fields["confirmed"] is not True:
+            if type(fields) is not dict or fields.keys()!={"revision","shown"} or fields["shown"] is not True:
                 raise ValueError
         except (ValueError,RecursionError):
-            return 400,{"error":"explicit_storage_threshold_confirmation_required"}
+            return 400,{"error":"storage_notice_display_required"}
         try:
             with self.devices.lock,settings_restore_guard(self.root):
-                result=policy.configure(fields["revision"],fields["percent"],authorized=admitted)
+                mark_collection_notice_shown(self.root,fields["revision"],authorized=admitted)
         except (OSError,ValueError,RuntimeError):
-            return 409,{"error":"storage_threshold_not_admitted"}
-        return 200,result
+            return 409,{"error":"storage_notice_not_admitted"}
+        return 200,{"revision":None}
 
     def _backup_schedule_settings(self, request, owner, authorize):
         """Only the authenticated local owner may configure its own schedule.
@@ -1689,10 +1688,10 @@ class DesktopOperations:
             if path.query:
                 raise ValueError("invalid backup schedule route")
             return self._backup_schedule_settings(request,restore_owner,authorize_restore)
-        if path.path == "/api/operations/storage-threshold":
+        if path.path == "/api/operations/storage-notice":
             if path.query:
-                raise ValueError("invalid storage threshold route")
-            return self._storage_threshold_settings(request,restore_owner,authorize_restore)
+                raise ValueError("invalid storage notice route")
+            return self._storage_notice(request,restore_owner,authorize_restore)
         if path.path == ap_stability_api.ROUTE:
             if self.devices.handoff_pending:
                 return 503, {"error":"local_collection_unavailable"}
